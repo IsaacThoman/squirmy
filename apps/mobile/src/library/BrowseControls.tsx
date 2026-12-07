@@ -63,7 +63,11 @@ export type CollectionButtonProps = {
 /** The button a `ZoomLink` wraps. The link supplies `onPress`. */
 export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void };
 /** `cover` is drawn by React Native; iOS draws `artwork` natively. */
-export type GenreCardProps = { title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void };
+export type GenreCardProps = {
+  title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void;
+  /** Android: the genre's page, which grows out of the card (its container transform) in place of `onPress`. */
+  href?: Href;
+};
 /** One row of a grid of collections; a long grid is a virtualized list of these. */
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
 /** `columns`: two, or one when large text needs the width. */
@@ -252,18 +256,28 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
  * chroma (`tileColor`), deep enough for its white name at 4.5:1 in light and dark, as iOS's
  * art-coloured tiles are, rather than a pastel container that greys the art.
  */
-function GenreCard({ title, width, cover, artwork, onPress }: GenreCardProps) {
+function GenreCard({ href, onPress, ...card }: GenreCardProps) {
+  return href ? <ZoomLink href={href}><GenreButton {...card} /></ZoomLink> : <GenreButton {...card} onPress={onPress} />;
+}
+
+/**
+ * The card itself, the source of its page's container transform: the page's header band is
+ * the card's colour, so the card grows into it (`CollectionGridPage`'s `band`).
+ */
+function GenreButton({ title, width, cover, artwork, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
   const { dark } = useM3Scheme();
   const fill = tileColor(artwork?.thumbhash, artwork?.color, dark);
   // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
   const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
     android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }}
-    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1), backgroundColor: fill }]}>
-    {({ pressed }) => <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-      <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
-      <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
-    </Animated.View>}
+    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
+    {({ pressed }) => <ZoomSource radius={shape.large} style={[styles.genreFill, { backgroundColor: fill }]}>
+      <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+        <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
+        <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
+      </Animated.View>
+    </ZoomSource>}
   </Pressable>;
 }
 
@@ -295,6 +309,7 @@ const styles = StyleSheet.create({
   collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 16 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   genre: { borderRadius: shape.large, overflow: 'hidden' },
+  genreFill: { flex: 1, borderRadius: shape.large, overflow: 'hidden' },
   genreBody: { flex: 1, padding: 16 },
   genreCover: { position: 'absolute', bottom: -30, right: -10, transform: [{ rotate: '19deg' }] },
 });

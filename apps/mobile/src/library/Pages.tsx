@@ -9,7 +9,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -746,6 +746,8 @@ const noop = () => undefined;
  * One genre, from the genre tiles on Search: albums of it recommended for the user (which may
  * be on demand), then the user's own albums of it.
  */
+const noGenres: readonly string[] = [];
+
 export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const albums = useGenreAlbums(id);
   const recommended = useGenreRecommendations(id);
@@ -756,7 +758,9 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
     { title: 'Recommended', items: picks },
     { title: picks.length ? 'In your library' : undefined, items },
   ], [items, picks]);
-  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset}
+  // Android: its cover, the first album's, which Search's card showed (cached there) and the page is coloured from. iOS's page is plain.
+  const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
+  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage}
     footer={!albums.data ? <QueryState query={albums} what={id} />
       : !albums.items.length && !picks.length && <PageEmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;

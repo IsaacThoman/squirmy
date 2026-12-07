@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 import { argbFromHex, Hct } from '@material/material-color-utilities';
 import type { Artwork } from '@squirmy/contracts';
-import { coverPixels, coverSwatches, decodeCover, dominance, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
+import { coverPixels, coverSwatches, decodeCover, dominance, hueDistance, meshAccents, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
 import type { M3Colors } from '../material/scheme';
 
 /**
@@ -18,10 +18,16 @@ import type { M3Colors } from '../material/scheme';
 export type Backdrop = { colors: [string, string, string, string]; locations: [number, number, number, number] };
 
 const locations: Backdrop['locations'] = [0, 0.38, 0.72, 1];
-/** Tones by stop: the light scheme's pale and the dark scheme's deep, deepening (or paling) down the page. */
-const tones = { light: [84, 86, 89, 93], dark: [32, 26, 20, 15] } as const;
-/** The bottom stop takes this much of the cover's chroma: the transport sits on it, quieter. */
-const bottomChroma = 0.7;
+/**
+ * Tones and chroma by stop. Dark: deep, deepening down the page, each band in as much of the
+ * cover's chroma as its tone holds. Light: a quiet surface at the top (under the bar and the
+ * artwork) and the bottom, and the cover's colours glowing across the middle, behind the title
+ * and the transport, as iOS's mesh glows: a pale page in one flat pastel reads washed out.
+ */
+const stops = {
+  light: { tones: [91, 83, 85, 94], lift: [1, 2.2, 2.2, 1], cap: [16, 44, 40, 12], floor: [0, 30, 26, 0] },
+  dark: { tones: [32, 26, 20, 15], lift: [1.5, 1.5, 1.5, 1.05], cap: [64, 64, 64, 64], floor: [0, 0, 0, 0] },
+} as const;
 
 const made = new Map<string, Backdrop>();
 
@@ -32,11 +38,11 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
   const fallback = [colors.primaryContainer, colors.tertiaryContainer, colors.secondaryContainer, colors.surfaceContainer]
     .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
   const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? bands(artwork.thumbhash, dark) : null) ?? fallback;
-  const mode = dark ? 'dark' : 'light';
+  const stop = dark ? stops.dark : stops.light;
   const readable = readableUnder(colors);
   const picked = sources.map((source, index) => {
-    const last = index === sources.length - 1;
-    return pageColor({ hue: source.hue, chroma: source.chroma * (last ? bottomChroma : 1) }, tones[mode][index]!, dark, readable);
+    const chroma = source.chroma >= 6 ? Math.max(source.chroma * stop.lift[index]!, stop.floor[index]!) : source.chroma;
+    return pageColor({ hue: source.hue, chroma }, stop.tones[index]!, dark, readable, 1, stop.cap[index]);
   }) as Backdrop['colors'];
   const backdrop = { colors: picked, locations };
   if (made.size >= 64) made.delete(made.keys().next().value!);
@@ -69,18 +75,25 @@ const dullWarm = ({ hue, chroma }: Swatch) => (hue >= 345 || hue <= 105) && chro
  * ThumbHash. A band with no colour of its own (a black sky) takes the cover's dominant colour,
  * so the page stays in the cover's colours all the way down; so does a dull warm band on a dark
  * page when the cover's own colour is not one (Pale Fruit's peach would be brown under its mint).
+ * In light, the cover's second colour glows in the middle band where it covers enough of it
+ * (Pale Fruit's peach between its mint), so the page carries more than one of its colours.
  */
 function bands(thumbhash: string, dark: boolean): Swatch[] | null {
   const image = decodeCover(thumbhash);
   const cover = coverSwatches(thumbhash)[0];
   if (!image || !cover) return null;
   const edges = [0, 0.3, 0.55, 0.8, 1];
+  const second = dark ? undefined : meshAccents(coverSwatches(thumbhash))[1];
   return edges.slice(0, -1).map((from, band) => {
-    const own = swatchesOf(coverPixels(image, from, edges[band + 1]))[0];
+    const swatches = swatchesOf(coverPixels(image, from, edges[band + 1]));
+    const own = swatches[0];
     if (!own || dominance(own) <= 0.02) return cover;
+    if (band === 1 && second && hueDistance(own.hue, second.hue) > 30) {
+      const glow = swatches.find(swatch => swatch.chroma >= 6 && swatch.share >= 0.15 && hueDistance(swatch.hue, second.hue) <= 30);
+      if (glow) return glow;
+    }
     return dark && dullWarm(own) && !dullWarm(cover) && cover.chroma >= 6 ? cover : own;
   });
 }
-
 /** The backdrop Now Playing draws, for what sits on it and must match it (the queue's pinned heading). */
 export const BackdropContext = createContext<Backdrop | null>(null);

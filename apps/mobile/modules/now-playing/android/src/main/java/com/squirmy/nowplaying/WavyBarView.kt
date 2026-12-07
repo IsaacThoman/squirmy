@@ -194,7 +194,7 @@ class WavyBarView(context: Context, appContext: AppContext) : ExpoView(context, 
     }
     val handleWidth = (4f + 2f * grip) * density
     val handleHeight = min(h, (18f + 10f * grip) * density)
-    val gap = 6f * density
+    val gap = 4f * density
     val start = half
     val end = w - half
     val x = start + (end - start - handleWidth) * fraction() + handleWidth / 2f
@@ -238,8 +238,9 @@ class WavyBarView(context: Context, appContext: AppContext) : ExpoView(context, 
   }
 
   companion object {
+    /** Material 3 Expressive's wavy linear indicator (Compose's LinearProgressIndicatorTokens): 3 dp amplitude, 40 dp wavelength, 4 dp gap. */
     const val AMPLITUDE_DP = 3f
-    const val WAVELENGTH_DP = 36f
+    const val WAVELENGTH_DP = 40f
     /** Seconds for a crest to travel one wavelength. */
     const val WAVE_PERIOD_S = 1.6
   }

@@ -93,7 +93,7 @@ export function Switch({ value, onValueChange, disabled = false, accessibilityLa
  * dragged, the gap around the handle and the stop indicator at the end. `steps` adds ticks
  * with a segment haptic at each. Values report while dragging; `onSlidingComplete` at the end.
  */
-export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style }: {
+export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style, colors }: {
   value: number;
   onValueChange?: (value: number) => void;
   onSlidingComplete?: () => void;
@@ -103,10 +103,19 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
   disabled?: boolean;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
+  /**
+   * The roles' colours by default. On a cover-coloured page the inactive track
+   * (`secondaryContainer`) can sit at the page's own tone and vanish: give it one that shows.
+   */
+  colors?: { active?: string; inactive?: string };
 }) {
+  const sliderColors = useMemo(() => colors && {
+    thumbColor: colors.active, activeTrackColor: colors.active, activeTickColor: colors.inactive,
+    inactiveTrackColor: colors.inactive, inactiveTickColor: colors.active,
+  }, [colors]);
   return <View style={[styles.slider, style]} accessibilityLabel={accessibilityLabel}>
     <M3Host style={styles.fill}>
-      <ComposeSlider value={value} min={min} max={max} steps={steps} enabled={!disabled}
+      <ComposeSlider value={value} min={min} max={max} steps={steps} enabled={!disabled} colors={sliderColors}
         onValueChange={next => {
           if (steps > 0) haptics.segmentTick();
           onValueChange?.(next);

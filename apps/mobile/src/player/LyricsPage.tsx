@@ -37,13 +37,8 @@ export type LyricsProps = {
   coverMiddle?: number;
   /** The page hides the transport while lyrics play untouched, and shows it again; see `lyricsChrome`. */
   onControlsHidden?: (hidden: boolean) => void;
-  /**
-   * How much of the page's top the song's row covers, in points: the lines run up under it, and
-   * take that room too when the transport (and the row with it) fades away.
-   */
+  /** How much of the page's top the song's row covers, in points: the lines run up under it. */
   topChrome?: number;
-  /** How far the transport has come back (0 to 1): the chips and the wash under the top chrome fade with it. */
-  chromeShown?: SharedValue<number>;
 };
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
@@ -89,12 +84,12 @@ type Looks = { from: SharedValue<number>; to: SharedValue<number>; progress: Sha
  * Lyrics on Android, behaving as the iOS page does (`LyricsPage.ios.tsx`) and drawn in Material:
  * big bold lines with the sung one bright and full size near the top, the rest smaller, dimmer
  * and, from Android 12, more blurred the farther they are, moving up together as the song moves
- * on. Left untouched while it plays, the page hides the transport, the song's row and the chips
- * and takes the screen, the sung line staying where it is; a tap, or scrolling back up, brings
- * them back. Scrolling by hand clears the blur, and a few seconds after the scroll
+ * on. Left untouched while it plays, the page hides the transport and the lines take its room,
+ * the sung line staying where it is; the song's row and the chips stay, as on iOS. A tap, or
+ * scrolling back up, brings the transport back. Scrolling by hand clears the blur, and a few seconds after the scroll
  * rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, topChrome = 0, chromeShown }: LyricsProps) {
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, topChrome = 0 }: LyricsProps) {
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -188,11 +183,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const middle = timed && coverMiddle !== undefined ? coverMiddle - scrollTop : undefined;
   // The room above the first line: as far down as a sung line's top may sit, so the lines never move for a change of padding.
   const lead = Math.round(Math.max(anchor, middle ?? 0));
-  const chromeStyle = useAnimatedStyle(() => ({ opacity: chromeShown ? chromeShown.value : 1 }));
-  const chipsStyle = useAnimatedStyle(() => ({
-    opacity: chromeShown ? chromeShown.value : 1,
-    pointerEvents: !chromeShown || chromeShown.value > 0.95 ? 'auto' : 'none',
-  }));
   // Under the chrome, the page's own colour, so no line shows through the song's row or the chips.
   const backdrop = use(BackdropContext);
   const { height: windowHeight } = useWindowDimensions();
@@ -393,14 +383,14 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
           {credits && <Animated.View style={creditsStyle}><LyricCredits credits={credits} opacity={1} /></Animated.View>}
         </Riding>
       </Animated.ScrollView>
-      {wash && <Animated.View pointerEvents="none" style={[styles.wash, { height: chromeHeight + topFade }, chromeStyle]}>
+      {wash && <View pointerEvents="none" style={[styles.wash, { height: chromeHeight + topFade }]}>
         <LinearGradient style={StyleSheet.absoluteFill} colors={wash} locations={[0, chromeHeight / (chromeHeight + topFade), 1]} />
-      </Animated.View>}
-      {alternates.length > 0 && <Animated.View style={[styles.alternates, { top: topChrome }, chipsStyle]}
+      </View>}
+      {alternates.length > 0 && <View style={[styles.alternates, { top: topChrome }]}
         onLayout={event => setChipsHeight(Math.round(event.nativeEvent.layout.height))}>
         {alternates.map(({ field, label }) => <Chip key={field} kind="filter" label={label} selected={shownAlternates[field]}
           onPress={() => setShownAlternates(current => ({ ...current, [field]: !current[field] }))} />)}
-      </Animated.View>}
+      </View>}
     </View>
   );
 });

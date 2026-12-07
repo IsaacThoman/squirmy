@@ -144,9 +144,17 @@ export function useShownPageSeed(sheets = false): string | null {
  */
 export function ShownPageScheme({ sheet = false, children }: { sheet?: boolean; children: ReactNode }) {
   const seed = useShownPageSeed(sheet);
-  const parent = use(SchemeContext);
-  if (!seed || parent?.source === 'artwork') return children;
-  const pair = contentPair(seed);
+  const parent = use(SchemeContext) ?? fallback;
+  const pair = seed && parent.source !== 'artwork' ? contentPair(seed) : parent;
+  return <SchemeLayer pair={pair}>{children}</SchemeLayer>;
+}
+
+/**
+ * Provides `pair` to what it wraps. Always the same two providers, whether or not the scheme
+ * changes here: a wrapper that came and went with the scheme would remount everything under
+ * it, and the mini-player's cover would blank for a frame each time the bar recoloured.
+ */
+function SchemeLayer({ pair, children }: { pair: SchemePair; children: ReactNode }) {
   return <SchemeContext value={pair}>
     <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
   </SchemeContext>;
@@ -178,12 +186,8 @@ function contentPair(seed: string): SchemePair {
  */
 export function ContentScheme({ artwork, children }: { artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined; children: ReactNode }) {
   const seed = artworkSeed(artwork);
-  const parent = use(SchemeContext);
-  const pair = seed ? contentPair(seed) : parent;
-  if (!pair || pair === parent) return children;
-  return <SchemeContext value={pair}>
-    <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
-  </SchemeContext>;
+  const parent = use(SchemeContext) ?? fallback;
+  return <SchemeLayer pair={seed ? contentPair(seed) : parent}>{children}</SchemeLayer>;
 }
 
 const fallback: SchemePair = { light: schemeFromSeed(brandSeed, false), dark: schemeFromSeed(brandSeed, true), source: 'brand' };
