@@ -21,7 +21,7 @@ import { CollectionCover, gutter, type Collection } from './shared';
 const captionHeight = 64;
 const openMotion = { duration: 340, easing: Easing.bezier(0.2, 0.9, 0.25, 1) };
 const closeMotion = { duration: 260, easing: Easing.bezier(0.3, 0, 0.2, 1) };
-const settle = { damping: 26, stiffness: 260 };
+const settle = { damping: 32, stiffness: 260 };
 
 export type ArtworkViewerProps = {
   item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>;
