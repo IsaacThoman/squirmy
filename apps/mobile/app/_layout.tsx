@@ -23,6 +23,7 @@ import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
+import { AppBackPolicy } from '../src/systemBack';
 import { useAppearance, useColors } from '../src/theme';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
@@ -131,7 +132,8 @@ function Routes() {
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
         <Stack.Screen name="name-playlist" options={trackSheet} />
-        <Stack.Screen name="smart-playlist" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
+        {/* Android: a full-screen dialog, as Material's long forms are. */}
+        <Stack.Screen name="smart-playlist" options={tall} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
@@ -145,13 +147,17 @@ function Routes() {
     {/* Android's Now Playing is part of the tabs screen (MaterialTabs), so the sheets above it in this stack show over it. */}
     {signedIn && Platform.OS !== 'android' && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
     {signedIn && <ShareLinkDialogHost />}
+    {Platform.OS === 'android' && <AppBackPolicy />}
   </>;
 }
 
 const authOptions = { animation: 'fade' } as const;
 
-/** A full page pushed over the app (Android's settings screens), sliding in from the end as Android's own do. */
-const pageOptions = { presentation: 'card', animation: 'slide_from_right' } as const;
+/**
+ * A full page pushed over the app (Android's settings screens), on the same shared axis X as
+ * pushes within a tab (react-native-screens' default animation, patched to Material's).
+ */
+const pageOptions = { presentation: 'card', animation: 'default' } as const;
 
 const sheetOptions = {
   presentation: 'formSheet',

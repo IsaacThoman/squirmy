@@ -223,4 +223,16 @@ describe('PcmEngine', () => {
     await advance(5000)
     expectHeard(heard(), [[1, 0, 22_050]])
   })
+
+  it('starts playing when play() is called while still loading paused', async () => {
+    decoders.holds.set('a', 0)
+    engine.load({ entryId: 'a', url: 'a', startMs: 0, autoplay: false, gain: 1 })
+    await advance(0)
+    expect(engine.getStatus().state).toBe('loading')
+    engine.play()
+    decoders.release('a')
+    await advance(0)
+    expect(engine.getStatus().state).toBe('playing')
+    expect(states()).toEqual(['a:loading', 'a:playing'])
+  })
 })

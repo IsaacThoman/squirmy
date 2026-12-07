@@ -1,4 +1,4 @@
-import type { PlaybackContext } from '@squirmy/contracts'
+import type { PlaybackContext, QueueEntry } from '@squirmy/contracts'
 
 /**
  * What a player shows of the session's context, the same on every app: a short heading
@@ -26,6 +26,15 @@ export function contextLabel(context: PlaybackContext | null | undefined): Conte
     default:
       return null
   }
+}
+
+/**
+ * What a player says it plays from: the context, or Autoplay once the song playing is one of
+ * its suggestions (the context stays the session's, for what comes round again).
+ */
+export function playingFromLabel(context: PlaybackContext | null | undefined, current: Pick<QueueEntry, 'autoplay'> | null | undefined): ContextLabel | null {
+  if (current?.autoplay) return { heading: 'Playing from', title: 'Autoplay' }
+  return contextLabel(context)
 }
 
 /** The context of tracks played from the results of `query`, which names it. */

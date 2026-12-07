@@ -39,6 +39,9 @@ export function SungLyricButton({ words, live = true, endMs, line, active, onPre
   }
   const lit = colors.onSurface;
   const coming = withAlpha(lit, comingWordAlpha);
+  // The overlay's other words: the text colour at no alpha. Never 'transparent', whose colour
+  // (0) Android's text takes for no colour at all and draws black once the overlay has faded in.
+  const hidden = withAlpha(lit, 0);
   const fading = current.fadeMs > 0;
   // Under a fading word, the dim text it lights up from.
   const litBelow = fading ? current.count - 1 : current.count;
@@ -51,8 +54,8 @@ export function SungLyricButton({ words, live = true, endMs, line, active, onPre
       {fading && <Animated.Text key={current.count} maxFontSizeMultiplier={displayFontScale} accessible={false}
         importantForAccessibility="no-hide-descendants"
         entering={FadeIn.duration(current.fadeMs).easing(Easing.out(Easing.quad)).reduceMotion(ReduceMotion.Never)}
-        style={[lyricText.line, styles.overlay, { color: 'transparent' }]}>
-        {words.map((word, index) => <Text key={index} style={index === current.count - 1 ? { color: lit } : undefined}>{word.text}</Text>)}
+        style={[lyricText.line, styles.overlay, { color: hidden }]}>
+        {words.map((word, index) => <Text key={index} style={{ color: index === current.count - 1 ? lit : hidden }}>{word.text}</Text>)}
       </Animated.Text>}
     </View>
     {translation ? <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.translation, { color: colors.onSurfaceVariant }]}>{translation}</Text> : null}

@@ -2,7 +2,7 @@ import { formatBytes } from '@squirmy/client-core';
 import { useRouter } from 'expo-router';
 import { useSyncExternalStore } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { ActionItem, ChoiceItem, Note, SettingsPage, SettingsSection, SwitchItem } from '../account/SettingsList';
+import { ActionItem, ChoiceItem, Note, SettingsEmpty, SettingsPage, SettingsSection, SwitchItem } from '../account/SettingsList';
 import { closeSheet } from '../closeSheet';
 import { CollectionCover } from '../library/shared';
 import { Button, CircularProgress, IconButton, ListItem, Text, gutter, list, shape, useM3Colors, withAlpha } from '../material';
@@ -41,9 +41,8 @@ export function DownloadsScreen() {
       <Note error={screen.status.retry}>{screen.status.text}</Note>
       {screen.status.retry && <Button label="Try again" variant="tonal" icon="arrow.clockwise" onPress={screen.retry} style={styles.retry} />}
     </View>}
-    {empty && <SettingsSection footer={`Tap the download button on an album, a playlist or Liked Songs, or choose Download in a song’s menu, to keep it on this ${screen.device} and play it without a connection.`}>
-      <ListItem headline="Nothing downloaded yet" leading={{ icon: 'arrow.down.circle' }} />
-    </SettingsSection>}
+    {empty && <SettingsEmpty icon="arrow.down.circle" title="Nothing downloaded yet"
+      description={`Tap the download button on an album, a playlist or Liked Songs, or choose Download in a song’s menu, to keep it on this ${screen.device} and play it without a connection.`} />}
     <Items title="Albums" items={screen.albums} onOpen={open} />
     <Items title="Playlists" items={screen.playlists} onOpen={open} />
     <Items title="Songs" items={screen.songs} onOpen={open} />
@@ -62,7 +61,9 @@ export function DownloadsScreen() {
 /**
  * The share of this phone downloads take, beside the streaming cache, everything else and
  * what is free: Android's storage settings bar, rounded segments with gaps between them, and a
- * legend of the same colours.
+ * legend of the same colours. The headline is the downloads' own size (the page's subject), with
+ * what is free of the whole phone under it, so neither reads as the other. An empty part has no
+ * segment; a small one is at least a short pill wide, so it reads as a segment and not a stray mark.
  */
 function StorageSummary({ used, free, total, songs, device }: { used: number; free: number; total: number; songs: number; device: string }) {
   const colors = useM3Colors();
@@ -78,9 +79,12 @@ function StorageSummary({ used, free, total, songs, device }: { used: number; fr
   return <View style={[styles.summary, { backgroundColor: colors.surfaceContainer }]}
     accessible accessibilityLabel={`${formatBytes(used)} of downloads. ${parts.slice(1).map(part => `${part.label}, ${formatBytes(bytes[part.key])}`).join('. ')}.`}>
     <Text variant="labelLarge" color={colors.onSurfaceVariant}>{`On this ${device}`}</Text>
-    <View style={styles.headline}>
-      <Text variant="displaySmallEmphasized" maxFontSizeMultiplier={1.3}>{formatBytes(used)}</Text>
-      <Text variant="bodyLarge" color={colors.onSurfaceVariant}>{`used of ${formatBytes(total)}`}</Text>
+    <View>
+      <View style={styles.headline}>
+        <Text variant="displaySmallEmphasized" maxFontSizeMultiplier={1.3}>{formatBytes(used)}</Text>
+        <Text variant="bodyLarge" color={colors.onSurfaceVariant}>in downloads</Text>
+      </View>
+      <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{`${formatBytes(free)} free of ${formatBytes(total)}`}</Text>
     </View>
     <View style={styles.bar}>
       {parts.map(part => weights[part.key] > 0 ? <View key={part.key}
@@ -119,7 +123,7 @@ const styles = StyleSheet.create({
   summary: { marginHorizontal: gutter, marginBottom: 8, borderRadius: shape.extraLarge, padding: 20, gap: 12 },
   headline: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 8 },
   bar: { flexDirection: 'row', height: 16, gap: 3, borderRadius: 8, overflow: 'hidden' },
-  segment: { flexBasis: 0, borderRadius: 4 },
+  segment: { flexBasis: 0, minWidth: 8, borderRadius: 4 },
   legend: { gap: 6 },
   legendRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   dot: { width: 12, height: 12, borderRadius: 6 },

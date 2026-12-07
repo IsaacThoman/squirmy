@@ -192,6 +192,15 @@ export type PredictiveBackProps = ViewProps & {
   onBackInvoke?: () => void;
 };
 
+/** The system back gesture as a whole (Android only; `null` elsewhere). */
+export const SystemBackModule = requireOptionalNativeModule<{
+  /**
+   * Whether React Native's back handling (`BackHandler`, React Navigation) takes back. Off where
+   * back would only leave the app, so Android shows its back-to-home preview. On by default.
+   */
+  setAppTakesBack(takes: boolean): Promise<void>;
+}>('SquirmyPredictiveBack');
+
 /** The system back gesture, followed as it moves (predictive back). Android only; `null` elsewhere. */
 export const PredictiveBack: ComponentType<PredictiveBackProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyPredictiveBack')
   ? requireNativeView<PredictiveBackProps>('SquirmyPredictiveBack')

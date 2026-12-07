@@ -14,7 +14,7 @@ const material: Record<string, AndroidSymbol> = {
   'checkmark': 'check', 'checkmark.circle.fill': 'check_circle', 'chevron.down': 'expand_more',
   'chevron.left': 'chevron_left', 'chevron.right': 'chevron_right', 'arrowtriangle.down.fill': 'arrow_drop_down',
   'chevron.up.chevron.down': 'unfold_more', 'clock.arrow.circlepath': 'history',
-  'ellipsis': 'more_horiz', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
+  'ellipsis': 'more_vert', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
   'pause.fill': 'pause', 'play.fill': 'play_arrow', 'forward.end.fill': 'skip_next',
   'backward.end.fill': 'skip_previous', 'heart': 'favorite', 'heart.fill': 'favorite',
   'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac',
@@ -22,7 +22,7 @@ const material: Record<string, AndroidSymbol> = {
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
   'plus': 'add', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',
   'speaker.fill': 'volume_mute', 'speaker.wave.3.fill': 'volume_up', 'speaker.wave.2.fill': 'volume_up',
-  'square.and.arrow.up': 'ios_share', 'text.badge.plus': 'playlist_add', 'text.insert': 'playlist_play',
+  'square.and.arrow.up': 'share', 'text.badge.plus': 'playlist_add', 'text.insert': 'playlist_play',
   'text.line.first.and.arrowtriangle.forward': 'playlist_play', 'text.line.last.and.arrowtriangle.forward': 'queue_music', 'trash': 'delete',
   'quote.bubble': 'lyrics', 'timer': 'timer', 'gauge.with.dots.needle.67percent': 'speed', 'waveform': 'graphic_eq', 'xmark': 'close', 'xmark.circle.fill': 'cancel',
   'square.grid.2x2': 'grid_view', 'square.grid.3x3': 'grid_on', 'square.grid.4x3.fill': 'view_comfy', 'person.crop.circle': 'account_circle', 'person.crop.circle.fill': 'account_circle',
@@ -61,6 +61,11 @@ const material: Record<string, AndroidSymbol> = {
   'waveform.path': 'graphic_eq',
 };
 
+/** The Material Symbol Android draws for an SF Symbol name, for icons drawn outside `Icon` (a Compose dialog's). */
+export function materialSymbol(name: string): AndroidSymbol {
+  return material[name] ?? 'help';
+}
+
 export function Icon({ name, size = 22, color, style, filled }: {
   name: string;
   size?: number;
@@ -70,7 +75,7 @@ export function Icon({ name, size = 22, color, style, filled }: {
   filled?: boolean;
 }) {
   const colors = useColors();
-  const alternate = material[name] ?? 'help';
+  const alternate = materialSymbol(name);
   // Android draws Material Symbols Rounded from the bundled font: an SF Symbol's `.fill` is the filled style.
   if (Platform.OS === 'android') return <Symbol name={alternate} size={size} color={color ?? colors.text} filled={filled ?? /\.fill\b/.test(name)} style={style} />;
   return <SymbolView

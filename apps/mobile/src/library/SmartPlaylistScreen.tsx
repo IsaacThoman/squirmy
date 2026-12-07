@@ -40,10 +40,10 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
   const problem = editor.failure
     ?? (editor.unfinished.size ? 'Finish the marked rules, or remove them.' : editor.badLimit ? 'The limit is a whole number of songs.' : null);
   const saveLabel = playlist ? 'Save' : 'Create';
-  return <View style={styles.page}>
+  return <View style={[styles.page, { backgroundColor: colors.surface }]}>
     <SmartPlaylistHeader title={playlist ? 'Edit smart playlist' : 'New smart playlist'} onClose={onClose}
       action={<Button label={editor.saving ? 'Saving…' : saveLabel} accessibilityLabel={editor.saving ? `${saveLabel}, saving` : saveLabel}
-        disabled={!editor.name.trim() || editor.saving} onPress={() => void editor.save()} />} />
+        disabled={!editor.name.trim() || editor.saving} onPress={() => void editor.save()} style={styles.save} />} />
     {/* Under the header, where it is seen whichever rule is on screen when Save is pressed. */}
     {problem ? <View style={[styles.problem, { backgroundColor: colors.errorContainer }]} accessibilityLiveRegion="polite">
       <Icon name="exclamationmark.circle" size={20} color={colors.onErrorContainer} />
@@ -138,11 +138,18 @@ function RuleCard({ title, condition, ratings, unfinished, notch, onChange, styl
   return <Card style={[style, unfinished && { borderWidth: 2, borderColor: colors.error }]} contentStyle={styles.card}>
     <View style={styles.cardHeader}>
       <Text variant="titleSmall" color={colors.onSurfaceVariant} accessibilityRole="header" style={styles.flex}>{title}</Text>
-      <IconButton icon="minus.circle" accessibilityLabel={`Remove rule, ${info.label}`} onPress={() => onChange(null)} />
+      <IconButton icon="trash" accessibilityLabel={`Remove rule, ${info.label}`} onPress={() => onChange(null)} />
     </View>
-    <DropdownField label="Field" value={condition.field} options={fieldOptions(ratings, condition.field)} notch={notch}
-      onChange={field => onChange(withField(condition, field))} />
-    {operators.length > 0 && <DropdownField label="Condition" value={condition.op} options={operators} notch={notch} onChange={op => set({ op })} />}
+    {/* What is compared and how, side by side as one line of the rule; the value under them. */}
+    <View style={styles.pair}>
+      <View style={styles.flex}>
+        <DropdownField label="Field" value={condition.field} options={fieldOptions(ratings, condition.field)} notch={notch}
+          onChange={field => onChange(withField(condition, field))} />
+      </View>
+      {operators.length > 0 && <View style={styles.flex}>
+        <DropdownField label="Condition" value={condition.op} options={operators} notch={notch} onChange={op => set({ op })} />
+      </View>}
+    </View>
     {info.kind === 'decade' ? <DropdownField label="Decade" value={condition.value} options={decadeOptions} notch={notch} onChange={value => set({ value })} />
       : info.kind === 'boolean' ? <DropdownField label="Value" value={condition.value} options={booleanOptions} notch={notch} onChange={value => set({ value })} />
         : <Field label={info.kind === 'date' && !dateCount ? 'Date (YYYY-MM-DD)' : `Value${unit}`} value={condition.value} notch={notch}
@@ -191,7 +198,7 @@ function DropdownField<T extends string>({ label, value, options, onChange, notc
       </Pressable>
       <View pointerEvents="none" style={styles.dropdownLabelSlot}>
         <Text variant="bodySmall" color={accent} numberOfLines={1}
-          style={[styles.dropdownLabel, { backgroundColor: notch ?? colors.surfaceContainerLow }]}>{label}</Text>
+          style={[styles.dropdownLabel, { backgroundColor: notch ?? colors.surface }]}>{label}</Text>
       </View>
     </MenuAnchor>
     <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)} matchAnchorWidth
@@ -211,7 +218,7 @@ function Field({ label, value, onChange, maxLength, numeric, multiline, supporti
   const box = useRef<ViewRef>(null);
   return <View ref={box} collapsable={false}>
     <TextField label={label} value={value} onChangeText={onChange} maxLength={maxLength} supportingText={error ?? supporting} error={Boolean(error)}
-      background={notch ?? colors.surfaceContainerLow}
+      background={notch ?? colors.surface}
       multiline={multiline} keyboardType={numeric ? 'decimal-pad' : 'default'} returnKeyType={multiline ? 'default' : 'done'} onFocus={() => reveal(box.current)} />
   </View>;
 }
@@ -308,11 +315,13 @@ const styles = StyleSheet.create({
   section: { gap: 16 },
   sectionHeader: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 },
   match: { gap: 8 },
-  card: { padding: 16, gap: 16 },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', marginTop: -8, marginRight: -12, marginBottom: -8 },
+  card: { padding: 16, gap: 12 },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', marginTop: -8, marginRight: -8, marginBottom: -6 },
+  pair: { flexDirection: 'row', gap: 8 },
+  save: { alignSelf: 'center' },
   unfinished: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   wrap: { flexWrap: 'wrap', rowGap: 8 },
-  dropdown: { minHeight: 56, borderRadius: shape.extraSmall, flexDirection: 'row', alignItems: 'center', gap: 8, paddingRight: 12, overflow: 'hidden' },
+  dropdown: { minHeight: 56, borderRadius: shape.extraSmall, flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 8, overflow: 'hidden' },
   dropdownLabelSlot: { position: 'absolute', left: 12, right: 12, top: -8, flexDirection: 'row' },
   dropdownLabel: { paddingHorizontal: 4 },
   visibility: { borderRadius: shape.large, overflow: 'hidden' },
