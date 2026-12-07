@@ -123,7 +123,9 @@ export function UploadsScreen() {
           icon={albums.isFetchNextPageError ? 'arrow.clockwise' : 'chevron.down'} disabled={albums.isFetchingNextPage}
           onPress={() => void albums.fetchNextPage()} />}
       </SettingsSection>
-        : <SettingsSection footer="You haven’t uploaded anything yet." />}
+        : <SettingsSection footer="Upload music with Add music in the web app. It shows up here, where you can delete it.">
+          <ListItem headline="Nothing uploaded yet" leading={{ icon: 'icloud.and.arrow.up' }} />
+        </SettingsSection>}
   </SettingsPage>;
 }
 
