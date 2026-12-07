@@ -6,11 +6,14 @@ import {
   AppBarTitle, ChoiceDialog, ListGroup, ListItem, LoadingIndicator, SectionHeader, Switch, Text, TopAppBar, gutter, useAppBarScroll,
   useKeyboardInset, useM3Colors, type ChoiceOption, type ListItemProps,
 } from '../material';
+import { sentenceCase } from '../dialogButtons';
 
 /**
  * Android's settings vocabulary, shared by Settings, Downloads, Your Uploads and Storage: a
  * full-screen page under a large top app bar, sections of grouped list items, switches for
  * booleans and a radio dialog for a choice, as Android's own settings and Google's apps have them.
+ * Labels and small print are put in sentence case (`sentenceCase`): the shared strings are
+ * written in Apple's title case for iOS.
  */
 
 /** A full-screen settings page: the large title collapsing into the bar as it scrolls, Back at the start. */
@@ -49,7 +52,7 @@ export function SettingsSection({ title, footer, error, children, style }: {
     {title ? <SectionHeader variant="list" title={title} /> : <View style={styles.untitled} />}
     {children ? <ListGroup style={styles.group}>{children}</ListGroup> : null}
     {error ? <Note error>{error}</Note> : null}
-    {footer ? <Note>{footer}</Note> : null}
+    {footer ? <Note>{sentenceCase(footer)}</Note> : null}
   </View>;
 }
 
@@ -64,34 +67,38 @@ type Segment = Pick<ListItemProps, 'segment'>;
 
 /**
  * A setting with a few values: its name, the current value under it, and a radio dialog to
- * change it. `note` goes at the top of the dialog, saying what the setting does.
+ * change it. `note` goes at the top of the dialog, saying what the setting does. `stops`: an
+ * ordered scale (a length of time), chosen on a slider with a stop at each value.
  */
-export function ChoiceItem<T extends string | number>({ headline, options, value, onChange, note, disabled, segment }: {
+export function ChoiceItem<T extends string | number>({ headline: label, options, value, onChange, note, disabled, segment, stops }: {
   headline: string;
   options: readonly ChoiceOption<T>[];
   value: T;
   onChange: (value: T) => void;
   note?: string;
   disabled?: boolean;
+  stops?: boolean;
 } & Segment) {
   const [open, setOpen] = useState(false);
-  const current = options.find(option => option.value === value)?.label ?? '';
+  const headline = sentenceCase(label);
+  const current = sentenceCase(options.find(option => option.value === value)?.label ?? '');
   return <>
     <ListItem headline={headline} headlineLines={0} supporting={current} segment={segment} disabled={disabled}
       accessibilityLabel={`${headline}, ${current}`} accessibilityHint="Opens the choices" onPress={() => setOpen(true)} />
-    <ChoiceDialog visible={open} title={headline} text={note} options={options} value={value} onChange={onChange} onDismiss={() => setOpen(false)} />
+    <ChoiceDialog visible={open} title={headline} text={note} options={options} value={value} onChange={onChange} onDismiss={() => setOpen(false)} stops={stops} />
   </>;
 }
 
 /** An on/off setting: the whole row toggles it, as the switch at its end does. */
-export function SwitchItem({ headline, supporting, value, onChange, disabled, segment }: {
+export function SwitchItem({ headline: label, supporting, value, onChange, disabled, segment }: {
   headline: string;
   supporting?: string | null;
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
 } & Segment) {
-  return <ListItem headline={headline} headlineLines={0} supporting={supporting} supportingLines={0} segment={segment} disabled={disabled}
+  const headline = sentenceCase(label);
+  return <ListItem headline={headline} headlineLines={0} supporting={supporting && sentenceCase(supporting)} supportingLines={0} segment={segment} disabled={disabled}
     accessibilityLabel={headline}
     trailing={<Switch value={value} disabled={disabled} onValueChange={onChange} accessibilityLabel={headline} />}
     onPress={disabled ? undefined : () => onChange(!value)} />;
