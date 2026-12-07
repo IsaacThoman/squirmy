@@ -82,11 +82,14 @@ final class NowPlayingLayoutUITests: XCTestCase {
   /// A lost device: the song's title stays, and the trouble line ("Kitchen disconnected", or
   /// "Kitchen lost" where that has no room) sits under it, whole on the screen.
   @MainActor func testLostDeviceKeepsTheTitle() throws {
-    let app = try playing(extra: ["SQUIRMY_LOST_OUTPUT": "Living Room TV"])
+    // Play here and Try again take the transport's place, so there is no play button to wait for.
+    let server = try XCTUnwrap(TestServer.configured)
+    let album = try server.albumId(titled: environment["SQUIRMY_LIBRARY_ALBUM"] ?? "Pale Fruit")
+    let app = launch(route: "now-playing", extra: ["SQUIRMY_INTENT": "play:album:\(album)", "SQUIRMY_LOST_OUTPUT": "Living Room TV"])
     let title = app.staticTexts["nowPlayingTitle"]
     let trouble = app.descendants(matching: .any)["playerTrouble"].firstMatch
+    XCTAssertTrue(app.buttons["lostPlayHere"].waitForExistence(timeout: 30), "Now Playing never offered Play here")
     XCTAssertTrue(waitUntil { title.exists && title.label != "Loading…" && trouble.exists }, "no trouble line")
-    XCTAssertTrue(app.buttons["lostPlayHere"].waitForExistence(timeout: 10))
     pause(1)
     XCTAssertGreaterThan(title.frame.height, 4, "the title is gone")
     XCTAssertGreaterThanOrEqual(trouble.frame.minY, title.frame.maxY - 2, "the trouble line is not under the title")
