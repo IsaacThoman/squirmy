@@ -139,15 +139,13 @@ final class FlowUITests: XCTestCase {
     }
   }
 
-  /// Playing Next from the menu: the toggles, a swipe, jumping to a song.
+  /// Playing Next, the page under the player: the toggles, a swipe, jumping to a song.
   @MainActor private func queueFlow() throws {
     let album = try server.longestAlbum()
     let app = launch(route: "now-playing", intent: "play:album:\(album)")
     _ = app.buttons["playPause"].waitForExistence(timeout: 30)
     pause(2)
-    openMore(app)
-    let queue = app.buttons["menu-queue"]
-    if queue.waitForExistence(timeout: 5) { queue.tap() }
+    app.swipeUp()
     XCTAssertTrue(app.buttons["queue-upNext-0"].waitForExistence(timeout: 20))
     pause(2)
     shot("queue")

@@ -71,10 +71,10 @@ final class SmokeUITests: XCTestCase {
     app.buttons["next"].press(forDuration: 2.5)
     XCTAssertTrue(waitUntil(5) { self.seconds(play.value as? String) >= before + 10 }, "scrub did not move: \(play.value ?? "")")
 
-    // The menu: the output, Up next, and the song's actions. The heart answers with a toast.
+    // The menu: the output, the song's frequent actions and More. The heart answers with a toast.
     tapMore(app)
     XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["menu-queue"].exists)
+    XCTAssertFalse(app.buttons["menu-queue"].exists, "Up next is on the menu's first screen as well as under the player")
     let heart = app.buttons["menu-heart"].firstMatch
     XCTAssertTrue(heart.waitForExistence(timeout: 5))
     let saving = heart.label.hasPrefix("Save")
@@ -88,11 +88,12 @@ final class SmokeUITests: XCTestCase {
     XCTAssertEqual(again.label.hasPrefix("Save"), !saving)
     again.tap()
 
-    // Up next is the page below Now Playing: the menu's entry closes the menu and turns the
-    // player to it; the playing song's row turns back.
+    // Up next is the page below Now Playing: the menu's More still offers it, closes the menu and
+    // turns the player to it; the playing song's row turns back.
     tapMore(app)
-    let queue = app.buttons["menu-queue"]
-    XCTAssertTrue(queue.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10))
+    let queue = app.rareMenuItem("queue")
+    XCTAssertTrue(queue.waitForExistence(timeout: 10), "no Up next under More")
     queue.tap()
     let current = app.buttons["queue-current"]
     XCTAssertTrue(waitUntil(10) { current.exists && current.isHittable }, "Up next did not open")

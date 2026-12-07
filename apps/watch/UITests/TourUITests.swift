@@ -59,10 +59,18 @@ final class TourUITests: XCTestCase {
       ensurePlaying(app)
       openMenu(app)
       shot("menu")
-      for page in 2...4 {
+      for page in 2...3 {
         XCUIDevice.shared.rotateDigitalCrown(delta: 0.45)
         pause(1)
         shot("menu-\(page)")
+      }
+      // The rare entries, a More away.
+      if app.openMenuMore() {
+        pause(1.5)
+        shot("menu-more")
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.45)
+        pause(1)
+        shot("menu-more-2")
       }
     }
     if wants("steps") {
@@ -328,7 +336,7 @@ final class TourUITests: XCTestCase {
 
   /// Scrolls the menu with the crown until the item sits clear of the toolbar and the screen's foot, then taps it.
   @MainActor private func tapMenuItem(_ app: XCUIApplication, _ id: String) -> Bool {
-    let item = app.buttons["menu-\(id)"].firstMatch
+    let item = app.rareMenuItem(id).firstMatch
     guard item.waitForExistence(timeout: 5) else { return false }
     let middle = app.frame.midY
     var turn = 0.0

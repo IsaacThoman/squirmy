@@ -106,7 +106,8 @@ final class BrowseUITests: XCTestCase {
     let more = app.buttons["pageMore"]
     XCTAssertTrue(more.waitForExistence(timeout: 30))
     more.tap()
-    let similar = app.buttons["menu-similar"]
+    // Similar songs is a rare entry: under More when the album's menu is long.
+    let similar = app.rareMenuItem("similar")
     XCTAssertTrue(find(app, similar, turns: 12), "no Similar songs in the album's menu")
     similar.tap()
     let title = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Similar to'")).firstMatch

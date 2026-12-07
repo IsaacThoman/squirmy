@@ -62,7 +62,14 @@ struct MenuItem: Identifiable {
   var short: (title: String, subtitle: String)?
   /// What VoiceOver calls it, when not its title.
   var spoken: String?
+  /// Seldom used: behind the menu's More when the menu is long (`MenuBuilder.items(for:on:)`).
+  var rare = false
   var action: Action
+}
+
+/// The screens of a long menu: the frequent actions, and the rest a More away.
+enum MenuScreen: Hashable {
+  case first, more
 }
 
 /**
@@ -79,7 +86,52 @@ struct MenuBuilder {
   /// for menus whose screen does not say.
   var pins: [String: Bool] = [:]
 
-  func items(for subject: MenuSubject) -> [MenuItem] {
+  /// A first screen longer than this puts its rare entries behind More, as Apple's watch apps nest.
+  static let firstScreenLimit = 8
+
+  /**
+   * The entries of one screen of the menu. A long menu keeps its frequent actions on the first
+   * screen and ends it with More, which opens the rare ones (Share, Block song, Similar songs, the
+   * sleep timer…); a short one shows everything at once.
+   */
+  func items(for subject: MenuSubject, on screen: MenuScreen = .first) -> [MenuItem] {
+    let all = allItems(for: subject)
+    let rare = all.filter(\.rare)
+    guard rare.count >= 2, all.count > Self.firstScreenLimit else { return screen == .first ? all : [] }
+    switch screen {
+    case .first:
+      var more = MenuItem(id: "more", title: "More", subtitle: Self.summary(of: rare), symbol: "ellipsis.circle", action: .step(.more(subject)))
+      more.startsGroup = true
+      return Self.keeping(all) { !$0.rare } + [more]
+    case .more:
+      var items = Self.keeping(all) { $0.rare }
+      if !items.isEmpty { items[0].startsGroup = false }
+      return items
+    }
+  }
+
+  /// The line under More: what it holds, as far as one line goes ("Start radio, share, block song").
+  private static func summary(of items: [MenuItem]) -> String {
+    let names = items.map(\.title)
+    guard let first = names.first else { return "" }
+    return ([first] + names.dropFirst().map { $0.prefix(1).lowercased() + $0.dropFirst() }).joined(separator: ", ")
+  }
+
+  /// The entries that pass, each group still starting where its first entry was left out.
+  private static func keeping(_ items: [MenuItem], _ keep: (MenuItem) -> Bool) -> [MenuItem] {
+    var kept: [MenuItem] = []
+    var gap = false
+    for var item in items {
+      gap = gap || item.startsGroup
+      guard keep(item) else { continue }
+      item.startsGroup = gap
+      gap = false
+      kept.append(item)
+    }
+    return kept
+  }
+
+  private func allItems(for subject: MenuSubject) -> [MenuItem] {
     switch subject {
     case .nowPlaying: nowPlayingItems()
     case .track(let track, let shownOn): trackItems(track, shownOn: shownOn, isCurrent: false)
@@ -91,14 +143,15 @@ struct MenuBuilder {
     }
   }
 
-  /// A list's menu in groups: playing it first, then the rest, then where to go.
+  /// A list's menu in groups: playing it first, then the rest, then where to go, then the rare ones.
   private func grouped(_ items: [MenuItem]) -> [MenuItem] {
     let playing: Set = ["play", "shuffle", "next", "last"]
     var items = items
     for index in items.indices.dropFirst() {
       let afterPlaying = playing.contains(items[index - 1].id) && !playing.contains(items[index].id)
       let firstPlace = items[index].id.hasPrefix("artist-") && !items[index - 1].id.hasPrefix("artist-")
-      if afterPlaying || firstPlace { items[index].startsGroup = true }
+      let firstRare = items[index].rare && !items[index - 1].rare
+      if afterPlaying || firstPlace || firstRare { items[index].startsGroup = true }
     }
     return items
   }
@@ -112,22 +165,33 @@ struct MenuBuilder {
     var items: [MenuItem] = []
     let output = output ?? (name: DeviceIdentity.localName, symbol: "applewatch")
     items.append(MenuItem(id: "output", title: app.playingNow ? "Playing on" : "Paused on", subtitle: output.name, symbol: output.symbol, spoken: "Playback device", action: .page(.devices)))
-    items.append(MenuItem(id: "queue", title: "Up next", symbol: "list.bullet", action: .page(.queue)))
     let current = app.snapshot.session.current.flatMap { app.summary(of: $0) }
     if let current, current.hasLyrics != false {
       items.append(MenuItem(id: "lyrics", title: "Lyrics", symbol: "quote.bubble", action: .page(.lyrics)))
     }
-    guard let current else { return items }
+    // Up next is the page under the player (a swipe up): here it is only a rare way there.
+    let queue = MenuItem(id: "queue", title: "Up next", symbol: "list.bullet", rare: true, action: .page(.queue))
+    guard let current else { return items + [queue] }
     var pin: MenuItem?
     // Songs are not pinned; the album they are on is, when it is in the Library.
     if let album = current.album, let pinned = pins[Self.pinKey(.album, album.id)], online {
-      pin = MenuItem(id: "pin", title: pinned ? "Unpin album" : "Pin album", subtitle: album.title, symbol: pinned ? "pin.slash" : "pin", action: .run {
+      pin = MenuItem(id: "pin", title: pinned ? "Unpin album" : "Pin album", subtitle: album.title, symbol: pinned ? "pin.slash" : "pin", rare: true, action: .run {
         if await app.setPinned(.album, album.id, !pinned) {
           app.notice = Notice(pinned ? "Unpinned" : "Pinned to the top", kind: .success, symbol: pinned ? "pin.slash" : "pin.fill")
         }
       })
     }
-    return items + trackItems(current, shownOn: MenuSubject.ShownOn(), isCurrent: true, pin: pin)
+    var song = trackItems(current, shownOn: MenuSubject.ShownOn(), isCurrent: true, pin: pin)
+    // Up next leads the rare ones, in a group of its own.
+    if let index = song.firstIndex(where: \.rare) {
+      var first = song[index]
+      first.startsGroup = true
+      song[index] = first
+      song.insert(queue, at: index)
+    } else {
+      song.append(queue)
+    }
+    return items + song
   }
 
   // MARK: Songs
@@ -167,19 +231,21 @@ struct MenuBuilder {
     // On Now Playing they join the first group; from a list, Play next and Add to queue lead it.
     if isCurrent { frequent += playlistAndDownload } else { more += playlistAndDownload }
     if available {
-      more.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", action: .run {
+      more.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", rare: true, action: .run {
         app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
         await app.startRadio(.track(track.id))
       }))
-      more.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.track, track.id)))))
+      more.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", rare: true, action: .open(.browse(.similarSongs(.track, track.id)))))
     }
     if isCurrent && app.snapshot.canSetSleepTimer {
-      more.append(MenuItem(id: "sleep", title: "Sleep timer", subtitle: app.sleepTimerText(), symbol: app.snapshot.session.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill", action: .step(.sleepTimer)))
+      // A running timer stays on the first screen, with the time it has left.
+      let running = app.snapshot.session.sleepTimer != nil
+      more.append(MenuItem(id: "sleep", title: "Sleep timer", subtitle: app.sleepTimerText(), symbol: running ? "moon.zzz.fill" : "moon.zzz", rare: !running, action: .step(.sleepTimer)))
     }
     if let pin { more.append(pin) }
     if online {
       let share = ShareRequest(kind: .track, id: track.id, albumId: track.album?.id, title: track.title, subtitle: track.artistCredit, artwork: track.album?.artwork)
-      more.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(share))))
+      more.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", rare: true, action: .step(.share(share))))
     }
     if let album = track.album, album.id != shownOn.albumId {
       places.append(MenuItem(id: "album", title: "Go to album", subtitle: album.title, symbol: "square.stack", action: .open(.album(album.id))))
@@ -189,7 +255,7 @@ struct MenuBuilder {
     }
     if online {
       let blocked = track.blocked
-      last.append(MenuItem(id: "block", title: blocked ? "Unblock song" : "Block song", symbol: "nosign", destructive: !blocked, action: .run {
+      last.append(MenuItem(id: "block", title: blocked ? "Unblock song" : "Block song", symbol: "nosign", destructive: !blocked, rare: true, action: .run {
         if await app.setBlocked(track, !blocked) {
           app.notice = Notice(blocked ? "Song unblocked" : "Song blocked", kind: .success, symbol: "nosign")
           Haptics.success()
@@ -277,15 +343,18 @@ struct MenuBuilder {
       items.append(MenuItem(id: "playlist", title: "Add to playlist", symbol: "text.badge.plus", action: .step(.addToPlaylist(.album(album.id)))))
     }
     if let item = downloadItem(.album, album.id, title: album.title) { items.append(item) }
-    if let item = pinItem(.album, album.id, pinned: pinned) { items.append(item) }
-    if online && !album.isFaded(app) {
-      items.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.album, album.id)))))
-    }
-    if online {
-      items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", action: .step(.share(ShareRequest(kind: .album, id: album.id, title: album.title, subtitle: album.artistCredit, artwork: album.artwork)))))
-    }
     for artist in album.artists {
       items.append(MenuItem(id: "artist-\(artist.id)", title: "Go to artist", subtitle: artist.name, symbol: "music.mic", action: .open(.artist(artist.id))))
+    }
+    if var item = pinItem(.album, album.id, pinned: pinned) {
+      item.rare = true
+      items.append(item)
+    }
+    if online && !album.isFaded(app) {
+      items.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", rare: true, action: .open(.browse(.similarSongs(.album, album.id)))))
+    }
+    if online {
+      items.append(MenuItem(id: "share", title: "Share", symbol: "square.and.arrow.up", rare: true, action: .step(.share(ShareRequest(kind: .album, id: album.id, title: album.title, subtitle: album.artistCredit, artwork: album.artwork)))))
     }
     return items
   }

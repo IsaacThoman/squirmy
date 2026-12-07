@@ -26,6 +26,8 @@ enum SheetRoot: Hashable {
 /// A step pushed inside a sheet: another menu, a page, or one of a menu's pickers.
 enum SheetStep: Hashable {
   case menu(MenuSubject)
+  /// A long menu's rare entries (its More).
+  case more(MenuSubject)
   case page(PlayerPage)
   case addToPlaylist(PlaylistSource)
   case sleepTimer

@@ -99,6 +99,7 @@ struct SheetStepView: View {
   var body: some View {
     switch step {
     case .menu(let subject): ActionMenuView(subject: subject)
+    case .more(let subject): ActionMenuView(subject: subject, screen: .more)
     case .page(let page): PlayerPageView(page: page)
     case .addToPlaylist(let source): AddToPlaylistView(source: source)
     case .sleepTimer: SleepTimerView()
@@ -192,6 +193,8 @@ extension AppModel {
  */
 struct ActionMenuView: View {
   let subject: MenuSubject
+  /// The first screen, or the rare entries behind its More.
+  var screen: MenuScreen = .first
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
   @State private var output = AudioOutput.shared
@@ -199,10 +202,12 @@ struct ActionMenuView: View {
 
   var body: some View {
     let builder = MenuBuilder(app: app, output: outputDescription, pins: pins)
-    let items = builder.items(for: subject)
+    let items = builder.items(for: subject, on: screen)
     ScrollView {
       VStack(spacing: 8) {
-        if let header = subject.header(app) {
+        if screen == .more {
+          ContentTitle("More")
+        } else if let header = subject.header(app) {
           MenuHeader(artwork: subject.artwork(app), title: header.title, subtitle: header.subtitle, circle: header.circle, symbol: header.symbol)
             .padding(.bottom, 4)
         }
@@ -215,7 +220,8 @@ struct ActionMenuView: View {
       .padding(.bottom, 8)
     }
     .scrollIndicators(.hidden)
-    .accessibilityIdentifier("actionMenu")
+    .modifier(MoreTitle(shown: screen == .more))
+    .accessibilityIdentifier(screen == .more ? "actionMenuMore" : "actionMenu")
     .animation(.easeOut(duration: 0.2), value: pins)
     .task {
       guard subject.looksUpPins else { return }
@@ -254,6 +260,15 @@ struct ActionMenuView: View {
     case .step(let step):
       navigator.push(step)
     }
+  }
+}
+
+/// The More screen's title by the clock (the first screen has the close button there).
+private struct MoreTitle: ViewModifier {
+  let shown: Bool
+
+  func body(content: Content) -> some View {
+    if shown { content.pageTitle("More") } else { content }
   }
 }
 

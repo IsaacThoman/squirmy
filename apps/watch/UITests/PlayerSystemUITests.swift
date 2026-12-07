@@ -80,11 +80,12 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(more.waitForExistence(timeout: 30))
     if !more.isHittable { app.tap() }
     more.tap()
-    let queue = app.buttons["menu-queue"]
-    XCTAssertTrue(queue.waitForExistence(timeout: 10), "no menu")
-    queue.swipeRight()
+    let heart = app.buttons["menu-heart"].firstMatch
+    XCTAssertTrue(heart.waitForExistence(timeout: 10), "no menu")
+    heart.swipeRight()
     RunLoop.current.run(until: Date().addingTimeInterval(2))
-    XCTAssertTrue(queue.exists && queue.isHittable, "a swipe to the right chose Up next")
+    XCTAssertTrue(heart.exists && heart.isHittable, "a swipe to the right chose Save to library")
+    XCTAssertFalse(app.descendants(matching: .any)["toast"].firstMatch.exists, "a swipe to the right chose Save to library")
     let output = app.buttons["menu-output"]
     output.tap()
     let watch = app.buttons["device-This Watch"]
@@ -124,6 +125,34 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(waitUntil(15) { app.staticTexts["nowPlayingTitle"].label == title }, "playing \(app.staticTexts["nowPlayingTitle"].label), not \(title)")
   }
 
+  /**
+   * The Now Playing menu's first screen holds the frequent actions and ends with More; the rare
+   * ones (Up next, which is the page under the player, Share, Block song…) are a step further.
+   */
+  @MainActor func testNowPlayingMenuNestsRareActions() throws {
+    let album = try firstAlbum()
+    let app = signedIn(route: "now-playing", intent: "play:album:\(album)")
+    let more = app.buttons["nowPlayingMore"].firstMatch
+    XCTAssertTrue(more.waitForExistence(timeout: 30))
+    if !more.isHittable { app.tap() }
+    more.tap()
+    XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10), "no menu")
+    XCTAssertTrue(waitUntil(10) { app.buttons["menu-more"].exists }, "no More")
+    let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu-'")).allElementsBoundByIndex.map(\.identifier)
+    XCTAssertLessThanOrEqual(first.count, 9, "\(first)")
+    for rare in ["menu-queue", "menu-share", "menu-block", "menu-similar", "menu-radio"] {
+      XCTAssertFalse(first.contains(rare), "\(rare) on the first screen: \(first)")
+    }
+    XCTAssertTrue(app.openMenuMore(), "More did not open")
+    XCTAssertTrue(app.buttons["menu-queue"].waitForExistence(timeout: 5), "no Up next under More")
+    for rare in ["menu-share", "menu-block"] {
+      XCTAssertTrue(app.buttons[rare].exists, "no \(rare) under More")
+    }
+    // Back to the first screen, then Up next from More turns the player to its page.
+    app.buttons["menu-queue"].tap()
+    XCTAssertTrue(waitUntil(10) { app.buttons["queue-current"].exists && app.buttons["queue-current"].isHittable }, "Up next did not open")
+  }
+
   /// The Now Playing menu pins the playing song's album when it is in the Library, and unpins it.
   @MainActor func testPinsThePlayingAlbum() throws {
     // In the demo library.
@@ -139,6 +168,8 @@ final class PlayerSystemUITests: XCTestCase {
       XCTAssertTrue(more.exists && more.isHittable, "the player rested under the toast")
       more.tap()
       XCTAssertTrue(app.buttons["menu-output"].waitForExistence(timeout: 10), "the tap after the toast did not open the menu")
+      // Pin is a rare entry, under the menu's More.
+      XCTAssertTrue(app.openMenuMore(), "no More on the Now Playing menu")
       // Short drags: the simulator turns the crown seconds late.
       // Clear of the close button and the clock, whose bar takes taps over it.
       for _ in 0..<12 where !(pin.exists && pin.isHittable && pin.frame.minY > 50 && pin.frame.maxY < app.frame.maxY - 20) {
