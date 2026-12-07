@@ -1,5 +1,5 @@
-import { useState, type ReactElement } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useState, type ComponentType, type ReactElement } from 'react';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArtworkSurface, createThemedStyles, radii, useColors } from './theme';
 import { Icon } from './ui';
@@ -8,6 +8,10 @@ import { Icon } from './ui';
 export type MenuChoice = { title: string; subtitle?: string; icon?: string; destructive?: boolean; onPress: () => void };
 
 type Menu = { title: string; message?: string; choices: readonly MenuChoice[] };
+
+// Android's is the Material sheet (src/material). Required only there: iOS never loads Compose.
+const MaterialMenuSheet: ComponentType<{ title: string; message?: string; entries: readonly MenuChoice[]; onClose: () => void }> | null =
+  Platform.OS === 'android' ? (require('./material/components/Menu') as typeof import('./material/components/Menu')).MenuSheet : null;
 
 /**
  * A menu of any length, as a sheet from the bottom of the screen, for the platforms without
@@ -20,7 +24,9 @@ export function useMenuSheet(): { open: (title: string, choices: readonly MenuCh
   return {
     open: (title, choices, message) => setMenu({ title, message, choices }),
     // A sheet of its own, in the app's colours even when opened from over a cover's backdrop.
-    sheet: menu && <ArtworkSurface on={false}><MenuSheet {...menu} onClose={() => setMenu(null)} /></ArtworkSurface>,
+    sheet: menu && (MaterialMenuSheet
+      ? <MaterialMenuSheet title={menu.title} message={menu.message} entries={menu.choices} onClose={() => setMenu(null)} />
+      : <ArtworkSurface on={false}><MenuSheet {...menu} onClose={() => setMenu(null)} /></ArtworkSurface>),
   };
 }
 
