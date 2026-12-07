@@ -143,13 +143,13 @@ export function isPlayable(track: Pick<TrackSummary, 'availability'>): boolean {
   return track.availability !== 'none';
 }
 
-/** The seed a track is queued with. On-demand tracks start out preparing. */
-export function seedOf(track: TrackSummary, blocked = false): QueueSeed {
+/** The seed a track is queued with. On-demand tracks (or ones needing a picked format) start out preparing. */
+export function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSeed {
   return {
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: track.availability === 'on_demand' ? 'preparing' : 'ready',
+    state: prepare || track.availability === 'on_demand' ? 'preparing' : 'ready',
     ...(blocked ? { blocked: true } : {}),
   };
 }
@@ -167,6 +167,7 @@ export function playableSeeds(
   start = 0,
   playable: (track: TrackSummary) => boolean = isPlayable,
   keepBlocked?: (track: TrackSummary) => boolean,
+  prepare = false,
 ): { seeds: QueueSeed[]; startIndex: number } {
   const seeds: QueueSeed[] = [];
   let startIndex = -1;
@@ -179,7 +180,7 @@ export function playableSeeds(
       hasUnblocked = true;
       if (startIndex < 0 && index >= start) startIndex = seeds.length;
     }
-    seeds.push(seedOf(track, blocked));
+    seeds.push(seedOf(track, blocked, prepare));
   });
   if (!hasUnblocked) return { seeds: [], startIndex: 0 };
   if (startIndex < 0) startIndex = Math.max(0, seeds.findIndex(seed => !seed.blocked));
