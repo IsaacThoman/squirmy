@@ -108,6 +108,18 @@ public struct PlaybackContext: Codable, Sendable, Hashable {
   public static func mix(_ mix: MixSummary) -> PlaybackContext { .init(type: .mix, id: mix.id, title: mix.name) }
   public static let liked = PlaybackContext(type: .liked, id: nil, title: "Liked Songs")
   public static func search(_ query: String) -> PlaybackContext { .init(type: .search, id: nil, title: query) }
+
+  /**
+   * Whether the list a song's row is in is another one than the session plays from, compared by
+   * type and id (client-core's `isOtherContext`): the row of the song playing there starts that
+   * list, and "Continue from here" moves the session onto it, rather than the row pausing what
+   * plays. A list without a context is never another one.
+   */
+  public static func isOther(_ list: PlaybackContext?, than session: PlaybackContext?) -> Bool {
+    guard let list else { return false }
+    guard let session else { return true }
+    return list.type != session.type || list.id != session.id
+  }
 }
 
 public enum SleepTimer: Codable, Sendable, Hashable {

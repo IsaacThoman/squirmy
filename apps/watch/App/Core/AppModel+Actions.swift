@@ -217,16 +217,17 @@ extension AppModel {
   @discardableResult
   func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool) async -> Bool {
     guard let api else { return false }
-    if type == .track { tracks?.setLiked(id, liked) }
+    let key = "\(type.rawValue):\(id)"
+    let before = likeChanges[key]
+    if type == .track { tracks?.setLiked(id, liked) } else { likeChanges[key] = liked }
     do {
       if liked { _ = try await api.call(.like(type, id)) } else { _ = try await api.call(.unlike(type, id)) }
-      if type != .track { likeChanges["\(type.rawValue):\(id)"] = liked }
       await cache?.invalidate(prefixes: ["/me/likes/\(type.rawValue)", "/library/", "/home"] + cachePrefixes(forEntity: type.rawValue, id: id))
       if liked { Haptics.success() }
       if type == .track, downloads.isDownloaded(.liked, likedSongsId) { Task { await downloads.sync(force: true) } }
       return true
     } catch {
-      if type == .track { tracks?.setLiked(id, !liked) }
+      if type == .track { tracks?.setLiked(id, !liked) } else { likeChanges[key] = before }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
       return false
@@ -359,10 +360,17 @@ extension AppModel {
 
   // MARK: Downloads
 
-  func download(_ kind: DownloadKind, _ id: String, title: String? = nil) async {
+  /// `announce: false` where the page shows the download's progress itself (an album's header).
+  func download(_ kind: DownloadKind, _ id: String, title: String? = nil, announce: Bool = true) async {
     do {
       try await downloads.add(kind, id, title: title)
-      notice = Notice("Downloading", kind: .success)
+      if announce, !downloads.showsProgressOnItsPage(kind, id) { notice = Notice("Downloading", kind: .success) }
+    } catch let wontFit as DownloadWontFit {
+      notice = Notice(
+        "Needs \(formatBytes(wontFit.needed)), \(formatBytes(max(0, wontFit.free))) free", kind: .error, symbol: "externaldrive.badge.exclamationmark",
+        action: Notice.Action(title: "Free up space") { [weak self] in self?.route = .downloads }
+      )
+      Haptics.failure()
     } catch {
       guard error.asAPIError != .cancelled else { return }
       notice = Notice(error.asAPIError.userMessage, kind: .error)

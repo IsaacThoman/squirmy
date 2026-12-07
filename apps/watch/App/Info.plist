@@ -30,5 +30,9 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Squirmy connects to your music server on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_squirmy._tcp</string>
+	</array>
 </dict>
 </plist>

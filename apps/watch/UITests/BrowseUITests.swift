@@ -51,7 +51,7 @@ final class BrowseUITests: XCTestCase {
     pause(app)
   }
 
-  /// A search typed into the field shows Top Results and each kind; See All lists every song; a song plays from there.
+  /// A search typed into the field shows Top results and each kind; See all lists every song; a song plays from there.
   @MainActor func testSearchesAndPlaysASong() throws {
     let query = environment["SQUIRMY_SEARCH"] ?? "Pale"
     let app = try signedIn(route: "search")
@@ -138,7 +138,7 @@ final class BrowseUITests: XCTestCase {
     let list = try signedIn(route: "artist/\(artist)/similar", text: "UICTContentSizeCategoryAccessibilityL")
     let heading = list.staticTexts["contentTitle"]
     XCTAssertTrue(heading.waitForExistence(timeout: 30), "no title in the list")
-    XCTAssertEqual(heading.label, "Similar Artists")
+    XCTAssertEqual(heading.label, "Similar artists")
     XCTAssertLessThanOrEqual(heading.frame.maxX, list.frame.maxX + 1)
 
     let album = try signedIn(route: "album/\(try downloadAlbum())", text: "UICTContentSizeCategoryAccessibilityL")

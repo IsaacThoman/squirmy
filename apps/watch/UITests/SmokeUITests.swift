@@ -217,7 +217,7 @@ final class SmokeUITests: XCTestCase {
     signOut.tap()
     // It asks first; the dialog's buttons go by their names on watchOS.
     XCTAssertTrue(app.staticTexts["Sign out of Squirmy?"].waitForExistence(timeout: 5))
-    let confirm = app.buttons.matching(NSPredicate(format: "label == 'Sign Out' AND identifier != 'signOut'")).firstMatch
+    let confirm = app.buttons.matching(NSPredicate(format: "label == 'Sign out' AND identifier != 'signOut'")).firstMatch
     XCTAssertTrue(confirm.waitForExistence(timeout: 5))
     confirm.tap()
     XCTAssertTrue(app.buttons["signInWithCode"].waitForExistence(timeout: 15))

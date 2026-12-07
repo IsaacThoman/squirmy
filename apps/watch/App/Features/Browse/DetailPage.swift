@@ -70,6 +70,8 @@ struct HeroPage<Art: View>: View {
   var playLabel = "Play"
   var playSymbol = "play.fill"
   var canPlay = true
+  /// What this page downloads as: while it downloads, its progress takes the subtitle's place, so a toast never has to cover the title.
+  var download: (kind: DownloadKind, id: String)?
   let play: () -> Void
   let menu: MenuSubject?
   @ViewBuilder var art: () -> Art
@@ -78,6 +80,7 @@ struct HeroPage<Art: View>: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// A toast at the foot: it takes the bottom row's place while it shows, so it never lies over the title.
   @Environment(\.toastInset) private var toastInset
+  @Environment(AppModel.self) private var app
   /// The cover grows into place as the page arrives (watchOS pushes slide; this is the zoom's
   /// feel without replacing the system's navigation).
   @State private var arrived = false
@@ -91,9 +94,19 @@ struct HeroPage<Art: View>: View {
       if typeSize >= .xxxLarge { stacked } else { cornered }
     }
     .onAppear {
+      if let download { app.downloads.pageShowsProgress(download.kind, download.id, visible: true) }
       guard !arrived else { return }
       withAnimation(.spring(response: 0.55, dampingFraction: 0.8).delay(0.05)) { arrived = true }
     }
+    .onDisappear {
+      if let download { app.downloads.pageShowsProgress(download.kind, download.id, visible: false) }
+    }
+  }
+
+  /// For VoiceOver: how the download goes, while it does.
+  private var downloadSpoken: String? {
+    guard let download, let progress = app.downloads.progress(download.kind, download.id), progress.state != .done else { return nil }
+    return DownloadStatusLine.spoken(progress, pause: app.downloads.pausedReason)
   }
 
   private var cornered: some View {
@@ -160,17 +173,13 @@ struct HeroPage<Art: View>: View {
             Text(explicit ? "\(title) \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))" : "\(title)")
               .font(.headline)
               .foregroundStyle(.white)
-            if let subtitle, !subtitle.isEmpty {
-              Text(subtitle)
-                .font(.footnote)
-                .foregroundStyle(palette?.tint ?? Theme.secondary)
-            }
+            HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .footnote)
           }
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
           .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { textHeight = $0 }
           .accessibilityElement(children: .combine)
-          .accessibilityLabel([title, explicit ? "Explicit" : nil, subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+          .accessibilityLabel([title, explicit ? "Explicit" : nil, subtitle, downloadSpoken].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
           .accessibilityAddTraits(.isHeader)
           .accessibilitySortPriority(1)
         }
@@ -194,12 +203,7 @@ struct HeroPage<Art: View>: View {
         MarqueeText(text: title, explicit: explicit)
           .font(.system(.footnote, weight: .bold))
           .foregroundStyle(.white)
-        if let subtitle, !subtitle.isEmpty {
-          Text(subtitle)
-            .font(.caption2)
-            .foregroundStyle(palette?.tint ?? Theme.secondary)
-            .lineLimit(1)
-        }
+        HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .caption2)
       }
       .frame(maxWidth: .infinity)
       .accessibilityElement(children: .combine)
@@ -278,5 +282,66 @@ struct DetailsFooter: View {
     .padding(.vertical, 6)
     .listRowBackground(Color.clear)
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// The line under a page's title: the subtitle, or while the page downloads how far it is ("3 of 12"),
+/// that it waits (for Wi-Fi, a connection or room) or that it failed. Done, the subtitle keeps a small download glyph.
+private struct HeroSubtitle: View {
+  let text: String?
+  let download: (kind: DownloadKind, id: String)?
+  let tint: Color
+  let font: Font
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    if let download, let progress = app.downloads.progress(download.kind, download.id), progress.state != .done {
+      HStack(spacing: 4) {
+        DownloadGlyph(state: DownloadState(progress), color: tint, size: 10)
+        Text(DownloadStatusLine.short(progress, pause: app.downloads.pausedReason))
+          .font(font.weight(.semibold))
+          .foregroundStyle(progress.state == .failed ? Theme.danger : Theme.accent)
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+      }
+      .accessibilityIdentifier("heroDownload")
+    } else if let text, !text.isEmpty {
+      HStack(spacing: 3) {
+        Text(text).font(font).foregroundStyle(tint).lineLimit(1)
+        if let download, app.downloads.progress(download.kind, download.id)?.state == .done {
+          Image(systemName: "arrow.down.circle.fill").font(font).foregroundStyle(tint.opacity(0.8)).accessibilityHidden(true)
+        }
+      }
+    }
+  }
+}
+
+/// How a page's download goes, in few words (a header's line) and spoken.
+enum DownloadStatusLine {
+  static func short(_ progress: CollectionProgress, pause: DownloadPauseReason?) -> String {
+    switch progress.state {
+    case .failed: "Failed"
+    case .done: "Downloaded"
+    case .queued, .downloading:
+      if let pause { pause == .offline ? "Waiting" : pause == .cellular ? "Wi-Fi needed" : "No room" }
+      else if progress.total == 0 { "Getting ready…" }
+      else { "\(progress.done) of \(progress.total)" }
+    }
+  }
+
+  static func spoken(_ progress: CollectionProgress, pause: DownloadPauseReason?) -> String {
+    switch progress.state {
+    case .failed: "Download failed"
+    case .done: "Downloaded"
+    case .queued, .downloading:
+      if let pause {
+        switch pause {
+        case .offline: "Download waiting for a connection"
+        case .cellular: "Download waiting for Wi-Fi"
+        case .storage: "Download paused, not enough room"
+        }
+      } else if progress.total == 0 { "Getting ready to download" }
+      else { "Downloading \(progress.done) of \(plural(progress.total, "song"))" }
+    }
   }
 }

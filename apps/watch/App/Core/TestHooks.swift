@@ -13,6 +13,8 @@
    * - `SQUIRMY_PHONE=sign-in` signs in through the paired iPhone, if signed out;
    *   `SQUIRMY_PHONE=wake` wakes it and moves playback there.
    * - `SQUIRMY_FOREGROUND_DOWNLOADS=1` runs downloads in-process (see `DownloadService`).
+   * - `SQUIRMY_HOLD_DOWNLOADS=1` keeps songs waiting as if for Wi-Fi, so a download's progress stays on screen;
+   *   `SQUIRMY_FREE_BYTES=<n>` is the free space the watch reports.
    * - `SQUIRMY_SHOW_VOLUME=1` keeps Now Playing's crown volume indicator up, and
    *   `SQUIRMY_ALWAYS_ON=1` draws Now Playing as Always On does (luminance reduced), for screenshots.
    * - `SQUIRMY_INTENT=<name>` runs a Siri intent once online (see `AppModel.runTestIntent`).

@@ -112,6 +112,16 @@ struct QRMatrixTests {
     #expect(lyrics.lineIndex(at: 3999) == 1)
     #expect(lyrics.lineIndex(at: 60_000) == 2)
   }
+
+  @Test func namesTheNewestOfAnArtistsOwnReleasesTheLatest() throws {
+    func album(_ id: String, _ year: Int) -> String { #"{"id":"\#(id)","title":"\#(id)","year":\#(year),"type":"album","availability":"full","trackCount":1,"ownedTrackCount":1}"# }
+    func section(_ key: String, _ albums: [String]) -> String { #"{"key":"\#(key)","title":"\#(key)","total":\#(albums.count),"items":[\#(albums.joined(separator: ","))]}"# }
+    // A single and an album of the same year: the first the server lists. Appears on never counts.
+    let json = #"{"id":"a","name":"A","genres":[],"topTracks":[],"similar":[],"releaseCount":3,"ownedReleaseCount":3,"inLibrary":true,"blocked":false,"liked":false,"radio":false,"sections":["#
+      + [section("single", [album("s26", 2026)]), section("album", [album("a26", 2026), album("a20", 2020)]), section("appears_on", [album("x27", 2027)])].joined(separator: ",") + "]}"
+    let artist = try JSONDecoder().decode(ArtistDetail.self, from: Data(json.utf8))
+    #expect(artist.latestRelease?.id == "s26")
+  }
 }
 
 @Suite("search results")

@@ -349,9 +349,14 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
     detailPending = try c.decodeIfPresent(Bool.self, forKey: .detailPending)
   }
 
-  /// The newest release the artist leads, for "Latest Release".
+  /// The newest release the artist leads, for "Latest release": by year, and where years tie the
+  /// one the server lists first (its sections list newest first).
   public var latestRelease: AlbumSummary? {
-    sections.filter { $0.key != .appearsOn }.flatMap(\.items).max { ($0.year ?? 0) < ($1.year ?? 0) }
+    var latest: AlbumSummary?
+    for album in sections.filter({ $0.key != .appearsOn }).flatMap(\.items) where (album.year ?? 0) > (latest?.year ?? -1) {
+      latest = album
+    }
+    return latest
   }
 
   public var summary: ArtistSummary {

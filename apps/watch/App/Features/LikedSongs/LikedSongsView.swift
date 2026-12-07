@@ -15,7 +15,7 @@ struct LikedSongsView: View {
         DetailPager(palette: .brand) {
           HeroPage(
             title: "Liked Songs", subtitle: subtitle, palette: .brand, canPlay: liked.items.contains(where: app.canPlay),
-            play: { app.play(liked.items, context: .liked) }, menu: .liked()
+            download: (.liked, likedSongsId), play: { app.play(liked.items, context: .liked) }, menu: .liked()
           ) {
             LikedSongsTile(cornerRadius: 0)
           }

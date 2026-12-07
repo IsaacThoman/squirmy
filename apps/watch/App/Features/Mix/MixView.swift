@@ -40,7 +40,8 @@ struct MixView: View {
         DetailPager(palette: palette) {
           HeroPage(
             title: summary.name, subtitle: summary.description.isEmpty ? "Mix" : summary.description, palette: palette,
-            canPlay: value.tracks.contains(where: app.canPlay), play: { app.play(value.tracks, context: context) }, menu: .mix(summary)
+            canPlay: value.tracks.contains(where: app.canPlay), download: (.mix, summary.id),
+            play: { app.play(value.tracks, context: context) }, menu: .mix(summary)
           ) {
             MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0, symbol: "sparkles")
           }
@@ -101,12 +102,12 @@ struct SimilarSongsSection: View {
         if let value = mix.value {
           let context = PlaybackContext.mix(value.summary)
           ForEach(Array(value.tracks.prefix(3).enumerated()), id: \.element.id) { index, track in
-            Button { app.play(value.tracks, from: index, context: context) } label: { SongRow(track: track) }
-              .actionMenu(.track(track))
+            Button { app.tapSong(value.tracks, at: index, context: context) } label: { SongRow(track: track) }
+              .actionMenu(.track(track, in: value.tracks, at: index, context: context))
               .accessibilityIdentifier("similar-\(index)")
           }
           if value.tracks.count > 3 {
-            SeeAllLink(route: .browse(.similarSongs(seed, id)), subject: "Similar Songs")
+            SeeAllLink(route: .browse(.similarSongs(seed, id)), subject: "Similar songs")
               .accessibilityIdentifier("seeAll-similar")
               .seeAllRow()
           }
@@ -117,7 +118,7 @@ struct SimilarSongsSection: View {
             .task { await mix.load(app, source.endpoint, maxAge: 600) }
         }
       } header: {
-        BrowseHeader(title: "Similar Songs")
+        BrowseHeader(title: "Similar songs")
       }
     }
   }

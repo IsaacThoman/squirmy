@@ -1,0 +1,79 @@
+import Foundation
+import Network
+import Observation
+
+/**
+ * The Squirmy servers on the local network, found through Bonjour (`_squirmy._tcp`, which a
+ * server advertises when `SQUIRMY_LAN_DISCOVERY` is on; the Apple TV app finds servers the same
+ * way). The manual sign-in lists them, so the address is a tap and not wrist typing. A server
+ * that does not advertise is never listed: the iPhone's server and the last ones used stand in.
+ *
+ * `NetServiceBrowser` is not on watchOS, so this browses with Network.framework. The server names
+ * its service `Living Room (machine:3000)`, which already says where it is: the address comes from
+ * that name, with no resolving connection to open.
+ */
+@MainActor
+@Observable
+final class ServerDiscovery {
+  struct Found: Identifiable, Hashable {
+    /// The Bonjour service's name.
+    var id: String
+    /// What the server calls itself.
+    var name: String
+    var url: URL
+  }
+
+  private(set) var servers: [Found] = []
+
+  @ObservationIgnored private var browser: NWBrowser?
+
+  func start() {
+    guard browser == nil else { return }
+    let browser = NWBrowser(for: .bonjour(type: "_squirmy._tcp", domain: "local."), using: .tcp)
+    browser.browseResultsChangedHandler = { [weak self] results, _ in
+      let names = results.compactMap { result -> String? in
+        if case let .service(name, _, _, _) = result.endpoint { return name }
+        return nil
+      }
+      Task { @MainActor in self?.found(names) }
+    }
+    browser.start(queue: .main)
+    self.browser = browser
+  }
+
+  func stop() {
+    browser?.cancel()
+    browser = nil
+    servers = []
+  }
+
+  func found(_ names: [String]) {
+    servers = Array(Set(names)).compactMap { name in
+      Self.url(service: name).map { Found(id: name, name: Self.displayName(name), url: $0) }
+    }
+    .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    .prefix(8)
+    .map { $0 }
+  }
+
+  /// "Living Room (machine:3000)" is the service's name; the server's own name is what comes before the machine.
+  static func displayName(_ service: String) -> String {
+    guard service.hasSuffix(")"), let open = service.range(of: " (", options: .backwards) else { return service }
+    return String(service[..<open.lowerBound])
+  }
+
+  /// `http://machine.local:3000` for a service named `Name (machine:3000)`. The server cuts the machine
+  /// at 24 characters in the name, so a name that long may not be the whole host and is not trusted.
+  static func url(service: String) -> URL? {
+    guard service.hasSuffix(")"), let open = service.range(of: " (", options: .backwards) else { return nil }
+    let tail = service[open.upperBound...].dropLast()
+    guard let colon = tail.lastIndex(of: ":"), let port = Int(tail[tail.index(after: colon)...]), (1...65535).contains(port) else { return nil }
+    let machine = String(tail[..<colon])
+    guard !machine.isEmpty, machine.count < 24, machine.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return nil }
+    var components = URLComponents()
+    components.scheme = "http"
+    components.host = "\(machine).local"
+    components.port = port
+    return components.url
+  }
+}

@@ -335,7 +335,7 @@ final class PlayerSystemUITests: XCTestCase {
     signOut.tap()
     // The dialog's buttons go by their names on watchOS.
     XCTAssertTrue(app.staticTexts["Sign out of Squirmy?"].waitForExistence(timeout: 5), "signing out did not ask first")
-    let confirm = app.buttons.matching(NSPredicate(format: "label == 'Sign Out' AND identifier != 'signOut'")).firstMatch
+    let confirm = app.buttons.matching(NSPredicate(format: "label == 'Sign out' AND identifier != 'signOut'")).firstMatch
     XCTAssertTrue(confirm.waitForExistence(timeout: 5))
     confirm.tap()
     XCTAssertTrue(app.buttons["signInWithCode"].waitForExistence(timeout: 15), "not signed out")
@@ -350,7 +350,7 @@ final class PlayerSystemUITests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["SQUIRMY_RESET": "1"]
     // The server field remembers the last address; the argument domain fills it.
-    app.launchArguments = ["-onboarding.server", server]
+    app.launchArguments = ["-onboarding.servers", "(\"\(server)\")"]
     app.launch()
     let useCode = app.buttons["signInWithCode"]
     XCTAssertTrue(useCode.waitForExistence(timeout: 30))

@@ -39,7 +39,8 @@ struct DownloadButton: View {
       switch state {
       case .none:
         PageActionButton(symbol: "arrow.down", label: "Download \(title)") {
-          Task { await app.download(kind, id, title: title) }
+          // The page's header shows how it goes; a toast would cover its title.
+          Task { await app.download(kind, id, title: title, announce: false) }
         }
         .disabled(app.isOffline)
         .accessibilityIdentifier("download")
@@ -62,7 +63,7 @@ struct DownloadButton: View {
       }
     }
     .confirmationDialog("Remove “\(title)” from this watch?", isPresented: $confirmRemove, titleVisibility: .visible) {
-      Button("Remove Download", role: .destructive) {
+      Button("Remove download", role: .destructive) {
         app.removeDownload(kind, id)
         app.notice = Notice("Removed from this watch", kind: .success, symbol: "trash")
       }
@@ -105,7 +106,13 @@ struct DownloadStatusRow: View {
     case .done: "Downloaded"
     case .failed: "Download failed"
     case .queued, .downloading:
-      if let reason = app.downloads.pausedReason { reason == .offline ? "Waiting for a connection" : "Waiting for Wi-Fi" }
+      if let reason = app.downloads.pausedReason {
+        switch reason {
+        case .offline: "Waiting for a connection"
+        case .cellular: "Waiting for Wi-Fi"
+        case .storage: "Not enough room"
+        }
+      }
       else if progress.total == 0 { "Getting ready…" }
       else { "Downloading \(progress.done) of \(progress.total)" }
     }

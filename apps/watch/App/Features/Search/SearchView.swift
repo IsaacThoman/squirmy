@@ -1,8 +1,9 @@
 import SwiftUI
 
 /**
- * Search: the system's field (keyboard, dictation, Scribble), recent searches, then Top
- * Results and each kind (songs, artists, albums, playlists) with See All. It searches
+ * Search: the system's field (keyboard, dictation, Scribble) with what was opened lately and a
+ * few suggestions under it, no keyboard first; then Top results and each kind (songs, artists,
+ * albums, playlists) with See all. It searches
  * everything on the server and the online catalog, as the iPhone app does, or only the
  * library (the scope under the field); music that cannot play shows gray and still opens, and
  * a catalog that could not answer says so. Once results show, the large title and the field
@@ -16,18 +17,21 @@ struct SearchView: View {
   /// The text the results are for; empty shows recent searches.
   @State private var searched = ""
   @State private var results = Loader<SearchResponse>()
+  /// What the library holds lately, for the suggestions before anything is typed.
+  @State private var suggested = Loader<Page<LibraryItem>>()
   @AppStorage("searchScope") private var scope: SearchScope = .all
 
   var body: some View {
     ScrollViewReader { proxy in
       List {
         if searched.isEmpty {
-          RecentSearches { pick($0) }
+          SearchHome(suggested: suggested)
         } else {
           if !app.isOffline {
             SearchScopePicker(scope: $scope)
               .listRowBackground(Color.clear)
-              .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
+              .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+              .padding(.bottom, -4)
               .id(Self.resultsTop)
           }
           if results.value == nil, app.isOffline || results.error?.isConnectivity == true {
@@ -69,9 +73,12 @@ struct SearchView: View {
       try? await Task.sleep(for: .milliseconds(250))
       guard !Task.isCancelled else { return }
       searched = text
-      app.settings.rememberSearch(text)
       results = Loader()
       await run()
+    }
+    .task {
+      RecentResults.shared.load(for: app.account)
+      await suggested.load(app, LibraryView.endpoint)
     }
     .onChange(of: scope) { _, _ in
       Haptics.tap()
@@ -84,11 +91,6 @@ struct SearchView: View {
   }
 
   private static let resultsTop = "results-top"
-
-  private func pick(_ text: String) {
-    Haptics.tap()
-    query = text
-  }
 
   private func run(refresh: Bool = false) async {
     let text = searched
@@ -122,22 +124,22 @@ enum SearchScope: String, CaseIterable, Hashable {
   }
 }
 
-/// All or Library: two wide pills under the field, the chosen one filled light.
+/// All or Library: two small pills under the field (so three results fit under them on the first screen), the chosen one filled light.
 private struct SearchScopePicker: View {
   @Binding var scope: SearchScope
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: 5) {
       ForEach(SearchScope.allCases, id: \.self) { option in
         let on = option == scope
         Button { scope = option } label: {
           Text(option.title)
-            .font(.footnote.weight(.semibold))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(on ? Theme.onAccent : Theme.text)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-            .frame(maxWidth: .infinity, minHeight: 28)
+            .frame(maxWidth: .infinity, minHeight: 24)
             .background(on ? Theme.accent : Theme.surface, in: Capsule())
             .contentShape(Capsule())
         }
@@ -151,35 +153,65 @@ private struct SearchScopePicker: View {
   }
 }
 
-/// What was searched lately, newest first, with Clear.
-private struct RecentSearches: View {
-  let pick: (String) -> Void
-  @Environment(AppModel.self) private var app
+/**
+ * What Search shows before anything is typed, as the iPhone's does: what the wearer opened
+ * lately (with Clear), then a few songs, albums and artists from the library to start from.
+ * Everything is a tap away; the keyboard is only for what is not here.
+ */
+private struct SearchHome: View {
+  let suggested: Loader<Page<LibraryItem>>
+
+  private var recents: RecentResults { .shared }
 
   var body: some View {
-    let recents = app.settings.recentSearches
-    if recents.isEmpty {
-      EmptyStateView(
-        title: "Search Squirmy", message: "Find songs, artists, albums and playlists on your server.", symbol: "magnifyingglass"
-      )
-      .listRowBackground(Color.clear)
-    } else {
-      Section {
-        ForEach(recents, id: \.self) { recent in
-          Button { pick(recent) } label: {
-            Label { Text(recent).lineLimit(2) } icon: { Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.secondary) }
+    let recent = recents.items
+    let known = Set(recent.map(\.key))
+    let suggestions = (suggested.value?.items ?? []).compactMap(\.searchResult).filter { !known.contains($0.key) }.prefix(recent.isEmpty ? 5 : 3)
+    Group {
+      if !recent.isEmpty {
+        Section {
+          ForEach(Array(recent.prefix(5).enumerated()), id: \.element.key) { offset, result in
+            SearchResultRow(result: result, songs: [], query: "", remembers: false)
+              .accessibilityIdentifier("recent-\(offset)")
           }
-          .accessibilityHint("Searches again")
-        }
-        Button(role: .destructive) {
-          withAnimation { app.settings.recentSearches = [] }
-          Haptics.tap()
-        } label: {
-          Text("Clear Recent Searches").font(.footnote.weight(.semibold)).frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.glass)
+          Button(role: .destructive) {
+            withAnimation { recents.clear() }
+            Haptics.tap()
+          } label: {
+            Text("Clear").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, minHeight: 24)
+          }
+          .buttonStyle(.plain)
+          .listRowBackground(Color.clear)
+          .accessibilityLabel("Clear recently viewed")
+          .accessibilityIdentifier("clearRecents")
+        } header: { BrowseHeader(title: "Recently viewed", compact: true) }
+      }
+      if !suggestions.isEmpty {
+        Section {
+          ForEach(Array(suggestions.enumerated()), id: \.element.key) { offset, result in
+            SearchResultRow(result: result, songs: [], query: "")
+              .accessibilityIdentifier("suggested-\(offset)")
+          }
+        } header: { BrowseHeader(title: "Suggested", compact: true) }
+      }
+      if recent.isEmpty && suggestions.isEmpty && suggested.value != nil || suggested.error != nil && recent.isEmpty {
+        EmptyStateView(
+          title: "Search Squirmy", message: "Find songs, artists, albums and playlists on your server.", symbol: "magnifyingglass"
+        )
         .listRowBackground(Color.clear)
-      } header: { BrowseHeader(title: "Recent Searches") }
+      }
+    }
+  }
+}
+
+extension LibraryItem {
+  /// The library item as a Search result (Liked Songs is not one).
+  var searchResult: SearchResult? {
+    switch self {
+    case .album(let album, _, _): .album(album)
+    case .artist(let artist, _, _): .artist(artist)
+    case .playlist(let playlist, _, _): .playlist(playlist)
+    case .liked: nil
     }
   }
 }
@@ -204,7 +236,7 @@ private struct SearchResultsList: View {
       } else if catalogFailed {
         EmptyStateView(
           title: "Couldn’t search the catalog", message: "Nothing on your server matches “\(query)”.", symbol: "wifi.exclamationmark",
-          action: ("Try Again", "arrow.clockwise", retry)
+          action: ("Try again", "arrow.clockwise", retry)
         )
         .listRowBackground(Color.clear)
       } else {
@@ -226,17 +258,17 @@ private struct SearchResultsList: View {
       if !merged.top.isEmpty {
         Section {
           ForEach(Array(merged.top.enumerated()), id: \.element) { offset, result in
-            SearchResultRow(result: result, songs: merged.tracks, query: query, labelled: true)
+            SearchResultRow(result: result, songs: merged.tracks, query: query)
               .accessibilityIdentifier("topResult-\(offset)")
           }
-        } header: { BrowseHeader(title: "Top Results", compact: true) }
+        }
       }
       ForEach(BrowseRoute.SearchSection.allCases, id: \.self) { kind in
         let rows = merged.results(kind)
         if !rows.isEmpty {
           Section {
             ForEach(Array(rows.prefix(kind.preview).enumerated()), id: \.element) { offset, result in
-              SearchResultRow(result: result, songs: merged.tracks, query: query)
+              SearchResultRow(result: result, songs: merged.tracks, query: query, labelled: false)
                 .accessibilityIdentifier("\(kind.rawValue)-\(offset)")
             }
             if rows.count > kind.preview {
@@ -277,7 +309,7 @@ struct SearchKindView: View {
     List {
       if kind == .songs, !pages.tracks.isEmpty { PlayShuffleButtons(tracks: pages.tracks, context: .search(query)) }
       ForEach(Array(pages.items.enumerated()), id: \.element) { offset, result in
-        SearchResultRow(result: result, songs: pages.tracks, query: query, compact: true)
+        SearchResultRow(result: result, songs: pages.tracks, query: query, labelled: false, compact: true)
           .accessibilityIdentifier("\(kind.rawValue)-\(offset)")
           .onAppear { if offset >= pages.items.count - 8 { Task { await pages.more(app) } } }
       }
@@ -285,7 +317,7 @@ struct SearchKindView: View {
         SkeletonRows(count: 2, compact: true).listRowBackground(Color.clear)
       } else if pages.moreFailed {
         Button { Task { await pages.more(app) } } label: {
-          Label("Load More", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+          Label("Load more", systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
         }
         .buttonStyle(.glass)
         .listRowBackground(Color.clear)
@@ -393,11 +425,21 @@ extension BrowseRoute.SearchSection {
 }
 
 /// One result of any kind.
-enum SearchResult: Hashable {
+enum SearchResult: Codable, Hashable {
   case track(TrackSummary)
   case album(AlbumSummary)
   case artist(ArtistSummary)
   case playlist(PlaylistSummary)
+
+  /// What tells it from every other result: its kind and id.
+  var key: String {
+    switch self {
+    case .track(let track): "track:\(track.id)"
+    case .album(let album): "album:\(album.id)"
+    case .artist(let artist): "artist:\(artist.id)"
+    case .playlist(let playlist): "playlist:\(playlist.id)"
+    }
+  }
 }
 
 /// The library's and the catalog's answers as one list per kind, each item once, and the best of them all.
@@ -461,27 +503,49 @@ struct SearchResultRow: View {
   let result: SearchResult
   let songs: [TrackSummary]
   let query: String
-  /// Top Results say what kind each one is.
-  var labelled = false
+  /// Says what kind of result it is ("Album · Glass Orchard"), where kinds are mixed: Top results,
+  /// what was viewed lately. A song and an album may share a title; the kind comes first, so a long
+  /// artist is what gives way.
+  var labelled = true
   /// A line each for the title and the detail, and a smaller cover, as Apple's results: more fit.
   var compact = true
+  /// Opening or playing it puts it in Recently viewed.
+  var remembers = true
   @Environment(AppModel.self) private var app
+  @Environment(Navigator.self) private var navigator
 
   var body: some View {
-    row.listRowInsets(compact ? EdgeInsets(top: 6, leading: 9, bottom: 6, trailing: 9) : nil)
+    row.listRowInsets(compact ? EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8) : nil)
+  }
+
+  private var context: PlaybackContext? { query.isEmpty ? nil : .search(query) }
+
+  private func remember() {
+    if remembers { RecentResults.shared.add(result) }
+  }
+
+  /// Opens a page, remembering the result. A button rather than a `NavigationLink` with a tap
+  /// gesture beside it: that gesture stops a link in a list from opening.
+  private func open(_ route: Route) {
+    remember()
+    navigator.open(route)
   }
 
   @ViewBuilder private var row: some View {
     switch result {
     case .track(let track):
+      let index = songs.firstIndex(of: track)
       Button {
-        if let index = songs.firstIndex(of: track) { app.play(songs, from: index, context: .search(query)) } else { app.play([track], context: .search(query)) }
+        remember()
+        if let index { app.tapSong(songs, at: index, context: context) } else { app.tapSong([track], at: 0, context: context) }
       } label: {
         SongRow(track: track, subtitle: labelled ? "Song · \(track.artistCredit)" : track.artistCredit, compact: compact)
       }
-      .actionMenu(.track(track))
+      .actionMenu(.track(track, in: index == nil ? [track] : songs, at: index ?? 0, context: context))
     case .album(let album):
-      NavigationLink(value: Route.album(album.id)) {
+      Button {
+        open(.album(album.id))
+      } label: {
         CollectionRow(
           title: album.title, subtitle: labelled ? "\(album.kindAndYear.components(separatedBy: " · ").first ?? "Album") · \(album.artistCredit)" : album.artistCredit,
           download: app.downloadState(.album, album.id), faded: album.isFaded(app), art: .cover(album.artwork), compact: compact
@@ -489,13 +553,20 @@ struct SearchResultRow: View {
       }
       .actionMenu(.album(album))
     case .artist(let artist):
-      NavigationLink(value: Route.artist(artist.id)) {
+      Button {
+        open(.artist(artist.id))
+      } label: {
         CollectionRow(title: artist.name, subtitle: labelled ? "Artist" : nil, faded: artist.blocked, art: .portrait(artist.image), compact: compact)
       }
       .actionMenu(.artist(artist))
     case .playlist(let playlist):
-      NavigationLink(value: Route.playlist(playlist.id)) {
-        CollectionRow(title: playlist.name, subtitle: playlist.detail(app), download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks), compact: compact)
+      Button {
+        open(.playlist(playlist.id))
+      } label: {
+        CollectionRow(
+          title: playlist.name, subtitle: labelled ? "Playlist · \(playlist.detail(app))" : playlist.detail(app),
+          download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks), compact: compact
+        )
       }
       .actionMenu(.playlist(playlist))
     }
@@ -529,8 +600,8 @@ private struct OfflineResults: View {
     if !songs.isEmpty {
       Section {
         ForEach(Array(songs.enumerated()), id: \.element.id) { offset, track in
-          Button { app.play(songs, from: offset, context: .search(query)) } label: { SongRow(track: track) }
-            .actionMenu(.track(track))
+          Button { app.tapSong(songs, at: offset, context: .search(query)) } label: { SongRow(track: track) }
+            .actionMenu(.track(track, in: songs, at: offset, context: .search(query)))
         }
       } header: { BrowseHeader(title: "Songs") }
     }

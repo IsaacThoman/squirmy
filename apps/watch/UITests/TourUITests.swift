@@ -107,6 +107,134 @@ final class TourUITests: XCTestCase {
         shot("screen-\(route)")
       }
     }
+    if wants("browse"), let server = TestServer.configured {
+      // The browsing screens: the Library's tiles, Search before and after a query, Liked Songs'
+      // actions, an artist's latest release, and Downloads with its storage (and with little room left).
+      let library = launch("library")
+      _ = library.buttons["library-liked"].waitForExistence(timeout: 30)
+      pause(2)
+      shot("lib-0")
+      for step in 1...3 {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.4)
+        pause(1.2)
+        shot("lib-\(step)")
+      }
+      _ = launch("search")
+      pause(4)
+      shot("search-idle")
+      let results = launch("search/\(environment["SQUIRMY_SEARCH"] ?? "Pale")")
+      _ = results.buttons["topResult-0"].waitForExistence(timeout: 30)
+      pause(1.5)
+      shot("search-results")
+      // A result opened is remembered: Search's first screen lists it.
+      results.buttons["topResult-0"].tap()
+      pause(2)
+      let scrolled = launch("search/\(environment["SQUIRMY_SEARCH"] ?? "Pale")")
+      _ = scrolled.buttons["topResult-0"].waitForExistence(timeout: 30)
+      pause(1.5)
+      XCUIDevice.shared.rotateDigitalCrown(delta: 0.4)
+      pause(1.2)
+      shot("search-results-1")
+      _ = launch("search")
+      pause(4)
+      shot("search-recent")
+      _ = launch("liked", extra: ["SQUIRMY_DETAIL_PAGE": "1"])
+      pause(4)
+      shot("liked-page")
+      for name in ["Glass Orchard", "Neon Harbor"] {
+        if let artist = try? server.artistId(named: name) {
+          _ = launch("artist/\(artist)", extra: ["SQUIRMY_DETAIL_PAGE": "1"])
+          pause(4)
+          shot("artist-\(name.prefix(4).lowercased())")
+          XCUIDevice.shared.rotateDigitalCrown(delta: 0.4)
+          pause(1.2)
+          shot("artist-\(name.prefix(4).lowercased())-1")
+        }
+      }
+      _ = launch("downloads")
+      pause(4)
+      shot("downloads")
+      _ = launch("downloads", extra: ["SQUIRMY_FREE_BYTES": "300000000"])
+      pause(4)
+      shot("downloads-low")
+      _ = launch("settings")
+      pause(3)
+      shot("settings")
+    }
+    if wants("dl"), let server = TestServer.configured, let album = try? server.albumId(titled: environment["SQUIRMY_SHOTS_ALBUM"] ?? "Afterglow Drive") {
+      // Downloading from an album's "…": too big for the free space (a toast offers to free some up),
+      // then as it fits: the header shows the progress, no toast over the title; then Downloads, and Downloads low on room.
+      var app = launch("album/\(album)", extra: ["SQUIRMY_FREE_BYTES": "1000000"])
+      if app.buttons["pageMore"].waitForExistence(timeout: 30) {
+        app.buttons["pageMore"].tap()
+        if tapMenuItem(app, "download") {
+          pause(1)
+          shot("dl-noroom")
+          pause(1)
+        }
+      }
+      app = launch("album/\(album)")
+      if app.buttons["pageMore"].waitForExistence(timeout: 30) {
+        app.buttons["pageMore"].tap()
+        if tapMenuItem(app, "download") {
+          pause(0.4)
+          shot("dl-start")
+          pause(1.2)
+          shot("dl-header")
+          pause(8)
+          shot("dl-done")
+        }
+      }
+      _ = launch("downloads")
+      pause(5)
+      shot("downloads-full")
+      _ = launch("downloads", extra: ["SQUIRMY_FREE_BYTES": "300000000"])
+      pause(5)
+      shot("downloads-lowroom")
+    }
+    if wants("widgets") {
+      _ = launch("settings")
+      let list = XCUIApplication()
+      let row = list.buttons["setting-widgetGallery"]
+      for _ in 0..<12 where !(row.exists && row.isHittable) {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+        pause(1)
+      }
+      if row.exists {
+        row.tap()
+        pause(2)
+        shot("widgets-0")
+        for step in 1...6 {
+          XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+          pause(1.2)
+          shot("widgets-\(step)")
+        }
+      }
+    }
+    if wants("shortcuts") {
+      // The watch's Shortcuts app, scrolled through: Squirmy's phrases are App Shortcuts, which it lists.
+      let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts.watch")
+      shortcuts.launch()
+      pause(4)
+      shot("shortcuts-0")
+      for step in 1...5 {
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+        pause(1)
+        shot("shortcuts-\(step)")
+      }
+      // Every shortcut, with what the apps offer.
+      let all = shortcuts.buttons["See All"].firstMatch
+      if all.waitForExistence(timeout: 5) || shortcuts.staticTexts["See All"].waitForExistence(timeout: 2) {
+        (all.exists ? all : shortcuts.staticTexts["See All"]).tap()
+        pause(2)
+        shot("shortcuts-all-0")
+        for step in 1...10 {
+          XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+          pause(1)
+          shot("shortcuts-all-\(step)")
+        }
+      }
+    }
     if wants("long"), let server = TestServer.configured,
        let song = try? server.songId(titled: environment["SQUIRMY_SHOTS_LONG_SONG"] ?? "The Train Timetable We Kept on the Refrigerator for Eleven Consecutive Years"),
        let album = try? server.albumId(titled: environment["SQUIRMY_SHOTS_LONG_ALBUM"] ?? "An Exhaustively Detailed Map of Every Place We Ever Meant to Visit Together"),
@@ -153,12 +281,13 @@ final class TourUITests: XCTestCase {
     return only.split(separator: ",").contains { $0 == part }
   }
 
-  @MainActor private func launch(_ route: String, intent: String? = nil) -> XCUIApplication {
+  @MainActor private func launch(_ route: String, intent: String? = nil, extra: [String: String] = [:]) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment = [
       "SQUIRMY_SERVER": environment["SQUIRMY_SERVER"] ?? "", "SQUIRMY_USERNAME": environment["SQUIRMY_USERNAME"] ?? "",
       "SQUIRMY_PASSWORD": environment["SQUIRMY_PASSWORD"] ?? "", "SQUIRMY_ROUTE": route,
     ]
+    app.launchEnvironment.merge(extra) { $1 }
     if let intent { app.launchEnvironment["SQUIRMY_INTENT"] = intent }
     if let text = environment["SQUIRMY_SHOTS_TEXT"] {
       app.launchArguments = ["-UIPreferredContentSizeCategoryName", text]

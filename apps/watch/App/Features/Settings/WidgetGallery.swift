@@ -1,0 +1,75 @@
+#if DEBUG
+  import SwiftUI
+  import WidgetKit
+
+  /**
+   * Every widget family, drawn by the widget's own views, in the states a face shows: playing,
+   * paused, a long title and nothing playing. For checking what a watch face can't be made to
+   * show here (the simulator's face editor never offers an inline slot to Squirmy). DEBUG only;
+   * Settings lists it, and `SQUIRMY_ROUTE=settings` reaches it.
+   */
+  struct WidgetGallery: View {
+    private struct Case: Identifiable {
+      let name: String
+      let entry: NowPlayingWidgetEntry
+      var id: String { name }
+    }
+
+    private static func entry(title: String, artist: String, playing: Bool) -> NowPlayingWidgetEntry {
+      NowPlayingWidgetEntry(
+        date: .now,
+        nowPlaying: SharedNowPlaying(
+          title: title, artist: artist, album: "Low Light", playing: playing, playsHere: true, deviceName: nil,
+          durationMs: 214_000, positionMs: 81_000, anchorAt: .now, color: "#6F5BD6", hasArtwork: false
+        ),
+        artwork: nil
+      )
+    }
+
+    private let cases = [
+      Case(name: "Playing", entry: entry(title: "Tidepools", artist: "Fennel Moon", playing: true)),
+      Case(name: "Paused", entry: entry(title: "Tidepools", artist: "Fennel Moon", playing: false)),
+      Case(name: "Long title", entry: entry(title: "The Train Timetable We Kept on the Refrigerator", artist: "Glass Orchard", playing: true)),
+      Case(name: "Nothing playing", entry: .empty),
+    ]
+
+    var body: some View {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+          family("Inline") { entry in
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryInline).frame(height: 22)
+          }
+          family("Rectangular") { entry in
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryRectangular).frame(width: 172, height: 76).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          }
+          family("Circular") { entry in
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
+          }
+          family("Corner") { entry in
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCorner).frame(width: 60, height: 60)
+          }
+          Text("Launcher").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+          HStack {
+            LauncherWidgetView(familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
+            LauncherWidgetView(familyOverride: .accessoryCorner).frame(width: 60, height: 60)
+          }
+        }
+        .padding(.horizontal, 4)
+      }
+      .navigationTitle("Widget gallery")
+      .accessibilityIdentifier("widgetGallery")
+    }
+
+    private func family<Content: View>(_ name: String, @ViewBuilder content: @escaping (NowPlayingWidgetEntry) -> Content) -> some View {
+      VStack(alignment: .leading, spacing: 6) {
+        Text(name).font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
+        ForEach(cases) { item in
+          VStack(alignment: .leading, spacing: 2) {
+            Text(item.name).font(.caption2).foregroundStyle(Theme.quiet)
+            content(item.entry)
+          }
+        }
+      }
+    }
+  }
+#endif

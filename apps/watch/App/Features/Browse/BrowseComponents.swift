@@ -124,7 +124,7 @@ struct CollectionRow: View {
         .saturation(faded ? 0 : 1)
       VStack(alignment: .leading, spacing: 1) {
         titleText
-          .font(.body)
+          .font(compact ? .subheadline : .body)
           .foregroundStyle(faded ? Theme.quiet : Theme.text)
           .lineLimit(2)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -136,6 +136,7 @@ struct CollectionRow: View {
               .font(.footnote)
               .foregroundStyle(faded ? Theme.quiet.opacity(0.8) : Theme.secondary)
               .lineLimit(1)
+              .minimumScaleFactor(compact ? 0.85 : 1)
             Spacer(minLength: 0)
             glyphs
           }
@@ -179,10 +180,12 @@ enum CollectionArt {
   case mosaic([Artwork], symbol: String = "music.note.list")
   case liked
 
-  @MainActor @ViewBuilder func view(points: CGFloat, cornerRadius: CGFloat? = nil) -> some View {
+  /// `square` draws a portrait as a rounded square too, for a grid of one tile shape.
+  @MainActor @ViewBuilder func view(points: CGFloat, cornerRadius: CGFloat? = nil, square: Bool = false) -> some View {
     let radius = cornerRadius ?? max(5, points * 0.12)
     switch self {
     case .cover(let artwork, let symbol): CoverView(artwork: artwork, points: points, cornerRadius: radius, symbol: symbol)
+    case .portrait(let artwork) where square: CoverView(artwork: artwork, points: points, cornerRadius: radius, symbol: "music.mic")
     case .portrait(let artwork): CoverView(artwork: artwork, points: points, circle: true, symbol: "music.mic")
     case .mosaic(let artworks, let symbol): MosaicCover(artworks: artworks, points: points, cornerRadius: radius, symbol: symbol)
     case .liked: LikedSongsTile(cornerRadius: radius)
@@ -247,7 +250,7 @@ struct BrowseHeader: View {
 /// "See All" under a section, pushing the whole list.
 struct SeeAllLink: View {
   let route: Route
-  var label = "See All"
+  var label = "See all"
   /// For VoiceOver: what it shows all of.
   var subject: String
 
@@ -331,7 +334,7 @@ extension EmptyStateView {
     guard error.isConnectivity, error != .offline, error.code != "offline" else { return .failed(error, retry: retry) }
     return EmptyStateView(
       title: "Can’t reach your server", message: "This hasn’t been saved on your watch yet. Downloads still play.", symbol: "wifi.exclamationmark",
-      action: ("Try Again", "arrow.clockwise", retry)
+      action: ("Try again", "arrow.clockwise", retry)
     )
   }
 }

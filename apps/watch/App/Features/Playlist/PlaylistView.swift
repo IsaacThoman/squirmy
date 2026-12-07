@@ -18,7 +18,8 @@ struct PlaylistView: View {
         DetailPager(palette: palette) {
           HeroPage(
             title: summary.name, subtitle: summary.ownerName.isEmpty ? "Playlist" : summary.ownerName, palette: palette,
-            canPlay: value.tracks.contains(where: app.canPlay), play: { app.play(value.tracks, context: context) }, menu: .playlist(summary)
+            canPlay: value.tracks.contains(where: app.canPlay), download: (.playlist, summary.id),
+            play: { app.play(value.tracks, context: context) }, menu: .playlist(summary)
           ) {
             MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0)
           }
@@ -78,8 +79,8 @@ struct SongsPage: View {
         if let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
       }
       ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-        Button { app.play(tracks, from: index, context: context) } label: { SongRow(track: item.track) }
-          .actionMenu(.track(item.track))
+        Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: item.track) }
+          .actionMenu(.track(item.track, in: tracks, at: index, context: context))
           .accessibilityIdentifier("track-\(index)")
           .onAppear { if let paged { paged.appeared(item.track, app) } }
       }
@@ -95,6 +96,12 @@ struct SongsPage: View {
 
   private func actions(_ tracks: [TrackSummary]) -> some View {
     HStack(spacing: 6) {
+      // A long list's actions come first, so its Play is here too (a short list's is on its first page, with its Shuffle under the songs).
+      if actionsFirst {
+        PageActionButton(symbol: "play.fill", label: "Play \(context.title ?? "")") { app.play(tracks, context: context) }
+          .disabled(!tracks.contains(where: app.canPlay))
+          .accessibilityIdentifier("playAll")
+      }
       PageActionButton(symbol: "shuffle", label: "Shuffle \(context.title ?? "")", busy: shuffling) { shuffle(tracks) }
         .disabled(!tracks.contains(where: app.canPlay) || shuffling)
         .accessibilityIdentifier("shuffle")
