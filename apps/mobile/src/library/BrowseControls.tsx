@@ -13,8 +13,8 @@ import {
 import { collectionLabel } from './collectionLabel';
 import { libraryViewLabels, type GridSize, type LibraryViewOption } from './gridLayout';
 import { tileLines } from './tileLines';
-import { unavailableOpacity } from '../theme';
-import { ZoomLink } from './ZoomLink';
+import { radii, unavailableOpacity } from '../theme';
+import { ZoomLink, ZoomSource } from './ZoomLink';
 
 export type SearchHandle = Pick<ComponentRef<typeof TextInput>, 'focus' | 'blur'> & { setText: (text: string) => void };
 
@@ -156,6 +156,15 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
   return <TileButton {...props} />;
 }
 
+/**
+ * The corners a tile's cover is drawn with (an artist's is round), which the page it opens
+ * starts its container transform from. A tile's frame rounds a square cover to `frame`.
+ */
+function coverRadius(cover: ReactElement, size: number, frame: number): number {
+  const { item, radius } = cover.props as { item?: { round?: boolean }; radius?: number };
+  return item?.round ? size / 2 : Math.min(frame, radius ?? frame);
+}
+
 /** A menu of `actions` under `title`, for a long press: `open` is undefined when there are none. */
 function useActionMenu(title: string, actions: readonly RowAction[] | undefined) {
   const menu = useMenuSheet();
@@ -189,7 +198,7 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.tile, { width: size }]}>
     {({ pressed }) => <View style={pressed && styles.tilePressed}>
-      <View style={[styles.tileCover, dim && styles.dim]}>{cover}</View>
+      <ZoomSource radius={coverRadius(cover, size, shape.medium)} style={[styles.tileCover, dim && styles.dim]}>{cover}</ZoomSource>
       <View style={styles.tileText}>
         <Text variant="titleSmall" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={lines.title}>{title}</Text>
         <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
@@ -213,14 +222,14 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
  * A list row: the cover, the title in bodyLarge over the subtitle, and the menu's button (or a
  * chevron) at the end. The list draws any separators, as it does between song rows.
  */
-function RowButton({ title, subtitle, cover, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
+function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useM3Colors();
   const { open: menu, sheet } = useActionMenu(title, actions);
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })}
     onPress={() => { onSelect?.(); onPress?.(); }} onLongPress={menu}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={styles.collectionRow}>
-    <View style={dim && styles.dim}>{cover}</View>
+    <ZoomSource radius={coverRadius(cover, size, radii.tile)} style={dim && styles.dim}>{cover}</ZoomSource>
     <View style={styles.flex}>
       <Text variant="bodyLarge" color={dim ? withAlpha(colors.onSurface, 0.6) : colors.onSurface} numberOfLines={1}>{title}</Text>
       <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />

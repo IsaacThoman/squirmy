@@ -12,18 +12,19 @@ index 6f935c1..b535fb9 100644
  
      open fun onUpdate() {
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
-index 2372cac..04cb836 100644
+index 2372cac..e6c7c74 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
-@@ -11,6 +11,7 @@ import com.swmansion.rnscreens.bottomsheet.requiresEnterTransitionPostponing
+@@ -11,6 +11,8 @@ import com.swmansion.rnscreens.bottomsheet.requiresEnterTransitionPostponing
  import com.swmansion.rnscreens.bottomsheet.sheetShouldUseDimmingView
  import com.swmansion.rnscreens.bottomsheet.usesFormSheetPresentation
  import com.swmansion.rnscreens.events.StackFinishTransitioningEvent
 +import com.swmansion.rnscreens.stack.ScreenStackPredictiveBack
++import com.swmansion.rnscreens.stack.ScreenStackZoom
  import com.swmansion.rnscreens.stack.views.ChildrenDrawingOrderStrategy
  import com.swmansion.rnscreens.stack.views.ReverseFromIndex
  import com.swmansion.rnscreens.stack.views.ReverseOrder
-@@ -36,6 +37,43 @@ class ScreenStack(
+@@ -36,6 +38,43 @@ class ScreenStack(
  
      var goingForward = false
  
@@ -67,7 +68,7 @@ index 2372cac..04cb836 100644
      /**
       * Marks given fragment as to-be-dismissed and performs updates on container
       *
-@@ -151,6 +189,7 @@ class ScreenStack(
+@@ -151,6 +190,7 @@ class ScreenStack(
          super.hasScreen(screenFragmentWrapper) && !dismissedWrappers.contains(screenFragmentWrapper)
  
      override fun onUpdate() {
@@ -75,7 +76,26 @@ index 2372cac..04cb836 100644
          // When going back from a nested stack with a single screen on it, we may hit an edge case
          // when all screens are dismissed and no screen is to be displayed on top. We need to gracefully
          // handle the case of newTop being NULL, which happens in several places below
-@@ -275,6 +314,8 @@ class ScreenStack(
+@@ -217,6 +257,18 @@ class ScreenStack(
+ 
+         goingForward = shouldUseOpenAnimation
+ 
++        // Squirmy: a page opened from a tile grows out of it and goes back into it (ScreenStackZoom).
++        ScreenStackZoom.clearPlans(screenWrappers.map { it.fragment })
++        val previousTop = topScreenWrapper
++        if (stackAnimation === StackAnimation.DEFAULT && newTop is ScreenStackFragmentWrapper && previousTop != null && topScreenWillChange) {
++            if (shouldUseOpenAnimation && !newTopAlreadyInStack && screenWrappers.contains(previousTop)) {
++                ScreenStackZoom.planPush(newTop, previousTop)
++            } else if (!shouldUseOpenAnimation && newTopAlreadyInStack) {
++                val gesture = predictiveBack.zoomReturn
++                ScreenStackZoom.planPop(previousTop, newTop, gesture?.second ?: 1f, gesture?.first)
++            }
++        }
++
+         if (shouldUseOpenAnimation &&
+             newTop != null &&
+             needsDrawReordering(newTop, stackAnimation) &&
+@@ -275,6 +327,8 @@ class ScreenStack(
                  .asSequence()
                  .takeWhile { it !== visibleBottom }
                  .filter { (it !== newTop && !dismissedWrappers.contains(it)) || it.screen.activityState === Screen.ActivityState.INACTIVE }
@@ -84,12 +104,25 @@ index 2372cac..04cb836 100644
                  .forEach { wrapper -> transaction.remove(wrapper.fragment) }
  
              // attach screens that just became visible
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt
+index 10b64cf..74bc8e3 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt
+@@ -352,6 +352,8 @@ class ScreenStackFragment :
+         enter: Boolean,
+         nextAnim: Int,
+     ): Animation? {
++        // Squirmy: a page growing out of its tile, or going back into it (ScreenStackZoom).
++        com.swmansion.rnscreens.stack.ScreenStackZoom.animationFor(this, enter)?.let { return it }
+         // Ensure onCreateAnimator is called
+         return null
+     }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 new file mode 100644
-index 0000000..3aac98f
+index 0000000..482e6aa
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,464 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.Animator
@@ -155,11 +188,20 @@ index 0000000..3aac98f
 +        val startY: Float,
 +        /** A form sheet on top: Material's bottom sheet follows the gesture itself. */
 +        val sheet: BottomSheetBehavior<Screen>? = null,
++        /** A page opened from a tile that still shows: the gesture previews its way back into it. */
++        val zoom: ScreenStackZoom.Geometry? = null,
 +    ) {
 +        val forward get() = top == null && sheet == null
 +        var progress = 0f
 +        var touchY = startY
++
++        /** The zoom's pose (1 open, 0 in the tile) where the gesture has it. */
++        var zoomProgress = 1f
 +    }
++
++    /** While a committed gesture pops a zoomed page: its geometry and where it was let go (read by ScreenStack). */
++    internal var zoomReturn: Pair<ScreenStackZoom.Geometry, Float>? = null
++        private set
 +
 +    private val callback =
 +        object : OnBackPressedCallback(false) {
@@ -278,8 +320,9 @@ index 0000000..3aac98f
 +        stack.attachForPredictiveBack(below)
 +        // The screen beneath was attached after the top one: draw the top one above it.
 +        top.fragment.view?.bringToFront()
-+        below.fragment.view?.foreground = ColorDrawable(Color.BLACK).apply { alpha = 0 }
-+        gesture = Gesture(top, below, event.swipeEdge == BackEventCompat.EDGE_LEFT, event.touchY)
++        val zoom = if (ScreenStackZoom.animationsEnabled()) ScreenStackZoom.geometry(top.screen, below.screen) else null
++        if (zoom == null) below.fragment.view?.foreground = ColorDrawable(Color.BLACK).apply { alpha = 0 }
++        gesture = Gesture(top, below, event.swipeEdge == BackEventCompat.EDGE_LEFT, event.touchY, zoom = zoom)
 +        progress(event)
 +    }
 +
@@ -302,6 +345,14 @@ index 0000000..3aac98f
 +    ) {
 +        val top = current.top?.fragment?.view ?: return
 +        val below = current.below?.fragment?.view
++        current.zoom?.let { zoom ->
++            // The page shrinks back towards its tile with the finger, as its pop will finish doing.
++            val at = 1f - ZOOM_REACH * p
++            current.zoomProgress = at
++            ScreenStackZoom.pose(top, zoom, at)
++            below?.let { ScreenStackZoom.scrim(it, at) }
++            return
++        }
 +        val density = top.resources.displayMetrics.density
 +        val width = top.width.toFloat()
 +        val height = top.height.toFloat()
@@ -390,7 +441,16 @@ index 0000000..3aac98f
 +        (below?.fragment as? ScreenFragment)?.let { it.dispatchLifecycleEvent(ScreenFragment.ScreenLifecycleEvent.WILL_APPEAR, it) }
 +        // Dismisses natively: the stack removes the top screen at once, running its pop animation from
 +        // its current pose, and tells JS, as a header back button does.
-+        top.dismissFromContainer()
++        val zoom = current.zoom
++        if (zoom != null) {
++            // The pop goes on into the tile from where the finger let go, as the view's own animation.
++            zoomReturn = zoom to current.zoomProgress
++            top.dismissFromContainer()
++            zoomReturn = null
++            top.fragment.view?.let { ScreenStackZoom.clearPose(it) }
++        } else {
++            top.dismissFromContainer()
++        }
 +        if (belowView != null) {
 +            val startX = belowView.translationX
 +            val startScrim = (belowView.foreground as? ColorDrawable)?.alpha ?: 0
@@ -436,6 +496,11 @@ index 0000000..3aac98f
 +    }
 +
 +    private fun reset(current: Gesture) {
++        if (current.zoom != null) {
++            current.top?.fragment?.view?.let { ScreenStackZoom.clearPose(it) }
++            current.below?.fragment?.view?.let { ScreenStackZoom.reset(it) }
++            return
++        }
 +        current.top?.fragment?.view?.let { view ->
 +            view.scaleX = 1f
 +            view.scaleY = 1f
@@ -498,6 +563,9 @@ index 0000000..3aac98f
 +        private const val SETTLE_MS = 300L
 +        private const val COMMIT_MS = 400L
 +
++        /** How far towards its tile the gesture carries a zoomed page (0 to 1 of the way). */
++        private const val ZOOM_REACH = 0.35f
++
 +        // Material's predictive back progress curve, and the emphasized easing curves.
 +        private val progressInterpolator = PathInterpolatorCompat.create(0.1f, 0.1f, 0f, 1f)
 +        private val emphasized = PathInterpolatorCompat.create(0.2f, 0f, 0f, 1f)
@@ -519,6 +587,416 @@ index 0000000..3aac98f
 +        }
 +    }
 +}
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
+new file mode 100644
+index 0000000..f92232f
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
+@@ -0,0 +1,382 @@
++package com.swmansion.rnscreens.stack
++
++import android.animation.ValueAnimator
++import android.graphics.Color
++import android.graphics.Outline
++import android.graphics.RectF
++import android.graphics.drawable.ColorDrawable
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewOutlineProvider
++import android.view.animation.Animation
++import android.view.animation.LinearInterpolator
++import android.view.animation.Transformation
++import androidx.core.view.animation.PathInterpolatorCompat
++import androidx.fragment.app.Fragment
++import com.facebook.react.R
++import com.swmansion.rnscreens.Screen
++import com.swmansion.rnscreens.ScreenStackFragmentWrapper
++import java.util.WeakHashMap
++import kotlin.math.max
++import kotlin.math.min
++
++/**
++ * Squirmy: Material's container transform between a tile and the page it opens.
++ *
++ * JavaScript marks the views with React Native `nativeID`s. A tile's cover is the source,
++ * `squirmy.zoom|<corner radius, dp>|<key>`; the page the tile opens wraps itself in
++ * `squirmy.zoom-page|<key>`, and the view its cover lands on (the header's cover, an artist's
++ * picture) is `squirmy.zoom-target|<key>`. When a push puts such a page over the page that shows
++ * its source, the page grows out of the source: its target is laid over the tile's cover at first,
++ * clipped to it with the tile's corners, and the clip and the scale open out to the full page on
++ * Material's emphasized curve. A pop runs it backwards, into the tile, and the back gesture
++ * previews it (see ScreenStackPredictiveBack). Where the target has scrolled away, the page's top
++ * fits the source's width instead (Material's fit-width container transform).
++ *
++ * Without a source that still shows (gone, scrolled off, behind something), or with animations
++ * off (the system's remove animations, which is also React Native's reduce motion), the stack
++ * keeps its shared axis. Everything runs as the fragments' own view animations, on the UI thread,
++ * so the stack's transition events and the removal of the page beneath are as with any push.
++ */
++internal object ScreenStackZoom {
++    private const val SOURCE = "squirmy.zoom|"
++    private const val PAGE = "squirmy.zoom-page|"
++    private const val TARGET = "squirmy.zoom-target|"
++
++    /** Opening and closing, as Material's container transform (motionDurationLong1/Medium4). */
++    const val OPEN_MS = 450L
++    const val CLOSE_MS = 400L
++
++    /** The scrim over the page beneath while the page above covers it. */
++    const val SCRIM = 0.16f
++
++    /** How much of the source must show for the page to grow out of it (or go back into it). */
++    private const val MIN_VISIBLE = 0.5f
++
++    private val emphasized = PathInterpolatorCompat.create(0.2f, 0f, 0f, 1f)
++
++    /** Where the page comes from and goes to, in the stack's coordinates (both pages fill the stack). */
++    class Geometry(
++        /** The source's frame, and its corner radius in pixels. */
++        val source: RectF,
++        val sourceRadius: Float,
++        /** The frame in the page that is laid over the source. */
++        target: RectF,
++        val width: Float,
++        val height: Float,
++        /** Finds the target again once the page is laid out (a page being pushed is not yet). */
++        private var relocate: (() -> RectF?)? = null,
++    ) {
++        /** The page's scale at the source, filling it (the target may be another shape than the source). */
++        var startScale = 1f
++            private set
++        var startX = 0f
++            private set
++        var startY = 0f
++            private set
++
++        init {
++            aim(target)
++        }
++
++        private fun aim(target: RectF) {
++            startScale = max(source.width() / target.width(), source.height() / target.height())
++            startX = source.centerX() - startScale * target.centerX()
++            startY = source.centerY() - startScale * target.centerY()
++        }
++
++        /** Takes the target where the laid-out page has it, once, as the animation starts. */
++        fun settle() {
++            val find = relocate ?: return
++            relocate = null
++            find()?.let { aim(it) }
++        }
++
++        /** The page at `p` (0 on the source, 1 full screen): scale about the top left, then offset. */
++        fun scale(p: Float) = startScale + (1f - startScale) * p
++
++        fun offsetX(p: Float) = startX * (1f - p)
++
++        fun offsetY(p: Float) = startY * (1f - p)
++
++        /** The clip at `p`, in the page's own coordinates: the source mapped into the page, opening to all of it. */
++        fun clip(
++            p: Float,
++            out: RectF,
++        ) {
++            val left = (source.left - startX) / startScale
++            val top = (source.top - startY) / startScale
++            val right = (source.right - startX) / startScale
++            val bottom = (source.bottom - startY) / startScale
++            out.set(left * (1f - p), top * (1f - p), right + (width - right) * p, bottom + (height - bottom) * p)
++        }
++
++        /** The clip's corner radius at `p`, in the page's coordinates: the tile's on screen, straightening as it opens. */
++        fun radius(p: Float) = sourceRadius * (1f - p) / scale(p)
++
++        /** The page shows over the tile from its first moves, and fades into it on its last. */
++        fun alpha(p: Float) = min(1f, p / 0.12f)
++    }
++
++    private enum class Role { PAGE, BELOW }
++
++    private class Plan(
++        val geometry: Geometry,
++        val role: Role,
++        val enter: Boolean,
++        val from: Float,
++        val to: Float,
++        val duration: Long,
++    )
++
++    private val plans = WeakHashMap<Fragment, Plan>()
++
++    fun animationsEnabled() = ValueAnimator.areAnimatorsEnabled()
++
++    /**
++     * Plans a push of `top` over `below`. Returns whether it zooms: the fragments' animations
++     * (`animationFor`) then replace the shared axis.
++     */
++    fun planPush(
++        top: ScreenStackFragmentWrapper,
++        below: ScreenStackFragmentWrapper,
++    ): Boolean {
++        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
++        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        val geometry = geometry(top.screen, below.screen) ?: return false
++        plans[top.fragment] = Plan(geometry, Role.PAGE, enter = true, from = 0f, to = 1f, duration = OPEN_MS)
++        plans[below.fragment] = Plan(geometry, Role.BELOW, enter = false, from = 0f, to = 1f, duration = OPEN_MS)
++        return true
++    }
++
++    /** Plans a pop of `top` back into its tile on `below`, from `from` (below 1 when a back gesture has carried it). */
++    fun planPop(
++        top: ScreenStackFragmentWrapper,
++        below: ScreenStackFragmentWrapper,
++        from: Float = 1f,
++        geometry: Geometry? = null,
++    ): Boolean {
++        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
++        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        val shape = geometry ?: geometry(top.screen, below.screen) ?: return false
++        val duration = max(120L, (CLOSE_MS * from).toLong())
++        plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration)
++        plans[below.fragment] = Plan(shape, Role.BELOW, enter = true, from = from, to = 0f, duration = duration)
++        return true
++    }
++
++    /** Drops the plans for `fragments` the fragment manager did not ask for (no animation that time). */
++    fun clearPlans(fragments: Collection<Fragment>) {
++        plans.keys.removeAll(fragments.toSet())
++    }
++
++    /** The animation for `fragment` in the transaction being run, if it zooms. */
++    fun animationFor(
++        fragment: Fragment,
++        enter: Boolean,
++    ): Animation? {
++        val plan = plans[fragment]?.takeIf { it.enter == enter } ?: return null
++        plans.remove(fragment)
++        val view = fragment.view ?: return null
++        return ZoomAnimation(view, plan)
++    }
++
++    /** A view animation ended or was cut short: leave nothing of the zoom on the view. */
++    fun reset(view: View) {
++        clearClip(view)
++        (view.foreground as? ScrimDrawable)?.let { view.foreground = null }
++    }
++
++    /**
++     * The geometry of `page` growing out of its source on `below`, or null when it should not:
++     * the page is not a zoom page, or the source is gone, hidden or mostly off screen.
++     */
++    fun geometry(
++        page: Screen,
++        below: Screen,
++    ): Geometry? {
++        // Both pages fill the stack; a page being pushed is not attached yet, so take the page beneath's size.
++        val width = (if (page.width > 0) page.width else below.width).toFloat()
++        val height = (if (page.height > 0) page.height else below.height).toFloat()
++        if (width <= 0f || height <= 0f) return null
++        val key = find(page) { it.startsWith(PAGE) }?.let { nativeId(it)?.removePrefix(PAGE) } ?: return null
++        val sourceView = find(below) { it.startsWith(SOURCE) && it.endsWith("|$key") } ?: return null
++        val radiusDp = nativeId(sourceView)!!.removePrefix(SOURCE).substringBefore('|').toFloatOrNull() ?: 0f
++        val source = frameIn(sourceView, below) ?: return null
++        if (source.width() < 1f || source.height() < 1f || opacityIn(sourceView, below) < 0.5f) return null
++        val shown = RectF(source)
++        if (!shown.intersect(0f, 0f, width, height)) return null
++        if (shown.width() * shown.height() < MIN_VISIBLE * source.width() * source.height()) return null
++        val density = page.resources.displayMetrics.density
++        // The target while it shows at rest on the page; scrolled away or faded, the page's top fits the source's width.
++        val target = {
++            find(page) { it == "$TARGET$key" }
++                ?.takeIf { opacityIn(it, page) > 0.9f }
++                ?.let { frameIn(it, page) }
++                ?.takeIf { it.width() >= 1f && it.height() >= 1f && it.top >= 0f && it.bottom <= height }
++        }
++        val fit = RectF(0f, 0f, width, width * source.height() / source.width())
++        return Geometry(source, radiusDp * density, target() ?: fit, width, height, target)
++    }
++
++    /** Applies the page's pose at `p` through the view's own properties (for the back gesture). */
++    fun pose(
++        view: View,
++        geometry: Geometry,
++        p: Float,
++    ) {
++        val scale = geometry.scale(p)
++        view.pivotX = 0f
++        view.pivotY = 0f
++        view.scaleX = scale
++        view.scaleY = scale
++        view.translationX = geometry.offsetX(p)
++        view.translationY = geometry.offsetY(p)
++        view.alpha = geometry.alpha(p)
++        clip(view, geometry, p)
++    }
++
++    /** Takes the gesture's pose off the view, once an animation has taken over or the gesture is over. */
++    fun clearPose(view: View) {
++        view.scaleX = 1f
++        view.scaleY = 1f
++        view.translationX = 0f
++        view.translationY = 0f
++        view.alpha = 1f
++        clearClip(view)
++    }
++
++    /** The scrim over the page beneath at `p`. */
++    fun scrim(
++        view: View,
++        p: Float,
++    ) {
++        val drawable = view.foreground as? ScrimDrawable ?: ScrimDrawable().also { view.foreground = it }
++        drawable.alpha = (255 * SCRIM * p).toInt()
++    }
++
++    private fun clip(
++        view: View,
++        geometry: Geometry,
++        p: Float,
++    ) {
++        val outline = view.outlineProvider as? ZoomOutline ?: ZoomOutline().also { view.outlineProvider = it }
++        geometry.clip(p, outline.rect)
++        outline.radius = geometry.radius(p)
++        view.invalidateOutline()
++        view.clipToOutline = true
++    }
++
++    private fun clearClip(view: View) {
++        if (view.outlineProvider !is ZoomOutline) return
++        view.clipToOutline = false
++        view.outlineProvider = ViewOutlineProvider.BACKGROUND
++    }
++
++    /** The page in flight, or the page beneath holding still under a scrim, on the view animation clock. */
++    private class ZoomAnimation(
++        private val view: View,
++        private val plan: Plan,
++    ) : Animation() {
++        init {
++            duration = plan.duration
++            interpolator = LinearInterpolator()
++            // Holds the last pose until the fragment manager removes the view, so a page going back
++            // into its tile is never drawn whole for a frame.
++            fillAfter = true
++            isFillEnabled = true
++        }
++
++        override fun applyTransformation(
++            interpolatedTime: Float,
++            t: Transformation,
++        ) {
++            val p = plan.from + (plan.to - plan.from) * emphasized.getInterpolation(interpolatedTime)
++            val geometry = plan.geometry
++            if (plan.role == Role.PAGE) geometry.settle()
++            when (plan.role) {
++                Role.PAGE -> {
++                    val scale = geometry.scale(p)
++                    t.matrix.setScale(scale, scale)
++                    t.matrix.postTranslate(geometry.offsetX(p), geometry.offsetY(p))
++                    t.alpha = geometry.alpha(p)
++                    if (p >= 1f) clearClip(view) else clip(view, geometry, p)
++                }
++                Role.BELOW -> {
++                    if (p <= 0f && plan.enter) {
++                        (view.foreground as? ScrimDrawable)?.let { view.foreground = null }
++                    } else {
++                        scrim(view, p)
++                    }
++                }
++            }
++        }
++    }
++
++    private class ZoomOutline : ViewOutlineProvider() {
++        val rect = RectF()
++        var radius = 0f
++
++        override fun getOutline(
++            view: View,
++            outline: Outline,
++        ) {
++            outline.setRoundRect(
++                rect.left.toInt(),
++                rect.top.toInt(),
++                rect.right.toInt(),
++                rect.bottom.toInt(),
++                max(0f, radius),
++            )
++        }
++    }
++
++    /** A black foreground whose alpha is the scrim, told apart from a view's own foreground. */
++    private class ScrimDrawable : ColorDrawable(Color.BLACK)
++
++    private fun nativeId(view: View) = view.getTag(R.id.view_tag_native_id) as? String
++
++    /** The first view under `root` whose nativeID matches, depth first. */
++    private fun find(
++        root: View,
++        matches: (String) -> Boolean,
++    ): View? {
++        nativeId(root)?.let { if (matches(it)) return root }
++        if (root !is ViewGroup) return null
++        for (index in 0 until root.childCount) {
++            find(root.getChildAt(index), matches)?.let { return it }
++        }
++        return null
++    }
++
++    /** `view`'s frame in `ancestor`'s coordinates, through scrolling and transforms; null if it is not under it or hidden. */
++    private fun frameIn(
++        view: View,
++        ancestor: View,
++    ): RectF? {
++        val rect = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
++        var current: View = view
++        while (current !== ancestor) {
++            if (current.visibility != View.VISIBLE) return null
++            if (!current.matrix.isIdentity) current.matrix.mapRect(rect)
++            val parent = current.parent as? View ?: return null
++            rect.offset((current.left - parent.scrollX).toFloat(), (current.top - parent.scrollY).toFloat())
++            current = parent
++        }
++        return rect
++    }
++
++    /** How opaque `view` draws within `ancestor`. */
++    private fun opacityIn(
++        view: View,
++        ancestor: View,
++    ): Float {
++        var alpha = 1f
++        var current: View? = view
++        while (current != null && current !== ancestor) {
++            alpha *= current.alpha
++            current = current.parent as? View
++        }
++        return alpha
++    }
++}
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt
+index d215687..5309fd9 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt
+@@ -39,6 +39,8 @@ internal class ScreensCoordinatorLayout(
+                     blockFrameworkTransitionFinalization = false
+                     needsTransitionFinalization = true
+                 }
++                // Squirmy: nothing of a container transform stays on the view (ScreenStackZoom).
++                com.swmansion.rnscreens.stack.ScreenStackZoom.reset(this@ScreensCoordinatorLayout)
+                 fragment.onViewAnimationEnd()
+                 needsTransitionFinalization = false
+             }
+@@ -94,6 +96,8 @@ internal class ScreensCoordinatorLayout(
+         // doesn't detach the view that the should be kept alive after navigating back.
+         blockFrameworkTransitionFinalization = false
+         needsTransitionFinalization = false
++        // Squirmy: an aborted container transform leaves no clip or scrim (ScreenStackZoom).
++        com.swmansion.rnscreens.stack.ScreenStackZoom.reset(this)
+ 
+         super.clearAnimation()
+     }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt
 index c80aff1..a4bb6ad 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt
@@ -563,14 +1041,16 @@ index 0000000..3640a57
 +    android:controlY2="1" />
 diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_in.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_in.xml
 new file mode 100644
-index 0000000..e420a16
+index 0000000..ee2a3f5
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_in.xml
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
-+     curve over 400 ms (motion.duration.medium4), the outgoing page fading out over the first 35%
-+     and the incoming one fading in over the rest. -->
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
 +<set xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:shareInterpolator="false">
 +    <alpha
@@ -580,8 +1060,8 @@ index 0000000..e420a16
 +        android:fillBefore="true"
 +        android:fillAfter="true"
 +        android:interpolator="@android:interpolator/linear"
-+        android:startOffset="140"
-+        android:duration="260" />
++        android:startOffset="50"
++        android:duration="250" />
 +    <translate
 +        android:fromXDelta="30dp"
 +        android:toXDelta="0"
@@ -593,14 +1073,16 @@ index 0000000..e420a16
 +</set>
 diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_out.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_out.xml
 new file mode 100644
-index 0000000..56a9788
+index 0000000..e504464
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_out.xml
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
-+     curve over 400 ms (motion.duration.medium4), the outgoing page fading out over the first 35%
-+     and the incoming one fading in over the rest. -->
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
 +<set xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:shareInterpolator="false">
 +    <alpha
@@ -611,7 +1093,7 @@ index 0000000..56a9788
 +        android:fillAfter="true"
 +        android:interpolator="@android:interpolator/linear"
 +        android:startOffset="0"
-+        android:duration="140" />
++        android:duration="150" />
 +    <translate
 +        android:fromXDelta="0"
 +        android:toXDelta="-30dp"
@@ -623,14 +1105,16 @@ index 0000000..56a9788
 +</set>
 diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_in.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_in.xml
 new file mode 100644
-index 0000000..bd2da1b
+index 0000000..27c099e
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_in.xml
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
-+     curve over 400 ms (motion.duration.medium4), the outgoing page fading out over the first 35%
-+     and the incoming one fading in over the rest. -->
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
 +<set xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:shareInterpolator="false">
 +    <alpha
@@ -640,8 +1124,8 @@ index 0000000..bd2da1b
 +        android:fillBefore="true"
 +        android:fillAfter="true"
 +        android:interpolator="@android:interpolator/linear"
-+        android:startOffset="140"
-+        android:duration="260" />
++        android:startOffset="50"
++        android:duration="250" />
 +    <translate
 +        android:fromXDelta="-30dp"
 +        android:toXDelta="0"
@@ -653,14 +1137,16 @@ index 0000000..bd2da1b
 +</set>
 diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_out.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_out.xml
 new file mode 100644
-index 0000000..6cbd788
+index 0000000..880ea04
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_out.xml
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
-+     curve over 400 ms (motion.duration.medium4), the outgoing page fading out over the first 35%
-+     and the incoming one fading in over the rest. -->
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
 +<set xmlns:android="http://schemas.android.com/apk/res/android"
 +    android:shareInterpolator="false">
 +    <alpha
@@ -671,7 +1157,7 @@ index 0000000..6cbd788
 +        android:fillAfter="true"
 +        android:interpolator="@android:interpolator/linear"
 +        android:startOffset="0"
-+        android:duration="140" />
++        android:duration="150" />
 +    <translate
 +        android:fromXDelta="0"
 +        android:toXDelta="30dp"
