@@ -210,19 +210,25 @@ export async function syncAlbumDetail(userId: string, id: string): Promise<Album
 async function albumPage(userId: string, id: string, { online, settled }: { online: boolean; settled: boolean }): Promise<AlbumDetail> {
   // Completing a stub may merge it into the album's existing row.
   const albumId = await resolveOrThrow('albums', id, 'album')
+  const [viewerCanAcquire, hasProviders] = online
+    ? await Promise.all([
+        db.execute<{ mayAcquire: boolean }>(sql`select (role = 'admin' or can_acquire) as "mayAcquire" from users where id = ${userId}`).then(([row]) => Boolean(row?.mayAcquire)),
+        hasActiveAcquisitionProvider(),
+      ])
+    : [false, false]
+  const canAcquireFormats = online && viewerCanAcquire && hasProviders
   // The edition whose songs the page lists: the viewer's pick, else the album's own.
-  const shown = await shownVersion(userId, albumId)
+  const shown = await shownVersion(userId, albumId, { canAcquire: canAcquireFormats })
   const summaries = albumSummaries([albumId])
   const [[summary], [extra], tracks, { wantlistEnabled }, related] = await Promise.all([
     summaries,
     db.execute<{
       releaseDate: string | null; genres: string[]; description: string | null; label: string | null; liked: boolean; wanted: boolean
-      library: 'collection' | 'saved' | null; mayAcquire: boolean
+      library: 'collection' | 'saved' | null
     }>(sql`
       select coalesce(rl.release_date, a.release_date) as "releaseDate", a.genres, a.description, rl.label,
         exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'album' and l.entity_id = a.id) as liked,
         exists (select 1 from wants w where w.user_id = ${userId} and w.entity_type = 'album' and w.entity_id = a.id and w.fulfilled_at is null) as wanted,
-        exists (select 1 from users u where u.id = ${userId} and (u.role = 'admin' or u.can_acquire)) as "mayAcquire",
         -- A collection album is in the library of everyone the collection counts for; the
         -- heart (liked) shows the viewer's own save.
         case
@@ -240,11 +246,10 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
       : { versions: [], moreBy: null },
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
-  const { mayAcquire, ...details } = extra
+  const details = extra
   const hasCompleteAtmos = shown.versions.some((version) => version.quality.tier === 'dolby_atmos'
     && version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
-  const dolbyAtmosAvailable = online && mayAcquire && !hasCompleteAtmos && await albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
-  const canAcquireFormats = online && mayAcquire && await hasActiveAcquisitionProvider()
+  const dolbyAtmosAvailable = canAcquireFormats && !hasCompleteAtmos && await albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
   // Its other versions are a tap away.
   if (online) void warmAlbums(related.versions.map((version) => version.id))
 

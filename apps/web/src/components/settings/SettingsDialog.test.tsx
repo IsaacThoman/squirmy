@@ -214,7 +214,7 @@ describe('SettingsDialog', () => {
       renderSettings()
       expect(screen.getByRole('combobox', { name: 'Volume normalization' })).toHaveTextContent('Automatic')
       expect(screen.getByRole('combobox', { name: 'Target loudness' })).toHaveTextContent('Standard (−18 LUFS)')
-      expect(screen.getByRole('combobox', { name: 'Dolby Atmos' })).toHaveTextContent('Automatic')
+      expect(screen.getByRole('combobox', { name: 'Dolby Atmos' })).toHaveTextContent('Off')
       expect(screen.getByRole('combobox', { name: 'Streaming quality' })).toHaveTextContent('Original')
       expect(screen.getByRole('combobox', { name: 'Cellular quality' })).toHaveTextContent('High')
     })
@@ -222,7 +222,7 @@ describe('SettingsDialog', () => {
     it.each([
       ['Volume normalization', ['Automatic', 'Per song', 'Per album', 'Off'], 'Per album', { normalization: 'album' }],
       ['Target loudness', ['Loud (−14 LUFS)', 'Medium (−16 LUFS)', 'Standard (−18 LUFS)', 'Quiet (−23 LUFS)'], 'Loud (−14 LUFS)', { normalizationTarget: -14 }],
-      ['Dolby Atmos', ['Automatic', 'Off'], 'Off', { dolbyAtmos: 'off' }],
+      ['Dolby Atmos', ['Off', 'Automatic'], 'Automatic', { dolbyAtmos: 'auto' }],
       ['Streaming quality', ['Original', 'High', 'Data saver'], 'Data saver', { qualityWifi: 'data_saver' }],
       ['Cellular quality', ['Original', 'High', 'Data saver'], 'Original', { qualityCellular: 'original' }],
     ] as const)('sends a new choice of %s', async (name, choices, choice, patch) => {

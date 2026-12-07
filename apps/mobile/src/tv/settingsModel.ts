@@ -56,7 +56,7 @@ export function choiceSpec(choice: Choice, content: ChoiceContent): ChoiceSpec {
       title: 'Dolby Atmos',
       note: content.dolbyAtmosNote,
       options: content.dolbyAtmos,
-      current: settings => settings.dolbyAtmos ?? 'auto',
+      current: settings => settings.dolbyAtmos ?? 'off',
       change: value => ({ dolbyAtmos: value as DolbyAtmosMode }),
     };
   }
