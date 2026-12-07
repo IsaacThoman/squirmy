@@ -1,15 +1,17 @@
 import { audioTierLabel } from '@squirmy/client-core'
 import {
-  AcquisitionJobStatus, CreateAcquisitionProviderRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
+  AcquisitionJobStatus, CreateAcquisitionProviderRequest, CreateProviderPeerKeyRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest, UpdateProviderServerSettings,
   type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
   type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type ClearAcquisitionCacheScope, type LibraryRoot,
+  type ProviderPeerKey, type ProviderServerSettings,
 } from '@squirmy/contracts'
-import { CircleAlert, CircleCheck, CircleSlash, HardDrive, History, MoreHorizontal, Pencil, PlugZap, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import { CircleAlert, CircleCheck, CircleSlash, HardDrive, History, KeyRound, MoreHorizontal, Pencil, PlugZap, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { z } from 'zod'
 import { errorMessage, useFormSubmit } from '@/api/errors'
 import { Button } from '@/components/ui/button'
+import { CopyField } from '@/components/ui/copy-field'
 import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Badge, EmptyState, ProgressBar, Skeleton, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
@@ -49,8 +51,14 @@ type ProvidersAdminProps = {
   /** Deletes cached provider deliveries matching the chosen scope. */
   onClearCache: (request: ClearAcquisitionCacheRequest) => Promise<ClearAcquisitionCacheResponse>
   onSavePolicy: SavePatch<UpdateAcquisitionPolicy>
+  /** Settings for sharing this server as an acquisition provider to peer Squirmy instances. */
+  serverSettings?: ProviderServerSettings
+  peerKeys?: ProviderPeerKey[]
+  onSaveServerSettings?: SavePatch<UpdateProviderServerSettings>
+  onCreatePeerKey?: (request: CreateProviderPeerKeyRequest) => Promise<ProviderPeerKey>
+  onDeletePeerKey?: (keyId: string) => Promise<unknown>
   /** Said in place of each part whose first read failed; the parts that loaded stay usable. */
-  failures?: Partial<Record<'providers' | 'policy' | 'usage' | 'jobs', ReactNode>>
+  failures?: Partial<Record<'providers' | 'policy' | 'usage' | 'jobs' | 'server' | 'peerKeys', ReactNode>>
 }
 
 type MoreJobs = { load: () => void; loading: boolean; failed: boolean }
@@ -60,7 +68,7 @@ type ProviderDialog = { kind: 'add' } | { kind: 'edit' | 'delete'; provider: Acq
 const coverageLabels = { assume_available: 'Offers everything', must_resolve: 'Checks each track' } as const
 
 /** Acquisition providers: the services that can supply missing music, how they are used, and what they were asked for. */
-export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, onClearMisses, onClearCache, onSavePolicy, failures }: ProvidersAdminProps) {
+export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, onClearMisses, onClearCache, onSavePolicy, serverSettings, peerKeys, onSaveServerSettings, onCreatePeerKey, onDeletePeerKey, failures }: ProvidersAdminProps) {
   const [dialog, setDialog] = useState<ProviderDialog | null>(null)
   const close = (open: boolean) => { if (!open) setDialog(null) }
   // A provider added shows in the list; the note says whether it answered.
@@ -110,6 +118,19 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
 
         <CacheUsage usage={usage} policy={policy} onClear={onClearCache} failure={failures?.usage} />
         <PolicySettings policy={policy} managedRoots={managedRoots} onSave={onSavePolicy} failure={failures?.policy} />
+        {onSaveServerSettings && onCreatePeerKey && onDeletePeerKey && (
+          <ProviderServerSection
+            settings={serverSettings}
+            peerKeys={peerKeys}
+            hasUpstreamProviders={Boolean(providers?.some(provider => provider.enabled))}
+            hasManagedRoot={Boolean(managedRoots && managedRoots.length > 0)}
+            onSave={onSaveServerSettings}
+            onCreateKey={onCreatePeerKey}
+            onDeleteKey={onDeletePeerKey}
+            failure={failures?.server}
+            keysFailure={failures?.peerKeys}
+          />
+        )}
         <JobsList jobs={jobs} more={moreJobs} status={jobStatus} onStatusChange={onJobStatusChange} failure={failures?.jobs} />
       </div>
 
@@ -603,7 +624,7 @@ function JobsList({ jobs, more, status, onStatusChange, failure }: { jobs: Acqui
                   {job.albumId && !job.trackId ? <Link to={`/album/${job.albumId}`} className="underline-offset-4 hover:underline">{job.title}</Link> : job.title}
                 </p>
                 <p className="text-xs text-muted-foreground sm:truncate">
-                  {[job.trackId ? 'Song' : 'Album', job.tier ? audioTierLabel(job.tier) : job.spatial === 'dolby_atmos' && 'Dolby Atmos', job.providerName, job.requestedBy ? `@${job.requestedBy}` : 'a deleted user', `asked ${formatRelative(job.createdAt)}`, job.completedAt ? `ended ${formatRelative(job.completedAt)}` : `updated ${formatRelative(job.updatedAt)}`].filter(Boolean).join(' · ')}
+                  {[job.trackId ? 'Song' : 'Album', job.tier ? audioTierLabel(job.tier) : job.spatial === 'dolby_atmos' && 'Dolby Atmos', job.providerName, job.requestedBy ? `@${job.requestedBy}` : job.requestedByPeer ? `Peer: ${job.requestedByPeer}` : 'a deleted user', `asked ${formatRelative(job.createdAt)}`, job.completedAt ? `ended ${formatRelative(job.completedAt)}` : `updated ${formatRelative(job.updatedAt)}`].filter(Boolean).join(' · ')}
                 </p>
                 {job.error && <p className="mt-0.5 text-xs text-destructive">{job.error}</p>}
               </div>
@@ -622,5 +643,172 @@ function JobsList({ jobs, more, status, onStatusChange, failure }: { jobs: Acqui
         </div>
       )}
     </Panel>
+  )
+}
+
+function ProviderServerSection({ settings, peerKeys, hasUpstreamProviders, hasManagedRoot, onSave, onCreateKey, onDeleteKey, failure, keysFailure }: {
+  settings: ProviderServerSettings | undefined
+  peerKeys: ProviderPeerKey[] | undefined
+  hasUpstreamProviders: boolean
+  hasManagedRoot: boolean
+  onSave: SavePatch<UpdateProviderServerSettings>
+  onCreateKey: (request: CreateProviderPeerKeyRequest) => Promise<ProviderPeerKey>
+  onDeleteKey: (keyId: string) => Promise<unknown>
+  failure?: ReactNode
+  keysFailure?: ReactNode
+}) {
+  const [creatingKey, setCreatingKey] = useState(false)
+  const [revokingKey, setRevokingKey] = useState<ProviderPeerKey | null>(null)
+  if (!settings) return failure ? <Section title="Share this server as a provider">{failure}</Section> : <Skeleton className="h-44 rounded-xl" />
+  const draft = { schema: UpdateProviderServerSettings, onSave }
+  const address = settings.providerUrl ?? (typeof window === 'undefined' ? '/api/v1/acquisition/provider' : `${window.location.origin}/api/v1/acquisition/provider`)
+  return (
+    <Section
+      title="Share this server as a provider"
+      description={<span className="block max-w-2xl">Let another Squirmy server fetch music from this library on demand. Add the address below and a peer key under Admin → Providers on the other server.</span>}
+    >
+      <SettingRow
+        label="Serve as an acquisition provider"
+        description="Expose the protocol v1 provider endpoints for authorized peer Squirmy servers. Off by default."
+      >
+        {save => <Switch aria-label="Serve as an acquisition provider" checked={settings.enabled} onCheckedChange={enabled => void save(() => onSave({ enabled }))} />}
+      </SettingRow>
+      {settings.enabled && (
+        <>
+          <Row
+            label="Provider address"
+            description={settings.providerUrl ? 'Enter this base URL when adding this server on another Squirmy instance.' : 'PUBLIC_URL is not set; using this browser’s address.'}
+          >
+            <div className="w-80 max-w-full">
+              <CopyField label="Provider address" value={address} />
+            </div>
+          </Row>
+          <SettingRow
+            label="Include cached files"
+            description="Also serve files previously fetched from this server’s own acquisition providers."
+          >
+            {save => <Switch aria-label="Include cached files" checked={settings.includeCachedFiles} onCheckedChange={includeCachedFiles => void save(() => onSave({ includeCachedFiles }))} />}
+          </SettingRow>
+          <SettingRow
+            label="Forward missing songs (passthrough)"
+            description="When a peer asks for a song this server does not have, fetch it from this server’s own providers, cache it here, and deliver it."
+          >
+            {save => <Switch aria-label="Forward missing songs (passthrough)" checked={settings.passthroughEnabled} onCheckedChange={passthroughEnabled => void save(() => onSave({ passthroughEnabled }))} />}
+          </SettingRow>
+          {settings.passthroughEnabled && (!hasUpstreamProviders || !hasManagedRoot) && (
+            <div className="px-4 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+              {!hasUpstreamProviders && !hasManagedRoot
+                ? 'Passthrough needs at least one enabled provider above and a managed library folder.'
+                : !hasUpstreamProviders
+                  ? 'Passthrough is on, but this server has no enabled providers configured above.'
+                  : 'Passthrough needs a managed library folder to cache fetched songs before delivering them.'}
+            </div>
+          )}
+          {settings.passthroughEnabled && (
+            <>
+              <Row
+                htmlFor="provider-server-passthrough-timeout"
+                label="Passthrough time limit"
+                description="How long to wait for an upstream provider to deliver before failing the peer’s request (10 to 600 seconds)."
+              >
+                <DraftField id="provider-server-passthrough-timeout" field="passthroughTimeoutSeconds" value={settings.passthroughTimeoutSeconds} {...draft} type="number" className="w-24 text-right" unit="sec" inputMode="numeric" />
+              </Row>
+              <Row
+                htmlFor="provider-server-max-hops"
+                label="Maximum passthrough hops"
+                description="How many chained Squirmy servers a passthrough request may cross (1 to 3). Cycles are always refused."
+              >
+                <DraftField id="provider-server-max-hops" field="passthroughMaxHops" value={settings.passthroughMaxHops} {...draft} type="number" className="w-24 text-right" inputMode="numeric" />
+              </Row>
+            </>
+          )}
+          <Row
+            htmlFor="provider-server-concurrency"
+            label="Concurrent peer fetches"
+            description="How many peer deliveries to run at once (1 to 32). Extra requests wait and retry."
+          >
+            <DraftField id="provider-server-concurrency" field="maxConcurrent" value={settings.maxConcurrent} {...draft} type="number" className="w-24 text-right" inputMode="numeric" />
+          </Row>
+          <SettingRow
+            label="Allow private delivery addresses"
+            description="Allow uploading files to RFC1918 LAN and Docker addresses instead of public addresses only."
+          >
+            {save => <Switch aria-label="Allow private delivery addresses" checked={settings.allowPrivateDelivery} onCheckedChange={allowPrivateDelivery => void save(() => onSave({ allowPrivateDelivery }))} />}
+          </SettingRow>
+          <div className="flex flex-col gap-3 px-4 py-3.5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium">Peer keys</p>
+                <p className="text-xs text-muted-foreground">Each peer Squirmy instance uses a key as its shared secret. Revoking one disconnects only that peer.</p>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => setCreatingKey(true)}><Plus />Add peer key</Button>
+            </div>
+            {!peerKeys && (keysFailure ?? <Skeleton className="h-14 rounded-lg" />)}
+            {peerKeys?.length === 0 && (
+              <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-3 text-xs text-muted-foreground">
+                <KeyRound className="size-4 shrink-0" />
+                No peer keys yet. Create one to authorize another Squirmy instance.
+              </div>
+            )}
+            {peerKeys && peerKeys.length > 0 && (
+              <ul aria-label="Peer keys" className="divide-y rounded-lg border">
+                {peerKeys.map(key => (
+                  <li key={key.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">{key.name}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {[`created ${formatRelative(key.createdAt)}`, key.lastUsedAt ? `last used ${formatRelative(key.lastUsedAt)}` : 'never used'].join(' · ')}
+                      </p>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => setRevokingKey(key)}>Revoke</Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+      {creatingKey && <PeerKeyDialog onClose={() => setCreatingKey(false)} onCreate={onCreateKey} />}
+      <ConfirmDialog
+        open={!!revokingKey}
+        onOpenChange={open => { if (!open) setRevokingKey(null) }}
+        title={revokingKey ? `Revoke “${revokingKey.name}”?` : ''}
+        description="Any Squirmy server using this key will immediately stop being able to resolve or fetch music from this server."
+        confirmLabel="Revoke"
+        onConfirm={() => onDeleteKey(revokingKey!.id)}
+      />
+    </Section>
+  )
+}
+
+function PeerKeyDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (request: CreateProviderPeerKeyRequest) => Promise<ProviderPeerKey> }) {
+  const [name, setName] = useState('')
+  const [created, setCreated] = useState<ProviderPeerKey | null>(null)
+  const form = useFormSubmit(CreateProviderPeerKeyRequest, async body => setCreated(await onCreate(body)))
+  return (
+    <Dialog open onOpenChange={open => { if (!open) onClose() }}>
+      <DialogContent
+        title={created ? 'Copy peer secret' : 'Add peer key'}
+        description={created ? 'This secret is shown once. Paste it as the shared secret on the other Squirmy server.' : 'Give this key a name so you remember which Squirmy instance uses it.'}
+      >
+        {created ? (
+          <div className="flex flex-col gap-4">
+            <CopyField label="Peer secret" value={created.secret ?? ''} />
+            <DialogFooter><DialogClose asChild><Button variant="primary">Done</Button></DialogClose></DialogFooter>
+          </div>
+        ) : (
+          <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void form.submit({ name }) }}>
+            <Field label="Name" htmlFor="peer-key-name" error={form.errors.name}>
+              <Input id="peer-key-name" value={name} onChange={event => setName(event.target.value)} placeholder="Preview deployments" autoFocus />
+            </Field>
+            <FormError message={form.errors.form} />
+            <DialogFooter>
+              <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+              <Button type="submit" variant="primary" pending={form.pending} disabled={!name.trim()}>Create key</Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }
