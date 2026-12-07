@@ -39,6 +39,7 @@ import type { Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
 import { withoutRows } from './pageSections';
 import { ZoomTarget } from './ZoomLink';
+import { useHideBottomChrome } from '../material/shell/bottomChrome';
 
 /**
  * The collection pages on Android, in Material 3 Expressive: the page itself says what it shows
@@ -104,7 +105,7 @@ function DetailPageContent({
   details, download, hero,
 }: DetailProps) {
   const colors = useM3Colors();
-  const { top } = useSafeAreaInsets();
+  const { top, bottom: systemBottom } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const started = useTransitionStarted();
   const scrollOffset = useSharedValue(0);
@@ -116,6 +117,10 @@ function DetailPageContent({
   });
   const plan = planHeaderActions(nav);
   const reordering = Boolean(plan.reorder?.selected);
+  // Reordering takes the whole screen: no navigation bar or mini-player under the list, which
+  // then runs to the bottom edge and keeps clear of the system bar itself.
+  useHideBottomChrome(reordering);
+  const listBottom = reordering ? bottomInset + systemBottom : bottomInset;
   const banner = hero && Boolean(item.artwork);
   const bannerHeight = Math.round(Math.min(width * 1.05, 460));
   const coverSize = headerCoverSize(width);
@@ -187,8 +192,9 @@ function DetailPageContent({
           </Pressable>
         </ZoomTarget>
         <View style={[styles.identityText, { minHeight: coverSize }]}>
+          {/* In full, however long: the page is the one place the whole name shows. A long one steps down a size instead. */}
           <Text variant={title.length > 40 ? 'titleLargeEmphasized' : title.length > 18 ? 'headlineSmallEmphasized' : 'headlineMediumEmphasized'} accessibilityRole="header"
-            maxFontSizeMultiplier={displayFontScale} numberOfLines={4}>{title}</Text>
+            maxFontSizeMultiplier={displayFontScale}>{title}</Text>
           {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} /> : null}
           <View style={styles.facts}>
             {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{info}</Text> : null}
@@ -210,7 +216,7 @@ function DetailPageContent({
     {songs ? (
       <SongListPage sections={started ? songs.sections : withoutRows(songs.sections)} header={header} footer={started && songs.footer}
         rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
-        scrollOffset={scrollOffset} bottomInset={bottomInset} inset={0} />
+        scrollOffset={scrollOffset} bottomInset={listBottom} inset={0} />
     ) : (
       <Animated.ScrollView onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
         contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
@@ -464,7 +470,7 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
   return <Card style={styles.blocked} contentStyle={styles.blockedBody}>
     <View style={styles.blockedHeader} accessibilityRole="summary">
       <Icon name="nosign" size={20} color={colors.onSurfaceVariant} />
-      <Text variant="titleMedium" style={styles.flex}>{blockedArtistTitle}</Text>
+      <Text variant="titleMediumEmphasized" style={styles.flex}>{blockedArtistTitle}</Text>
     </View>
     <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{blockedArtistBody(name)}</Text>
     <Button variant="tonal" label="Unblock artist" accessibilityLabel={`Unblock ${name}`} onPress={onUnblock} style={styles.blockedButton} />
@@ -513,7 +519,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
       ListHeaderComponent={<>
         <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
           {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
-          <Text variant="headlineMediumEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
+          <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
         </View>
         {header}
       </>}
