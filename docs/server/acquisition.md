@@ -64,6 +64,8 @@ Other calls:
 | `GET /api/v1/admin/acquisition/jobs` | Every fetch: who asked, for what, why (`origin`), which provider, status and error. |
 | `GET /api/v1/admin/acquisition/usage` | The fetched-music cache: `cachedFiles`, `cachedBytes`, `pinnedFiles`, `pinnedBytes`, `lossyFiles`, `lossyBytes`, `lossyPinnedFiles`, `lossyPinnedBytes` and `limitBytes` (see [The cache](#the-cache)). |
 | `POST /api/v1/admin/acquisition/cache/clear` | Clears cached files by `scope` (`"lossy"` or `"all"`) and `includePinned` (`true` or `false`), returning `{ deletedFiles, deletedBytes, usage }`. |
+| `GET/PATCH /api/v1/admin/acquisition/server` | Configures sharing this Squirmy instance as a protocol v1 acquisition provider for other Squirmy servers (off by default). |
+| `GET/POST /api/v1/admin/acquisition/server/keys`, `DELETE /api/v1/admin/acquisition/server/keys/:id` | Creates, lists, and revokes named peer keys used as the shared secret by downstream Squirmy instances. |
 
 ## Coverage modes
 
@@ -154,6 +156,24 @@ A verified file goes on the album it was asked for, as that album's track, and i
 A file that does not match is deleted, is never linked to the requested track, and the job fails. So are extra files the request did not ask for, unless one is the only copy of a track and already in use (queued, liked, saved, or fetched for someone else), which is kept as cache. An empty audio file is refused on upload.
 
 Every call to a provider has a timeout, sends the shared secret, follows redirects only within the provider's own address and reads at most 4 MiB. A misbehaving provider fails its own jobs and nothing else.
+
+## Sharing a Squirmy server as a provider
+
+Another Squirmy instance can use your Squirmy server directly as an acquisition provider — no separate adapter service is required.
+
+1. On the upstream server (the one with your music), open **Admin → Providers → Share this server as a provider** and turn on **Serve as an acquisition provider** (off by default).
+2. Click **Add peer key**, give it a name (for example `"Preview deployments"`), and copy the generated secret (shown once).
+3. Copy the **Provider address** (`https://your-server.example/api/v1/acquisition/provider`).
+4. On the downstream Squirmy instance, open **Admin → Providers → Add provider**, paste the address and peer secret, and ensure its `PUBLIC_URL` (or **Policy → Delivery address**) is reachable from the upstream server.
+
+### Passthrough and limits
+
+- **Local files first.** Matching checks MusicBrainz recording ID, ISRC, and edition-free title + artist + duration. Whole-album requests are fulfilled when every wanted track exists locally (tracks marked `wanted: false` are omitted); partial albums fall back to per-track requests on the downstream server.
+- **Include cached files** (on by default) also shares files previously fetched into `_Fetched/` from the upstream server's own providers.
+- **Forward missing songs (passthrough)** (off by default) lets the upstream server forward missing recording requests to its own enabled acquisition providers. Fetched files are imported into the upstream server's `_Fetched/` cache first and then streamed to the downstream server, warming the cache for subsequent requests.
+- **Passthrough time limit** (`passthroughTimeoutSeconds`, default `60`, range `10`–`600`) caps how long the upstream server waits for its own provider before failing the peer's request. The upstream server's own fetch continues in the background to warm its cache. Resolve passthrough is separately capped under the protocol's 15-second resolve timeout; timed-out items are omitted rather than cached as misses.
+- **Loop prevention and hop limits.** Chained Squirmy servers propagate `X-Squirmy-Origin-Chain` and `X-Squirmy-Max-Hops` (`passthroughMaxHops`, default `1`, range `1`–`3`). Self-loops and cycles are refused with `400 loop_detected`, and requests at `0` remaining hops serve local files only.
+- **Delivery safety.** Upstream uploads validate matching origins, refuse redirects, and allow public internet delivery destinations only unless **Allow private delivery addresses** (`allowPrivateDelivery`) is enabled for LAN or Docker networks.
 
 ## Worked example: cold storage
 
