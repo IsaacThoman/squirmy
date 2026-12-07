@@ -14,16 +14,6 @@ const largest = 760;
 export const maxZoom = 5;
 /** How far a double tap zooms in. */
 export const doubleTapZoom = 2.5;
-/**
- * Critically damped spring for settling zoom, pan and cancelled drags without bounce.
- * Reanimated 4 defaults `mass` to 4, so `mass: 1` is explicit alongside `overshootClamping`.
- */
-export const settleSpring = {
-  mass: 1,
-  stiffness: 320,
-  damping: 2 * Math.sqrt(320),
-  overshootClamping: true,
-} as const;
 
 /**
  * The artwork's square, as large as the screen allows: inside the sides, and with the room for
@@ -70,25 +60,8 @@ export function clamp(value: number, limit: number): number {
   return Math.min(limit, Math.max(-limit, value));
 }
 
-/**
- * Soft resistance past `[min, max]`, as a scroll view gives at its edges. Values inside the
- * range pass through unchanged; values past it approach `min - minGive` or `max + maxGive`.
- */
-export function rubberBand(value: number, min: number, max: number, minGive: number, maxGive = minGive): number {
+/** Keeps zoom strictly within `[1, maxZoom]` with no rubber-band overshoot. */
+export function clampZoom(scale: number): number {
   'worklet';
-  if (value < min) {
-    const over = min - value;
-    return min - (over * minGive) / (over + minGive);
-  }
-  if (value > max) {
-    const over = value - max;
-    return max + (over * maxGive) / (over + maxGive);
-  }
-  return value;
-}
-
-/** Whether a drag of the unzoomed artwork, let go with `velocity`, closes the viewer. */
-export function dismisses(translation: number, velocity: number): boolean {
-  'worklet';
-  return Math.abs(translation) > 110 || (Math.abs(velocity) > 900 && Math.sign(velocity) === Math.sign(translation));
+  return Math.min(maxZoom, Math.max(1, scale));
 }
