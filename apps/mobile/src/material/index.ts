@@ -4,7 +4,7 @@
  */
 export { ContentScheme, MaterialThemeProvider, useArtworkScheme, useM3Colors, useM3Scheme, type SchemeSource } from './MaterialTheme';
 export { artworkSeed, brandSeed, contrast, schemeFromSeed, withAlpha, type M3Colors, type M3Role } from './scheme';
-export { appBar, buttonSizes, dockedMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
+export { appBar, buttonSizes, dockedMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, listPressDelay, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
 export { haptics } from './haptics';
 export { useKeyboardInset } from './keyboard';
 export { Symbol } from './Symbol';

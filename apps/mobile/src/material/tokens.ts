@@ -109,6 +109,13 @@ export const elevation = { level0: 0, level1: 1, level2: 3, level3: 6, level4: 8
 /** State layer and disabled opacities. */
 export const state = { hover: 0.08, focus: 0.1, pressed: 0.1, dragged: 0.16, disabledContent: 0.38, disabledContainer: 0.1 } as const;
 
+/**
+ * How long a row in a scrolling list waits before it shows as pressed, in ms: Android's tap
+ * timeout, which its own scrolling containers hold a child's pressed state for. A scroll that
+ * starts inside it never lights the row the finger landed on; a tap still ripples.
+ */
+export const listPressDelay = 100;
+
 /** The smallest a touchable gets, in dp; smaller controls extend their hit area to it. */
 export const minTouchTarget = 48;
 
