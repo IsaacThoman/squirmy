@@ -288,7 +288,12 @@ export class MseEngine implements BrowserEngine {
   }
 
   play(): void {
-    if (!this.current || this.state === 'loading' || this.state === 'playing' || this.state === 'buffering') return
+    if (!this.current || this.state === 'playing' || this.state === 'buffering') return
+    if (this.state === 'loading') {
+      this.wantPlay = true
+      this.continueLoading()
+      return
+    }
     if (this.state === 'error' && !this.blocked) return
     this.blocked = false
     this.clearBoundaryTimer()

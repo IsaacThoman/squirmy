@@ -63,6 +63,8 @@ final class AirPlayTests: XCTestCase {
       advance(harness, by: 317)
       let flushes = harness.output.fullFlushes
       let cut = Int64(harness.output.currentFrame()) + frames(1.5)
+      // Early in a 36 s track, only EQ changes the queued 10 s lead; preload and transition
+      // edits leave it untouched so AirPlay never flushes when the next track is preloaded.
       for edit in [
         { harness.engine.setEqualizer(self.eq) },
         { harness.engine.preload(b) },
@@ -75,11 +77,100 @@ final class AirPlayTests: XCTestCase {
         harness.settle()
       }
 
-      XCTAssertEqual(harness.output.partialFlushes, airPlay ? Array(repeating: cut, count: 6) : [])
+      XCTAssertEqual(harness.output.partialFlushes, airPlay ? [cut] : [])
       XCTAssertEqual(harness.output.fullFlushes, flushes)
       XCTAssertEqual(harness.output.rate, 1)
       XCTAssertEqual(Int64(harness.output.currentFrame()), 317)
     }
+  }
+
+  func testTransitionEditsFlushAheadOnAirPlayOnlyWhenQueued() throws {
+    let a = try makeFile("a", seconds: 5)
+    let b = try makeFile("b", seconds: 6)
+    let c = try makeFile("c", seconds: 6)
+    let harness = try start(airPlay: true, file: a)
+    advance(harness, by: 317)
+    let cut = Int64(harness.output.currentFrame()) + frames(1.5)
+    let flushes = harness.output.fullFlushes
+
+    // With crossfade off, preloading b appends gaplessly after a's queued end without flushing.
+    harness.engine.preload(harness.item("b", b))
+    harness.settle()
+    XCTAssertTrue(harness.output.partialFlushes.isEmpty)
+
+    // Once b is queued in the lead, replacing it or changing the transition flushes ahead.
+    harness.engine.preload(harness.item("c", c))
+    harness.settle()
+    harness.engine.setCrossfade(seconds: 2)
+    harness.settle()
+    harness.engine.setSmartTransitions(true)
+    harness.settle()
+    var albumNext = harness.item("c", c)
+    albumNext.albumRun = true
+    harness.engine.preload(albumNext)
+    harness.settle()
+    harness.engine.preload(nil)
+    harness.settle()
+
+    XCTAssertEqual(harness.output.partialFlushes, Array(repeating: cut, count: 5))
+    XCTAssertEqual(harness.output.fullFlushes, flushes)
+    XCTAssertEqual(harness.output.rate, 1)
+  }
+
+  func testPreloadingOnAirPlayWithRefusedPartialFlushDoesNotCutOut() throws {
+    let a = try makeFile("a", seconds: 36)
+    let b1 = try makeFile("b1", seconds: 6)
+    let b2 = try makeFile("b2", seconds: 6)
+    let harness = Harness(rate: rate)
+    harness.output.latency = Int(frames(2.0))
+    harness.output.acceptsPartialFlush = false
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, latency: 2.0)
+    harness.engine.load(harness.item("a", a), autoplay: false)
+    harness.settle()
+    harness.engine.play()
+    harness.settle()
+    harness.run(seconds: 0.5)
+    let flushes = harness.output.fullFlushes
+
+    // Simulate preloadNext resolving shortly after playback starts, then updating to a cached file URL.
+    harness.engine.preload(harness.item("b", b1))
+    harness.settle()
+    harness.engine.preload(harness.item("b", b2))
+    harness.settle()
+    harness.run(seconds: 4.5)
+
+    XCTAssertTrue(harness.output.partialFlushes.isEmpty)
+    XCTAssertEqual(harness.output.fullFlushes, flushes)
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertEqual(harness.output.starved, 0)
+    let decoded = decodeFile(a)
+    let heard = harness.output.heard
+    XCTAssertTrue(heard.elementsEqual(decoded.prefix(heard.count)))
+  }
+
+  func testAirPlayEditFlushIncludesRouteLatency() throws {
+    let file = try makeFile("a", seconds: 36)
+    let decoded = decodeFile(file)
+    let harness = Harness(rate: rate)
+    harness.output.latency = Int(frames(2.0))
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, latency: 2.0)
+    harness.engine.load(harness.item("a", file), autoplay: false)
+    harness.settle()
+    harness.engine.play()
+    harness.settle()
+    advance(harness, by: 317)
+
+    harness.engine.setEqualizer(eq)
+    harness.settle()
+    XCTAssertEqual(harness.output.partialFlushes, [317 + frames(3.5)])
+
+    harness.run(seconds: 4.5)
+    let heard = harness.output.heard
+    let cut = (317 + Int(frames(3.5))) * 2
+    XCTAssertTrue(heard.prefix(cut).elementsEqual(decoded.prefix(cut)))
+    let sample = Int(frames(4.2)) * 2
+    XCTAssertEqual(heard[sample], decoded[sample] * db(-6), accuracy: 1e-6)
+    XCTAssertEqual(harness.output.starved, 0)
   }
 
   func testPartialFlushKeepsStraddlingBufferAndRendersTheNewEQ() throws {
