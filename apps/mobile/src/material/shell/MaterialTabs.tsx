@@ -1,0 +1,73 @@
+import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
+import { useMemo } from 'react';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { MiniPlayer } from '../../MiniPlayer';
+import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
+import { useM3Colors } from '../MaterialTheme';
+import { dockedMiniPlayer, motion } from '../tokens';
+
+export type MaterialTab = { route: string; label: string; icon: string };
+
+const [x1, y1, x2, y2] = motion.easing.emphasized;
+
+/**
+ * Material's fade through between destinations: the page being left fades out over the first
+ * half of the eased progress (quickly, on the emphasized curve), and the new one fades and grows
+ * in over the second. The navigator runs it on the native driver, so a busy JS thread does not
+ * stall it.
+ */
+const fadeThrough = {
+  animation: 'fade' as const,
+  transitionSpec: {
+    animation: 'timing' as const,
+    config: { duration: motion.duration.medium2, easing: Easing.bezier(x1, y1, x2, y2) },
+  },
+  sceneStyleInterpolator: ({ current }: { current: { progress: Animated.Value } }) => ({
+    sceneStyle: {
+      opacity: current.progress.interpolate({ inputRange: [-1, -0.5, 0, 0.5, 1], outputRange: [0, 0, 1, 0, 0] }),
+      transform: [{ scale: current.progress.interpolate({ inputRange: [-1, 0, 1], outputRange: [0.92, 1, 0.92] }) }],
+    },
+  }),
+};
+
+/**
+ * Android's tabs: expo-router's JS tabs with Material's navigation bar and the docked
+ * mini-player above it, as one block of `surfaceContainer` under the pages. The pages end
+ * where the block starts, so nothing scrolls under it (see `useTabChrome`).
+ */
+export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
+  return <Tabs
+    tabBar={props => <MaterialTabBar {...props} tabs={tabs} />}
+    screenOptions={{ headerShown: false, ...fadeThrough }}>
+    {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
+  </Tabs>;
+}
+
+function MaterialTabBar({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
+  const colors = useM3Colors();
+  const items = useMemo<NavigationItem[]>(() => tabs.map(tab => ({ key: tab.route, label: tab.label, icon: tab.icon })), [tabs]);
+  const press = (name: string) => {
+    const route = state.routes.find(item => item.name === name);
+    if (!route) return;
+    const focused = state.routes[state.index]?.key === route.key;
+    // Pressing the open tab again pops its stack to the top or scrolls its page up, as stock tabs do.
+    const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
+    if (!focused && !event.defaultPrevented) navigateToTab(route.key);
+  };
+  return <View style={{ backgroundColor: colors.surfaceContainer }}>
+    <View style={[styles.mini, { backgroundColor: colors.surfaceContainerHighest }]}>
+      <MiniPlayer docked={dockedMiniPlayer} />
+    </View>
+    <NavigationBar items={items} selected={state.routes[state.index]?.name ?? ''} onSelect={press} onReselect={press} />
+  </View>;
+}
+
+const styles = StyleSheet.create({
+  mini: {
+    height: dockedMiniPlayer.height,
+    marginHorizontal: dockedMiniPlayer.margin,
+    marginTop: dockedMiniPlayer.margin,
+    borderRadius: dockedMiniPlayer.radius,
+    overflow: 'hidden',
+  },
+});

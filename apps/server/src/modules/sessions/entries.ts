@@ -7,7 +7,7 @@ import { onDemandRecordings } from '../acquisition/coverage.js'
 import { acquirableRecordingTiers } from '../acquisition/formats.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
-import { pickedTiersFor, tierOf } from '../catalog/versions.js'
+import { pickedTierDetailsFor, tierOf } from '../catalog/versions.js'
 import { getUserSettings } from '../userdata/settings.js'
 import type { FormatHint } from './store.js'
 
@@ -129,9 +129,9 @@ export async function entriesNeedingFormat(
     return availability === 'server' || availability === 'on_demand'
   })
   if (relevant.length === 0) return { needing, hints }
-  const picks = await pickedTiersFor(userId, relevant.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId })))
+  const picks = await pickedTierDetailsFor(userId, relevant.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId })))
 
-  const missingTier: { key: string; recordingId: string; tier: AudioTier }[] = []
+  const missingTier: { key: string; recordingId: string; tier: AudioTier; pickedAt: Date }[] = []
   const atmosOnly: { key: string; recordingId: string }[] = []
   for (const { trackId, albumId } of relevant) {
     const track = tracks.get(trackId)
@@ -139,11 +139,11 @@ export async function entriesNeedingFormat(
     const key = `${trackId}:${albumId ?? ''}`
     const picked = picks.get(key)
     if (track.availability === 'on_demand') {
-      if (picked) hints.set(key, { tier: picked })
+      if (picked) hints.set(key, { tier: picked.tier })
       continue
     }
     if (picked) {
-      if (!track.tiers.has(picked)) missingTier.push({ key, recordingId: trackId, tier: picked })
+      if (!track.tiers.has(picked.tier)) missingTier.push({ key, recordingId: trackId, tier: picked.tier, pickedAt: picked.pickedAt })
     } else if (!track.hasStereo && track.tiers.has('dolby_atmos')) {
       atmosOnly.push({ key, recordingId: trackId })
     }

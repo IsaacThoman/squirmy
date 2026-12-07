@@ -356,9 +356,9 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, systemVolume, canBoost, limiter, fading }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
-  onLoadError?: SessionPlayer['onLoadError']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
+  onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
 } = {}) {
   const transport = new FakeTransport(server)
   const engine = fading ? new FadingEngine() : new FakeEngine()
@@ -368,7 +368,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
   const client = new SessionClient({
     transport,
     device: { id, name: 'Phone', kind: 'ios' },
-    player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, systemVolume, canBoost, limiter } : undefined,
+    player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter } : undefined,
     restore,
     onDetachedEnded: ended,
   })
@@ -2214,5 +2214,55 @@ describe('SessionClient playback reliability', () => {
 
     client.dispatch({ type: 'play' })
     expect(calls('play')).toHaveLength(playsBefore + 1)
+  })
+
+  it('invokes onEntryReady and clears cached descriptors before loading a track that became ready', async () => {
+    const events: string[] = []
+    const onEntryReady = vi.fn((trackIds: readonly string[]) => { events.push(`ready:${trackIds.join(',')}`) })
+    const { server, client, resolvePlayback, calls, settle } = setup({ onEntryReady })
+    resolvePlayback.mockImplementation(async (entry) => {
+      events.push(`resolve:${entry.trackId}`)
+      return descriptor(entry)
+    })
+    await settle()
+
+    // Track 1 plays once (populating the descriptor cache), then transitions to preparing (format switch) and back to ready.
+    client.dispatch({ type: 'playTracks', tracks: [{ trackId: track(1), albumId: track(500), durationMs: 200_000 }], seed: 1 })
+    await settle()
+    expect(resolvePlayback).toHaveBeenCalledTimes(1)
+    events.length = 0
+
+    server.apply({ type: 'setEntryState', trackId: track(1), state: 'preparing' })
+    await settle()
+    server.apply({ type: 'setEntryState', trackId: track(1), state: 'ready' })
+    await settle()
+
+    expect(onEntryReady).toHaveBeenCalledWith([track(1)])
+    expect(events).toEqual([`ready:${track(1)}`, `resolve:${track(1)}`])
+    expect(calls('load')).toHaveLength(2)
+  })
+
+  it('reloads the active playing entry in place when forgetPlayback asks for reloadCurrent on a matching album', async () => {
+    const albumA = track(501)
+    const albumB = track(502)
+    const { client, resolvePlayback, calls, settle } = setup()
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: [{ trackId: track(1), albumId: albumA, durationMs: 200_000 }], seed: 1 })
+    await settle()
+    expect(calls('load')).toHaveLength(1)
+    expect(resolvePlayback).toHaveBeenCalledTimes(1)
+
+    // Forgetting another album does not reload the current song.
+    client.forgetPlayback(undefined, { reloadCurrent: true, albumId: albumB })
+    await settle()
+    expect(calls('load')).toHaveLength(1)
+
+    // Forgetting the playing album reloads the current song at its current playhead.
+    await vi.advanceTimersByTimeAsync(5000)
+    client.forgetPlayback(undefined, { reloadCurrent: true, albumId: albumA })
+    await settle()
+    expect(resolvePlayback).toHaveBeenCalledTimes(2)
+    expect(calls('load')).toHaveLength(2)
+    expect(calls('load')[1]![1]).toMatchObject({ startMs: 5000, autoplay: true })
   })
 })
