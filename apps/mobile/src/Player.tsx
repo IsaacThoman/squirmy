@@ -11,7 +11,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { contextLabel, formatDuration, formatRemaining, streamFormat } from '@squirmy/client-core';
+import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
 import { OfflineMark } from './library/MaterialTab';
@@ -22,7 +22,7 @@ import {
   grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
   usePlaybackOutput, usePlaybackSignal, usePlaybackSpeed, usePositionClock, usePositionEvery, useSleepTimer, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
@@ -454,7 +454,8 @@ function mix(color: string, base: string, share: number): string {
 const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () => void; onSheet: (sheet: Sheet) => void }) {
   const colors = useM3Colors();
   const { context } = usePlaybackModes();
-  const label = contextLabel(context);
+  const fromAutoplay = useCurrentFromAutoplay();
+  const label = playingFromLabel(context, fromAutoplay ? { autoplay: true } : null);
   const sleep = useSleepTimer();
   const speed = usePlaybackSpeed();
   const rate = speed.rate ?? 1;
