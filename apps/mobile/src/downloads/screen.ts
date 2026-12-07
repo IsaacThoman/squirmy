@@ -6,7 +6,7 @@ import { albumCollection, likedCollection, playlistCollection, type Collection }
 import { usePageLinks } from '../library/links';
 import { tapFeedback } from '../library/shared';
 import { useDownloadActions, useDownloadManager, useDownloadsSummary } from './DownloadsProvider';
-import { freeSpace } from './files';
+import { freeSpace, totalSpace } from './files';
 import { downloadStatus, songPage, songsId, type CollectionRow } from './model';
 import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
@@ -33,6 +33,8 @@ export type DownloadItem = {
   id: string; collection: Collection; title: string; subtitle: string; failed: boolean; remove: () => void; removeNow: () => void;
   /** Where tapping the row goes; `null` when there is no page to open. */
   href: Href | null;
+  /** 0 to 1 while it downloads; `null` once it is waiting, done or failed. */
+  progress: number | null;
 };
 
 function count(total: number) {
@@ -61,6 +63,7 @@ export function useDownloadsScreen() {
     const detail = download.state === 'done' ? `${count(download.total)} · ${formatBytes(download.bytes)}` : downloadStatus(download).text;
     return {
       id: row.id, collection, title: row.title, failed: download.state === 'failed',
+      progress: download.state === 'downloading' ? download.progress : null,
       subtitle: [row.kind === 'album' ? row.subtitle : null, row.gone ? 'No longer on the server' : null, detail].filter(Boolean).join(' · '),
       remove: () => confirm(`Remove “${row.title}”?`, `Its songs will no longer play on this ${device} without a connection.`, 'Remove Download',
         () => actions.removeCollection(row.id)),
@@ -83,6 +86,7 @@ export function useDownloadsScreen() {
     const href = page && link(page.page, page.id);
     return [{
       id: trackId, title: track.title, subtitle: `${track.artistCredit} · ${detail}`, failed: download.state === 'failed', href,
+      progress: download.state === 'downloading' ? download.progress : null,
       collection: { key: trackId, kind: 'album', title: track.title, subtitle: track.artistCredit, artwork: track.album?.artwork,
         // The row opens `href`; the collection only draws the cover.
         href: href ?? link('artist', '') },
@@ -106,6 +110,10 @@ export function useDownloadsScreen() {
     summary,
     used: summary ? `${count(summary.count)} · ${formatBytes(summary.usedBytes)}` : '',
     free: formatBytes(freeSpace()),
+    /** This account's downloads, in bytes, for Android's storage bar. */
+    usedBytes: summary?.usedBytes ?? 0,
+    freeBytes: freeSpace(),
+    totalBytes: totalSpace(),
     device,
     status,
     albums: items(['album']),

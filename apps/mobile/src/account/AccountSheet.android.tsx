@@ -1,0 +1,119 @@
+import { Pressable, StyleSheet, View } from 'react-native';
+import { materialGalleryEnabled } from '../dev/gallery';
+import { Text, gutter, list, shape, state as stateLayer, useM3Colors, withAlpha } from '../material';
+import { SheetFrame, SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
+import { Icon } from '../ui';
+import { displayAddress, serverVersion } from './address';
+import { unsavedSignIn } from './AccountProvider';
+import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
+import { accountTitle } from './storageUsage';
+import { useShowsUploads } from './uploads';
+
+/**
+ * The account sheet on Android, after Google's account switcher: the account in use in a card
+ * with its server, the other accounts saved on this phone under it to switch to in one tap, then
+ * the app's own places (Settings, Sign in a TV, Downloads, Your uploads), Sign out in the error
+ * colour, who is listening now, and the app's version.
+ */
+export function AccountSheet() {
+  const sheet = useAccountSheet();
+  const { router, state, unsaved, others, kept, keptLine } = sheet;
+  const showUploads = useShowsUploads(true);
+  const colors = useM3Colors();
+  if (state.status !== 'signedIn') return null;
+  const { server, user } = state;
+  const name = user.displayName ?? user.username;
+
+  return (
+    <SheetFrame title="Account" onClose={sheet.close}>
+      <View style={[styles.card, { backgroundColor: colors.surfaceContainerHigh }]}>
+        <View style={styles.current} accessible
+          accessibilityLabel={`${name}, ${user.role === 'admin' ? 'Admin' : 'Member'}, on ${server.name}, ${displayAddress(server.url)}`}>
+          <Avatar name={name} size={56} />
+          <View style={styles.flex}>
+            <Text variant="titleLargeEmphasized" numberOfLines={1}>{name}</Text>
+            <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
+              {[user.displayName && user.username, user.role === 'admin' ? 'Admin' : 'Member'].filter(Boolean).join(' · ')}
+            </Text>
+          </View>
+        </View>
+        <View style={[styles.server, { backgroundColor: colors.surfaceContainerHighest }]} accessible={false}>
+          <Icon name="server.rack" size={20} color={colors.onSurfaceVariant} />
+          <View style={styles.flex}>
+            <Text variant="labelLarge" numberOfLines={1}>{server.name}</Text>
+            <Text variant="bodySmall" color={colors.onSurfaceVariant} numberOfLines={1} ellipsizeMode="middle">{displayAddress(server.url)}</Text>
+          </View>
+        </View>
+        {unsaved && <SheetNote error>{unsavedSignIn}</SheetNote>}
+        {/* The other accounts saved on this phone, to open without signing in again. */}
+        {others.map(account => <SwitcherRow key={account.key} title={accountTitle(account)}
+          subtitle={account.signedIn ? account.server.name : `${account.server.name} · Signed out`}
+          avatar={accountTitle(account)} onPress={sheet.switchTo(account.key)} />)}
+        <SwitcherRow title="Add account" subtitle="Another server, or someone else on this one" icon="person.crop.circle.badge.plus"
+          onPress={sheet.addAccount} />
+      </View>
+      <SheetRows>
+        {/* Opened over this sheet, so closing them comes back here. */}
+        <SheetRow title="Settings" subtitle="Playback, streaming quality, scrobbling" icon="gearshape" onPress={() => router.push('/settings')} />
+        <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
+          onPress={() => router.push('/downloads')} />
+        {showUploads && <SheetRow title="Your uploads" subtitle="Manage the music you uploaded to this server" icon="square.and.arrow.up"
+          onPress={() => router.push('/your-uploads')} />}
+        <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker" icon="appletv" onPress={() => router.push('/pair')} />
+        {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
+          onPress={() => router.push('/dev/engine')} />}
+        {materialGalleryEnabled && <SheetRow title="Material gallery" subtitle="Android components and tokens" icon="square.grid.2x2"
+          onPress={() => router.push('/dev/material')} />}
+      </SheetRows>
+      <SheetRows>
+        <SheetRow title="Sign out" icon="rectangle.portrait.and.arrow.right" destructive onPress={sheet.confirmSignOut} />
+      </SheetRows>
+      <ListeningNow />
+      <SheetNote mark>{`${appLine()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
+    </SheetFrame>
+  );
+}
+
+/** A person's initial in a `primaryContainer` circle, as Google's account avatars without a photo. */
+function Avatar({ name, size }: { name: string; size: number }) {
+  const colors = useM3Colors();
+  return <View style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.primaryContainer }]}>
+    <Text variant={size > 40 ? 'headlineSmall' : 'titleMedium'} color={colors.onPrimaryContainer} maxFontSizeMultiplier={1}>
+      {Array.from(name.trim())[0]?.toUpperCase() ?? '?'}
+    </Text>
+  </View>;
+}
+
+/** A row of the switcher: another account (its avatar) or Add account (an icon). */
+function SwitcherRow({ title, subtitle, avatar, icon, onPress }: { title: string; subtitle: string; avatar?: string; icon?: string; onPress: () => void }) {
+  const colors = useM3Colors();
+  return <Pressable accessibilityRole="button" onPress={onPress} style={styles.switcherRow}
+    android_ripple={{ color: withAlpha(colors.onSurface, stateLayer.pressed), foreground: true }}>
+    {avatar ? <Avatar name={avatar} size={list.avatar} /> : <View style={[styles.avatar, styles.addIcon]}>
+      <Icon name={icon ?? 'person.crop.circle'} size={24} color={colors.onSurfaceVariant} />
+    </View>}
+    <View style={styles.flex}>
+      <Text variant="bodyLarge" numberOfLines={1}>{title}</Text>
+      <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={2}>{subtitle}</Text>
+    </View>
+  </Pressable>;
+}
+
+function ListeningNow() {
+  const items = useListeningNow();
+  if (!items.length) return null;
+  return <SheetRows title="Listening now">
+    {items.map(({ username, displayName, track, albumTitle }) => <SheetInfo key={username} icon="headphones"
+      title={displayName ?? username} subtitle={[track.title, track.artistCredit, albumTitle].filter(Boolean).join(' · ')} />)}
+  </SheetRows>;
+}
+
+const styles = StyleSheet.create({
+  card: { borderRadius: shape.extraLarge, paddingVertical: 8, overflow: 'hidden' },
+  current: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: gutter, paddingVertical: 12 },
+  server: { flexDirection: 'row', alignItems: 'center', gap: 12, marginHorizontal: gutter, marginBottom: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: shape.medium },
+  flex: { flex: 1, gap: 2 },
+  avatar: { alignItems: 'center', justifyContent: 'center' },
+  addIcon: { width: list.avatar, height: list.avatar },
+  switcherRow: { flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: list.height.two, paddingHorizontal: gutter, paddingVertical: 8 },
+});
