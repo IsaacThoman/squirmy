@@ -268,7 +268,8 @@ const styles = StyleSheet.create({
   tilePressed: { transform: [{ scale: 0.97 }] },
   tileText: { paddingTop: 8, paddingBottom: 4, gap: 2 },
   pinnedLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  collectionRow: { minHeight: 64, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 16 },
+  // The song row's gap between cover and title, so the two line up in a mixed list (search results).
+  collectionRow: { minHeight: 64, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12 },
   collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 16 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   genre: { borderRadius: shape.large, overflow: 'hidden' },
