@@ -139,10 +139,15 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     // Runs whenever the socket or a request says something new, and again when the wait runs out.
     const updateOffline = () => {
       clearTimeout(goingOffline);
+      if (parking.parked) return;
       const at = offlineAt(link, reach);
       const wait = at === null ? null : at - Date.now();
       setOffline(wait !== null && wait <= 0);
       if (wait !== null && wait > 0) goingOffline = setTimeout(updateOffline, wait);
+    };
+    const markDisconnected = () => {
+      link = { ...link, connected: false, downSince: Date.now() };
+      updateOffline();
     };
     // A refused handshake usually means the session ended; asking for `me` lets a 401 sign out.
     const recheckSession = () => void queryClient.invalidateQueries({ queryKey: queryKeys.me() });
@@ -150,7 +155,17 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       next.disconnect();
       next.connect();
     };
-    const parking = new BackgroundPresence(next, AppState.currentState !== 'background');
+    const parking = new BackgroundPresence({
+      connect: () => {
+        // Parking skipped the disconnect update; unparking starts a fresh reconnect window.
+        markDisconnected();
+        next.connect();
+      },
+      disconnect: () => {
+        clearTimeout(goingOffline);
+        next.disconnect();
+      },
+    }, AppState.currentState !== 'background');
     parking.setPlaying(playingHere.current);
     for (const hold of holds.current) hold.releases.push(parking.hold());
     presence.current = parking;
@@ -169,8 +184,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     next.on('disconnect', reason => {
       // Closed on purpose in the background: nobody is looking, and it opens on return.
       if (parking.parked) return;
-      link = { ...link, connected: false, downSince: Date.now() };
-      updateOffline();
+      markDisconnected();
       if (reason === 'io server disconnect') {
         recheckSession();
         next.connect();
