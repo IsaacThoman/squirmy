@@ -11,6 +11,7 @@ import { LibraryProvider } from '../src/data/library';
 import { KeptArtworkProvider } from '../src/data/artwork';
 import { LibraryStoreProvider } from '../src/library-store/LibraryStoreProvider';
 import { RealtimeProvider } from '../src/data/realtime';
+import { DialogHost } from '../src/dialog';
 import { DownloadsProvider } from '../src/downloads/DownloadsProvider';
 import Player from '../src/Player';
 import { materialGalleryEnabled } from '../src/dev/gallery';
@@ -66,6 +67,7 @@ function Root() {
                             <SystemSurfaces />
                             {BenchRunner && <BenchRunner />}
                             <Routes />
+                            <DialogHost />
                           </PlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>
@@ -92,6 +94,8 @@ function Routes() {
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
   const sheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a tall sheet.
+  const tall = Platform.OS === 'android' ? pageOptions : { ...sheet, sheetAllowedDetents: [0.92] };
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
@@ -119,12 +123,12 @@ function Routes() {
         <Stack.Screen name="add-to-playlist" options={sheet} />
         <Stack.Screen name="account" options={sheet} />
         <Stack.Screen name="pair" options={sheet} />
-        <Stack.Screen name="settings" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="downloads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="your-uploads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
+        <Stack.Screen name="settings" options={tall} />
+        <Stack.Screen name="downloads" options={tall} />
+        <Stack.Screen name="your-uploads" options={tall} />
         <Stack.Screen name="name-playlist" options={sheet} />
         <Stack.Screen name="smart-playlist" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="delete-account" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
+        <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
         </Stack.Protected>
@@ -140,6 +144,9 @@ function Routes() {
 }
 
 const authOptions = { animation: 'fade' } as const;
+
+/** A full page pushed over the app (Android's settings screens), sliding in from the end as Android's own do. */
+const pageOptions = { presentation: 'card', animation: 'slide_from_right' } as const;
 
 const sheetOptions = {
   presentation: 'formSheet',

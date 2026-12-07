@@ -1,12 +1,12 @@
 import { isPlayable } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
-import { Alert } from 'react-native';
 import { useRealtime } from '../data/realtime';
 import { useCollectionDownload, useDownloadActions, useViewer } from '../downloads/DownloadsProvider';
 import { downloadStatus, markProgress, type CollectionDownload } from '../downloads/model';
 import type { AlbumNavProps } from './AlbumButtons';
 import type { DetailLine } from './AlbumMetadata';
 import { tapFeedback } from './shared';
+import { showAlert } from '../dialog';
 
 /**
  * The download button of an album, playlist or Liked Songs, and its status, a line under the
@@ -25,7 +25,7 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
   const startable = typeof tracks === 'boolean' ? tracks : Boolean(tracks?.some(track => isPlayable(track, viewer)));
   const remove = (cancel: boolean) => {
     tapFeedback();
-    Alert.alert(cancel ? `Stop downloading “${title}”?` : `Remove “${title}” from this device?`,
+    showAlert(cancel ? `Stop downloading “${title}”?` : `Remove “${title}” from this device?`,
       cancel ? 'What has downloaded so far is removed too.' : 'Its songs will no longer play without a connection.', [
         { text: 'Cancel', style: 'cancel' },
         { text: cancel ? 'Stop Download' : 'Remove Download', style: 'destructive', onPress: () => actions.removeCollection(collectionId) },

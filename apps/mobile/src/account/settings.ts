@@ -6,12 +6,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { useState } from 'react';
-import { Alert } from 'react-native';
 import { loadFailure } from '../data/errors';
 import { useScrobbling, useUpdateSettings, useUserSettings } from '../data/queries';
 import { announce } from '../inlineFeedback';
 import { useAccount, useSignedInApi } from './AccountProvider';
 import { disconnectConfirmation, lastFmReturnFailure } from './scrobbling';
+import { showAlert } from '../dialog';
 
 export { lastFmNote, scrobbleDetail, scrobbleFooter } from './scrobbling';
 
@@ -223,7 +223,7 @@ export function useSettingsScreen() {
     disconnect: (target: ScrobbleService['target']) => {
       const { title, message } = disconnectConfirmation(target);
       void Haptics.selectionAsync();
-      Alert.alert(title, message, [
+      showAlert(title, message, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Disconnect', style: 'destructive', onPress: () => disconnect.mutate(target) },
       ]);
