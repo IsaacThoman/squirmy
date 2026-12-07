@@ -114,6 +114,58 @@ final class LatencyTests: XCTestCase {
     XCTAssertEqual(harness.output.starved, 0)
   }
 
+  /// On AirPlay, waiting for `hasSufficientMediaDataForReliablePlaybackStart` puts the state
+  /// in `.buffering` before the clock starts. Even if the renderer reports ready early, the
+  /// clock stays stopped until enough audio is ready to cover the route's latency, and resumes
+  /// once queued plus decoded audio reaches the resume margin without waiting for the full lead.
+  func testAirPlayPrerollWaitsUntilBufferCoversRouteLatency() throws {
+    let latency = 2.0
+    let url = try makeFile("d", seconds: 20)
+    let size = try FileByteSource(url: url).length()
+    let header = size - Int64(20 * rate) * 8
+    let harness = Harness(rate: rate)
+    harness.output.latency = Int(frames(latency))
+    harness.output.hasSufficientMediaDataForReliablePlaybackStart = false
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, latency: latency)
+
+    // Allow only 1 s initially — less than latency (2 s) + underrun (0.06 s).
+    let gate = try GatedSource(url: url, allowed: header + Int64(1 * rate) * 8)
+    harness.factory.gates[url] = gate
+    harness.engine.load(harness.item("d", url), autoplay: true)
+
+    let waitGate = {
+      let deadline = Date().addingTimeInterval(10)
+      while !gate.isWaiting && Date() < deadline { usleep(500) }
+      XCTAssertTrue(gate.isWaiting)
+    }
+    waitGate()
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.status.state, .buffering)
+    XCTAssertEqual(harness.output.rate, 0)
+
+    // Renderer reports ready early: the starvation guard still holds the clock at 0.
+    harness.engine.queue.sync { harness.output.hasSufficientMediaDataForReliablePlaybackStart = true }
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.output.rate, 0)
+    XCTAssertEqual(harness.status.state, .buffering)
+
+    // Allow 4 s total (past resumeAfter + latency = 3 s, well short of AirPlay's 12 s lead).
+    gate.allow(header + Int64(4 * rate) * 8)
+    let resumeDeadline = Date().addingTimeInterval(10)
+    while harness.output.rate == 0 && Date() < resumeDeadline {
+      harness.engine.tickNow()
+      usleep(1000)
+    }
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertEqual(harness.status.state, .playing)
+
+    gate.allow(size)
+    harness.settle()
+    harness.run(seconds: 23)
+    XCTAssertEqual(harness.ended, ["d"])
+    XCTAssertTrue(heardWhole(decodeFile(url), harness))
+  }
+
   // MARK: - Helpers
 
   private func frames(_ seconds: Double) -> Int64 { Int64((seconds * rate).rounded()) }

@@ -148,7 +148,12 @@ export class PcmEngine implements PlayerEngine {
   }
 
   play(): void {
-    if (!this.loaded || this.state === 'playing' || this.state === 'loading' || this.state === 'buffering') return
+    if (!this.loaded || this.state === 'playing' || this.state === 'buffering') return
+    if (this.state === 'loading') {
+      this.autoplay = true
+      this.checkReady()
+      return
+    }
     if (this.state !== 'paused') return
     this.loaded.fade = this.fadeIn(this.loaded.format)
     this.waitFor()
