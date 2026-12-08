@@ -11,7 +11,7 @@ import { pageHref, type Page, type Tab } from './library/links';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen } from './frontScreen';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
-import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen, type ScreenMode } from './screenVisibility';
+import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
 import { useTabChrome } from './tabChrome';
 import { useColors } from './theme';
@@ -34,10 +34,10 @@ type StackState = { index: number; routes: readonly { key: string }[] };
 const isFront = (state: StackState, key: string | undefined) => state.routes[state.index]?.key === key;
 
 /**
- * A tab's stack. Pushed screens behind another are frozen (react-native-screens keeps showing
- * their last frame, so swipe-back and zoom-back still show them) and do not render until they
- * are in front again. The three mounted root tab screens (`index`: Home, Library, Search) stay
- * unfrozen in `warm` mode so they sync calmly off-screen and are already current when switched to.
+ * A tab's stack. Only its front screen in the selected tab runs: the others are frozen
+ * (react-native-screens keeps showing their last frame, so the swipe back and the zoom back
+ * still show them) and do not render until they are in front again. Store changes, query
+ * answers and the clock reach only what is on screen; a screen catches up as it comes back.
  */
 export function BrowseStack() {
   const colors = useColors();
@@ -50,43 +50,38 @@ export function BrowseStack() {
   // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
   const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
-  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string; name?: string }; navigation: { getState: () => StackState } }) => {
-    const isRoot = screen.name === 'index';
-    return {
-      headerShown: false,
-      contentStyle: { backgroundColor: colors.background },
-      // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
-      scrollEdgeEffects: noScrollEdgeEffects,
-      // expo-router's native stack turns freezing off; pushed screens freeze behind others, while
-      // the mounted root tabs stay unfrozen (`warm`) so off-screen updates commit before focus.
-      unstable_nativeProps: {
-        freezeOnBlur: !isRoot,
-        shouldFreeze: mounted && !isRoot && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
-      },
-    };
-  }, [colors.background, front, mounted, visible]);
+  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
+    headerShown: false,
+    contentStyle: { backgroundColor: colors.background },
+    // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
+    scrollEdgeEffects: noScrollEdgeEffects,
+    // expo-router's native stack turns freezing off; a tab's first screen freezes only once it has drawn.
+    unstable_nativeProps: {
+      freezeOnBlur: true,
+      shouldFreeze: mounted && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
+    },
+  }), [colors.background, front, mounted, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }
 
 /**
- * Names the screen to its queries (`useScreenQueries`) and tracks whether it is in front,
- * warm (a hidden root tab syncing calmly in the background), or frozen (a covered detail page).
- * Its components' store subscriptions follow that mode (`useShownSubscription`).
+ * Names the screen to its queries (`useScreenQueries`) and says when it is in front, so
+ * realtime changes refetch only what is on screen and the screen catches up as it comes back.
+ * Its components' store subscriptions are held only while it is (`useShownSubscription`).
  * Only this re-renders when the screen moves: the screen's own components do not.
  */
-function InFront({ warm = false, children }: PropsWithChildren<{ warm?: boolean }>) {
+function InFront({ children }: PropsWithChildren) {
   const queryClient = useQueryClient();
   const route = useRoute();
   const front = useNavigationState(state => isFront(state, route.key));
   const { visible } = use(TabContext);
   const shown = front && visible;
-  const mode: ScreenMode = shown ? 'front' : warm ? 'warm' : 'frozen';
-  const [screenShown] = useState(() => createScreenShown(shown, mode));
+  const [screenShown] = useState(() => createScreenShown(shown));
   useLayoutEffect(() => {
-    showScreen(queryClient, route.key, mode);
-    setScreenShown(screenShown, shown, mode);
-  }, [mode, queryClient, route.key, screenShown, shown]);
+    showScreen(queryClient, route.key, shown);
+    setScreenShown(screenShown, shown);
+  }, [queryClient, route.key, screenShown, shown]);
   useEffect(() => () => forgetScreen(route.key), [route.key]);
   return <ScreenKeyContext value={route.key}><ScreenShownContext value={screenShown}>{children}</ScreenShownContext></ScreenKeyContext>;
 }
@@ -117,7 +112,7 @@ export function ServerMusicRoute({ tab }: { tab: Tab }) {
 export function BrowseIndex({ tab }: { tab: Tab }) {
   const { mounted } = use(TabContext);
   if (!mounted) return null;
-  return <InFront warm><BrowseTab tab={tab} /></InFront>;
+  return <InFront><BrowseTab tab={tab} /></InFront>;
 }
 
 /** Memoized: `BrowseIndex` re-renders when its tab is shown or hidden, the tab's screen need not. */
