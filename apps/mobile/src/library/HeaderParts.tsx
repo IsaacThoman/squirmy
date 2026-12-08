@@ -3,7 +3,7 @@ import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { secondaryFontScale } from '../fontScale';
 import {
-  BottomSheet, Button, IconButton, ListItem, LoadingIndicator, QuickActions, SectionHeader, splitQuick, Text, Touchable, useM3Colors,
+  BottomSheet, Button, IconButton, inkTone, ListItem, LoadingIndicator, QuickActions, SectionHeader, splitQuick, Text, Touchable, useM3Colors, useM3Scheme,
   type ModalBottomSheetRef,
 } from '../material';
 import { Icon } from '../ui';
@@ -19,16 +19,25 @@ import { CollectionCover, type Collection } from './shared';
 
 const noLinks: readonly { name: string; open: () => void }[] = [];
 
-/** The artist under a title, in `primary` and in full: a link to their page, or to a choice of the credited artists. */
-export function ArtistLine({ artist, artistLinks = noLinks }: { artist: string; artistLinks?: readonly { name: string; open: () => void }[] }) {
+/**
+ * The artist under a title, in `primary` at a deep enough tone to read as type (`inkTone`: a
+ * warm cover's mustard or lime `primary` is too faint on its pale page), at most two lines: a
+ * link to their page, or to a choice of the credited artists. `small` (beside a long title)
+ * steps it down to titleSmall, so the header stays a header.
+ */
+export function ArtistLine({ artist, artistLinks = noLinks, small = false }: {
+  artist: string; artistLinks?: readonly { name: string; open: () => void }[]; small?: boolean;
+}) {
   const colors = useM3Colors();
+  const { dark } = useM3Scheme();
   const [choosing, setChoosing] = useState(false);
-  const text = <Text variant="titleMediumEmphasized" color={artistLinks.length ? colors.primary : colors.onSurfaceVariant}
-    maxFontSizeMultiplier={secondaryFontScale}>{artist}</Text>;
+  const ink = inkTone(colors.primary, dark);
+  const text = <Text variant={small ? 'titleSmallEmphasized' : 'titleMediumEmphasized'} color={artistLinks.length ? ink : colors.onSurfaceVariant}
+    numberOfLines={2} maxFontSizeMultiplier={secondaryFontScale}>{artist}</Text>;
   if (!artistLinks.length) return text;
   return <>
     <Touchable onPress={() => (artistLinks.length === 1 ? artistLinks[0]!.open() : setChoosing(true))} accessibilityRole="link"
-      contentColor={colors.primary} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
+      contentColor={ink} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
     {choosing && <ActionSheet title={artist} actions={artistLinks.map(link => ({ title: link.name, icon: 'music.mic', onPress: link.open }))}
       onClose={() => setChoosing(false)} />}
   </>;

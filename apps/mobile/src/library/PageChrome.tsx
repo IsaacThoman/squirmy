@@ -133,6 +133,25 @@ function usePageMesh(artwork: Artwork | null | undefined): Mesh {
   return mesh;
 }
 
+/** A title longer than this steps down a size, and its artist with it. */
+const longTitle = 40;
+
+/**
+ * The page's title beside its cover, emphasized: headlineMedium, a step down for a longer one
+ * and another for a long one, at most three lines so a long name never pushes the songs off the
+ * screen. A title cut short shows in full when tapped (and the small bar and TalkBack always
+ * have all of it).
+ */
+function HeaderTitle({ title }: { title: string }) {
+  const [full, setFull] = useState(false);
+  const long = title.length > longTitle;
+  const text = <Text variant={long ? 'titleLargeEmphasized' : title.length > 18 ? 'headlineSmallEmphasized' : 'headlineMediumEmphasized'}
+    accessibilityRole="header" numberOfLines={full ? undefined : 3} maxFontSizeMultiplier={displayFontScale}>{title}</Text>;
+  if (!long) return text;
+  return <Pressable onPress={() => setFull(shown => !shown)} accessibilityRole="header" accessibilityLabel={title}
+    accessibilityHint={full ? 'Shows the title shorter' : 'Shows the whole title'}>{text}</Pressable>;
+}
+
 /** The cover beside the title: about a third of the width, so six or more songs fit under the header on a phone. */
 function headerCoverSize(width: number): number {
   return Math.round(Math.min(Math.max(width * 0.36, 124), 172));
@@ -233,10 +252,8 @@ function DetailPageContent({
           </Pressable>
         </ZoomTarget>
         <View style={[styles.identityText, { minHeight: coverSize }]}>
-          {/* In full, however long: the page is the one place the whole name shows. A long one steps down a size instead. */}
-          <Text variant={title.length > 40 ? 'titleLargeEmphasized' : title.length > 18 ? 'headlineSmallEmphasized' : 'headlineMediumEmphasized'} accessibilityRole="header"
-            maxFontSizeMultiplier={displayFontScale}>{title}</Text>
-          {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} /> : null}
+          <HeaderTitle title={title} />
+          {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} small={title.length > longTitle} /> : null}
           <View style={styles.facts}>
             {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{info}</Text> : null}
             <DetailLines lines={lines} />
@@ -492,14 +509,18 @@ export function DiscHeading({ title }: { title: string }) {
   </View>;
 }
 
-/** Under the tracklist, as on a record's back: when it came out, and who put it out. */
-export function AlbumFooter({ album }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'> }) {
+/**
+ * Under the tracklist, as on a record's back: when it came out, how many songs and how long,
+ * and who put it out, as one small block of facts (bodyMedium, `onSurfaceVariant`) rather than
+ * a date on its own. `count` is iOS's too, which leaves it out.
+ */
+export function AlbumFooter({ album, count }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'>; count?: string | null }) {
   const colors = useM3Colors();
   const { date, label } = albumFooter(album);
-  if (!date && !label) return null;
-  return <View style={styles.albumFooter}>
-    {date && <Text variant="bodySmall" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{date}</Text>}
-    {label && <Text variant="bodySmall" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{label}</Text>}
+  const lines = [date, count, label].filter((line): line is string => Boolean(line));
+  if (!lines.length) return null;
+  return <View style={styles.albumFooter} accessible accessibilityLabel={lines.join(', ')}>
+    {lines.map(line => <Text key={line} variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{line}</Text>)}
   </View>;
 }
 
@@ -674,7 +695,7 @@ const styles = StyleSheet.create({
   sectionHeader: { paddingHorizontal: gutter },
   similarColumns: { gap: similarGap },
   disc: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: gutter, paddingTop: 20, paddingBottom: 8 },
-  albumFooter: { marginHorizontal: gutter, marginTop: 20, gap: 2 },
+  albumFooter: { marginHorizontal: gutter, marginTop: 24, gap: 2 },
   blocked: { marginHorizontal: gutter, marginTop: 16, borderRadius: shape.large },
   blockedBody: { padding: 16, gap: 8 },
   blockedHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
