@@ -1,17 +1,21 @@
 import { createContext } from 'react';
 import { argbFromHex, Hct } from '@material/material-color-utilities';
 import type { Artwork } from '@squirmy/contracts';
-import { coverPixels, coverSwatches, decodeCover, dominance, hueDistance, meshAccents, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
+import { coverPixels, coverSwatches, decodeCover, dominance, hueDistance, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
 import type { M3Colors } from '../material/scheme';
 
 /**
- * Android Now Playing's backdrop: a full-height gradient in the cover's own colours, top to
- * bottom as they sit on the cover (the dominant colour of each of its bands, from its
- * ThumbHash: a colour the cover has, never the average of two, which turns mint and peach to
- * olive), the way iOS's mesh carries the artwork down the page. Each colour keeps the cover's
+ * Android Now Playing's backdrop: a full-height gradient in the cover's own colour, top to
+ * bottom as it sits on the cover (the dominant colour of each of its bands, from its ThumbHash:
+ * a colour the cover has, never the average of two, which turns mint and peach to olive), the
+ * way iOS's mesh carries the artwork down the page. One hue family per page: a band whose own
+ * colour is another hue (a navy sea under a red sun, a peach fruit on mint) takes the cover's
+ * dominant colour instead, so the page never splits into two unrelated hues or runs a band of
+ * one through the other. Each colour keeps the cover's
  * hue and as much of its chroma as its tone can show (dark pages in jewel tones, not murk), at a
  * tone the page's text and controls stay readable on in the scheme's light or dark: text at
- * 4.5:1 and the controls' `primary` at 3:1, as Material asks.
+ * 4.5:1 and the controls' `primary` at 3:1, as Material asks. The colour changes down the page
+ * in tone and chroma, never in hue family.
  * One gradient, drawn once: a vertical one, so the colour at a height is the same across the
  * page and a pinned heading can take it (`backdropColorAt`).
  */
@@ -23,6 +27,7 @@ const locations: Backdrop['locations'] = [0, 0.38, 0.72, 1];
  * cover's chroma as its tone holds. Light: a quiet surface at the top (under the bar and the
  * artwork) and the bottom, and the cover's colours glowing across the middle, behind the title
  * and the transport, as iOS's mesh glows: a pale page in one flat pastel reads washed out.
+ * The stops differ in tone and chroma; the hue stays the cover's (`bands`).
  */
 const stops = {
   light: { tones: [91, 83, 85, 94], lift: [1, 2.2, 2.2, 1], cap: [16, 44, 40, 12], floor: [0, 30, 26, 0] },
@@ -35,7 +40,8 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
   const key = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}`;
   const cached = made.get(key);
   if (cached) return cached;
-  const fallback = [colors.primaryContainer, colors.tertiaryContainer, colors.secondaryContainer, colors.surfaceContainer]
+  // Without a cover, the scheme's primary family (its tertiary is another hue).
+  const fallback = [colors.primaryContainer, colors.primaryContainer, colors.secondaryContainer, colors.surfaceContainer]
     .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
   const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? bands(artwork.thumbhash, dark) : null) ?? fallback;
   const stop = dark ? stops.dark : stops.light;
@@ -67,32 +73,31 @@ export function backdropColorAt({ colors, locations: at }: Backdrop, fraction: n
   return `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
 }
 
+/** How far a band's hue may stray from the cover's dominant one and still be the same family. */
+const hueFamily = 35;
+
 /** Dull pink, peach, tan and orange to yellow: at a dark page's tones these turn maroon or brown (a vivid red stays a ruby). */
 const dullWarm = ({ hue, chroma }: Swatch) => (hue >= 345 || hue <= 105) && chroma < 52;
 
 /**
  * The dominant colour of the cover's top, upper-middle, lower-middle and bottom bands, from its
- * ThumbHash. A band with no colour of its own (a black sky) takes the cover's dominant colour,
- * so the page stays in the cover's colours all the way down; so does a dull warm band on a dark
- * page when the cover's own colour is not one (Pale Fruit's peach would be brown under its mint).
- * In light, the cover's second colour glows in the middle band where it covers enough of it
- * (Pale Fruit's peach between its mint), so the page carries more than one of its colours.
+ * ThumbHash, kept to the cover's dominant hue family: a band with no colour of its own (a black
+ * sky) or one in another hue takes the cover's dominant colour, so the page is one colour in
+ * shades all the way down (`hueFamily`); so does a dull warm band on a dark page when the
+ * cover's own colour is not one (it would be brown).
  */
 function bands(thumbhash: string, dark: boolean): Swatch[] | null {
   const image = decodeCover(thumbhash);
   const cover = coverSwatches(thumbhash)[0];
   if (!image || !cover) return null;
   const edges = [0, 0.3, 0.55, 0.8, 1];
-  const second = dark ? undefined : meshAccents(coverSwatches(thumbhash))[1];
+  // A grey cover has no hue to keep to: its bands keep their own greys.
+  const colourful = cover.chroma >= 6;
   return edges.slice(0, -1).map((from, band) => {
-    const swatches = swatchesOf(coverPixels(image, from, edges[band + 1]));
-    const own = swatches[0];
+    const own = swatchesOf(coverPixels(image, from, edges[band + 1]))[0];
     if (!own || dominance(own) <= 0.02) return cover;
-    if (band === 1 && second && hueDistance(own.hue, second.hue) > 30) {
-      const glow = swatches.find(swatch => swatch.chroma >= 6 && swatch.share >= 0.15 && hueDistance(swatch.hue, second.hue) <= 30);
-      if (glow) return glow;
-    }
-    return dark && dullWarm(own) && !dullWarm(cover) && cover.chroma >= 6 ? cover : own;
+    if (colourful && hueDistance(own.hue, cover.hue) > hueFamily) return cover;
+    return dark && dullWarm(own) && !dullWarm(cover) && colourful ? cover : own;
   });
 }
 /** The backdrop Now Playing draws, for what sits on it and must match it (the queue's pinned heading). */
