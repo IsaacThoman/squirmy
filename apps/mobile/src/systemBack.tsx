@@ -1,6 +1,6 @@
 import { useNavigationContainerRef } from 'expo-router';
-import { useEffect, useEffectEvent } from 'react';
-import { BackHandler, Platform, StyleSheet } from 'react-native';
+import { useEffect, useEffectEvent, useState } from 'react';
+import { BackHandler, Keyboard, Platform, StyleSheet, TextInput } from 'react-native';
 import { PredictiveBack, SystemBackModule } from '../modules/now-playing';
 import { appTakesBack } from './backPolicy';
 
@@ -32,6 +32,26 @@ export function AppBackPolicy() {
     };
   }, [navigation]);
   return null;
+}
+
+/**
+ * While the soft keyboard is up, back hides it (and leaves the field it was typing into) before
+ * anything else, as everywhere on Android. The keyboard's own back handler loses to one that
+ * turns on after it (a search view opening as its field takes focus, a page's stack), and then
+ * back closed the search view, losing the query, or the page under an orphaned keyboard.
+ * Mounted once, at the app's root.
+ */
+export function KeyboardBack() {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setShown(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setShown(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  return <SystemBack enabled={shown} onBack={() => {
+    TextInput.State.currentlyFocusedInput()?.blur();
+    Keyboard.dismiss();
+  }} />;
 }
 
 /**

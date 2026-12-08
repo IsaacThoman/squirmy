@@ -1,5 +1,5 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..3fe12b1 100644
+index 9ca0932..8b1648c 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 @@ -6,20 +6,48 @@ import android.app.Activity
@@ -61,7 +61,7 @@ index 9ca0932..3fe12b1 100644
  import kotlin.coroutines.cancellation.CancellationException
  
  @OptimizedRecord
-@@ -94,6 +124,155 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,6 +124,183 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -83,6 +83,9 @@ index 9ca0932..3fe12b1 100644
 +    onDispose {}
 +  }
 +}
++
++/** How far back a drag's speed is measured when the velocity tracker gives none. */
++private const val RECENT_MS = 200L
 +
 +/** A sheet that moved this recently is still in motion under the finger: it takes no new touch. */
 +private const val SETTLED_MS = 100L
@@ -178,6 +181,13 @@ index 9ca0932..3fe12b1 100644
 +    val tracker = VelocityTracker()
 +    tracker.addPosition(down.uptimeMillis, start)
 +    var last = start
++    // The finger's recent heights, for its speed when the tracker gives none.
++    val recent = ArrayDeque<Pair<Long, Float>>()
++    fun note(time: Long, y: Float) {
++      recent.addLast(time to y)
++      while (time - recent.first().first > RECENT_MS) recent.removeFirst()
++    }
++    note(down.uptimeMillis, start.y)
 +    var dragging = false
 +    while (true) {
 +      val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -185,11 +195,29 @@ index 9ca0932..3fe12b1 100644
 +      val position = toWindow(change.position) ?: break
 +      val delta = position - last
 +      last = position
++      // A move that comes late (a busy frame) carries the samples since the last one.
++      change.historical.forEach { sample ->
++        toWindow(sample.position)?.let {
++          tracker.addPosition(sample.uptimeMillis, it)
++          note(sample.uptimeMillis, it.y)
++        }
++      }
 +      tracker.addPosition(change.uptimeMillis, position)
++      note(change.uptimeMillis, position.y)
 +      if (!change.pressed) {
 +        if (dragging) {
 +          change.consume()
-+          val velocity = Velocity(0f, tracker.calculateVelocity().y)
++          // The tracker reads two samples more than 40 ms apart as a finger that had stopped,
++          // and gives no velocity, so the sheet settled back even after a quick swipe: on a busy
++          // phone a move or the lift often comes that late. A lift away from the last move shows
++          // the finger was still moving: its speed is the distance it covered in its last moments.
++          // A finger held still lifts where it stopped.
++          var speed = tracker.calculateVelocity().y
++          val first = recent.first()
++          if (speed == 0f && abs(delta.y) >= 1f && change.uptimeMillis > first.first) {
++            speed = (position.y - first.second) * 1000f / (change.uptimeMillis - first.first)
++          }
++          val velocity = Velocity(0f, speed)
 +          dispatcher.coroutineScope.launch {
 +            val pre = dispatcher.dispatchPreFling(velocity)
 +            dispatcher.dispatchPostFling(pre, velocity - pre)
@@ -217,7 +245,7 @@ index 9ca0932..3fe12b1 100644
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -177,7 +356,46 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -177,7 +384,46 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
