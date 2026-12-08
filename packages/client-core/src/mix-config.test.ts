@@ -16,9 +16,9 @@ describe('mix-config', () => {
   })
 
   it('creates requests from templates with local timezone', () => {
-    const discover = MIX_TEMPLATES.find((t) => t.id === 'discover-weekly')!
+    const discover = MIX_TEMPLATES.find((t) => t.id === 'new-to-you')!
     const req = requestFromTemplate(discover, 'America/New_York')
-    expect(req.name).toBe('Discover Weekly')
+    expect(req.name).toBe('New to you')
     expect(req.schedule.timezone).toBe('America/New_York')
     expect(req.config.sources).toHaveLength(2)
   })

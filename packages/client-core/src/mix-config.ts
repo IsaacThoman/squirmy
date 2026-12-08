@@ -4,19 +4,18 @@ import {
 } from '@squirmy/contracts'
 
 export type MixTemplateId =
-  | 'discover-weekly'
-  | 'release-radar'
-  | 'trending-mix'
-  | 'library-blend'
+  | 'new-to-you'
+  | 'new-releases'
+  | 'trending'
+  | 'daily-library'
   | 'rediscover'
-  | 'late-night'
-  | 'fresh-on-server'
+  | 'wind-down'
+  | 'new-on-server'
   | 'blank'
 
 export type MixTemplate = {
   id: MixTemplateId
   name: string
-  tagline: string
   description: string
   config: CustomMixConfig
   schedule: MixSchedule
@@ -58,7 +57,7 @@ export function defaultCustomMixConfig(): CustomMixConfig {
 export const MIX_SOURCE_INFO: Record<MixSourceKind, { label: string; description: string }> = {
   discover: { label: 'Discover', description: 'Recommended songs from artists similar to what you play' },
   library: { label: 'Library', description: 'Songs from your library or everything on this server' },
-  releases: { label: 'Release radar', description: 'Recent releases from artists you listen to or saved' },
+  releases: { label: 'New releases', description: 'Recent releases from artists you play or saved' },
   trending: { label: 'Trending', description: 'Popular chart tracks globally or in a genre' },
   history: { label: 'Listening history', description: 'Old favorites to rediscover or songs you play most' },
   seeds: { label: 'Artists, albums & genres', description: 'Songs matching or sounding like seeds you pick' },
@@ -96,14 +95,12 @@ export const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] a
 const makeTemplate = (
   id: MixTemplateId,
   name: string,
-  tagline: string,
   description: string,
   config: Parameters<typeof CustomMixConfig.parse>[0],
   schedule: Parameters<typeof MixSchedule.parse>[0],
 ): MixTemplate => ({
   id,
   name,
-  tagline,
   description,
   config: CustomMixConfig.parse(config),
   schedule: MixSchedule.parse(schedule),
@@ -112,10 +109,9 @@ const makeTemplate = (
 /** Built-in starter templates for creating a custom mix. */
 export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
-    'discover-weekly',
-    'Discover Weekly',
-    'Fresh picks every Monday',
-    'New artists similar to your taste mixed with deep cuts from your library.',
+    'new-to-you',
+    'New to you',
+    'Artists you haven’t played yet, close to the ones you do.',
     {
       sources: [
         { kind: 'discover', weight: 70, familiarity: 'new' },
@@ -131,10 +127,9 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
     { cadence: 'weekly', daysOfWeek: [1], hour: 6 },
   ),
   makeTemplate(
-    'release-radar',
-    'Release Radar',
-    'New drops every Friday',
-    'Recent albums, EPs and singles from artists you listen to or saved.',
+    'new-releases',
+    'New releases',
+    'Recent albums and singles from artists you play.',
     {
       sources: [{ kind: 'releases', weight: 100, windowDays: 45, includeSingles: true }],
       trackCount: 30,
@@ -146,10 +141,9 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
     { cadence: 'weekly', daysOfWeek: [5], hour: 6 },
   ),
   makeTemplate(
-    'trending-mix',
-    'Trending Mix',
-    'Charts blended with your taste',
-    'Currently trending chart tracks paired with personalized recommendations.',
+    'trending',
+    'Trending',
+    'What’s charting now, leaning toward your taste.',
     {
       sources: [
         { kind: 'trending', weight: 60, scope: 'global' },
@@ -164,10 +158,9 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
     { cadence: 'weekly', daysOfWeek: [1], hour: 6 },
   ),
   makeTemplate(
-    'library-blend',
-    'Library Blend',
-    'Daily rotation of your music',
-    'A balanced daily mix of favorites, unheard cuts and tracks to revisit.',
+    'daily-library',
+    'Your library, daily',
+    'Favorites, deep cuts and old plays from your library.',
     {
       sources: [
         { kind: 'library', weight: 45, scope: 'library', focus: 'favorites' },
@@ -184,9 +177,8 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   ),
   makeTemplate(
     'rediscover',
-    'Rediscover',
-    'Favorites you haven’t heard lately',
-    'Songs you played heavily in the past that have been quiet for a couple months.',
+    'Old favorites',
+    'Songs you played a lot a while ago and haven’t since.',
     {
       sources: [{ kind: 'history', weight: 100, mode: 'rediscover', lookbackDays: 365, notPlayedInDays: 60 }],
       trackCount: 30,
@@ -198,10 +190,9 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
     { cadence: 'weekly', daysOfWeek: [0], hour: 8 },
   ),
   makeTemplate(
-    'late-night',
-    'Late Night Focus',
-    'Low-energy, off your taste profile',
-    'Calm, lower-energy songs that won’t skew your recommendations.',
+    'wind-down',
+    'Wind down',
+    'Quieter songs. Playing them doesn’t change your recommendations.',
     {
       sources: [
         { kind: 'library', weight: 60, scope: 'library', focus: 'all' },
@@ -218,10 +209,9 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
     { cadence: 'weekly', daysOfWeek: [1], hour: 21 },
   ),
   makeTemplate(
-    'fresh-on-server',
-    'Fresh on This Server',
-    'Latest additions to the collection',
-    'Music added to the server over the last two months, newest first.',
+    'new-on-server',
+    'New on this server',
+    'Music added in the last two months, newest first.',
     {
       sources: [{ kind: 'recentlyAdded', weight: 100, windowDays: 60 }],
       filters: { availability: 'owned' },
@@ -235,9 +225,8 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   ),
   makeTemplate(
     'blank',
-    'Start from scratch',
-    'Build your own recipe',
-    'Pick your own mix sources, genres, era, sonic feel and refresh schedule.',
+    'From scratch',
+    'Choose the sources yourself.',
     {
       sources: [{ kind: 'library', weight: 100, scope: 'library', focus: 'all' }],
       trackCount: 30,
@@ -254,7 +243,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
 export function requestFromTemplate(template: MixTemplate, timezone = 'UTC'): CreateCustomMixRequest {
   return {
     name: template.id === 'blank' ? '' : template.name,
-    description: template.id === 'blank' ? null : template.description,
+    description: null,
     config: JSON.parse(JSON.stringify(template.config)) as CustomMixConfig,
     schedule: { ...template.schedule, daysOfWeek: [...template.schedule.daysOfWeek], timezone },
   }
