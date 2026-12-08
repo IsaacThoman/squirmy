@@ -7,7 +7,7 @@ import Player from '../../Player';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
 import { ShownPageScheme, useM3Colors } from '../MaterialTheme';
-import { dockedMiniPlayer, elevation, motion } from '../tokens';
+import { dockedMiniPlayer, motion } from '../tokens';
 import { useBottomChromeHidden } from './bottomChrome';
 
 export type MaterialTab = { route: string; label: string; icon: string };
@@ -16,10 +16,12 @@ const [x1, y1, x2, y2] = motion.easing.emphasized;
 
 /**
  * Material's fade through between destinations, on the emphasized curve: the page being left
- * fades out, and the new one fades and grows in from 92 %. The two overlap in the middle (each
- * is opaque for its nearer quarter of the way and gone for its farther one), so no frame shows
- * neither page, only the colour behind them, as a strict fade out and then in did. The navigator
- * runs it on the native driver, so a busy JS thread does not stall it.
+ * fades out, and only then does the new one fade and grow in from 92 %, so two pages' large
+ * titles never show over each other. The emphasized curve covers the first half of the way in
+ * about the first quarter of the time, so the outgoing page goes quickly and the incoming one
+ * takes the rest, as Material times it (90 ms out, 210 ms in). Between them the frame shows the
+ * tabs' own `surface` (the root's fill), which is what each page is drawn on, so nothing flashes.
+ * The navigator runs it on the native driver, so a busy JS thread does not stall it.
  */
 const fadeThrough = {
   animation: 'fade' as const,
@@ -29,8 +31,8 @@ const fadeThrough = {
   },
   sceneStyleInterpolator: ({ current }: { current: { progress: Animated.Value } }) => ({
     sceneStyle: {
-      opacity: current.progress.interpolate({ inputRange: [-1, -0.75, -0.25, 0.25, 0.75, 1], outputRange: [0, 0, 1, 1, 0, 0] }),
-      transform: [{ scale: current.progress.interpolate({ inputRange: [-1, 0, 1], outputRange: [0.92, 1, 0.92] }) }],
+      opacity: current.progress.interpolate({ inputRange: [-1, -0.48, -0.3, 0, 0.3, 0.48, 1], outputRange: [0, 0, 0.6, 1, 0.6, 0, 0] }),
+      transform: [{ scale: current.progress.interpolate({ inputRange: [-1, -0.48, 0, 0.48, 1], outputRange: [0.92, 0.92, 1, 0.92, 0.92] }) }],
     },
   }),
 };
@@ -43,7 +45,8 @@ const fadeThrough = {
  * page and its controls read as one.
  */
 export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
-  return <View style={styles.root}>
+  const colors = useM3Colors();
+  return <View style={[styles.root, { backgroundColor: colors.surface }]}>
     <Tabs
       tabBar={props => <MaterialTabBar {...props} tabs={tabs} />}
       screenOptions={{ headerShown: false, ...fadeThrough }}>
@@ -75,9 +78,9 @@ function useEasedColor(color: string) {
 
 /**
  * The bar and the mini-player in the scheme in effect (the app's, or the shown page's). The
- * mini-player is a `secondaryContainer` card lifted off the bar, so it reads as the live object
- * it is rather than a second slab of the bar's tone; in a page's scheme it is a tint of the
- * cover. The fills ease from one scheme to the next; what sits on them reads on either.
+ * mini-player is a flat `secondaryContainer` card set into the top of the bar (no shadow; its
+ * progress is its bottom edge), one piece of chrome with it, in a tone of its own so it reads as
+ * the live object it is; in a page's scheme it is a tint of the cover. The fills ease from one scheme to the next; what sits on them reads on either.
  */
 function TabChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
@@ -96,7 +99,7 @@ function TabChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & 
   // A full-screen mode (reordering a playlist) has the screen to itself.
   if (hidden) return null;
   return <Reanimated.View style={bar}>
-    <Reanimated.View style={[styles.mini, { shadowColor: colors.shadow }, card]}>
+    <Reanimated.View style={[styles.mini, card]}>
       <MiniPlayer docked={dockedMiniPlayer} />
     </Reanimated.View>
     <NavigationBar items={items} selected={state.routes[state.index]?.name ?? ''} onSelect={press} onReselect={press} style={styles.clear} />
@@ -111,7 +114,6 @@ const styles = StyleSheet.create({
     marginTop: dockedMiniPlayer.margin,
     borderRadius: dockedMiniPlayer.radius,
     overflow: 'hidden',
-    elevation: elevation.level1,
   },
   clear: { backgroundColor: 'transparent' },
 });

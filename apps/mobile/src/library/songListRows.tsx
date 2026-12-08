@@ -48,7 +48,7 @@ const swipeThreshold = 0.28;
 export function SongListRows(props: SongListProps) {
   const handlers = useSongRowHandlers(props, usePlaybackActions());
   const { run } = useTrackActionRunner();
-  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
+  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} quietHeart={props.quietHearts} />);
 }
 
 /** The rows of a long list, for a virtualized list to render. */
@@ -65,8 +65,10 @@ export function useSongListItems(props: SongListProps): SongListItems {
 type Run = ReturnType<typeof useTrackActionRunner>['run'];
 type Swipe = { action: TrackAction; tone: 'queue' | 'remove'; run: () => void };
 
-export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, trailing }: {
+export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, trailing, quietHeart }: {
   item: SongRowItem; handlers: SongRowHandlers; run: Run; noSwipes?: boolean;
+  /** The heart only on a liked song (`SongListProps.quietHearts`). */
+  quietHeart?: boolean;
   /** In place of the heart and the menu: a playlist's reorder handle while it is edited. */
   trailing?: React.ReactNode;
 }) {
@@ -153,14 +155,14 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       {credit ? <Text numberOfLines={1} style={[styles.credit, { color: creditColor }]}>{credit}</Text> : null}
     </View>
     {trailing ?? <>
-      <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
+      {(!quietHeart || liked || heart.failed) && <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
         color={heart.failed ? colors.error : heart.selected ? colors.primary : colors.onSurfaceVariant}
-        onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />
+        onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />}
       <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={colors.onSurfaceVariant} onPress={onMenu} />
     </>}
   </Pressable>;
   return swipes ? <SwipeRow start={swipes.start} end={swipes.end} colors={colors}>{row}</SwipeRow> : row;
-}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && a.trailing === b.trailing && sameRow(a.item, b.item));
+}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && a.trailing === b.trailing && a.quietHeart === b.quietHeart && sameRow(a.item, b.item));
 
 /** "E", as a small filled badge beside the title. */
 function ExplicitBadge({ colors, faded }: { colors: M3Colors; faded: boolean }) {
