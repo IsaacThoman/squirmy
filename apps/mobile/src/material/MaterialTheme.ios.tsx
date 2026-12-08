@@ -54,7 +54,7 @@ export function ChromeScheme({ children }: { children: ReactNode }) {
 }
 
 /** Called from the shared browse stack: iOS's chrome is its own (glass over the page). */
-export function useChromeFront(_key: string, _shown: boolean, _visible: boolean, _onAppearStart: (listener: () => void) => () => void): void {}
+export function useChromeFront(_key: string, _shown: boolean, _visible: boolean, _onAppearStart: (listener: () => void) => () => void, _root = false): void {}
 
 export function useChromePage(_key: string | null, _seed: string | null, _ground: string | null): void {
   throw androidOnly();

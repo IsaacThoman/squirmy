@@ -2,11 +2,12 @@ import { memo, useEffect } from 'react';
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Icon } from '../../ui';
+import { materialSymbol } from '../../ui';
 import { useEasedBackground, useEasedColorValue } from '../easedColor';
 import { useM3Colors } from '../MaterialTheme';
+import { EasedSymbol } from '../Symbol';
 import { motion, navigationBar, state } from '../tokens';
-import { Text } from './Text';
+import { typeStyle } from './Text';
 
 export type NavigationItem = { key: string; label: string; icon: string; badge?: boolean };
 
@@ -16,6 +17,9 @@ const Item = memo(function Item({ item, selected, onPress, onLongPress }: {
   const colors = useM3Colors();
   const shown = useSharedValue(selected ? 1 : 0);
   const pillColor = useEasedColorValue(colors.secondaryContainer);
+  // The icon and label ease with the pill and the bar (a new scheme with the page in front).
+  const labelColor = useEasedColorValue(selected ? colors.secondary : colors.onSurfaceVariant);
+  const label = useAnimatedStyle(() => ({ color: labelColor.get() }));
   const pressed = useSharedValue(0);
   useEffect(() => {
     shown.value = withSpring(selected ? 1 : 0, motion.spatial.default);
@@ -40,12 +44,12 @@ const Item = memo(function Item({ item, selected, onPress, onLongPress }: {
     <View style={styles.indicatorSlot}>
       <Animated.View style={[styles.pill, pill]} />
       <Animated.View style={[styles.pill, { backgroundColor: colors.onSurface }, layer]} pointerEvents="none" />
-      <Icon name={item.icon} size={navigationBar.icon} filled={selected}
+      <EasedSymbol name={materialSymbol(item.icon)} size={navigationBar.icon} filled={selected}
         color={selected ? colors.onSecondaryContainer : colors.onSurfaceVariant} />
       {item.badge ? <View style={[styles.badge, { backgroundColor: colors.error }]} /> : null}
     </View>
-    <Text variant={selected ? 'labelMediumEmphasized' : 'labelMedium'} color={selected ? colors.secondary : colors.onSurfaceVariant}
-      numberOfLines={1} maxFontSizeMultiplier={1.3}>{item.label}</Text>
+    <Animated.Text style={[typeStyle(selected ? 'labelMediumEmphasized' : 'labelMedium'), label]}
+      numberOfLines={1} maxFontSizeMultiplier={1.3}>{item.label}</Animated.Text>
   </Pressable>;
 });
 

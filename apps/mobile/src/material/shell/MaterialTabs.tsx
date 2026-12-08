@@ -64,9 +64,13 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   </View>;
 }
 
-/** The page's fade into the navigation bar: eased, so it starts unseen and is solid where the bar begins. */
-const fadeStops = [0, 0.3, 0.55, 0.8, 1] as const;
-const fadeAlphas = [0, 0.24, 0.6, 0.88, 1] as const;
+/**
+ * The page's fade into the navigation bar: eased, so it starts unseen, and solid a few points above
+ * the card's top (at `floatingMiniPlayer.fade` of the area's height, 0.47), so nothing of the page
+ * shows at the card's rounded corners or in the gap under it.
+ */
+const fadeStops = [0, 0.18, 0.32, 0.4, 0.44, 1] as const;
+const fadeAlphas = [0, 0.22, 0.62, 0.92, 1, 1] as const;
 const fadeColors = (color: string) => fadeAlphas.map(alpha => withAlpha(color, alpha)) as unknown as readonly [string, string, ...string[]];
 
 /**

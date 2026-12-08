@@ -11,6 +11,7 @@ import { useColors } from '../theme';
 import { IconButton } from '../material/components/IconButton';
 import { typeStyle } from '../material/components/Text';
 import { useM3Colors } from '../material/MaterialTheme';
+import { useHalfwayColor } from '../material/easedColor';
 import { withAlpha } from '../material/scheme';
 import { floatingMiniPlayer, state } from '../material/tokens';
 import { usePlaybackStatus } from './usePlaybackStatus';
@@ -38,8 +39,8 @@ export type MiniPlayerContentProps = Appearance & {
 /**
  * Android's mini-player: the card floating over the navigation bar (`floatingMiniPlayer`), in the
  * bottom chrome's scheme (the page's on a collection page, the app's elsewhere; never the song's):
- * cover, two lines that swipe to change the song, then the playback device, the heart and a
- * play/pause that morphs between round and square, and the progress, an inset bar inside the
+ * cover, two lines that swipe to change the song, then the playback device (only while it plays
+ * on another device, as Spotify's and the Cast chip do), the heart and a play/pause that morphs between round and square, and the progress, an inset bar inside the
  * card's foot, keeping time natively.
  * `compact` and `native` are iOS's.
  */
@@ -89,8 +90,10 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
               subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />}
           </View>
         </Pressable>
-        <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
-          color={remote || detached ? colors.primary : colors.onSurfaceVariant} />
+        {/* Where it plays only when that is news: another device, or none (a phone outline beside the
+            heart read as an empty box, and this phone needs no saying). Now Playing always shows it. */}
+        {(remote || detached) && <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
+          color={colors.primary} />}
         {track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
           onPress={preview ? undefined : () => {
             (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
@@ -120,9 +123,12 @@ function Progress({ preview }: { preview: boolean }) {
   const durationMs = useCurrentDurationMs();
   const visible = usePlayerShown() === preview;
   const clock = usePositionClock(durationMs, visible);
+  // A native tint can't ease: it switches as the card's colours around it are half way to a new scheme.
+  const tint = useHalfwayColor(colors.primary);
+  const trackTint = useHalfwayColor(withAlpha(colors.onSurface, 0.14));
   if (!WavyBar) return null;
   return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={floatingMiniPlayer.progress} clock={clock} running={visible}
-    tint={colors.primary} trackTint={withAlpha(colors.onSurface, 0.14)} />;
+    tint={tint} trackTint={trackTint} />;
 }
 
 const styles = StyleSheet.create({

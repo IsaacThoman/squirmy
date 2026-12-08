@@ -569,10 +569,12 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
   const found = useReusedItems(active ? list.items : null);
   const shown: readonly SearchItem[] = active ? found ?? [] : viewed;
-  // Android: until what is typed (under this filter) has its own answer, the expressive loading
-  // indicator stands alone where the results go, rather than the last results faded under it.
-  // iOS shows `shown` as it is (`materialTabs` is false there).
-  const loading = materialTabs && active && !offline && ((list.items === null && !list.failed) || list.stale);
+  // Android: while what is typed has no answer of its own yet, the last results for the query it
+  // continues stay as they are, the linear progress bar under the search bar saying more is on its
+  // way (`busy`), so typing never blanks the list; the expressive loading indicator stands where
+  // the results go only while there is nothing to show. iOS fades the last results instead
+  // (`stale`; `materialTabs` is false there).
+  const loading = materialTabs && active && !offline && ((list.items === null && !list.failed) || (list.stale && !list.items?.length));
   const listItems = loading ? noItems : shown;
   const listActive = active;
 
@@ -668,13 +670,13 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     </View>;
 
   const searchList = <SearchList shown={listItems} active={listActive} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
-    stale={list.stale && !loading} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
+    stale={list.stale && !materialTabs} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
     onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />;
 
   if (materialTabs) {
     return <View style={styles.page}>
       <SearchViewHeader title="Search" value={query} onChangeText={setQuery} placeholder={searchPlaceholders[filter]} scrollY={scrollY}
-        active={!collapsed && (searchView || query.length > 0)} busy={active && list.pending && !offline && !loading} inputRef={searchInput}
+        active={!collapsed && (searchView || query.length > 0)} busy={active && (list.pending || list.stale) && !offline && !loading} inputRef={searchInput}
         onActiveChange={open => {
           setSearchView(open);
           if (open) setCollapsed(false);

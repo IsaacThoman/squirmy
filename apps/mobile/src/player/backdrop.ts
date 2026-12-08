@@ -18,8 +18,9 @@ import type { M3Colors } from '../material/scheme';
  * 4.5:1 and the controls' `primary` at 3:1, as Material asks. The colour changes down the page
  * in tone and chroma, never in hue family.
  * One gradient, drawn once: a vertical one, so the colour at a height is the same across the
- * page and a pinned heading can take it (`backdropColorAt`). Over its middle, soft glows of its
- * own hue give it depth (`backdropGlows`), clear of where anything takes its colour.
+ * page and a pinned heading can take it (`backdropColorAt`). Over its middle (in light, on down
+ * behind the transport too), soft glows of its own hue give it depth (`backdropGlows`), clear of
+ * where anything takes its colour.
  */
 export type Backdrop = {
   colors: [string, string, string, string];
@@ -51,8 +52,15 @@ const made = new Map<string, Backdrop>();
  */
 export const queueChroma = 0.68;
 
+/**
+ * Which glows a backdrop has: all of them (with the artwork, and in light the glow behind the
+ * title and transport too), `art`'s alone (the lyrics, whose wash under the transport takes the
+ * gradient's colour there), or none (the queue).
+ */
+export type BackdropGlows = boolean | 'art';
+
 export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undefined, colors: M3Colors, dark: boolean,
-  { chroma: share = 1, glows = true }: { chroma?: number; glows?: boolean } = {}): Backdrop {
+  { chroma: share = 1, glows = true }: { chroma?: number; glows?: BackdropGlows } = {}): Backdrop {
   const key = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}|${share}|${glows}`;
   const cached = made.get(key);
   if (cached) return cached;
@@ -67,7 +75,7 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
     return pageColor({ hue: source.hue, chroma: chroma * share }, stop.tones[index]!, dark, readable, 1, stop.cap[index]! * share);
   }) as Backdrop['colors'];
   const gradient = { colors: picked, locations };
-  const backdrop = { ...gradient, glow: glows ? backdropGlows(gradient, dark, readable) : null };
+  const backdrop = { ...gradient, glow: glows ? backdropGlows(gradient, dark, readable, glows === true && !dark) : null };
   if (made.size >= 64) made.delete(made.keys().next().value!);
   made.set(key, backdrop);
   return backdrop;
@@ -80,6 +88,12 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
  * They fade in and out over `edge`.
  */
 export const glowBand = { top: 0.24, bottom: 0.64, edge: 0.1 } as const;
+/**
+ * Light's glows with the artwork reach on down behind the title and the transport, as iOS's
+ * artwork glow does: a pale page in one flat pastel reads washed out next to dark's jewel tones.
+ * Nothing under them reads the gradient's colour there (the lyrics take `art`'s band, the queue none).
+ */
+export const lightGlowBand = { top: 0.24, bottom: 0.99, edge: 0.12 } as const;
 
 /**
  * The glows: where on the page (0 to 1 across and down), how far they reach (in widths; `tall`
@@ -100,8 +114,15 @@ const glowSpots: { dark: readonly GlowSpot[]; light: readonly GlowSpot[] } = {
     { u: -0.02, v: 0.32, radius: 0.38, tall: 1, weight: 0.6, tone: -3, lift: 1.2 },
   ],
 };
+/**
+ * Light's glow behind the title and the transport (`lightGlowBand`): a tall soft column of the
+ * cover's colour, deeper and more colourful than the page, rising from the foot to the title.
+ */
+const controlsGlow: GlowSpot = { u: 0.5, v: 0.78, radius: 0.36, tall: 1.7, weight: 1, tone: -6, lift: 1.9 };
 
 const glowSize = { w: 16, h: 24 } as const;
+/** The taller band's image keeps about the same rows to a screen. */
+const tallGlowRows = 44;
 
 const smoothstep = (from: number, to: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
@@ -114,20 +135,21 @@ const smoothstep = (from: number, to: number, x: number) => {
  * (`glowBand`) and scaled up, drawn once. Each glow's colour is readable on its own, as the
  * gradient's are, so the page under the text stays readable wherever they meet.
  */
-export function backdropGlows(gradient: Pick<Backdrop, 'colors' | 'locations'>, dark: boolean, readable: (color: string) => boolean): BackdropGlow {
-  const spots = (dark ? glowSpots.dark : glowSpots.light).map(spot => {
+export function backdropGlows(gradient: Pick<Backdrop, 'colors' | 'locations'>, dark: boolean, readable: (color: string) => boolean, controls = false): BackdropGlow {
+  const band = controls ? lightGlowBand : glowBand;
+  const spots = (dark ? glowSpots.dark : controls ? [...glowSpots.light, controlsGlow] : glowSpots.light).map(spot => {
     const at = Hct.fromInt(argbFromHex(backdropColorAt(gradient, spot.v)));
     const color = pageColor({ hue: at.hue, chroma: at.chroma * spot.lift }, at.tone + spot.tone, dark, readable, 1, dark ? 64 : 48);
     const value = parseInt(color.slice(1, 7), 16);
     return { ...spot, rgb: [(value >> 16) & 255, (value >> 8) & 255, value & 255] as const };
   });
-  const { w, h } = glowSize;
+  const w = glowSize.w, h = controls ? tallGlowRows : glowSize.h;
   const rgba = new Uint8Array(w * h * 4);
   // The page is about twice as tall as it is wide: a glow's reach down the page is in widths too.
   const aspect = 2.1;
   for (let y = 0; y < h; y++) {
-    const v = glowBand.top + (glowBand.bottom - glowBand.top) * (y / (h - 1));
-    const window = smoothstep(glowBand.top, glowBand.top + glowBand.edge, v) * (1 - smoothstep(glowBand.bottom - glowBand.edge, glowBand.bottom, v));
+    const v = band.top + (band.bottom - band.top) * (y / (h - 1));
+    const window = smoothstep(band.top, band.top + band.edge, v) * (1 - smoothstep(band.bottom - band.edge, band.bottom, v));
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
       let total = 0;
@@ -142,7 +164,7 @@ export function backdropGlows(gradient: Pick<Backdrop, 'colors' | 'locations'>, 
       rgba[at + 3] = Math.round(Math.min(1, total) * window * 255);
     }
   }
-  return { top: glowBand.top, bottom: glowBand.bottom, w, h, rgba, uri: rgbaToDataURL(w, h, rgba) };
+  return { top: band.top, bottom: band.bottom, w, h, rgba, uri: rgbaToDataURL(w, h, rgba) };
 }
 
 /** The backdrop's colour `fraction` of the way down the page, as the gradient draws it there. */

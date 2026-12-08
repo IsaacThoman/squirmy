@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blurReach, lineLook } from './lyrics';
-import { farthestScale, followedLook, followedScale, lookIndex, lookTable, sungLineAnchor, sungLineAt, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
+import { darkDim, farthestScale, followedLook, followedScale, lookIndex, lookTable, sungLineAnchor, sungLineAt, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
 
 describe('wordFadeMs', () => {
   const words = [{ startMs: 1000, endMs: 1300 }, { startMs: 1400, endMs: 1400 }, { startMs: 1450 }, { startMs: 3000 }];
@@ -33,6 +33,16 @@ describe('wordLightsUp', () => {
 });
 
 describe('lookTable', () => {
+  it('dims the lines around the sung one more in dark, keeping the sung line bright', () => {
+    const light = lookTable(blurReach, { blur: true, timed: true });
+    const dark = lookTable(blurReach, { blur: true, timed: true, dark: true });
+    const sung = lookIndex(light, 0), next = lookIndex(light, 1);
+    expect(dark.opacity[sung]).toBe(1);
+    expect(dark.opacity[next]).toBeCloseTo(upcoming.opacity * darkDim);
+    expect(dark.opacity[next]).toBeLessThan(0.5);
+    expect(dark.browsedOpacity).toEqual(light.browsedOpacity);
+  });
+
   it('holds followedLook and followedScale for every distance, clamping beyond the reach', () => {
     const table = lookTable(blurReach, { blur: true, timed: true });
     for (const distance of [-30, -9, -3, -1, 0, 1, 2, 8, 9, 40]) {
