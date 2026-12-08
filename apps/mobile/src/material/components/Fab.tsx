@@ -1,5 +1,5 @@
 import { StyleSheet, type GestureResponderEvent, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, LinearTransition } from 'react-native-reanimated';
 import { Icon } from '../../ui';
 import { useM3Colors } from '../MaterialTheme';
 import type { M3Colors } from '../scheme';
@@ -53,9 +53,13 @@ export function Fab({ icon, label, accessibilityLabel, onPress, size = 'fab', co
       style={styles.fab}
       contentStyle={[styles.content, { height: spec.size, minWidth: spec.size, paddingHorizontal: extended ? spec.padding : 0, gap: spec.gap }]}>
       <Icon name={icon} size={spec.icon} color={tone.content} />
-      {extended ? <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}>
-        <Text variant={spec.label} color={tone.content} numberOfLines={1}>{label}</Text>
-      </Animated.View> : null}
+      {/* The label fades only as it folds and unfolds: run as the FAB itself came and went, its
+          fade left the bare container (an empty pill with a shadow) on screen for a few frames. */}
+      <LayoutAnimationConfig skipEntering skipExiting>
+        {extended ? <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}>
+          <Text variant={spec.label} color={tone.content} numberOfLines={1}>{label}</Text>
+        </Animated.View> : null}
+      </LayoutAnimationConfig>
     </Touchable>
   </Animated.View>;
 }
