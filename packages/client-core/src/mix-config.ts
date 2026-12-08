@@ -297,3 +297,70 @@ export function formatMixSchedule(schedule: MixSchedule | null | undefined): str
   }
   return schedule.paused ? `Paused · ${base}` : base
 }
+
+const WEEKDAY_PLURAL = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'] as const
+
+/**
+ * When a mix refreshes, in a few words for a page's meta line: "Refreshes Mondays",
+ * "Refreshes daily". Null for a mix refreshed only by hand.
+ */
+export function mixRefreshPhrase(schedule: MixSchedule | null | undefined): string | null {
+  if (!schedule || schedule.cadence === 'manual') return null
+  if (schedule.paused) return 'Refresh paused'
+  if (schedule.cadence === 'daily') return 'Refreshes daily'
+  if (schedule.cadence === 'monthly') return 'Refreshes monthly'
+  const days = [...new Set(schedule.daysOfWeek)].sort((a, b) => a - b)
+  if (days.length === 7) return 'Refreshes daily'
+  if (!days.length) return 'Refreshes weekly'
+  const names = days.map(day => WEEKDAY_PLURAL[day])
+  return `Refreshes ${names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`}`
+}
+
+/** What one source draws from, as a noun phrase that reads inside a sentence. */
+function sourcePhrase(source: MixSource): string {
+  switch (source.kind) {
+    case 'discover':
+      return source.familiarity === 'new' ? 'new artists' : source.familiarity === 'familiar' ? 'artists you know' : 'similar artists'
+    case 'library':
+      if (source.scope === 'server') return source.focus === 'unheard' ? 'songs on this server you haven’t played' : 'everything on this server'
+      return source.focus === 'favorites' ? 'your favorites' : source.focus === 'deepCuts' ? 'deep cuts' : source.focus === 'unheard' ? 'songs you haven’t played' : 'your library'
+    case 'releases':
+      return 'new releases'
+    case 'trending':
+      return source.scope === 'genre' && source.genre ? `trending ${source.genre}` : 'what’s trending'
+    case 'history':
+      return source.mode === 'mostPlayed' ? 'your most played' : source.mode === 'recentFavorites' ? 'recent favorites' : 'old favorites'
+    case 'seeds': {
+      const picked = source.artists.length + source.albums.length + source.tracks.length + source.genres.length
+      return source.mode === 'strict' ? 'your picks' : picked ? 'songs like your picks' : 'your picks'
+    }
+    case 'recentlyAdded':
+      return 'new on this server'
+  }
+}
+
+/**
+ * A mix's sources in one plain sentence, biggest share first: "New artists and deep cuts",
+ * "Mostly new artists, plus deep cuts". Weights are only spelled out when one source clearly
+ * leads, so the sentence never turns into a list of percentages.
+ */
+export function describeMixSources(sources: readonly MixSource[]): string {
+  const percents = sourcePercentages(sources)
+  const ranked = sources
+    .map((source, index) => ({ phrase: sourcePhrase(source), percent: percents[index] ?? 0 }))
+    .sort((a, b) => b.percent - a.percent)
+  // The same phrase twice (two library sources both "your library") reads once, its shares added.
+  const merged: { phrase: string; percent: number }[] = []
+  for (const item of ranked) {
+    const same = merged.find(other => other.phrase === item.phrase)
+    if (same) same.percent += item.percent
+    else merged.push({ ...item })
+  }
+  const list = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`)
+  const [first, ...rest] = merged
+  if (!first) return ''
+  const sentence = rest.length && first.percent >= 60
+    ? `Mostly ${first.phrase}, plus ${list(rest.map(item => item.phrase))}`
+    : list(merged.map(item => item.phrase))
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1)
+}
