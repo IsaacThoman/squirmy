@@ -62,7 +62,7 @@ export function useMixCommands() {
     },
     /** Asks, then deletes the mix; `onDeleted` runs once the server has (the page goes back). */
     remove: (mix: Mix, onDeleted?: () => void) => {
-      showAlert(`Delete “${mix.name}”?`, 'Its recipe and schedule go too. This can’t be undone.', [
+      showAlert(`Delete “${mix.name}”?`, 'This can’t be undone.', [
         { text: 'Cancel', style: 'cancel' },
         { text: Platform.OS === 'android' ? 'Delete' : 'Delete Mix', style: 'destructive', onPress: () => void running(mix, () => actions.remove(mix.id)).then(
           () => onDeleted?.(),

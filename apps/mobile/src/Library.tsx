@@ -381,7 +381,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
     {mixScope && !query && active.data && empty
       && <EmptyState icon="waveform" title="No mixes yet"
-        description="Make a mix from your own recipe, refreshed on a schedule, or heart one from Home or Similar songs to keep it here."
+        description="Make a mix that refreshes on its own, or heart one from Home or Similar songs to keep it here."
         action={!offline && !server ? { title: 'New mix', onPress: newMix } : undefined} />}
     {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
       && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}

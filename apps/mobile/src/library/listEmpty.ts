@@ -13,7 +13,7 @@ export function emptyLiked(platform: 'phone' | 'tv'): ListEmpty {
 }
 
 export const emptyMix: ListEmpty = { title: 'Nothing in this mix plays right now', description: 'Its songs are back once their music is on the server again.' };
-export const emptyCustomMix: ListEmpty = { title: 'No songs fit this mix right now', description: 'Edit its recipe to widen it, or refresh it once more music is on the server.' };
+export const emptyCustomMix: ListEmpty = { title: 'No songs fit this mix right now', description: 'Edit the mix to widen it, or refresh it once more music is on the server.' };
 export const emptyTopSongs: ListEmpty = { title: 'No top songs', description: 'The server has no top songs for this artist yet.' };
 export const emptyHomeSongs: ListEmpty = { title: 'Nothing here yet', description: 'Play some music and it shows up here.' };
 export const emptyHistory: ListEmpty = { title: 'Nothing played yet', description: 'Play a song and it will appear in your history.' };

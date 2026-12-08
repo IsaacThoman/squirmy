@@ -447,9 +447,9 @@ export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
       <SheetField label="Playlist name" value={value} onChange={setValue} onSubmit={save} autoFocus maxLength={PLAYLIST_NAME_MAX_LENGTH} />
       {failed && <SheetNote error>{failed}</SheetNote>}
       <SheetAction title={mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create'} disabled={!ready} onPress={save} />
-      {/* Made from the Library, the list can be a mix instead: songs from a recipe, made again on a schedule. */}
+      {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
       {mode === 'create' && !withSongs && <SheetRows>
-        <SheetRow title="New Mix" subtitle="Songs from a recipe you choose, refreshed on a schedule" icon="waveform"
+        <SheetRow title="New Mix" subtitle="Songs picked for you, refreshed on a schedule" icon="waveform"
           onPress={() => router.replace('/custom-mix')} />
       </SheetRows>}
     </Sheet>

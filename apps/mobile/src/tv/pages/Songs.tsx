@@ -7,7 +7,7 @@ import { heartButton } from '../../library/heart';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyCustomMix, emptyHomeSongs, emptyMix, emptyTopSongs, type ListEmpty } from '../../library/listEmpty';
 import type { RowAction } from '../../library/BrowseControls';
-import { mixScheduleLine, updatedLabel } from '../../library/customMix';
+import { mixInfo, mixMeta } from '../../library/customMix';
 import { mixActions } from '../../library/mixActions';
 import { useMixCommands } from '../../library/useMixCommands';
 import { useRealtime } from '../../data/realtime';
@@ -65,9 +65,9 @@ function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
     refresh: () => commands.refresh(loaded),
     snapshot: () => commands.snapshot(loaded, playlistId => open('playlist', playlistId)),
   });
-  return <SongList title={loaded.name} credit={loaded.description} tracks={loaded.tracks} context={context}
+  return <SongList title={loaded.name} credit={mixInfo(loaded)} tracks={loaded.tracks} context={context}
     empty={loaded.custom ? emptyCustomMix : emptyMix}
-    facts={loaded.custom ? [busy ? 'Updating…' : mixScheduleLine(loaded), updatedLabel(loaded.generatedAt)].filter(Boolean).join(' · ') : undefined}
+    facts={loaded.custom ? (busy ? ['Updating…'] : mixMeta(loaded)).join(' · ') : undefined}
     more={more}
     extraButtons={loaded.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
       onPress={() => setLiked('mix', loaded.id, !liked, loaded.name)} />}

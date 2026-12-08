@@ -41,12 +41,11 @@ import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistP
 import { songCount } from './songCount';
 import { useOverdue } from './useOverdue';
 import { emptyCustomMix, emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
-import { mixScheduleLine, updatedLabel } from './customMix';
+import { mixInfo, mixMeta } from './customMix';
 import { mixActions, runChoice } from './mixActions';
 import { useMixCommands } from './useMixCommands';
 import { useMenuSheet } from '../MenuSheet';
 import type { RowAction } from './BrowseControls';
-import type { DetailLine } from './AlbumMetadata';
 import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
@@ -316,7 +315,7 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, details, props }: {
+function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
   item: Collection;
   title: string;
   info: string;
@@ -339,8 +338,8 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   busy?: string | null;
   /** Under the header, beside a failure to play the whole list. */
   status?: ReactNode;
-  /** Lines under the song count, such as when a mix was last made. */
-  details?: readonly (DetailLine | false | null | undefined)[];
+  /** Facts after the song count on its line, such as when a custom mix was last made and when it refreshes. */
+  meta?: readonly string[];
   props: PageProps;
 }) {
   const actions = usePlaybackActions();
@@ -368,7 +367,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
-    details={[tracks.length > 0 && { text: songCount(tracks, undefined, complete) }, ...details ?? []]}
+    details={[(tracks.length > 0 || Boolean(meta?.length)) && { text: [tracks.length > 0 && songCount(tracks, undefined, complete), ...meta ?? []].filter(Boolean).join(' · ') }]}
     nav={[
       ...nav ?? [],
       download?.nav ?? false,
@@ -751,10 +750,8 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     remove: () => commands.remove(data, props.onBack),
   });
   const busy = commands.busy === data.id ? `Updating ${data.name}` : null;
-  return <TrackListPage item={mixCollection(data, props.link)} title={data.name}
-    info={mixScheduleLine(data) ?? data.description} tracks={data.tracks}
+  return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={mixInfo(data)} meta={mixMeta(data)} tracks={data.tracks}
     nav={custom ? [] : [{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
-    details={custom ? [{ text: updatedLabel(data.generatedAt) }, Boolean(data.description) && { text: data.description }] : undefined}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
       {runsSheet.sheet}

@@ -1,6 +1,6 @@
 import {
-  defaultMixSchedule, defaultMixSource, formatMixSchedule, MIX_TEMPLATES, requestFromTemplate, songCountLabel,
-  type MixTemplate, type MixTemplateId,
+  defaultMixSchedule, defaultMixSource, describeMixSources, MIX_ORDER_OPTIONS, MIX_SOURCE_INFO, MIX_TEMPLATES, mixRefreshPhrase, requestFromTemplate,
+  songCountLabel, WEEKDAY_SHORT, type MixTemplate, type MixTemplateId,
 } from '@squirmy/client-core';
 import {
   CUSTOM_MIX_MAX_SOURCES, CUSTOM_MIX_MAX_TRACKS, CUSTOM_MIX_MIN_TRACKS, CUSTOM_MIX_NAME_MAX_LENGTH, CustomMixConfig,
@@ -143,35 +143,61 @@ export function seedCount(source: SeedsSource): number {
   return source.artists.length + source.albums.length + source.tracks.length + source.genres.length;
 }
 
-/** Each kind of source's symbol (an SF Symbol name, drawn as its Material Symbol on Android). */
+/** Each kind of source's symbol (an SF Symbol name, drawn as its Material Symbol on Android), monochrome. */
 export const sourceIcons: Record<MixSourceKind, string> = {
   discover: 'sparkles', library: 'music.note.list', releases: 'opticaldisc', trending: 'chart.bar',
-  history: 'clock.arrow.circlepath', seeds: 'music.mic', recentlyAdded: 'square.stack',
+  history: 'clock.arrow.circlepath', seeds: 'music.mic', recentlyAdded: 'plus.square.on.square',
 };
 
+/** Each starting point's symbol, drawn in the list a new mix starts from. */
+export const templateIcons: Record<MixTemplateId, string> = {
+  'new-to-you': 'sparkles', 'new-releases': 'opticaldisc', trending: 'chart.bar', 'daily-library': 'music.note.list',
+  rediscover: 'clock.arrow.circlepath', 'wind-down': 'moon.zzz', 'new-on-server': 'plus.square.on.square', blank: 'plus',
+};
+
+/** A kind of source's name: "Discover", "New releases". */
+export function sourceLabel(kind: MixSourceKind): string {
+  return MIX_SOURCE_INFO[kind].label;
+}
+
+/**
+ * A label in Apple's title case, for iOS: the shared labels here and in client-core are written
+ * in sentence case, as Android and the web show them. Short joining words stay lower case between
+ * the first and last words; numbers and words already holding capitals (BPM) stay as they are.
+ */
+export function titleCase(label: string): string {
+  const words = label.split(' ');
+  return words.map((word, index) => {
+    if (index > 0 && index < words.length - 1 && minorWords.has(word)) return word;
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }).join(' ');
+}
+
+const minorWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'per', 'the', 'to', 'with', '&']);
+
 // ---------------------------------------------------------------------------
-// Options each source offers, as choices for pickers and chips
+// Options each source offers, as choices for pickers. Labels are sentence case (`titleCase` on iOS).
 // ---------------------------------------------------------------------------
 
 export type Choice<T extends string | number> = { value: T; label: string };
 
 export const familiarityChoices: readonly Choice<'new' | 'balanced' | 'familiar'>[] = [
-  { value: 'new', label: 'New artists' }, { value: 'balanced', label: 'Balanced' }, { value: 'familiar', label: 'Familiar' },
+  { value: 'new', label: 'New artists' }, { value: 'balanced', label: 'Similar artists' }, { value: 'familiar', label: 'Artists you know' },
 ];
 export const libraryFocusChoices: readonly Choice<'all' | 'favorites' | 'deepCuts' | 'unheard'>[] = [
-  { value: 'all', label: 'Everything' }, { value: 'favorites', label: 'Favorites' }, { value: 'deepCuts', label: 'Deep cuts' }, { value: 'unheard', label: 'Unheard' },
+  { value: 'all', label: 'Everything' }, { value: 'favorites', label: 'Favorites' }, { value: 'deepCuts', label: 'Deep cuts' }, { value: 'unheard', label: 'Not played yet' },
 ];
 export const libraryScopeChoices: readonly Choice<'library' | 'server'>[] = [
   { value: 'library', label: 'My library' }, { value: 'server', label: 'Whole server' },
 ];
 export const historyModeChoices: readonly Choice<'rediscover' | 'mostPlayed' | 'recentFavorites'>[] = [
-  { value: 'rediscover', label: 'Rediscover' }, { value: 'mostPlayed', label: 'Most played' }, { value: 'recentFavorites', label: 'Recent favorites' },
+  { value: 'rediscover', label: 'Old favorites' }, { value: 'mostPlayed', label: 'Most played' }, { value: 'recentFavorites', label: 'Recent favorites' },
 ];
 export const trendingScopeChoices: readonly Choice<'global' | 'genre'>[] = [
   { value: 'global', label: 'Global' }, { value: 'genre', label: 'One genre' },
 ];
 export const seedModeChoices: readonly Choice<'balanced' | 'sonic' | 'strict'>[] = [
-  { value: 'balanced', label: 'Similar' }, { value: 'sonic', label: 'Sounds like' }, { value: 'strict', label: 'Only these' },
+  { value: 'balanced', label: 'Similar' }, { value: 'sonic', label: 'Sounds like these' }, { value: 'strict', label: 'Only these' },
 ];
 export const windowChoices: readonly Choice<'14' | '30' | '45' | '60' | '90' | '180' | '365'>[] = (
   [14, 30, 45, 60, 90, 180, 365] as const
@@ -188,13 +214,77 @@ export const availabilityChoices: readonly Choice<'playable' | 'owned'>[] = [
 export const notPlayedChoices: readonly Choice<'0' | '7' | '30' | '90' | '180' | '365'>[] = [
   { value: '0', label: 'Off' }, { value: '7', label: '1 week' }, { value: '30', label: '30 days' }, { value: '90', label: '90 days' }, { value: '180', label: '6 months' }, { value: '365', label: '1 year' },
 ];
-export const trackCountChoices: readonly number[] = [10, 20, 30, 40, 50, 75, 100, 150, 200]
-  .filter(count => count >= CUSTOM_MIX_MIN_TRACKS && count <= CUSTOM_MIX_MAX_TRACKS);
-export const perArtistChoices: readonly number[] = [1, 2, 3, 4, 5, 10];
+export const trackCountChoices: readonly Choice<number>[] = [10, 20, 30, 40, 50, 75, 100, 150, 200]
+  .filter(count => count >= CUSTOM_MIX_MIN_TRACKS && count <= CUSTOM_MIX_MAX_TRACKS)
+  .map(count => ({ value: count, label: `${count} songs` }));
+export const perArtistChoices: readonly Choice<number>[] = [1, 2, 3, 4, 5, 10].map(count => ({ value: count, label: `At most ${count}` }));
 export const cooldownChoices: readonly Choice<number>[] = [0, 1, 2, 3, 4, 6, 8, 12]
   .map(runs => ({ value: runs, label: runs === 0 ? 'Off' : runs === 1 ? 'Last refresh' : `Last ${runs} refreshes` }));
+export const orderChoices: readonly Choice<MixOrder>[] = MIX_ORDER_OPTIONS.map(({ value, label }) => ({ value, label }));
+export const cadenceChoices: readonly Choice<MixSchedule['cadence']>[] = [
+  { value: 'manual', label: 'Manually' }, { value: 'daily', label: 'Every day' }, { value: 'weekly', label: 'Every week' }, { value: 'monthly', label: 'Every month' },
+];
+export const weekdayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+/** The days of the week as the editor lists them, from Monday (the schedule numbers them from Sunday, 0). */
+export const weekOrder: readonly number[] = [1, 2, 3, 4, 5, 6, 0];
 export const hourChoices: readonly Choice<number>[] = Array.from({ length: 24 }, (_, hour) => ({ value: hour, label: hourLabel(hour) }));
 export const dayOfMonthChoices: readonly Choice<number>[] = Array.from({ length: 28 }, (_, index) => ({ value: index + 1, label: ordinal(index + 1) }));
+
+/** The days a weekly mix refreshes on, in a few words: "Monday", "Mon, Fri", "Every day". */
+export function weekdaysLabel(days: readonly number[]): string {
+  const sorted = [...new Set(days)].sort((a, b) => a - b);
+  if (sorted.length === 7) return 'Every day';
+  if (sorted.length === 1) return weekdayNames[sorted[0]!] ?? '';
+  return weekOrder.filter(day => sorted.includes(day)).map(day => WEEKDAY_SHORT[day]).join(', ');
+}
+
+/** The choice nearest a number of days the server holds, so a value set elsewhere still shows. */
+export function closest<T extends string>(days: number, options: readonly Choice<T>[]): T {
+  return options.reduce((best, option) => (Math.abs(Number(option.value) - days) < Math.abs(Number(best.value) - days) ? option : best)).value;
+}
+
+/**
+ * The few choices a source of the editor offers, in order: the first is its main one, which the
+ * source's own row shows and changes; the rest are rows under it. A trending source's genre and a
+ * seeds source's picks are drawn by each editor, which knows its genre pickers and search.
+ */
+export type SourceOption =
+  | { type: 'choice'; id: string; label: string; value: string; options: readonly Choice<string>[]; patch: (value: string) => Partial<MixSource> }
+  | { type: 'toggle'; id: string; label: string; value: boolean; patch: (value: boolean) => Partial<MixSource> };
+
+export function sourceOptions(source: MixSource): SourceOption[] {
+  const choice = (id: string, label: string, value: string, options: readonly Choice<string>[], patch: (value: string) => Partial<MixSource>): SourceOption =>
+    ({ type: 'choice', id, label, value, options, patch });
+  switch (source.kind) {
+    case 'discover':
+      return [choice('familiarity', 'Artists', source.familiarity, familiarityChoices, familiarity => ({ familiarity } as Partial<MixSource>))];
+    case 'library':
+      return [
+        choice('focus', 'Songs', source.focus, libraryFocusChoices, focus => ({ focus } as Partial<MixSource>)),
+        choice('scope', 'From', source.scope, libraryScopeChoices, scope => ({ scope } as Partial<MixSource>)),
+      ];
+    case 'releases':
+      return [
+        choice('window', 'Released', closest(source.windowDays, windowChoices), windowChoices, days => ({ windowDays: Number(days) })),
+        { type: 'toggle', id: 'singles', label: 'Include singles', value: source.includeSingles, patch: includeSingles => ({ includeSingles } as Partial<MixSource>) },
+      ];
+    case 'recentlyAdded':
+      return [choice('window', 'Added', closest(source.windowDays, windowChoices), windowChoices, days => ({ windowDays: Number(days) }))];
+    case 'trending':
+      return [choice('scope', 'Charts', source.scope, trendingScopeChoices, scope => ({ scope } as Partial<MixSource>))];
+    case 'history':
+      return [
+        choice('mode', 'Songs', source.mode, historyModeChoices, mode => ({ mode } as Partial<MixSource>)),
+        choice('lookback', 'Looking back', closest(source.lookbackDays, lookbackChoices), lookbackChoices, days => ({ lookbackDays: Number(days) })),
+        // Only Old favorites leaves out what was played lately.
+        ...source.mode === 'rediscover'
+          ? [choice('quiet', 'Not played in', closest(source.notPlayedInDays ?? 0, quietChoices), quietChoices, days => ({ notPlayedInDays: Number(days) || null }))]
+          : [],
+      ];
+    case 'seeds':
+      return [choice('mode', 'Songs', source.mode, seedModeChoices, mode => ({ mode } as Partial<MixSource>))];
+  }
+}
 
 export function hourLabel(hour: number): string {
   const h = ((hour % 24) + 24) % 24;
@@ -205,6 +295,11 @@ export function ordinal(day: number): string {
   const tens = day % 100;
   const suffix = tens >= 11 && tens <= 13 ? 'th' : day % 10 === 1 ? 'st' : day % 10 === 2 ? 'nd' : day % 10 === 3 ? 'rd' : 'th';
   return `${day}${suffix}`;
+}
+
+/** The label of a choice's value, or nothing. */
+export function choiceLabel<T extends string | number>(options: readonly Choice<T>[], value: T): string {
+  return options.find(option => option.value === value)?.label ?? '';
 }
 
 // ---------------------------------------------------------------------------
@@ -227,22 +322,6 @@ export function toggleWeekday(draft: MixDraft, day: number): MixDraft {
     return updateSchedule(draft, { daysOfWeek: days.filter(item => item !== day) });
   }
   return updateSchedule(draft, { daysOfWeek: [...days, day].sort((a, b) => a - b) });
-}
-
-/** How many filters narrow the songs, for the Filters section's collapsed summary. */
-export function activeFilterCount(filters: MixFilters): number {
-  return [
-    filters.includeGenres.length > 0, filters.excludeGenres.length > 0, filters.yearFrom != null || filters.yearTo != null,
-    filters.likedOnly, filters.unplayedOnly, filters.notPlayedInDays != null, filters.losslessOnly, filters.availability === 'owned',
-    filters.bpmMin != null || filters.bpmMax != null, filters.energyMin != null || filters.energyMax != null,
-    filters.danceabilityMin != null || filters.danceabilityMax != null, filters.minRating != null,
-    filters.durationMinSec != null || filters.durationMaxSec != null,
-  ].filter(Boolean).length;
-}
-
-export function filtersSummary(filters: MixFilters): string {
-  const count = activeFilterCount(filters);
-  return count === 0 ? 'None' : count === 1 ? '1 filter' : `${count} filters`;
 }
 
 /** A whole number typed in a field, or null for an empty one (or one that is not a number yet). */
@@ -321,15 +400,30 @@ export function previewLabel(preview: Pick<MixPreview, 'trackCount' | 'durationM
   if (state.problem) return state.problem;
   if (state.failed) return 'Couldn’t preview this mix';
   if (!preview) return 'Finding songs…';
-  if (preview.trackCount === 0) return 'No songs fit this recipe yet';
+  if (preview.trackCount === 0) return 'No songs fit this mix yet';
   return songCountLabel(preview.trackCount, { durationMs: preview.durationMs });
 }
 
-/** A custom mix's line on its page and tile: when it refreshes, or that the last refresh failed. */
-export function mixScheduleLine(mix: Pick<MixSummary, 'custom' | 'schedule' | 'lastRunError'>): string | null {
-  if (!mix.custom) return null;
-  if (mix.lastRunError) return 'Last refresh failed';
-  return formatMixSchedule(mix.schedule);
+/**
+ * The line under a mix's title on its page: a custom mix's own description, or else what it draws
+ * from in one sentence ("Mostly new artists, plus deep cuts"), as a mix the server made names its
+ * artists there.
+ */
+export function mixInfo(mix: Pick<MixDetail, 'custom' | 'description' | 'config'>): string {
+  if (!mix.custom) return mix.description;
+  return mix.description.trim() || (mix.config?.sources.length ? describeMixSources(mix.config.sources) : '');
+}
+
+/** A mix's line on its tile: a custom mix's description, or else when it refreshes ("Mix" for one refreshed by hand). */
+export function mixSubtitle(mix: Pick<MixSummary, 'custom' | 'description' | 'schedule'>): string {
+  if (!mix.custom) return mix.description;
+  return mix.description.trim() || mixRefreshPhrase(mix.schedule) || 'Mix';
+}
+
+/** What a custom mix's page adds to its song count: "Updated today", "Refreshes Mondays". Nothing for other mixes. */
+export function mixMeta(mix: Pick<MixSummary, 'custom' | 'generatedAt' | 'schedule'>, now = new Date()): string[] {
+  if (!mix.custom) return [];
+  return [updatedLabel(mix.generatedAt, now), mixRefreshPhrase(mix.schedule)].filter((line): line is string => Boolean(line));
 }
 
 /** When a custom mix was last made, in words: "Updated today", "Updated yesterday", "Updated Mar 4". */

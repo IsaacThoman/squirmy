@@ -6,14 +6,17 @@ import { IconButton, LoadingIndicator, Text, gutter, useM3Colors } from '../mate
 
 /**
  * The custom mix editor's Material header on Android, the top app bar of a full-screen dialog:
- * close, the title, and its one main action at the end (Save or Create), opaque so the form
- * scrolls under it. Android only: `CustomMixSheet` requires it behind a platform check.
+ * close (or back, from the editor to the starting points), the title, and its one main action at
+ * the end (Save or Create), opaque so the form scrolls under it. Android only: `CustomMixSheet`
+ * requires it behind a platform check.
  */
-export function CustomMixHeader({ title, onClose, action }: { title: string; onClose: () => void; action?: ReactNode }) {
+export function CustomMixHeader({ title, onClose, action, icon = 'xmark', iconLabel = 'Close' }: {
+  title: string; onClose: () => void; action?: ReactNode; icon?: string; iconLabel?: string;
+}) {
   const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
   return <View style={[styles.header, { paddingTop: top, minHeight: top + 64, backgroundColor: colors.surface }]}>
-    <IconButton icon="xmark" accessibilityLabel="Close" onPress={onClose} />
+    <IconButton icon={icon} accessibilityLabel={iconLabel} onPress={onClose} />
     <Text variant="titleLarge" accessibilityRole="header" numberOfLines={2} maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>
     {action}
   </View>;

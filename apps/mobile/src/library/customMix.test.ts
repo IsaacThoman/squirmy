@@ -1,9 +1,9 @@
 import { CUSTOM_MIX_MAX_SOURCES, CustomMixConfig, MixSchedule, type MixDetail } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  activeFilterCount, addSeed, addSource, canAddSource, draftFromMix, draftFromTemplate, filtersSummary, fromPercent, mixScheduleLine, ordinal,
-  parseWhole, percentText, previewLabel, recipeProblem, removeSeed, removeSource, saveProblem, setSourceWeight,
-  toConfig, toggleWeekday, toRequest, updatedLabel, updateFilters, updateSchedule, updateSource, type MixDraft,
+  addSeed, addSource, canAddSource, draftFromMix, draftFromTemplate, fromPercent, mixInfo, mixMeta, ordinal, parseWhole, percentText, previewLabel,
+  recipeProblem, removeSeed, removeSource, saveProblem, setSourceWeight, sourceOptions, titleCase, toConfig, toggleWeekday, toRequest, updatedLabel,
+  updateFilters, updateSchedule, updateSource, weekdaysLabel, type MixDraft,
 } from './customMix';
 import { mixCollection } from './collections';
 import { collectionActions } from './collectionMenu';
@@ -14,8 +14,9 @@ const kinds = (value: MixDraft) => value.sources.map(source => source.kind);
 
 describe('a new mix from a template', () => {
   it('takes the template’s recipe, schedule and name, in the device’s time zone', () => {
-    const weekly = draftFromTemplate('discover-weekly', 'America/New_York');
-    expect(weekly.name).toBe('Discover Weekly');
+    const weekly = draftFromTemplate('new-to-you', 'America/New_York');
+    expect(weekly.name).toBe('New to you');
+    expect(weekly.description).toBe('');
     expect(kinds(weekly)).toEqual(['discover', 'library']);
     expect(weekly.filters.notPlayedInDays).toBe(90);
     expect(weekly.schedule).toMatchObject({ cadence: 'weekly', daysOfWeek: [1], hour: 6, timezone: 'America/New_York' });
@@ -31,15 +32,15 @@ describe('a new mix from a template', () => {
   });
 
   it('keys each source so a row keeps its place', () => {
-    const blend = draftFromTemplate('library-blend', 'UTC');
+    const blend = draftFromTemplate('daily-library', 'UTC');
     const keys = blend.sources.map(source => source.key);
     expect(new Set(keys).size).toBe(keys.length);
   });
 
   it('gives each draft its own copy, so editing one leaves the template alone', () => {
-    const one = draftFromTemplate('release-radar', 'UTC');
+    const one = draftFromTemplate('new-releases', 'UTC');
     updateSchedule(one, { daysOfWeek: [2] }).schedule.daysOfWeek.push(3);
-    expect(draftFromTemplate('release-radar', 'UTC').schedule.daysOfWeek).toEqual([5]);
+    expect(draftFromTemplate('new-releases', 'UTC').schedule.daysOfWeek).toEqual([5]);
   });
 });
 
@@ -105,11 +106,11 @@ describe('sources', () => {
 });
 
 describe('filters and schedule', () => {
-  it('counts the filters that narrow the songs', () => {
-    const value = updateFilters(draft(), { likedOnly: true, yearFrom: 1990, energyMax: 0.5, includeGenres: ['Jazz'] });
-    expect(activeFilterCount(value.filters)).toBe(4);
-    expect(filtersSummary(value.filters)).toBe('4 filters');
-    expect(filtersSummary(draft().filters)).toBe('None');
+  it('says which days a weekly mix refreshes on', () => {
+    expect(weekdaysLabel([1])).toBe('Monday');
+    expect(weekdaysLabel([5, 1, 1])).toBe('Mon, Fri');
+    expect(weekdaysLabel([0, 6])).toBe('Sat, Sun');
+    expect(weekdaysLabel([0, 1, 2, 3, 4, 5, 6])).toBe('Every day');
   });
 
   it('turns weekdays on and off, in order, keeping one', () => {
@@ -134,6 +135,28 @@ describe('filters and schedule', () => {
     expect(ordinal(1)).toBe('1st');
     expect(ordinal(22)).toBe('22nd');
     expect(ordinal(13)).toBe('13th');
+  });
+});
+
+describe('a source’s choices', () => {
+  it('leads with its main choice and changes only what it names', () => {
+    const value = addSource(draft(), 'history');
+    const history = value.sources[1]!;
+    expect(sourceOptions(history).map(option => option.id)).toEqual(['mode', 'lookback', 'quiet']);
+    const [mode] = sourceOptions(history);
+    expect(mode!.type === 'choice' && mode!.patch('mostPlayed')).toEqual({ mode: 'mostPlayed' });
+    // Only Old favorites leaves out what was played lately.
+    const mostPlayed = updateSource(value, history.key, { mode: 'mostPlayed' }).sources[1]!;
+    expect(sourceOptions(mostPlayed).map(option => option.id)).toEqual(['mode', 'lookback']);
+    expect(sourceOptions(value.sources[0]!).map(option => option.label)).toEqual(['Songs', 'From']);
+  });
+
+  it('puts the shared sentence-case labels in iOS’s title case', () => {
+    expect(titleCase('New on this server')).toBe('New on This Server');
+    expect(titleCase('Artists, albums & genres')).toBe('Artists, Albums & Genres');
+    expect(titleCase('Last 30 days')).toBe('Last 30 Days');
+    expect(titleCase('Songs per artist')).toBe('Songs per Artist');
+    expect(titleCase('Not played in')).toBe('Not Played In');
   });
 });
 
@@ -173,19 +196,26 @@ describe('validation', () => {
 describe('what the editor and the mix page say', () => {
   it('says what the preview found, or why there is none', () => {
     expect(previewLabel({ trackCount: 30, durationMs: 6_300_000 }, { failed: false, problem: null })).toMatch(/^30 songs · /);
-    expect(previewLabel({ trackCount: 0, durationMs: 0 }, { failed: false, problem: null })).toBe('No songs fit this recipe yet');
+    expect(previewLabel({ trackCount: 0, durationMs: 0 }, { failed: false, problem: null })).toBe('No songs fit this mix yet');
     expect(previewLabel(undefined, { failed: false, problem: null })).toBe('Finding songs…');
     expect(previewLabel(undefined, { failed: true, problem: null })).toBe('Couldn’t preview this mix');
     expect(previewLabel(undefined, { failed: false, problem: 'Add a source' })).toBe('Add a source');
   });
 
-  it('says when a custom mix refreshes, or that its last refresh failed, and nothing for others', () => {
-    const schedule = MixSchedule.parse({ cadence: 'weekly', daysOfWeek: [1, 5], hour: 7 });
-    expect(mixScheduleLine({ custom: true, schedule, lastRunError: null })).toBe('Every Mon, Fri at 7:00 AM');
-    expect(mixScheduleLine({ custom: true, schedule: { ...schedule, paused: true } })).toBe('Paused · Every Mon, Fri at 7:00 AM');
-    expect(mixScheduleLine({ custom: true, schedule: null })).toBe('Manual refresh');
-    expect(mixScheduleLine({ custom: true, schedule, lastRunError: 'boom' })).toBe('Last refresh failed');
-    expect(mixScheduleLine({ custom: false, schedule })).toBeNull();
+  it('says what a custom mix draws from where a mix the server made names its artists', () => {
+    const config = CustomMixConfig.parse({ sources: [{ kind: 'discover', weight: 70, familiarity: 'new' }, { kind: 'library', weight: 30, focus: 'deepCuts' }] });
+    expect(mixInfo({ custom: true, description: '', config })).toBe('Mostly new artists, plus deep cuts');
+    expect(mixInfo({ custom: true, description: 'For the drive home', config })).toBe('For the drive home');
+    expect(mixInfo({ custom: false, description: 'Ada, Ben', config: null })).toBe('Ada, Ben');
+  });
+
+  it('adds when a custom mix was made and when it refreshes to its count, and nothing for others', () => {
+    const now = new Date(2026, 11, 8, 12);
+    const generatedAt = new Date(2026, 11, 8, 6).toISOString();
+    const schedule = MixSchedule.parse({ cadence: 'weekly', daysOfWeek: [1], hour: 7 });
+    expect(mixMeta({ custom: true, generatedAt, schedule }, now)).toEqual(['Updated today', 'Refreshes Mondays']);
+    expect(mixMeta({ custom: true, generatedAt, schedule: MixSchedule.parse({ cadence: 'manual' }) }, now)).toEqual(['Updated today']);
+    expect(mixMeta({ custom: false, generatedAt, schedule: null }, now)).toEqual([]);
   });
 
   it('says when a mix was last made', () => {
@@ -233,7 +263,8 @@ describe('a mix’s menus', () => {
       seed: null, liked: true, custom: true, schedule: MixSchedule.parse({ cadence: 'daily', hour: 6 }),
     } satisfies Omit<MixDetail, 'tracks'>;
     const tile = mixCollection(summary, (page, id) => `/${page}/${id}`);
-    expect(tile).toMatchObject({ subtitle: 'Daily at 6:00 AM', custom: true });
+    expect(tile).toMatchObject({ subtitle: 'Ada, Ben', custom: true });
+    expect(mixCollection({ ...summary, description: '' }, (page, id) => `/${page}/${id}`).subtitle).toBe('Refreshes daily');
     const play = vi.fn();
     const mixRuns = { ...runners(), runs: undefined };
     const run = { playAlbum: vi.fn(), enqueueAlbum: vi.fn(), addAlbumToPlaylist: vi.fn(), open: vi.fn(), pin: vi.fn(), mix: { play, actions: () => mixRuns } };

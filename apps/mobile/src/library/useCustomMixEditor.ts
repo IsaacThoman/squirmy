@@ -24,19 +24,19 @@ function useSettled<T>(value: T, ms: number): T {
  * A custom mix's editor, shared by the iOS form and Android's full-screen dialog: the draft and
  * its changes (`customMix.ts`), a preview of what the recipe finds (asked once editing stops for
  * a moment, the request before it cancelled), and saving. `mix` is the one being edited; without
- * it the editor makes one, from `template` (the blank one unless named) or one chosen on its picker.
+ * it the editor makes one, from `template` (the blank one unless named) or one chosen from the
+ * starting points. `preview`: false while the starting points show, before there is a mix to preview.
  */
-export function useCustomMixEditor({ mix, template, onSaved }: {
+export function useCustomMixEditor({ mix, template, onSaved, preview: previewing = true }: {
   mix?: MixDetail;
   template?: MixTemplateId | null;
   onSaved: (mix: MixDetail, created: boolean) => void;
+  preview?: boolean;
 }) {
   const api = useSignedInApi();
   const actions = useCustomMixActions();
   const timeZone = useMemo(() => deviceTimeZone(), []);
   const [draft, setDraft] = useState<MixDraft>(() => (mix ? draftFromMix(mix, timeZone) : draftFromTemplate(template ?? undefined, timeZone)));
-  // The template a new mix started from, which its picker marks.
-  const [templateId, setTemplateId] = useState<MixTemplateId | null>(mix ? null : template ?? 'blank');
   // Names of the artists, albums and songs picked as seeds, from the search that found them.
   const [seedNames, setSeedNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
@@ -48,7 +48,7 @@ export function useCustomMixEditor({ mix, template, onSaved }: {
   const preview = useQuery({
     queryKey: ['mix-preview', settled],
     queryFn: ({ signal }) => api!.radio.previewMix(settled!, { signal }),
-    enabled: Boolean(api) && settled !== null,
+    enabled: Boolean(api) && previewing && settled !== null,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
     retry: false,
@@ -60,16 +60,13 @@ export function useCustomMixEditor({ mix, template, onSaved }: {
   return {
     draft,
     editing: Boolean(mix),
-    templateId,
     /** Starts a new mix over from a template: its recipe, schedule and name. */
     applyTemplate: (id: MixTemplateId) => {
       if (mix) return;
-      setTemplateId(id);
       setDraft(draftFromTemplate(id, timeZone));
     },
     canAddSource: canAddSource(draft),
     setName: (name: string) => change(current => ({ ...current, name })),
-    setDescription: (description: string) => change(current => ({ ...current, description })),
     addSource: (kind: MixSourceKind) => change(current => addSource(current, kind)),
     removeSource: (key: string) => change(current => removeSource(current, key)),
     updateSource: (key: string, patch: Partial<MixSource>) => change(current => updateSource(current, key, patch)),

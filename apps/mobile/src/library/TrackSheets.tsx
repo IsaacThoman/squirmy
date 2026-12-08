@@ -629,10 +629,10 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
         <Button label={mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create'} disabled={!ready} onPress={save} />
       </View>
     </View>
-    {/* Made from the Library, the list can be a mix instead: songs from a recipe, made again on a schedule. */}
+    {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
     {mode === 'create' && !withSongs && <>
       <Divider />
-      <ListItem headline="New mix" supporting="Songs from a recipe you choose, refreshed on a schedule"
+      <ListItem headline="New mix" supporting="Songs picked for you, refreshed on a schedule"
         leading={{ icon: 'waveform', color: colors.onSurfaceVariant }}
         onPress={() => control.leave(() => router.replace('/custom-mix'))} />
     </>}
