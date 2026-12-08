@@ -1,5 +1,5 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..9669e42 100644
+index 9ca0932..35011e8 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 @@ -6,23 +6,56 @@ import android.app.Activity
@@ -79,7 +79,7 @@ index 9ca0932..9669e42 100644
    if (dialog == null || activity == null) {
      return
    }
-@@ -94,6 +130,241 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,6 +130,250 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -234,14 +234,15 @@ index 9ca0932..9669e42 100644
 + * drag dismisses it, as Material's sheets do from their content when it is scrolled to the top.
 + * The content is React Native's, whose views do not take part in Compose's nested scrolling, so
 + * the drag is handed to the sheet here as the nested scroll a Compose list would send it. A list
-+ * under the finger that is scrolled down keeps the drag (it scrolls back first), and drags up or
-+ * sideways are left to the content. Once the sheet takes the drag, the content's touch is
++ * under the finger that is scrolled down keeps the drag (it scrolls back first), and drags up
++ * (unless [expandsUp]: the sheet rests at its half-height detent) or sideways are left to the content. Once the sheet takes the drag, the content's touch is
 + * cancelled, so a row it started on is not pressed.
 + */
 +private fun Modifier.dragDownToDismiss(
 +  dispatcher: NestedScrollDispatcher,
 +  toWindow: (Offset) -> Offset?,
-+  scrollsUp: (Offset) -> Boolean
++  scrollsUp: (Offset) -> Boolean,
++  expandsUp: () -> Boolean = { false }
 +): Modifier = nestedScroll(object : NestedScrollConnection {}, dispatcher).pointerInput(Unit) {
 +  val slop = viewConfiguration.touchSlop
 +  fun drag(dy: Float) {
@@ -305,7 +306,15 @@ index 9ca0932..9669e42 100644
 +        if (change.isConsumed || event.changes.size > 1) break
 +        val pending = position - start
 +        if (abs(pending.x) > slop && abs(pending.x) >= abs(pending.y)) break
-+        if (pending.y < -slop) break
++        // A sheet resting at its half-height detent takes a drag up too, and grows to full
++        // height, as Material's sheets do from a Compose list's content.
++        if (pending.y < -slop) {
++          if (!expandsUp()) break
++          dragging = true
++          drag(pending.y + slop)
++          change.consume()
++          continue
++        }
 +        if (pending.y <= slop) continue
 +        if (scrollsUp(down.position)) break
 +        dragging = true
@@ -321,7 +330,7 @@ index 9ca0932..9669e42 100644
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -177,7 +448,56 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -177,7 +457,57 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
@@ -362,7 +371,8 @@ index 9ca0932..9669e42 100644
 +              scrollsUp = { point ->
 +                val inWindow = coordinates?.takeIf { it.isAttached }?.localToWindow(point)
 +                inWindow == null || scrollsUpAt(root.rootView, inWindow.x, inWindow.y)
-+              }
++              },
++              expandsUp = { sheetState.currentValue == SheetValue.PartiallyExpanded }
 +            )
 +          } else {
 +            Modifier

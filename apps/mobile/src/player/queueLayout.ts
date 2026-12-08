@@ -81,8 +81,8 @@ export function queueItemHeights(fontScale: number): QueueItemHeights {
   return {
     // A 48 dp cover beside bodyLarge (24) and bodyMedium (20) lines, 8 dp above and below: 64 dp, as the app's song rows.
     row: Math.max(64, line(24) + line(20) + 16),
-    // titleMedium (24) beside a text button, 8 dp above.
-    heading: 8 + Math.max(40, line(24) + 8),
+    // titleMedium (24) over the count in bodyMedium (20), beside a text button, 12 dp above and 8 below.
+    heading: 12 + Math.max(40, line(24) + line(20)) + 8,
     // titleMedium over a bodyMedium note.
     autoplay: 12 + Math.max(48, line(24) + line(20) + 8),
     // The extra small toggle group (32 dp, labelLarge), 4 dp above and 8 below (pinned over the list).
