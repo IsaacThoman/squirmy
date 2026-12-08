@@ -67,19 +67,55 @@ authentication=(
 archive_path="$RUNNER_TEMP/Squirmy-$platform.xcarchive"
 export_options_path="$signing_dir/ExportOptions.plist"
 
+archive_log="$signing_dir/archive.log"
+profile_folder="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+started="$signing_dir/started"
+touch "$started"
+
+archive() {
+  xcodebuild \
+    -workspace ios/Squirmy.xcworkspace \
+    -scheme Squirmy \
+    -configuration Release \
+    -destination "generic/platform=$platform" \
+    -archivePath "$archive_path" \
+    "${authentication[@]}" \
+    DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+    CODE_SIGN_STYLE=Automatic \
+    MARKETING_VERSION="$SQUIRMY_IOS_VERSION" \
+    CURRENT_PROJECT_VERSION="$SQUIRMY_IOS_BUILD_NUMBER" \
+    archive 2>&1 | tee "$archive_log"
+}
+
+# Names, app IDs and platforms of the profiles on disk, for signing failures. Logs are public, so
+# no devices or certificates.
+describe_profiles() {
+  local file profile="$signing_dir/profile.plist"
+  echo "Provisioning profiles on disk:"
+  while IFS= read -r file; do
+    security cms -D -i "$file" > "$profile" 2>/dev/null || { echo "  $file (unreadable)"; continue; }
+    echo "  $file: $(plutil -extract Name raw -o - "$profile"), $(plutil -extract Entitlements.application-identifier raw -o - "$profile"), $(plutil -extract Platform json -o - "$profile")"
+  done < <(find "$HOME/Library" -name '*.mobileprovision' -newer "$started" -not -path '*/DerivedData/*' 2>/dev/null)
+}
+
 echo "Archiving Squirmy for $platform $SQUIRMY_IOS_VERSION ($SQUIRMY_IOS_BUILD_NUMBER)."
-xcodebuild \
-  -workspace ios/Squirmy.xcworkspace \
-  -scheme Squirmy \
-  -configuration Release \
-  -destination "generic/platform=$platform" \
-  -archivePath "$archive_path" \
-  "${authentication[@]}" \
-  DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-  CODE_SIGN_STYLE=Automatic \
-  MARKETING_VERSION="$SQUIRMY_IOS_VERSION" \
-  CURRENT_PROJECT_VERSION="$SQUIRMY_IOS_BUILD_NUMBER" \
-  archive
+if ! archive; then
+  describe_profiles
+  # Automatic signing can name a profile for the watch targets that it never writes to disk
+  # ("Build input file cannot be found: …/<uuid>.mobileprovision"). Fetch those and try once more.
+  missing=()
+  while IFS= read -r uuid; do missing+=("$uuid"); done < <(grep -oE "Build input file cannot be found: '[^']*\.mobileprovision'" "$archive_log" | grep -oE '[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}' | sort -u)
+  if [[ ${#missing[@]} -eq 0 ]]; then exit 1; fi
+  echo "Xcode did not save profile(s) ${missing[*]}; fetching them from App Store Connect."
+  APP_STORE_CONNECT_API_KEY_PATH="$key_path" \
+    APP_STORE_CONNECT_API_KEY_ID="$APP_STORE_CONNECT_API_KEY_ID" \
+    APP_STORE_CONNECT_API_ISSUER_ID="$APP_STORE_CONNECT_API_ISSUER_ID" \
+    node scripts/fetch-profiles.mjs "$profile_folder" "${missing[@]}" || true
+  describe_profiles
+  echo "Archiving again."
+  archive || { describe_profiles; exit 1; }
+fi
+describe_profiles
 
 /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' "$export_options_path"
 /usr/libexec/PlistBuddy -c 'Add :destination string upload' "$export_options_path"
@@ -87,8 +123,11 @@ xcodebuild \
 /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$export_options_path"
 /usr/libexec/PlistBuddy -c 'Add :manageAppVersionAndBuildNumber bool false' "$export_options_path"
 
-xcodebuild \
+if ! xcodebuild \
   -exportArchive \
   -archivePath "$archive_path" \
   -exportOptionsPlist "$export_options_path" \
-  "${authentication[@]}"
+  "${authentication[@]}"; then
+  describe_profiles
+  exit 1
+fi
