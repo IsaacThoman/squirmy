@@ -46,7 +46,3 @@ export function useShowPlayerScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color
 export function useShownPageSeed(_sheets?: boolean): string | null {
   throw androidOnly();
 }
-
-export function useShownPageColors(): M3Colors {
-  throw androidOnly();
-}
