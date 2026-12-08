@@ -95,7 +95,11 @@ function BottomChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps
   };
   // A full-screen mode (reordering a playlist) has the screen to itself.
   if (hidden) return null;
-  return <View pointerEvents="box-none" style={styles.chrome}>
+  // Never flattened: the card's elevation must order it within the chrome only. Flattened, the
+  // card became a sibling of Now Playing's overlay, and Android hands touches to the higher Z
+  // first, so the hidden card under Now Playing took every native touch in its rectangle (the
+  // volume slider's Compose view, which React Native's own hit testing does not cover).
+  return <View collapsable={false} pointerEvents="box-none" style={styles.chrome}>
     <View pointerEvents="box-none" style={styles.above}>
       <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, fade.underOpacity]}>
         <LinearGradient colors={under} locations={fadeStops} style={StyleSheet.absoluteFill} />
