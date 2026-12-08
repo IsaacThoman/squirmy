@@ -51,6 +51,8 @@ export function BrowseStack() {
   // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
   const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
+  const thawed = useThawOnSchemeChange(colors.background);
+  const left = useJustLeft(front);
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
@@ -59,12 +61,60 @@ export function BrowseStack() {
     // expo-router's native stack turns freezing off; a tab's first screen freezes only once it has drawn.
     unstable_nativeProps: {
       freezeOnBlur: true,
-      shouldFreeze: mounted && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
+      shouldFreeze: mounted && !thawed && screen.key !== left && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
     },
-  }), [colors.background, front, mounted, visible]);
+  }), [colors.background, front, left, mounted, thawed, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }
+
+/**
+ * True for a moment after the app's scheme changes (light and dark, or the wallpaper's colours),
+ * on Android: every frozen screen runs again to draw itself in the new scheme, then freezes
+ * again. Frozen, the screens under a page kept the old scheme, and a predictive back's peek
+ * showed them so, until they came to the front. iOS redraws them as it shows them.
+ */
+function useThawOnSchemeChange(scheme: string): boolean {
+  const [shown, setShown] = useState(scheme);
+  const [thawed, setThawed] = useState(false);
+  if (Platform.OS === 'android' && shown !== scheme) {
+    setShown(scheme);
+    setThawed(true);
+  }
+  useEffect(() => {
+    if (!thawed) return;
+    const timer = setTimeout(() => setThawed(false), schemeThawMs);
+    return () => clearTimeout(timer);
+  }, [thawed, scheme]);
+  return thawed;
+}
+
+/** Long enough for a thawed screen to draw itself again in the new scheme. */
+const schemeThawMs = 1000;
+
+/**
+ * The screen that has just left the front, for a moment, on Android. A tap that opens a page
+ * lets go of its row's ripple 130 ms later (Pressable's shortest press), and a screen frozen by
+ * then has had its refs taken away, so the row never heard it: it stayed pressed underneath, and
+ * the next scheme change (which draws the ripple afresh) showed it grey.
+ */
+function useJustLeft(front: string | undefined): string | undefined {
+  const [shown, setShown] = useState(front);
+  const [left, setLeft] = useState<string | undefined>(undefined);
+  if (Platform.OS === 'android' && front !== undefined && shown !== front) {
+    setShown(front);
+    setLeft(shown);
+  }
+  useEffect(() => {
+    if (left === undefined) return;
+    const timer = setTimeout(() => setLeft(undefined), leaveThawMs);
+    return () => clearTimeout(timer);
+  }, [left]);
+  return left;
+}
+
+/** Past a press's release (Pressable's 130 ms shortest press), with a frame or two to spare. */
+const leaveThawMs = 250;
 
 /** The native stack's transition events, which the generic navigation type leaves out. */
 type StackEvents = { addListener: (type: 'transitionStart', callback: (event: { data?: { closing?: boolean } }) => void) => () => void };
