@@ -1,30 +1,29 @@
-import { splitQuick } from '../material/splitQuick';
 import type { TrackAction, TrackActionId } from './trackActionList';
 
 /**
- * The quick row's names for a song's actions (`QuickActions`), shorter than the list's where
- * the list's would not fit a quarter of the row: Play now is Play.
+ * One of the quick row's four slots: the action it runs, or none when the song can't do it here
+ * (the song playing can't be played next; offline, nothing can be shared), when the slot shows
+ * disabled rather than giving its place to another action.
  */
-export const songQuickTitles: Partial<Record<TrackActionId, string>> = {
-  play: 'Play', resume: 'Play', next: 'Play next', last: 'Add to queue', playlist: 'Add to playlist',
-  share: 'Share', similarSongs: 'Similar songs', download: 'Download',
-};
-
-/** How many buttons the quick row holds: the same count on every song's sheet. */
-export const songQuickCount = 4;
+export type SongQuickSlot = { id: TrackActionId; title: string; icon: string; action?: TrackAction };
 
 /**
- * The quick row's candidates, in order; the first four the song has fill it. A song that is not
- * playing gets Play, Play next, Add to queue and Add to playlist. The song playing has no Play
- * next (it would play twice) and Play only while paused outside Now Playing, so its row is
- * Add to queue, Add to playlist, Share and Similar songs: the same group, four buttons, with
- * what that song can do.
+ * The quick row, the same four slots in the same order on every song's sheet, from a list, the
+ * playing row or Now Playing: Play next, Add to queue, Add to playlist and Share, so the hand
+ * learns where each is. Play is the row's own tap (and the player's button for the song playing),
+ * so it leads the list instead. Where the server has public links off, Similar songs takes
+ * Share's slot, on every sheet alike.
  */
-const quickOrder: readonly TrackActionId[] = ['play', 'resume', 'next', 'last', 'playlist', 'share', 'similarSongs', 'download'];
+const quickSlots: readonly { ids: readonly TrackActionId[]; title: string; icon: string }[] = [
+  { ids: ['next'], title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward' },
+  { ids: ['last'], title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward' },
+  { ids: ['playlist'], title: 'Add to playlist', icon: 'text.badge.plus' },
+  { ids: ['share', 'similarSongs'], title: 'Share', icon: 'square.and.arrow.up' },
+];
 
 /**
  * The list under the row, in three groups at most so the sheet fits a phone without scrolling:
- * what the song is and where it leads (Track info first, then its album, artist and credits),
+ * playing it and what it is and where it leads (Play first, Track info, then its album, artist and credits),
  * keeping and finding more (library, rating, download, playlists, wantlist, similar songs,
  * share), then blocking or removing it. "Continue from here" leads, as it changes what plays.
  */
@@ -44,22 +43,24 @@ export type SongSheetRow =
 
 /**
  * A song's actions laid out as its Android sheet draws them: the quick row and the grouped
- * list. Every song's sheet, from a list, the playing row or Now Playing, has the same row of
- * four (fewer only when the song can do fewer things, as offline). `nowPlaying` leaves out
- * Play, which is the player's own button there.
+ * list. Every song's sheet has the same four slots (`quickSlots`); the row goes only when the
+ * song can do none of them, as a song that isn't available. `nowPlaying` leaves out Play, which
+ * is the player's own button there.
  */
 export function songSheet(actions: readonly TrackAction[], { nowPlaying = false }: { nowPlaying?: boolean } = {}): {
-  quick: TrackAction[]; groups: SongSheetRow[][];
+  quick: SongQuickSlot[]; groups: SongSheetRow[][];
 } {
   const shown = nowPlaying ? actions.filter(action => action.id !== 'resume' && action.id !== 'play') : actions;
-  const candidates = quickOrder.flatMap(id => shown.filter(action => action.id === id)).slice(0, songQuickCount);
-  const { quick, rest } = splitQuick(shown.map(action => ({ action, quick: candidates.includes(action) })));
-  const listed = rest.map(entry => entry.action);
+  const quick = quickSlots.map((slot): SongQuickSlot => {
+    const action = slot.ids.flatMap(id => shown.filter(entry => entry.id === id))[0];
+    return action ? { id: action.id, title: action.title, icon: action.icon, action } : { id: slot.ids[0]!, title: slot.title, icon: slot.icon };
+  });
+  const inRow = new Set(quick.flatMap(slot => slot.action ? [slot.action] : []));
+  const listed = shown.filter(action => !inRow.has(action));
   const groups = listGroups
     .map(ids => collapse(ids.flatMap(id => listed.filter(action => action.id === id))))
     .filter(group => group.length > 0);
-  // In the row's own order, which is not the list's: Add to playlist before Share.
-  return { quick: quick.length ? candidates : [], groups };
+  return { quick: inRow.size > 0 ? quick : [], groups };
 }
 
 /** Several Go to artist (or Block artist) entries become one row with a submenu; one stays as it is. */

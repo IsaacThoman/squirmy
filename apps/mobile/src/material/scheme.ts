@@ -106,6 +106,29 @@ export function artworkSeed(artwork: { thumbhash: string | null; color: string |
   return seed;
 }
 
+const sheetSurfaces = new Map<string, string>();
+/** How much colour every sheet's surface carries, light and dark, whatever scheme it sits in. */
+export const sheetChroma = { light: 6, dark: 8 } as const;
+
+/**
+ * A sheet's surface (bottom sheets and form sheets alike): `surfaceContainerLow`'s tone, in the
+ * hue of the scheme's `primary` at one fixed chroma. A scheme's own neutrals carry as much colour
+ * as its seed has (a vivid red cover's sheet is rosy, a pale mint one's grey), so sheets opened
+ * from different pages read as tinted differently; this tints every one the same amount.
+ */
+export function sheetSurface(colors: Pick<M3Colors, 'primary' | 'surfaceContainerLow'>, dark: boolean): string {
+  const key = `${colors.primary}|${colors.surfaceContainerLow}|${dark ? 'd' : 'l'}`;
+  let surface = sheetSurfaces.get(key);
+  if (!surface) {
+    const hue = Hct.fromInt(argbFromHex(colors.primary.slice(0, 7))).hue;
+    const tone = Hct.fromInt(argbFromHex(colors.surfaceContainerLow.slice(0, 7))).tone;
+    surface = hexFromArgb(Hct.from(hue, dark ? sheetChroma.dark : sheetChroma.light, tone).toInt()).toUpperCase();
+    if (sheetSurfaces.size >= keep) sheetSurfaces.delete(sheetSurfaces.keys().next().value!);
+    sheetSurfaces.set(key, surface);
+  }
+  return surface;
+}
+
 /** `#RRGGBB` or `#RRGGBBAA` with a new alpha (0 to 1), for state layers and scrims. */
 export function withAlpha(color: string, alpha: number): string {
   const hex = color.slice(1, 7);
