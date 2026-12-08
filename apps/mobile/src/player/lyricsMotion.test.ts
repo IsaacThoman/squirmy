@@ -56,13 +56,21 @@ describe('lookTable', () => {
 describe('followedLook', () => {
   const look = (distance: number) => followedLook(distance, { blur: true, reach: blurReach });
 
-  it('leaves the sung line bright and sharp, and the next two sharp and readable', () => {
+  it('leaves the sung line bright and sharp, and the next three sharp and readable', () => {
     expect(look(0)).toEqual({ opacity: 1, blur: 0 });
     expect(look(1)).toEqual(upcoming);
-    expect(sharpAhead).toBe(2);
-    expect(look(2).blur).toBe(0);
-    expect(look(2).opacity).toBeGreaterThanOrEqual(0.5);
-    expect(look(3).blur).toBeGreaterThan(0);
+    expect(sharpAhead).toBe(3);
+    for (const away of [2, 3]) {
+      expect(look(away).blur).toBe(0);
+      expect(look(away).opacity).toBeGreaterThanOrEqual(0.45);
+    }
+    expect(look(4).blur).toBeGreaterThan(0);
+  });
+
+  it('fades the line just sung without blurring it', () => {
+    expect(look(-1).blur).toBe(0);
+    expect(look(-1).opacity).toBeLessThan(0.3);
+    expect(look(-2).blur).toBeGreaterThan(0);
   });
 
   it('dims and blurs lines in steps as they get farther away, the sung ones sooner', () => {
@@ -73,7 +81,7 @@ describe('followedLook', () => {
       }
     }
     expect(look(-1).opacity).toBeLessThan(look(1).opacity);
-    expect(look(-1).blur).toBeGreaterThan(0);
-    expect(look(2).blur).toBeLessThan(look(4).blur);
+    expect(look(-2).blur).toBeGreaterThan(look(2).blur);
+    expect(look(3).blur).toBeLessThan(look(4).blur);
   });
 });

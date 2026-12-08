@@ -28,6 +28,7 @@ import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction } from './trackActions';
 import { songQuickTitles, songSheet, type SongSheetRow } from './songSheet';
+import { takeContinueOffer } from './continueOffer';
 import { useVersionPick } from './useVersionPick';
 
 /**
@@ -163,7 +164,9 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
-  const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined });
+  // Opened from the row of the song playing from another list: "Continue from here" leads.
+  const [continueHere] = useState(() => takeContinueOffer(id));
+  const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined, continueHere: continueHere !== null });
   const playable = useCanPlay(track);
   const { offline } = useRealtime();
   const viewer = useViewer();
@@ -173,7 +176,8 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   const [expanded, setExpanded] = useState<string | null>(null);
   // The sheet animates away before the action runs, so a sheet or page it opens is not under it.
   const choose = (action: TrackAction) => control.leave(() => {
-    action.run?.();
+    if (action.id === 'continue') continueHere?.();
+    else action.run?.();
     open(action);
   });
   // A rating shows on the stars at once; the sheet then goes as for any other action.

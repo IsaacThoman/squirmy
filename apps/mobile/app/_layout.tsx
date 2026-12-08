@@ -23,7 +23,7 @@ import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
-import { AppBackPolicy } from '../src/systemBack';
+import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
 import { useAppearance, useColors } from '../src/theme';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
@@ -148,6 +148,7 @@ function Routes() {
     {signedIn && Platform.OS !== 'android' && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
     {signedIn && <ShareLinkDialogHost />}
     {Platform.OS === 'android' && <AppBackPolicy />}
+    {Platform.OS === 'android' && <KeyboardBack />}
   </>;
 }
 
