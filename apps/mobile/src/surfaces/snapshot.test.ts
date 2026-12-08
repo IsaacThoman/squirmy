@@ -22,7 +22,7 @@ const home: HomeResponse = {
         { kind: 'artist', artist: { id: 'r1', mbid: null, name: 'Lumen Drift', image: art(3), inLibrary: true, blocked: false } },
         { kind: 'playlist', playlist: {
           id: 'p1', name: 'Night Drive', description: null, ownerId: 'me', ownerName: 'Sam', isPublic: false, trackCount: 3, durationMs: 1,
-          artworks: [art(4), art(5)], updatedAt: '2026-11-01T00:00:00.000Z', smart: false,
+          artworks: [art(4), art(5)], updatedAt: '2026-11-01T00:00:00.000Z',
         } },
       ],
     },

@@ -465,8 +465,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
   const { state } = useAccount();
   const userId = state.status === 'signedIn' ? state.user.id : null;
   const all = useAllPlaylists();
-  // A smart playlist's songs come from its rules, so nothing is added to one.
-  const owned = all.items.filter(playlist => !playlist.smart && (playlist.ownerId === userId || playlist.collaboratorRole));
+  const owned = all.items.filter(playlist => playlist.ownerId === userId || playlist.collaboratorRole);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const playlists = usePlaylistActions();
@@ -660,12 +659,12 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
         <Button label={mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create'} disabled={!ready} onPress={save} />
       </View>
     </View>
-    {/* Made from the Library, a playlist can be a smart one instead: its songs come from rules. */}
+    {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
     {mode === 'create' && !withSongs && <>
       <Divider />
-      <ListItem headline="New smart playlist" supporting="Songs that match rules you choose"
-        leading={{ icon: 'gearshape.2', color: colors.onSurfaceVariant }}
-        onPress={() => control.leave(() => router.replace('/smart-playlist'))} />
+      <ListItem headline="New mix" supporting="Songs picked for you, refreshed on a schedule"
+        leading={{ icon: 'waveform', color: colors.onSurfaceVariant }}
+        onPress={() => control.leave(() => router.replace('/custom-mix'))} />
     </>}
   </Sheet>;
 });

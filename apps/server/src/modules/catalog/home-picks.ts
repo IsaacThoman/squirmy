@@ -18,7 +18,7 @@ import { homePicks } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { becauseYouListened, homeMixId, makeMixes, saveMixes } from '../radio/index.js'
-import { completedPlay, placeholderArtist, playArtist } from './sql.js'
+import { placeholderArtist, playArtist, tastePlay } from './sql.js'
 
 export type HomePicksJob = { userId: string }
 
@@ -55,13 +55,13 @@ export async function rediscoverTracks(userId: string): Promise<{ id: string; al
 export const rediscoverQuery = (userId: string) => sql`
     select p.recording_id as id, (array_agg(p.album_id order by p.started_at desc))[1] as "albumId"
     from plays p
-    where p.user_id = ${userId} and p.completed and not p.skipped
+    where p.user_id = ${userId} and ${tastePlay('p')}
       and p.started_at >= now() - make_interval(months => ${REDISCOVER_FROM_MONTHS})
       and p.started_at < now() - make_interval(months => ${REDISCOVER_TO_MONTHS})
     group by p.recording_id
     having count(*) >= ${REDISCOVER_MIN_PLAYS} and not exists (
       select 1 from plays recent
-      where recent.user_id = ${userId} and recent.recording_id = p.recording_id and not recent.skipped
+      where recent.user_id = ${userId} and recent.recording_id = p.recording_id and not recent.skipped and not recent.exclude_from_taste
         and recent.started_at > now() - make_interval(days => ${REDISCOVER_QUIET_DAYS})
     )
     order by count(*) desc, max(p.started_at) desc, p.recording_id limit ${REDISCOVER_KEPT}`
@@ -69,7 +69,7 @@ export const rediscoverQuery = (userId: string) => sql`
 /** The artists of the user's most completed plays over the last 30 days, most first. */
 export const topArtistsQuery = (userId: string) => sql`
   select a.id from plays p join recordings r on r.id = p.recording_id join artists a on a.id = ${playArtist('r')}
-  where p.user_id = ${userId} and ${completedPlay('p')} and p.started_at > now() - make_interval(days => ${TOP_ARTIST_DAYS})
+  where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${TOP_ARTIST_DAYS})
     and a.merged_into_id is null and not ${placeholderArtist('a')}
   group by a.id order by count(*) desc, max(p.started_at) desc, a.id limit ${TOP_ARTISTS}`
 
@@ -77,7 +77,7 @@ export const topArtistsQuery = (userId: string) => sql`
 export const hourlyQuery = (userId: string) => sql`
   select ${playArtist('r')} as id, extract(hour from p.started_at at time zone 'UTC')::int as hour, count(*)::int as plays
   from plays p join recordings r on r.id = p.recording_id
-  where p.user_id = ${userId} and ${completedPlay('p')} and p.started_at > now() - make_interval(days => ${HOURLY_DAYS})
+  where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${HOURLY_DAYS})
   group by 1, 2`
 
 /** Plays per UTC hour (24 numbers) of the user's most played artists. */
@@ -132,7 +132,7 @@ export async function makeHomePicks(userId: string) {
 export async function homePicksDue(userId: string, picks: HomePicks | undefined, mixCount: number): Promise<boolean> {
   const [row] = await db.execute<{ due: boolean }>(sql`
     select exists (
-      select 1 from plays p where p.user_id = ${userId} and p.completed and not p.skipped
+      select 1 from plays p where p.user_id = ${userId} and ${tastePlay('p')}
         ${picks ? sql`and p.started_at > ${picks.generatedAt.toISOString()}::timestamptz` : sql``}
     ) as due`)
   if (!row?.due || !picks) return Boolean(row?.due)
@@ -156,7 +156,7 @@ export async function queueDailyHomePicks() {
   const users = await db.execute<{ id: string }>(sql`
     select u.id from users u
     where u.disabled_at is null
-      and exists (select 1 from plays p where p.user_id = u.id and p.completed and p.started_at > now() - interval '90 days')
+      and exists (select 1 from plays p where p.user_id = u.id and ${tastePlay('p')} and p.started_at > now() - interval '90 days')
       and not exists (select 1 from home_picks hp where hp.user_id = u.id and hp.generated_at >= ${`${today()}T00:00:00Z`}::timestamptz)`)
   await enqueueMany<HomePicksJob>('catalog.home-picks', users.map((user) => ({ data: { userId: user.id }, singletonKey: user.id, priority: -1 })))
 }

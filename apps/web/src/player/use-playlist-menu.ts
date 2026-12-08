@@ -47,7 +47,7 @@ export function usePlaylistMenu(playlist: PlaylistSummary, onPlay?: () => void) 
       return false
     }),
     onOpen: () => void navigate(`/playlist/${playlist.id}`),
-    cachePin: library.cachePinsEnabled && !playlist.smart
+    cachePin: library.cachePinsEnabled
       ? { pinned: cachePinned, onToggle: () => library.setCachePinned({ type: 'playlist', id: playlist.id, title: playlist.name }, !cachePinned) }
       : undefined,
     onShare: library.sharingEnabled && (playlist.isPublic || !playlist.collaboratorRole) ? () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) : undefined,

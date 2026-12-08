@@ -2,6 +2,7 @@ import { albumPresentation, type Viewer } from '@squirmy/client-core';
 import { LIKED_SONGS_ID, type LibraryPinKind } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import { albumActions } from './albumActions';
+import { mixActions, type MixMenuRunners } from './mixActions';
 import type { RowAction } from './BrowseControls';
 import type { Collection } from './shared';
 
@@ -14,6 +15,8 @@ export type CollectionRunners = {
   addAlbumToPlaylist: (albumId: string) => void;
   open: (href: Href) => void;
   pin: (item: Collection, pinned: boolean) => void;
+  /** A mix's tile plays it and offers its own entries (`mixActions`); without these it only opens. */
+  mix?: { play: (item: Collection, shuffle: boolean) => void; actions: (item: Collection) => MixMenuRunners };
 };
 
 /** An album tile on an artist's page: its menu goes to the album's other artists only. */
@@ -60,6 +63,15 @@ function ownActions(item: Collection, { offline, viewer }: { offline: boolean; v
       goToArtist: index => run.open(artists[index]!.href),
     });
     return entries.length ? entries : [open];
+  }
+  if (item.kind === 'mix' && run.mix && !offline) {
+    const mix = run.mix;
+    return [
+      { title: 'Play', icon: 'play.fill', onPress: () => mix.play(item, false), quick: true },
+      { title: 'Shuffle', icon: 'shuffle', onPress: () => mix.play(item, true), quick: true },
+      open,
+      ...mixActions(item, { offline }, mix.actions(item)),
+    ];
   }
   if (item.kind === 'artist' && !offline && !item.dim && item.similarSongsHref) {
     return [open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];

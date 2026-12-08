@@ -135,7 +135,7 @@ function Routes() {
         <Stack.Screen name="your-uploads" options={tall} />
         <Stack.Screen name="name-playlist" options={trackSheet} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
-        <Stack.Screen name="smart-playlist" options={tall} />
+        <Stack.Screen name="custom-mix" options={tall} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />

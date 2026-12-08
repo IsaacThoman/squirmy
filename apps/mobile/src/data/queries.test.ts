@@ -24,7 +24,7 @@ const track: TrackSummary = {
 const detail: MixDetail = {
   id: 'm1', name: 'Similar to Slow Tide', description: 'Low Hum',
   artworks: [], trackCount: 1, durationMs: track.durationMs,
-  generatedAt: '2026-11-29T15:00:00.000Z', seed: null, liked: false, tracks: [track],
+  generatedAt: '2026-11-29T15:00:00.000Z', seed: null, liked: false, custom: false, tracks: [track],
 };
 
 function renderMix(client: QueryClient, seed: MixSeed) {

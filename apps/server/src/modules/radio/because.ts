@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { completedPlay, placeholderArtist, playArtist, uuidArray } from '../catalog/sql.js'
+import { placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
 import { similarArtists } from './similar.js'
 
 /** The user's most played artists of this many days take turns as the seed, one a day. */
@@ -22,7 +22,7 @@ export async function becauseYouListened(userId: string, day: string): Promise<B
   const top = await db.execute<{ id: string }>(sql`
     select a.id from plays p join recordings r on r.id = p.recording_id
     join artists a on a.id = ${playArtist('r')}
-    where p.user_id = ${userId} and ${completedPlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
+    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
       and a.merged_into_id is null and not ${placeholderArtist('a')}
       and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
     group by a.id order by count(*) desc, max(p.started_at) desc, a.id limit ${SEED_CHOICES}`)

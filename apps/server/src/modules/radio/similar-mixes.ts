@@ -29,7 +29,7 @@ import { canonicalRelease } from '../catalog/availability.js'
 import { albumByBlockedArtist, blockedRecordingsFor, recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
-import { completedPlay, uuidArray } from '../catalog/sql.js'
+import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { analyzeSoon, sonicPoints } from '../sonic/index.js'
 import { addGenre, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, type MixTrack, type SimilarMixRow, type Topic } from './mix-shared.js'
@@ -129,7 +129,7 @@ async function albumSeed(userId: string, albumId: string): Promise<Seed> {
       )
       select l.id from listed l join recordings r on r.id = l.id and r.merged_into_id is null
       group by l.id, r.popularity
-      order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = l.id and ${completedPlay('p')}) desc,
+      order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = l.id and ${tastePlay('p')}) desc,
         r.popularity desc nulls last, min(l.place), l.id`),
     isRequester(userId),
     explicitAllowed(userId),
@@ -168,7 +168,7 @@ async function artistSeed(userId: string, artistId: string): Promise<Seed> {
         and (r.primary_artist_id = ${artistId} or exists (
           select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = ${artistId}
         ))
-      order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = r.id and ${completedPlay('p')}) desc,
+      order by (select count(*) from plays p where p.user_id = ${userId} and p.recording_id = r.id and ${tastePlay('p')}) desc,
         r.popularity desc nulls last, r.id
       limit ${ARTIST_CANDIDATES}`),
     isRequester(userId),

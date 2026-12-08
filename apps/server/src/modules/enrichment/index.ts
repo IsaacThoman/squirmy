@@ -3,6 +3,8 @@ import { enqueue, schedule } from '../../jobs/index.js'
 import type { ServerModule } from '../types.js'
 import { fallbackCover } from './covers.js'
 import { artistDetailRun, lyricsRun } from './detail.js'
+
+export { trendingTrackRows } from './detail.js'
 import { keepNamedEditions, type EditionsJob } from './named-editions.js'
 import { enrichAlbum } from './owned.js'
 import { foldArtistCopy } from './artist-copies.js'
