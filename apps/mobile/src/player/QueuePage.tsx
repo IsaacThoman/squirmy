@@ -460,8 +460,8 @@ const Heading = memo(function Heading({ item, height, onAction }: {
 });
 
 /**
- * A heading's one line: its title, then either its text button (Clear) or how many songs it has,
- * never both, so a heading has two styles at most.
+ * A heading, as iOS's: its title bold (titleMedium emphasized, in `onSurface`), how many songs it
+ * has under it (bodyMedium, `onSurfaceVariant`), and its text button (Clear) at the end.
  */
 function HeadingContent({ title, detail, action, onAction }: {
   title: string; detail?: string; action?: 'clearHistory' | 'clearQueue'; onAction: (action: 'clearHistory' | 'clearQueue') => void;
@@ -469,12 +469,15 @@ function HeadingContent({ title, detail, action, onAction }: {
   const colors = useM3Colors();
   return <View style={[styles.headingRow, action ? styles.headingWithAction : null]}
     accessible={!action} accessibilityRole={action ? undefined : 'header'} accessibilityLabel={action ? undefined : [title, detail].filter(Boolean).join(', ')}>
-    {/* Material's list subheader: titleSmall in primary, a step apart from the rows under it. */}
-    <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
+    <View style={styles.headingTitle} accessible={Boolean(action)} accessibilityRole={action ? 'header' : undefined}
+      accessibilityLabel={action ? [title, detail].filter(Boolean).join(', ') : undefined}>
+      <Text variant="titleMediumEmphasized" numberOfLines={1}>{title}</Text>
+      {detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
+    </View>
     {action
       ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
         onPress={() => onAction(action)} />
-      : detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
+      : null}
   </View>;
 }
 
@@ -483,7 +486,7 @@ const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: bool
   return <View style={[styles.heading, styles.autoplayHeading, { height }]}>
     <Icon name="infinity" size={24} color={on ? colors.primary : colors.onSurfaceVariant} filled={on} />
     <View style={styles.headingTitle}>
-      <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
+      <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
         {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
       </Text>
@@ -798,7 +801,7 @@ const styles = StyleSheet.create({
   toggles: { justifyContent: 'center', paddingHorizontal: gutter, paddingBottom: 4 },
   toggleGroup: { alignSelf: 'stretch' },
   heading: { justifyContent: 'flex-end' },
-  headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
+  headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter, paddingBottom: 8 },
   headingWithAction: { paddingRight: 4 },
   pinned: { position: 'absolute', left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
   backSlot: { flexDirection: 'row', justifyContent: 'center', paddingTop: 8, paddingBottom: 12 },

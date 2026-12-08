@@ -1,10 +1,9 @@
-import type { ReactNode } from 'react';
+import { createContext, use, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { interpolate, interpolateColor, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import Animated, { interpolate, interpolateColor, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type AnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { displayFontScale } from '../../fontScale';
 import { useM3Colors } from '../MaterialTheme';
-import { withAlpha } from '../scheme';
 import { appBar, gutter } from '../tokens';
 import { IconButton } from './IconButton';
 import { Text } from './Text';
@@ -60,9 +59,10 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
    */
   collapseAt?: number;
   /**
-   * Over a picture (an artist's or a genre's hero): the buttons sit on tonal containers, a circle
-   * behind Back and a pill behind the actions, so a bright or busy picture never swallows them.
-   * They fade as the bar fills, which then backs the buttons itself.
+   * Over a picture (an artist's hero): every button is a tonal icon button, a 40 dp circle in
+   * `secondaryContainer` behind it (Back, and each of `actions` and the buttons in `trailing`
+   * through `BarButtonBacking`), opaque so a bright or busy picture never swallows it. The
+   * containers fade as the bar fills, which then backs the buttons itself.
    */
   overArt?: boolean;
 }) {
@@ -81,7 +81,7 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
     const at = fillAt ?? collapseAt;
     return { opacity: filled ? 0 : interpolate(y, [Math.max(0, at - 8), at + 8], [1, 0], 'clamp') };
   });
-  const backingColor = withAlpha(colors.surfaceContainerHigh, 0.78);
+  const backingColor = colors.secondaryContainer;
   const smallTitle = useAnimatedStyle(() => {
     if (filled || (variant === 'small' && titleAt === undefined)) return { opacity: 1 };
     const y = scrollY?.value ?? 0;
@@ -94,7 +94,8 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
     {navigation
       ? <View style={styles.slot}>
         {overArt && <Animated.View pointerEvents="none" style={[styles.circle, { backgroundColor: backingColor }, backing]} />}
-        <IconButton icon={navigation.icon ?? 'arrow.left'} accessibilityLabel={navigation.accessibilityLabel} onPress={navigation.onPress} color={colors.onSurface} />
+        <IconButton icon={navigation.icon ?? 'arrow.left'} accessibilityLabel={navigation.accessibilityLabel} onPress={navigation.onPress}
+          color={overArt ? colors.onSecondaryContainer : colors.onSurface} />
       </View>
       : <View style={styles.inset} />}
     <Animated.View style={[styles.titleSlot, smallTitle]}>
@@ -103,13 +104,35 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
         accessibilityElementsHidden={!filled && (variant !== 'small' || titleAt !== undefined)} importantForAccessibility={filled || (variant === 'small' && titleAt === undefined) ? 'auto' : 'no-hide-descendants'}>{title}</Text>
       {subtitle ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{subtitle}</Text> : null}
     </Animated.View>
-    <View style={styles.actions}>
-      {overArt && (actions.length > 0 || trailing) && <Animated.View pointerEvents="none" style={[styles.pill, { backgroundColor: backingColor }, backing]} />}
-      {actions.map(action => <IconButton key={action.icon} icon={action.icon} accessibilityLabel={action.accessibilityLabel}
-        onPress={action.onPress} selected={action.selected} />)}
-      {trailing}
-    </View>
+    <BackingContext value={overArt ? { style: backing, color: backingColor } : null}>
+      <View style={styles.actions}>
+        {actions.map(action => <View key={action.icon} style={styles.slot}>
+          <BarButtonBacking />
+          <IconButton icon={action.icon} accessibilityLabel={action.accessibilityLabel} onPress={action.onPress} selected={action.selected}
+            color={overArt && !action.selected ? colors.onSecondaryContainer : undefined} />
+        </View>)}
+        {trailing}
+      </View>
+    </BackingContext>
   </Animated.View>;
+}
+
+const BackingContext = createContext<{ style: AnimatedStyle<ViewStyle>; color: string } | null>(null);
+
+/**
+ * The tonal container behind one of a top app bar's buttons while the bar is over a picture
+ * (`overArt`), fading as the bar fills; nothing otherwise. A button in the bar's `trailing` puts
+ * it first in its 48 dp slot (centred), under the button.
+ */
+/** Whether the bar's buttons are over a picture, on tonal containers: their glyphs then take `onSecondaryContainer`. */
+export function useBarOverArt(): boolean {
+  return use(BackingContext) !== null;
+}
+
+export function BarButtonBacking() {
+  const backing = use(BackingContext);
+  if (!backing) return null;
+  return <Animated.View pointerEvents="none" style={[styles.circle, { backgroundColor: backing.color }, backing.style]} />;
 }
 
 /**
@@ -142,6 +165,5 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', alignItems: 'center' },
   slot: { alignItems: 'center', justifyContent: 'center' },
   circle: { position: 'absolute', width: 40, height: 40, borderRadius: 20 },
-  pill: { position: 'absolute', left: 0, right: 0, height: 40, borderRadius: 20 },
   expanded: { paddingHorizontal: gutter, justifyContent: 'flex-end', gap: 4 },
 });

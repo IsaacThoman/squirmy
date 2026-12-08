@@ -152,7 +152,16 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
   // Where each group and chip sits (a chip's x is within its group), and the row's own width and scroll.
   const groupX = useRef(new Map<number, number>());
   const chips = useRef(new Map<T, { group: number; x: number; width: number }>());
-  const rowFrame = useRef({ width: 0, x: 0 });
+  const rowFrame = useRef({ width: 0, x: 0, content: 0 });
+  // Which edges have chips beyond them: only those fade (React Native's fading edge is otherwise
+  // drawn at full strength at both ends, over the first chip at rest and the last at the end).
+  const [beyond, setBeyond] = useState({ start: false, end: false });
+  const measureEdges = () => {
+    const { width, x, content } = rowFrame.current;
+    const start = x > 1;
+    const end = content - width - x > 1;
+    setBeyond(edges => edges.start === start && edges.end === end ? edges : { start, end });
+  };
   const reveal = (animated: boolean) => {
     const chip = value === null ? undefined : chips.current.get(value);
     const start = chip && groupX.current.get(chip.group);
@@ -187,12 +196,13 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
     <Chip kind="filter" label={label(option)} selected={option === value} onPress={() => onChange(option === value ? null : option)} />
   </View>;
   const row = <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-    onLayout={event => { rowFrame.current.width = event.nativeEvent.layout.width; laidOut(); }}
-    onScroll={event => { rowFrame.current.x = event.nativeEvent.contentOffset.x; }} scrollEventThrottle={32}
-    // A chip cut by an edge fades out over two gutters rather than stopping flat, so the row
-    // reads as one that scrolls. Android fades an edge only while there is more beyond it: at
-    // rest the first chip starts whole on the gutter.
-    fadingEdgeLength={edgeFade}
+    onLayout={event => { rowFrame.current.width = event.nativeEvent.layout.width; laidOut(); measureEdges(); }}
+    onContentSizeChange={width => { rowFrame.current.content = width; measureEdges(); }}
+    onScroll={event => { rowFrame.current.x = event.nativeEvent.contentOffset.x; measureEdges(); }} scrollEventThrottle={32}
+    // A chip cut by an edge fades out over most of its width rather than stopping flat, so the row
+    // reads as one that scrolls. An edge fades only while there is more beyond it: at rest the
+    // first chip starts whole on the gutter, and scrolled to the end the last ends whole.
+    fadingEdgeLength={{ start: beyond.start ? edgeFade : 0, end: beyond.end ? edgeFade : 0 }}
     style={style} contentContainerStyle={styles.chips}>
     {groups.map((group, index) => group.title ? null : <View key={index} style={styles.chipGroup}
       onLayout={event => { groupX.current.set(index, event.nativeEvent.layout.x); laidOut(); }}>
@@ -240,8 +250,11 @@ export function ScopeChip<T extends string>({ groups, value, all, onChange, labe
 /** How soon after the search view closes a focus on its field is Android's, handing the cleared focus back. */
 const refocusMs = 400;
 
-/** How far a chip row's cut chip fades out: two gutters. */
-const edgeFade = gutter * 2;
+/**
+ * How far a chip row's cut chip fades out: three and a half gutters, most of a chip, so a chip
+ * cut at either edge reads as faded rather than clipped (two gutters left its outline standing).
+ */
+const edgeFade = gutter * 3.5;
 
 /**
  * Search's top: the large title over Material's search bar. Focusing the bar (or typing) opens

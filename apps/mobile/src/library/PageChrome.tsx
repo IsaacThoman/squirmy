@@ -148,7 +148,7 @@ function usePageMesh(artwork: Artwork | null | undefined): Mesh {
 function HeaderTitle({ title, layout }: { title: string; layout: HeaderTitleLayout }) {
   const [full, setFull] = useState(false);
   const text = <Text variant={layout.variant} accessibilityRole="header" numberOfLines={full || layout.stacked ? undefined : 3}
-    maxFontSizeMultiplier={displayFontScale}>{title}</Text>;
+    maxFontSizeMultiplier={displayFontScale} style={styles.pageTitle}>{title}</Text>;
   if (layout.stacked || layout.variant !== 'titleLargeEmphasized') return text;
   return <Pressable onPress={() => setFull(shown => !shown)} accessibilityRole="header" accessibilityLabel={title}
     accessibilityHint={full ? 'Shows the title shorter' : 'Shows the whole title'}>{text}</Pressable>;
@@ -482,7 +482,7 @@ export function PageSection({ title, onSeeAll, children }: { title: string; onSe
 /** A list of songs under a section heading (an artist's Top Songs). */
 export function TrackSection({ title, detail, onSeeAll, children }: { title: string; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
   return <View style={styles.section}>
-    <SectionHeader title={title} overline={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
+    <SectionHeader title={title} subtitle={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
     {children}
   </View>;
 }
@@ -704,6 +704,8 @@ const styles = StyleSheet.create({
   facts: { gap: 2, marginTop: 2 },
   done: { marginHorizontal: 8 },
   heroBody: { paddingHorizontal: gutter, gap: 4 },
+  // Every length of title is the page's title: extra bold, as the display roles' emphasized forms are.
+  pageTitle: { fontWeight: '800' },
   bannerTop: { position: 'absolute', top: 0, left: 0, right: 0 },
   bannerFoot: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '45%' },
   bannerTitle: { position: 'absolute', left: gutter, right: gutter, bottom: 4 },
@@ -724,7 +726,8 @@ const styles = StyleSheet.create({
   blockedButton: { alignSelf: 'flex-start', marginTop: 4 },
   gridBody: { paddingHorizontal: gutter },
   gridTitle: { justifyContent: 'flex-end', paddingBottom: 16, gap: 2 },
-  genreHero: { justifyContent: 'flex-end', padding: 20, marginTop: 8, marginBottom: 8, borderRadius: shape.extraLarge, overflow: 'hidden' },
+  // 24 dp under the card: the grid starts as a block of its own rather than crashing into it.
+  genreHero: { justifyContent: 'flex-end', padding: 20, marginTop: 8, marginBottom: 24, borderRadius: shape.extraLarge, overflow: 'hidden' },
   genreHeroCover: { position: 'absolute', transform: [{ rotate: '19deg' }] },
   gridHeading: { paddingHorizontal: 0 },
   gridHeadingAfter: { marginTop: 10 },

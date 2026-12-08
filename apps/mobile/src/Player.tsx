@@ -51,7 +51,7 @@ import { titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
-  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, withAlpha,
+  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, useVolumeSliderColors, withAlpha,
 } from './material';
 import { BackdropContext, backdropColorAt, coverBackdrop, queueChroma, type Backdrop as BackdropColors } from './player/backdrop';
 import { SystemBack } from './systemBack';
@@ -1055,10 +1055,9 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
   onDevices: () => void;
 }) {
   const colors = useM3Colors();
-  // The volume is Expressive's slider at its quiet size (a 6 dp track and a short thumb), in the
-  // page's `secondary` over a faint track, so it sits under the transport and the song's progress
-  // stays the line to look at; its track takes a colour the cover's page shows.
-  const volumeColors = useMemo(() => ({ active: colors.secondary, inactive: withAlpha(colors.onSurfaceVariant, 0.2) }), [colors]);
+  // The volume is Expressive's slider in the volume colours, the page's `secondary` over a faint
+  // track, so it sits under the transport and the song's progress stays the line to look at.
+  const volumeColors = useVolumeSliderColors();
   const playing = useIsPlaying();
   const { output, volume, remote, detached } = usePlaybackOutput();
   const hostControls = useHostControls();
@@ -1112,7 +1111,7 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
           {/* This phone's volume, or another device's: the session's either way. A device that went away has none to set. */}
           {!output.reconnecting && !detailed && <View style={styles.volumeRow}>
             <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-            <Slider style={styles.volumeSlider} size="quiet" value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} colors={volumeColors} />
+            <Slider style={styles.volumeSlider} value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} colors={volumeColors} />
             <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
           </View>}
           {/* Lyrics, where it plays and the queue, as iOS lays them out: wide icon buttons (48 dp and
