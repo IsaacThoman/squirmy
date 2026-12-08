@@ -40,7 +40,7 @@ import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
-import { libraryStoreOf } from './library-store/registry';
+import { markPlayedOptimistically } from './data/played';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 import { useShownSubscription } from './screenVisibility';
@@ -487,7 +487,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       holdWhilePlaying();
       setRuntime({
         client, device, loading, seeks, updateStreamQuality,
-        markPlayed: context => libraryStoreOf(queryClient)?.markPlayed?.(context),
+        markPlayed: context => markPlayedOptimistically(queryClient, context),
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
