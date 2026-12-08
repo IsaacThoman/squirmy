@@ -148,6 +148,9 @@ struct NowPlayingView: View {
   /// The toolbar's buttons and the transport are away. They leave before the cover grows and
   /// come back once it has settled, so text never passes over them.
   @State private var controlsAway = false
+  /// The resting ring, shown only once the grown cover has settled and gone before it shrinks,
+  /// so it never runs ahead of the cover across the title.
+  @State private var ringShown = false
   @State private var sequence: Task<Void, Never>?
   /// Bumped on every touch; restarts the idle countdown.
   @State private var touches = 0
@@ -340,9 +343,10 @@ struct NowPlayingView: View {
     .animation(Motion.arrive(reduceMotion), value: summary?.album?.id)
     // At rest and in Always On the song's progress rings the cover in Squirmy's lavender.
     .background {
-      if resting, let current, current.durationMs > 0 {
+      if resting, ringShown || dimmed, let current, current.durationMs > 0 {
         RestingProgress(cornerRadius: size * 0.08, dimmed: dimmed)
-          .transition(.opacity)
+          // In softly; out at once, so it never lingers at the grown size as the cover shrinks.
+          .transition(.asymmetric(insertion: .opacity, removal: .identity))
       }
     }
     .overlay {
@@ -648,6 +652,10 @@ struct NowPlayingView: View {
     guard idle || controlsAway else { return }
     nameDevice()
     sequence?.cancel()
+    // The ring leaves at once, before the cover starts to shrink.
+    var instant = Transaction()
+    instant.disablesAnimations = true
+    withTransaction(instant) { ringShown = false }
     withAnimation(Motion.spring(reduceMotion)) { idle = false }
     sequence = Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 300))
@@ -664,6 +672,10 @@ struct NowPlayingView: View {
       try? await Task.sleep(for: .milliseconds(reduceMotion ? 60 : 170))
       guard !Task.isCancelled else { return }
       withAnimation(Motion.spring(reduceMotion)) { idle = true }
+      // Then, with the cover grown and still, the ring fades in around it.
+      try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 550))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.25)) { ringShown = true }
     }
   }
 
