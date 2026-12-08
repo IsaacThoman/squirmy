@@ -126,7 +126,7 @@ function itemPin(item: LibraryItem, onPin: LibraryViewProps['onPin']): CardPin |
 const empties = {
   all: { icon: <Disc3 />, title: 'Nothing here yet', description: 'Music you save shows up here.' },
   playlists: { icon: <ListMusic />, title: 'No playlists yet', description: 'Playlists you make or save show up here.' },
-  mixes: { icon: <Sparkles />, title: 'No mixes yet', description: 'Build a mix that blends sources you pick and refreshes on its own schedule, or save one from Home or Similar songs.' },
+  mixes: { icon: <Sparkles />, title: 'No mixes yet', description: 'Make one that picks new songs for you, or save one from Home or Similar songs.' },
   albums: { icon: <Disc3 />, title: 'No albums yet', description: 'Albums you save show up here, with the albums you upload.' },
   artists: { icon: <MicVocal />, title: 'No artists yet', description: 'Artists you save, and the artists of albums in your library, show up here.' },
   songs: { icon: <ListMusic />, title: 'No songs yet', description: 'Songs you save, and the songs of albums you save, show up here.' },

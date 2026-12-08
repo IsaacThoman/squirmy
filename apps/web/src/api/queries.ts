@@ -71,7 +71,7 @@ export function useCustomMixes(enabled = true) {
   return useQuery({ queryKey: queryKeys.customMixes(), queryFn: () => everything(() => api.radio.mixes()), enabled })
 }
 
-/** Past runs of a custom mix, newest first, to restore one. */
+/** Past refreshes of a custom mix, newest first, to restore one. */
 export function useMixRuns(id: string, enabled = true) {
   const api = useApi()
   return useQuery({ queryKey: queryKeys.mixRuns(id), queryFn: () => byId(id, () => api.radio.mixRuns(id)), enabled })

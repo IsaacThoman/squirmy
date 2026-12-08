@@ -3,15 +3,18 @@ import { History, ListEnd, ListMusic, ListPlus, ListStart, Pencil, Play, Plus, R
 import type { MenuEntry } from '@/components/ui/menu'
 import { librarySaveEntry } from './library-save-entry'
 
-/** Daily mix covers show their slot ("Mix 1"); seeded mixes have no slot; a custom mix shows its own name. */
-export const mixSlot = (mix: Pick<MixSummary, 'name' | 'seed'> & { custom?: boolean }) => mix.custom ? mix.name : mix.seed ? 'Mix' : mix.name.split(' · ')[0] ?? mix.name
+/**
+ * Daily mix covers show their slot ("Mix 1"); seeded mixes say "Mix". A custom mix's cover says
+ * nothing: its name is beside it wherever the cover shows, and it is not one of a numbered set.
+ */
+export const mixSlot = (mix: Pick<MixSummary, 'name' | 'seed'> & { custom?: boolean }) => mix.custom ? undefined : mix.seed ? 'Mix' : mix.name.split(' · ')[0] ?? mix.name
 
 /** What only a custom mix's menu offers: it is the user's own, changed and removed rather than saved. */
 export type CustomMixMenu = {
   onRefresh: () => void | Promise<unknown>
   onEdit: () => void | Promise<unknown>
   onSnapshot: () => void | Promise<unknown>
-  /** Opens its past runs, where there is room to list them (its page). */
+  /** Opens its past refreshes, where there is room to list them (its page). */
   onRuns?: () => void
   onDelete: () => void
 }
@@ -55,7 +58,7 @@ export function mixMenuEntries({ onPlay, onShuffle, onEnqueue, playlists, onAddT
           { label: 'Refresh now', icon: <RefreshCw />, onSelect: custom.onRefresh, done: 'Refreshed' },
           { label: 'Edit mix…', icon: <Pencil />, onSelect: custom.onEdit },
           { label: 'Save as playlist', icon: <Save />, onSelect: custom.onSnapshot, done: 'Saved to your playlists' },
-          ...(custom.onRuns ? [{ label: 'Past runs…', icon: <History />, onSelect: custom.onRuns }] : []),
+          ...(custom.onRuns ? [{ label: 'Past refreshes…', icon: <History />, onSelect: custom.onRuns }] : []),
           { kind: 'separator' as const },
           { label: 'Delete mix…', icon: <Trash2 />, danger: true, onSelect: custom.onDelete },
         ]

@@ -1,8 +1,8 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
-import { formatMixSchedule } from '@squirmy/client-core'
-import { AudioLines, CalendarClock, CircleAlert, EyeOff, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, RefreshCw, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
+import { describeMixSources, mixRefreshPhrase } from '@squirmy/client-core'
+import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
@@ -12,7 +12,7 @@ import { mixSlot } from '@/components/music/mix-menu'
 import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
 import { VirtualTrackList } from '@/components/music/TrackList'
 import { Button } from '@/components/ui/button'
-import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
+import { EmptyState } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { FormError } from '@/components/ui/input'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
@@ -29,7 +29,6 @@ import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls, type PlayOptions } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
-import { cn } from '@/lib/utils'
 import { playlistOrder, playlistSortOptions, type PlaylistSort } from './playlist-order'
 
 type PlaylistViewProps = {
@@ -147,77 +146,53 @@ type MixViewProps = {
   custom?: CustomMixControls
 }
 
+/** "Updated today", "Updated yesterday", "Updated 3 days ago". */
+function updatedPhrase(iso: string, now = Date.now()): string {
+  return new Date(iso).toDateString() === new Date(now).toDateString() ? 'Updated today' : `Updated ${formatRelative(iso, now)}`
+}
+
 /**
  * A mix made for the user, or one of the user's custom mixes: read-only, its songs in the order
- * they were picked. A custom mix says when it refreshes, and has its own Refresh and Edit.
+ * they were picked. A custom mix's page is a mix's, with what it is made from under its name and
+ * when it was and will be refreshed beside its size; it is refreshed and edited from its menu.
  */
 export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
   const failure = custom?.refreshFailure ?? mix.lastRunError
+  const byline = mix.custom && mix.config ? describeMixSources(mix.config.sources) : mix.description
   return (
     <TrackCollection
-      kind={mix.custom ? 'Custom mix' : 'Mix'}
+      kind="Mix"
       title={mix.name}
       art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
       backdrop={collectionBackdrop(mix.artworks, MIX_GRADIENT)}
-      byline={mix.description ? <span className="text-muted-foreground">{mix.description}</span> : undefined}
-      details={mix.custom && <CustomMixDetails mix={mix} refreshing={custom?.refreshing ?? false} />}
+      byline={byline ? <span className="text-muted-foreground">{byline}</span> : undefined}
+      meta={mix.custom ? [custom?.refreshing ? 'Refreshing…' : updatedPhrase(mix.generatedAt), mixRefreshPhrase(mix.schedule)] : undefined}
       tracks={mix.tracks}
       durationMs={mix.durationMs}
       context={{ type: 'mix', id: mix.id, title: mix.name }}
       likeId={mix.custom ? undefined : mix.id}
       liked={mix.liked}
       onLike={mix.custom ? undefined : onToggleSaved}
-      actions={custom && (
-        <>
-          <IconButton label="Refresh now" size="lg" disabled={custom.refreshing} onClick={custom.onRefresh}>
-            <RefreshCw className={cn(custom.refreshing && 'animate-spin motion-reduce:animate-[spin_3s_linear_infinite]')} />
-          </IconButton>
-          <IconButton label="Edit mix" size="lg" onClick={custom.onEdit}><Pencil /></IconButton>
-        </>
-      )}
       menuEntries={menu}
-      notice={mix.custom && failure && !custom?.refreshing && (
-        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm">
-          <CircleAlert aria-hidden className="size-4 shrink-0 text-destructive" />
-          <p className="min-w-0 flex-1"><span className="font-medium">The last refresh didn’t finish.</span> <span className="text-muted-foreground">{failure}</span></p>
-          {custom && <Button variant="outline" size="sm" onClick={custom.onRefresh}>Try again</Button>}
-        </div>
+      notice={mix.custom && failure && custom && (
+        <LoadError title="The last refresh didn’t finish" description={failure} onRetry={custom.onRefresh} retrying={custom.refreshing} />
       )}
       empty={mix.custom
         ? (
             <EmptyState
               icon={<AudioLines />}
               title="Nothing in this mix yet"
-              description="Refresh it to pick songs, or loosen its recipe if nothing fits."
+              description="Refresh it to pick songs, or change what it’s made from if nothing fits."
               action={custom && (
                 <div className="flex flex-wrap justify-center gap-2">
-                  <Button variant="primary" pending={custom.refreshing} onClick={custom.onRefresh}><RefreshCw />Refresh now</Button>
-                  <Button variant="outline" onClick={custom.onEdit}><Pencil />Edit mix</Button>
+                  <Button variant="primary" pending={custom.refreshing} onClick={custom.onRefresh}>Refresh now</Button>
+                  <Button variant="outline" onClick={custom.onEdit}>Edit mix</Button>
                 </div>
               )}
             />
           )
         : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
     />
-  )
-}
-
-/** When a custom mix refreshes and last did, and whether it stays out of the user's taste. */
-function CustomMixDetails({ mix, refreshing }: { mix: MixDetail; refreshing: boolean }) {
-  const scheduled = mix.schedule && mix.schedule.cadence !== 'manual' && !mix.schedule.paused
-  return (
-    <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-muted-foreground md:justify-start">
-      <span className="inline-flex items-center gap-1.5"><CalendarClock aria-hidden className="size-3.5" />{formatMixSchedule(mix.schedule)}</span>
-      <span aria-hidden>·</span>
-      <span role="status" className="inline-flex items-center gap-1.5">
-        {refreshing
-          ? <><Spinner label={null} className="size-3.5 text-current" />Refreshing…</>
-          : <>Refreshed {formatRelative(mix.generatedAt)}{scheduled && mix.nextRunAt ? `, next ${formatRelative(mix.nextRunAt)}` : ''}</>}
-      </span>
-      {mix.config?.excludeFromTaste && (
-        <Badge tone="outline" className="font-normal" title="Plays from this mix don’t affect your recommendations"><EyeOff aria-hidden />Taste excluded</Badge>
-      )}
-    </p>
   )
 }
 
@@ -291,8 +266,8 @@ type TrackCollectionProps = {
   backdrop: Artwork
   byline?: ReactNode
   description?: string | null
-  /** Lines under the size: a custom mix's schedule. */
-  details?: ReactNode
+  /** Said after the size, on the same line: when a custom mix was updated and refreshes. */
+  meta?: (string | null | undefined)[]
   tracks: TrackSummary[]
   addedAt?: string[]
   addedByNames?: (string | null | undefined)[]
@@ -316,8 +291,6 @@ type TrackCollectionProps = {
   likeId?: string
   liked?: boolean
   onLike?: () => void
-  /** Buttons before the ⋯ menu. */
-  actions?: ReactNode
   /** After Play and Shuffle in the collection's menu. */
   menuEntries?: MenuEntry[]
   /** A message about the whole collection, above its songs. */
@@ -326,7 +299,7 @@ type TrackCollectionProps = {
   failure?: string
 }
 
-function TrackCollection({ kind, title, art, backdrop, byline, description, details, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, likeId, liked, onLike, actions: buttons, menuEntries, notice, empty, failure }: TrackCollectionProps) {
+function TrackCollection({ kind, title, art, backdrop, byline, description, meta, tracks, addedAt, addedByNames, getItemKey, count, durationMs, context, onPlay, onMove, onRemove, onRemoveMany, onEndReached, moreFailure, toolbar, likeId, liked, onLike, menuEntries, notice, empty, failure }: TrackCollectionProps) {
   const controls = usePlayerControls()
   const viewer = useViewer()
   const play = onPlay ?? ((index: number, options?: PlayOptions) => controls.playTracks(tracks, index, context, options))
@@ -351,12 +324,10 @@ function TrackCollection({ kind, title, art, backdrop, byline, description, deta
         art={art}
         backdrop={backdrop}
         byline={byline}
-        meta={[size]}
-        details={details}
+        meta={[size, ...(meta ?? [])]}
         description={description}
-        actions={(entries.length > 0 || onLike || buttons) && (
+        actions={(entries.length > 0 || onLike) && (
           <PlayActions id={likeId} liked={liked} onLike={onLike}>
-            {buttons}
             {entries.length > 0 && (
               <DropdownMenu align="start" entries={entries} trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>} />
             )}

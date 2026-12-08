@@ -1,6 +1,6 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import type { DownloadTarget } from '@/lib/offline-downloads'
-import { formatMixSchedule } from '@squirmy/client-core'
+import { mixRefreshPhrase } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary } from '@squirmy/contracts'
 import { BookmarkCheck, BookmarkPlus, MoreHorizontal, Pin, PinOff, Play } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -299,21 +299,22 @@ export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSumm
   )
 }
 
-/** What a custom mix's card says under its name: when it refreshes, or that its last refresh failed. */
-function customMixSubtitle(mix: MixSummary): string {
-  return mix.lastRunError ? 'Custom mix · Last refresh failed' : `Custom mix · ${formatMixSchedule(mix.schedule)}`
+/**
+ * What a mix's card says under its name: its leading artists, or for a custom mix when it
+ * refreshes (or that its last refresh failed), which also tells it from a mix saved from Home.
+ */
+function mixSubtitle(mix: MixSummary): string {
+  if (!mix.custom) return mix.description
+  return mix.lastRunError ? 'Last refresh failed' : mixRefreshPhrase(mix.schedule) ?? mix.description
 }
 
-/**
- * A mix made for the user (Home's Made for you, or saved in Library): its cover, name and
- * leading artists. A custom mix says it is one, and when it refreshes.
- */
+/** A mix (Home's Made for you, saved in Library, or the user's own): its cover, name and subtitle. */
 export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
   return (
     <Card
       to={`/mix/${mix.id}`}
       title={mix.name}
-      subtitle={mix.custom ? customMixSubtitle(mix) : mix.description}
+      subtitle={mixSubtitle(mix)}
       art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
       onPlay={mix.trackCount ? onPlay : undefined}
       pin={pin}
@@ -325,7 +326,7 @@ export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: 
 
 /** A mix as a row, for the Library's list layout. */
 export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; className?: string; pin?: CardPin }) {
-  const subtitle = mix.custom ? customMixSubtitle(mix) : ['Mix', mix.description].filter(Boolean).join(' · ')
+  const subtitle = ['Mix', mixSubtitle(mix)].filter(Boolean).join(' · ')
   return (
     <CollectionRow
       to={`/mix/${mix.id}`}

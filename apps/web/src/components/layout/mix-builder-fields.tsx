@@ -1,74 +1,12 @@
-import { Minus, Plus, X } from 'lucide-react'
-import { RadioGroup, Slider as SliderPrimitive } from 'radix-ui'
+import { X } from 'lucide-react'
+import { Slider as SliderPrimitive } from 'radix-ui'
 import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { inputClass } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
-/**
- * Controls of the mix builder: a segmented choice, a two-ended slider, a stepper, a switch row
- * and a field of chips with suggestions. Each is pressed as 44 px on a touch screen.
- */
-
-/** A labelled control: the label names whatever `children` renders with the id it is given. */
-export function Control({ label, hint, error, className, children }: { label: string; hint?: ReactNode; error?: string; className?: string; children: (labelId: string) => ReactNode }) {
-  const id = useId()
-  return (
-    <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
-      <span id={id} className="text-xs font-medium text-muted-foreground">{label}</span>
-      {children(id)}
-      {(error || hint) && <p className={cn('text-xs', error ? 'text-destructive' : 'text-muted-foreground')}>{error ?? hint}</p>}
-    </div>
-  )
-}
-
-export type SegmentOption<T extends string> = { value: T; label: string }
-
-/** One of a few choices side by side, as radio buttons: arrow keys move between them. */
-export function Segmented<T extends string>({ labelledBy, label, value, options, onValueChange, className }: {
-  labelledBy?: string
-  label?: string
-  value: T
-  options: readonly SegmentOption<T>[]
-  onValueChange: (value: T) => void
-  className?: string
-}) {
-  return (
-    <RadioGroup.Root
-      aria-labelledby={labelledBy}
-      aria-label={labelledBy ? undefined : label}
-      value={value}
-      onValueChange={next => onValueChange(next as T)}
-      orientation="horizontal"
-      className={cn('inline-flex w-fit max-w-full flex-wrap gap-0.5 rounded-field bg-muted/70 p-0.5 dark:bg-input/20', className)}
-    >
-      {options.map(option => (
-        <RadioGroup.Item
-          key={option.value}
-          value={option.value}
-          className="h-7 rounded-[8px] px-2.5 text-sm text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-10 data-[state=checked]:bg-background data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[state=checked]:shadow-xs dark:data-[state=checked]:bg-input/50"
-        >
-          {option.label}
-        </RadioGroup.Item>
-      ))}
-    </RadioGroup.Root>
-  )
-}
-
-/** A label, a line about it, and a switch, the whole row pressable. */
-export function SwitchRow({ label, hint, checked, onCheckedChange, className }: { label: string; hint?: string; checked: boolean; onCheckedChange: (checked: boolean) => void; className?: string }) {
-  return (
-    <label className={cn('flex cursor-pointer items-center justify-between gap-4 rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent/40', className)}>
-      <span className="min-w-0">
-        <span className="block text-sm font-medium">{label}</span>
-        {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
-      </span>
-      <Switch checked={checked} onCheckedChange={onCheckedChange} aria-label={label} />
-    </label>
-  )
-}
+/** Controls of the mix builder the app has no other use for. Each is pressed as 44 px on a touch screen. */
 
 /**
  * A slider with two ends, for a range such as BPM or energy. The ends cannot cross. `format`
@@ -91,31 +29,21 @@ export function RangeSlider({ label, min, max, step = 1, value, onValueChange, f
       step={step}
       minStepsBetweenThumbs={1}
       onValueChange={([low, high]) => onValueChange([low, high])}
-      className="group relative flex h-5 w-full touch-none select-none items-center pointer-coarse:h-11"
+      className="group relative flex h-4 w-full touch-none select-none items-center pointer-coarse:h-11"
     >
       <SliderPrimitive.Track className="relative h-1 grow overflow-hidden rounded-full bg-input">
-        <SliderPrimitive.Range className="absolute h-full rounded-full bg-primary" />
+        {/* As the app's one-ended slider: the action color while it is pointed at or focused. */}
+        <SliderPrimitive.Range className="absolute h-full rounded-full bg-foreground/70 transition-colors duration-150 group-hover:bg-primary group-has-focus-visible:bg-primary" />
       </SliderPrimitive.Track>
       {value.map((end, index) => (
         <SliderPrimitive.Thumb
           key={index}
           aria-label={`${index === 0 ? 'Lowest' : 'Highest'} ${label}`}
           aria-valuetext={format(end)}
-          className="block size-4 rounded-full border border-primary bg-background shadow-sm outline-none transition-transform focus-visible:ring-2 focus-visible:ring-ring active:scale-110"
+          className="block size-3.5 rounded-full border border-primary bg-background shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
       ))}
     </SliderPrimitive.Root>
-  )
-}
-
-/** A whole number nudged up or down a step at a time, between `min` and `max`. */
-export function Stepper({ label, value, min, max, onValueChange, format = String }: { label: string; value: number; min: number; max: number; onValueChange: (value: number) => void; format?: (value: number) => string }) {
-  return (
-    <div role="group" aria-label={label} className="inline-flex h-9 w-fit items-center rounded-field border border-input pointer-coarse:h-11 dark:bg-input/15">
-      <IconButton label={`Fewer: ${label}`} tooltip={false} size="sm" className="rounded-[9px]" disabled={value <= min} onClick={() => onValueChange(Math.max(min, value - 1))}><Minus /></IconButton>
-      <output aria-live="polite" className="min-w-16 px-1 text-center text-sm font-medium tabular">{format(value)}</output>
-      <IconButton label={`More: ${label}`} tooltip={false} size="sm" className="rounded-[9px]" disabled={value >= max} onClick={() => onValueChange(Math.min(max, value + 1))}><Plus /></IconButton>
-    </div>
   )
 }
 

@@ -18,7 +18,7 @@ Downloads and the offline app require HTTPS or localhost in a browser that suppo
 
 ## Getting around
 
-The sidebar has **Home**, **Search**, **Library**, the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Mixes** (when you have created custom mixes, with **+** to make a new one) and your **Playlists**, with **Liked Songs** first. The **+** next to Playlists makes a **Playlist** or a [**Mix**](#custom-mixes), and the **Playlists** heading opens the page with all of them. Right-click a playlist or mix to **Play** it.
+The sidebar has **Home**, **Search**, **Library**, the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Playlists**: **Liked Songs** first, then your [custom mixes](#custom-mixes), then your playlists. The **+** next to Playlists makes a **Playlist** or a **Mix**, and the **Playlists** heading opens the page with all of them. Right-click a playlist or mix to **Play** it.
 
 The button with your name, at the foot of the sidebar, opens the account menu: **Settings**, **Admin panel** (for admins) and **Log out**.
 
@@ -48,15 +48,16 @@ On an album, tracks of the same work appear under its title, with movement numbe
 
 ### Custom mixes
 
-A custom mix is a self-updating mix you build from one or more sources, filters and an optional refresh schedule—such as a Monday *Discover Weekly*, a Friday *Release Radar*, a *Trending Mix* or a calm *Late Night Focus* mix that stays off your taste profile. Make one from **+** in the sidebar (**Mix**), **New mix** on **Library → Mixes**, the command palette (**New mix**), or **Customize as mix…** in any Home or Similar songs mix's **⋯** menu.
+A custom mix picks its own songs from sources you choose, and picks new ones on a schedule. Make one from **+** next to Playlists (**Mix**), **New mix** on **Library → Mixes**, the command palette (**New mix**), or **Customize as mix…** in the **⋯** menu of a Home or Similar songs mix.
 
-- **Templates.** Start from a template (**Discover Weekly**, **Release Radar**, **Trending Mix**, **Library Blend**, **Rediscover**, **Late Night Focus**, **Fresh on This Server**) or **Start from scratch**.
-- **Sources.** Blend up to six weighted sources: **Discover** (similar artists and recommendations), **Library** (your library or everything on this server, focused on all songs, favorites, deep cuts or unheard tracks), **Release radar** (recent releases from your artists), **Trending** (popular charts globally or by genre), **Listening history** (rediscover, most played or recent favorites), **Artists, albums & genres** (seeded similarity or exact matches) and **New on this server**.
-- **Filters.** Narrow the pool by included or excluded genres, release years, liked songs, star rating (when [star ratings](#settings) are on), play history, audio quality (owned only or lossless), length, and sonic feel (BPM, energy and danceability).
-- **Order, variety and taste.** Choose **Smooth flow** (ordered by tempo, key and energy), **Shuffled**, **Newest releases**, **Most played**, **Least played** or **Recently added**; set the song count (5 to 200), per-artist and per-album limits, and a repeat cooldown across refreshes. Turn on **Don't affect recommendations** so plays from focus, workout or sleep mixes don't skew Home's **Made for you** or **Your top artists**.
-- **Schedule.** Refresh manually, daily, on chosen weekdays, or monthly at a set hour in your time zone, and pause the schedule anytime. While you edit, the preview shows how many songs match and a live sample of tracks.
+- **Starting points.** Pick **New to you**, **New releases**, **Trending**, **Your library, daily**, **Old favorites**, **Wind down** or **New on this server**, or **From scratch**, then change anything before you create it. **Back** returns to the list.
+- **Songs from.** A mix draws from up to six sources: **Discover** (artists new to you, artists you play, or both), **Library** (your library or everything on this server: all songs, favorites, deep cuts or songs you haven't played), **New releases** (from artists you play, albums only or with singles), **Trending** (global charts or a genre's), **Listening history** (old favorites, most played or recent favorites), **Artists, albums & genres** (songs like the ones you pick, songs that sound like them, or those only) and **New on this server**. With more than one, drag a source's slider to give it more or less of the mix.
+- **Songs and refresh.** Choose how many songs it holds, and whether it picks new ones **Manually**, **Daily**, **Weekly** (on the days you choose) or **Monthly**, at the hour you choose.
+- **More options.** Filters (genres to include or leave out, release years, length, not played lately, liked or unplayed songs only, star rating when [star ratings](#settings) are on, songs you skip, only music on this server, lossless only), sound (tempo, energy and danceability, from the server's sound analysis), order (**Smooth flow**, **Shuffled**, **Newest releases**, **Most played**, **Least played** or **Recently added**), the most songs per artist and per album, how many refreshes back to avoid repeats, **Don’t affect recommendations** (plays from the mix stay out of your taste and Home's mixes), the schedule's time zone, and **Pause refreshes**.
 
-Custom mixes live in **Library → Mixes**, **Library → All**, Home's **Your mixes** row and the sidebar. On a custom mix's page you can **Refresh** immediately, **Edit** its recipe or schedule, **Save as playlist** to freeze the current songs into a regular playlist, view and **Restore** past runs, or **Delete mix**. Any on-demand songs load lazily when you play them, just like Home's mixes.
+While you edit, the dialog says how many songs the mix finds now and how long they last.
+
+Custom mixes live in **Library → Mixes**, **Library → All**, Home's **Your mixes** row and the sidebar. A mix's page shows what it draws from under its name and, beside its size, when it was updated and when it refreshes. Its **⋯** menu has **Refresh now**, **Edit mix…**, **Save as playlist** (a playlist of its current songs, which stays as it is), **Past refreshes…** (bring back the songs of an earlier refresh) and **Delete mix…**. If a refresh fails, the page says so above the songs, with **Try again**. On-demand songs load when you play them, as in Home's mixes.
 
 ## Home
 

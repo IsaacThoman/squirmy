@@ -377,7 +377,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         open={deleting !== null}
         onOpenChange={open => { if (!open) setDeleting(null) }}
         title={`Delete “${deleting?.name ?? ''}”?`}
-        description="Its recipe, schedule and past runs go away. Playlists you saved from it stay."
+        description="Playlists you saved from it stay."
         confirmLabel="Delete mix"
         onConfirm={() => deleteMix(deleting!)}
       />

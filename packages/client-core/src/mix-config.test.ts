@@ -35,6 +35,7 @@ describe('describeMixSources and mixRefreshPhrase', () => {
   it('says when a mix refreshes in a few words', () => {
     expect(mixRefreshPhrase(template('new-to-you').schedule)).toBe('Refreshes Mondays')
     expect(mixRefreshPhrase({ ...template('new-to-you').schedule, daysOfWeek: [1, 3, 5] })).toBe('Refreshes Mondays, Wednesdays and Fridays')
+    expect(mixRefreshPhrase({ ...template('new-to-you').schedule, daysOfWeek: [0, 6] })).toBe('Refreshes Saturdays and Sundays')
     expect(mixRefreshPhrase(template('daily-library').schedule)).toBe('Refreshes daily')
     expect(mixRefreshPhrase({ ...template('new-to-you').schedule, paused: true })).toBe('Refresh paused')
     expect(mixRefreshPhrase(template('blank').schedule)).toBeNull()

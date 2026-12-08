@@ -90,7 +90,7 @@ describe('AppShell', () => {
     await userEvent.click(screen.getByRole('button', { name: 'New playlist or mix' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Mix' }))
     const dialog = await screen.findByRole('dialog', { name: 'New mix' })
-    expect(within(dialog).getByRole('button', { name: /Discover Weekly/ })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: /^New to you/ })).toBeInTheDocument()
   })
 
   describe('search', () => {

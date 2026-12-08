@@ -233,7 +233,8 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
       return {
         id: row.id,
         name: row.name,
-        description: row.description?.trim() ? row.description.trim() : fallbackDescription,
+        // Only what the owner wrote: clients describe a custom mix by its sources, so the artist line would only repeat the songs.
+        description: row.description?.trim() ?? '',
         artworks,
         trackCount: row.tracks.length,
         durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),

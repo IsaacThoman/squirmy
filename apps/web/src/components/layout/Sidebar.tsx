@@ -105,7 +105,7 @@ const SidebarView = memo(function SidebarView({
   const library = useLibrary()
   const navigate = useNavigate()
   const downloads = useOfflineDownloads()
-  // The user's own mixes: a section of their own under the playlists, once there is one.
+  // The user's own mixes, made from the same + as playlists, are listed with them after Liked Songs.
   const mixes = useCustomMixes().data?.items
   const { playMix } = usePlayCollections()
   const onPlayMix = useCallback((mix: MixSummary) => void playMix(mix), [playMix])
@@ -282,6 +282,11 @@ const SidebarView = memo(function SidebarView({
             <li>
               <LikedRow detail={likedCount} playing={runningIn('liked', null)} entries={likedEntries} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onDropTracks={likeTracks} />
             </li>
+            {mixes?.map(mix => (
+              <li key={mix.id}>
+                <MixItem mix={mix} playing={runningIn('mix', mix.id)} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onPlay={onPlayMix} onEdit={library.editMix} />
+              </li>
+            ))}
             {!collapsed && folders?.items.map(folder => (
               <li key={folder.id}>
                 <FolderTarget folderId={folder.id} canMove={canMove} onMove={async (id, folderId) => {
@@ -305,27 +310,6 @@ const SidebarView = memo(function SidebarView({
             ))}
             {(collapsed ? playlists : grouped.root).map(playlistRow)}
           </ul>
-          {mixes && mixes.length > 0 && (
-            <>
-              {collapsed
-                ? <div aria-hidden className="mx-1.5 my-2 border-t border-sidebar-border" />
-                : (
-                    <div className="flex items-center px-2 pb-1 pt-4 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                      <Link to="/library?filter=mixes" onClick={onNavigate} className="rounded-sm underline-offset-2 outline-none pointer-coarse:flex pointer-coarse:h-11 pointer-coarse:items-center hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline">Mixes</Link>
-                      <button type="button" aria-label="New mix" onClick={() => library.newMix()} className="relative -my-0.5 ml-auto flex size-6 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-                        <Plus aria-hidden className="size-3.5" />
-                      </button>
-                    </div>
-                  )}
-              <ul role="list" aria-label="Mixes" className="space-y-0.5">
-                {mixes.map(mix => (
-                  <li key={mix.id}>
-                    <MixItem mix={mix} playing={runningIn('mix', mix.id)} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onPlay={onPlayMix} onEdit={library.editMix} />
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
         </div>
       </div>
 
@@ -408,7 +392,7 @@ type MixItemProps = {
   onEdit: (mix: MixSummary) => Promise<unknown>
 }
 
-/** One of the user's custom mixes. Songs are not dropped on it: its recipe picks them. */
+/** One of the user's custom mixes. Songs are not dropped on it: it picks its own. */
 const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onNavigate, onPlay, onEdit }: MixItemProps) {
   const entries = useMemo<MenuEntry[]>(() => [
     { label: 'Play', icon: <Play />, onSelect: () => onPlay(mix), disabled: mix.trackCount === 0 },

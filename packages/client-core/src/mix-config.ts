@@ -309,7 +309,8 @@ export function mixRefreshPhrase(schedule: MixSchedule | null | undefined): stri
   if (schedule.paused) return 'Refresh paused'
   if (schedule.cadence === 'daily') return 'Refreshes daily'
   if (schedule.cadence === 'monthly') return 'Refreshes monthly'
-  const days = [...new Set(schedule.daysOfWeek)].sort((a, b) => a - b)
+  // Weeks read from Monday: "Saturdays and Sundays", not the other way round.
+  const days = [...new Set(schedule.daysOfWeek)].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7))
   if (days.length === 7) return 'Refreshes daily'
   if (!days.length) return 'Refreshes weekly'
   const names = days.map(day => WEEKDAY_PLURAL[day])
@@ -322,7 +323,7 @@ function sourcePhrase(source: MixSource): string {
     case 'discover':
       return source.familiarity === 'new' ? 'new artists' : source.familiarity === 'familiar' ? 'artists you know' : 'similar artists'
     case 'library':
-      if (source.scope === 'server') return source.focus === 'unheard' ? 'songs on this server you haven’t played' : 'everything on this server'
+      if (source.scope === 'server') return source.focus === 'unheard' ? 'songs on this server you haven’t played' : 'songs from this server'
       return source.focus === 'favorites' ? 'your favorites' : source.focus === 'deepCuts' ? 'deep cuts' : source.focus === 'unheard' ? 'songs you haven’t played' : 'your library'
     case 'releases':
       return 'new releases'

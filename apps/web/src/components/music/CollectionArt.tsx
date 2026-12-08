@@ -19,10 +19,10 @@ export function PlaylistCover({ artworks, className }: { artworks: Artwork[]; cl
 }
 
 /**
- * A mix made for the user: the covers of its first albums, as a playlist's, with its slot
- * ("Mix 1") written across the foot, so mixes tell apart from playlists at a glance. The words
- * scale with the cover, from a card to the page header. Without a label (a sidebar row's tiny
- * cover, where words would not read) the covers show alone.
+ * A mix: the covers of its first albums, as a playlist's. A mix made for the user has its slot
+ * ("Mix 1") written across the foot, so mixes tell apart from playlists at a glance; the words
+ * scale with the cover, from a card to the page header. Without a label (a custom mix, whose name
+ * is always beside its cover, or a sidebar row's tiny cover) the covers show alone.
  */
 export function MixCover({ artworks, label, className }: { artworks: Artwork[]; label?: string; className?: string }) {
   const art = (artClass?: string) => (
@@ -37,12 +37,9 @@ export function MixCover({ artworks, label, className }: { artworks: Artwork[]; 
   return (
     <div className={cn('@container relative', className)}>
       {art()}
-      {label && (
-        // A custom mix's own name can be long: it takes two lines at most.
-        <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-cover bg-linear-to-t from-black/70 via-black/35 to-transparent px-[7cqw] pb-[6cqw] pt-[16cqw] text-[11cqw] font-semibold leading-[1.05] tracking-tight text-white">
-          <span className="line-clamp-2">{label}</span>
-        </span>
-      )}
+      <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-cover bg-linear-to-t from-black/70 via-black/35 to-transparent px-[7cqw] pb-[6cqw] pt-[16cqw] text-[11cqw] font-semibold leading-none tracking-tight text-white">
+        {label}
+      </span>
     </div>
   )
 }

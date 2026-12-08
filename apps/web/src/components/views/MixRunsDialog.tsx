@@ -12,7 +12,7 @@ import { formatDate, formatRelative, formatTotalDuration, plural } from '@/lib/f
 type MixRunsDialogProps = {
   mix: { id: string; name: string } | null
   onOpenChange: (open: boolean) => void
-  /** Resolves once the run is the mix's songs again; a rejection says why on its row. */
+  /** Resolves once the refresh's songs are the mix's again; a rejection says why on its row. */
   onRestore: (run: CustomMixRun) => Promise<unknown>
 }
 
@@ -21,7 +21,7 @@ export function MixRunsDialog({ mix, onOpenChange, onRestore }: MixRunsDialogPro
   return (
     <Dialog open={mix !== null} onOpenChange={onOpenChange}>
       {mix && (
-        <DialogContent title="Past runs" description={`Bring back the songs of an earlier refresh of “${mix.name}”.`} className="sm:max-w-lg">
+        <DialogContent title="Past refreshes" className="sm:max-w-lg">
           <Runs id={mix.id} onRestore={onRestore} />
           <DialogFooter>
             <DialogClose asChild><Button variant="outline">Done</Button></DialogClose>
@@ -44,9 +44,9 @@ function Runs({ id, onRestore }: { id: string; onRestore: MixRunsDialogProps['on
       </div>
     )
   }
-  if (runs.isError) return <LoadError title="Past runs didn’t load" error={runs.error} onRetry={() => void runs.refetch()} retrying={runs.isFetching} />
+  if (runs.isError) return <LoadError title="Past refreshes didn’t load" error={runs.error} onRetry={() => void runs.refetch()} retrying={runs.isFetching} />
   if (!runs.data.items.length) {
-    return <EmptyState icon={<History />} title="No past runs yet" description="Each refresh keeps the songs it replaced here, to bring back later." className="py-8" />
+    return <EmptyState icon={<History />} title="No past refreshes yet" description="Each refresh keeps the songs it replaced here." className="py-8" />
   }
   const restore = async (run: CustomMixRun) => {
     setRow({ id: run.id, state: 'pending' })
@@ -58,7 +58,7 @@ function Runs({ id, onRestore }: { id: string; onRestore: MixRunsDialogProps['on
     }
   }
   return (
-    <ol aria-label="Past runs" className="-mx-2 flex max-h-[min(24rem,60dvh)] flex-col overflow-y-auto">
+    <ol aria-label="Past refreshes" className="-mx-2 flex max-h-[min(24rem,60dvh)] flex-col overflow-y-auto">
       {runs.data.items.map(run => {
         const state = row?.id === run.id ? row : null
         return (
@@ -71,7 +71,7 @@ function Runs({ id, onRestore }: { id: string; onRestore: MixRunsDialogProps['on
             {state?.state === 'done'
               ? <span role="status" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground"><Check aria-hidden className="size-4 text-primary" />Restored</span>
               : (
-                  <Button size="sm" variant="outline" pending={state?.state === 'pending'} disabled={row?.state === 'pending' && !state} onClick={() => void restore(run)} aria-label={`Restore the run from ${formatRelative(run.createdAt)}`}>
+                  <Button size="sm" variant="outline" pending={state?.state === 'pending'} disabled={row?.state === 'pending' && !state} onClick={() => void restore(run)} aria-label={`Restore the songs from ${formatRelative(run.createdAt)}`}>
                     <ArchiveRestore />Restore
                   </Button>
                 )}
