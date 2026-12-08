@@ -226,8 +226,8 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
 /**
  * A list row, laid out as a song row is (`songListRows.tsx`) so the two line up in one list
  * (search results, a library list with songs): the cover 16 dp in, the title (bodyLarge,
- * emphasized) over the subtitle 16 dp after it, and the menu's button (or a chevron) in the
- * same 44 dp column at the end. No separators, as between song rows.
+ * emphasized) over the subtitle 16 dp after it, and the menu's button in the
+ * same 44 dp column at the end (empty when there is no menu). No separators, as between song rows.
  */
 function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useM3Colors();
@@ -246,7 +246,8 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
         android_ripple={{ color: withAlpha(colors.onSurfaceVariant, 0.12), borderless: true, radius: 20 }} style={styles.rowMenu}>
         <Icon name="ellipsis.vertical" size={24} color={colors.onSurfaceVariant} />
       </Pressable>
-      : <View style={styles.rowMenu}><Icon name="chevron.right" size={20} color={colors.onSurfaceVariant} /></View>}
+      // Without a menu (offline), the column stays empty: Android's rows have no disclosure chevron.
+      : <View style={styles.rowMenu} />}
     {sheet}
   </Pressable>;
 }

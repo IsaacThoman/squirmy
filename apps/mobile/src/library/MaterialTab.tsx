@@ -63,16 +63,16 @@ export function TabAppBar({ title, scrollY, actions = noActions, account, onBack
   return <TopAppBar title={title} variant="large" scrollY={scrollY} collapseAt={onBack ? undefined : inlineCollapse}
     navigation={onBack ? { accessibilityLabel: 'Back', onPress: onBack } : undefined}
     actions={actions.map(action => ({ icon: action.icon, accessibilityLabel: action.label, onPress: action.onPress, selected: action.selected }))}
-    trailing={<><OfflineMark labelled={!onBack} />{account ? <AccountButton onPress={account} /> : null}</>} />;
+    trailing={<><OfflineMark labelled />{account ? <AccountButton onPress={account} /> : null}</>} />;
 }
 
 /** The room an inline tab title leaves at its end for the labelled offline mark (`OfflineMark labelled`). */
 const offlineChipRoom = 112;
 
 /**
- * Says the server cannot be reached, among the app bar's actions. `labelled`, in a tab's own bar
- * where there is room, it is an "Offline" assist chip, as iOS says it in words; elsewhere it is
- * the symbol alone. Pressed, either explains in a dialog, with the way to the music that still plays.
+ * Says the server cannot be reached, among the app bar's actions. `labelled`, in every page's
+ * app bar, it is an "Offline" assist chip, as iOS says it in words; where there is no room for
+ * it (Now Playing's top row) it is the symbol alone. Pressed, either explains in a dialog, with the way to the music that still plays.
  */
 export function OfflineMark({ color, style, labelled = false }: { color?: string; style?: StyleProp<ViewStyle>; labelled?: boolean } = {}) {
   const colors = useM3Colors();
