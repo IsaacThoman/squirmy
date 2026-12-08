@@ -195,7 +195,8 @@ describe('device presence', () => {
   })
 
   it('waits for an active device that went silent without offering it, then lets go after the grace period', async () => {
-    configureSessions({ deviceGraceMs: 400 })
+    // Long enough that a slow runner still sees the device away before the grace period ends.
+    configureSessions({ deviceGraceMs: 2_000 })
     const a = await device('device-a-pres3')
     const b = await device('device-b-pres3')
     a.client.dispatch({ type: 'playTracks', tracks: album.tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })), seed: 1 })
@@ -206,10 +207,12 @@ describe('device presence', () => {
     a.socket.io.reconnection(false)
     stopAnswering(a.socket)
     // Gone from the list, named as away, the clock stopped where it was.
-    await eventually(() => expect(listed(b)).toEqual([b.id]))
-    expect(b.client.getSnapshot()).toMatchObject({
-      away: { id: a.id, device: { id: a.id, name: a.id } },
-      session: { activeDeviceId: a.id, playing: true, stalled: true, positionMs: 30_000 },
+    await eventually(() => {
+      expect(listed(b)).toEqual([b.id])
+      expect(b.client.getSnapshot()).toMatchObject({
+        away: { id: a.id, device: { id: a.id, name: a.id } },
+        session: { activeDeviceId: a.id, playing: true, stalled: true, positionMs: 30_000 },
+      })
     })
     // After the grace period, nothing waits for it.
     await eventually(() => expect(b.client.getSnapshot()).toMatchObject({ away: null, session: { activeDeviceId: null, playing: false, positionMs: 30_000 } }))
