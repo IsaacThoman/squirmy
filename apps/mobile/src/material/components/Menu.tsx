@@ -8,7 +8,7 @@ import { Icon } from '../../ui';
 import { useM3Colors } from '../MaterialTheme';
 import { withAlpha } from '../scheme';
 import { elevation, gutter, motion, shape, state } from '../tokens';
-import { BottomSheet, type ModalBottomSheetRef } from './Compose';
+import { BottomSheet, sheetEnd, type ModalBottomSheetRef } from './Compose';
 import { ListItem } from './ListItem';
 import { QuickActions } from './QuickActions';
 import { splitQuick } from '../splitQuick';
@@ -36,6 +36,7 @@ export type MenuEntry = {
 export function MenuSheet({ title, message, entries, onClose }: { title: string; message?: string; entries: readonly MenuEntry[]; onClose: () => void }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const sheet = useRef<ModalBottomSheetRef>(null);
   const done = useRef(false);
   // The sheet animates away first; what was chosen runs once it has gone.
@@ -57,7 +58,7 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
       {message ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{message}</Text> : null}
     </View>
     {quick.length > 0 && <QuickActions actions={quick.map(entry => ({ key: entry.title, title: entry.title, icon: entry.icon ?? 'play.fill', onPress: () => choose(entry) }))} />}
-    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
+    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={[styles.rows, { paddingBottom: sheetEnd(bottom) }]}>
       {rest.map(entry => {
         const tone = entry.destructive ? colors.error : undefined;
         return <ListItem key={`${entry.title}\n${entry.subtitle ?? ''}`} headline={entry.title} supporting={entry.subtitle}

@@ -249,7 +249,7 @@ export function MaterialGallery() {
         <TextField label="Username" value={field} onChangeText={setField} supportingText="Letters, numbers and dots" />
         <TextField label="Password" value="" secureTextEntry error supportingText="That password isn’t right."
           trailing={{ icon: 'eye', accessibilityLabel: 'Show password', onPress: () => undefined }} />
-        <TextField label="Search" variant="filled" leadingIcon="magnifyingglass" />
+        <TextField label="Search" leadingIcon="magnifyingglass" />
         <TextField label="Description" multiline maxLength={200} counter supportingText="Wraps, and counts towards its limit" />
       </Section>
 
