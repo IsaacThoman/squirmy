@@ -24,7 +24,7 @@ enum BrowseRoute: Hashable, Sendable {
 
   /// What a Similar songs mix starts from.
   enum SimilarSeed: String, Hashable, Sendable {
-    case track, album
+    case track, album, artist
   }
 
   /// The kinds Search lists, each with its own See All.

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /**
- * A mix made for the user, or the songs like a song or an album (the server makes those as
+ * A mix made for the user, or the songs like a song, an album or an artist (the server makes those as
  * mixes too, "Similar to …"): its mosaic with Play and the "…", then its songs, as a
  * playlist's page.
  */
@@ -15,6 +15,7 @@ struct MixView: View {
       case .mix(let id): .mix(id)
       case .similar(.track, let id): .trackMix(id)
       case .similar(.album, let id): .albumMix(id)
+      case .similar(.artist, let id): .artistMix(id)
       }
     }
   }

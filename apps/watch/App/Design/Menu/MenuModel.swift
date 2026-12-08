@@ -11,7 +11,7 @@ enum MenuSubject: Hashable {
   /// `pinned` where the screen knows it (the Library's items); nil leaves Pin out.
   case album(AlbumSummary, pinned: Bool? = nil)
   case playlist(PlaylistSummary, pinned: Bool? = nil)
-  case mix(MixSummary)
+  case mix(MixSummary, pinned: Bool? = nil)
   case artist(ArtistSummary, pinned: Bool? = nil)
   case liked(pinned: Bool? = nil)
 
@@ -19,7 +19,7 @@ enum MenuSubject: Hashable {
   /// (`AppModel.menuPins(for:albumInLibrary:)`) and offers Pin or Unpin once it knows.
   var looksUpPins: Bool {
     switch self {
-    case .nowPlaying, .album(_, nil), .playlist(_, nil), .artist(_, nil), .liked(nil): true
+    case .nowPlaying, .album(_, nil), .playlist(_, nil), .mix(_, nil), .artist(_, nil), .liked(nil): true
     default: false
     }
   }
@@ -108,7 +108,7 @@ struct MenuBuilder {
     }
   }
 
-  /// The line under More: what it holds, as far as one line goes ("Start radio, share, block song").
+  /// The line under More: what it holds, as far as one line goes ("Similar songs, share, block song").
   private static func summary(of items: [MenuItem]) -> String {
     let names = items.map(\.title)
     guard let first = names.first else { return "" }
@@ -135,7 +135,7 @@ struct MenuBuilder {
     case .track(let track, let shownOn): trackItems(track, shownOn: shownOn, isCurrent: false)
     case .album(let album, let pinned): grouped(albumItems(album, pinned: pinned))
     case .playlist(let playlist, let pinned): grouped(playlistItems(playlist, pinned: pinned))
-    case .mix(let mix): grouped(mixItems(mix))
+    case .mix(let mix, let pinned): grouped(mixItems(mix, pinned: pinned))
     case .artist(let artist, let pinned): grouped(artistItems(artist, pinned: pinned))
     case .liked(let pinned): grouped(likedItems(pinned: pinned))
     }
@@ -229,10 +229,6 @@ struct MenuBuilder {
     // On Now Playing they join the first group; from a list, Play next and Add to queue lead it.
     if isCurrent { frequent += playlistAndDownload } else { more += playlistAndDownload }
     if available {
-      more.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", rare: true, action: .run {
-        app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
-        await app.startRadio(.track(track.id))
-      }))
       more.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", rare: true, action: .open(.browse(.similarSongs(.track, track.id)))))
     }
     if isCurrent && app.snapshot.canSetSleepTimer {
@@ -371,27 +367,27 @@ struct MenuBuilder {
     return items
   }
 
-  private func mixItems(_ mix: MixSummary) -> [MenuItem] {
+  private func mixItems(_ mix: MixSummary, pinned: Bool?) -> [MenuItem] {
     let downloaded = app.downloadState(.mix, mix.id) == .done
     var items = playItems({
       guard let detail = await app.fetch(.mix(mix.id)) else { return nil }
       return (detail.tracks, .mix(detail.summary))
     }, offlineOK: downloaded)
+    // The heart saves the mix to the library.
+    if online, let liked = app.liked(.mix, mix.id, loaded: mix.liked) { items.append(heart(.mix, mix.id, liked: liked)) }
     if let item = downloadItem(.mix, mix.id, title: mix.name) { items.append(item) }
+    if let item = pinItem(.mix, mix.id, pinned: pinned) { items.append(item) }
     return items
   }
 
   private func artistItems(_ artist: ArtistSummary, pinned: Bool?) -> [MenuItem] {
     var items: [MenuItem] = []
-    if online && !artist.blocked {
-      items.append(MenuItem(id: "radio", title: "Start radio", symbol: "dot.radiowaves.left.and.right", action: .run {
-        app.notice = Notice("Starting radio…", kind: .info, symbol: "dot.radiowaves.left.and.right")
-        await app.startRadio(.artist(artist.id))
-      }))
-    }
     if let liked = app.liked(.artist, artist.id, loaded: artist.liked) { items.append(heart(.artist, artist.id, liked: liked)) }
     if let item = pinItem(.artist, artist.id, pinned: pinned) { items.append(item) }
     items.append(MenuItem(id: "open", title: "Go to artist", symbol: "music.mic", action: .open(.artist(artist.id))))
+    if online && !artist.blocked {
+      items.append(MenuItem(id: "similar", title: "Similar songs", symbol: "waveform", action: .open(.browse(.similarSongs(.artist, artist.id)))))
+    }
     return items
   }
 
@@ -455,7 +451,7 @@ extension AppModel {
    * What a menu about `subject` offers to pin or unpin, as `MenuBuilder.pinKey` → pinned: nothing
    * until the pins are known. The subject itself is added when it is in the Library although the
    * first page does not hold it: a playlist the user sees and Liked Songs always are, an artist
-   * says so, and an album's page says so (`albumInLibrary`).
+   * and a saved mix say so, and an album's page says so (`albumInLibrary`).
    */
   func menuPins(for subject: MenuSubject, albumInLibrary: Bool?) -> [String: Bool] {
     guard let pinBook, !isOffline else { return [:] }
@@ -463,6 +459,7 @@ extension AppModel {
     case .playlist(let playlist, nil): MenuBuilder.pinKey(.playlist, playlist.id)
     case .liked(nil): MenuBuilder.pinKey(.liked, likedSongsId)
     case .artist(let artist, nil) where artist.inLibrary || artist.liked == true: MenuBuilder.pinKey(.artist, artist.id)
+    case .mix(let mix, nil) where liked(.mix, mix.id, loaded: mix.liked) == true: MenuBuilder.pinKey(.mix, mix.id)
     case .album(let album, nil) where album.liked == true || albumInLibrary == true: MenuBuilder.pinKey(.album, album.id)
     case .nowPlaying where albumInLibrary == true: menuAlbumId(subject).map { MenuBuilder.pinKey(.album, $0) }
     default: nil

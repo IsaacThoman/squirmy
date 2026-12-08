@@ -116,7 +116,7 @@ enum SquirmyIntentError: Error, CustomLocalizedStringResourceConvertible {
   extension AppModel {
     /**
      * `SQUIRMY_INTENT=<name>` runs one intent once signed in, as Siri would, for UI tests:
-     * `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>`
+     * `liked`, `shuffle`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>`
      * (`play:album:<id>`). Why it failed, if it did, shows as a toast.
      */
     func runTestIntent(_ spec: String) async {
@@ -127,7 +127,6 @@ enum SquirmyIntentError: Error, CustomLocalizedStringResourceConvertible {
         switch spec {
         case "liked": _ = try await PlayLikedSongsIntent().perform()
         case "shuffle": _ = try await ShuffleLibraryIntent().perform()
-        case "radio": _ = try await StartRadioIntent().perform()
         case "pause": _ = try await PauseIntent().perform()
         case "resume": _ = try await ResumeIntent().perform()
         case "next": _ = try await NextTrackIntent().perform()

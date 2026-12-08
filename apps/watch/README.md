@@ -16,7 +16,7 @@ apps/watch
 │   ├── Downloads/     background URLSession downloads and offline files
 │   ├── Connectivity/  the WatchConnectivity link to the iPhone app
 │   ├── Design/        theme and the shared components (see "Screens and components"), Menu/ the "…" menu
-│   └── Features/      screens, one folder per area: Root (navigation), NowPlaying, Home, Radio, Library,
+│   └── Features/      screens, one folder per area: Root (navigation), NowPlaying, Home, Library,
 │                      Search, Album, Artist, Playlist, Mix, Downloads, Queue, Devices, Lyrics, Onboarding, Settings
 ├── Shared/            compiled into the app and the widgets (App Group, SharedNowPlaying)
 ├── Widgets/           complications and Smart Stack widgets
@@ -69,7 +69,8 @@ and get it through xcodebuild's `TEST_RUNNER_` prefix:
 
 `UITests/BrowseUITests.swift` needs the same three variables and covers browsing: an album from the Library,
 played; a search typed into the field (the system keyboard: `.searchable` is a text field labelled "Search"),
-its See All and a song from it; the All and Library scopes; Similar songs from an album's menu and page; titles
+its See All and a song from it; the All and Library scopes; Similar songs from an album's menu and page and from an
+artist's page; titles
 kept whole at accessibility text sizes; a download from an album's page, listed in Downloads, and a
 swipe that removes it. `TEST_RUNNER_SQUIRMY_SEARCH=<text>` is what it searches for (default "Pale") and
 `TEST_RUNNER_SQUIRMY_DOWNLOAD_ALBUM=<title>` the album it downloads (default the demo library's "Afterglow Drive").
@@ -182,7 +183,7 @@ Launch environment variables, read by `App/Core/TestHooks.swift` (the last two b
 | `SQUIRMY_DETAIL_PAGE=1` | album, playlist, mix, Liked Songs and artist pages open on their second page (the songs) |
 | `SQUIRMY_FOREGROUND_DOWNLOADS=1` | downloads in-process instead of on the background session |
 | `SQUIRMY_PHONE=sign-in` or `wake` | signs in through the paired iPhone, or wakes it and moves playback there |
-| `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `radio`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says if it failed, then `SQUIRMY_ROUTE` comes back on top |
+| `SQUIRMY_INTENT=<name>` | once online, runs a Siri intent: `liked`, `shuffle`, `pause`, `resume`, `next`, `heart`, or `play:<entity id>` (`play:album:<id>`); a toast says if it failed, then `SQUIRMY_ROUTE` comes back on top |
 | `SQUIRMY_HOLD_DOWNLOADS=1` | songs wait as if for Wi-Fi, so a download's progress stays on screen ("Wi-Fi needed" in the page's header) |
 | `SQUIRMY_FREE_BYTES=<bytes>` | the free space the watch reports (Downloads' storage bar, the room a download needs), for showing the low-space warning |
 | `SQUIRMY_SHOW_VOLUME=1` | keeps Now Playing's crown volume indicator up |
@@ -200,7 +201,7 @@ nil.
 
 | Route | Screen |
 |---|---|
-| `home`, `radio`, `library`, `search`, `search?q=<text>` | the root's sections |
+| `home`, `library`, `search`, `search?q=<text>` | the root's sections |
 | `downloads`, `settings`, `sign-in` | |
 | `now-playing`, `queue`, `devices`, `lyrics` | the player's pages |
 | `liked` (or `liked-songs`), `playlists`, `artists`, `albums`, `songs` | library lists |
@@ -209,7 +210,7 @@ nil.
 | `home/<section id>` | a Home section's See All |
 | `search/<songs\|artists\|albums\|playlists>?q=<text>` | every search result of one kind |
 | `artist/<id>/songs`, `artist/<id>/releases/<section>`, `artist/<id>/similar` | an artist's top songs, one kind of release, similar artists |
-| `similar/track/<id>`, `similar/album/<id>` | Similar songs: the server's mix of songs like a song or an album |
+| `similar/track/<id>`, `similar/album/<id>`, `similar/artist/<id>` | Similar songs: the server's mix of songs like a song, an album or an artist |
 | `downloads/songs` | every downloaded song |
 
 The last six are `Route.browse(BrowseRoute)` (`Features/Browse/BrowseRoute.swift`), shown by `BrowseDestination`.
@@ -254,7 +255,7 @@ rather than a fixed delay. Don't present sheets of your own for these; use the n
 ### The "…" menu
 
 `MenuSubject` says what the menu is about: `.nowPlaying`, `.track(track, shownOn:)`, `.album(album, pinned:)`,
-`.playlist(playlist, pinned:)`, `.mix(mix)`, `.artist(artist, pinned:)`, `.liked(pinned:)`. Pass `pinned` when the
+`.playlist(playlist, pinned:)`, `.mix(mix, pinned:)`, `.artist(artist, pinned:)`, `.liked(pinned:)`. Pass `pinned` when the
 screen knows it (Library items do); otherwise the menu offers Pin or Unpin from `app.pinBook`, every pin as the
 Library's first page lists them (read at sign-in and again as each menu opens), and whether the item is in the
 Library from the item itself (an album from its page). Now Playing offers to pin the song's album. Pass
@@ -267,11 +268,11 @@ Library from the item itself (an album from its page). Now Playing offers to pin
 
 `MenuBuilder` (in `Design/Menu/MenuModel.swift`) decides the items, with the iPhone's wording and symbols: Play,
 Shuffle, Play next, Add to queue, Save to / Remove from library (the one heart), Add to playlist (a picker with
-New playlist), Download / Remove download / Cancel download, Start radio, Similar songs, Sleep timer, Share (makes a
+New playlist), Download / Remove download / Cancel download, Similar songs, Sleep timer, Share (makes a
 share link), Go to album / artist, Pin / Unpin, Block / Unblock song. Actions close the menu at once and answer with a
 toast. The menu's pills are flat platters (`CoverPlatterStyle`) and its secondary lines take the cover's palette.
 
-A long menu keeps its first screen short: items marked `rare` (Up next on Now Playing; Start radio, Similar songs, a
+A long menu keeps its first screen short: items marked `rare` (Up next on Now Playing; Similar songs, a
 sleep timer not yet running, Share and Block song on a song; Pin, Similar songs and Share on an album) move behind a
 **More** row, which pushes `SheetStep.more(subject)` with the rest (`MenuBuilder.items(for:on: .more)`). It nests only
 when there are at least two rare items and more than `MenuBuilder.firstScreenLimit` (8) in all. Continue from here
@@ -315,13 +316,13 @@ something out ("Needs 14 MB" says the rest to VoiceOver); SquirmyKit's `formatBy
 
 ### Browsing pieces
 
-`Features/Browse` holds what Home, Radio, Library, Search, the detail pages and Downloads share:
+`Features/Browse` holds what Home, Library, Search, the detail pages and Downloads share:
 
 | Piece | Use |
 |---|---|
 | `.browseTitle(_:inContent:)`, `.pageTitle(_:)`, `ContentTitle(_:)` | a screen's large white title, as Apple's "Music"; with `inContent` (and `pageTitle`, for a menu's pickers) the title moves out of the bar at accessibility text sizes and the screen's `ContentTitle` row shows it whole; at those sizes the list's top edge is hard (`largeTextScrollEdge()`), so rows never read under the bar's title and buttons |
 | `DetailPager(palette:hero:content:)`, `HeroPage(…)`, `HeroSkeleton(round:)` | a detail page: a vertical-page `TabView` whose first page is the cover (or round portrait) with Play bottom-left (`playAlbum`), the marquee title and the "…" (`pageMore`), and whose second page is the songs and sections. From the xxxLarge text size the first page stacks and scrolls: Play, the art (sized from what the measured title leaves) and the "…" in a row, then the whole title and subtitle |
-| `MixView(source:)`, `SimilarSongsSection(seed:id:)` | a mix page, for a mix or Similar songs; the first of a song's or album's similar songs under its page |
+| `MixView(source:)`, `SimilarSongsSection(seed:id:)` | a mix page, for a mix or Similar songs (of a song, an album or an artist); the first of an album's similar songs under its page |
 | `SongsPage(items:context:download:footer:empty:paged:)` | a playlist's, mix's or Liked Songs' second page: songs, then Shuffle and Download, progress and details (Liked Songs, whose list is long, puts Play, Shuffle and Download first) |
 | `ContinueList`, `app.tapSong(_:at:context:)`, `.actionMenu(.track(_:in:at:context:shownOn:))` | a song row in a list: tapping the playing song of the same list pauses or resumes it, tapping another starts the list from it; while another list plays, the song's menu begins with "Continue from here" (the rest of this list plays after the current song, `.continueFrom` in the session) |
 | `RecentResults.shared` | what Search's first screen lists as Recently viewed: the last results opened or played, per account (`SearchResult`, twelve kept) |
@@ -422,7 +423,7 @@ struct AlbumScreen: View {
 
 Endpoints (`Endpoint<Response>`, in `SquirmyKit/API/Endpoint.swift`) cover every route the watch uses:
 - **Home and library:** `.home()`, `.libraryItems()`, `.libraryAlbums()`, `.collectionAlbums()`, `.likedAlbums()`, `.libraryArtists()`, `.likedArtists()`, `.libraryTracks()`, `.likedTracks()`, `.playlists()`.
-- **Detail pages:** `.album(id)`, `.artist(id)`, `.artistReleases(id, section:)`, `.playlist(id)`, `.mix(id)`, `.trackMix(id)`, `.albumMix(id)`, `.track(id)`.
+- **Detail pages:** `.album(id)`, `.artist(id)`, `.artistReleases(id, section:)`, `.playlist(id)`, `.mix(id)`, `.trackMix(id)`, `.albumMix(id)`, `.artistMix(id)`, `.track(id)`.
 - **Search and lyrics:** `.search(text, limit:, scope:, type:, offset:, catalog:)` (`scope` "server" or "library",
   `catalog: false` to leave the catalog out; `type` and `offset` page one kind, the server stops at offset 450),
   `.lyrics(trackId)`. Search's All and Library pills (`scope-all`, `scope-library`, remembered) pick between the
@@ -458,9 +459,8 @@ app.play(results, from: index, context: .search(query))
 - With `settings.autoOpenNowPlaying`, it also sets `route = .nowPlaying`.
 
 Where it plays: on this watch if nothing plays on another device the user can see, else on that device (pass
-`here: true` to force the watch). Radio: `await app.startRadio(.track(id))`, `.artist(id)` or
-`.preset(.mood("chill"))`, `.preset(.decade(1990))`, `.preset(.deepCuts)`. `RadioPreset.moods` lists the moods
-and each preset has a `title`.
+`here: true` to force the watch). Songs like a song, an album or an artist are a Similar songs mix:
+`navigator.open(.browse(.similarSongs(.artist, id)))` opens it (`.track`, `.album` too).
 
 ### Now Playing
 
@@ -526,7 +526,7 @@ Per song:
 - Add to Queue: `app.addToQueue([track])`.
 - Heart: `await app.setLiked(.track, id, liked)`.
 - Add to Playlist: list `await app.editablePlaylists()`, then `await app.addToPlaylist(playlistId, [track])`.
-- Start Radio: `await app.startRadio(.track(id))`.
+- Similar songs: `navigator.open(.browse(.similarSongs(.track, id)))`.
 - Go to Album or Artist: `navigator.open(.album(id))`.
 - Download: `await app.download(.track, id)`.
 - Share: `await app.shareLink(.track, id, albumId:)` gives the URL for a `ShareLink`.
@@ -536,11 +536,11 @@ Per song:
 `await app.fetch(endpoint)` loads one value outside a screen's `Loader` (a menu playing an album's songs), with a
 toast on failure. The "…" menu (above) already offers all of these.
 
-Albums, playlists and artists:
-- Heart (`.album`, `.playlist`, `.artist`).
+Albums, playlists, mixes and artists:
+- Heart (`.album`, `.artist`, `.mix`: a hearted mix is saved to the Library, where it lists with the albums and playlists).
 - Pin to the library: `await app.setPinned(kind, id, true)`.
 - Download (`.album`, `.playlist`, `.mix`, or `.liked` with `likedSongsId`).
-- Start Radio for an artist.
+- Similar songs for an album or an artist (`.similarSongs(.album, id)`, `.similarSongs(.artist, id)`).
 
 Every action reports its own success or failure through `notice` and haptics.
 
@@ -673,7 +673,7 @@ The extension (`Widgets/`, views in `Shared/NowPlayingWidgetViews.swift`) has th
 ### Siri and Shortcuts
 
 `App/Intents` mirrors the iPhone app's intents and phrases ("Play my liked songs on Squirmy", "Resume Squirmy",
-"Play <album, playlist, artist or song> on Squirmy", "Shuffle my library in Squirmy", "Start radio in Squirmy",
+"Play <album, playlist, artist or song> on Squirmy", "Shuffle my library in Squirmy",
 "Pause Squirmy", "Next song in Squirmy") and adds "Heart this song in Squirmy". `MusicEntity` names albums,
 artists, playlists, mixes, songs and Liked Songs (ids such as `album:<id>`); its query searches the server and
 suggests what was played lately. Each intent plays where the session plays.

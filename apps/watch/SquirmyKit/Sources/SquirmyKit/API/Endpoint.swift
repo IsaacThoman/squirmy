@@ -181,6 +181,7 @@ extension Endpoint where Response == MixDetail {
   /// A song's Similar songs mix.
   public static func trackMix(_ trackId: String) -> Self { Endpoint("/mixes/track/\(segment(trackId))") }
   public static func albumMix(_ albumId: String) -> Self { Endpoint("/mixes/album/\(segment(albumId))") }
+  public static func artistMix(_ artistId: String) -> Self { Endpoint("/mixes/artist/\(segment(artistId))") }
 }
 
 extension Endpoint where Response == TrackSummary {
@@ -234,12 +235,6 @@ extension Endpoint where Response == PlaybackDescriptor {
       "intent": query.intent?.rawValue,
     ])
   }
-}
-
-extension Endpoint where Response == RadioResponse {
-  public static func radio(preset: RadioPreset) -> Self { Endpoint("POST", "/radio/preset", json: preset) }
-  public static func radio(track trackId: String) -> Self { Endpoint("POST", "/radio/track/\(segment(trackId))") }
-  public static func radio(artist artistId: String) -> Self { Endpoint("POST", "/radio/artist/\(segment(artistId))") }
 }
 
 // MARK: Your music

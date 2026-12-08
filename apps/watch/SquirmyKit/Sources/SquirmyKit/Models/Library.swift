@@ -1,13 +1,13 @@
 import Foundation
 
-/// Mirrors `packages/contracts/src/userdata.ts`, `radio.ts`, `search.ts` and `settings.ts`.
+/// Mirrors `packages/contracts/src/userdata.ts`, `search.ts` and `settings.ts`.
 
 public enum LikeEntityType: String, Codable, Sendable {
-  case track, album, artist
+  case track, album, artist, mix
 }
 
 public enum LibraryPinKind: String, Codable, Sendable {
-  case album, artist, playlist, liked
+  case album, artist, playlist, liked, mix
 }
 
 /// The id Liked Songs is pinned and recorded under.
@@ -113,9 +113,11 @@ public enum LibraryItem: Codable, Sendable, Hashable, Identifiable {
   case album(AlbumSummary, playedAt: String?, pinned: Bool)
   case artist(ArtistSummary, playedAt: String?, pinned: Bool)
   case playlist(PlaylistSummary, playedAt: String?, pinned: Bool)
+  /// A mix the user saved (hearted).
+  case mix(MixSummary, playedAt: String?, pinned: Bool)
   case liked(playedAt: String?, pinned: Bool)
 
-  enum CodingKeys: String, CodingKey { case kind, album, artist, playlist, playedAt, pinned }
+  enum CodingKeys: String, CodingKey { case kind, album, artist, playlist, mix, playedAt, pinned }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -125,6 +127,7 @@ public enum LibraryItem: Codable, Sendable, Hashable, Identifiable {
     case "album": self = .album(try c.decode(AlbumSummary.self, forKey: .album), playedAt: playedAt, pinned: pinned)
     case "artist": self = .artist(try c.decode(ArtistSummary.self, forKey: .artist), playedAt: playedAt, pinned: pinned)
     case "playlist": self = .playlist(try c.decode(PlaylistSummary.self, forKey: .playlist), playedAt: playedAt, pinned: pinned)
+    case "mix": self = .mix(try c.decode(MixSummary.self, forKey: .mix), playedAt: playedAt, pinned: pinned)
     case "liked": self = .liked(playedAt: playedAt, pinned: pinned)
     case let kind: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown library item \(kind)")
     }
@@ -139,6 +142,8 @@ public enum LibraryItem: Codable, Sendable, Hashable, Identifiable {
       try c.encode("artist", forKey: .kind); try c.encode(artist, forKey: .artist); try c.encodeIfPresent(playedAt, forKey: .playedAt); try c.encode(pinned, forKey: .pinned)
     case .playlist(let playlist, let playedAt, let pinned):
       try c.encode("playlist", forKey: .kind); try c.encode(playlist, forKey: .playlist); try c.encodeIfPresent(playedAt, forKey: .playedAt); try c.encode(pinned, forKey: .pinned)
+    case .mix(let mix, let playedAt, let pinned):
+      try c.encode("mix", forKey: .kind); try c.encode(mix, forKey: .mix); try c.encodeIfPresent(playedAt, forKey: .playedAt); try c.encode(pinned, forKey: .pinned)
     case .liked(let playedAt, let pinned):
       try c.encode("liked", forKey: .kind); try c.encodeIfPresent(playedAt, forKey: .playedAt); try c.encode(pinned, forKey: .pinned)
     }
@@ -149,19 +154,20 @@ public enum LibraryItem: Codable, Sendable, Hashable, Identifiable {
     case .album(let album, _, _): "album:\(album.id)"
     case .artist(let artist, _, _): "artist:\(artist.id)"
     case .playlist(let playlist, _, _): "playlist:\(playlist.id)"
+    case .mix(let mix, _, _): "mix:\(mix.id)"
     case .liked: "liked"
     }
   }
 
   public var pinned: Bool {
     switch self {
-    case .album(_, _, let pinned), .artist(_, _, let pinned), .playlist(_, _, let pinned), .liked(_, let pinned): pinned
+    case .album(_, _, let pinned), .artist(_, _, let pinned), .playlist(_, _, let pinned), .mix(_, _, let pinned), .liked(_, let pinned): pinned
     }
   }
 
   public var playedAt: String? {
     switch self {
-    case .album(_, let playedAt, _), .artist(_, let playedAt, _), .playlist(_, let playedAt, _), .liked(let playedAt, _): playedAt
+    case .album(_, let playedAt, _), .artist(_, let playedAt, _), .playlist(_, let playedAt, _), .mix(_, let playedAt, _), .liked(let playedAt, _): playedAt
     }
   }
 
@@ -171,6 +177,7 @@ public enum LibraryItem: Codable, Sendable, Hashable, Identifiable {
     case .album(let album, _, _): (.album, album.id)
     case .artist(let artist, _, _): (.artist, artist.id)
     case .playlist(let playlist, _, _): (.playlist, playlist.id)
+    case .mix(let mix, _, _): (.mix, mix.id)
     case .liked: (.liked, likedSongsId)
     }
   }
@@ -189,9 +196,12 @@ public struct MixSummary: Codable, Sendable, Hashable, Identifiable {
   public var trackCount: Int
   public var durationMs: Int
   public var generatedAt: String?
+  /// What a Similar songs mix was made from; nil for Home's mixes.
   public var seed: MixSeed?
+  /// The heart: the viewer saved the mix to their library.
+  public var liked: Bool
 
-  public init(id: String, name: String, description: String = "", artworks: [Artwork] = [], trackCount: Int = 0, durationMs: Int = 0, generatedAt: String? = nil, seed: MixSeed? = nil) {
+  public init(id: String, name: String, description: String = "", artworks: [Artwork] = [], trackCount: Int = 0, durationMs: Int = 0, generatedAt: String? = nil, seed: MixSeed? = nil, liked: Bool = false) {
     self.id = id
     self.name = name
     self.description = description
@@ -200,9 +210,10 @@ public struct MixSummary: Codable, Sendable, Hashable, Identifiable {
     self.durationMs = durationMs
     self.generatedAt = generatedAt
     self.seed = seed
+    self.liked = liked
   }
 
-  enum CodingKeys: String, CodingKey { case id, name, description, artworks, trackCount, durationMs, generatedAt, seed }
+  enum CodingKeys: String, CodingKey { case id, name, description, artworks, trackCount, durationMs, generatedAt, seed, liked }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -214,6 +225,7 @@ public struct MixSummary: Codable, Sendable, Hashable, Identifiable {
     durationMs = try c.decodeIfPresent(Int.self, forKey: .durationMs) ?? 0
     generatedAt = try c.decodeIfPresent(String.self, forKey: .generatedAt)
     seed = try? c.decodeIfPresent(MixSeed.self, forKey: .seed)
+    liked = try c.decodeIfPresent(Bool.self, forKey: .liked) ?? false
   }
 }
 
@@ -242,83 +254,14 @@ public struct MixDetail: Codable, Sendable, Hashable, Identifiable {
   }
 }
 
-/// A radio station preset (`RadioPreset`).
-public enum RadioPreset: Codable, Sendable, Hashable {
-  case mood(String)
-  case decade(Int)
-  case deepCuts
-  case unknown(String)
-
-  enum CodingKeys: String, CodingKey { case type, mood, decade }
-
-  public init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    switch try c.decode(String.self, forKey: .type) {
-    case "mood": self = .mood(try c.decode(String.self, forKey: .mood))
-    case "decade": self = .decade(try c.decode(Int.self, forKey: .decade))
-    case "deep-cuts": self = .deepCuts
-    case let type: self = .unknown(type)
-    }
-  }
-
-  public func encode(to encoder: Encoder) throws {
-    var c = encoder.container(keyedBy: CodingKeys.self)
-    switch self {
-    case .mood(let mood): try c.encode("mood", forKey: .type); try c.encode(mood, forKey: .mood)
-    case .decade(let decade): try c.encode("decade", forKey: .type); try c.encode(decade, forKey: .decade)
-    case .deepCuts: try c.encode("deep-cuts", forKey: .type)
-    case .unknown(let type): try c.encode(type, forKey: .type)
-    }
-  }
-
-  /// The moods the server offers (`radioMoods`), in its order.
-  public static let moods: [(id: String, title: String)] = [
-    ("chill", "Chill"), ("focus", "Focus"), ("energetic", "Energetic"), ("late_night", "Late night"), ("upbeat", "Upbeat"),
-  ]
-
-  public var title: String {
-    switch self {
-    case .mood(let mood): Self.moods.first { $0.id == mood }?.title ?? mood.capitalized
-    case .decade(let decade): "\(decade)s"
-    case .deepCuts: "Deep cuts"
-    case .unknown: "Station"
-    }
-  }
-}
-
-public struct StationSummary: Codable, Sendable, Hashable, Identifiable {
-  public var id: String
-  public var title: String
-  public var preset: RadioPreset
-  public var startTrackId: String
-  public var artwork: Artwork?
-}
-
-public struct RadioSummary: Codable, Sendable, Hashable, Identifiable {
-  public var seed: String
-  public var id: String
-  public var title: String
-  public var subtitle: String?
-  public var albumId: String?
-  public var artwork: Artwork?
-}
-
-/// `POST /radio/...`: the context to play with and the tracks.
-public struct RadioResponse: Codable, Sendable, Hashable {
-  public var context: PlaybackContext
-  public var tracks: [QueueSeed]
-}
-
 public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
   case album(AlbumSummary)
   case artist(ArtistSummary)
   case playlist(PlaylistSummary)
   case liked
   case mix(MixSummary)
-  case radio(RadioSummary)
-  case station(StationSummary)
 
-  enum CodingKeys: String, CodingKey { case kind, album, artist, playlist, mix, radio, station }
+  enum CodingKeys: String, CodingKey { case kind, album, artist, playlist, mix }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -328,8 +271,6 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
     case "playlist": self = .playlist(try c.decode(PlaylistSummary.self, forKey: .playlist))
     case "liked": self = .liked
     case "mix": self = .mix(try c.decode(MixSummary.self, forKey: .mix))
-    case "radio": self = .radio(try c.decode(RadioSummary.self, forKey: .radio))
-    case "station": self = .station(try c.decode(StationSummary.self, forKey: .station))
     case let kind: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown home item \(kind)")
     }
   }
@@ -342,8 +283,6 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
     case .playlist(let value): try c.encode("playlist", forKey: .kind); try c.encode(value, forKey: .playlist)
     case .liked: try c.encode("liked", forKey: .kind)
     case .mix(let value): try c.encode("mix", forKey: .kind); try c.encode(value, forKey: .mix)
-    case .radio(let value): try c.encode("radio", forKey: .kind); try c.encode(value, forKey: .radio)
-    case .station(let value): try c.encode("station", forKey: .kind); try c.encode(value, forKey: .station)
     }
   }
 
@@ -354,8 +293,6 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
     case .playlist(let value): "playlist:\(value.id)"
     case .liked: "liked"
     case .mix(let value): "mix:\(value.id)"
-    case .radio(let value): "radio:\(value.seed):\(value.id)"
-    case .station(let value): "station:\(value.id)"
     }
   }
 
@@ -367,8 +304,6 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
     case .playlist(let value): value.artworks.first
     case .liked: nil
     case .mix(let value): value.artworks.first
-    case .radio(let value): value.artwork
-    case .station(let value): value.artwork
     }
   }
 
@@ -379,8 +314,6 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
     case .playlist(let value): value.name
     case .liked: "Liked Songs"
     case .mix(let value): value.name
-    case .radio(let value): value.title
-    case .station(let value): value.title
     }
   }
 
@@ -391,8 +324,6 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
     case .playlist(let value): value.ownerName.isEmpty ? "Playlist" : value.ownerName
     case .liked: "Playlist"
     case .mix(let value): value.description.isEmpty ? "Mix" : value.description
-    case .radio(let value): value.subtitle ?? "Radio"
-    case .station: "Station"
     }
   }
 }
@@ -401,13 +332,13 @@ public enum HomeItem: Codable, Sendable, Hashable, Identifiable {
 public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
   case albums(id: String, title: String, albums: [AlbumSummary])
   case artists(id: String, title: String, artists: [ArtistSummary])
-  case tracks(id: String, title: String, tracks: [TrackSummary])
+  /// `mix`: the saveable mix whose songs the rail shows (Most played, Rediscover); they play from it.
+  case tracks(id: String, title: String, tracks: [TrackSummary], mix: MixSummary?)
   case playlists(id: String, title: String, playlists: [PlaylistSummary])
-  case stations(id: String, title: String, stations: [StationSummary])
   case items(id: String, title: String, items: [HomeItem])
   case unknown(id: String, title: String)
 
-  enum CodingKeys: String, CodingKey { case kind, id, title, albums, artists, tracks, playlists, stations, items }
+  enum CodingKeys: String, CodingKey { case kind, id, title, albums, artists, tracks, playlists, items, mix }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -416,9 +347,10 @@ public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
     switch try c.decodeIfPresent(String.self, forKey: .kind) ?? "" {
     case "albums": self = .albums(id: id, title: title, albums: try c.decode(Lossy<AlbumSummary>.self, forKey: .albums).wrappedValue)
     case "artists": self = .artists(id: id, title: title, artists: try c.decode(Lossy<ArtistSummary>.self, forKey: .artists).wrappedValue)
-    case "tracks": self = .tracks(id: id, title: title, tracks: try c.decode(Lossy<TrackSummary>.self, forKey: .tracks).wrappedValue)
+    case "tracks":
+      let mix = try? c.decodeIfPresent(MixSummary.self, forKey: .mix)
+      self = .tracks(id: id, title: title, tracks: try c.decode(Lossy<TrackSummary>.self, forKey: .tracks).wrappedValue, mix: mix ?? nil)
     case "playlists": self = .playlists(id: id, title: title, playlists: try c.decode(Lossy<PlaylistSummary>.self, forKey: .playlists).wrappedValue)
-    case "stations": self = .stations(id: id, title: title, stations: try c.decode(Lossy<StationSummary>.self, forKey: .stations).wrappedValue)
     case "items": self = .items(id: id, title: title, items: try c.decode(Lossy<HomeItem>.self, forKey: .items).wrappedValue)
     default: self = .unknown(id: id, title: title)
     }
@@ -431,9 +363,8 @@ public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
     switch self {
     case .albums(_, _, let value): try c.encode("albums", forKey: .kind); try c.encode(value, forKey: .albums)
     case .artists(_, _, let value): try c.encode("artists", forKey: .kind); try c.encode(value, forKey: .artists)
-    case .tracks(_, _, let value): try c.encode("tracks", forKey: .kind); try c.encode(value, forKey: .tracks)
+    case .tracks(_, _, let value, let mix): try c.encode("tracks", forKey: .kind); try c.encode(value, forKey: .tracks); try c.encodeIfPresent(mix, forKey: .mix)
     case .playlists(_, _, let value): try c.encode("playlists", forKey: .kind); try c.encode(value, forKey: .playlists)
-    case .stations(_, _, let value): try c.encode("stations", forKey: .kind); try c.encode(value, forKey: .stations)
     case .items(_, _, let value): try c.encode("items", forKey: .kind); try c.encode(value, forKey: .items)
     case .unknown: try c.encode("unknown", forKey: .kind)
     }
@@ -441,13 +372,13 @@ public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
 
   public var id: String {
     switch self {
-    case .albums(let id, _, _), .artists(let id, _, _), .tracks(let id, _, _), .playlists(let id, _, _), .stations(let id, _, _), .items(let id, _, _), .unknown(let id, _): id
+    case .albums(let id, _, _), .artists(let id, _, _), .tracks(let id, _, _, _), .playlists(let id, _, _), .items(let id, _, _), .unknown(let id, _): id
     }
   }
 
   public var title: String {
     switch self {
-    case .albums(_, let title, _), .artists(_, let title, _), .tracks(_, let title, _), .playlists(_, let title, _), .stations(_, let title, _), .items(_, let title, _), .unknown(_, let title): title
+    case .albums(_, let title, _), .artists(_, let title, _), .tracks(_, let title, _, _), .playlists(_, let title, _), .items(_, let title, _), .unknown(_, let title): title
     }
   }
 
@@ -457,7 +388,6 @@ public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
     case .albums(_, _, let value): value.map(HomeItem.album)
     case .artists(_, _, let value): value.map(HomeItem.artist)
     case .playlists(_, _, let value): value.map(HomeItem.playlist)
-    case .stations(_, _, let value): value.map(HomeItem.station)
     case .items(_, _, let value): value
     case .tracks, .unknown: []
     }
@@ -465,7 +395,7 @@ public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
 
   public var isEmpty: Bool {
     switch self {
-    case .tracks(_, _, let tracks): tracks.isEmpty
+    case .tracks(_, _, let tracks, _): tracks.isEmpty
     case .unknown: true
     default: cards.isEmpty
     }

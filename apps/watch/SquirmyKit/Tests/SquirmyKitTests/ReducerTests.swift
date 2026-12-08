@@ -345,6 +345,8 @@ struct ReduceSessionTests {
       session = run(session, .setAutoplayQueue(seeds(50, 51)))
       session = run(session, .trackEnded(entryId: session.current!.id))
       #expect(currentTrack(session) == 50)
+      // A suggestion keeps its mark as it plays, so a player says it plays from Autoplay.
+      #expect(session.current?.autoplay == true)
       #expect(trackNumbers(session.autoplayQueue) == [51])
       let off = run(run(playing(1), .setAutoplayQueue(seeds(50))), .setAutoplay(false))
       #expect(currentTrack(run(off, .next)) == 1)

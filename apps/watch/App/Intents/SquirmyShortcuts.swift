@@ -35,16 +35,6 @@ struct SquirmyShortcuts: AppShortcutsProvider {
       systemImageName: "shuffle"
     )
     AppShortcut(
-      intent: StartRadioIntent(),
-      phrases: [
-        "Start radio in \(.applicationName)",
-        "Start a radio from this song in \(.applicationName)",
-        "Play more like this in \(.applicationName)",
-      ],
-      shortTitle: "Start Radio",
-      systemImageName: "dot.radiowaves.left.and.right"
-    )
-    AppShortcut(
       intent: HeartSongIntent(),
       phrases: [
         "Heart this song in \(.applicationName)",

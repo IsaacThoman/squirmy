@@ -72,6 +72,7 @@ struct MusicEntity: AppEntity {
     case .album(let album, _, _): self.init(album)
     case .artist(let artist, _, _): self.init(artist)
     case .playlist(let playlist, _, _): self.init(playlist)
+    case .mix(let mix, _, _): self.init(mix)
     case .liked: self = .liked
     }
   }

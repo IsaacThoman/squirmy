@@ -63,7 +63,6 @@ struct RouteDestination: View {
   var body: some View {
     switch route {
     case .home: HomeView()
-    case .radio: RadioView()
     case .library: LibraryView()
     case .search(let query): SearchView(initialQuery: query)
     case .downloads: DownloadsView()

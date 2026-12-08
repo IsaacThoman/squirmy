@@ -140,7 +140,7 @@ final class PlayerSystemUITests: XCTestCase {
     XCTAssertTrue(waitUntil(10) { app.buttons["menu-more"].exists }, "no More")
     let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'menu-'")).allElementsBoundByIndex.map(\.identifier)
     XCTAssertLessThanOrEqual(first.count, 9, "\(first)")
-    for rare in ["menu-queue", "menu-share", "menu-block", "menu-similar", "menu-radio"] {
+    for rare in ["menu-queue", "menu-share", "menu-block", "menu-similar"] {
       XCTAssertFalse(first.contains(rare), "\(rare) on the first screen: \(first)")
     }
     XCTAssertTrue(app.openMenuMore(), "More did not open")

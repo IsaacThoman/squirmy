@@ -60,6 +60,7 @@ public func signalReport(entryId: String, descriptor: PlaybackDescriptor, mode: 
     delivery: .init(
       profile: descriptor.profile, transcoded: descriptor.transcoded, codec: descriptor.codec, lossless: descriptor.lossless,
       bitrate: descriptor.bitrate, sampleRate: descriptor.sampleRate, bitDepth: descriptor.bitDepth,
+      channels: descriptor.transcoded ? (descriptor.source.channels == 1 ? 1 : 2) : descriptor.source.channels,
       reason: descriptor.transcoded ? descriptor.transcodeReason : nil, local: local
     ),
     normalization: .init(mode: mode, applied: applied, gainDb: applied != nil ? tenths(20 * log10(gain.gain)) : nil, targetLufs: applied != nil ? targetLufs : nil),

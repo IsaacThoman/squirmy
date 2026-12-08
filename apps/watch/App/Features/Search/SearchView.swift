@@ -206,13 +206,13 @@ private struct SearchHome: View {
 }
 
 extension LibraryItem {
-  /// The library item as a Search result (Liked Songs is not one).
+  /// The library item as a Search result (a saved mix and Liked Songs are not one).
   var searchResult: SearchResult? {
     switch self {
     case .album(let album, _, _): .album(album)
     case .artist(let artist, _, _): .artist(artist)
     case .playlist(let playlist, _, _): .playlist(playlist)
-    case .liked: nil
+    case .mix, .liked: nil
     }
   }
 }

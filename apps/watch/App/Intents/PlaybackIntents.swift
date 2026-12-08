@@ -74,22 +74,6 @@ struct ShuffleLibraryIntent: AudioPlaybackIntent {
   }
 }
 
-struct StartRadioIntent: AudioPlaybackIntent {
-  static let title: LocalizedStringResource = "Start Radio"
-  static let description = IntentDescription("Starts a radio of music like the song playing in Squirmy.")
-
-  @MainActor
-  func perform() async throws -> some IntentResult & ProvidesDialog {
-    let app = try IntentHost.model()
-    try await app.readyForIntent()
-    await app.confirmedForIntent()
-    guard let song = app.intentCurrentSong else { throw SquirmyIntentError.nothingPlaying }
-    await app.startRadio(.track(song.id))
-    await app.settleIntent()
-    return .result(dialog: song.title.map { "Starting a radio like \($0)." } ?? "Starting a radio like this song.")
-  }
-}
-
 struct PauseIntent: AudioPlaybackIntent {
   static let title: LocalizedStringResource = "Pause"
   static let description = IntentDescription("Pauses what Squirmy plays, on whichever device is playing.")
@@ -153,7 +137,7 @@ struct HeartSongIntent: AppIntent {
 }
 
 extension AppModel {
-  /// Plays an item Siri named: an album, a playlist, a mix, an artist's top songs (or radio), a song, or Liked Songs.
+  /// Plays an item Siri named: an album, a playlist, a mix, an artist's top songs, a song, or Liked Songs.
   func playForIntent(_ item: MusicEntity, shuffle: Bool) async throws {
     guard let kind = item.kind else { throw SquirmyIntentError.notFound }
     let id = item.itemId ?? ""
@@ -174,10 +158,6 @@ extension AppModel {
       played = play(mix.tracks, context: .mix(mix.summary), shuffle: shuffle)
     case .artist:
       let artist = try await intentFetch(.artist(id))
-      if artist.topTracks.isEmpty && artist.radio {
-        await startRadio(.artist(id))
-        return
-      }
       played = play(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle)
     case .song:
       let song = try await intentFetch(.track(id))

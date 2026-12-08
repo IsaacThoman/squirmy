@@ -274,6 +274,7 @@ public func cachePrefixes(forEntity entity: String, id: String) -> [String] {
   case "album": return ["/albums/\(segment(id))"]
   case "artist": return ["/artists/\(segment(id))"]
   case "playlist": return ["/playlists/\(segment(id))"]
+  case "mix": return ["/mixes/\(segment(id))"]
   default: return []
   }
 }

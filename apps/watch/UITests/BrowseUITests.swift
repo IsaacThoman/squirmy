@@ -136,6 +136,19 @@ final class BrowseUITests: XCTestCase {
     XCTAssertTrue(mixTitle.waitForExistence(timeout: 10), "the mix's page is not Similar to …")
   }
 
+  /// An artist's page offers Similar songs beside Shuffle and the heart: the server's mix of songs like theirs.
+  @MainActor func testOpensAnArtistsSimilarSongs() throws {
+    let server = try XCTUnwrap(TestServer.configured, "no server")
+    let artist = try server.artistId(named: environment["SQUIRMY_SHOTS_ARTIST"] ?? "Neon Harbor")
+    let app = try signedIn(route: "artist/\(artist)", page: 1)
+    let similar = app.buttons["similar"]
+    XCTAssertTrue(find(app, similar, turns: 12), "no Similar songs on the artist's page")
+    similar.tap()
+    let title = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Similar to'")).firstMatch
+    XCTAssertTrue(title.waitForExistence(timeout: 30), "the artist's mix did not open")
+    XCTAssertTrue(app.buttons["playAlbum"].waitForExistence(timeout: 10), "the mix has nothing to play")
+  }
+
   /// At accessibility text sizes a long title is never cut: a list's goes into the list, and an
   /// album's page stacks the whole name under the cover.
   @MainActor func testKeepsTitlesWholeAtAccessibilitySizes() throws {
@@ -300,7 +313,7 @@ final class BrowseUITests: XCTestCase {
     let prefix = environment["SQUIRMY_SHOTS_PREFIX"].map { "\($0)-" } ?? ""
     let server = try XCTUnwrap(TestServer.configured, "no server")
     let routes = try environment["SQUIRMY_SHOTS_ROUTES"].map { $0.split(separator: ",").map(String.init) } ?? [
-      "home", "radio", "library", "playlists", "artists", "albums", "songs", "search/\(environment["SQUIRMY_SEARCH"] ?? "Pale")",
+      "home", "library", "playlists", "artists", "albums", "songs", "search/\(environment["SQUIRMY_SEARCH"] ?? "Pale")",
       "downloads", "liked", "album/\(downloadAlbum())", "artist/\(server.artistId(named: environment["SQUIRMY_SHOTS_ARTIST"] ?? "Neon Harbor"))",
     ]
     for route in routes {

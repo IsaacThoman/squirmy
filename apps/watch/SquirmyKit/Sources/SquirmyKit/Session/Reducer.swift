@@ -357,7 +357,11 @@ private func apply(_ s: Session, _ command: AnySessionCommand, _ context: Reduce
     case .setAutoplayQueue(let tracks):
       if tracks.isEmpty && s.autoplayQueue.isEmpty { return s }
       var next = s
-      next.autoplayQueue = tracks.prefix(queueLimit).map { toEntry($0, context.nextId()) }
+      next.autoplayQueue = tracks.prefix(queueLimit).map {
+        var entry = toEntry($0, context.nextId())
+        entry.autoplay = true
+        return entry
+      }
       return next
     case .deviceLost(let deviceId):
       guard s.activeDeviceId == deviceId else { return s }
