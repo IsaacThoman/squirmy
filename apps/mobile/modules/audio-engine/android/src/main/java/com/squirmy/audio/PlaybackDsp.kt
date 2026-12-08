@@ -80,7 +80,10 @@ internal class PlaybackDsp : BaseAudioProcessor() {
     output.flip()
   }
 
+  // Media3's pipeline says the stream ended on each pass while the processor before this one has
+  // ended: the lookahead's tail goes out the first time only, or the drain never ends.
   override fun onQueueEndOfStream() {
+    if (limiter.pendingFrames == 0) return
     val output = replaceOutputBuffer(limiter.pendingFrames * inputAudioFormat.bytesPerFrame)
     limiter.flushTo(output)
     output.flip()
@@ -239,8 +242,11 @@ internal class PeakLimiter(rate: Int, private val channels: Int) {
     }
   }
 
+  /** Writes the frames still in the lookahead; after it none are pending. */
   fun flushTo(output: ByteBuffer) {
+    if (seen == 0L) return
     frame.fill(0.0)
     repeat(delay) { push(output) }
+    seen = 0
   }
 }
