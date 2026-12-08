@@ -1,9 +1,10 @@
 import { createContext, memo, use, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { LinearGradient } from 'expo-linear-gradient';
 import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, {
   measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
-  useScrollOffset, useSharedValue, withSpring, withTiming, ZoomIn, ZoomOut, type SharedValue,
+  FadeIn, FadeOut, useScrollOffset, useSharedValue, withSpring, withTiming, ZoomIn, ZoomOut, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -179,6 +180,9 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   // In dark, the toggles that are off are tonal containers on the backdrop where they sit (light keeps the scheme's pale ones).
   const { dark } = useM3Scheme();
   const toggleOff = dark && backdrop ? tonalOn(backdropColorAt(backdrop, (pageTop + heights.toggles / 2) / screenHeight)) : undefined;
+  // Under "Back to Up next", the rows fade into the backdrop's colour where the button floats.
+  const backColor = backdrop ? backdropColorAt(backdrop, (pageTop + viewport - backSlotHeight / 2) / screenHeight) : colors.surface;
+  const backScrim = useMemo(() => [withAlpha(backColor, 0), withAlpha(backColor, 0.92), backColor] as const, [backColor]);
   // Room under the last item for Up next to reach the top of the list, and at least for the last
   // row to scroll fully clear of the fade at the list's bottom edge.
   const footer = Math.max(gutter + listFade, viewport - (listEnd - homeOffset));
@@ -407,11 +411,16 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       {pinnable.map(pin => <PinnedHeading key={pin.key} from={pin.offset} until={pin.until} height={heights.heading} scroll={scroll}
         color={pinColor} title={pin.title} action={pin.action} onAction={onHeadingAction} />)}
     </View> : null}
-    {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page.
-        It scales in and out, as a FAB does: Android does not fade an elevated view's shadow with
+    {/* A small extended FAB, raised off the page, floating over the list's foot on a scrim in the
+        backdrop's colour, so no row or heading shows half-faded under or beside it. The FAB
+        scales in and out, as a FAB does: Android does not fade an elevated view's shadow with
         its parent, so a fade left an empty shadowed pill over the queue for a frame or two. */}
-    {zone === 'history' && <Animated.View entering={ZoomIn.duration(motion.duration.short4)} exiting={ZoomOut.duration(motion.duration.short4)}
-      style={styles.backSlot}>
+    {zone === 'history' && <Animated.View pointerEvents="none" entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short4)}
+      style={[styles.backScrim, { height: backSlotHeight + backScrimFade }]}>
+      <LinearGradient style={StyleSheet.absoluteFill} colors={backScrim} locations={[0, backScrimFade / (backSlotHeight + backScrimFade), 1]} />
+    </Animated.View>}
+    {zone === 'history' && <Animated.View pointerEvents="box-none" entering={ZoomIn.duration(motion.duration.short4)} exiting={ZoomOut.duration(motion.duration.short4)}
+      style={[styles.backSlot, { height: backSlotHeight }]}>
       <Fab icon="arrow.down" label="Back to Up next" color="secondaryContainer" onPress={() => scrollHome(true)} />
     </Animated.View>}
     <Dialog
@@ -433,6 +442,9 @@ const visiblePosition = { minIndexForVisible: 0 };
 const settleFrames = 120;
 /** How far over the list's bottom edge its rows fade out. */
 const listFade = 32;
+/** "Back to Up next"'s room at the list's foot (a 56 dp FAB with space around it), and the scrim's fade above it. */
+const backSlotHeight = 76;
+const backScrimFade = 40;
 /** How much a held row grows as it lifts. */
 const liftScale = 1.03;
 
@@ -859,7 +871,8 @@ const styles = StyleSheet.create({
   headingWithAction: { paddingRight: 4 },
   pinSlot: { position: 'absolute', left: 0, right: 0, overflow: 'hidden' },
   pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
-  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingTop: 8, paddingBottom: 12 },
+  backSlot: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', justifyContent: 'center', alignItems: 'center' },
+  backScrim: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },
   autoplayHeading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingTop: 12, paddingHorizontal: gutter },

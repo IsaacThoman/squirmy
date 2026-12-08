@@ -129,6 +129,7 @@ function InFront({ children }: PropsWithChildren) {
   const queryClient = useQueryClient();
   const route = useRoute();
   const front = useNavigationState(state => isFront(state, route.key));
+  const root = useNavigationState(state => state.routes[0]?.key === route.key);
   const { visible } = use(TabContext);
   const shown = front && visible;
   const [screenShown] = useState(() => createScreenShown(shown));
@@ -143,7 +144,7 @@ function InFront({ children }: PropsWithChildren) {
   const onAppearStart = useCallback((listener: () => void) => navigation.addListener('transitionStart', event => {
     if (!event.data?.closing) listener();
   }), [navigation]);
-  useChromeFront(route.key, shown, visible, onAppearStart);
+  useChromeFront(route.key, shown, visible, onAppearStart, root);
   return <ScreenKeyContext value={route.key}><ScreenShownContext value={screenShown}>{children}</ScreenShownContext></ScreenKeyContext>;
 }
 

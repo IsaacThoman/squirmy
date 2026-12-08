@@ -2,7 +2,7 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { artworkSeed, contrast, schemeFromSeed } from '../material/scheme';
-import { backdropColorAt, coverBackdrop, glowBand } from './backdrop';
+import { backdropColorAt, coverBackdrop, glowBand, lightGlowBand } from './backdrop';
 
 /** A ThumbHash of a cover red at the top and blue at the bottom. */
 function stripedCover(): string {
@@ -87,7 +87,7 @@ describe('coverBackdrop', () => {
     for (const thumbhash of covers) {
       for (const dark of [false, true]) {
         const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, dark, 'content');
-        const backdrop = coverBackdrop({ thumbhash }, scheme, dark);
+        const backdrop = coverBackdrop({ thumbhash }, scheme, dark, { glows: 'art' });
         const glow = backdrop.glow!;
         expect(glow.uri.startsWith('data:image/png')).toBe(true);
         let lit = 0;
@@ -120,6 +120,40 @@ describe('coverBackdrop', () => {
     }
     expect(glowBand.top).toBeGreaterThan(0.2);
     expect(glowBand.bottom).toBeLessThan(0.7);
+  });
+
+  it('lights light mode behind the title and transport too, readable, in the page\'s hue', () => {
+    const covers = ['MugFDwZKOqhbmXZghphopkhr90M5OngA', 'SvgFFwALlma/dWeed7ZYiHZmxvJr00AK', 'kDcKJwgnh4iKhYiAikenh4iIeKAYZ4sA',
+      'ZygSLwqGeod/iHeVZqhod4d4p/UYPI4A', 'i9YFFwIHh3iIiIeBeYaIh2eHdo/4+IcP'];
+    const channels = (hex: string) => [16, 8, 0].map(shift => (parseInt(hex.slice(1, 7), 16) >> shift) & 255);
+    const hex = (rgb: number[]) => `#${rgb.map(c => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
+    for (const thumbhash of covers) {
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, false, 'content');
+      const glow = coverBackdrop({ thumbhash }, scheme, false).glow!;
+      const backdrop = coverBackdrop({ thumbhash }, scheme, false);
+      expect(glow.top).toBe(lightGlowBand.top);
+      expect(glow.bottom).toBe(lightGlowBand.bottom);
+      let behindTransport = 0;
+      for (let y = 0; y < glow.h; y++) {
+        const v = glow.top + (glow.bottom - glow.top) * (y / (glow.h - 1));
+        const under = channels(backdropColorAt(backdrop, v));
+        for (let x = 0; x < glow.w; x++) {
+          const at = (y * glow.w + x) * 4;
+          const alpha = glow.rgba[at + 3]! / 255;
+          if (y === 0 || y === glow.h - 1) expect(alpha).toBe(0);
+          const shown = hex(under.map((c, i) => c + (glow.rgba[at + i]! - c) * alpha));
+          expect(contrast(scheme.onSurface, shown)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(scheme.onSurfaceVariant, shown)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(scheme.primary, shown)).toBeGreaterThanOrEqual(3);
+          if (v > 0.68 && v < 0.88 && x > 4 && x < 11 && alpha > 0.5) behindTransport++;
+        }
+      }
+      // A glow behind the transport, not a flat page under it.
+      expect(behindTransport).toBeGreaterThan(10);
+    }
+    // Dark keeps its one glow behind the artwork.
+    const dark = schemeFromSeed('#C0392B', true, 'content');
+    expect(coverBackdrop({ thumbhash: covers[0] }, dark, true).glow!.bottom).toBe(glowBand.bottom);
   });
 
   it('leaves the queue its flat field', () => {
