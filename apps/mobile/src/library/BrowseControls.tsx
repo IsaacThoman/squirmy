@@ -269,15 +269,17 @@ function GenreCard({ href, onPress, ...card }: GenreCardProps) {
  */
 function GenreButton({ title, width, cover, artwork, dim, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
   const { dark } = useM3Scheme();
-  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark);
+  // Offline, the card's colour greys and its cover fades, at the same tone, so the white name on
+  // it keeps its contrast rather than fading with the card.
+  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark, dim);
   // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
   const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
-    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }} needsOffscreenAlphaCompositing={dim}
-    style={[styles.genre, dim && styles.dim, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
+    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }}
+    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
     {({ pressed }) => <ZoomSource radius={shape.large} style={[styles.genreFill, { backgroundColor: fill }]}>
       <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-        <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
+        <View pointerEvents="none" style={[styles.genreCover, dim && styles.dim]}>{cover}</View>
         <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
       </Animated.View>
     </ZoomSource>}
