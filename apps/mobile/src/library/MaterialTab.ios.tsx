@@ -45,6 +45,8 @@ export function tabBarEnd(_actions: number, _account: boolean): number {
 
 export const FilterChips: typeof Material.FilterChips = () => null;
 
+export const ScopeChip: typeof Material.ScopeChip = () => null;
+
 export function SearchViewHeader(_props: {
   title: string; value: string; onChangeText: (text: string) => void; placeholder: string; active: boolean;
   onActiveChange: (active: boolean) => void; scrollY: SharedValue<number> | undefined; inputRef?: Ref<SearchHandle>;

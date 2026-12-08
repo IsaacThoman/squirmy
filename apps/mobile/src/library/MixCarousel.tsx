@@ -99,7 +99,7 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
       <ZoomLink href={item.href} preview={item.preview}>
         <Pressable accessibilityRole="button" accessibilityLabel={label} onLongPress={open} unstable_pressDelay={listPressDelay}
           android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 1.6), foreground: true }}
-          style={item.dim ? styles.dimItem : styles.item}>
+          style={item.dim ? styles.dimItem : styles.item} needsOffscreenAlphaCompositing={item.dim}>
           <CollectionCover item={item} size={large} radius={0} />
           <LinearGradient pointerEvents="none" colors={scrim} locations={scrimStops} style={styles.scrim} />
           <Animated.View pointerEvents="none" style={[styles.label, labelStyle]}>
