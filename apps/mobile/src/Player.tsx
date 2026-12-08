@@ -52,7 +52,7 @@ import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
   useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, useShownPageColors, withAlpha,
 } from './material';
-import { BackdropContext, backdropColorAt, coverBackdrop, type Backdrop as BackdropColors } from './player/backdrop';
+import { BackdropContext, backdropColorAt, coverBackdrop, queueChroma, type Backdrop as BackdropColors } from './player/backdrop';
 import { SystemBack } from './systemBack';
 import { Icon } from './ui';
 import { useColors } from './theme';
@@ -164,6 +164,8 @@ function NowPlaying() {
   useShowPlayerScheme(artwork, usePlayerShown());
   const { dark } = useM3Scheme();
   const backdrop = useMemo(() => coverBackdrop(artwork, pageColors, dark), [artwork, pageColors, dark]);
+  // The queue in dark sits on a quieter field, faded to as it opens, so its covers carry the colour.
+  const queueBackdrop = useMemo(() => dark ? coverBackdrop(artwork, pageColors, dark, { chroma: queueChroma }) : backdrop, [artwork, pageColors, dark, backdrop]);
   const detail = useSharedValue(0);
   const trackDrag = useSharedValue(0);
   // Where the title and artist sit on the page (with the artwork, and compact with the lyrics or
@@ -372,6 +374,7 @@ function NowPlaying() {
       (motion.bubble.value ? interpolate(progress(motion).lead, [0.72, 0.95], [0, 1], clamp) : 1),
   }));
   const controlsHidden = page === 'lyrics' && lyricsHideControls;
+  const shownBackdrop = page === 'queue' ? queueBackdrop : backdrop;
   // The lyrics and the queue swap with the artwork by Material's fade through: the page going
   // fades out quickly, then the one coming fades in as it grows from 92 %.
   const lyricsStyle = useAnimatedStyle(() => fadeThrough(page === 'lyrics'));
@@ -443,9 +446,9 @@ function NowPlaying() {
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
           {/* Everything on the page takes the cover's scheme; the mini-player growing out of it keeps the app's. */}
-          <ContentScheme artwork={artwork}><BackdropContext value={backdrop}>
+          <ContentScheme artwork={artwork}><BackdropContext value={shownBackdrop}>
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
-              <Backdrop backdrop={backdrop} />
+              <Backdrop backdrop={shownBackdrop} />
             </Animated.View>
             <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
               <GestureDetector gesture={topBarDismiss}>
