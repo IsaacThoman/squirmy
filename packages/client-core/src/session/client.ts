@@ -13,6 +13,8 @@ import {
   type PlaybackDescriptor,
   type QueueEntry,
   SessionCommand,
+  type SessionHandoffPrepare,
+  type SessionHello,
   type SessionHelloAck,
   type SessionMoveAck,
   type SessionQueue,
@@ -405,9 +407,12 @@ export class SessionClient {
   private unloaded: { entryId: string; anchorAt: number; anchorMs: number; startMs: number } | null = null
   /** The entry whose descriptor the server refused; not loaded again until play or a seek. */
   private refusedEntryId: string | null = null
+  /** The entry whose load error callback is running. */
+  private failedLoadEntryId: string | null = null
   private preloadTarget: string | null = null
   /** The entry `prepareTakeover` buffered while another device played. */
   private takeover: string | null = null
+  private preparation: SessionHandoffPrepare | null = null
   private preloadTrackId: string | null = null
   /** Bumped each time the preload is aimed; a resolve begun for an earlier aim is dropped. */
   private preloadToken = 0
@@ -477,6 +482,10 @@ export class SessionClient {
     this.cleanup.push(
       transport.onConnectionChange(connected => (connected ? this.connect() : this.disconnected())),
       transport.on('session:state', update => this.onState(update)),
+      transport.on('session:handoffPrepare', request => void this.prepareHandoff(request)),
+      transport.on('session:handoffEnd', ({ id }) => {
+        if (this.preparation?.id === id) this.stopEngine()
+      }),
       transport.on('session:queue', update => this.onQueue(update)),
       transport.on('session:queueOps', update => this.onQueueOps(update)),
       transport.on('session:moved', update => {
@@ -542,6 +551,12 @@ export class SessionClient {
     // The same for what only a jam's host may do, while this user follows someone's jam.
     if (followsJam(this.local) && !this.memberMay(parsed)) return null
     const commandId = this.newCommandId()
+    if (this.failedLoadEntryId && this.connection === 'online' && (parsed.type === 'pause' || parsed.type === 'next')) {
+      // An automatic skip or pause belongs to this output and entry. The error report
+      // may already have moved the output by the time the command arrives.
+      this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedLoadEntryId }, REQUEST_TIMEOUT_MS, () => {})
+      return commandId
+    }
     this.enqueue(parsed, commandId)
     this.recompute(parsed.type === 'seek')
     this.flush()
@@ -782,7 +797,10 @@ export class SessionClient {
     const attempt = ++this.attempt
     this.setConnection('connecting')
     const sentAt = this.now()
-    const hello = { device: this.device, canPlay: Boolean(this.player), detached: this.detached }
+    const playing = this.playingHere()
+    const hello = {
+      device: this.device, canPlay: Boolean(this.player), detached: this.detached, ...(this.player ? { prepareHandoff: true } : {}), ...(playing ? { playing } : {}),
+    }
     this.transport.request('session:hello', hello, REQUEST_TIMEOUT_MS, (_error, reply) => {
       if (attempt !== this.attempt) return
       if (reply) return this.onHello(reply, sentAt, attempt)
@@ -790,6 +808,16 @@ export class SessionClient {
         if (attempt === this.attempt && this.transport.isConnected()) this.connect()
       }, RETRY_MS)
     })
+  }
+
+  /**
+   * What this device's player plays for the session, for a hello: an active device back
+   * within the server's grace period resumes from it when its music played on.
+   */
+  private playingHere(): SessionHello['playing'] {
+    const status = this.player?.engine.getStatus()
+    if (!status?.entryId || !this.isActive() || (status.state !== 'playing' && status.state !== 'buffering')) return undefined
+    return { entryId: status.entryId, positionMs: Math.max(0, status.positionMs), at: this.serverNow() }
   }
 
   private onHello(reply: SessionHelloAck, sentAt: number, attempt: number): void {
@@ -978,6 +1006,7 @@ export class SessionClient {
   }
 
   private disconnected(): void {
+    if (this.preparation) this.stopEngine()
     this.attempt += 1
     this.setConnection('offline')
   }
@@ -1316,7 +1345,11 @@ export class SessionClient {
     const session = this.local
     const current = session.current
     this.followFade(this.isActive() && session.playing && session.sleepTimer !== undefined)
-    if (!this.isActive() || !current || current.state !== 'ready' || current.blocked) return this.stopEngine()
+    if (!this.isActive() || !current || current.state !== 'ready' || current.blocked) {
+      if (this.preparation && !this.isActive() && current?.id === this.preparation.entry.id && current.state === 'ready' && !current.blocked) return
+      return this.stopEngine()
+    }
+    this.preparation = null
     this.takeover = null
 
     const status = engine.getStatus()
@@ -1388,6 +1421,8 @@ export class SessionClient {
   }
 
   private stopEngine(): void {
+    this.preparation = null
+    this.lastReport = null
     if (!this.player) return
     // What was buffered for a takeover is dropped once another entry plays elsewhere.
     if (this.takeover !== null && this.takeover !== this.local.current?.id) {
@@ -1398,6 +1433,7 @@ export class SessionClient {
     this.clearDescribeStallTimer()
     this.loadingTarget = null
     this.loadedTrack = null
+    this.refusedEntryId = null
     this.deferredRefusalEntryId = null
     this.preloadTarget = null
     this.preloadTrackId = null
@@ -1406,6 +1442,33 @@ export class SessionClient {
     this.lastReport = null
     this.inEngine.clear()
     if (this.player.engine.getStatus().state !== 'idle') this.player.engine.stop()
+  }
+
+  /** Loads and starts the receiver at zero gain without changing the confirmed output. */
+  private async prepareHandoff(request: SessionHandoffPrepare): Promise<void> {
+    if (!this.player || this.connection !== 'online' || this.isActive() || this.local.current?.id !== request.entry.id) return
+    const { entry, deadlineAt } = request
+    if (this.preparation) this.stopEngine()
+    this.preparation = request
+    try {
+      const descriptor = await this.describe(entry)
+      if (this.preparation !== request || this.serverNow() >= deadlineAt) return
+      const { engine, baseUrl } = this.player
+      this.hold(entry.id, descriptor)
+      this.gain = 0
+      this.applyRate()
+      const startMs = positionAt({ ...this.local, current: entry, ...request }, this.serverNow())
+      engine.load({ entryId: entry.id, url: streamUrl(baseUrl, descriptor), startMs, autoplay: request.playing, gain: 0, media: mediaOf(descriptor) })
+      this.loadedTrack = { entryId: entry.id, trackId: entry.trackId }
+    } catch {
+      if (this.preparation === request) this.reportPreparation(request, 'error', 0)
+    }
+  }
+
+  private reportPreparation(request: SessionHandoffPrepare, status: EngineReport['status'], positionMs: number): void {
+    if (this.connection === 'online') {
+      this.transport.report({ entryId: request.entry.id, handoffId: request.id, status, positionMs, at: this.serverNow() })
+    }
   }
 
   private clearDescribeStallTimer(): void {
@@ -1469,7 +1532,12 @@ export class SessionClient {
       } else {
         this.refusedEntryId = entry.id
       }
-      this.player!.onLoadError?.(entry, error, willRetry)
+      this.failedLoadEntryId = entry.id
+      try {
+        this.player!.onLoadError?.(entry, error, willRetry)
+      } finally {
+        this.failedLoadEntryId = null
+      }
       return
     }
     if (token === this.loadToken) this.clearDescribeStallTimer()
@@ -1753,10 +1821,11 @@ export class SessionClient {
   /**
    * Nothing is loaded for `entry`, so the engine has nothing to report: say it here, which
    * stops the clock on the user's other devices instead of letting it run through a silent track.
+   * A refused load is reported even while paused: it may be a paused track a handoff tried to prepare.
    */
   private reportLoadFailure(entry: QueueEntry, status: 'buffering' | 'error', positionMs?: number): void {
     const session = this.local
-    if (!this.isActive() || this.connection !== 'online' || session.current?.id !== entry.id || !session.playing) return
+    if (!this.isActive() || this.connection !== 'online' || session.current?.id !== entry.id || (!session.playing && status !== 'error')) return
     const key = `${entry.id}:${status}`
     if (key === this.lastReport) return
     this.lastReport = key
@@ -1767,6 +1836,12 @@ export class SessionClient {
 
   private report(status: EngineStatus, periodic: boolean): void {
     const reported = REPORTED[status.state]
+    const preparation = this.preparation
+    if (preparation && status.entryId === preparation.entry.id) {
+      const result = reported === 'paused' && preparation.playing ? 'error' : reported
+      if (result && result !== 'buffering') this.reportPreparation(preparation, result, status.positionMs)
+      return
+    }
     if (!reported || !status.entryId || !this.isActive() || this.connection !== 'online' || status.entryId !== this.local.current?.id) return
     // Stamped with a server time that may be off by the step: the next report, once the clock is settled, says it.
     this.serverNow()

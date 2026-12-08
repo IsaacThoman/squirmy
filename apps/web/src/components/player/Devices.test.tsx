@@ -102,6 +102,12 @@ describe('devices picker', () => {
     expect(screen.getByRole('button', { name: /Studio iPad/ })).toHaveTextContent('Studio iPadiPad app')
   })
 
+  it('lists an Apple Watch as one', () => {
+    const watch = { id: 'wrist', name: 'Wren’s Apple Watch', kind: 'watch' as const, canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now() }
+    renderWithApp(<DeviceList player={player({ devices: [...devices, watch] }).player} />)
+    expect(screen.getByRole('button', { name: /Wren’s Apple Watch/ })).toHaveTextContent('Wren’s Apple WatchApple Watch')
+  })
+
   it('lists the other tabs of this browser once, as "Another tab", and never shows a tab number', () => {
     const browser = '0b6f3c1e-8f2a-4c1d-9e7b-2a5d6c7e8f90'
     const tab = (slot: number, extra = {}) => ({ id: slot === 1 ? browser : `${browser}-${slot}`, name: 'Chrome on macOS', kind: 'web' as const, canPlay: true, isActive: false, isCurrent: false, lastSeenAt: Date.now(), ...extra })

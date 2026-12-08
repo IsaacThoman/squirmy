@@ -48,8 +48,8 @@ const updatedAt = () => at('updated_at').notNull().defaultNow()
 const textArray = (name: string) => text(name).array().notNull().default(sql`'{}'::text[]`)
 
 export type UserRole = import('@squirmy/contracts').UserRole
-export type SignInMethod = 'password' | 'two_factor' | 'recovery_code' | 'passkey' | 'sso' | 'tv_pairing' | 'speaker_pairing'
-export type PairingDeviceKind = 'tv' | 'speaker'
+export type SignInMethod = 'password' | 'two_factor' | 'recovery_code' | 'passkey' | 'sso' | 'tv_pairing' | 'speaker_pairing' | 'watch_pairing'
+export type PairingDeviceKind = 'tv' | 'speaker' | 'watch'
 export type AuthChallengeKind = 'two_factor' | 'passkey_register' | 'passkey_login' | 'sso' | 'sso_exchange'
 export type CatalogEntityType = 'artist' | 'album' | 'release' | 'recording'
 export type LikeEntityType = 'recording' | 'album' | 'artist' | 'mix'
@@ -172,7 +172,7 @@ export const authSessions = pgTable('auth_sessions', {
   index('auth_sessions_user').on(t.userId),
 ])
 
-/** Short-lived TV and speaker sign-in requests. Only the hashes of both codes are stored. */
+/** Short-lived TV, speaker and Apple Watch sign-in requests. Only the hashes of both codes are stored. */
 export const tvPairings = pgTable('tv_pairings', {
   id: id(),
   deviceCodeHash: text('device_code_hash').notNull().unique(),

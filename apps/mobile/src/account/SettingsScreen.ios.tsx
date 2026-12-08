@@ -22,6 +22,7 @@ import { queueHeaderNote, queueHeaderOptions, setQueueHeaderMode, useQueueHeader
 import { SheetFormHeader, SheetPickerRow } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { useColors } from '../theme';
+import { WatchSection } from '../watch/WatchSection';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
@@ -112,6 +113,7 @@ export function SettingsScreen() {
           : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
         <PasskeysSection />
         <StorageSection />
+        <WatchSection />
         {settings && <Section title="Privacy" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{shareActivityNote}</Text>}>
           <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={[tint(colors.accent)]}>
             <Text modifiers={[font({ textStyle: 'body' })]}>{shareActivityLabel}</Text>
