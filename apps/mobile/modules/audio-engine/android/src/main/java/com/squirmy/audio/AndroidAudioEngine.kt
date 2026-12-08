@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -56,6 +57,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private var standby: Deck? = null
   private var fade: Fade? = null
   private var missedFade = false
+  private val recovery = DecoderRecovery()
   private var previousRemoved = false
   private var deliveredEnd = false
   private var serviceRequested = false
@@ -111,7 +113,14 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
             }
             return
           }
-          current?.let { emit("error", mapOf("entryId" to it.item.entryId, "message" to error.errorCodeName)) }
+          val entry = current ?: return
+          if (recovery.shouldRetry(entry.item.entryId, error.errorCode, SystemClock.elapsedRealtime())) {
+            // The decoder is made again and the song goes on from where it stopped, playing if it was.
+            emit("log", mapOf("message" to "Playback failed (${error.errorCodeName}); trying again at ${player.currentPosition} ms"))
+            main.post { if (current === entry && player.playerError != null) player.prepare() }
+            return
+          }
+          emit("error", mapOf("entryId" to entry.item.entryId, "message" to error.errorCodeName))
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
