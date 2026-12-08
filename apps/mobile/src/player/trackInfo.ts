@@ -36,7 +36,7 @@ export function analysisLine(sonic: Pick<TrackSonic, 'bpm' | 'key'> | undefined)
 /** Why Track info has nothing to say of the audio, when it has not; null when it has. */
 export function trackInfoNote({ signal, output }: Where): string | null {
   if (signal) return null;
-  if (!output) return 'Play the song to see how it plays.';
+  if (!output) return 'Playback details appear once the song plays.';
   if (output.isThisDevice) return 'Loading the song…';
   return `${output.name} hasn’t said how it plays this song. It may need an update.`;
 }
