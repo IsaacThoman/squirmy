@@ -3,12 +3,12 @@ import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, FadeIn, ReduceMotion } from 'react-native-reanimated';
 import { displayFontScale } from '../fontScale';
-import { shape, state, useM3Colors, withAlpha } from '../material';
+import { useM3Colors, withAlpha } from '../material';
 import { useIsPlaying, useWordsStarted } from '../playback';
 import type { LyricButtonProps } from './Controls';
 import { wordFadeMs, wordLightsUp } from './lyricsMotion';
 import { keepTogether, keepWordsTogether } from './lyricBreaks';
-import { comingWordAlpha, lyricBreakStrategy, lyricText } from './lyricText';
+import { comingWordAlpha, lyricBreakStrategy, lyricPressDelay, lyricText } from './lyricText';
 
 /** Which words are lit, and how long the newest takes to light up (0: it is lit already). */
 type Lighting = { count: number; fadeMs: number };
@@ -22,7 +22,7 @@ type Lighting = { count: number; fadeMs: number };
  *
  * `endMs`, when the line has one, is when the next line starts: how long its last word lasts.
  */
-export function SungLyricButton({ words, live = true, endMs, line, active, onPress, translation }: Omit<LyricButtonProps, 'words' | 'sung'> & {
+export function SungLyricButton({ words, live = true, endMs, line, active, onPress, onPressIn, onPressOut, translation }: Omit<LyricButtonProps, 'words' | 'sung'> & {
   words: readonly LyricWord[];
   live?: boolean;
   endMs?: number | null;
@@ -66,13 +66,12 @@ export function SungLyricButton({ words, live = true, endMs, line, active, onPre
   </>;
   if (!onPress) return <View style={lyricText.row} accessible accessibilityLabel={line}>{content}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={translation ? `${line}\n${translation}` : line} accessibilityHint="Seek to this line"
-    accessibilityState={{ selected: active }} onPress={onPress}
-    android_ripple={{ color: withAlpha(lit, state.pressed), foreground: true }} style={[lyricText.row, styles.press]}>
+    accessibilityState={{ selected: active }} onPress={onPress} onPressIn={onPressIn} onPressOut={onPressOut} unstable_pressDelay={lyricPressDelay}
+    style={lyricText.row}>
     {content}
   </Pressable>;
 }
 
 const styles = StyleSheet.create({
   overlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  press: { borderRadius: shape.large },
 });
