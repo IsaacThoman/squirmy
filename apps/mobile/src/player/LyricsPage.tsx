@@ -8,7 +8,7 @@ import Animated, {
   withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
-import { Chip, shape, state, useM3Colors, withAlpha } from '../material';
+import { Chip, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
 import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import {
@@ -194,7 +194,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const pageRef = useRef<HostInstance>(null);
   // Every line that fits on the page is blurred, however tall the page is.
   const reach = blurReachFor(viewport);
-  const table = useMemo(() => lookTable(reach, { blur: blurs, timed }), [reach, blurs, timed]);
+  const { dark } = useM3Scheme();
+  const table = useMemo(() => lookTable(reach, { blur: blurs, timed, dark }), [reach, blurs, timed, dark]);
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
   const [placed, setPlaced] = useState(0);
   const lastScrolled = useRef<LyricScrollState | null>(null);

@@ -65,17 +65,25 @@ const scales = [1, 0.92, 0.89, 0.87, 0.86];
 export const farthestScale = scales[scales.length - 1]!;
 
 /**
- * How a line looks `distance` lines from the sung one while the page follows the song, on
- * Android: dimmer in steps, the next line sharp so it reads at a glance, and every line past it
- * (and those already sung but the last) blurred more the farther it is. Without `blur` the lines
- * are only dimmed; beyond `reach` they are only dimmed too (they are off screen).
+ * In dark, light text at a given opacity reads brighter than dark text at the same opacity in
+ * light: the lines around the sung one go this much dimmer, so the next line sits at about 45 %
+ * and the sung one stands out as clearly as it does in light.
  */
-export function followedLook(distance: number, { blur, reach }: { blur: boolean; reach: number }): LineLook {
+export const darkDim = 0.73;
+
+/**
+ * How a line looks `distance` lines from the sung one while the page follows the song, on
+ * Android: dimmer in steps (more in `dark`, `darkDim`), the next line sharp so it reads at a
+ * glance, and every line past it (and those already sung but the last) blurred more the farther
+ * it is. Without `blur` the lines are only dimmed; beyond `reach` they are only dimmed too (they
+ * are off screen).
+ */
+export function followedLook(distance: number, { blur, reach, dark = false }: { blur: boolean; reach: number; dark?: boolean }): LineLook {
   if (distance === 0) return { opacity: 1, blur: 0 };
   const away = Math.abs(distance);
   const steps = distance > 0 ? ahead : behind;
   const blurs = distance > 0 ? aheadBlur : behindBlur;
-  const opacity = steps[Math.min(away, steps.length - 1)]!;
+  const opacity = steps[Math.min(away, steps.length - 1)]! * (dark ? darkDim : 1);
   return { opacity, blur: blur && away <= reach ? blurs[Math.min(away, blurs.length - 1)]! : 0 };
 }
 
@@ -84,13 +92,13 @@ export function followedScale(distance: number): number {
   return scales[Math.min(Math.abs(distance), scales.length - 1)]!;
 }
 
-export function lookTable(reach: number, { blur, timed }: { blur: boolean; timed: boolean }): LookTable {
+export function lookTable(reach: number, { blur, timed, dark = false }: { blur: boolean; timed: boolean; dark?: boolean }): LookTable {
   const opacity: number[] = [];
   const blurs: number[] = [];
   const browsedOpacity: number[] = [];
   const scale: number[] = [];
   for (let distance = -reach - 1; distance <= reach + 1; distance += 1) {
-    const look: LineLook = timed ? followedLook(distance, { blur, reach }) : { opacity: 1, blur: 0 };
+    const look: LineLook = timed ? followedLook(distance, { blur, reach, dark }) : { opacity: 1, blur: 0 };
     opacity.push(look.opacity);
     blurs.push(look.blur);
     browsedOpacity.push(lineLook(timed ? distance : null, { browsing: true, blur, reach }).opacity);
