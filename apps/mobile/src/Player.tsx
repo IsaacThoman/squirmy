@@ -47,6 +47,7 @@ import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
+import { titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
@@ -819,6 +820,17 @@ function linesUnderCover(lead: number, follow: number) {
 }
 
 /**
+ * How far the flying title and artist have gone round the cover from beside it to under it
+ * (`titleAroundCover`), on the same clock: closing, they start back while the panel still has
+ * room under the cover (`linesUnderCover` gives them that room first).
+ */
+function titleProgress(lead: number, follow: number) {
+  'worklet';
+  const t = interpolate(Math.min(lead, follow), [0.06, 0.72], [0, 1], clamp);
+  return t * t * (3 - 2 * t);
+}
+
+/**
  * Whether the title and artist are in flight between the mini-player and the page: from the
  * moment Now Playing starts to grow out of the mini-player until it has settled open, and while a
  * drag or the back gesture carries it. The page's own lines and the mini-player's hide meanwhile.
@@ -889,26 +901,25 @@ function TitleFlight({ title, subtitle, status, colors, appColors, full, compact
     const titleScale = 1 + (compactTitle - 1) * d;
     // On the page (with the artwork, or compact over the lyrics or queue), where the page sits in the panel.
     const pageX = rest.x + (target.x - rest.x) * d - side.left;
-    const pageY = (rest.y + (target.y - rest.y) * d) + (line === 'subtitle' ? titleHeight.value * titleScale : 0);
+    const pageY = rest.y + (target.y - rest.y) * d;
     // In the mini-player, riding the panel's top.
     const miniX = path.miniX + path.miniSize + miniTextGap;
-    const miniY = (bubble.height - miniLines) / 2 + (line === 'subtitle' ? miniTitle.line + 1 : 0);
+    const miniY = (bubble.height - miniLines) / 2;
     // Kept beside the flying cover: at its side as in the mini-player, then under it as on the
-    // page. The lines drop under the cover before they move across, so they never cross it.
-    const besideX = path.x + path.size + (miniX - path.miniX - path.miniSize);
-    const underX = path.x + (pageX - path.placedX);
-    const besideY = path.y + (miniY - path.miniY);
+    // page, going round the cover's corner so the cover never passes over the lines (`titleAroundCover`).
+    const beside = { x: path.x + path.size + (miniX - path.miniX - path.miniSize), y: path.y + (miniY - path.miniY) };
     // The gap under the cover grows with it, so the lines stay close to a small cover.
-    const underY = path.y + path.size + (pageY - path.placedY - path.placedSize) * (path.size / path.placedSize);
-    const down = linesUnderCover(lead, follow);
-    const across = Math.min(interpolate(follow, [0.15, 0.75], [0, 1], clamp), interpolate(down, [0.6, 1], [0, 1], clamp));
+    const under = { x: path.x + (pageX - path.placedX), y: path.y + path.size + (pageY - path.placedY - path.placedSize) * (path.size / path.placedSize) };
+    const corner = titleAroundCover({ x: path.x, y: path.y, size: path.size }, beside, under, titleProgress(lead, follow));
+    // The artist rides under the title, as far under it as the title is tall as it grows.
+    const drop = line === 'subtitle' ? (miniTitle.line + 1) + (titleHeight.value * titleScale - miniTitle.line - 1) * follow : 0;
     const from = line === 'title' ? titleFrom : subtitleFrom;
     const to = line === 'title' ? titleScale : 1 + (compactSubtitle - 1) * d;
     return {
       opacity: 1,
       transform: [
-        { translateX: besideX + (underX - besideX) * across },
-        { translateY: besideY + (underY - besideY) * down },
+        { translateX: corner.x },
+        { translateY: corner.y + drop },
         { scale: from + (to - from) * follow },
       ],
     };
