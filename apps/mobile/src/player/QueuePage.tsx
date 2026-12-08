@@ -2,8 +2,8 @@ import { createContext, memo, use, useCallback, useContext, useEffect, useLayout
 import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, {
-  FadeIn, FadeOut, measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
-  useScrollOffset, useSharedValue, withSpring, withTiming, type SharedValue,
+  measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
+  useScrollOffset, useSharedValue, withSpring, withTiming, ZoomIn, ZoomOut, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -382,8 +382,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor, borderBottomColor: colors.outlineVariant }]}>
       <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
     </View>}
-    {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page. */}
-    {zone === 'history' && <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}
+    {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page.
+        It scales in and out, as a FAB does: Android does not fade an elevated view's shadow with
+        its parent, so a fade left an empty shadowed pill over the queue for a frame or two. */}
+    {zone === 'history' && <Animated.View entering={ZoomIn.duration(motion.duration.short4)} exiting={ZoomOut.duration(motion.duration.short4)}
       style={styles.backSlot}>
       <Fab icon="arrow.down" label="Back to Up next" color="secondaryContainer" onPress={() => scrollHome(true)} />
     </Animated.View>}
