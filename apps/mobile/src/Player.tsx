@@ -431,7 +431,7 @@ function NowPlaying() {
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, { top: compactArtworkTop, bottom: -(transportHeight + bottom) }, lyricsStyle]}>
     <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls}
-      topChrome={songRowHeight} bottomChrome={transportHeight + bottom} />
+      topChrome={songRowHeight} bottomChrome={transportHeight + bottom} screenTop={top + topBarHeight + compactArtworkTop} />
     <Animated.View pointerEvents="none" style={[styles.wash, { height: washHeight }, washStyle]}>
       <LinearGradient style={StyleSheet.absoluteFill} colors={wash} locations={[0, washFade / washHeight, 1]} />
     </Animated.View>
