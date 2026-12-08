@@ -39,12 +39,17 @@ export type LyricsProps = {
   onControlsHidden?: (hidden: boolean) => void;
   /** How much of the page's top the song's row covers, in points: the lines run up under it. */
   topChrome?: number;
+  /** How much of the page's bottom the transport covers while it shows, in points: the empty state centres above it. */
+  bottomChrome?: number;
 };
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
-/** The chrome over the lines' top (the song's row, the chips) fades them out over this much under it. */
-const topFade = 24;
+/**
+ * The chrome over the lines' top (the song's row, the chips) fades them out over this much under
+ * it: about a line's height, so the line just sung fades away as it goes rather than being cut.
+ */
+const topFade = 40;
 /** Just past the lyrics panel's fade-out, so hiding the page resets browsing only once it is off screen. */
 const hideFadeMs = 250;
 /** Lines ease to a new look (brighter, dimmer, sharper, softer) as iOS's do. */
@@ -89,7 +94,7 @@ type Looks = { from: SharedValue<number>; to: SharedValue<number>; progress: Sha
  * scrolling back up, brings the transport back. Scrolling by hand clears the blur, and a few seconds after the scroll
  * rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, topChrome = 0 }: LyricsProps) {
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, topChrome = 0, bottomChrome = 0 }: LyricsProps) {
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -152,6 +157,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     return () => clearTimeout(timer);
   }, [chrome, dispatch]);
   const controlsHidden = visible && !keepControls && !chrome.controls;
+  const controlsHiddenRef = useRef(controlsHidden);
+  controlsHiddenRef.current = controlsHidden;
   useEffect(() => onControlsHidden?.(controlsHidden), [controlsHidden, onControlsHidden]);
   useEffect(() => () => onControlsHidden?.(false), [onControlsHidden]);
 
@@ -309,7 +316,12 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   };
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
-  const seek = useCallback((startMs: number) => actionsRef.current.seek(startMs), []);
+  // With the transport hidden, a touch only brings it back, a line included: a reader reaching
+  // for the controls must not move the song. A line seeks only while the transport shows.
+  const revealing = useRef(false);
+  const seek = useCallback((startMs: number) => {
+    if (!revealing.current) actionsRef.current.seek(startMs);
+  }, []);
   const watched = Math.max(0, sung);
   const watchedRef = useRef(watched);
   watchedRef.current = watched;
@@ -320,13 +332,16 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     if (index === watchedRef.current && (before?.top !== box.top || before.height !== box.height)) setPlaced(count => count + 1);
   }, []);
 
-  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
+  if (!lines.length) {
+    return <View style={[styles.page, { paddingTop: topChrome, paddingBottom: bottomChrome }]}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
+  }
 
   return (
     <View ref={pageRef} style={styles.page}
       onLayout={() => pageRef.current?.measureInWindow((_, y) => setWindowTop(Math.round(y)))}
-      // A tap anywhere on the lyrics, a line included, brings the transport back and the page to the sung line.
-      onTouchStart={() => { dragged.current = false; }}
+      // A tap anywhere on the lyrics brings the transport back and the page to the sung line;
+      // while the transport is hidden that is all it does (`seek`).
+      onTouchStart={() => { dragged.current = false; revealing.current = controlsHiddenRef.current; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>
       <Animated.ScrollView
         ref={scroll}

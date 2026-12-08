@@ -223,12 +223,16 @@ describe('Squirmy as an acquisition provider', () => {
     return { id: created.id, secret: created.secret! }
   }
 
-  /** Routes outbound HTTPS posts to `https://peer.example` to our local test delivery receiver. */
-  function routePeerDelivery() {
+  /**
+   * Routes outbound HTTPS posts to `https://peer.example` to our local test delivery receiver,
+   * each one waiting for `hold` first when given.
+   */
+  function routePeerDelivery(hold?: Promise<unknown>) {
     const originalFetch = globalThis.fetch
-    return vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       if (target.startsWith('https://peer.example/')) {
+        await hold
         const rewritten = target.replace('https://peer.example', `http://127.0.0.1:${receiver.port}`)
         return originalFetch(rewritten, {
           method: init?.method,
@@ -359,8 +363,10 @@ describe('Squirmy as an acquisition provider', () => {
     expect(byRef.get('conflict')).toEqual([])
     expect(byRef.get('album')?.length).toBeGreaterThan(0)
 
-    // Deliver the single FLAC track and verify upload + completion + token cleanup.
-    routePeerDelivery()
+    // Deliver the single FLAC track and verify upload + completion + token cleanup. The worker
+    // may pick the job up before the repeat below lands, so deliveries wait for the repeat.
+    let repeated!: () => void
+    routePeerDelivery(new Promise<void>((resolve) => { repeated = resolve }))
     const flacOffer = byRef.get('mbid')!.find((o) => o.lossless)!
     const jobId = newId()
     const accepted = body(await app.inject({
@@ -396,11 +402,15 @@ describe('Squirmy as an acquisition provider', () => {
       },
     }), ProviderAcquireResponse)
     expect(repeat).toEqual(accepted)
+    repeated()
 
     await drainJobs()
 
     expect(receiver.uploads).toHaveLength(1)
-    expect(receiver.uploads[0]?.authorization).toBe('Bearer delivery-token-2')
+    // The upload carries whichever token was current when the worker read it; the completion,
+    // read after the repeat, carries the rotated one.
+    expect(['Bearer delivery-token-1', 'Bearer delivery-token-2']).toContain(receiver.uploads[0]?.authorization)
+    expect(receiver.completions[0]?.authorization).toBe('Bearer delivery-token-2')
     expect(receiver.uploads[0]?.raw.toString('utf8')).toContain('Harbor Light/01 Low Tide.flac')
     expect(receiver.completions).toHaveLength(1)
     expect(receiver.completions[0]?.body).toEqual({ status: 'completed' })
