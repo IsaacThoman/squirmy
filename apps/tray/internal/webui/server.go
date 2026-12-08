@@ -102,15 +102,31 @@ func (s *Server) BaseURL() string {
 }
 
 // AuthURL returns the tokenized URL that sets the HttpOnly session cookie and redirects to /.
-func (s *Server) AuthURL(hash string) string {
+// When next is a safe relative path (e.g. "/admin/host"), it is preserved via ?next=... so the
+// boot page can redirect directly to that path once Squirmy is ready.
+func (s *Server) AuthURL(next string) string {
 	u := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", s.port, s.token)
-	if hash != "" {
-		if !strings.HasPrefix(hash, "#") {
-			hash = "#" + hash
-		}
-		u += hash
+	if safe := sanitizeNextPath(next); safe != "" {
+		return u + "&next=" + url.QueryEscape(safe)
+	}
+	if strings.HasPrefix(next, "#") {
+		return u + next
 	}
 	return u
+}
+
+func sanitizeNextPath(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, `/\`) {
+		return ""
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return ""
+	}
+	return raw
 }
 
 // Token returns the per-launch secret token.
@@ -148,7 +164,11 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 						HttpOnly: true,
 						SameSite: http.SameSiteStrictMode,
 					})
-					http.Redirect(w, r, "/", http.StatusSeeOther)
+					target := "/"
+					if next := sanitizeNextPath(r.URL.Query().Get("next")); next != "" {
+						target = "/?next=" + url.QueryEscape(next)
+					}
+					http.Redirect(w, r, target, http.StatusSeeOther)
 					return
 				}
 				http.Error(w, "Invalid authentication token", http.StatusUnauthorized)
@@ -223,8 +243,13 @@ func (s *Server) validToken(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
 }
 
+func (s *Server) hasValidHeaderToken(r *http.Request) bool {
+	hdr := r.Header.Get("X-Tray-Token")
+	return hdr != "" && s.validToken(hdr)
+}
+
 func (s *Server) isAuthenticated(r *http.Request) bool {
-	if hdr := r.Header.Get("X-Tray-Token"); hdr != "" && s.validToken(hdr) {
+	if s.hasValidHeaderToken(r) {
 		return true
 	}
 	if c, err := r.Cookie(cookieName); err == nil && s.validToken(c.Value) {
@@ -252,6 +277,11 @@ func (s *Server) validHost(host string) bool {
 }
 
 func (s *Server) validCSRF(r *http.Request) bool {
+	// Server-to-server calls authenticated via the secret X-Tray-Token header
+	// (e.g. proxied from Squirmy's Admin UI) are immune to cookie-based CSRF.
+	if s.hasValidHeaderToken(r) {
+		return true
+	}
 	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
 		if sfs != "same-origin" && sfs != "none" {
 			return false
@@ -264,6 +294,15 @@ func (s *Server) validCSRF(r *http.Request) bool {
 		}
 	}
 	return true
+}
+
+func (s *Server) scheduleRestart() {
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if err := s.sup.Restart(context.Background()); err != nil {
+			s.sup.Logs().Append("tray", fmt.Sprintf("restart error: %v", err))
+		}
+	}()
 }
 
 func isStateChanging(method string) bool {
@@ -339,17 +378,21 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, s.sup.Config())
-	case http.MethodPut, http.MethodPost:
-		var next config.Config
+	case http.MethodPut, http.MethodPatch, http.MethodPost:
+		next := s.sup.Config()
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&next); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
 			return
 		}
-		if err := s.sup.UpdateConfig(r.Context(), next, true); err != nil {
+		needsRestart, err := s.sup.ApplyConfig(r.Context(), next)
+		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "config_save_failed", err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, s.sup.Config())
+		if needsRestart {
+			s.scheduleRestart()
+		}
 	default:
 		writeMethodNotAllowed(w)
 	}
@@ -391,7 +434,7 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.RelayEnabled {
-		if _, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.RelaySlug, req.RelayToken); err != nil {
+		if _, _, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.RelaySlug, req.RelayToken); err != nil {
 			writeJSONError(w, http.StatusBadGateway, "relay_register_failed", err.Error())
 			return
 		}
@@ -413,10 +456,10 @@ func (s *Server) handleServerStart(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	go func() {
 		_ = s.sup.Start(context.Background())
 	}()
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 }
 
 func (s *Server) handleServerStop(w http.ResponseWriter, r *http.Request) {
@@ -424,11 +467,13 @@ func (s *Server) handleServerStop(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
-	if err := s.sup.Stop(r.Context()); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "stop_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, s.sup.Snapshot())
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if err := s.sup.Stop(context.Background()); err != nil {
+			s.sup.Logs().Append("tray", fmt.Sprintf("stop error: %v", err))
+		}
+	}()
 }
 
 func (s *Server) handleServerRestart(w http.ResponseWriter, r *http.Request) {
@@ -436,10 +481,8 @@ func (s *Server) handleServerRestart(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
-	go func() {
-		_ = s.sup.Restart(context.Background())
-	}()
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.scheduleRestart()
 }
 
 func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
@@ -527,7 +570,7 @@ func (s *Server) handleRelayRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	resp, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.Slug, req.Token)
+	resp, needsRestart, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.Slug, req.Token)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "relay_register_failed", err.Error())
 		return
@@ -535,7 +578,11 @@ func (s *Server) handleRelayRegister(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"registration": resp,
 		"status":       s.sup.Snapshot(),
+		"restarting":   needsRestart,
 	})
+	if needsRestart {
+		s.scheduleRestart()
+	}
 }
 
 func (s *Server) handleRelayToggle(w http.ResponseWriter, r *http.Request) {
@@ -550,11 +597,15 @@ func (s *Server) handleRelayToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
-	if err := s.sup.ToggleRelay(r.Context(), req.Enabled); err != nil {
+	needsRestart, err := s.sup.ToggleRelay(r.Context(), req.Enabled)
+	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "relay_toggle_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, s.sup.Snapshot())
+	if needsRestart {
+		s.scheduleRestart()
+	}
 }
 
 func (s *Server) handleRelayReconnect(w http.ResponseWriter, r *http.Request) {
@@ -676,7 +727,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		src = r.Body
 	}
 
-	meta, err := backup.Restore(r.Context(), src, s.sup.BackupOptions())
+	stageDir, meta, err := backup.StageRestore(src)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "restore_failed", err.Error())
 		return
@@ -686,6 +737,15 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		"metadata": meta,
 		"status":   s.sup.Snapshot(),
 	})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		s.sup.Logs().Append("tray", "starting backup restore")
+		if err := backup.ApplyStagedRestore(context.Background(), stageDir, s.sup.BackupOptions()); err != nil {
+			s.sup.Logs().Append("tray", fmt.Sprintf("backup restore failed: %v", err))
+		} else {
+			s.sup.Logs().Append("tray", "backup restore completed successfully")
+		}
+	}()
 }
 
 func (s *Server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
@@ -706,14 +766,22 @@ func (s *Server) handleUpdatesInstall(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
-	if err := s.sup.InstallUpdate(r.Context()); err != nil {
+	checked, err := s.sup.PrepareUpdateInstall(r.Context())
+	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "update_install_failed", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"status": s.sup.Snapshot(),
+		"ok":      true,
+		"version": checked.LatestVersion,
+		"status":  s.sup.Snapshot(),
 	})
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		if err := s.sup.InstallUpdate(context.Background()); err != nil {
+			s.sup.Logs().Append("tray", fmt.Sprintf("update install failed: %v", err))
+		}
+	}()
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {

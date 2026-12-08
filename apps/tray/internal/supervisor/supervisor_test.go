@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -155,6 +156,76 @@ func TestSupervisorLifecycleAndGracefulShutdown(t *testing.T) {
 	}
 	if !foundShutdown {
 		t.Fatalf("expected graceful stdin shutdown log entry, got %+v", sup.Logs().List("server", 50))
+	}
+}
+
+func TestBuildNodeCommandInjectsSupervisorCredentials(t *testing.T) {
+	tmp := t.TempDir()
+	paths, err := config.ResolvePaths(tmp, "")
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+
+	fakeNode := filepath.Join(tmp, "node")
+	fakeMain := filepath.Join(tmp, "main.js")
+	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatalf("write fake node: %v", err)
+	}
+	if err := os.WriteFile(fakeMain, []byte("console.log('ok')\n"), 0o600); err != nil {
+		t.Fatalf("write fake main: %v", err)
+	}
+	bundle := runtime.Bundle{
+		Node:       fakeNode,
+		ServerMain: fakeMain,
+		Version:    "1.2.3",
+	}
+
+	cfg := config.DefaultConfig()
+	sup, err := New(Options{
+		Paths:         paths,
+		AppVersion:    "1.2.3",
+		InitialConfig: cfg,
+		SkipAutoStart: true,
+		SkipSleepSync: true,
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+	defer sup.Close(context.Background())
+
+	findEnv := func(env []string, key string) (string, bool) {
+		prefix := key + "="
+		for _, kv := range env {
+			if strings.HasPrefix(kv, prefix) {
+				return strings.TrimPrefix(kv, prefix), true
+			}
+		}
+		return "", false
+	}
+
+	// Without SetControlEndpoint, supervisor credentials must not be injected.
+	cmd, err := sup.buildNodeCommand(cfg, bundle, "postgres://127.0.0.1:54329/squirmy")
+	if err != nil {
+		t.Fatalf("buildNodeCommand without control endpoint: %v", err)
+	}
+	if _, ok := findEnv(cmd.Env, "SQUIRMY_SUPERVISOR_URL"); ok {
+		t.Fatal("unexpected SQUIRMY_SUPERVISOR_URL before SetControlEndpoint")
+	}
+	if _, ok := findEnv(cmd.Env, "SQUIRMY_SUPERVISOR_TOKEN"); ok {
+		t.Fatal("unexpected SQUIRMY_SUPERVISOR_TOKEN before SetControlEndpoint")
+	}
+
+	// With SetControlEndpoint, both env vars must be injected cleanly.
+	sup.SetControlEndpoint("http://127.0.0.1:51234/", "tray-secret-token")
+	cmd, err = sup.buildNodeCommand(cfg, bundle, "postgres://127.0.0.1:54329/squirmy")
+	if err != nil {
+		t.Fatalf("buildNodeCommand with control endpoint: %v", err)
+	}
+	if got, ok := findEnv(cmd.Env, "SQUIRMY_SUPERVISOR_URL"); !ok || got != "http://127.0.0.1:51234" {
+		t.Fatalf("SQUIRMY_SUPERVISOR_URL = %q (ok=%v), want http://127.0.0.1:51234", got, ok)
+	}
+	if got, ok := findEnv(cmd.Env, "SQUIRMY_SUPERVISOR_TOKEN"); !ok || got != "tray-secret-token" {
+		t.Fatalf("SQUIRMY_SUPERVISOR_TOKEN = %q (ok=%v), want tray-secret-token", got, ok)
 	}
 }
 

@@ -206,39 +206,54 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 	return meta, nil
 }
 
-// Restore extracts a validated backup archive, stops the server, restores the database,
-// secret.key, and assets, and restarts the server.
-func Restore(ctx context.Context, r io.Reader, opts Options) (Metadata, error) {
+// StageRestore extracts and validates a backup archive into a temporary staging directory.
+// The caller is responsible for passing stageDir to ApplyStagedRestore (which removes it)
+// or removing it on its own if unused.
+func StageRestore(r io.Reader) (string, Metadata, error) {
 	tmpDir, err := os.MkdirTemp("", "squirmy-restore-*")
 	if err != nil {
-		return Metadata{}, fmt.Errorf("create restore temp dir: %w", err)
+		return "", Metadata{}, fmt.Errorf("create restore temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
 
 	if err := extractArchiveSafe(r, tmpDir); err != nil {
-		return Metadata{}, fmt.Errorf("invalid backup archive: %w", err)
+		return "", Metadata{}, fmt.Errorf("invalid backup archive: %w", err)
 	}
 
 	metaBytes, err := os.ReadFile(filepath.Join(tmpDir, "metadata.json"))
 	if err != nil {
-		return Metadata{}, errors.New("backup archive missing metadata.json")
+		return "", Metadata{}, errors.New("backup archive missing metadata.json")
 	}
 	var meta Metadata
 	if err := json.Unmarshal(metaBytes, &meta); err != nil {
-		return Metadata{}, fmt.Errorf("invalid metadata.json: %w", err)
+		return "", Metadata{}, fmt.Errorf("invalid metadata.json: %w", err)
 	}
 	if meta.FormatVersion != FormatVersion {
-		return Metadata{}, fmt.Errorf("unsupported backup format version %d", meta.FormatVersion)
+		return "", Metadata{}, fmt.Errorf("unsupported backup format version %d", meta.FormatVersion)
 	}
+
+	cleanup = false
+	return tmpDir, meta, nil
+}
+
+// ApplyStagedRestore stops the server, restores the database, secret.key, and assets from
+// stageDir, restarts the server, and cleans up stageDir.
+func ApplyStagedRestore(ctx context.Context, stageDir string, opts Options) error {
+	defer os.RemoveAll(stageDir)
 
 	if opts.StopServer != nil {
 		if err := opts.StopServer(ctx); err != nil {
-			return Metadata{}, fmt.Errorf("stop server before restore: %w", err)
+			return fmt.Errorf("stop server before restore: %w", err)
 		}
 	}
 
 	var restoreErr error
-	dumpPath := filepath.Join(tmpDir, "db.dump")
+	dumpPath := filepath.Join(stageDir, "db.dump")
 	if _, err := os.Stat(dumpPath); err == nil {
 		if opts.RestoreDB != nil {
 			restoreErr = opts.RestoreDB(ctx, dumpPath)
@@ -258,14 +273,14 @@ func Restore(ctx context.Context, r io.Reader, opts Options) (Metadata, error) {
 	}
 
 	if restoreErr == nil && opts.ServerDataDir != "" {
-		secretSrc := filepath.Join(tmpDir, "secret.key")
+		secretSrc := filepath.Join(stageDir, "secret.key")
 		if data, err := os.ReadFile(secretSrc); err == nil {
 			restoreErr = config.WriteFileAtomic(filepath.Join(opts.ServerDataDir, "secret.key"), data, 0o600)
 		}
 	}
 
 	if restoreErr == nil && opts.ServerDataDir != "" {
-		assetsSrc := filepath.Join(tmpDir, "assets")
+		assetsSrc := filepath.Join(stageDir, "assets")
 		if st, err := os.Stat(assetsSrc); err == nil && st.IsDir() {
 			assetsDst := filepath.Join(opts.ServerDataDir, "assets")
 			_ = os.RemoveAll(assetsDst)
@@ -275,12 +290,22 @@ func Restore(ctx context.Context, r io.Reader, opts Options) (Metadata, error) {
 
 	if opts.StartServer != nil {
 		if startErr := opts.StartServer(ctx); startErr != nil && restoreErr == nil {
-			return meta, fmt.Errorf("restore succeeded but server restart failed: %w", startErr)
+			return fmt.Errorf("restore succeeded but server restart failed: %w", startErr)
 		}
 	}
 
-	if restoreErr != nil {
-		return meta, restoreErr
+	return restoreErr
+}
+
+// Restore extracts a validated backup archive, stops the server, restores the database,
+// secret.key, and assets, and restarts the server.
+func Restore(ctx context.Context, r io.Reader, opts Options) (Metadata, error) {
+	stageDir, meta, err := StageRestore(r)
+	if err != nil {
+		return Metadata{}, err
+	}
+	if err := ApplyStagedRestore(ctx, stageDir, opts); err != nil {
+		return meta, err
 	}
 	return meta, nil
 }

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/backup"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/supervisor"
 )
@@ -185,6 +186,42 @@ func TestAuthCookieAndCSRFProtection(t *testing.T) {
 	if pickerRes.Path != "/Volumes/Music" {
 		t.Fatalf("picker path = %q, want /Volumes/Music", pickerRes.Path)
 	}
+
+	// 8. Auth redirect preserves safe ?next= path and strips unsafe external redirects.
+	resp, err = noRedirect.Get(srv.AuthURL("/admin/host"))
+	if err != nil {
+		t.Fatalf("GET auth url with next: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/?next=%2Fadmin%2Fhost" {
+		t.Fatalf("expected 303 redirect to /?next=%%2Fadmin%%2Fhost, got %d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	resp, err = noRedirect.Get(srv.BaseURL() + "/?token=" + srv.Token() + "&next=//evil.example.com")
+	if err != nil {
+		t.Fatalf("GET auth url with unsafe next: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Fatalf("expected unsafe next stripped to /, got %d loc=%q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// 9. Server-to-server requests using X-Tray-Token succeed without Origin or with app Origin.
+	for _, origin := range []string{"", "http://localhost:4747"} {
+		req, _ = http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/dialog/folder", strings.NewReader(`{}`))
+		req.Header.Set("X-Tray-Token", srv.Token())
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err = http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("X-Tray-Token POST (origin=%q): %v", origin, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("X-Tray-Token POST (origin=%q) = %d, want 200", origin, resp.StatusCode)
+		}
+	}
 }
 
 func TestAPIRoutesQRDiagnosticsAndSSE(t *testing.T) {
@@ -322,5 +359,135 @@ func TestAPIRoutesQRDiagnosticsAndSSE(t *testing.T) {
 	}
 	if !sawStatus || !sawLog {
 		t.Fatalf("SSE stream missing events: sawStatus=%v sawLog=%v", sawStatus, sawLog)
+	}
+}
+
+func TestPatchConfigPartialUpdateAndAsyncRestart(t *testing.T) {
+	srv, sup := newTestServer(t)
+
+	// Seed config with music folders and BindLAN=true.
+	seed := sup.Config()
+	seed.BindLAN = true
+	seed.ServerPort = 4747
+	seed.MusicFolders = []config.MusicFolder{{Path: "/Volumes/Music", Managed: false}}
+	if err := sup.UpdateConfig(context.Background(), seed, false); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	// PATCH only serverPort and logLevel; omitted fields must remain intact.
+	req, err := http.NewRequest(http.MethodPatch, srv.BaseURL()+"/api/config", strings.NewReader(`{"serverPort":4848,"logLevel":"debug"}`))
+	if err != nil {
+		t.Fatalf("new PATCH req: %v", err)
+	}
+	req.Header.Set("X-Tray-Token", srv.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PATCH /api/config: %v", err)
+	}
+	var updated config.Config
+	_ = json.NewDecoder(resp.Body).Decode(&updated)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH /api/config = %d, want 200", resp.StatusCode)
+	}
+	if updated.ServerPort != 4848 || updated.LogLevel != "debug" {
+		t.Fatalf("PATCH did not apply fields: %+v", updated)
+	}
+	if !updated.BindLAN || len(updated.MusicFolders) != 1 || updated.MusicFolders[0].Path != "/Volumes/Music" {
+		t.Fatalf("PATCH wiped omitted fields: %+v", updated)
+	}
+
+	// POST /api/server/restart must return 200 {"ok":true} immediately and run asynchronously.
+	start := time.Now()
+	req, _ = http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/server/restart", nil)
+	req.Header.Set("X-Tray-Token", srv.Token())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/server/restart: %v", err)
+	}
+	elapsed := time.Since(start)
+	var restartRes struct {
+		OK bool `json:"ok"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&restartRes)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !restartRes.OK {
+		t.Fatalf("POST /api/server/restart = %d ok=%v, want 200 ok=true", resp.StatusCode, restartRes.OK)
+	}
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("POST /api/server/restart blocked for %s, expected immediate async return", elapsed)
+	}
+
+	// Wait briefly to confirm the async restart actually triggered (logs "restarting Squirmy server").
+	deadline := time.Now().Add(2 * time.Second)
+	sawRestartLog := false
+	for time.Now().Before(deadline) {
+		for _, entry := range sup.Logs().List("tray", 50) {
+			if strings.Contains(entry.Message, "restarting Squirmy server") {
+				sawRestartLog = true
+				break
+			}
+		}
+		if sawRestartLog {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawRestartLog {
+		t.Fatal("expected async restart to run after 150ms delay")
+	}
+
+	// POST /api/restore rejects invalid archive synchronously with 400.
+	req, _ = http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/restore", strings.NewReader("not-a-gzip"))
+	req.Header.Set("X-Tray-Token", srv.Token())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST invalid /api/restore: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid /api/restore = %d, want 400", resp.StatusCode)
+	}
+
+	// POST /api/restore accepts valid archive, returns 200 {"ok":true} immediately after staging.
+	var archive bytes.Buffer
+	if _, err := backup.WriteArchive(context.Background(), &archive, backup.Options{
+		AppVersion: "test-1.2.3",
+	}); err != nil {
+		t.Fatalf("WriteArchive: %v", err)
+	}
+	req, _ = http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/restore", bytes.NewReader(archive.Bytes()))
+	req.Header.Set("X-Tray-Token", srv.Token())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST valid /api/restore: %v", err)
+	}
+	var restoreRes struct {
+		OK       bool            `json:"ok"`
+		Metadata backup.Metadata `json:"metadata"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&restoreRes)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !restoreRes.OK || restoreRes.Metadata.FormatVersion != backup.FormatVersion {
+		t.Fatalf("valid /api/restore = %d res=%+v, want 200 ok=true", resp.StatusCode, restoreRes)
+	}
+
+	// Wait for the async restore goroutine to finish before TempDir cleanup.
+	restoreDeadline := time.Now().Add(2 * time.Second)
+	sawRestoreDone := false
+	for time.Now().Before(restoreDeadline) {
+		for _, entry := range sup.Logs().List("tray", 50) {
+			if strings.Contains(entry.Message, "backup restore completed") || strings.Contains(entry.Message, "backup restore failed") {
+				sawRestoreDone = true
+				break
+			}
+		}
+		if sawRestoreDone {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sawRestoreDone {
+		t.Fatal("expected async backup restore to run after 150ms delay")
 	}
 }

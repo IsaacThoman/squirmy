@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -60,7 +63,11 @@ func main() {
 		if errors.Is(err, config.ErrAlreadyRunning) {
 			if !headless && !noOpen {
 				if info, infoErr := config.LoadControlInfo(paths.ControlInfo); infoErr == nil && info.URL != "" {
-					_ = browser.OpenURL(fmt.Sprintf("%s/?token=%s", info.URL, info.Token))
+					target := fmt.Sprintf("%s/?token=%s", info.URL, info.Token)
+					if localURL := probeRunningLocalURL(info); localURL != "" {
+						target = localURL
+					}
+					_ = browser.OpenURL(target)
 					return
 				}
 			}
@@ -96,6 +103,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	sup.SetControlEndpoint(uiServer.BaseURL(), uiServer.Token())
+
 	_ = config.SaveControlInfo(paths.ControlInfo, config.ControlInfo{
 		URL:   uiServer.BaseURL(),
 		Token: uiServer.Token(),
@@ -122,14 +131,19 @@ func main() {
 		}
 	}()
 
-	if cfg.Onboarded {
-		go func() {
-			if err := sup.Start(context.Background()); err != nil {
-				sup.Logs().Append("tray", fmt.Sprintf("startup error: %v", err))
-			}
-		}()
-	} else if !headless && !noOpen {
-		_ = browser.OpenURL(uiServer.AuthURL(""))
+	go func() {
+		if err := sup.Start(context.Background()); err != nil {
+			sup.Logs().Append("tray", fmt.Sprintf("startup error: %v", err))
+		}
+	}()
+
+	if !headless && !noOpen {
+		snap := sup.Snapshot()
+		if snap.State == supervisor.StateRunning && snap.LocalURL != "" {
+			_ = browser.OpenURL(snap.LocalURL)
+		} else {
+			_ = browser.OpenURL(uiServer.AuthURL(""))
+		}
 	}
 
 	shutdown := func() {
@@ -151,4 +165,34 @@ func main() {
 		ControlUI:  uiServer,
 		OnQuit:     shutdown,
 	})
+}
+
+func probeRunningLocalURL(info config.ControlInfo) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(info.URL, "/")+"/api/status", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("X-Tray-Token", info.Token)
+	resp, err := (&http.Client{Timeout: 1500 * time.Millisecond}).Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var snap struct {
+		State    supervisor.State `json:"state"`
+		LocalURL string           `json:"localUrl"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&snap); err != nil {
+		return ""
+	}
+	if snap.State == supervisor.StateRunning && snap.LocalURL != "" {
+		return snap.LocalURL
+	}
+	return ""
 }

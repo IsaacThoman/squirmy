@@ -121,6 +121,8 @@ type Supervisor struct {
 	lastUpdateInfo *updater.CheckResult
 	diskCache      DiskUsage
 	diskCachedAt   time.Time
+	controlURL     string
+	controlToken   string
 }
 
 // New constructs a Supervisor and prepares its log store, Postgres manager, and relay identity.
@@ -192,6 +194,15 @@ func New(opts Options) (*Supervisor, error) {
 	}
 
 	return s, nil
+}
+
+// SetControlEndpoint sets the loopback control API base URL and secret token
+// injected into the supervised Node child process environment.
+func (s *Supervisor) SetControlEndpoint(baseURL, token string) {
+	s.mu.Lock()
+	s.controlURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	s.controlToken = strings.TrimSpace(token)
+	s.mu.Unlock()
 }
 
 // StartBackgroundServices starts sleep/wake monitoring.
@@ -582,8 +593,14 @@ func (s *Supervisor) buildNodeCommand(cfg config.Config, bundle runtime.Bundle, 
 	s.mu.Lock()
 	pubURL := s.effectivePublicURLLocked()
 	relayOn := cfg.Relay.Enabled && cfg.Relay.Slug != ""
+	controlURL := s.controlURL
+	controlToken := s.controlToken
 	s.mu.Unlock()
 
+	if controlURL != "" && controlToken != "" {
+		env = setEnv(env, "SQUIRMY_SUPERVISOR_URL", controlURL)
+		env = setEnv(env, "SQUIRMY_SUPERVISOR_TOKEN", controlToken)
+	}
 	if pubURL != "" {
 		env = setEnv(env, "PUBLIC_URL", pubURL)
 	}
@@ -818,8 +835,10 @@ func (s *Supervisor) stopRelay(ctx context.Context) {
 	s.mu.Unlock()
 }
 
-// RegisterRelay claims a slug on the relay server, enables relay access, and starts the tunnel.
-func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token string) (*relay.RegisterResponse, error) {
+// RegisterRelay claims a slug on the relay server, enables relay access, and saves config.
+// It returns needsRestart=true when the server is currently running and must be restarted
+// for PUBLIC_URL and TRUST_PROXY=loopback to take effect.
+func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token string) (*relay.RegisterResponse, bool, error) {
 	relayURL = strings.TrimSpace(relayURL)
 	if relayURL == "" {
 		relayURL = config.DefaultRelayURL
@@ -829,7 +848,7 @@ func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token st
 		slug = relay.GenerateSlug()
 	}
 	if err := relay.ValidateSlug(slug); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	s.mu.Lock()
@@ -839,7 +858,7 @@ func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token st
 		var err error
 		id, err = relay.LoadOrCreateIdentity(s.paths.RelayKeyFile)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		s.mu.Lock()
 		s.relayIdentity = id
@@ -852,7 +871,7 @@ func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token st
 		Token:     strings.TrimSpace(token),
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	s.mu.Lock()
@@ -862,56 +881,40 @@ func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token st
 	s.cfg.Relay.PublicURL = resp.PublicURL
 	cfgCopy := s.cfg
 	wasRunning := s.state == StateRunning
+	s.broadcastLocked()
 	s.mu.Unlock()
 
 	if err := config.Save(s.paths.ConfigFile, cfgCopy); err != nil {
-		return resp, err
+		return resp, false, err
 	}
 	s.logs.Append("relay", fmt.Sprintf("registered slug %q -> %s", resp.Slug, resp.PublicURL))
 
-	if wasRunning {
-		// Restart server so PUBLIC_URL and TRUST_PROXY=loopback take effect cleanly.
-		if err := s.Restart(ctx); err != nil {
-			return resp, err
-		}
-	} else {
-		s.mu.Lock()
-		s.broadcastLocked()
-		s.mu.Unlock()
-	}
-	return resp, nil
+	return resp, wasRunning, nil
 }
 
-// ToggleRelay enables or disables the relay client cleanly.
-func (s *Supervisor) ToggleRelay(ctx context.Context, enabled bool) error {
+// ToggleRelay enables or disables the relay client cleanly and persists config.
+// It returns needsRestart=true when the server is currently running and must be restarted
+// for PUBLIC_URL and TRUST_PROXY changes to take effect.
+func (s *Supervisor) ToggleRelay(ctx context.Context, enabled bool) (bool, error) {
 	s.mu.Lock()
+	if enabled && s.cfg.Relay.Slug == "" {
+		s.mu.Unlock()
+		return false, errors.New("claim a remote address before enabling remote access")
+	}
 	s.cfg.Relay.Enabled = enabled
 	cfgCopy := s.cfg
 	wasRunning := s.state == StateRunning
+	s.broadcastLocked()
 	s.mu.Unlock()
 
 	if err := config.Save(s.paths.ConfigFile, cfgCopy); err != nil {
-		return err
+		return false, err
 	}
 
 	if !enabled {
 		s.stopRelay(ctx)
-		if wasRunning {
-			return s.Restart(ctx)
-		}
-		return nil
 	}
-
-	if cfgCopy.Relay.Slug == "" {
-		return errors.New("claim a remote address before enabling remote access")
-	}
-	if wasRunning {
-		return s.Restart(ctx)
-	}
-	s.mu.Lock()
-	s.broadcastLocked()
-	s.mu.Unlock()
-	return nil
+	return wasRunning, nil
 }
 
 // ReconnectRelay nudges an active relay client to drop and reconnect immediately.
@@ -947,8 +950,10 @@ func (s *Supervisor) RotateRelayIdentity(ctx context.Context) (string, error) {
 	return id.Fingerprint(), nil
 }
 
-// UpdateConfig validates, saves, and applies updated configuration settings.
-func (s *Supervisor) UpdateConfig(ctx context.Context, next config.Config, restartIfNeeded bool) error {
+// ApplyConfig validates, saves, and applies updated configuration settings without restarting
+// the server. It returns true when the server is currently running and needs a restart for the
+// changed settings to take effect.
+func (s *Supervisor) ApplyConfig(_ context.Context, next config.Config) (bool, error) {
 	next.Normalize()
 
 	s.mu.Lock()
@@ -968,7 +973,7 @@ func (s *Supervisor) UpdateConfig(ctx context.Context, next config.Config, resta
 	}
 
 	if err := config.Save(s.paths.ConfigFile, next); err != nil {
-		return err
+		return false, err
 	}
 
 	s.mu.Lock()
@@ -976,7 +981,16 @@ func (s *Supervisor) UpdateConfig(ctx context.Context, next config.Config, resta
 	s.broadcastLocked()
 	s.mu.Unlock()
 
-	if restartIfNeeded && wasRunning && serverConfigChanged(prev, next) {
+	return wasRunning && serverConfigChanged(prev, next), nil
+}
+
+// UpdateConfig validates, saves, and applies updated configuration settings.
+func (s *Supervisor) UpdateConfig(ctx context.Context, next config.Config, restartIfNeeded bool) error {
+	needsRestart, err := s.ApplyConfig(ctx, next)
+	if err != nil {
+		return err
+	}
+	if restartIfNeeded && needsRestart {
 		return s.Restart(ctx)
 	}
 	return nil
@@ -1038,8 +1052,8 @@ func (s *Supervisor) CheckUpdates(ctx context.Context) (*updater.CheckResult, er
 	return res, nil
 }
 
-// InstallUpdate downloads, verifies, and activates the latest checked update with automatic rollback.
-func (s *Supervisor) InstallUpdate(ctx context.Context) error {
+// PrepareUpdateInstall ensures a signed update check has succeeded and an update is available.
+func (s *Supervisor) PrepareUpdateInstall(ctx context.Context) (*updater.CheckResult, error) {
 	s.mu.Lock()
 	checked := s.lastUpdateInfo
 	s.mu.Unlock()
@@ -1048,11 +1062,20 @@ func (s *Supervisor) InstallUpdate(ctx context.Context) error {
 		var err error
 		checked, err = s.CheckUpdates(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !checked.UpdateAvailable {
-		return errors.New("already running the latest version")
+		return nil, errors.New("already running the latest version")
+	}
+	return checked, nil
+}
+
+// InstallUpdate downloads, verifies, and activates the latest checked update with automatic rollback.
+func (s *Supervisor) InstallUpdate(ctx context.Context) error {
+	checked, err := s.PrepareUpdateInstall(ctx)
+	if err != nil {
+		return err
 	}
 
 	cfg := s.Config()

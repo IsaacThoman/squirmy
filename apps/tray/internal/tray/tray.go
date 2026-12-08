@@ -47,12 +47,11 @@ func onReady(ctx context.Context, opts Options) {
 	mStatus.Disable()
 
 	mOpenApp := systray.AddMenuItem("Open Squirmy", "Open Squirmy web player")
-	mConnect := systray.AddMenuItem("Connect Phone & TV…", "Show local & remote QR codes")
-	mManage := systray.AddMenuItem("Manage Server…", "Open Squirmy Control")
+	mConnect := systray.AddMenuItem("Connect & Remote Access…", "Open QR connect and remote access settings")
+	mAdminHost := systray.AddMenuItem("Admin & Host Settings…", "Open server settings, backups, updates, and logs")
 
 	systray.AddSeparator()
 
-	mRelay := systray.AddMenuItem("Remote Access: Off", "Manage remote access relay")
 	mRestart := systray.AddMenuItem("Restart Server", "Restart Squirmy server")
 	mStartStop := systray.AddMenuItem("Stop Server", "Start or stop Squirmy server")
 
@@ -61,7 +60,6 @@ func onReady(ctx context.Context, opts Options) {
 	initialCfg := opts.Supervisor.Config()
 	mAutoStart := systray.AddMenuItemCheckbox("Start at Login", "Launch Squirmy when you log in", initialCfg.StartAtLogin)
 	mPreventSleep := systray.AddMenuItemCheckbox("Prevent Sleep", "Keep computer awake while running", initialCfg.PreventSleep)
-	mUpdates := systray.AddMenuItem("Check for Updates…", "Check for signed runtime updates")
 	mLogsFolder := systray.AddMenuItem("Open Logs Folder", "Reveal logs folder")
 	mDataFolder := systray.AddMenuItem("Open Data Folder", "Reveal data folder")
 
@@ -69,52 +67,45 @@ func onReady(ctx context.Context, opts Options) {
 
 	mQuit := systray.AddMenuItem("Quit Squirmy", "Stop server and exit")
 
+	openRoute := func(next string) {
+		snap := opts.Supervisor.Snapshot()
+		if snap.State == supervisor.StateRunning && snap.LocalURL != "" {
+			_ = browser.OpenURL(snap.LocalURL + next)
+			return
+		}
+		_ = browser.OpenURL(opts.ControlUI.AuthURL(next))
+	}
+
 	applySnap := func(snap supervisor.Snapshot) {
 		switch snap.State {
 		case supervisor.StateRunning:
-			mStatus.SetTitle("Squirmy — Running")
-			mOpenApp.Enable()
+			if snap.RelayEnabled && snap.RelayStatus.State == relay.StateConnected {
+				mStatus.SetTitle("Squirmy — Running (Remote)")
+			} else {
+				mStatus.SetTitle("Squirmy — Running")
+			}
 			mStartStop.SetTitle("Stop Server")
 			mStartStop.Enable()
 			mRestart.Enable()
 		case supervisor.StateStartingPG, supervisor.StateStartingServer:
-			mStatus.SetTitle("Starting…")
-			mOpenApp.Disable()
+			mStatus.SetTitle("Squirmy — Starting…")
 			mStartStop.SetTitle("Stop Server")
 			mStartStop.Enable()
 			mRestart.Disable()
 		case supervisor.StateStopping:
-			mStatus.SetTitle("Stopping…")
-			mOpenApp.Disable()
+			mStatus.SetTitle("Squirmy — Stopping…")
 			mStartStop.Disable()
 			mRestart.Disable()
 		case supervisor.StateError:
-			mStatus.SetTitle("Error — Open Logs")
-			mOpenApp.Disable()
+			mStatus.SetTitle("Squirmy — Error")
 			mStartStop.SetTitle("Start Server")
 			mStartStop.Enable()
 			mRestart.Enable()
 		default:
 			mStatus.SetTitle("Squirmy — Stopped")
-			mOpenApp.Disable()
 			mStartStop.SetTitle("Start Server")
 			mStartStop.Enable()
 			mRestart.Disable()
-		}
-
-		if !snap.RelayEnabled {
-			mRelay.SetTitle("Remote Access: Off")
-		} else {
-			switch snap.RelayStatus.State {
-			case relay.StateConnected:
-				mRelay.SetTitle("Remote Access: Connected")
-			case relay.StateConnecting:
-				mRelay.SetTitle("Remote Access: Connecting…")
-			case relay.StateError:
-				mRelay.SetTitle("Remote Access: Error")
-			default:
-				mRelay.SetTitle("Remote Access: Disconnected")
-			}
 		}
 
 		if snap.StartAtLogin {
@@ -144,14 +135,11 @@ func onReady(ctx context.Context, opts Options) {
 				}
 				applySnap(snap)
 			case <-mOpenApp.ClickedCh:
-				snap := opts.Supervisor.Snapshot()
-				_ = browser.OpenURL(snap.LocalURL)
+				openRoute("")
 			case <-mConnect.ClickedCh:
-				_ = browser.OpenURL(opts.ControlUI.AuthURL("#connect"))
-			case <-mManage.ClickedCh:
-				_ = browser.OpenURL(opts.ControlUI.AuthURL(""))
-			case <-mRelay.ClickedCh:
-				_ = browser.OpenURL(opts.ControlUI.AuthURL("#relay"))
+				openRoute("/admin/connect")
+			case <-mAdminHost.ClickedCh:
+				openRoute("/admin/host")
 			case <-mRestart.ClickedCh:
 				go func() {
 					if err := opts.Supervisor.Restart(context.Background()); err != nil {
@@ -175,8 +163,6 @@ func onReady(ctx context.Context, opts Options) {
 				if err := opts.Supervisor.SetPreventSleep(next); err != nil {
 					opts.Supervisor.Logs().Append("tray", fmt.Sprintf("prevent sleep toggle failed: %v", err))
 				}
-			case <-mUpdates.ClickedCh:
-				_ = browser.OpenURL(opts.ControlUI.AuthURL("#updates"))
 			case <-mLogsFolder.ClickedCh:
 				_ = browser.OpenFolder(opts.Supervisor.Paths().LogsDir)
 			case <-mDataFolder.ClickedCh:
