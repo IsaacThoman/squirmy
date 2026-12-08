@@ -23,6 +23,8 @@ export type QueuePageInput = {
   };
   autoplay: boolean;
   context: PlaybackContext | null | undefined;
+  /** The track playing now, which the player above the page shows. */
+  currentTrackId?: string | null;
 };
 
 const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', manual: 'm:', upNext: 'q:', autoplay: 'a:' };
@@ -31,13 +33,19 @@ const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', ma
 export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
 
 /**
- * The list top to bottom: Listening history and Previous from (above, out of view at rest), then
+ * The list top to bottom: Listening history (less the songs Previous from lists or that play now)
+ * and Previous from (above, out of view at rest), then
  * where the page rests (`home` is its index): Next in queue, Next from, or the empty state when
  * nothing is up next, then Autoplay and its suggestions. The Shuffle / Repeat / Autoplay toggles
  * are pinned over the list, never in it, so scrolling into the history never carries them along.
  */
-export function queuePageItems({ queue, autoplay, context }: QueuePageInput): { items: QueuePageItem[]; home: number } {
+export function queuePageItems({ queue, autoplay, context, currentTrackId }: QueuePageInput): { items: QueuePageItem[]; home: number } {
   const behind = queueBehind(queue.history, queue.playedInCycle ?? []);
+  // An album played again lists its songs once: under Previous from, or as the song playing,
+  // not again from the earlier play in the history.
+  const shown = new Set(behind.previous.map(entry => entry.trackId));
+  if (currentTrackId) shown.add(currentTrackId);
+  behind.history = behind.history.filter(entry => !shown.has(entry.trackId));
   const items: QueuePageItem[] = [];
   const rows = (part: QueuePart, entries: readonly QueueEntry[]) => entries.forEach((entry, index) => {
     items.push({ kind: 'row', key: rowPrefix[part] + entry.id, part, entry, index, total: entries.length });

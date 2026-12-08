@@ -11,9 +11,9 @@ import { useTrack, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import {
-  Button, ConnectedButtonGroup, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, useM3Colors, useM3Scheme, withAlpha,
+  Button, ConnectedButtonGroup, Dialog, elevation, Fab, gutter, haptics, IconButton, listPressDelay, motion, shape, state, Text, useM3Colors, useM3Scheme, withAlpha,
 } from '../material';
-import { useAddedBy, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
+import { useAddedBy, useCurrentTrackId, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { Cover, Icon } from '../ui';
 import {
   movableParts, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
@@ -76,9 +76,13 @@ type QueueMotion = {
     listTop: SharedValue<number>;
     listHeight: SharedValue<number>;
     dropping: SharedValue<boolean>;
+    /** The dragged row's list as it was when it lifted (`orderBefore`). */
+    ids: SharedValue<string[]>;
   };
   swipe: { key: SharedValue<string>; x: SharedValue<number>; armed: SharedValue<boolean> };
-  gap: { part: SharedValue<string>; index: SharedValue<number>; shift: SharedValue<number> };
+  gap: { part: SharedValue<string>; index: SharedValue<number>; shift: SharedValue<number>; ids: SharedValue<string[]> };
+  /** Each movable list's entry ids in the order the page last drew them. */
+  partIds: SharedValue<Record<string, string[]>>;
 };
 
 type QueueHandlers = {
@@ -109,13 +113,14 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const colors = useM3Colors();
   const queue = useSessionQueue();
   const modes = usePlaybackModes();
+  const currentTrackId = useCurrentTrackId();
   const actions = usePlaybackActions();
   const store = useTrackStore();
   const { fontScale } = useWindowDimensions();
   const heights = useMemo(() => queueItemHeights(fontScale), [fontScale]);
   const { items, home } = useMemo(
-    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context }),
-    [modes.autoplay, modes.context, queue],
+    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId }),
+    [currentTrackId, modes.autoplay, modes.context, queue],
   );
   const offsets = useMemo(() => queueItemOffsets(items, heights), [heights, items]);
   const homeOffset = offsets[home]!;
@@ -136,39 +141,35 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     drag: {
       key: useSharedValue(''), part: useSharedValue(''), from: useSharedValue(-1), to: useSharedValue(-1), total: useSharedValue(0),
       y: useSharedValue(0), scrollStart: useSharedValue(0), fingerY: useSharedValue(0), listTop: useSharedValue(0), listHeight: useSharedValue(0),
-      dropping: useSharedValue(false),
+      dropping: useSharedValue(false), ids: useSharedValue<string[]>([]),
     },
     swipe: { key: useSharedValue(''), x: useSharedValue(0), armed: useSharedValue(false) },
-    gap: { part: useSharedValue(''), index: useSharedValue(-1), shift: useSharedValue(0) },
+    gap: { part: useSharedValue(''), index: useSharedValue(-1), shift: useSharedValue(0), ids: useSharedValue<string[]>([]) },
+    partIds: useSharedValue<Record<string, string[]>>({}),
   };
   // One object for the page's life: its parts are shared values and refs that never change.
   const motionRef = useRef(motionState);
   motionRef.current.reduceMotion = reduceMotion;
   const m = motionRef.current;
-  const { drag, swipe, gap, maxScroll, rowHeight } = m;
+  const { drag, swipe, gap, maxScroll, rowHeight, partIds } = m;
+  useEffect(() => {
+    const ids: Record<string, string[]> = {};
+    for (const item of items) if (item.kind === 'row') (ids[item.part] ??= []).push(item.entry.id);
+    partIds.set(ids);
+  }, [items, partIds]);
 
   const [viewport, setViewport] = useState(0);
   const [lifted, setLifted] = useState<string | null>(null);
   const [zone, setZone] = useState<Zone>('home');
   const [confirmClear, setConfirmClear] = useState(false);
   const homeValue = useSharedValue(homeOffset);
-  // The history's headings, pinned to the top of the page while their rows scroll under it.
+  // The history's headings, pinned to the top of the page while their rows scroll under it, each
+  // pushed up and out by the heading after it (Previous from, then Next from), as sticky headers
+  // are. Both are drawn and placed on the UI thread from the scroll, so neither lags a frame behind
+  // the list and lies over the heading that follows it.
   const pinnable = useMemo(() => items.flatMap((item, index) => item.kind === 'heading' && index < home
-    ? [{ offset: offsets[index]!, title: item.title, action: item.action }]
-    : []), [home, items, offsets]);
-  const pinOffsets = useSharedValue<number[]>([]);
-  useEffect(() => pinOffsets.set(pinnable.map(pin => pin.offset)), [pinOffsets, pinnable]);
-  const [pinned, setPinned] = useState(-1);
-  useAnimatedReaction(() => {
-    const y = scroll.value;
-    if (y >= homeValue.value - zoneSlop) return -1;
-    let at = -1;
-    pinOffsets.value.forEach((offset, index) => { if (y > offset) at = index; });
-    return at;
-  }, (next, previous) => {
-    if (next !== previous) scheduleOnRN(setPinned, next);
-  });
-  const pin = pinned >= 0 ? pinnable[pinned] : undefined;
+    ? [{ key: item.key, offset: offsets[index]!, title: item.title, action: item.action }]
+    : []).map((pin, index, all) => ({ ...pin, until: all[index + 1]?.offset ?? homeOffset })), [home, homeOffset, items, offsets]);
   // The pinned heading takes the backdrop's colour where it sits, so rows go under it cleanly.
   const backdrop = use(BackdropContext);
   const { height: screenHeight } = useWindowDimensions();
@@ -245,16 +246,26 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     settleTimer.current = setTimeout(reset, 1500);
   }, [reset]);
 
-  // The rows are redrawn where the queue now has them: the moves and gaps that led there end in
-  // the same commit, so no frame shows a row moved twice. A queue change under a drag that is
-  // still held (a song ended) ends the drag where it was. The state goes a frame later: an update
-  // made here is a nested one, and with the list's own (VirtualizedList re-renders itself from
-  // componentDidUpdate) such updates crashed the app with "Maximum update depth exceeded".
+  // The rows are redrawn where the queue now has them. A dropped row and a closed gap need no
+  // reset to look right then: the rows' styles tell the old order from the new one on the UI thread
+  // (`orderBefore`), so they are right in whichever frame the new rows land. The moves are cleared
+  // a few frames on, once that has surely happened: cleared here, the shared values reached the UI
+  // thread before the reordered rows did, and for two frames the rows were drawn back in their
+  // old places over the new ones. A queue change under a drag that is still held (a song ended)
+  // ends the drag where it was. The state goes a frame later: an update made here is a nested
+  // one, and with the list's own (VirtualizedList re-renders itself from componentDidUpdate) such
+  // updates crashed the app with "Maximum update depth exceeded".
   useLayoutEffect(() => {
     if (drag.key.get() === '' && gap.part.get() === '' && swipe.key.get() === '') return;
-    endMotion();
-    requestAnimationFrame(() => setLifted(null));
-  }, [drag, endMotion, gap, items, swipe]);
+    const settling = (drag.key.get() !== '' && drag.dropping.get()) || gap.part.get() !== '';
+    if (!settling) {
+      endMotion();
+      requestAnimationFrame(() => setLifted(null));
+      return;
+    }
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(reset, settleFrames);
+  }, [drag, endMotion, gap, items, reset, swipe]);
 
   useEffect(() => () => {
     if (settleTimer.current) clearTimeout(settleTimer.current);
@@ -378,8 +389,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
             // and the history showed its covers' colour for a few frames as it was pulled into view.
             removeClippedSubviews={false}
             onLayout={onLayout}
-            // History arriving above keeps the view where it is, while the view is on the history or Up next.
-            maintainVisibleContentPosition={zone === 'queue' ? undefined : visiblePosition}
+            // History arriving above keeps the view on Up next. Only there: on in the history, it moved
+            // the view as the rows above it were drawn in, so the top rows stayed under the pinned
+            // heading, out of reach, and a pull there snapped back.
+            maintainVisibleContentPosition={zone === 'home' ? visiblePosition : undefined}
             contentInsetAdjustmentBehavior="never"
             showsVerticalScrollIndicator={false}
             // Rows going under the transport fade out rather than being cut through.
@@ -390,9 +403,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       </HandlersContext.Provider>
     </MotionContext.Provider>
     {/* Opaque, with an edge where the rows go under it, so a row half under it reads as scrolled away rather than cut. */}
-    {pin && <View style={[styles.pinned, { top: heights.toggles, height: heights.heading, backgroundColor: pinColor, borderBottomColor: colors.outlineVariant }]}>
-      <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
-    </View>}
+    {pinnable.length ? <View pointerEvents="box-none" style={[styles.pinSlot, { top: heights.toggles, height: heights.heading + 1 }]}>
+      {pinnable.map(pin => <PinnedHeading key={pin.key} from={pin.offset} until={pin.until} height={heights.heading} scroll={scroll}
+        color={pinColor} title={pin.title} action={pin.action} onAction={onHeadingAction} />)}
+    </View> : null}
     {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page.
         It scales in and out, as a FAB does: Android does not fade an elevated view's shadow with
         its parent, so a fade left an empty shadowed pill over the queue for a frame or two. */}
@@ -415,6 +429,8 @@ const itemKey = (item: QueuePageItem) => item.key;
 const tick = haptics.segmentTick;
 const confirmed = haptics.confirm;
 const visiblePosition = { minIndexForVisible: 0 };
+/** How long after a drop or removal reaches the list its moves are cleared, in ms (a few frames). */
+const settleFrames = 120;
 /** How far over the list's bottom edge its rows fade out. */
 const listFade = 32;
 /** How much a held row grows as it lifts. */
@@ -450,6 +466,26 @@ const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: 
     <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off} style={styles.toggleGroup} />
   </View>;
 });
+
+/**
+ * A history heading pinned over the top of the list while the list is scrolled past it (`from`),
+ * until the next heading (`until`) pushes it up and out. Off, it is moved out of its slot rather
+ * than hidden, so it takes no touches.
+ */
+function PinnedHeading({ from, until, height, scroll, color, title, action, onAction }: {
+  from: number; until: number; height: number; scroll: SharedValue<number>; color: string;
+  title: string; action?: 'clearHistory' | 'clearQueue'; onAction: (action: 'clearHistory' | 'clearQueue') => void;
+}) {
+  const colors = useM3Colors();
+  const style = useAnimatedStyle(() => {
+    const y = scroll.value;
+    const pushed = Math.min(0, until - height - y);
+    return { transform: [{ translateY: y > from && pushed > -height ? pushed : -height - 2 }] };
+  });
+  return <Animated.View style={[styles.pinned, { height, backgroundColor: color, borderBottomColor: colors.outlineVariant }, style]}>
+    <HeadingContent title={title} action={action} onAction={onAction} />
+  </Animated.View>;
+}
 
 const Heading = memo(function Heading({ item, height, onAction }: {
   item: Extract<QueuePageItem, { kind: 'heading' }>; height: number; onAction: (action: 'clearHistory' | 'clearQueue') => void;
@@ -569,6 +605,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     drag.scrollStart.value = scroll.value;
     drag.fingerY.value = absoluteY;
     drag.dropping.value = false;
+    drag.ids.value = m.partIds.value[part] ?? [];
     const box = measure(listRef);
     drag.listTop.value = box ? box.pageY : 0;
     drag.listHeight.value = box ? box.height : 0;
@@ -641,6 +678,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
         // Out over the error container, then the rows under it close the gap, then it leaves the queue.
         swipe.x.value = withSpring(-width.value, { ...motion.spatial.default, velocity: event.velocityX, overshootClamping: true }, finished => {
           if (!finished) return;
+          gap.ids.value = m.partIds.value[part] ?? [];
           gap.part.value = part;
           gap.index.value = index;
           gap.shift.value = 0;
@@ -666,6 +704,11 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   // The row's place: lifted under the finger, making room for the dragged row, or closing a gap.
   const placeStyle = useAnimatedStyle(() => {
     const key = drag.key.value;
+    // Dropped, or a row removed above, and the list already draws the new order: nothing to move.
+    if ((key !== '' && drag.dropping.value && drag.part.value === part && !orderBefore(drag.ids.value, id, index))
+      || (gap.part.value === part && !orderBefore(gap.ids.value, id, index))) {
+      return { transform: [{ translateY: 0 }, { scale: 1 }], opacity: 1 };
+    }
     if (key === id) {
       const scale = drag.dropping.value ? 1 : liftScale;
       return {
@@ -736,6 +779,15 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   </Animated.View>;
 }
 
+/**
+ * Whether a row is still drawn where it was when a move began: its index then (in `ids`) is the
+ * one it is drawn with. Once the list draws the new order, every row the move shifted has another.
+ */
+function orderBefore(ids: readonly string[], id: string, index: number): boolean {
+  'worklet';
+  return ids.indexOf(id) === index;
+}
+
 /** Behind a swiped row: Play next (tertiary) from its start, Remove (error) from its end, as far as it has moved. */
 function SwipeBackdrop({ id }: { id: string }) {
   const colors = useM3Colors();
@@ -769,6 +821,8 @@ function RowBody({ song, rowHeight, onPress, onLongPress, onMenu, handle, access
   return <Pressable
     onPress={onPress}
     onLongPress={onLongPress}
+    // A pull that starts on a row scrolls without lighting it, as the other lists do.
+    unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     accessibilityRole="button"
     accessibilityLabel={[title, detail].filter(Boolean).join(', ')}
@@ -803,7 +857,8 @@ const styles = StyleSheet.create({
   heading: { justifyContent: 'flex-end' },
   headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter, paddingBottom: 8 },
   headingWithAction: { paddingRight: 4 },
-  pinned: { position: 'absolute', left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
+  pinSlot: { position: 'absolute', left: 0, right: 0, overflow: 'hidden' },
+  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
   backSlot: { flexDirection: 'row', justifyContent: 'center', paddingTop: 8, paddingBottom: 12 },
   coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },

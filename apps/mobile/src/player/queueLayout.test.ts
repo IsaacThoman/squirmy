@@ -28,6 +28,19 @@ describe('queuePageItems', () => {
     expect(items.map(item => item.key)).toEqual(['heading:history', 'h:h1', 'heading:previous', 'p:p1', 'empty', 'autoplay']);
   });
 
+  it('leaves out of the history the songs Previous from lists or that play now, as an album played again', () => {
+    // Earlier plays of the tracks Previous from lists (t-p1) and that plays now (t-now).
+    const earlier = (id: string, trackId: string) => ({ ...entry(id), trackId });
+    const again = entry('p1');
+    const { items } = queuePageItems({
+      queue: queue({ history: [earlier('old1', 't-p1'), entry('h1'), earlier('old2', 't-now'), again], playedInCycle: [again] }),
+      autoplay: false,
+      context: null,
+      currentTrackId: 't-now',
+    });
+    expect(items.map(item => item.key)).toEqual(['heading:history', 'h:h1', 'heading:previous', 'p:p1', 'empty', 'autoplay']);
+  });
+
   it('rests at the top when there is no history, the toggles pinned over the list rather than in it', () => {
     expect(queuePageItems({ queue: queue(), autoplay: false, context: null }).home).toBe(0);
     const { items } = queuePageItems({ queue: queue({ history: [entry('h1')], queue: [entry('q1')] }), autoplay: true, context: null });
