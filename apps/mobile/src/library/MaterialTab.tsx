@@ -9,7 +9,8 @@ import { useAccount } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { displayFontScale } from '../fontScale';
 import {
-  AppBarTitle, Chip, Dialog, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, minTouchTarget, motion, state, useM3Colors, withAlpha,
+  AppBarTitle, Chip, Dialog, DropdownMenu, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, haptics, minTouchTarget, motion, state,
+  useM3Colors, withAlpha, type MenuEntry,
 } from '../material';
 import { SystemBack } from '../systemBack';
 import type { SearchHandle } from './BrowseControls';
@@ -208,6 +209,37 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
   </View>;
 }
 
+/**
+ * One filter chip naming what is in force, opening an anchored menu of the choices under their
+ * groups' headings (Material's filter chip with a menu). It is selected, in `secondaryContainer`,
+ * while anything but `all` is chosen. Search's scope: a single chip never runs off the screen's
+ * edge as a row of seven did, and the menu groups them as iOS's title menu does.
+ */
+export function ScopeChip<T extends string>({ groups, value, all, onChange, label = String, hint }: {
+  groups: readonly ChipGroup<T>[];
+  value: T;
+  /** The choice that narrows nothing: the chip is unselected on it. */
+  all: T;
+  onChange: (option: T) => void;
+  label?: (option: T) => string;
+  hint: string;
+}): ReactNode {
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const [open, setOpen] = useState(false);
+  const entries = groups.flatMap(group => group.options.map((option, index): MenuEntry => ({
+    title: label(option), selected: option === value, heading: index === 0 ? group.title : undefined,
+    onPress: () => { haptics.segmentTick(); onChange(option); },
+  })));
+  return <View ref={anchor} collapsable={false} style={styles.scope}>
+    <Chip kind="filter" menu label={label(value)} selected={value !== all} accessibilityLabel={`${hint}, ${label(value)}`}
+      onPress={() => setOpen(true)} />
+    <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)} entries={entries} />
+  </View>;
+}
+
+/** How soon after the search view closes a focus on its field is Android's, handing the cleared focus back. */
+const refocusMs = 400;
+
 /** How far a chip row's cut chip fades out: two gutters. */
 const edgeFade = gutter * 2;
 
@@ -246,11 +278,22 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     blur: () => field.current?.blur(),
     setText: onChangeText,
   }), [onChangeText]);
+  // When the view closes. Out of touch mode (keys were pressed), Android hands the focus the field
+  // lets go of to the first focusable view, which is the field again: that focus must not open the
+  // view straight back up, or back could never close it.
+  const closedAt = useRef(0);
   const close = () => {
+    closedAt.current = Date.now();
     field.current?.blur();
     onChangeText('');
     onActiveChange(false);
   };
+  const onFocus = () => {
+    if (Date.now() - closedAt.current > refocusMs) onActiveChange(true);
+  };
+  // The scope and the progress bar go with what is searched: in the view, and under the collapsed
+  // bar while it still holds a query (after the tab was left).
+  const searched = active || value.length > 0;
   const surface = colors.surface;
   const scrolledColor = colors.surfaceContainer;
   const viewColor = colors.surfaceContainerHigh;
@@ -287,12 +330,12 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     </Animated.View>
     <Animated.View style={[styles.searchBar, { backgroundColor: colors.surfaceContainerHigh }, bar]}>
       <SearchBar inputRef={field} value={value} onChangeText={onChangeText} placeholder={placeholder} onBack={close} backVisible={active}
-        onFocus={() => onActiveChange(true)} autoCorrect={false} autoCapitalize="none" accessibilityLabel={placeholder}
+        onFocus={onFocus} autoCorrect={false} autoCapitalize="none" accessibilityLabel={placeholder}
         style={styles.transparent} />
     </Animated.View>
-    {active ? <View style={[styles.searchScopes, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>{children}</View> : null}
+    {searched ? <View style={[styles.searchScopes, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>{children}</View> : null}
     <Animated.View pointerEvents="none" style={[styles.edge, { backgroundColor: colors.outlineVariant }, edge]} />
-    {active ? <View pointerEvents="none" style={[styles.progress, !busy && styles.hidden]}><LinearProgress progress={null} /></View> : null}
+    {searched ? <View pointerEvents="none" style={[styles.progress, !busy && styles.hidden]}><LinearProgress progress={null} /></View> : null}
   </Animated.View>;
 }
 
@@ -317,4 +360,5 @@ const styles = StyleSheet.create({
   edge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth },
   hidden: { opacity: 0 },
   searchScopes: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  scope: { alignSelf: 'flex-start', marginHorizontal: gutter },
 });
