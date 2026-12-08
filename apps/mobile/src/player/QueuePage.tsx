@@ -96,10 +96,11 @@ const MotionContext = createContext<QueueMotion | null>(null);
 const HandlersContext = createContext<QueueHandlers | null>(null);
 
 /**
- * Android's queue, under Now Playing's compact header (which shows the song playing). One
- * virtualized list, as iOS lays it out: Listening history and Previous from above, out of view;
- * the page rests on the Shuffle / Repeat / Autoplay toggles at its top, then Next in queue, Next
- * from (or an empty state) and Autoplay's suggestions. A queued row reorders by a long press
+ * Android's queue, under Now Playing's compact header (which shows the song playing). The
+ * Shuffle / Repeat / Autoplay toggles are pinned at its top, then one virtualized list, as iOS
+ * lays it out: Listening history and Previous from above, out of view; the page rests on Next in
+ * queue, Next from (or an empty state) and Autoplay's suggestions, fading out at its bottom edge
+ * over the transport rather than cut by it. A queued row reorders by a long press
  * anywhere on it or by its handle, swipes end to start to leave the queue (with Undo on the
  * player) and start to end to play next. Scrolled up into the history, a button brings the page
  * back. Every item has a fixed height (`queueItemHeights`), so the list's geometry is exact.
@@ -173,9 +174,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const { height: screenHeight } = useWindowDimensions();
   const pageRef = useRef<ComponentRef<typeof View>>(null);
   const [pageTop, setPageTop] = useState(0);
-  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.heading / 2) / screenHeight) : colors.surface;
-  // Room under the last item for the toggles to reach the top of the page.
-  const footer = Math.max(gutter, viewport - (listEnd - homeOffset));
+  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.toggles + heights.heading / 2) / screenHeight) : colors.surface;
+  // Room under the last item for Up next to reach the top of the list, and at least for the last
+  // row to scroll fully clear of the fade at the list's bottom edge.
+  const footer = Math.max(gutter + listFade, viewport - (listEnd - homeOffset));
 
   useEffect(() => {
     homeValue.set(homeOffset);
@@ -299,7 +301,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });
   }, [homeValue, listRef]);
 
-  // Opened, and opened again, the page rests on the toggles at its top.
+  // Opened, and opened again, the page rests on Up next at the top of the list.
   const wasSelected = useRef(false);
   useEffect(() => {
     if (!viewport) return;
@@ -338,7 +340,6 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       case 'row': return <QueueRow item={item} rowHeight={heights.row} />;
       case 'heading': return <Heading item={item} height={heights.heading} onAction={onHeadingAction} />;
       case 'autoplay': return <AutoplayHeading on={item.on} height={heights.autoplay} />;
-      case 'toggles': return <QueueToggles height={heights.toggles} />;
       case 'empty': return <EmptyUpNext autoplay={item.autoplay} height={heights.empty} />;
     }
   }, [heights, onHeadingAction]);
@@ -352,6 +353,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
   return <View style={styles.page} ref={pageRef}>
+    <QueueToggles height={heights.toggles} />
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -369,17 +371,19 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
             maxToRenderPerBatch={12}
             windowSize={9}
             onLayout={onLayout}
-            // History arriving above keeps the view where it is, while the view is on the history or the toggles.
+            // History arriving above keeps the view where it is, while the view is on the history or Up next.
             maintainVisibleContentPosition={zone === 'queue' ? undefined : visiblePosition}
             contentInsetAdjustmentBehavior="never"
             showsVerticalScrollIndicator={false}
+            // Rows going under the transport fade out rather than being cut through.
+            fadingEdgeLength={{ start: 0, end: listFade }}
             ListFooterComponent={<View style={{ height: footer }} />}
           />
         </GestureDetector>
       </HandlersContext.Provider>
     </MotionContext.Provider>
     {/* Opaque, with an edge where the rows go under it, so a row half under it reads as scrolled away rather than cut. */}
-    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor, borderBottomColor: colors.outlineVariant }]}>
+    {pin && <View style={[styles.pinned, { top: heights.toggles, height: heights.heading, backgroundColor: pinColor, borderBottomColor: colors.outlineVariant }]}>
       <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
     </View>}
     {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page.
@@ -404,6 +408,8 @@ const itemKey = (item: QueuePageItem) => item.key;
 const tick = haptics.segmentTick;
 const confirmed = haptics.confirm;
 const visiblePosition = { minIndexForVisible: 0 };
+/** How far over the list's bottom edge its rows fade out. */
+const listFade = 32;
 /** How much a held row grows as it lifts. */
 const liftScale = 1.03;
 
@@ -466,7 +472,8 @@ function HeadingContent({ title, detail, action, onAction }: {
   const colors = useM3Colors();
   return <View style={[styles.headingRow, action ? styles.headingWithAction : null]}
     accessible={!action} accessibilityRole={action ? undefined : 'header'} accessibilityLabel={action ? undefined : [title, detail].filter(Boolean).join(', ')}>
-    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
+    {/* Material's list subheader: titleSmall in primary, a step apart from the rows under it. */}
+    <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
     {action
       ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
         onPress={() => onAction(action)} />
@@ -479,7 +486,7 @@ const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: bool
   return <View style={[styles.heading, styles.autoplayHeading, { height }]}>
     <Icon name="infinity" size={24} color={on ? colors.primary : colors.onSurfaceVariant} filled={on} />
     <View style={styles.headingTitle}>
-      <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
+      <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
         {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
       </Text>
@@ -798,7 +805,7 @@ const styles = StyleSheet.create({
   heading: { justifyContent: 'flex-end' },
   headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
   headingWithAction: { paddingRight: 4 },
-  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
+  pinned: { position: 'absolute', left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
   backSlot: { flexDirection: 'row', justifyContent: 'center', paddingTop: 8, paddingBottom: 12 },
   coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },

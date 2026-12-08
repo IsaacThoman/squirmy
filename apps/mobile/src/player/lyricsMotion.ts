@@ -35,12 +35,15 @@ export function wordLightsUp(before: number, count: number, playing: boolean): b
 export type LookTable = { reach: number; opacity: number[]; blur: number[]; browsedOpacity: number[]; scale: number[] };
 
 /**
- * The two lines after the sung one, on Android: sharp and readable, so a reader sees what comes
- * next, quieter than the sung line (iOS blurs them like the rest, but its sung line is bolder).
+ * The line after the sung one, on Android: sharp and readable, so a reader sees what comes
+ * next, quieter than the sung line (iOS blurs it like the rest, but its sung line is bolder).
  */
-export const upcoming: LineLook = { opacity: 0.6, blur: 0 };
-/** How many lines after the sung one stay sharp; the blur starts on the line after them. */
-export const sharpAhead = 2;
+export const upcoming: LineLook = { opacity: 0.62, blur: 0 };
+/**
+ * How many lines after the sung one stay sharp, only dimmed step by step, so three or four
+ * lines can be read ahead and the page reads full; the blur starts on the line after them.
+ */
+export const sharpAhead = 3;
 
 /**
  * Every line but the sung one is drawn this much smaller (from its start edge, so it keeps its
@@ -49,25 +52,30 @@ export const sharpAhead = 2;
 export const unsungScale = 0.88;
 
 /** Lines' opacity by how many lines they are after the sung one (the last entry for any farther). */
-const ahead = [1, upcoming.opacity, 0.5, 0.36, 0.28];
-/** And before it: the lines already sung fade a step sooner. */
-const behind = [1, 0.42, 0.34, 0.28];
-/** Blur in points by distance: a touch on the line just sung, more each line out; lighter than iOS's, as the lines ahead must read. */
-const blurSteps = [0, 0.8, 1.2, 1.8, 2.8];
+const ahead = [1, upcoming.opacity, 0.52, 0.45, 0.34, 0.28];
+/**
+ * And before it: the lines already sung fade a step sooner. The one just sung is only faded,
+ * never blurred, as it goes up under the chips (a blurred sliver there reads as a glitch).
+ */
+const behind = [1, 0.24, 0.2, 0.16];
+/** Blur in points by distance, ahead and behind, more each line out, lighter than iOS's (none on the lines kept sharp). */
+const aheadBlur = [0, 0, 0, 0, 1.2, 2, 2.8];
+const behindBlur = [0, 0, 1.2, 1.8, 2.8];
 
 /**
  * How a line looks `distance` lines from the sung one while the page follows the song, on
- * Android: graduated in both brightness and blur, so the lines nearest the sung one stay
- * readable at a glance (the next two sharp) and the page falls away from it in steps. Without `blur` the lines are
- * only dimmed; beyond `reach` they are only dimmed too (they are off screen).
+ * Android: dimmer in steps, the next `sharpAhead` lines sharp so they read at a glance, and the
+ * lines past them (and those already sung but the last) blurred more the farther they are.
+ * Without `blur` the lines are only dimmed; beyond `reach` they are only dimmed too (they are off screen).
  */
 export function followedLook(distance: number, { blur, reach }: { blur: boolean; reach: number }): LineLook {
   if (distance === 0) return { opacity: 1, blur: 0 };
   const away = Math.abs(distance);
   const steps = distance > 0 ? ahead : behind;
+  const blurs = distance > 0 ? aheadBlur : behindBlur;
   const opacity = steps[Math.min(away, steps.length - 1)]!;
   if (distance > 0 && distance <= sharpAhead) return { opacity, blur: 0 };
-  return { opacity, blur: blur && away <= reach ? blurSteps[Math.min(away, blurSteps.length - 1)]! : 0 };
+  return { opacity, blur: blur && away <= reach ? blurs[Math.min(away, blurs.length - 1)]! : 0 };
 }
 
 export function lookTable(reach: number, { blur, timed }: { blur: boolean; timed: boolean }): LookTable {
