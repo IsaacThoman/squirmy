@@ -108,8 +108,9 @@ export function CollectionCover({ item, size, radius = radii.tile, background }:
 
 /**
  * Whether a tile is gray: an album nothing on which plays for this viewer (client-core's
- * `albumPresentation`), and offline also albums, artists and playlists with nothing
- * downloaded. Liked Songs and history stay lit; their pages show what was saved.
+ * `albumPresentation`), and offline also what cannot open: albums, artists and playlists with
+ * nothing downloaded, and mixes, which only the server makes. Liked Songs and history stay lit;
+ * their pages show what was saved.
  */
 export function collectionDim(item: Collection, { viewer, offline, kept }: {
   viewer: Viewer | null | undefined; offline: boolean; kept: { albums: ReadonlySet<string>; artists: ReadonlySet<string>; playlists: ReadonlySet<string> };
@@ -120,7 +121,7 @@ export function collectionDim(item: Collection, { viewer, offline, kept }: {
   if (!offline) return false;
   return item.kind === 'album' ? !kept.albums.has(item.key)
     : item.kind === 'artist' ? !kept.artists.has(item.key)
-      : item.kind === 'playlist' ? !kept.playlists.has(item.key) : false;
+      : item.kind === 'playlist' ? !kept.playlists.has(item.key) : item.kind === 'mix';
 }
 
 /** `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set. */
