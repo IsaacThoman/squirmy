@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { memo, useMemo } from 'react';
-import { Pressable, StyleSheet, useWindowDimensions } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { displayFontScale } from '../fontScale';
 import { Text, gutter, haptics, listPressDelay, shape, state, tileColor, useM3Scheme, withAlpha } from '../material';
@@ -99,8 +99,9 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
       <ZoomLink href={item.href} preview={item.preview}>
         <Pressable accessibilityRole="button" accessibilityLabel={label} onLongPress={open} unstable_pressDelay={listPressDelay}
           android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 1.6), foreground: true }}
-          style={item.dim ? styles.dimItem : styles.item} needsOffscreenAlphaCompositing={item.dim}>
-          <CollectionCover item={item} size={large} radius={0} />
+          style={styles.item}>
+          {/* Offline, the art dims and the title over it keeps its scrim and full contrast. */}
+          <View style={item.dim && styles.dimArt}><CollectionCover item={item} size={large} radius={0} /></View>
           <LinearGradient pointerEvents="none" colors={scrim} locations={scrimStops} style={styles.scrim} />
           <Animated.View pointerEvents="none" style={[styles.label, labelStyle]}>
             <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.85}
@@ -123,8 +124,7 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
 const styles = StyleSheet.create({
   mask: { position: 'absolute', top: 0, left: 0, overflow: 'hidden' },
   item: { flex: 1 },
-  // One style, not an array: the link hands its child's style to a Slot, which drops arrays.
-  dimItem: { flex: 1, opacity: unavailableOpacity },
+  dimArt: { opacity: unavailableOpacity },
   scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '72%' },
   label: { position: 'absolute', left: 16, right: 16, bottom: 14, gap: 2 },
   compact: { position: 'absolute', left: 12, bottom: 12 },

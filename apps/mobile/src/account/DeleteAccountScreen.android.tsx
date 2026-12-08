@@ -22,7 +22,7 @@ export function DeleteAccountSheet() {
  * one filled destructive action across the foot of the form (`useAccountDeletion` asks once
  * more in a dialog). While the server says it can't be deleted (the only admin, or turned off),
  * the page says so in place of the form: an error-container card with why and what to do (the
- * only admin gets a way to Users in the web app) and Close, both in the error roles (content on
+ * only admin gets a way to Users in the web app; ✕ in the bar is the one way to close), in the error roles (content on
  * `errorContainer` is `error` or `onErrorContainer`, never `primary`), and what deleting would take stays
  * under it as secondary text, without a dialog over the page. Also shown in place from the
  * waiting screen.
@@ -49,11 +49,11 @@ export function DeleteAccountScreen({ onClose }: { onClose: () => void }) {
         <View style={[styles.flex, styles.blocked]}>
           <Text variant="titleMediumEmphasized" color={colors.onErrorContainer} accessibilityRole="header">Your account can’t be deleted yet</Text>
           <Text variant="bodyMedium" color={colors.onErrorContainer}>{blocked}</Text>
-          <View style={styles.blockedActions}>
-            {info.blocked === 'last_admin' && <Button variant="filled" destructive label="Open Users on the web" icon="safari"
-              onPress={() => void WebBrowser.openBrowserAsync(`${server.url.replace(/\/+$/, '')}/admin/users`)} />}
-            <Button variant={info.blocked === 'last_admin' ? 'text' : 'filled'} destructive label="Close" onPress={onClose} />
-          </View>
+          {/* ✕ in the bar closes the page: the card's only button is the way forward, when there is one. */}
+          {info.blocked === 'last_admin' && <View style={styles.blockedActions}>
+            <Button variant="filled" destructive label="Open Users on the web" icon="safari"
+              onPress={() => void WebBrowser.openBrowserAsync(`${server.url.replace(/\/+$/, '')}/admin/users`)} />
+          </View>}
         </View>
       </View>
         : <View style={[styles.warning, { backgroundColor: colors.errorContainer }]}>

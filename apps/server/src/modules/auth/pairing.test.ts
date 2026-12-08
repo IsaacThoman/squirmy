@@ -93,6 +93,21 @@ describe('Apple TV pairing', () => {
     expect((await pair('start', { device: { ...speaker, kind: 'ios' } })).statusCode).toBe(400)
   })
 
+  it('signs an Apple Watch in as a watch', async () => {
+    await addUser('wren')
+    const auth = bearer(body(await login('wren'), AuthResponse).token)
+    const watch = { id: 'wrist-watch-1', name: 'Apple Watch', kind: 'watch' }
+    const issued = body(await pair('start', { device: watch }, { host: 'squirmy.local:4747' }), TvPairing)
+    const preview = body(await pair('lookup', { code: issued.userCode }, auth), TvPairingPreview)
+    expect(preview).toMatchObject({ deviceName: 'Apple Watch', deviceKind: 'watch' })
+    body(await pair('approve', { code: issued.userCode, id: preview.id }, auth), Ok)
+    advance(5)
+    const result = body(await pair('poll', { deviceCode: issued.deviceCode }), TvPairingPoll)
+    if (result.status !== 'approved') throw new Error('The watch did not receive a session')
+    const sessions = body(await app.inject({ url: '/api/v1/auth/sessions', headers: bearer(result.session.token) }), AuthSessionList)
+    expect(sessions.items.find(session => session.current)).toMatchObject({ clientKind: 'watch', deviceName: 'Apple Watch', method: 'watch_pairing' })
+  })
+
   it('expires an approved code and rejects a pairing if the approving session is revoked', async () => {
     await addUser('grace')
     const auth = bearer(body(await login('grace'), AuthResponse).token)

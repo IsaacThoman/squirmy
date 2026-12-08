@@ -1,0 +1,936 @@
+import Foundation
+import Testing
+@testable import SquirmyKit
+
+// Ported from the "SessionClient engine" suite of `packages/client-core/src/session/client.test.ts`;
+// the fakes are in `SessionClientFakes.swift`. Not ported: "passes the cache key the app gave a
+// stream on to the engine", as the watch's `resolvePlayback` gives a plain descriptor and its
+// `EngineMedia` has no cache key.
+
+private func track(_ n: Int) -> String { "00000000-0000-4000-8000-" + String(format: "%012d", n) }
+private func seeds(_ ns: [Int]) -> [QueueSeed] { ns.map { QueueSeed(trackId: track($0), albumId: nil, durationMs: 200_000) } }
+private func seeds(_ ns: Int...) -> [QueueSeed] { seeds(ns) }
+private func trackOf(_ entry: QueueEntry?) -> Int? { entry.map { Int($0.trackId.suffix(12))! } }
+private func url(_ string: String) -> URL { URL(string: string)! }
+private let normalizedGain = pow(10, -6.0 / 20)
+
+private func close(_ a: Double?, _ b: Double, _ tolerance: Double = 1e-9) -> Bool {
+  guard let a else { return false }
+  return abs(a - b) < tolerance
+}
+
+@MainActor
+private final class Box<Value> {
+  var value: Value
+  init(_ value: Value) { self.value = value }
+}
+
+/// Waits for `ms` of the test clock.
+@MainActor
+private func sleep(_ clock: TestClock, _ ms: Double) async {
+  await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+    clock.after(ms) { continuation.resume() }
+  }
+}
+
+@MainActor
+private func playingHere(_ count: Int = 3) async -> ClientContext {
+  let c = setup()
+  await c.settle()
+  c.client.dispatch(.playTracks(tracks: seeds(Array(1...count)), seed: 1))
+  await c.settle()
+  return c
+}
+
+/// A save as it comes back from storage.
+private func stored(_ saved: SavedSession) throws -> SavedSession {
+  try JSONDecoder().decode(SavedSession.self, from: JSONEncoder().encode(saved))
+}
+
+@MainActor
+@Suite("SessionClient engine")
+struct SessionClientEngineTests {
+  @Test("the receiver stays muted until confirmation and discards a cancelled preparation", arguments: [true, false])
+  func preparesHandoff(confirm: Bool) async throws {
+    let source = await playingHere()
+    let receiver = setup(server: source.server, id: webId)
+    await receiver.settle()
+    let before = source.snapshot.session
+    let entry = try #require(before.current)
+    let start = source.engine.status.positionMs
+    let request = HandoffPrepare(
+      id: "handoff-1", entry: entry, positionMs: before.positionMs, anchorAt: before.anchorAt, rate: before.rate,
+      playing: true, stalled: false, deadlineAt: source.server.now() + 12_000
+    )
+    receiver.transport.push("session:handoffPrepare", request)
+    await receiver.settle()
+    #expect(receiver.loads.count == 1)
+    #expect(receiver.engine.loaded?.gain == 0)
+    #expect(receiver.engine.status.state == .playing)
+    #expect(!receiver.snapshot.isActiveDevice)
+    #expect(source.server.reports.last?.handoffId == request.id)
+
+    await source.advance(500)
+    await source.settle()
+    #expect(source.snapshot.isActiveDevice)
+    #expect(source.engine.status.positionMs == start + 500)
+
+    if confirm { source.server.apply(.transfer(deviceId: webId), phoneId) }
+    receiver.transport.push("session:handoffEnd", ["id": request.id])
+    await receiver.settle()
+    await source.settle()
+    #expect(receiver.snapshot.isActiveDevice == confirm)
+    if confirm {
+      #expect(receiver.engine.loaded?.gain == 1)
+      #expect(receiver.loads.count == 1)
+      #expect(source.engine.status.state == .idle)
+    } else {
+      #expect(receiver.engine.status.state == .idle)
+      #expect(source.engine.status.state == .playing)
+      #expect(source.calls("stop").isEmpty)
+      #expect(source.calls("pause").isEmpty)
+    }
+  }
+
+  @Test("the receiver follows the source to its next song when the server asks again with the same id")
+  func followsSongChangeDuringHandoff() async throws {
+    let source = await playingHere()
+    let receiver = setup(server: source.server, id: webId)
+    await receiver.settle()
+    func ask(_ session: SessionState) throws -> HandoffPrepare {
+      HandoffPrepare(
+        id: "handoff-2", entry: try #require(session.current), positionMs: session.positionMs, anchorAt: session.anchorAt, rate: session.rate,
+        playing: true, stalled: false, deadlineAt: source.server.now() + 12_000
+      )
+    }
+    let first = try ask(source.snapshot.session)
+    receiver.transport.push("session:handoffPrepare", first)
+    await receiver.settle()
+    #expect(receiver.loads.last?.entryId == first.entry.id)
+
+    // The song ends on the source; the server sends the state, then asks for the new song.
+    source.engine.finish()
+    await source.settle()
+    await receiver.settle()
+    let next = try #require(receiver.snapshot.session.current)
+    #expect(next.id != first.entry.id)
+    #expect(receiver.engine.status.state == .idle)
+    let second = try ask(receiver.snapshot.session)
+    receiver.transport.push("session:handoffPrepare", second)
+    await receiver.settle()
+    #expect(receiver.loads.count == 2)
+    #expect(receiver.loads.last?.entryId == next.id)
+    #expect(receiver.engine.loaded?.gain == 0)
+    #expect(!receiver.snapshot.isActiveDevice)
+    #expect(source.server.reports.last?.handoffId == "handoff-2")
+    #expect(source.server.reports.last?.entryId == next.id)
+    #expect(source.snapshot.isActiveDevice)
+  }
+
+  @Test("says in its hello where its player is after a dropped connection, and nothing when it plays nothing")
+  func helloSaysWhereThePlayerIs() async throws {
+    let c = await playingHere()
+    await c.advance(12_000)
+    c.transport.disconnect()
+    await c.advance(3_000)
+    c.transport.connect()
+    await c.settle()
+    let entryId = try #require(c.snapshot.session.current?.id)
+    let playing = try #require(c.server.hellos.last?.playing)
+    #expect(playing.entryId == entryId)
+    #expect(close(playing.positionMs, c.engine.status.positionMs, 1))
+    #expect(playing.positionMs >= 15_000)
+
+    c.client.dispatch(.pause)
+    await c.settle()
+    c.transport.disconnect()
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.hellos.last?.playing == nil)
+  }
+
+  @Test("claims the session, loads the current entry and preloads the next")
+  func claims() async throws {
+    let c = await playingHere()
+    let session = c.snapshot.session
+    let queue = c.snapshot.queue
+    #expect(c.snapshot.isActiveDevice)
+    #expect(c.loads.count == 1)
+    let load = try #require(c.loads.first)
+    #expect(load.entryId == session.current!.id)
+    #expect(load.url == url("https://music.test/api/v1/stream/\(track(1))"))
+    #expect(load.startMs == 0)
+    #expect(load.autoplay)
+    #expect(load.gain == 1)
+    #expect(!load.media.transcoded)
+    #expect(load.media.gapless == nil)
+    #expect(load.media.profile == .original)
+    #expect(load.media.mime == "audio/flac")
+    #expect(load.media.codec == "flac")
+    #expect(load.media.durationMs == session.current!.durationMs)
+    #expect(c.engine.preloaded?.entryId == queue.queue[0].id)
+    #expect(c.engine.preloaded?.url == url("https://music.test/api/v1/stream/\(track(2))"))
+    #expect(c.engine.preloaded?.media.codec == "flac")
+  }
+
+  @Test("tells the engine which streams are transcodes, for engines that decode them themselves")
+  func transcodes() async {
+    let c = setup()
+    let gapless = Gapless(sampleRate: 44_100, primingFrames: 1_024, frames: 8_000_000)
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      var described = descriptor(entry, now: clock.now())
+      if entry.trackId == track(2) {
+        described.transcoded = true
+        described.profile = .aac256
+        described.gapless = gapless
+      }
+      return described
+    }
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2), seed: 1))
+    await c.settle()
+    #expect(c.loads.last?.media.transcoded == false)
+    #expect(c.preloads.last??.media.transcoded == true)
+    #expect(c.preloads.last??.media.gapless == gapless)
+  }
+
+  @Test("says when the preloaded entry is the next song of the album playing, which an engine never crossfades into")
+  func continuesAlbum() async {
+    let c = setup()
+    await c.settle()
+    let albumId = "00000000-0000-4000-8000-0000000000a1"
+    let album = seeds(1, 2, 3).map { seed in
+      var seed = seed
+      seed.albumId = albumId
+      return seed
+    }
+    let context = PlaybackContext(type: .album, id: albumId, title: "One")
+    c.client.dispatch(.playTracks(tracks: album, seed: 1, context: context))
+    await c.settle()
+    #expect(c.preloads.last??.continuesAlbum == true)
+    c.client.dispatch(.playTracks(tracks: album, shuffle: true, seed: 1, context: context))
+    await c.settle()
+    #expect(c.preloads.last??.continuesAlbum == false)
+    c.client.dispatch(.playTracks(tracks: album, seed: 1, context: PlaybackContext(type: .playlist, id: "list-1", title: "Mix")))
+    await c.settle()
+    #expect(c.preloads.last??.continuesAlbum == false)
+  }
+
+  @Test("does nothing with the engine while another device is active")
+  func nothingWhileAnotherPlays() async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    #expect(c.engine.calls.isEmpty)
+  }
+
+  @Test("follows pause, play and remote seeks")
+  func followsPlayPauseSeek() async {
+    let c = await playingHere()
+    await c.advance(5000)
+    c.client.dispatch(.pause)
+    #expect(c.engine.status.state == .paused)
+    c.client.dispatch(.play())
+    #expect(c.engine.status.state == .playing)
+    c.transport.flush()
+    c.server.apply(.seek(positionMs: 90_000), webId)
+    c.transport.flush()
+    #expect(c.seeks.last == 90_000)
+    #expect(c.engine.status.positionMs == 90_000)
+  }
+
+  @Test("seeks the engine on a local seek, however small")
+  func localSeek() async {
+    let c = await playingHere()
+    await c.advance(2000)
+    c.client.dispatch(.seek(positionMs: 2300))
+    #expect(c.seeks == [2300])
+    #expect(c.engine.status.positionMs == 2300)
+  }
+
+  @Test("ignores drift below the threshold")
+  func drift() async {
+    let c = await playingHere()
+    await c.advance(5000)
+    c.server.apply(.syncPosition(entryId: c.snapshot.session.current!.id, positionMs: 5400, stalled: false), phoneId)
+    c.transport.flush()
+    #expect(c.seeks.isEmpty)
+    c.server.apply(.syncPosition(entryId: c.snapshot.session.current!.id, positionMs: 9000, stalled: false), phoneId)
+    c.transport.flush()
+    #expect(c.seeks == [9000])
+  }
+
+  @Test("advances by itself at the end of a track, gaplessly and without the server")
+  func advancesByItself() async {
+    let c = await playingHere()
+    let second = c.snapshot.queue.queue[0]
+    c.transport.disconnect()
+    c.engine.finish()
+    #expect(c.snapshot.session.current == second)
+    #expect(c.engine.status.entryId == second.id)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.loads.count == 1)
+    await c.settle()
+    #expect(c.engine.preloaded?.entryId == c.snapshot.queue.queue[0].id)
+    c.transport.connect()
+    await c.settle()
+    // The engine's position follows the replayed end, which the server anchors on arrival.
+    #expect(c.server.commands.map(\.command.type) == ["playTracks", "trackEnded", "seek"])
+    #expect(c.server.session.current!.id == second.id)
+  }
+
+  @Test("starts the next song where a crossfade started it, past its silence")
+  func crossfadeStart() async {
+    let c = await playingHere()
+    let second = c.snapshot.queue.queue[0]
+    await c.settle()
+    c.engine.preloadStartMs = 1800
+    c.engine.finish()
+    #expect(c.snapshot.session.current!.id == second.id)
+    // Not sought back to 0: the session follows the engine.
+    #expect(c.seeks.isEmpty)
+    #expect(c.engine.status.positionMs == 1800)
+    #expect(c.client.positionMs() == 1800)
+    c.transport.flush()
+    #expect(c.server.commands.map(\.command.type) == ["playTracks", "trackEnded", "seek"])
+    #expect(c.server.session.positionMs == 1800)
+  }
+
+  @Test("preloads the restarted entry under repeat one, with the id the server will allocate")
+  func repeatOne() async throws {
+    let c = await playingHere()
+    c.client.dispatch(.setRepeat(.one))
+    await c.settle()
+    let preloaded = try #require(c.engine.preloaded)
+    #expect(preloaded.url.absoluteString.contains(track(1)))
+    c.engine.finish()
+    #expect(c.snapshot.session.current!.id == preloaded.entryId)
+    #expect(c.loads.count == 1)
+    c.transport.flush()
+    #expect(c.server.session.current!.id == preloaded.entryId)
+  }
+
+  @Test("stops at the end of the queue and restarts on play")
+  func endOfQueue() async {
+    let c = await playingHere(1)
+    c.client.dispatch(.setAutoplay(false))
+    await c.settle()
+    c.engine.finish()
+    #expect(!c.snapshot.session.playing)
+    #expect(c.snapshot.session.positionMs == 200_000)
+    #expect(c.engine.status.state == .ended)
+    c.client.dispatch(.play())
+    #expect(c.seeks.last == 0)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == 0)
+  }
+
+  @Test("retries a failed entry when asked to play again or to seek, not on its own")
+  func retriesFailed() async {
+    let c = await playingHere()
+    c.engine.fail("unreachable")
+    await c.settle()
+    #expect(c.loads.count == 1)
+    c.client.dispatch(.pause)
+    c.client.dispatch(.play())
+    await c.settle()
+    #expect(c.loads.count == 2)
+    #expect(c.resolver.calls.count == 3)
+    #expect(c.engine.status.state == .playing)
+    c.engine.fail("unreachable")
+    c.client.dispatch(.seek(positionMs: 30_000))
+    await c.settle()
+    #expect(c.loads.last?.startMs == 30_000)
+    #expect(c.loads.last?.autoplay == true)
+  }
+
+  @Test("gives up on an entry the server refuses: reports it, stops the audio and tells the caller")
+  func refused() async {
+    let c = setup(onLoadError: true)
+    let refused = APIError(status: 404, code: "not_available", message: "Not available")
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      if entry.trackId == track(2) { throw refused }
+      return descriptor(entry, now: clock.now())
+    }
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2, 3), seed: 1))
+    await c.settle()
+    c.client.dispatch(.next)
+    await c.settle()
+    let current = c.snapshot.session.current!
+    #expect(trackOf(current) == 2)
+    #expect(c.log.loadErrors.count == 1)
+    #expect(c.log.loadErrors.first?.entry == current)
+    #expect(c.log.loadErrors.first?.error as? APIError == refused)
+    #expect(c.log.loadErrors.first?.willRetry == false)
+    // The first track must not go on playing under the second one's title.
+    #expect(c.engine.status.state == .idle)
+    #expect(c.server.reports.last?.entryId == current.id)
+    #expect(c.server.reports.last?.status == .error)
+    let asked = c.resolver.asked(track(2))
+    await c.advance(30_000)
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == asked)
+    #expect(c.log.loadErrors.count == 1)
+    // Play asks again.
+    c.client.dispatch(.pause)
+    c.client.dispatch(.play())
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == asked + 1)
+  }
+
+  @Test("starts an entry that just became current at 0, though resolving it took a moment")
+  func startsAtZero() async {
+    let c = await playingHere()
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      await sleep(clock, 150)
+      return descriptor(entry, now: clock.now())
+    }
+    c.client.forgetPlayback()
+    c.client.dispatch(.next)
+    await c.advance(200)
+    await c.settle()
+    #expect(c.loads.last?.entryId == c.snapshot.session.current!.id)
+    #expect(c.loads.last?.startMs == 0)
+  }
+
+  @Test("still starts a restored entry where it was")
+  func restoredEntryWhereItWas() async {
+    let c = await playingHere()
+    c.client.dispatch(.seek(positionMs: 42_000))
+    c.engine.stop()
+    c.client.dispatch(.next)
+    c.client.dispatch(.seek(positionMs: 42_000))
+    await c.settle()
+    #expect(c.loads.last?.startMs == 42_000)
+  }
+
+  @Test("does not ask again for a preload the server refused on every session change")
+  func refusedPreload() async {
+    let c = setup()
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      if entry.trackId == track(2) { throw APIError(status: 403, code: "forbidden", message: "Not for you") }
+      return descriptor(entry, now: clock.now())
+    }
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2, 3), seed: 1))
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == 1)
+    c.client.dispatch(.setVolume(deviceId: phoneId, value: 0.5))
+    c.client.dispatch(.seek(positionMs: 10_000))
+    c.client.dispatch(.pause)
+    c.client.dispatch(.play())
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == 1)
+    // Where it plays from changed: worth asking again.
+    c.client.forgetPlayback()
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == 2)
+  }
+
+  @Test("retries an entry it cannot reach, reporting a stall meanwhile")
+  func retriesUnreachable() async {
+    let c = setup(onLoadError: true)
+    let failures = Box(2)
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      if entry.trackId == track(2) && failures.value > 0 {
+        failures.value -= 1
+        throw APIError.network("Network request failed")
+      }
+      return descriptor(entry, now: clock.now())
+    }
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2, 3), seed: 1))
+    await c.settle()
+    // The preload took the first failure; the load takes the second.
+    c.client.dispatch(.next)
+    await c.settle()
+    let current = c.snapshot.session.current!
+    #expect(c.log.loadErrors.contains { $0.entry == current && $0.error is APIError && $0.willRetry })
+    #expect(c.server.reports.last?.entryId == current.id)
+    #expect(c.server.reports.last?.status == .buffering)
+    await c.advance(3000)
+    await c.settle()
+    #expect(c.engine.status.entryId == current.id)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.server.reports.last?.entryId == current.id)
+    #expect(c.server.reports.last?.status == .playing)
+  }
+
+  @Test("starts a song it could not load offline from where it was asked, not from the time waited")
+  func offlineLoadStartsWhereAsked() async {
+    let c = setup()
+    let reachable = Box(true)
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      if !reachable.value && entry.trackId == track(3) { throw APIError.network("Network request failed") }
+      return descriptor(entry, now: clock.now())
+    }
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2, 3), seed: 1))
+    await c.settle()
+    c.transport.disconnect()
+    reachable.value = false
+    c.client.dispatch(.next)
+    c.client.dispatch(.next)
+    await c.settle()
+    let current = c.snapshot.session.current!
+    #expect(current.trackId == track(3))
+    await c.advance(20_000)
+    #expect(c.engine.status.entryId != current.id)
+    reachable.value = true
+    await c.advance(3000)
+    await c.settle()
+    #expect(c.loads.last?.entryId == current.id)
+    #expect(c.loads.last?.startMs == 0)
+  }
+
+  @Test("stops the engine when another device takes over")
+  func stopsOnTakeover() async {
+    let c = await playingHere()
+    c.server.apply(.transfer(deviceId: webId), webId)
+    c.transport.flush()
+    #expect(!c.snapshot.isActiveDevice)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("on reconnect after a takeover, drops pending playback commands but keeps queue edits")
+  func reconnectAfterTakeover() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.client.dispatch(.pause)
+    c.client.dispatch(.enqueue(tracks: seeds(8), placement: .last))
+    c.server.apply(.transfer(deviceId: webId), webId)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.commands.map(\.command.type) == ["playTracks", "enqueue"])
+    #expect(c.server.session.playing)
+    #expect(c.server.session.activeDeviceId == webId)
+    #expect(!c.snapshot.isActiveDevice)
+    #expect(c.snapshot.session.playing)
+    #expect(c.engine.status.state == .idle)
+  }
+
+  @Test("reclaims the session at the engine position when the server gave up on it")
+  func reclaims() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    await c.advance(25_000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    await c.advance(10_000)
+    #expect(c.engine.status.state == .playing)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(positionAt(c.server.session, c.server.now()) == 35_000)
+    #expect(c.snapshot.isActiveDevice)
+    #expect(c.engine.status.state == .playing)
+    #expect(c.engine.status.positionMs == 35_000)
+    #expect(c.calls("stop").isEmpty)
+  }
+
+  @Test("reclaims the session when the server gave up on it while a song another device chose was still loading")
+  func reclaimsWhileLoading() async {
+    let c = await playingHere()
+    c.engine.holdLoads = true
+    c.server.apply(.next, webId)
+    c.transport.flush()
+    await c.settle()
+    #expect(c.engine.status.entryId == c.snapshot.session.current!.id)
+    #expect(c.engine.status.state == .loading)
+    c.transport.disconnect()
+    await c.advance(25_000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(c.server.session.playing)
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(c.snapshot.isActiveDevice)
+    #expect(c.snapshot.session.playing)
+    c.engine.ready()
+    #expect(c.engine.status.state == .playing)
+    #expect(c.calls("stop").isEmpty)
+  }
+
+  @Test("keeps the tracks it ended offline after the server gave up on it")
+  func keepsTracksEndedOffline() async {
+    let c = await playingHere(4)
+    c.transport.disconnect()
+    await c.advance(25_000)
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.engine.finish()
+    await c.advance(0)
+    c.engine.finish()
+    await c.advance(0)
+    c.client.dispatch(.pause)
+    await c.advance(5000)
+    #expect(trackOf(c.snapshot.session.current) == 3)
+    c.transport.connect()
+    await c.settle()
+    #expect(trackOf(c.server.session.current) == 3)
+    #expect(c.server.session.activeDeviceId == phoneId)
+    #expect(!c.server.session.playing)
+    #expect(trackOf(c.snapshot.session.current) == 3)
+    #expect(!c.snapshot.session.playing)
+  }
+
+  @Test("keeps the music where it is after commands made during a short disconnect")
+  func shortDisconnect() async {
+    let c = await playingHere()
+    c.transport.disconnect()
+    c.client.dispatch(.next)
+    await c.settle()
+    await c.advance(30_000)
+    let seeks = c.seeks.count
+    c.transport.connect()
+    await c.settle()
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(positionAt(c.server.session, c.server.now()) == 30_000)
+    #expect(c.engine.status.positionMs == 30_000)
+    #expect(c.seeks.count == seeks)
+  }
+
+  @Test("leaves the session alone on reconnect when it was paused here and nothing ended")
+  func pausedNothingEnded() async {
+    let c = await playingHere()
+    c.client.dispatch(.pause)
+    await c.settle()
+    c.transport.disconnect()
+    c.server.apply(.deviceLost(deviceId: phoneId))
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session.activeDeviceId == nil)
+    #expect(!c.snapshot.isActiveDevice)
+  }
+
+  @Test("saves and restores the session with its unsent commands, paused where it was")
+  func savesAndRestores() async throws {
+    let first = await playingHere(3)
+    await first.advance(40_000)
+    first.transport.disconnect()
+    let lostAt = first.server.now()
+    first.client.dispatch(.next)
+    await first.advance(20_000)
+    let saved = try stored(first.client.save())
+    first.client.dispose()
+
+    let c = setup(connect: false, restore: saved, server: first.server)
+    #expect(c.snapshot.isActiveDevice)
+    #expect(!c.snapshot.session.playing)
+    #expect(trackOf(c.snapshot.session.current) == 2)
+    #expect(c.client.positionMs() == 20_000)
+    await c.settle()
+    #expect(c.loads.first?.startMs == 20_000)
+    #expect(c.loads.first?.autoplay == false)
+
+    // As the server does, as of when the device went away: before the save, made offline.
+    c.server.apply(.deviceLost(deviceId: phoneId), now: lostAt)
+    c.transport.connect()
+    await c.settle()
+    #expect(trackOf(c.server.session.current) == 2)
+    #expect(!c.server.session.playing)
+    #expect(c.server.session.positionMs == 20_000)
+  }
+
+  @Test("does not rewind a session the server paused after the save when this device went away")
+  func doesNotRewind() async throws {
+    let first = await playingHere(3)
+    await first.advance(10_000)
+    let saved = try stored(first.client.save())
+    // The app goes on playing for 15 s after its last save, then is killed.
+    await first.advance(15_000)
+    first.transport.disconnect()
+    first.client.dispose()
+    first.server.apply(.deviceLost(deviceId: phoneId))
+    let paused = first.server.session
+    #expect(paused.positionMs == 25_000)
+
+    let c = setup(connect: false, restore: saved, server: first.server)
+    #expect(!c.snapshot.session.playing)
+    #expect(c.snapshot.session.positionMs == 10_000)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.session == paused)
+    #expect(!c.snapshot.session.playing)
+    #expect(c.snapshot.session.positionMs == 25_000)
+    #expect(c.snapshot.session.activeDeviceId == nil)
+    #expect(c.client.save().pending.isEmpty)
+  }
+
+  @Test("drops a saved command that is no longer valid, keeping the rest")
+  func dropsInvalidSavedCommand() {
+    let c = setup(connect: false)
+    c.client.dispatch(.enqueue(tracks: seeds(1), placement: .last))
+    let saved = c.client.save()
+    var broken = saved.pending[0]
+    broken.commandId = "broken"
+    broken.command = .enqueue(tracks: [], placement: .last)
+    var restore = saved
+    restore.pending = [broken] + saved.pending
+    let restored = SessionClient(
+      transport: FakeTransport(FakeServer()), device: ClientDevice(id: phoneId, name: "Phone", kind: .ios), restore: restore, scheduler: c.clock
+    )
+    #expect(restored.save().pending.map(\.commandId) == [saved.pending[0].commandId])
+    #expect(trackOf(restored.snapshot.queue.manual.first) == 1)
+  }
+
+  @Test("restores a session another device plays as it was")
+  func restoresAnotherDevicesSession() async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    let saved = c.client.save()
+    let restored = SessionClient(
+      transport: FakeTransport(c.server), device: ClientDevice(id: phoneId, name: "Phone", kind: .ios), restore: saved, scheduler: c.clock
+    )
+    #expect(!restored.snapshot.isActiveDevice)
+    #expect(restored.snapshot.session.playing)
+    #expect(restored.snapshot.session.activeDeviceId == webId)
+    #expect(restored.save().pending.isEmpty)
+  }
+
+  @Test("resolves entries again after forgetting descriptors")
+  func resolvesAgain() async {
+    let c = await playingHere()
+    let count = c.resolver.calls.count
+    c.client.forgetPlayback()
+    await c.advance(0)
+    #expect(c.resolver.calls.count == count + 1)
+  }
+
+  @Test("keeps the gain of what plays when descriptors are forgotten")
+  func keepsGain() async {
+    let c = await playingHere()
+    c.client.setNormalization(.track)
+    #expect(close(c.engine.loaded?.gain, normalizedGain))
+    c.client.forgetPlayback()
+    await c.advance(0)
+    c.client.dispatch(.setRepeat(.all))
+    #expect(close(c.engine.loaded?.gain, normalizedGain))
+    // The preloaded entry takes over: its gain holds as well.
+    c.engine.finish()
+    c.client.forgetPlayback()
+    c.client.dispatch(.setRepeat(.off))
+    #expect(trackOf(c.snapshot.session.current) == 2)
+    #expect(close(c.engine.loaded?.gain, normalizedGain))
+  }
+
+  @Test("forgets one track without aiming the preload of another again")
+  func forgetsOneTrack() async {
+    let c = await playingHere()
+    let resolved = c.resolver.calls.count
+    let preloads = c.calls("preload").count
+    c.client.forgetPlayback(trackId: track(3))
+    c.client.forgetPlayback(trackId: track(1))
+    await c.advance(0)
+    #expect(c.resolver.calls.count == resolved)
+    #expect(c.calls("preload").count == preloads)
+
+    let clock = c.clock
+    c.resolver.implementation = { entry in
+      var described = descriptor(entry, now: clock.now())
+      described.url = "file:///cache/\(entry.trackId).flac"
+      return described
+    }
+    c.client.forgetPlayback(trackId: track(2))
+    await c.advance(0)
+    #expect(c.resolver.calls.count == resolved + 1)
+    #expect(c.engine.preloaded?.url == url("file:///cache/\(track(2)).flac"))
+    // Track 1 was forgotten too: it is resolved again when it next loads.
+    c.client.dispatch(.next)
+    await c.advance(0)
+    c.client.dispatch(.previous())
+    await c.advance(0)
+    #expect(c.loads.last?.url == url("file:///cache/\(track(1)).flac"))
+  }
+
+  @Test("keeps the newer preload when an older resolve of the same entry answers late")
+  func newerPreloadWins() async {
+    let c = await playingHere()
+    let clock = c.clock
+    let late = Box<CheckedContinuation<Void, Never>?>(nil)
+    c.resolver.once = [{ entry in
+      await withCheckedContinuation { late.value = $0 }
+      return descriptor(entry, now: clock.now())
+    }]
+    c.client.forgetPlayback(trackId: track(2))
+    c.resolver.implementation = { entry in
+      var described = descriptor(entry, now: clock.now())
+      described.url = "file:///cache/\(entry.trackId).flac"
+      return described
+    }
+    c.client.forgetPlayback(trackId: track(2))
+    await c.advance(0)
+    late.value?.resume()
+    await c.advance(0)
+    #expect(c.engine.preloaded?.url == url("file:///cache/\(track(2)).flac"))
+    // Not in the TypeScript: the late answer, begun before the second forget, is not kept either.
+    c.client.dispatch(.next)
+    await c.advance(0)
+    #expect(c.loads.last?.url == url("file:///cache/\(track(2)).flac"))
+  }
+
+  @Test("keeps a descriptor resolved while another track was forgotten")
+  func keepsDescriptorWhileAnotherForgotten() async {
+    let c = await playingHere()
+    let clock = c.clock
+    let answer = Box<CheckedContinuation<Void, Never>?>(nil)
+    c.resolver.once = [{ entry in
+      await withCheckedContinuation { answer.value = $0 }
+      return descriptor(entry, now: clock.now())
+    }]
+    c.client.forgetPlayback(trackId: track(2))
+    c.client.forgetPlayback(trackId: track(3))
+    // The resolve starts when the client's task first runs, where client-core calls it at once.
+    await flushTasks()
+    answer.value?.resume()
+    await c.advance(0)
+    let resolved = c.resolver.calls.count
+    c.client.dispatch(.next)
+    await c.advance(0)
+    #expect(!c.resolver.calls[resolved...].map(\.trackId).contains(track(2)))
+  }
+
+  @Test("loads at the current position when the session is transferred here")
+  func loadsAtPositionOnTransfer() async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    await c.advance(12_000)
+    c.client.dispatch(.transfer(deviceId: phoneId))
+    await c.settle()
+    c.transport.flush()
+    #expect(c.loads.first?.startMs == 12_000)
+    #expect(c.loads.first?.autoplay == true)
+  }
+
+  @Test("buffers the current entry ahead of a takeover, and reuses it when the session comes here")
+  func buffersAheadOfTakeover() async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    c.client.prepareTakeover()
+    c.client.prepareTakeover()
+    await c.settle()
+    let current = c.snapshot.session.current!
+    #expect(c.engine.preloaded?.entryId == current.id)
+    #expect(c.engine.preloaded?.url == url("https://music.test/api/v1/stream/\(track(1))"))
+    #expect(c.loads.isEmpty)
+    #expect(c.resolver.calls.count == 1)
+    c.client.dispatch(.transfer(deviceId: phoneId))
+    await c.settle()
+    c.transport.flush()
+    #expect(c.loads.first?.entryId == current.id)
+    #expect(c.loads.first?.autoplay == true)
+    // Resolved once for the takeover; the load took the same answer.
+    #expect(c.resolver.calls.filter { $0.id == current.id }.count == 1)
+  }
+
+  @Test("drops what it buffered for a takeover once another song plays elsewhere")
+  func dropsTakeoverBuffer() async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    c.client.prepareTakeover()
+    await c.settle()
+    #expect(c.engine.preloaded != nil)
+    c.server.apply(.next, webId)
+    c.transport.flush()
+    await c.settle()
+    #expect(c.engine.preloaded == nil)
+    #expect(!c.snapshot.isActiveDevice)
+  }
+
+  @Test("prepares no takeover on the device that plays")
+  func noTakeoverWhilePlaying() async {
+    let c = setup()
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2), seed: 1))
+    await c.settle()
+    let preloaded = c.engine.preloaded
+    c.client.prepareTakeover()
+    await c.settle()
+    #expect(c.engine.preloaded == preloaded)
+  }
+
+  @Test("waits for a preparing entry, then loads it")
+  func waitsForPreparing() async {
+    let c = setup()
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: [QueueSeed(trackId: track(1), albumId: nil, durationMs: 200_000, state: .preparing)], seed: 1))
+    await c.settle()
+    #expect(c.loads.isEmpty)
+    c.server.apply(.setEntryState(trackId: track(1), state: .ready))
+    c.transport.flush()
+    await c.settle()
+    #expect(c.loads.count == 1)
+  }
+
+  @Test("applies volume times normalization gain")
+  func volumeTimesNormalization() async {
+    let c = await playingHere()
+    c.client.dispatch(.setVolume(deviceId: phoneId, value: 0.5))
+    #expect(c.calls("setGain").last == .setGain(0.5))
+    c.client.setNormalization(.track)
+    #expect(close(c.engine.loaded?.gain, 0.5 * normalizedGain))
+    await c.settle()
+  }
+
+  @Test("leaves the volume out of the gain when the system applies it")
+  func systemVolume() async {
+    let c = setup(systemVolume: true)
+    await c.settle()
+    c.client.dispatch(.playTracks(tracks: seeds(1, 2), seed: 1))
+    await c.settle()
+    c.client.dispatch(.setVolume(deviceId: phoneId, value: 0.5))
+    #expect(c.snapshot.session.volumes[phoneId] == 0.5)
+    #expect(c.calls("setGain").isEmpty)
+    c.client.setNormalization(.track)
+    #expect(close(c.engine.loaded?.gain, normalizedGain))
+    await c.settle()
+  }
+
+  @Test("reports on status changes and every 10 seconds, only while active")
+  func reports() async {
+    let c = await playingHere()
+    let entryId = c.snapshot.session.current!.id
+    #expect(c.server.reports.map(\.status) == [.buffering, .playing])
+    c.engine.buffer()
+    c.engine.resume()
+    c.transport.flush()
+    #expect(c.server.reports.map(\.status) == [.buffering, .playing, .buffering, .playing])
+    await c.advance(10_000)
+    c.transport.flush()
+    #expect(c.server.reports.last?.entryId == entryId)
+    #expect(c.server.reports.last?.status == .playing)
+    #expect(c.server.reports.last?.at == c.clock.now() + serverOffset)
+    let count = c.server.reports.count
+    c.server.apply(.transfer(deviceId: webId), webId)
+    c.transport.flush()
+    await c.advance(30_000)
+    c.transport.flush()
+    #expect(c.server.reports.count == count)
+  }
+
+  @Test("reads the position from the engine while active")
+  func positionFromEngine() async {
+    let c = await playingHere()
+    await c.advance(4000)
+    c.engine.seek(1234)
+    #expect(c.client.positionMs() == 1234)
+  }
+
+  @Test("stops the engine on dispose")
+  func stopsOnDispose() async {
+    let c = await playingHere()
+    c.client.dispose()
+    #expect(c.engine.status.state == .idle)
+  }
+}

@@ -27,7 +27,8 @@ export type ArtistMenuRunners = {
  * only those two was a tall sheet for two rows, and the one collection whose ⋮ could not play
  * it (collections play from ⋮ since 2026-11-25): its sheet leads with the quick row (Play,
  * Shuffle, Play next, Add to queue, of the top songs) as an album's does, then Similar songs,
- * Share (a link to the artist on the server's web app) and Block artist.
+ * Share (a link to the artist on the server's web app) and Block artist. With three actions
+ * beside its quick row it opens as an anchored menu (`anchoredMenu`), not a sheet.
  */
 export function artistMenu(state: ArtistMenuState, run: ArtistMenuRunners): RowAction[] {
   if (state.offline) return [];
@@ -39,6 +40,7 @@ export function artistMenu(state: ArtistMenuState, run: ArtistMenuRunners): RowA
     ...playActions(!state.placeholder && state.playable && state.topSongs > 0, run),
     ...similar,
     ...!state.placeholder ? [{ title: 'Share', icon: 'square.and.arrow.up', onPress: run.share }] : [],
-    block,
+    // Android draws Block in `error`, after a divider, as every destructive action; unblocking is not.
+    state.blocked ? block : { ...block, destructive: true },
   ];
 }

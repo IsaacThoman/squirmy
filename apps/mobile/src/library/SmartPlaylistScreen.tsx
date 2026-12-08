@@ -3,23 +3,26 @@ import {
   type DraftCondition, type DraftGroup, type RuleOption,
 } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type PlaylistDetail, type PlaylistSummary } from '@squirmy/contracts';
-import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { Keyboard, Pressable, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRatingsEnabled } from '../data/queries';
 import {
-  Button, ButtonGroup, Card, ConnectedButtonGroup, DropdownMenu, MenuAnchor, SectionHeader, Switch, Text, TextField,
+  Button, ButtonGroup, ConnectedButtonGroup, ContentScheme, DropdownMenu, MenuAnchor, SectionHeader, Switch, Text, TextField,
   gutter, haptics, shape, state, useM3Colors, withAlpha, type GroupOption,
 } from '../material';
 import { Icon } from '../ui';
 import { SmartPlaylistHeader } from './SmartPlaylistChrome';
+import { collectionBackdrop } from './shared';
+import { showAlert } from '../dialog';
+import { SystemBack } from '../systemBack';
 import { useSmartPlaylistEditor } from './smartPlaylist';
 import { conditionHints, saveBlocker, type FieldHint } from './smartPlaylistText';
 
 type ViewRef = ComponentRef<typeof View>;
 
-/** Says "All rules" rather than the web's inline "all". */
-const matchChoices: GroupOption<'all' | 'any'>[] = matchOptions.map(option => ({ key: option.value, label: option.value === 'all' ? 'All rules' : 'Any rule' }));
+/** Says what it matches in its own words ("Match all rules"), so it needs no label of its own over it. */
+const matchChoices: GroupOption<'all' | 'any'>[] = matchOptions.map(option => ({ key: option.value, label: option.value === 'all' ? 'Match all rules' : 'Match any rule' }));
 
 /** Called when a text field takes focus, so the form can scroll it clear of the keyboard. */
 const RevealContext = createContext<(field: ViewRef | null) => void>(() => {});
@@ -27,10 +30,12 @@ const RevealContext = createContext<(field: ViewRef | null) => void>(() => {});
 /**
  * A smart playlist's name, description, rules and visibility, as a Material full-screen dialog:
  * the iOS form's fields (`SmartPlaylistScreen.ios.tsx`) with the same editor (`useSmartPlaylistEditor`),
- * as filled fields. Rules are plain blocks on the page, one after another, and a group is the
- * page's one card (outlined) around its own: never a box in a box beyond the fields themselves.
- * What the rules find (songs and length) is pinned at the foot with Save, which waits until
- * every rule is finished; an unfinished rule says what it needs at its field.
+ * as filled fields. Each rule is a tonal card, and so is a group, around its own rules: never a
+ * card in a card. Section headers and each card's number share one label style (titleSmall in
+ * `primary`). What the rules find (songs and length) is pinned at the foot with Save, which waits
+ * until every rule is finished; an unfinished rule says what it needs at its field. The form is
+ * in the app's colours, but Save and the all-or-any choice take the playlist's own, so it is
+ * clear which playlist is being edited.
  */
 export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
   playlist?: PlaylistDetail; onClose: () => void; onSaved: (playlist: PlaylistSummary) => void;
@@ -41,8 +46,23 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
   const keyboard = useKeyboardReveal();
   const { draft } = editor;
   const blocker = saveBlocker(draft, { name: editor.name, incomplete: editor.incomplete, badLimit: editor.limitInvalid });
+  // What the form held when it opened, so ✕ and back ask before throwing away changes (a
+  // full-screen dialog's close discards, as Material has it, but never silently).
+  const fields = JSON.stringify([editor.name, editor.description, editor.isPublic, draft]);
+  const [opened] = useState(fields);
+  // The playlist's own colours, as its page has them (a new one has none yet).
+  const [backdrop] = useState(() => playlist ? collectionBackdrop({ artworks: playlist.artworks, special: 'playlist' }) : null);
+  const close = () => {
+    if (fields === opened || editor.saving) return onClose();
+    Keyboard.dismiss();
+    showAlert(playlist ? 'Discard changes?' : 'Discard smart playlist?', undefined, [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: onClose },
+    ]);
+  };
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    <SmartPlaylistHeader title={playlist ? 'Edit smart playlist' : 'New smart playlist'} onClose={onClose} />
+    <SystemBack enabled={fields !== opened && !editor.saving} onBack={close} />
+    <SmartPlaylistHeader title={playlist ? 'Edit smart playlist' : 'New smart playlist'} onClose={close} />
     {/* Under the header, where it is seen whichever rule is on screen: what the server refused. */}
     {editor.failure ? <View style={[styles.problem, { backgroundColor: colors.errorContainer }]} accessibilityLiveRegion="polite">
       <Icon name="exclamationmark.circle" size={20} color={colors.onErrorContainer} />
@@ -61,21 +81,20 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
         <View style={styles.section}>
           <SectionHeader variant="list" title="Rules" style={styles.sectionHeader} />
           <DropdownField label="Songs from" value={draft.source} options={sourceOptions} onChange={source => editor.change({ source })} />
-          <MatchChoice value={draft.match} onChange={match => editor.change({ match })} />
+          <MatchChoice value={draft.match} backdrop={backdrop} onChange={match => editor.change({ match })} />
           {!draft.rules.length && <Text variant="bodyMedium" color={colors.onSurfaceVariant}>
             {`No rules: every song ${draft.source === 'library' ? 'in your library' : 'on this server'}.`}
           </Text>}
         </View>
 
-        <View>
-          {draft.rules.map((rule, index) => <Fragment key={rule.key}>
-            {index > 0 && <RuleDivider />}
-            {isDraftGroup(rule)
-              ? <GroupCard group={rule} number={index + 1} ratings={ratings} editor={editor} />
-              : <RuleBlock title={`Rule ${index + 1}`} condition={rule} ratings={ratings} incomplete={editor.incomplete.has(rule.key)}
-                onChange={next => editor.changeCondition(null, rule.key, next)} />}
-          </Fragment>)}
-        </View>
+        {draft.rules.length > 0 && <View style={styles.rules}>
+          {draft.rules.map((rule, index) => isDraftGroup(rule)
+            ? <GroupCard key={rule.key} group={rule} number={index + 1} ratings={ratings} backdrop={backdrop} editor={editor} />
+            : <RuleCard key={rule.key}>
+              <RuleBlock title={`Rule ${index + 1}`} condition={rule} ratings={ratings} incomplete={editor.incomplete.has(rule.key)}
+                onChange={next => editor.changeCondition(null, rule.key, next)} />
+            </RuleCard>)}
+        </View>}
 
         <ButtonGroup style={styles.wrap}>
           <Button variant="tonal" icon="plus" label="Add rule" disabled={!editor.canAdd} onPress={editor.addRule} />
@@ -94,7 +113,7 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
     </RevealContext.Provider>
     {/* Until the rules can be read there is nothing to count: the bar says what to finish instead. */}
     <SaveBar summary={editor.incomplete.size || editor.limitInvalid ? null : editor.matchCount} blocker={blocker} saving={editor.saving} label={playlist ? 'Save' : 'Create'}
-      onSave={() => void editor.save()} />
+      backdrop={backdrop} onSave={() => void editor.save()} />
   </View>;
 }
 
@@ -103,8 +122,8 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
  * titleMedium emphasized) or, while a rule is unfinished, which one; why else Save waits; and Save, a filled button that stays
  * disabled until the form can be saved.
  */
-function SaveBar({ summary, blocker, saving, label, onSave }: {
-  summary: string | null; blocker: string | null; saving: boolean; label: string; onSave: () => void;
+function SaveBar({ summary, blocker, saving, label, backdrop, onSave }: {
+  summary: string | null; blocker: string | null; saving: boolean; label: string; backdrop: Backdrop; onSave: () => void;
 }) {
   const headline = summary ?? blocker ?? '';
   const supporting = summary ? blocker : null;
@@ -116,8 +135,10 @@ function SaveBar({ summary, blocker, saving, label, onSave }: {
       <Text variant="titleMediumEmphasized" numberOfLines={2}>{headline}</Text>
       {supporting ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={2}>{supporting}</Text> : null}
     </View>
-    <Button label={saving ? 'Saving…' : label} accessibilityLabel={saving ? `${label}, saving` : label}
-      accessibilityHint={blocker ?? undefined} disabled={Boolean(blocker) || saving} onPress={onSave} />
+    <ContentScheme artwork={backdrop}>
+      <Button label={saving ? 'Saving…' : label} accessibilityLabel={saving ? `${label}, saving` : label}
+        accessibilityHint={blocker ?? undefined} disabled={Boolean(blocker) || saving} onPress={onSave} />
+    </ContentScheme>
   </View>;
 }
 
@@ -127,25 +148,33 @@ function RuleDivider() {
 }
 
 type Editor = ReturnType<typeof useSmartPlaylistEditor>;
+type Backdrop = ReturnType<typeof collectionBackdrop>;
 
-/** All or any, as Expressive's connected button group (it replaces segmented buttons) with its label above. */
-function MatchChoice({ value, onChange }: { value: 'all' | 'any'; onChange: (value: 'all' | 'any') => void }) {
-  const colors = useM3Colors();
-  return <View style={styles.match}>
-    <Text variant="labelLarge" color={colors.onSurfaceVariant}>Match</Text>
+/** All or any, as Expressive's connected button group (it replaces segmented buttons), in the playlist's colours. */
+function MatchChoice({ value, backdrop, onChange }: { value: 'all' | 'any'; backdrop: Backdrop; onChange: (value: 'all' | 'any') => void }) {
+  return <ContentScheme artwork={backdrop}>
     <ConnectedButtonGroup fill accessibilityLabel="Match" options={matchChoices} value={value} onChange={onChange} />
-  </View>;
+  </ContentScheme>;
 }
 
 /**
- * A group: the form's one card, outlined on the page (so it reads as holding rules, and its
- * all-or-any shows as it does at the top of the form), its number as the overline, its rules as
- * the same plain blocks as the form's own, and adding to it or removing it.
+ * A rule's tonal card: `surfaceContainer`, a step off the page, so the filled fields in it
+ * (`surfaceContainerHighest`) still read as fields, and each rule reads as one thing.
  */
-function GroupCard({ group, number, ratings, editor }: { group: DraftGroup; number: number; ratings: boolean; editor: Editor }) {
-  return <Card variant="outlined" contentStyle={styles.card}>
+function RuleCard({ children }: { children: ReactNode }) {
+  const colors = useM3Colors();
+  return <View style={[styles.card, { backgroundColor: colors.surfaceContainer }]}>{children}</View>;
+}
+
+/**
+ * A group: one tonal card as a rule is, its number over its own all-or-any, its rules as plain
+ * blocks in it with a divider between them (never a card in a card), and adding to it or
+ * removing it.
+ */
+function GroupCard({ group, number, ratings, backdrop, editor }: { group: DraftGroup; number: number; ratings: boolean; backdrop: Backdrop; editor: Editor }) {
+  return <RuleCard>
     <CardHeader title={`Rule ${number} · Group`} remove="Remove group" onRemove={() => editor.removeRule(group.key)} />
-    <MatchChoice value={group.match} onChange={match => editor.changeRule(group.key, () => ({ ...group, match }))} />
+    <MatchChoice value={group.match} backdrop={backdrop} onChange={match => editor.changeRule(group.key, () => ({ ...group, match }))} />
     {group.conditions.map(condition => <Fragment key={condition.key}>
       <RuleDivider />
       <RuleBlock title={`Rule ${number}.${group.conditions.indexOf(condition) + 1}`} condition={condition}
@@ -154,20 +183,20 @@ function GroupCard({ group, number, ratings, editor }: { group: DraftGroup; numb
     </Fragment>)}
     <Button variant="tonal" icon="plus" label="Add rule to group" disabled={!editor.canAdd} onPress={() => editor.addToGroup(group.key)}
       style={styles.addToGroup} />
-  </Card>;
+  </RuleCard>;
 }
 
-/** A card's overline (the rule's number, in `primary`) and its labelled Remove at the end. */
+/** A card's number, in the form's one label style (as its section headers), and its labelled Remove at the end. */
 function CardHeader({ title, remove, onRemove }: { title: string; remove: string; onRemove: () => void }) {
   const colors = useM3Colors();
   return <View style={styles.cardHeader}>
-    <Text variant="labelLargeEmphasized" color={colors.primary} accessibilityRole="header" numberOfLines={1} style={styles.flex}>{title}</Text>
+    <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1} style={styles.flex}>{title}</Text>
     <Button variant="text" icon="trash" label="Remove" accessibilityLabel={remove} onPress={onRemove} />
   </View>;
 }
 
 /**
- * One rule, a plain block of the form: its number as the overline with Remove, its field and
+ * One rule's fields, in its card or in a group's: its number with Remove, its field and
  * how it compares side by side, then the value (and the end of a range, or the unit of a "in the
  * last"). While it is unfinished, the field it needs says so (`conditionHints`).
  */
@@ -362,8 +391,8 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: gutter, paddingTop: 8, gap: 24 },
   section: { gap: 16 },
   sectionHeader: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 },
-  match: { gap: 8 },
-  card: { padding: 16, gap: 12 },
+  rules: { gap: 12 },
+  card: { padding: 16, gap: 12, borderRadius: shape.large },
   rule: { gap: 12, paddingVertical: 4 },
   ruleDivider: { height: StyleSheet.hairlineWidth * 2, marginVertical: 16 },
   addToGroup: { alignSelf: 'flex-start', marginTop: 4 },

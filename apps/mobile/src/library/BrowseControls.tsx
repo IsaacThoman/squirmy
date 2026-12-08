@@ -61,7 +61,8 @@ export type CollectionButtonProps = {
   preview?: PagePreview;
 };
 /** The button a `ZoomLink` wraps. The link supplies `onPress`. */
-export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void };
+/** What a `ZoomLink` hands its button: the tap, and a finger landing on it (which starts loading the page). */
+export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void; onTouchStart?: () => void };
 /** `cover` is drawn by React Native; iOS draws `artwork` natively. */
 export type GenreCardProps = {
   title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void;
@@ -196,12 +197,12 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
  */
 const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
 
-function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, busy, disabled }: TileActionProps) {
+function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouchStart, actions, busy, disabled }: TileActionProps) {
   const colors = useM3Colors();
   const menu = useActionMenu(title, actions);
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
-    disabled={disabled} unstable_pressDelay={listPressDelay} accessibilityState={{ busy, disabled }}
+    onTouchStart={onTouchStart} disabled={disabled} unstable_pressDelay={listPressDelay} accessibilityState={{ busy, disabled }}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.tile, { width: size }]}>
     {({ pressed }) => <View style={pressed && styles.tilePressed}>
@@ -231,11 +232,11 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
  * emphasized) over the subtitle 16 dp after it, and the menu's button in the
  * same 44 dp column at the end (empty when there is no menu). No separators, as between song rows.
  */
-function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
+function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouchStart, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useM3Colors();
   const { open: menu, sheet } = useActionMenu(title, actions);
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })}
-    onPress={() => { onSelect?.(); onPress?.(); }} onLongPress={menu} unstable_pressDelay={listPressDelay}
+    onPress={() => { onSelect?.(); onPress?.(); }} onTouchStart={onTouchStart} onLongPress={menu} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={styles.collectionRow}>
     <ZoomSource radius={coverRadius(cover, size, radii.tile)} style={dim && styles.dim}>{cover}</ZoomSource>
@@ -269,15 +270,17 @@ function GenreCard({ href, onPress, ...card }: GenreCardProps) {
  */
 function GenreButton({ title, width, cover, artwork, dim, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
   const { dark } = useM3Scheme();
-  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark);
+  // Offline, the card's colour greys and its cover fades, at the same tone, so the white name on
+  // it keeps its contrast rather than fading with the card.
+  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark, dim);
   // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
   const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
-    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }} needsOffscreenAlphaCompositing={dim}
-    style={[styles.genre, dim && styles.dim, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
+    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }}
+    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
     {({ pressed }) => <ZoomSource radius={shape.large} style={[styles.genreFill, { backgroundColor: fill }]}>
       <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-        <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
+        <View pointerEvents="none" style={[styles.genreCover, dim && styles.dim]}>{cover}</View>
         <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
       </Animated.View>
     </ZoomSource>}

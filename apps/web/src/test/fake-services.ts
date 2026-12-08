@@ -2,7 +2,7 @@ import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, 
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
-  type AcquireResponse, type AcquisitionPolicy, type AlbumAcquirableFormats, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PlaylistSummary,
+  type AcquireResponse, type AcquisitionPolicy, type AlbumAcquirableFormats, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PairingDeviceKind, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
   type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
@@ -248,7 +248,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       appPasswords: vi.fn(async () => list(appPasswords)),
       createAppPassword: vi.fn(async ({ name }: { name: string }) => ({ ...appPasswords[0], name, secret: 'sq-secret' })),
       deleteAppPassword: vi.fn(async () => ({ ok: true as const })),
-      lookupTvPairing: vi.fn(async (_body: { code: string }) => ({ id: users[0]!.id, deviceName: 'Living Room Apple TV', ipAddress: '192.168.1.20', deviceKind: 'tv' as 'tv' | 'speaker' })),
+      lookupTvPairing: vi.fn(async (_body: { code: string }) => ({ id: users[0]!.id, deviceName: 'Living Room Apple TV', ipAddress: '192.168.1.20', deviceKind: 'tv' as PairingDeviceKind })),
       approveTvPairing: vi.fn(async (_body: { code: string; id: string }) => ({ ok: true as const })),
       loginTwoFactor: vi.fn(async () => ({ user: currentUser, token: 'token' })),
       sessions: vi.fn(async () => list(authSessions)),

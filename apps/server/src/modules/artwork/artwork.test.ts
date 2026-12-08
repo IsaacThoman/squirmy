@@ -102,6 +102,12 @@ describe('artwork', () => {
     expect((await app.inject({ url: `/api/v1/art/${asset.id}/600`, headers: { 'if-none-match': etag } })).statusCode).toBe(200)
     const row = await app.inject({ url: `/api/v1/art/${asset.id}/160` })
     expect(await sharp(row.rawPayload).metadata()).toMatchObject({ width: 160, height: 160 })
+    // `.jpg` for clients without a WebP decoder (watchOS), with its own ETag.
+    const jpeg = await app.inject({ url: `/api/v1/art/${asset.id}/300.jpg` })
+    expect(jpeg.headers['content-type']).toBe('image/jpeg')
+    expect(jpeg.headers.etag).toBe(`"${asset.id}-300-jpeg"`)
+    expect(await sharp(jpeg.rawPayload).metadata()).toMatchObject({ format: 'jpeg', width: 300, height: 300 })
+    expect((await app.inject({ url: `/api/v1/art/${asset.id}/300.png` })).statusCode).toBe(404)
     expect((await app.inject({ url: `/api/v1/art/${asset.id}/123` })).statusCode).toBe(404)
     expect((await app.inject({ url: '/api/v1/art/00000000-0000-4000-8000-000000000000/300' })).statusCode).toBe(404)
     expect((await app.inject({ url: '/api/v1/art/not-an-id/300' })).statusCode).toBe(404)

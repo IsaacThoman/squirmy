@@ -1,5 +1,5 @@
 import type { AuthSession, SignInMethod } from '@squirmy/contracts'
-import { Globe, KeyRound, Laptop, Smartphone, Speaker, Tablet, Tv, type LucideIcon } from 'lucide-react'
+import { Globe, KeyRound, Laptop, Smartphone, Speaker, Tablet, Tv, Watch, type LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
@@ -8,8 +8,8 @@ import { Row } from '@/components/ui/section'
 import { deviceName } from '@/lib/device'
 import { formatDate, formatRelative } from '@/lib/format'
 
-const kindIcons: Record<string, LucideIcon> = { web: Globe, ios: Smartphone, ipad: Tablet, android: Smartphone, tv: Tv, desktop: Laptop, speaker: Speaker }
-const kindNames: Record<string, string> = { web: 'Web browser', ios: 'iPhone', ipad: 'iPad', android: 'Android', tv: 'Apple TV', desktop: 'Desktop app', speaker: 'Squirmy speaker' }
+const kindIcons: Record<string, LucideIcon> = { web: Globe, ios: Smartphone, ipad: Tablet, android: Smartphone, tv: Tv, desktop: Laptop, speaker: Speaker, watch: Watch }
+const kindNames: Record<string, string> = { web: 'Web browser', ios: 'iPhone', ipad: 'iPad', android: 'Android', tv: 'Apple TV', desktop: 'Desktop app', speaker: 'Squirmy speaker', watch: 'Apple Watch' }
 
 const methodNames: Record<SignInMethod, string> = {
   password: 'with a password',
@@ -18,6 +18,7 @@ const methodNames: Record<SignInMethod, string> = {
   passkey: 'with a passkey',
   tv_pairing: 'by pairing an Apple TV',
   speaker_pairing: 'by pairing a speaker',
+  watch_pairing: 'by pairing an Apple Watch',
   sso: 'with single sign-on',
 }
 

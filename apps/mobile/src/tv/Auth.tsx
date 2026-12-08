@@ -139,7 +139,7 @@ function TvPairingScreen({ onPassword }: { onPassword?: () => void }) {
   const { code, error, finishing } = usePairing(attempt);
   if (state.status !== 'signIn') return null;
   const message = finishing ? 'Opening your account…'
-    : 'Scan with your phone’s camera, or enter this code under Account → Sign in a TV in Squirmy for iOS.';
+    : 'Scan with your phone’s camera, or enter this code under Account → Sign in a Device in Squirmy for iOS.';
   return <AuthCard title={`Sign in to ${state.server.name}`} message={message}>
     {code ? <View style={styles.pairCode}>
       <Image source={{ uri: code.qrCode }} style={styles.qr} accessibilityLabel="TV sign-in QR code" accessible cachePolicy="none" />

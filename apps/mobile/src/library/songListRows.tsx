@@ -105,7 +105,9 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
     : playable ? { action: songSwipes.last, tone: 'queue', run: () => queue(quickActions.last) } : null;
   const swipes = !noSwipes && !trailing && (start || end) ? { start, end } : null;
   // Titles and credits of a gray song take colours that stay readable (3:1); its cover fades.
-  const titleColor = !playable ? palette.fadedTitle : current ? colors.primary : colors.onSurface;
+  // As on iOS, the song paused keeps still bars but loses the playing colour, so it reads as
+  // the current song, not one playing.
+  const titleColor = !playable ? palette.fadedTitle : playing === 'playing' ? colors.primary : colors.onSurface;
   const creditColor = !playable ? palette.fadedCredit : colors.onSurfaceVariant;
   const credit = loading === 'slow' ? STILL_LOADING_LABEL
     : item.showArtist ? [item.kind, track.artistCredit, item.addedByName && `Added by ${item.addedByName}`].filter(Boolean).join(' · ') : null;
@@ -120,7 +122,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
   const leading = numbered
     ? <View style={styles.number}>
       {current && loading !== 'none' ? <LoadingIndicator size={28} accessibilityLabel={STILL_LOADING_LABEL} />
-        : current ? <PlayingBars playing={playing === 'playing'} color={colors.primary} scale={0.9} />
+        : current ? <PlayingBars playing={playing === 'playing'} color={playing === 'playing' ? colors.primary : colors.onSurface} scale={0.9} />
           : <Text style={[styles.numberText, { color: playable ? colors.onSurfaceVariant : palette.fadedCredit }]}>{number}</Text>}
     </View>
     : <View style={[styles.cover, !playable && styles.faded]}>

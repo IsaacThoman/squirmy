@@ -8,7 +8,7 @@ import Animated, {
   withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
-import { Chip, shape, state, useM3Colors, withAlpha } from '../material';
+import { Chip, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
 import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import {
@@ -66,6 +66,8 @@ const bottomFade = 72;
 /** A line's pressed state comes in quickly, and stays long enough after a quick tap to be seen. */
 const pressIn = { duration: 90 };
 const pressOut = { duration: 260 };
+/** The pressed layer's inset from the screen's edges (half the lines' 24 dp text margin). */
+const pressInset = 12;
 /** Credits after the last line: quieter than the lines, a little brighter while a reader scrolls. */
 const creditsOpacity = { following: 0.45, browsing: 0.62 };
 
@@ -192,7 +194,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const pageRef = useRef<HostInstance>(null);
   // Every line that fits on the page is blurred, however tall the page is.
   const reach = blurReachFor(viewport);
-  const table = useMemo(() => lookTable(reach, { blur: blurs, timed }), [reach, blurs, timed]);
+  const { dark } = useM3Scheme();
+  const table = useMemo(() => lookTable(reach, { blur: blurs, timed, dark }), [reach, blurs, timed, dark]);
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
   const [placed, setPlaced] = useState(0);
   const lastScrolled = useRef<LyricScrollState | null>(null);
@@ -477,8 +480,10 @@ type LyricRowProps = {
 const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, endMs, active, live, table, looks, onSeek, canSeek, onLayout, watched }: LyricRowProps) {
   const colors = useM3Colors();
   const box = useRef<LineBox | null>(null);
+  const rowWidth = useSharedValue(0);
   const laidOut = (event: LayoutChangeEvent) => {
-    const { y, height } = event.nativeEvent.layout;
+    const { y, height, width } = event.nativeEvent.layout;
+    rowWidth.set(width);
     box.current = { top: y, height };
     onLayout(index, box.current);
   };
@@ -507,12 +512,19 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     // No effect at all on a sharp line: a zero blur still renders the line through a RenderEffect layer.
     return { opacity, transform: [{ scale }], filter: blur > 0.01 ? [{ blur: blurPixels(blur) }] : [] };
   });
-  const press = startMs === null ? undefined : () => onSeek(startMs);
+  const press = startMs === null ? undefined : () => seekFrom(startMs);
   // The line's pressed state: a rounded state layer behind it, inset from the page's edges like a
   // list item's, rather than a ripple across the whole row.
   const pressed = useSharedValue(0);
-  // Drawn the row's full width whatever size the line is drawn at, so it sits evenly inset.
-  const pressedStyle = useAnimatedStyle(() => (pressed.value > 0 ? { opacity: pressed.value, transform: [{ scaleX: 1 / sizeOf() }] } : { opacity: 0, transform: [{ scaleX: 1 }] }));
+  // The row is drawn scaled (the sung line larger, the others smaller); the layer is laid out
+  // against that scale, so on screen it always spans the row less 12 dp each side, with 16 dp
+  // corners, whatever size the line is drawn at. Scaling the layer itself left it running off
+  // the screen's edge behind a larger line, its corners cut square.
+  const pressedStyle = useAnimatedStyle(() => {
+    if (pressed.value <= 0) return { opacity: 0 };
+    const size = sizeOf();
+    return { opacity: pressed.value, left: pressInset / size, width: Math.max(0, rowWidth.value - 2 * pressInset) / size, borderRadius: shape.large / size };
+  });
   const armed = useRef(false);
   const pressStart = () => {
     armed.current = canSeek();
@@ -523,6 +535,17 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     if (armed.current) pressed.set(withSequence(withTiming(1, pressIn), withTiming(0, pressOut)));
     armed.current = false;
   };
+  // The seek makes the tapped line the sung one, and it is drawn by another button, which never
+  // hears the finger lift: the layer goes with the seek, and whenever the line becomes or stops
+  // being the sung one, rather than staying on it as it scrolls away.
+  const seekFrom = (startMs: number) => {
+    pressEnd();
+    onSeek(startMs);
+  };
+  useEffect(() => {
+    armed.current = false;
+    if (pressed.get() > 0) pressed.set(withTiming(0, pressOut));
+  }, [active, pressed]);
   return (
     <Animated.View onLayout={laidOut} style={[styles.line, look]}>
       {press && <Animated.View pointerEvents="none" style={[styles.pressed, { backgroundColor: withAlpha(colors.onSurface, state.pressed) }, pressedStyle]} />}
@@ -539,8 +562,8 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   // A line smaller than the sung one shrinks toward its start, keeping its top where it is laid out.
   line: { transformOrigin: 'left top' },
-  // Inset from the row's 24 dp text edges by half, and a little above and below the text.
-  pressed: { position: 'absolute', left: 12, right: 12, top: -8, bottom: 12, borderRadius: shape.large, transformOrigin: 'left top' },
+  // Inset from the row's 24 dp text edges by half (laid out in `pressedStyle`), and a little above and below the text.
+  pressed: { position: 'absolute', top: -8, bottom: 12 },
   alternates: { position: 'absolute', left: 0, right: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 24, paddingBottom: 8 },
   wash: { position: 'absolute', top: 0, left: 0, right: 0 },
 });

@@ -1,7 +1,7 @@
-import type { ChangePlan } from '@squirmy/client-core';
+import { playedCollection, type ChangePlan, type PlayedCollection } from '@squirmy/client-core';
 import {
   LIKED_SONGS_ID, syncTrackKey,
-  type AlbumDetail, type AlbumSummary, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaybackContext, type PlaylistDetail, type PlaylistSummary,
+  type AlbumDetail, type AlbumSummary, type ArtistSummary, type HomeItem, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaybackContext, type PlaylistDetail, type PlaylistSummary,
   type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncMix, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
 } from '@squirmy/contracts';
 
@@ -30,15 +30,6 @@ const newestFirst = (a: SyncLike, b: SyncLike) => (a.likedAt < b.likedAt ? 1 : a
 /** Playlists most recently updated first, matching the server's `playlistOrdering`. */
 const playlistUpdatedFirst = (a: PlaylistHead, b: PlaylistHead) =>
   (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
-
-/** The library collection id a playback context names, matching the server's `playedCollection`. */
-function playedCollectionId(context: PlaybackContext | null | undefined): string | null {
-  if (!context) return null;
-  if (context.type === 'liked') return LIKED_SONGS_ID;
-  if (!context.id) return null;
-  if (context.type !== 'album' && context.type !== 'playlist' && context.type !== 'artist' && context.type !== 'mix') return null;
-  return context.id;
-}
 
 const albumSummaryOf = (row: SyncAlbum): AlbumSummary => ({
   id: row.id, mbid: row.mbid, title: row.title, artistCredit: row.artistCredit, artists: row.artists, year: row.year, type: row.type,
@@ -373,7 +364,7 @@ export class LibraryIndex {
   markPlayed(context: PlaybackContext | null | undefined, playedAtIso: string): boolean {
     const library = this.library;
     if (!library || !this.synced) return false;
-    const id = playedCollectionId(context);
+    const id = playedCollection(context)?.id ?? null;
     if (!id) return false;
     const played = library.order.played ?? [];
     const index = played.indexOf(id);
@@ -567,6 +558,29 @@ export class LibraryIndex {
     let summary = this.rowMixes.get(row);
     if (!summary) this.rowMixes.set(row, summary = mixSummaryOf(row));
     return summary;
+  }
+
+  /** A library collection as a `HomeItem`, for optimistic Jump back in updates. */
+  homeItem(played: PlayedCollection): HomeItem | undefined {
+    switch (played.kind) {
+      case 'liked': return { kind: 'liked' };
+      case 'album': {
+        const row = this.albums.get(played.id);
+        return row && { kind: 'album', album: albumSummaryOf(row) };
+      }
+      case 'artist': {
+        const row = this.artists.get(played.id);
+        return row && { kind: 'artist', artist: artistSummaryOf(row) };
+      }
+      case 'playlist': {
+        const row = this.playlists.get(played.id);
+        return row && { kind: 'playlist', playlist: playlistSummaryOf(row) };
+      }
+      case 'mix': {
+        const row = this.mixes.get(played.id);
+        return row && { kind: 'mix', mix: mixSummaryOf(row) };
+      }
+    }
   }
 
   /** A library artist's summary, for the header of its page while the page loads. */

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -24,6 +25,8 @@ import kotlin.math.sin
 @UnstableApi
 internal class AndroidAudioEngine private constructor(private val context: Context) {
   companion object {
+    /** Covers are kept at 600 px; anything far larger is not one, and is left out of the metadata. */
+    private const val MAX_KEPT_ARTWORK_BYTES = 2L * 1024 * 1024
     private var instance: AndroidAudioEngine? = null
     fun get(context: Context): AndroidAudioEngine =
       instance ?: AndroidAudioEngine(context.applicationContext).also { instance = it }
@@ -56,6 +59,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private var standby: Deck? = null
   private var fade: Fade? = null
   private var missedFade = false
+  private val recovery = DecoderRecovery()
   private var previousRemoved = false
   private var deliveredEnd = false
   private var serviceRequested = false
@@ -111,7 +115,14 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
             }
             return
           }
-          current?.let { emit("error", mapOf("entryId" to it.item.entryId, "message" to error.errorCodeName)) }
+          val entry = current ?: return
+          if (recovery.shouldRetry(entry.item.entryId, error.errorCode, SystemClock.elapsedRealtime())) {
+            // The decoder is made again and the song goes on from where it stopped, playing if it was.
+            emit("log", mapOf("message" to "Playback failed (${error.errorCodeName}); trying again at ${player.currentPosition} ms"))
+            main.post { if (current === entry && player.playerError != null) player.prepare() }
+            return
+          }
+          emit("error", mapOf("entryId" to entry.item.entryId, "message" to error.errorCodeName))
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -297,9 +308,17 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   fun setMetadata(entryId: String, item: NowPlayingItem) {
     val playing = current
     if (playing?.item?.entryId != entryId && (playing != null || !held)) return
-    val metadata = MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist).setAlbumTitle(item.album)
-      .setArtworkUri(item.artworkUrl?.let(Uri::parse)).setDurationMs(item.durationMs.toLong().takeIf { it > 0 })
-      .setIsBrowsable(false).setIsPlayable(true).build()
+    val builder = MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist).setAlbumTitle(item.album)
+      .setDurationMs(item.durationMs.toLong().takeIf { it > 0 })
+      .setIsBrowsable(false).setIsPlayable(true)
+    val artwork = item.artworkUrl?.let(Uri::parse)
+    // A cover kept on the phone (downloads, the streaming cache) is a file only this app may read.
+    // Given as a URI, System UI tried to open it for the media controls and was refused (EACCES);
+    // its bytes travel with the metadata instead, and the session draws the cover from them.
+    val kept = artwork?.takeIf { it.scheme == "file" }?.path?.let(::keptArtwork)
+    if (kept != null) builder.setArtworkData(kept, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+    else if (artwork?.scheme != "file") builder.setArtworkUri(artwork)
+    val metadata = builder.build()
     if (playing != null) {
       playing.mediaItem = playing.mediaItem.buildUpon().setMediaMetadata(metadata).build()
       player.replaceMediaItem(player.currentMediaItemIndex, playing.mediaItem)
@@ -309,6 +328,13 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       service?.refreshPlayer()
     }
     service?.refreshLibrary()
+  }
+
+  /** A kept cover's bytes: small (600 px), read at once. Null when it is missing or unexpectedly large. */
+  private fun keptArtwork(path: String): ByteArray? = try {
+    java.io.File(path).takeIf { it.isFile && it.length() in 1..MAX_KEPT_ARTWORK_BYTES }?.readBytes()
+  } catch (_: java.io.IOException) {
+    null
   }
 
   fun setFavorite(entryId: String, available: Boolean, active: Boolean, label: String) {

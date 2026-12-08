@@ -32,7 +32,7 @@ export function AccountSheet() {
       <SheetRows>
         {/* Opened over this sheet, so closing them comes back here. */}
         <SheetRow title="Settings" subtitle="Volume, streaming quality, scrobbling" icon="gearshape" onPress={() => router.push('/settings')} />
-        {Platform.OS === 'ios' && <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker"
+        {Platform.OS === 'ios' && <SheetRow title="Sign in a Device…" subtitle="Approve a code from an Apple TV, Apple Watch or speaker"
           icon="appletv" onPress={() => router.push('/pair')} />}
         <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
           onPress={() => router.push('/downloads')} />

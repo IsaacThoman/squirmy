@@ -1,0 +1,214 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import SquirmyKit
+
+// Ported from `packages/client-core/src/session/sleep.test.ts`.
+
+private func track(_ n: Int) -> String { "00000000-0000-4000-8000-" + String(format: "%012d", n) }
+private func seed(_ n: Int, durationMs: Int = 200_000) -> QueueSeed {
+  QueueSeed(trackId: track(n), albumId: nil, durationMs: durationMs)
+}
+private let minute = 60_000
+
+private let serial = Atomic<Int>(0)
+
+private func run(_ session: Session, _ command: AnySessionCommand, _ now: Double, _ deviceId: String = "phone") -> Session {
+  let n = serial.add(1, ordering: .relaxed).newValue
+  return reduceSession(session, SessionInput(command: command, now: now, commandId: "s\(n)", deviceId: deviceId))
+}
+
+private func run(_ session: Session, _ command: SessionCommand, _ now: Double, _ deviceId: String = "phone") -> Session {
+  run(session, .client(command), now, deviceId)
+}
+
+private func run(_ session: Session, _ command: ServerSessionCommand, _ now: Double, _ deviceId: String = "phone") -> Session {
+  run(session, .server(command), now, deviceId)
+}
+
+/// Tracks 1..count playing on `phone` from t=0.
+private func playing(_ count: Int = 3) -> Session {
+  run(.initial, .playTracks(tracks: (0..<count).map { seed($0 + 1) }, seed: 1), 0)
+}
+
+private func currentTrack(_ session: Session) -> Int? { session.current.map { Int($0.trackId.suffix(12))! } }
+
+@Suite("sleep timer in the reducer")
+struct SleepTimerReducerTests {
+  @Test("sets a timer that ends its length after the command, and replaces or clears it")
+  func setsReplacesClears() {
+    var session = run(playing(), .setSleepTimer(.time(durationMs: 30 * minute)), 5000)
+    #expect(session.sleepTimer == .time(endsAt: Double(5000 + 30 * minute), durationMs: 30 * minute))
+    session = run(session, .setSleepTimer(.track), 6000)
+    #expect(session.sleepTimer == .track)
+    #expect(run(session, .setSleepTimer(.track), 7000) == session)
+    session = run(session, .setSleepTimer(nil), 8000)
+    #expect(session.sleepTimer == nil)
+    #expect(run(session, .setSleepTimer(nil), 9000) == session)
+  }
+
+  @Test("refuses lengths it does not take")
+  func refusesLengths() {
+    let session = playing()
+    #expect(run(session, .setSleepTimer(.time(durationMs: 0)), 0) == session)
+    #expect(run(session, .setSleepTimer(.time(durationMs: 25 * 60 * minute)), 0) == session)
+  }
+
+  @Test("pauses where playback is and clears the timer when a time timer ends, not before")
+  func pausesWhenTimeEnds() {
+    let session = run(playing(), .setSleepTimer(.time(durationMs: minute)), 1000)
+    #expect(run(session, .endSleepTimer, Double(1000 + minute - 1)) == session)
+    let ended = run(session, .endSleepTimer, Double(1000 + minute))
+    #expect(ended.playing == false)
+    #expect(ended.positionMs == Double(1000 + minute))
+    #expect(ended.anchorAt == Double(1000 + minute))
+    #expect(ended.sleepTimer == nil)
+    #expect(currentTrack(ended) == 1)
+  }
+
+  @Test("clears an ended time timer while paused without moving anything")
+  func clearsWhilePaused() {
+    var session = run(playing(), .setSleepTimer(.time(durationMs: minute)), 0)
+    session = run(session, .pause, 10_000)
+    let ended = run(session, .endSleepTimer, Double(2 * minute))
+    #expect(ended.playing == false)
+    #expect(ended.positionMs == 10_000)
+    #expect(ended.anchorAt == 10_000)
+    #expect(ended.sleepTimer == nil)
+  }
+
+  @Test("ignores endSleepTimer without a time timer")
+  func ignoresEndWithoutTimeTimer() {
+    let session = run(playing(), .setSleepTimer(.track), 0)
+    #expect(run(session, .endSleepTimer, Double(10 * minute)) == session)
+    let plain = playing()
+    #expect(run(plain, .endSleepTimer, Double(10 * minute)) == plain)
+  }
+
+  @Test("at the end of the song, moves on to the next one paused and clears the timer")
+  func endOfSong() {
+    var session = run(playing(), .setSleepTimer(.track), 0)
+    // Skipping keeps it: it stops at the end of whatever song plays.
+    session = run(session, .next, 1000)
+    #expect(session.sleepTimer == .track)
+    let ended = run(session, .trackEnded(entryId: session.current!.id), 201_000)
+    #expect(currentTrack(ended) == 3)
+    #expect(ended.playing == false)
+    #expect(ended.positionMs == 0)
+    #expect(ended.sleepTimer == nil)
+  }
+
+  @Test("at the end of the song, wins over repeat one")
+  func endOfSongWinsOverRepeatOne() {
+    var session = run(playing(), .setRepeat(.one), 0)
+    session = run(session, .setSleepTimer(.track), 0)
+    let ended = run(session, .trackEnded(entryId: session.current!.id), 200_000)
+    #expect(currentTrack(ended) == 1)
+    #expect(ended.playing == false)
+    #expect(ended.positionMs == 0)
+    #expect(ended.sleepTimer == nil)
+  }
+
+  @Test("at the end of the queue, plays the queue through and stops before autoplay or repeat would go on")
+  func endOfQueue() {
+    var session = run(playing(2), .setSleepTimer(.queue), 0)
+    session = run(session, .setAutoplayQueue([seed(9)]), 0)
+    session = run(session, .trackEnded(entryId: session.current!.id), 200_000)
+    #expect(currentTrack(session) == 2)
+    #expect(session.playing == true)
+    #expect(session.sleepTimer == .queue)
+    let ended = run(session, .trackEnded(entryId: session.current!.id), 400_000)
+    #expect(currentTrack(ended) == 9)
+    #expect(ended.playing == false)
+    #expect(ended.positionMs == 0)
+    #expect(ended.sleepTimer == nil)
+
+    let repeating = run(run(playing(2), .setRepeat(.all), 0), .setSleepTimer(.queue), 0)
+    let last = run(repeating, .trackEnded(entryId: repeating.current!.id), 200_000)
+    #expect(run(last, .trackEnded(entryId: last.current!.id), 400_000).playing == false)
+  }
+
+  @Test("at the end of the queue with nothing after it, stops at the end as playback would")
+  func endOfQueueWithNothingAfter() {
+    var session = run(playing(1), .setAutoplay(false), 0)
+    session = run(session, .setSleepTimer(.queue), 0)
+    let ended = run(session, .trackEnded(entryId: session.current!.id), 200_000)
+    #expect(ended.playing == false)
+    #expect(ended.positionMs == 200_000)
+    #expect(ended.sleepTimer == nil)
+  }
+
+  @Test("keeps the timer through a transfer, a pause and a new queue")
+  func keepsTimer() {
+    var session = run(playing(), .setSleepTimer(.time(durationMs: minute)), 0)
+    let timer = session.sleepTimer
+    session = run(session, .transfer(deviceId: "tv"), 1000)
+    session = run(session, .pause, 2000)
+    session = run(session, .playTracks(tracks: [seed(5)], seed: 1), 3000)
+    #expect(session.sleepTimer == timer)
+  }
+}
+
+@Suite("sleep timer arithmetic")
+struct SleepTimerArithmeticTests {
+  @Test("counts a time timer down to its end")
+  func countsTimeTimer() {
+    let session = run(playing(), .setSleepTimer(.time(durationMs: 5 * minute)), 0)
+    #expect(sleepRemainingMs(session, now: 60_000) == Double(4 * minute))
+    #expect(sleepRemainingMs(session, now: Double(10 * minute)) == 0)
+    #expect(sleepRemainingMs(playing(), now: 0) == nil)
+  }
+
+  @Test("counts the end of the song from the position, the engine’s when given")
+  func countsEndOfSong() {
+    let session = run(playing(), .setSleepTimer(.track), 0)
+    #expect(sleepRemainingMs(session, now: 50_000) == 150_000)
+    #expect(sleepRemainingMs(session, now: 50_000, positionMs: 60_000) == 140_000)
+    let unknown = run(.initial, .playTracks(tracks: [seed(1, durationMs: 0)], seed: 1), 0)
+    #expect(sleepRemainingMs(run(unknown, .setSleepTimer(.track), 0), now: 0) == nil)
+  }
+
+  @Test("counts the end of the queue through what is left of it, unless a length is unknown or repeat one never ends")
+  func countsEndOfQueue() {
+    let session = run(playing(3), .setSleepTimer(.queue), 0)
+    #expect(sleepRemainingMs(session, now: 50_000) == Double(150_000 + 400_000))
+    #expect(sleepRemainingMs(run(session, .setRepeat(.one), 0), now: 50_000) == nil)
+    let unknown = run(session, .enqueue(tracks: [seed(7, durationMs: 0)], placement: .last), 0)
+    #expect(sleepRemainingMs(unknown, now: 0) == nil)
+  }
+
+  @Test("fades over the last seconds only")
+  func fades() {
+    let session = run(playing(), .setSleepTimer(.time(durationMs: minute)), 0)
+    #expect(sleepFade(session, now: 0) == 1)
+    #expect(sleepFade(session, now: Double(minute) - sleepFadeMs) == 1)
+    #expect(abs(sleepFade(session, now: Double(minute) - sleepFadeMs / 2) - 0.5) < 0.005)
+    #expect(sleepFade(session, now: Double(minute)) == 0)
+    #expect(sleepFade(playing(), now: 0) == 1)
+  }
+
+  @Test("words the timer for the player and for a screen reader")
+  func wordsTheTimer() {
+    // `sleepTimerAccessibilityLabel` is not ported; these are the player's words only.
+    let timed = run(playing(), .setSleepTimer(.time(durationMs: 60 * minute)), 0)
+    #expect(sleepTimerLabel(timed, now: 0) == "1:00:00")
+    #expect(sleepTimerLabel(timed, now: Double(59 * minute + 500)) == "1:00")
+    let song = run(.initial, .playTracks(tracks: [seed(1, durationMs: 0)], seed: 1), 0)
+    let atEnd = run(song, .setSleepTimer(.track), 0)
+    #expect(sleepTimerLabel(atEnd, now: 0) == "End of song")
+    #expect(sleepTimerLabel(playing(), now: 0) == nil)
+  }
+
+  @Test("offers the lengths and the ends, named after where playback started, and marks the one set")
+  func offersChoices() {
+    #expect(sleepTimerChoices(PlaybackContext(type: .album, id: nil, title: "A")).map(\.label) == [
+      "5 minutes", "10 minutes", "15 minutes", "30 minutes", "45 minutes", "1 hour", "End of song", "End of album",
+    ])
+    #expect(sleepTimerChoices(PlaybackContext(type: .playlist, id: nil, title: "P")).last!.label == "End of playlist")
+    #expect(sleepTimerChoices(nil).last!.label == "End of queue")
+    #expect(sleepTimerChoiceId(.time(endsAt: 0, durationMs: 15 * minute)) == "15")
+    #expect(sleepTimerChoiceId(.time(endsAt: 0, durationMs: 7 * minute)) == nil)
+    #expect(sleepTimerChoiceId(.queue) == "queue")
+    #expect(sleepTimerChoiceId(nil) == nil)
+  }
+}

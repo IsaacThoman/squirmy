@@ -1,0 +1,78 @@
+{
+  "name": "SquirmyWatch",
+  "options": {
+    "deploymentTarget": { "watchOS": "26.0" },
+    "createIntermediateGroups": true,
+    "groupSortPosition": "top"
+  },
+  "settings": {
+    "base": {
+      "SWIFT_VERSION": "6.0",
+      "SDKROOT": "watchos",
+      "TARGETED_DEVICE_FAMILY": "4",
+      "CODE_SIGN_STYLE": "Automatic",
+      "MARKETING_VERSION": "1.0.0",
+      "CURRENT_PROJECT_VERSION": "1"
+    }
+  },
+  "targets": {
+    "SquirmyWatch": {
+      "type": "application",
+      "platform": "watchOS",
+      "sources": [
+        { "path": "SquirmyKit/Sources/SquirmyKit", "name": "SquirmyKit" },
+        { "path": "App" },
+        { "path": "Shared" }
+      ],
+      "settings": {
+        "base": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "com.isaacthoman.squirmy.watchkitapp",
+          "INFOPLIST_FILE": "App/Info.plist",
+          "CODE_SIGN_ENTITLEMENTS": "App/SquirmyWatch.entitlements",
+          "GENERATE_INFOPLIST_FILE": "YES",
+          "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+          "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+          "INFOPLIST_KEY_CFBundleDisplayName": "Squirmy",
+          "INFOPLIST_KEY_WKCompanionAppBundleIdentifier": "com.isaacthoman.squirmy",
+          "INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp": "YES"
+        }
+      },
+      "dependencies": [{ "target": "SquirmyWatchWidgets", "embed": true }]
+    },
+    "SquirmyWatchWidgets": {
+      "type": "app-extension",
+      "platform": "watchOS",
+      "sources": [{ "path": "Widgets" }, { "path": "Shared" }],
+      "settings": {
+        "base": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "com.isaacthoman.squirmy.watchkitapp.widgets",
+          "INFOPLIST_FILE": "Widgets/Info.plist",
+          "CODE_SIGN_ENTITLEMENTS": "Widgets/SquirmyWatchWidgets.entitlements",
+          "GENERATE_INFOPLIST_FILE": "YES",
+          "INFOPLIST_KEY_CFBundleDisplayName": "Squirmy",
+          "SKIP_INSTALL": "YES"
+        }
+      }
+    },
+    "SquirmyWatchUITests": {
+      "type": "bundle.ui-testing",
+      "platform": "watchOS",
+      "sources": [{ "path": "UITests" }],
+      "settings": {
+        "base": {
+          "PRODUCT_BUNDLE_IDENTIFIER": "com.isaacthoman.squirmy.watchkitapp.uitests",
+          "GENERATE_INFOPLIST_FILE": "YES",
+          "TEST_TARGET_NAME": "SquirmyWatch"
+        }
+      },
+      "dependencies": [{ "target": "SquirmyWatch" }]
+    }
+  },
+  "schemes": {
+    "SquirmyWatch": {
+      "build": { "targets": { "SquirmyWatch": "all", "SquirmyWatchUITests": ["test"] } },
+      "run": { "config": "Debug" },
+      "test": { "config": "Debug", "targets": ["SquirmyWatchUITests"] }
+    }
+  }
+}

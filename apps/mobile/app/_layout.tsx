@@ -25,6 +25,7 @@ import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProv
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
 import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
 import { useAppearance, useColors } from '../src/theme';
+import { WatchCompanion } from '../src/watch/WatchCompanion';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
 export const unstable_settings = { anchor: '(tabs)' };
@@ -67,6 +68,7 @@ function Root() {
                             <CarPlayController />
                             <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
                             <SystemSurfaces />
+                            <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
                             <Routes />
                             <DialogHost />

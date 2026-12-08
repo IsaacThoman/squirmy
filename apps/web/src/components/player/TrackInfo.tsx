@@ -55,7 +55,7 @@ export function TrackInfoDialog({ player, open, onOpenChange }: { player: Player
                   <p className="text-sm text-muted-foreground">
                     {elsewhere
                       ? `${device ?? 'The device playing'} hasn’t said how it plays this song. It may need an update.`
-                      : device ? 'Loading the song…' : 'Play the song to see how it plays.'}
+                      : device ? 'Loading the song…' : 'Playback details appear once the song plays.'}
                   </p>
                 )}
           </>

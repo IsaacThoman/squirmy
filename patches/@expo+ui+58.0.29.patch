@@ -1,15 +1,18 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..8b1648c 100644
+index 9ca0932..889444f 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -6,20 +6,48 @@ import android.app.Activity
+@@ -6,23 +6,60 @@ import android.app.Activity
  import android.app.Dialog
  import android.content.Context
  import android.graphics.Color
 +import android.os.SystemClock
  import android.view.KeyEvent
++import android.view.MotionEvent
 +import android.view.View
++import android.view.ViewConfiguration
 +import android.view.ViewGroup
++import android.view.Window
 +import android.view.WindowManager
  import android.view.inputmethod.InputMethodManager
 +import androidx.compose.foundation.gestures.awaitEachGesture
@@ -30,6 +33,7 @@ index 9ca0932..8b1648c 100644
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableIntStateOf
 +import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.rememberUpdatedState
 +import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
 +import androidx.compose.runtime.setValue
@@ -42,7 +46,10 @@ index 9ca0932..8b1648c 100644
 +import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 +import androidx.compose.ui.input.nestedscroll.nestedScroll
 +import androidx.compose.ui.input.pointer.util.VelocityTracker
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.graphics.Brush
 +import androidx.compose.ui.layout.LayoutCoordinates
++import androidx.compose.ui.layout.layout
 +import androidx.compose.ui.layout.onGloballyPositioned
 +import androidx.compose.ui.unit.Velocity
  import androidx.compose.ui.graphics.Color as ComposeColor
@@ -50,18 +57,50 @@ index 9ca0932..8b1648c 100644
 +import androidx.compose.ui.input.pointer.pointerInput
  import androidx.compose.ui.graphics.luminance
  import androidx.compose.ui.graphics.takeOrElse
++import androidx.compose.ui.platform.LocalDensity
  import androidx.compose.ui.platform.LocalView
-@@ -31,7 +59,9 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
++import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.window.DialogWindowProvider
+ import expo.modules.kotlin.records.Field
+ import expo.modules.kotlin.records.Record
+@@ -31,7 +68,11 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
  import expo.modules.kotlin.views.ComposeProps
  import expo.modules.kotlin.views.FunctionalComposableScope
  import expo.modules.kotlin.views.OptimizedComposeProps
 +import kotlinx.coroutines.launch
  import kotlinx.coroutines.withContext
 +import kotlin.math.abs
++import kotlin.math.max
++import kotlin.math.roundToInt
  import kotlin.coroutines.cancellation.CancellationException
  
  @OptimizedRecord
-@@ -94,6 +124,183 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -49,6 +90,14 @@ data class ModalBottomSheetViewProps(
+   val scrimColor: Color? = null,
+   val showDragHandle: Boolean = true,
+   val sheetGesturesEnabled: Boolean = true,
++  /**
++   * How much of the sheet shows at its half-height detent, its drag handle included, in dp up
++   * from the screen's foot; Material's half of the screen when null. A sheet sets it so the detent
++   * ends between two of its rows rather than across one.
++   */
++  val partialHeight: Float? = null,
++  /** The dp at the screen's foot over which content that runs on below it fades into the sheet's surface. */
++  val bottomFade: Float? = null,
+   val properties: ModalBottomSheetPropertiesRecord = ModalBottomSheetPropertiesRecord(),
+   val modifiers: ModifierList = emptyList()
+ ) : ComposeProps
+@@ -75,7 +124,8 @@ private fun Activity.isAcceptingText(): Boolean {
+  */
+ @Composable
+ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+-  val dialog = (LocalView.current.parent as? DialogWindowProvider)?.window?.callback as? Dialog
++  val callback = (LocalView.current.parent as? DialogWindowProvider)?.window?.callback
++  val dialog = callback as? Dialog ?: (callback as? WatchingTouches)?.dialog
+   if (dialog == null || activity == null) {
+     return
+   }
+@@ -94,6 +144,391 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -70,10 +109,17 @@ index 9ca0932..8b1648c 100644
 + * composable has yet to leave lets touches through its window to the screen beneath: a tap there
 + * (the ⋮ that opens the next sheet) would otherwise land on an invisible scrim and be lost. The
 + * window that took a gesture's first touch keeps the rest of it, so a drag under way goes on.
++ * A sheet that has yet to start showing keeps its touches: it is on its way in, and a drag down
++ * made as it appears is meant for it (see [DismissOnDragFromScrim]), not for the page beneath.
 + */
 +@Composable
-+private fun PassTouchesThroughWhileHidden(hidden: Boolean) {
++private fun PassTouchesThroughWhileHidden(sheetState: SheetState) {
 +  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
++  var shown by remember { mutableStateOf(false) }
++  LaunchedEffect(sheetState.targetValue) {
++    if (sheetState.targetValue != SheetValue.Hidden) shown = true
++  }
++  val hidden = shown && sheetState.targetValue == SheetValue.Hidden
 +  DisposableEffect(window, hidden) {
 +    if (hidden) {
 +      window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
@@ -84,8 +130,131 @@ index 9ca0932..8b1648c 100644
 +  }
 +}
 +
++/** The sheet window's own callback, watching its touches first (see [DismissOnDragFromScrim]). */
++private class WatchingTouches(
++  val dialog: Dialog,
++  private val onTouch: (MotionEvent) -> Unit
++) : Window.Callback by dialog {
++  override fun dispatchTouchEvent(event: MotionEvent): Boolean {
++    onTouch(event)
++    return dialog.dispatchTouchEvent(event)
++  }
++}
++
++/**
++ * A drag down that starts on the scrim above the sheet dismisses it, as a tap there does. While
++ * a sheet is still coming up (it opens a moment after the tap that asked for it, and slides in),
++ * a quick flick down to send it away lands on the scrim, not on the sheet, and the scrim only
++ * took taps: the sheet stayed, and the next tap chose one of its rows. [sheetTop] is the
++ * sheet's top in the window, or null before it is laid out.
++ */
++@Composable
++private fun DismissOnDragFromScrim(sheetTop: () -> Float?, dismiss: () -> Unit) {
++  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
++  val dialog = window.callback as? Dialog ?: (window.callback as? WatchingTouches)?.dialog ?: return
++  val slop = remember(window) { ViewConfiguration.get(window.context).scaledTouchSlop }
++  DisposableEffect(window, dialog) {
++    var startX = Float.NaN
++    var startY = Float.NaN
++    window.callback = WatchingTouches(dialog) { event ->
++      when (event.actionMasked) {
++        MotionEvent.ACTION_DOWN -> {
++          val top = sheetTop()
++          val onScrim = top == null || event.y < top
++          startX = if (onScrim) event.x else Float.NaN
++          startY = if (onScrim) event.y else Float.NaN
++        }
++        MotionEvent.ACTION_MOVE -> if (!startY.isNaN()) {
++          val dy = event.y - startY
++          if (abs(event.x - startX) > 2 * slop && abs(event.x - startX) > dy) {
++            startY = Float.NaN
++          } else if (dy > 2 * slop) {
++            startY = Float.NaN
++            dismiss()
++          }
++        }
++        MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> startY = Float.NaN
++      }
++    }
++    onDispose { window.callback = dialog }
++  }
++}
++
++/**
++ * A drag down made as the sheet appears dismisses it, though it began on the page. The sheet
++ * opens a moment after the tap that asked for it, and a finger that went down on the page before
++ * the sheet's window existed stays with the page's window until it lifts: a quick flick to send
++ * the sheet away went to the page and the sheet stayed. While the sheet is on its way in or
++ * open, the activity's window only sees a gesture begun before it showed (the sheet's window
++ * takes every new touch); its first clear move down dismisses the sheet, and the rest of it is
++ * cancelled on the page so the list beneath does not scroll.
++ */
++@Composable
++private fun DismissOnDragFromPage(activity: Activity?, sheetState: SheetState, dismiss: () -> Unit) {
++  val window = activity?.window ?: return
++  val slop = remember(window) { ViewConfiguration.get(window.context).scaledTouchSlop }
++  var shown by remember { mutableStateOf(false) }
++  LaunchedEffect(sheetState.targetValue) {
++    if (sheetState.targetValue != SheetValue.Hidden) shown = true
++  }
++  val leaving = rememberUpdatedState(shown && sheetState.targetValue == SheetValue.Hidden)
++  val onDismiss = rememberUpdatedState(dismiss)
++  DisposableEffect(window) {
++    val inner = window.callback
++    val watcher = object : Window.Callback by inner {
++      var active = true
++      /** A gesture begun before the sheet showed is still under way. */
++      var carried = true
++      var startX = Float.NaN
++      var startY = Float.NaN
++      var swallowing = false
++
++      override fun dispatchTouchEvent(event: MotionEvent): Boolean {
++        if (!active) return inner.dispatchTouchEvent(event)
++        if (swallowing) {
++          if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) swallowing = false
++          return true
++        }
++        when (event.actionMasked) {
++          // A touch that starts on the page now is the page's: the sheet is leaving.
++          MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> carried = false
++          MotionEvent.ACTION_MOVE -> if (carried && !leaving.value) {
++            if (startY.isNaN()) {
++              startX = event.rawX
++              startY = event.rawY
++            }
++            val dx = abs(event.rawX - startX)
++            val dy = event.rawY - startY
++            if (dx > 2 * slop && dx > dy) {
++              carried = false
++            } else if (dy > 2 * slop) {
++              carried = false
++              onDismiss.value()
++              val cancel = MotionEvent.obtain(event)
++              cancel.action = MotionEvent.ACTION_CANCEL
++              inner.dispatchTouchEvent(cancel)
++              cancel.recycle()
++              swallowing = true
++              return true
++            }
++          }
++        }
++        return inner.dispatchTouchEvent(event)
++      }
++    }
++    window.callback = watcher
++    onDispose {
++      watcher.active = false
++      if (window.callback === watcher) window.callback = inner
++    }
++  }
++}
++
 +/** How far back a drag's speed is measured when the velocity tracker gives none. */
 +private const val RECENT_MS = 200L
++
++/** A drag let go this far down dismisses the sheet: Material's `BottomSheetDefaults.PositionalThreshold`. */
++private val DISMISS_DISTANCE = 56.dp
 +
 +/** A sheet that moved this recently is still in motion under the finger: it takes no new touch. */
 +private const val SETTLED_MS = 100L
@@ -95,7 +264,8 @@ index 9ca0932..8b1648c 100644
 + * until it has settled open, nor while it moves (dragged, flung away, settling back). A sheet opens where the tap that opened it was, and on a slow
 + * phone a second tap on the button (nothing seemed to happen) lands on the row that has just
 + * slid under the finger, choosing something the user never saw. A touch that started earlier
-+ * (a drag under way) is left alone.
++ * (a drag under way) is left alone. It goes inside [dragDownToDismiss], which sees each touch
++ * first: a drag down that starts while the sheet is still opening still moves or flings it away.
 + */
 +private fun Modifier.ignoringTouchesUntil(accepts: () -> Boolean): Modifier = pointerInput(Unit) {
 +  awaitEachGesture {
@@ -158,16 +328,20 @@ index 9ca0932..8b1648c 100644
 + * drag dismisses it, as Material's sheets do from their content when it is scrolled to the top.
 + * The content is React Native's, whose views do not take part in Compose's nested scrolling, so
 + * the drag is handed to the sheet here as the nested scroll a Compose list would send it. A list
-+ * under the finger that is scrolled down keeps the drag (it scrolls back first), and drags up or
-+ * sideways are left to the content. Once the sheet takes the drag, the content's touch is
++ * under the finger that is scrolled down keeps the drag (it scrolls back first), and drags up
++ * (unless [expandsUp]: the sheet rests at its half-height detent) or sideways are left to the content. Once the sheet takes the drag, the content's touch is
 + * cancelled, so a row it started on is not pressed.
 + */
 +private fun Modifier.dragDownToDismiss(
 +  dispatcher: NestedScrollDispatcher,
 +  toWindow: (Offset) -> Offset?,
-+  scrollsUp: (Offset) -> Boolean
++  scrollsUp: (Offset) -> Boolean,
++  dismiss: () -> Unit,
++  expandsUp: () -> Boolean = { false },
++  restsLowest: () -> Boolean = { true }
 +): Modifier = nestedScroll(object : NestedScrollConnection {}, dispatcher).pointerInput(Unit) {
 +  val slop = viewConfiguration.touchSlop
++  val dismissDistance = DISMISS_DISTANCE.toPx()
 +  fun drag(dy: Float) {
 +    val delta = Offset(0f, dy)
 +    val pre = dispatcher.dispatchPreScroll(delta, NestedScrollSource.UserInput)
@@ -188,6 +362,8 @@ index 9ca0932..8b1648c 100644
 +      while (time - recent.first().first > RECENT_MS) recent.removeFirst()
 +    }
 +    note(down.uptimeMillis, start.y)
++    // From full height a sheet with a half-height detent settles there rather than going.
++    val releaseDismisses = restsLowest()
 +    var dragging = false
 +    while (true) {
 +      val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -217,10 +393,18 @@ index 9ca0932..8b1648c 100644
 +          if (speed == 0f && abs(delta.y) >= 1f && change.uptimeMillis > first.first) {
 +            speed = (position.y - first.second) * 1000f / (change.uptimeMillis - first.first)
 +          }
-+          val velocity = Velocity(0f, speed)
-+          dispatcher.coroutineScope.launch {
-+            val pre = dispatcher.dispatchPreFling(velocity)
-+            dispatcher.dispatchPostFling(pre, velocity - pre)
++          // Let go this far down and not flung back up, the sheet goes, as Material's sheet
++          // decides by its positional threshold. Its own settle is not relied on for that: the
++          // sheet's content changing height mid-drag snaps the sheet back to its open anchor
++          // (the drag holds no lock on the sheet's state), and it then settled open again.
++          if (releaseDismisses && position.y - start.y >= dismissDistance && speed >= 0f) {
++            dismiss()
++          } else {
++            val velocity = Velocity(0f, speed)
++            dispatcher.coroutineScope.launch {
++              val pre = dispatcher.dispatchPreFling(velocity)
++              dispatcher.dispatchPostFling(pre, velocity - pre)
++            }
 +          }
 +        }
 +        break
@@ -229,7 +413,15 @@ index 9ca0932..8b1648c 100644
 +        if (change.isConsumed || event.changes.size > 1) break
 +        val pending = position - start
 +        if (abs(pending.x) > slop && abs(pending.x) >= abs(pending.y)) break
-+        if (pending.y < -slop) break
++        // A sheet resting at its half-height detent takes a drag up too, and grows to full
++        // height, as Material's sheets do from a Compose list's content.
++        if (pending.y < -slop) {
++          if (!expandsUp()) break
++          dragging = true
++          drag(pending.y + slop)
++          change.consume()
++          continue
++        }
 +        if (pending.y <= slop) continue
 +        if (scrollsUp(down.position)) break
 +        dragging = true
@@ -242,17 +434,102 @@ index 9ca0932..8b1648c 100644
 +  }
 +}
 +
++/**
++ * Moves the sheet's half-height detent to [shown] px up from the foot of the space it sits in.
++ * Material rests a partially expanded sheet at half the height it is measured in, so the sheet is
++ * measured in twice [shown] and placed that much lower than the space's top (or higher), keeping
++ * its hidden anchor at the space's foot. [shown] at or above half the space leaves the sheet's
++ * room unchanged or larger, never smaller, so a sheet is never cut short by it.
++ */
++private fun Modifier.partialDetentAt(shown: () -> Float?): Modifier = layout { measurable, constraints ->
++  val at = shown()
++  if (at == null || !constraints.hasBoundedHeight) {
++    val placeable = measurable.measure(constraints)
++    return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
++  }
++  val space = constraints.maxHeight
++  val measured = max(space, (2 * at).roundToInt())
++  val placeable = measurable.measure(constraints.copy(maxHeight = measured))
++  layout(placeable.width, placeable.height) { placeable.place(0, space - measured) }
++}
++
++/**
++ * Fades content that runs on below the screen's foot into the sheet's [surface] over the bottom
++ * [fade] px of the screen, so a sheet resting at its half-height detent reads as going on rather
++ * than as cut off. The fade follows the sheet: it is whole while the content runs at least [fade]
++ * past the foot and goes as the sheet rises to show its end. [offset] is read only so the fade is
++ * redrawn as the sheet moves.
++ */
++private fun Modifier.fadeAtScreenFoot(
++  fade: Float,
++  surface: ComposeColor,
++  root: View,
++  coordinates: () -> LayoutCoordinates?,
++  offset: () -> Float?
++): Modifier = drawWithContent {
++  drawContent()
++  offset()
++  val placed = coordinates()?.takeIf { it.isAttached } ?: return@drawWithContent
++  val top = placed.localToWindow(Offset.Zero).y
++  val foot = root.rootView.height.toFloat()
++  val overflow = top + size.height - foot
++  val strength = (overflow / fade).coerceIn(0f, 1f)
++  if (strength <= 0f || fade <= 0f) return@drawWithContent
++  val start = foot - fade - top
++  drawRect(
++    Brush.verticalGradient(
++      0f to surface.copy(alpha = 0f),
++      0.55f to surface.copy(alpha = 0.8f * strength),
++      1f to surface.copy(alpha = strength),
++      startY = start,
++      endY = start + fade
++    ),
++    topLeft = Offset(0f, start),
++    size = androidx.compose.ui.geometry.Size(size.width, fade)
++  )
++}
++
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -177,7 +384,46 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
-     modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+@@ -153,6 +588,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+     }
+   val resolvedScrimColor = props.scrimColor.composeOrNull ?: BottomSheetDefaults.ScrimColor
+   val dragHandleSlotView = findChildSlotView(view, "dragHandle")
++  val density = LocalDensity.current
+ 
+   ModalBottomSheet(
+     sheetState = sheetState,
+@@ -174,10 +610,76 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+       shouldDismissOnBackPress = props.properties.shouldDismissOnBackPress,
+       shouldDismissOnClickOutside = props.properties.shouldDismissOnClickOutside
+     ),
+-    modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
++    modifier = Modifier
++      .partialDetentAt { props.partialHeight?.takeIf { !props.skipPartiallyExpanded }?.let { with(density) { it.dp.toPx() } } }
++      .then(ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher))
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
 -    Children(UIComposableScope(), filter = { !isSlotView(it) })
-+    PassTouchesThroughWhileHidden(sheetState.targetValue == SheetValue.Hidden)
++    PassTouchesThroughWhileHidden(sheetState)
 +    LeaveAtOnce(sheetState)
 +    val root = LocalView.current
++    // The drag handle (48 dp) is above the content: the sheet's top is above the content's.
++    val handle = with(LocalDensity.current) { 48.dp.toPx() }
++    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
++    val dismissNow = {
++      scope.launch { sheetState.hide() }.invokeOnCompletion {
++        if (!sheetState.isVisible) onDismissRequest()
++      }
++      Unit
++    }
++    if (props.sheetGesturesEnabled && props.properties.shouldDismissOnClickOutside) {
++      DismissOnDragFromScrim(
++        sheetTop = { coordinates?.takeIf { it.isAttached }?.localToWindow(Offset.Zero)?.y?.minus(handle) },
++        dismiss = dismissNow
++      )
++      DismissOnDragFromPage(appContext.currentActivity, sheetState, dismissNow)
++    }
 +    val dispatcher = remember { NestedScrollDispatcher() }
 +    // When the sheet last moved. A tap just after a flick (the next ⋮ on the page, say) otherwise
 +    // lands on whichever row of the departing sheet is under it before the sheet starts to leave.
@@ -262,17 +539,11 @@ index 9ca0932..8b1648c 100644
 +        lastMoved[0] = SystemClock.uptimeMillis()
 +      }
 +    }
-+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 +    val draggable = props.sheetGesturesEnabled
 +    Column(
 +      Modifier
 +        .fillMaxWidth()
 +        .onGloballyPositioned { coordinates = it }
-+        .ignoringTouchesUntil {
-+          sheetState.currentValue != SheetValue.Hidden &&
-+            sheetState.targetValue != SheetValue.Hidden &&
-+            SystemClock.uptimeMillis() - lastMoved[0] > SETTLED_MS
-+        }
 +        .then(
 +          if (draggable) {
 +            Modifier.dragDownToDismiss(
@@ -281,11 +552,26 @@ index 9ca0932..8b1648c 100644
 +              scrollsUp = { point ->
 +                val inWindow = coordinates?.takeIf { it.isAttached }?.localToWindow(point)
 +                inWindow == null || scrollsUpAt(root.rootView, inWindow.x, inWindow.y)
-+              }
++              },
++              dismiss = dismissNow,
++              expandsUp = { sheetState.currentValue == SheetValue.PartiallyExpanded },
++              restsLowest = { props.skipPartiallyExpanded || sheetState.currentValue != SheetValue.Expanded }
 +            )
 +          } else {
 +            Modifier
 +          }
++        )
++        .ignoringTouchesUntil {
++          sheetState.currentValue != SheetValue.Hidden &&
++            sheetState.targetValue != SheetValue.Hidden &&
++            SystemClock.uptimeMillis() - lastMoved[0] > SETTLED_MS
++        }
++        .then(
++          props.bottomFade?.let { fade ->
++            Modifier.fadeAtScreenFoot(with(density) { fade.dp.toPx() }, resolvedContainerColor, root, { coordinates }) {
++              runCatching { sheetState.requireOffset() }.getOrNull()
++            }
++          } ?: Modifier
 +        )
 +    ) {
 +      Children(UIComposableScope(), filter = { !isSlotView(it) })
@@ -293,6 +579,89 @@ index 9ca0932..8b1648c 100644
    }
  
    LaunchedEffect(Unit) {
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
+index debff9b..88414e2 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
+@@ -48,6 +48,11 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
+ import androidx.compose.material3.toShape
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.composed
++import androidx.compose.ui.focus.onFocusChanged
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.alpha
+ import androidx.compose.ui.draw.blur
+@@ -68,9 +73,14 @@ import androidx.compose.ui.layout.onVisibilityChanged
+ import androidx.compose.ui.layout.positionInWindow
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.semantics.clearAndSetSemantics
++import androidx.compose.ui.semantics.focused
++import androidx.compose.ui.semantics.onClick
++import androidx.compose.ui.semantics.role
+ import androidx.compose.ui.semantics.contentDescription
+ import androidx.compose.ui.semantics.contentType
+ import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.semantics.selected
+ import androidx.compose.ui.unit.DpOffset
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.zIndex
+@@ -748,6 +758,51 @@ object ModifierRegistry {
+       }
+     }
+ 
++    // A button with a label inside it, as one accessibility node: a button. Compose gives a
++    // merging node its role's class only when it has no children, and moves the role and name to
++    // stand-in children otherwise, so a TextButton read as a nameless group. This replaces the
++    // button's semantics (and its label's) with a button named `label` that clicks as it does,
++    // and is focusable as the button is.
++    register("buttonSemantics") { map, _, appContext, eventDispatcher ->
++      val params = recordFromMap<ButtonSemanticsParams>(map, appContext)
++      Modifier.composed {
++        var isFocused by remember { mutableStateOf(false) }
++        Modifier
++          .onFocusChanged { isFocused = it.isFocused }
++          .clearAndSetSemantics {
++            role = Role.Button
++            contentDescription = params.label
++            focused = isFocused
++            onClick {
++              eventDispatcher("buttonSemantics", emptyMap())
++              true
++            }
++          }
++      }
++    }
++
++    // A choice in a radio list, as one accessibility node: a radio button named `label`, checked
++    // when `selected`, that picks as a tap does. Like `buttonSemantics`: without it the row was a
++    // nameless group with a nameless radio button and its label as separate text inside it.
++    register("radioSemantics") { map, _, appContext, eventDispatcher ->
++      val params = recordFromMap<RadioSemanticsParams>(map, appContext)
++      Modifier.composed {
++        var isFocused by remember { mutableStateOf(false) }
++        Modifier
++          .onFocusChanged { isFocused = it.isFocused }
++          .clearAndSetSemantics {
++            role = Role.RadioButton
++            contentDescription = params.label
++            selected = params.selected
++            focused = isFocused
++            onClick {
++              eventDispatcher("radioSemantics", emptyMap())
++              true
++            }
++          }
++      }
++    }
++
+     register("clip") { map, _, appContext, _ ->
+       val params = recordFromMap<ClipParams>(map, appContext)
+       params.shape?.let { shape ->
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt
 index d1fe94a..840c419 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt
@@ -324,6 +693,27 @@ index d1fe94a..840c419 100644
      if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
        // This view handles the JS side of its gestures, so the `Host` must not cancel them.
        findAncestorHostView()?.reactNativeContentHit = true
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
+index 6c36d1f..f6afeae 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
+@@ -11,6 +11,16 @@ internal data class SemanticsParams(
+   @Field val contentDescription: String? = null
+ ) : Record
+ 
++@OptimizedRecord
++internal data class ButtonSemanticsParams(
++  @Field val label: String = ""
++) : Record
++
++internal data class RadioSemanticsParams(
++  @Field val label: String = "",
++  @Field val selected: Boolean = false
++) : Record
++
+ internal fun String?.toContentType(): ContentType? = when (this) {
+   "email" -> ContentType.EmailAddress
+   "username" -> ContentType.Username
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
 index b3f5314..369cdb7 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
@@ -404,6 +794,70 @@ index b3f5314..369cdb7 100644
        }
      },
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
+index 9bd672a..633d83d 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
+@@ -133,7 +133,9 @@ enum class TextLineBreakType(val value: String) : Enumerable {
+   }
+ }
+ 
+-fun resolveFontFamily(name: String?, context: Context): FontFamily? {
++// A custom family (a bundled font's XML family of weights) resolves at the weight asked for, as React Native's
++// own text does: the NORMAL typeface alone made every weight render as the family's 400.
++fun resolveFontFamily(name: String?, context: Context, weight: FontWeight? = null): FontFamily? {
+   if (name == null) {
+     return null
+   }
+@@ -144,7 +146,11 @@ fun resolveFontFamily(name: String?, context: Context): FontFamily? {
+     "monospace" -> FontFamily.Monospace
+     "cursive" -> FontFamily.Cursive
+     else -> {
+-      val typeface = ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
++      val typeface = if (weight != null) {
++        ReactFontManager.getInstance().getTypeface(name, weight.weight, false, context.assets)
++      } else {
++        ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
++      }
+       FontFamily(typeface)
+     }
+   }
+@@ -270,7 +276,7 @@ private fun AnnotatedString.Builder.appendSpans(spans: List<TextSpanRecord>, con
+       fontSize = span.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       fontWeight = span.fontWeight?.toComposeFontWeight(),
+       fontStyle = span.fontStyle?.toComposeFontStyle(),
+-      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it) },
++      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it, span.fontWeight?.toComposeFontWeight()) },
+       textDecoration = span.textDecoration?.toComposeTextDecoration(),
+       letterSpacing = span.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       background = colorToComposeColorOrNull(span.background) ?: androidx.compose.ui.graphics.Color.Unspecified,
+@@ -300,7 +306,7 @@ fun FunctionalComposableScope.TextContent(props: TextProps) {
+       fontSize = props.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       fontWeight = props.fontWeight?.toComposeFontWeight(),
+       fontStyle = props.fontStyle?.toComposeFontStyle(),
+-      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it) },
++      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it, props.fontWeight?.toComposeFontWeight()) },
+       textDecoration = props.textDecoration?.toComposeTextDecoration(),
+       letterSpacing = props.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       lineHeight = props.lineHeight?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+diff --git a/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts b/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts
+index 6d3806c..1ad6eae 100644
+--- a/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts
++++ b/node_modules/@expo/ui/build/jetpack-compose/ModalBottomSheet/index.d.ts
+@@ -78,6 +78,13 @@ export interface ModalBottomSheetProps {
+      * @default true
+      */
+     sheetGesturesEnabled?: boolean;
++    /**
++     * How much of the sheet shows at its half-height detent, its drag handle included, in dp up
++     * from the screen's foot. Material's half of the screen when unset.
++     */
++    partialHeight?: number;
++    /** The dp at the screen's foot over which content running on below it fades into the sheet. */
++    bottomFade?: number;
+     /**
+      * Properties for the modal window behavior.
+      */
 diff --git a/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts b/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts
 index 60e1171..1e7a5bf 100644
 --- a/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts
@@ -453,51 +907,6 @@ index 54537d4..f897d80 100644
  
    private var matches: Bool {
      props.itemKey == itemKey && props.index == index && props.revision == revision
-diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
---- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
-+++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
-@@ -133,7 +133,9 @@
-   }
- }
- 
--fun resolveFontFamily(name: String?, context: Context): FontFamily? {
-+// A custom family (a bundled font's XML family of weights) resolves at the weight asked for, as React Native's
-+// own text does: the NORMAL typeface alone made every weight render as the family's 400.
-+fun resolveFontFamily(name: String?, context: Context, weight: FontWeight? = null): FontFamily? {
-   if (name == null) {
-     return null
-   }
-@@ -144,7 +146,11 @@
-     "monospace" -> FontFamily.Monospace
-     "cursive" -> FontFamily.Cursive
-     else -> {
--      val typeface = ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
-+      val typeface = if (weight != null) {
-+        ReactFontManager.getInstance().getTypeface(name, weight.weight, false, context.assets)
-+      } else {
-+        ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
-+      }
-       FontFamily(typeface)
-     }
-   }
-@@ -270,7 +276,7 @@
-       fontSize = span.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
-       fontWeight = span.fontWeight?.toComposeFontWeight(),
-       fontStyle = span.fontStyle?.toComposeFontStyle(),
--      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it) },
-+      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it, span.fontWeight?.toComposeFontWeight()) },
-       textDecoration = span.textDecoration?.toComposeTextDecoration(),
-       letterSpacing = span.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
-       background = colorToComposeColorOrNull(span.background) ?: androidx.compose.ui.graphics.Color.Unspecified,
-@@ -300,7 +306,7 @@
-       fontSize = props.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
-       fontWeight = props.fontWeight?.toComposeFontWeight(),
-       fontStyle = props.fontStyle?.toComposeFontStyle(),
--      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it) },
-+      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it, props.fontWeight?.toComposeFontWeight()) },
-       textDecoration = props.textDecoration?.toComposeTextDecoration(),
-       letterSpacing = props.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
-       lineHeight = props.lineHeight?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
 diff --git a/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx b/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
 index af75772..ed7d9d7 100644
 --- a/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
