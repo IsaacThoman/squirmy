@@ -196,10 +196,13 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
     control.leave(() => open(action));
   };
   const { quick, groups } = songSheet(actions, { nowPlaying });
+  // Rows opened in place (an artist each, the stars) come up under the half-height sheet's foot,
+  // out of sight: the sheet grows to full height to show them. A no-op when it is there already.
+  const reveal = () => { void control.ref.current?.expand(); };
   const item = (action: TrackAction, child = false) => {
     if (action.children) {
       return <RatingItem key={trackActionKey(action)} action={action} expanded={rating}
-        onToggle={() => setRating(shown => !shown)} onRate={rate} />;
+        onToggle={() => { if (!rating) reveal(); setRating(!rating); }} onRate={rate} />;
     }
     const tone = action.destructive ? colors.error : undefined;
     // In a submenu Go to artist's rows name the artist (Block's say what they do to whom); the icon is the parent's, beside it.
@@ -217,7 +220,7 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
         leading={{ icon: entry.icon, color: entry.destructive ? colors.error : colors.onSurfaceVariant }}
         trailing={<Icon name={expanded === entry.key ? 'chevron.up' : 'chevron.down'} size={list.icon} color={colors.onSurfaceVariant} />}
         accessibilityHint={expanded === entry.key ? 'Hides the artists' : 'Shows each artist'}
-        onPress={() => setExpanded(shown => shown === entry.key ? null : entry.key)} />
+        onPress={() => { if (expanded !== entry.key) reveal(); setExpanded(expanded === entry.key ? null : entry.key); }} />
       {expanded === entry.key && entry.children.map(child => item(child, true))}
     </Fragment>;
   // The sheet opens at half the screen's height when it is taller (Material's partially expanded
