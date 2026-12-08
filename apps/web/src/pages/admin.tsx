@@ -1,4 +1,8 @@
+export { BackupsAdmin as AdminBackupsPage } from '@/components/admin/BackupsAdmin'
+export { ConnectAdmin as AdminConnectPage } from '@/components/admin/ConnectAdmin'
+export { HostAdmin as AdminHostPage } from '@/components/admin/HostAdmin'
 export { IntegrationsAdmin as AdminIntegrationsPage } from '@/components/admin/IntegrationsAdmin'
+export { LogsAdmin as AdminLogsPage } from '@/components/admin/LogsAdmin'
 import {
   AcquisitionJobStatus, MatchReviewStatus, queryKeys,
   type AcquisitionPolicy, type AcquisitionProvider, type CatalogIndexStatus, type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type CreateProviderPeerKeyRequest, type LibraryRoot, type MatchReview, type OrganizeBatchSummary, type ProviderServerSettings, type ResolveReviewRequest,
@@ -9,7 +13,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
-import { useFolderListing } from '@/api/folders'
+import { useFolderListing, useNativeFolderPicker } from '@/api/folders'
 import { importsKey } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { setupStatusKey, useCurrentUser, useSetupStatus } from '@/auth/session'
@@ -70,7 +74,8 @@ function useTemplateInfo() {
 const managedOnly = (roots: LibraryRoot[] | undefined) => roots?.filter(root => root.mode === 'managed' && root.enabled)
 
 export function AdminLayout() {
-  return <AdminFrame counts={{ '/admin/reviews': useOpenReviewCount() }} version={useSetupStatus().data?.version} />
+  const setup = useSetupStatus().data
+  return <AdminFrame counts={{ '/admin/reviews': useOpenReviewCount() }} version={setup?.version} supervised={setup?.supervised ?? false} />
 }
 
 /** "Fix match" from anywhere in admin: the album search, then the dialog for the album picked. */
@@ -118,6 +123,7 @@ export function AdminLibraryPage() {
   const [progress, setProgress] = useState<Record<string, ScanProgress>>({})
   const [browsePath, setBrowsePath] = useState<string>()
   const listing = useFolderListing(browsePath)
+  const nativePicker = useNativeFolderPicker(setBrowsePath)
   const fixMatch = useFixMatch()
   const refresh = () => Promise.all([queryKeys.adminRoots(), statsKey].map(queryKey => queryClient.invalidateQueries({ queryKey })))
 
@@ -150,7 +156,14 @@ export function AdminLibraryPage() {
         templateInfo={templateInfo}
         editRootId={params.get('edit')}
         onEditorClosed={() => setParams({}, { replace: true })}
-        folders={{ path: listing.data?.path ?? browsePath, listing: listing.data, error: listing.isError ? errorMessage(listing.error) : undefined, onBrowse: setBrowsePath }}
+        folders={{
+          path: listing.data?.path ?? browsePath,
+          listing: listing.data,
+          error: listing.isError ? errorMessage(listing.error) : undefined,
+          onBrowse: setBrowsePath,
+          onPickNative: nativePicker.onPickNative,
+          pickingNative: nativePicker.pickingNative,
+        }}
         onScan={id => scan.mutateAsync(id)}
         onAdd={request => add.mutateAsync(request)}
         onUpdate={(id, patch) => update.mutateAsync({ id, patch })}

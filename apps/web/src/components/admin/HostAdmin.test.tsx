@@ -1,0 +1,227 @@
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import { FolderPicker } from '@/components/auth/FolderPicker'
+import { fakeServices } from '@/test/fake-services'
+import { renderWithApp } from '@/test/render'
+import { BackupsAdmin } from './BackupsAdmin'
+import { ConnectAdmin } from './ConnectAdmin'
+import { HostAdmin } from './HostAdmin'
+import { LogsAdmin } from './LogsAdmin'
+
+describe('ConnectAdmin', () => {
+  it('renders connection cards, Bonjour badge, and Docker remote access guidance when unsupervised', async () => {
+    const { services } = fakeServices({ status: { supervised: false } })
+    renderWithApp(<ConnectAdmin />, '/admin/connect', services)
+
+    expect(await screen.findByText('Bonjour: advertising on LAN')).toBeInTheDocument()
+    expect(screen.getByText('This computer')).toBeInTheDocument()
+    expect(screen.getByText('Local network')).toBeInTheDocument()
+    expect(screen.getByAltText('QR code for This computer')).toHaveAttribute('src', 'data:image/svg+xml;base64,PHN2Zy8+')
+    expect(screen.getByText('http://localhost:4000')).toBeInTheDocument()
+    expect(screen.getByText(/squirmy-relay connect/)).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Enable remote access' })).toBeNull()
+  })
+
+  it('renders supervised relay controls, traffic stats, claim form, and key rotation confirmation', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    api.admin.connect.mockResolvedValue({
+      endpoints: [
+        { kind: 'local', label: 'This computer', description: 'Local loopback', url: 'http://localhost:4000', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
+        { kind: 'public', label: 'Remote access', description: 'Reachable anywhere', url: 'https://studio.squirmy.app', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
+      ],
+      bonjourEnabled: false,
+      supervised: true,
+      relayEnabled: true,
+      relayUrl: 'https://relay.squirmy.app',
+      relaySlug: 'studio',
+      relayPublicUrl: 'https://studio.squirmy.app',
+      relayFingerprint: 'SHA256:abc123fingerprint',
+      relayStatus: {
+        state: 'connected',
+        slug: 'studio',
+        publicUrl: 'https://studio.squirmy.app',
+        relayUrl: 'https://relay.squirmy.app',
+        activeConns: 2,
+        bytesIn: 2048,
+        bytesOut: 4096,
+      },
+    })
+
+    renderWithApp(<ConnectAdmin />, '/admin/connect', services)
+
+    expect(await screen.findByText('Bonjour off')).toBeInTheDocument()
+    expect(screen.getByText('Connected')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('https://studio.squirmy.app')).toBeInTheDocument()
+    expect(screen.getByText('SHA256:abc123fingerprint')).toBeInTheDocument()
+    expect(screen.getByText(/wildcard TLS/i)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Reconnect now' }))
+    expect(api.admin.hostRelayReconnect).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(screen.getByRole('switch', { name: 'Enable remote access' }))
+    expect(api.admin.hostRelayToggle).toHaveBeenCalledWith({ enabled: false })
+
+    const slugInput = screen.getByLabelText('Address Slug')
+    await userEvent.clear(slugInput)
+    await userEvent.type(slugInput, 'my-library')
+    await userEvent.click(screen.getByRole('button', { name: 'Claim & connect' }))
+    expect(api.admin.hostRelayRegister).toHaveBeenCalledWith({
+      relayUrl: 'https://relay.squirmy.app',
+      slug: 'my-library',
+      token: undefined,
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Rotate key' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Rotate key' }))
+    expect(api.admin.hostRelayRotateKey).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('HostAdmin', () => {
+  it('shows a desktop-only empty state when unsupervised', async () => {
+    const { services, api } = fakeServices({ status: { supervised: false } })
+    renderWithApp(<HostAdmin />, '/admin/host', services)
+
+    expect(await screen.findByText('Desktop tray app only')).toBeInTheDocument()
+    expect(api.admin.hostStatus).not.toHaveBeenCalled()
+  })
+
+  it('shows local folder actions, saves preferences, and handles update checks', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    api.admin.hostCheckUpdates.mockResolvedValue({
+      currentVersion: '0.9.0',
+      latestVersion: '0.10.0',
+      updateAvailable: true,
+      changelog: 'Faster library scans and desktop backup support.',
+      releasedAt: '2026-12-01T00:00:00.000Z',
+      platform: 'darwin-arm64',
+      assetAvailable: true,
+      signatureValid: true,
+    })
+
+    renderWithApp(<HostAdmin />, '/admin/host', services)
+
+    expect(await screen.findByText('Embedded PG17')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open data folder' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open logs folder' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Open data folder' }))
+    expect(api.admin.hostOpenFolder).toHaveBeenCalledWith({ kind: 'data' })
+
+    const portInput = screen.getByLabelText('Server port')
+    await userEvent.clear(portInput)
+    await userEvent.type(portInput, '4100')
+    expect(screen.getByText(/briefly restart the server/i)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(api.admin.updateHostConfig).toHaveBeenCalledWith({ serverPort: 4100 })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
+    expect(await screen.findByText('Squirmy v0.10.0')).toBeInTheDocument()
+    expect(screen.getByText('Ed25519 signature verified')).toBeInTheDocument()
+    expect(screen.getByText('Faster library scans and desktop backup support.')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Install & restart' }))
+    expect(api.admin.hostInstallUpdate).toHaveBeenCalledWith({ version: '0.10.0' })
+  })
+
+  it('warns remote clients before restarting and hides local folder buttons', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    api.admin.hostStatus.mockResolvedValue({
+      state: 'running',
+      appVersion: '0.9.0',
+      activeVersion: '0.9.0',
+      serverPort: 4000,
+      pgPort: 54329,
+      usingExternalDb: false,
+      bindLan: true,
+      lanDiscovery: true,
+      localUrl: 'http://localhost:4000',
+      lanUrls: ['http://192.168.1.42:4000'],
+      relayEnabled: true,
+      relayStatus: { state: 'connected', publicUrl: 'https://studio.squirmy.app', activeConns: 1, bytesIn: 100, bytesOut: 200 },
+      startAtLogin: true,
+      preventSleep: true,
+      diskUsage: { databaseBytes: 1024, assetsBytes: 2048, transcodesBytes: 4096, backupsBytes: 8192, totalBytes: 15360 },
+      isLocalClient: false,
+    })
+
+    renderWithApp(<HostAdmin />, '/admin/host', services)
+
+    expect(await screen.findByText('Embedded PG17')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open data folder' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Open logs folder' })).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Restart server' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('You are connected remotely — restarting will briefly disconnect your session')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Restart server' }))
+    expect(api.admin.restartHost).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('BackupsAdmin', () => {
+  it('lists local backups with download links and creates a new backup', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    renderWithApp(<BackupsAdmin />, '/admin/backups', services)
+
+    expect(await screen.findByText('squirmy-backup-2026-11-20.tar.gz')).toBeInTheDocument()
+    const downloadLink = screen.getByRole('link', { name: 'Download' })
+    expect(downloadLink).toHaveAttribute('href', '/api/v1/admin/host/backups/squirmy-backup-2026-11-20.tar.gz')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create backup' }))
+    expect(api.admin.hostCreateBackup).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires confirmation before restoring an uploaded backup archive', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    renderWithApp(<BackupsAdmin />, '/admin/backups', services)
+
+    expect(await screen.findByText('squirmy-backup-2026-11-20.tar.gz')).toBeInTheDocument()
+    const fileInput = screen.getByLabelText('Backup archive (.tar.gz)')
+    const archive = new File(['archive-bytes'], 'restore.tar.gz', { type: 'application/gzip' })
+    await userEvent.upload(fileInput, archive)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Restore backup' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Restoring temporarily stops Squirmy')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Restore backup' }))
+    expect(api.admin.hostRestoreBackup).toHaveBeenCalledWith(archive)
+  })
+})
+
+describe('LogsAdmin', () => {
+  it('renders host logs, filters by source, and links to diagnostics bundle', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    renderWithApp(<LogsAdmin />, '/admin/logs', services)
+
+    expect(await screen.findByText('Supervisor started')).toBeInTheDocument()
+    expect(screen.getByText('[tray]')).toBeInTheDocument()
+    expect(screen.getByText('[server]')).toBeInTheDocument()
+    expect(screen.getByText('[postgres]')).toBeInTheDocument()
+    expect(screen.getByText('[relay]')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Download diagnostics' })).toHaveAttribute('href', '/api/v1/admin/host/diagnostics')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Relay' }))
+    expect(api.admin.hostLogs).toHaveBeenLastCalledWith({ source: 'relay', limit: 500 })
+  })
+})
+
+describe('FolderPicker native picker', () => {
+  const listing = { path: '/Users/alex', parent: '/Users', directories: [{ name: 'Music', path: '/Users/alex/Music' }] }
+
+  it('hides the Choose folder button when onPickNative is omitted', () => {
+    renderWithApp(<FolderPicker path="/Users/alex" listing={listing} onBrowse={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'Choose folder…' })).toBeNull()
+  })
+
+  it('renders the Choose folder button when onPickNative is provided and calls it on click', async () => {
+    const onPickNative = vi.fn()
+    renderWithApp(<FolderPicker path="/Users/alex" listing={listing} onBrowse={vi.fn()} onPickNative={onPickNative} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Choose folder…' }))
+    expect(onPickNative).toHaveBeenCalledTimes(1)
+  })
+})

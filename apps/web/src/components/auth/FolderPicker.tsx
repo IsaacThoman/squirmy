@@ -1,6 +1,7 @@
 import type { DirectoryListing } from '@squirmy/contracts'
-import { ArrowUp, ChevronRight, Folder } from 'lucide-react'
+import { ArrowUp, ChevronRight, Folder, FolderOpen } from 'lucide-react'
 import { useState } from 'react'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -12,10 +13,13 @@ type FolderPickerProps = {
   listing: DirectoryListing | undefined
   error?: string
   onBrowse: (path: string) => void
+  /** Opens a native OS folder picker when running locally against the desktop tray app. */
+  onPickNative?: () => Promise<void> | void
+  pickingNative?: boolean
 }
 
 /** Browses the server's directories. The folder on screen is the selection. */
-export function FolderPicker({ path, listing, error, onBrowse }: FolderPickerProps) {
+export function FolderPicker({ path, listing, error, onBrowse, onPickNative, pickingNative }: FolderPickerProps) {
   const [typed, setTyped] = useState<string | null>(null)
   const go = () => {
     if (typed?.trim()) onBrowse(typed.trim())
@@ -39,6 +43,19 @@ export function FolderPicker({ path, listing, error, onBrowse }: FolderPickerPro
           autoCapitalize="none"
           className="h-8 min-w-0 flex-1 rounded-md bg-transparent px-2 font-mono text-base text-foreground outline-none focus-visible:bg-background focus-visible:ring-2 focus-visible:ring-ring md:text-xs"
         />
+        {onPickNative && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            pending={pickingNative}
+            onClick={() => void onPickNative()}
+          >
+            <FolderOpen />
+            Choose folder…
+          </Button>
+        )}
       </div>
       <ScrollArea className="h-48">
         {error && <p role="alert" className="px-3 py-2.5 text-sm text-destructive">{error}</p>}
