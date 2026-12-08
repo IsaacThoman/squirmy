@@ -804,7 +804,7 @@ describe('DownloadManager removal and reconciliation', () => {
 describe('DownloadManager sync', () => {
   const playlist = (tracks: TrackSummary[]): PlaylistDetail => ({
     id: id(500), name: 'Mix', description: null, ownerId: id(1), ownerName: 'me', isPublic: false, trackCount: tracks.length,
-    durationMs: 0, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false, rules: null,
+    durationMs: 0, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z',
     items: tracks.map((item, n) => ({ itemId: id(600 + n), addedAt: '2026-01-01T00:00:00.000Z', track: item })),
   });
 

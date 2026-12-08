@@ -10,7 +10,7 @@ import { invalidate, publishChanges } from '../../realtime/index.js'
 import { recordingBlockedFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
-import { homeMixId } from '../radio/index.js'
+import { homeMixId, isCustomMixTasteExcluded } from '../radio/index.js'
 
 /**
  * Play accounting. A play opens when an entry is current and running on the active
@@ -138,6 +138,9 @@ export async function savePlay(userId: string, play: OpenPlay, { closed = true }
   const [track] = await alignedTrackSummaries(userId, [{ id: play.recordingId }])
   if (track?.explicit === true && !(await explicitAllowed(userId))) return
   if (await recordingBlockedFor(userId, track?.id ?? play.recordingId)) return
+  const excludeFromTaste = play.context?.type === 'mix' && play.context.id
+    ? await isCustomMixTasteExcluded(userId, play.context.id)
+    : false
   await insertPlay({
     id: play.id,
     userId,
@@ -151,6 +154,7 @@ export async function savePlay(userId: string, play: OpenPlay, { closed = true }
     msPlayed,
     completed: !skipped && isCompleted(msPlayed, play.durationMs),
     skipped,
+    excludeFromTaste,
   })
 }
 
@@ -158,16 +162,25 @@ export async function savePlay(userId: string, play: OpenPlay, { closed = true }
 export async function insertPlay({ id = newId(), ...values }: Omit<typeof plays.$inferInsert, 'id'> & { id?: string }): Promise<void> {
   await db.insert(plays).values({ id, ...values }).onConflictDoUpdate({
     target: plays.id,
-    set: { recordingId: values.recordingId, albumId: values.albumId, msPlayed: values.msPlayed, completed: values.completed, skipped: values.skipped },
+    set: {
+      recordingId: values.recordingId,
+      albumId: values.albumId,
+      msPlayed: values.msPlayed,
+      completed: values.completed,
+      skipped: values.skipped,
+      ...(values.excludeFromTaste !== undefined ? { excludeFromTaste: values.excludeFromTaste } : {}),
+    },
   })
   if (values.completed) {
     await emitWebhook('scrobble', {
       playId: id, trackId: values.recordingId, albumId: values.albumId, startedAt: values.startedAt, msPlayed: values.msPlayed,
     }, values.userId, id)
-    const mostPlayedId = homeMixId(values.userId, 'most-played')
-    const [saved] = await db.execute<{ found: boolean }>(sql`
-      select exists (select 1 from likes where user_id = ${values.userId} and entity_type = 'mix' and entity_id = ${mostPlayedId}) as found`)
-    if (saved?.found) await publishChanges({ user: values.userId }, [{ kind: 'updated', entity: 'mix', ids: [mostPlayedId] }])
+    if (!values.excludeFromTaste) {
+      const mostPlayedId = homeMixId(values.userId, 'most-played')
+      const [saved] = await db.execute<{ found: boolean }>(sql`
+        select exists (select 1 from likes where user_id = ${values.userId} and entity_type = 'mix' and entity_id = ${mostPlayedId}) as found`)
+      if (saved?.found) await publishChanges({ user: values.userId }, [{ kind: 'updated', entity: 'mix', ids: [mostPlayedId] }])
+    }
   }
   if (!values.skipped) await invalidate({ user: values.userId }, [queryKeys.history(), queryKeys.home()])
 }

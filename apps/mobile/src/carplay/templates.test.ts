@@ -48,7 +48,7 @@ describe('CarPlay browse templates', () => {
         { kind: 'album', album: album('Saved Album') },
         { kind: 'liked' },
         { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Artist', artworks: [art], trackCount: 1,
-          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false } },
+          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false, custom: false } },
       ],
     }] };
     const actions = homePage(home, presentation).actions;
@@ -61,7 +61,7 @@ describe('CarPlay browse templates', () => {
     const home: HomeResponse = { sections: [
       { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
         { kind: 'artist', artist }, { kind: 'liked' },
-        { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Daine', artworks: [], trackCount: 1, durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false } },
+        { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Daine', artworks: [], trackCount: 1, durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false, custom: false } },
         ...Array.from({ length: 8 }, (_, n) => ({ kind: 'album' as const, album: album(`Album ${n}`) })),
       ] },
       { kind: 'albums', id: 'recently-added', title: 'Recently Added', albums: ['First', 'Second'].map(album) },
@@ -139,7 +139,7 @@ describe('CarPlay browse templates', () => {
   it('renders saved mixes in the library page', () => {
     const savedMix: LibraryItem = {
       kind: 'mix',
-      mix: { id: 'mix-1', name: 'Mix 1 · Ambient', description: 'Low Hum', artworks: [art], trackCount: 10, durationMs: 1_200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: true },
+      mix: { id: 'mix-1', name: 'Mix 1 · Ambient', description: 'Low Hum', artworks: [art], trackCount: 10, durationMs: 1_200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: true, custom: false },
       playedAt: null,
       pinned: false,
     };

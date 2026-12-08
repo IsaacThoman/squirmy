@@ -1,7 +1,10 @@
 import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
 import { ApiError, type ApiClient } from '@squirmy/client-core'
-import { Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixSeed, type Page, type TrackSummary, type UploaderFilter } from '@squirmy/contracts'
-import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult } from '@tanstack/react-query'
+import {
+  Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type CreateCustomMixRequest, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixDetail, type MixSeed,
+  type MixSnapshotRequest, type MixSummary, type Page, type TrackSummary, type UpdateCustomMixRequest, type UploaderFilter,
+} from '@squirmy/contracts'
+import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient } from '@tanstack/react-query'
 import { awaitsTrackList } from '@/lib/catalog'
 import { useCallback, useState } from 'react'
 import { useDebounced } from '@/lib/use-debounced'
@@ -60,6 +63,84 @@ export const mixQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.m
 /** A mix made for the user. Under Home's key, so a new day's mixes refresh an open mix too. */
 export function useMix(id: string) {
   return useQuery(mixQuery(useApi(), id))
+}
+
+/** The user's own custom mixes, newest first. */
+export function useCustomMixes(enabled = true) {
+  const api = useApi()
+  return useQuery({ queryKey: queryKeys.customMixes(), queryFn: () => everything(() => api.radio.mixes()), enabled })
+}
+
+/** Past runs of a custom mix, newest first, to restore one. */
+export function useMixRuns(id: string, enabled = true) {
+  const api = useApi()
+  return useQuery({ queryKey: queryKeys.mixRuns(id), queryFn: () => byId(id, () => api.radio.mixRuns(id)), enabled })
+}
+
+const mixRefreshKey = ['mix-refresh'] as const
+
+/** Whether a refresh of the mix is on its way, wherever it was started (its page, its card). */
+export function useMixRefreshing(id: string) {
+  return useIsMutating({ mutationKey: mixRefreshKey, predicate: mutation => (mutation.state.variables as { id?: string } | undefined)?.id === id }) > 0
+}
+
+/**
+ * Lists that show a custom mix: its own list, the Library (where mixes are listed beside the
+ * rest), saved mixes and Home. A changed mix replaces its cached page at once.
+ */
+function mixesChanged(queryClient: QueryClient, mix?: MixDetail) {
+  if (mix) queryClient.setQueryData(queryKeys.mix(mix.id), mix)
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.customMixes() }),
+    queryClient.invalidateQueries({ queryKey: [...queryKeys.likes(), 'mix'] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+    // Home's rails, not the mix just put in the cache (which is under Home's key too).
+    queryClient.invalidateQueries({ queryKey: queryKeys.home(), predicate: query => !mix || query.queryKey[2] !== mix.id }),
+  ])
+}
+
+/**
+ * Making, changing and removing custom mixes. Each one updates the lists that show the mix;
+ * the place that started it shows how it went (the dialog, a menu entry, the page's banner).
+ */
+export function useCustomMixMutations() {
+  const api = useApi()
+  const queryClient = useQueryClient()
+  const create = useMutation({
+    mutationFn: (request: CreateCustomMixRequest) => api.radio.createMix(request),
+    onSuccess: mix => mixesChanged(queryClient, mix),
+  })
+  const update = useMutation({
+    mutationFn: ({ id, request }: { id: string; request: UpdateCustomMixRequest }) => api.radio.updateMix(id, request),
+    onSuccess: mix => mixesChanged(queryClient, mix),
+  })
+  const remove = useMutation({
+    mutationFn: (mix: Pick<MixSummary, 'id'>) => api.radio.deleteMix(mix.id),
+    // The mix's own page is left to the caller, which takes the user elsewhere before dropping it.
+    onSuccess: (_ok, mix) => {
+      queryClient.setQueryData<Page<MixSummary>>(queryKeys.customMixes(), page => page && { ...page, items: page.items.filter(item => item.id !== mix.id) })
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.customMixes() }),
+        queryClient.invalidateQueries({ queryKey: [...queryKeys.likes(), 'mix'] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.home(), predicate: query => query.queryKey[2] !== mix.id }),
+      ])
+    },
+  })
+  const refresh = useMutation({
+    mutationKey: mixRefreshKey,
+    mutationFn: (mix: Pick<MixSummary, 'id'>) => api.radio.refreshMix(mix.id),
+    onSuccess: mix => Promise.all([mixesChanged(queryClient, mix), queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(mix.id) })]),
+  })
+  const snapshot = useMutation({
+    mutationFn: ({ mix, request }: { mix: Pick<MixSummary, 'id'>; request?: MixSnapshotRequest }) => api.radio.snapshotMix(mix.id, request),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),
+  })
+  const restore = useMutation({
+    mutationFn: ({ mix, runId }: { mix: Pick<MixSummary, 'id'>; runId: string }) => api.radio.restoreMixRun(mix.id, runId),
+    onSuccess: mix => Promise.all([mixesChanged(queryClient, mix), queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(mix.id) })]),
+  })
+  return { create, update, remove, refresh, snapshot, restore }
 }
 
 /** A song's, album's or artist's Similar songs mix. `enabled: false` waits: an album page asks once it knows the album has music that plays. */

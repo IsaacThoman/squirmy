@@ -354,10 +354,10 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
         ) file`,
       // Tracks the user played within half an hour of playing a seed, by on how many days.
       sql`select p.recording_id, count(distinct (s.started_at at time zone 'UTC')::date)::int as days from (
-          select started_at from plays where user_id = ${userId} and not skipped and recording_id = any(${seedIds})
+          select started_at from plays where user_id = ${userId} and not skipped and not exclude_from_taste and recording_id = any(${seedIds})
           order by started_at desc limit 30
         ) s join plays p on p.user_id = ${userId} and p.started_at between s.started_at - interval '30 minutes' and s.started_at + interval '30 minutes'
-        where not p.skipped
+        where not p.skipped and not p.exclude_from_taste
         group by p.recording_id having ${ownership('p.recording_id')}
         order by days desc, p.recording_id limit 150`,
     )

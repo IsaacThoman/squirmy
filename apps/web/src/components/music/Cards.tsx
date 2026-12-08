@@ -1,5 +1,6 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import type { DownloadTarget } from '@/lib/offline-downloads'
+import { formatMixSchedule } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary } from '@squirmy/contracts'
 import { BookmarkCheck, BookmarkPlus, MoreHorizontal, Pin, PinOff, Play } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -16,7 +17,7 @@ import { useAlbumMenu } from '@/player/use-album-menu'
 import { usePlaylistMenu } from '@/player/use-playlist-menu'
 import { endTrackDrag, startCollectionDrag, type CollectionDrag } from '@/lib/drag'
 import { useResultMenus } from './result-menus'
-import { LikedCover, MixCover, PlaylistCover, SmartMark } from './CollectionArt'
+import { LikedCover, MixCover, PlaylistCover } from './CollectionArt'
 import { mixSlot } from './mix-menu'
 import { Cover } from './Cover'
 
@@ -260,10 +261,9 @@ export function Monogram({ name, className }: { name: string; className?: string
   )
 }
 
-/** "Playlist · Mira", or with the smart mark "Smart playlist · Mira". */
+/** "Playlist · Mira". */
 function PlaylistKind({ playlist }: { playlist: PlaylistSummary }) {
-  if (!playlist.smart) return `Playlist · ${playlist.ownerName}`
-  return <><SmartMark className="mr-1 inline size-3 align-[-0.125em]" />Smart playlist · {playlist.ownerName}</>
+  return `Playlist · ${playlist.ownerName}`
 }
 
 export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: PlaylistSummary; onPlay?: () => void; className?: string; pin?: CardPin }) {
@@ -299,13 +299,21 @@ export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSumm
   )
 }
 
-/** A mix made for the user (Home's Made for you, or saved in Library): its cover, name and leading artists. */
+/** What a custom mix's card says under its name: when it refreshes, or that its last refresh failed. */
+function customMixSubtitle(mix: MixSummary): string {
+  return mix.lastRunError ? 'Custom mix · Last refresh failed' : `Custom mix · ${formatMixSchedule(mix.schedule)}`
+}
+
+/**
+ * A mix made for the user (Home's Made for you, or saved in Library): its cover, name and
+ * leading artists. A custom mix says it is one, and when it refreshes.
+ */
 export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
   return (
     <Card
       to={`/mix/${mix.id}`}
       title={mix.name}
-      subtitle={mix.description}
+      subtitle={mix.custom ? customMixSubtitle(mix) : mix.description}
       art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
       onPlay={mix.trackCount ? onPlay : undefined}
       pin={pin}
@@ -317,7 +325,7 @@ export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: 
 
 /** A mix as a row, for the Library's list layout. */
 export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; className?: string; pin?: CardPin }) {
-  const subtitle = ['Mix', mix.description].filter(Boolean).join(' · ')
+  const subtitle = mix.custom ? customMixSubtitle(mix) : ['Mix', mix.description].filter(Boolean).join(' · ')
   return (
     <CollectionRow
       to={`/mix/${mix.id}`}

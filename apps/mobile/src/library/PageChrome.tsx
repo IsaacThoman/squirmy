@@ -218,7 +218,7 @@ function DetailPageContent({
   });
 
   const barActions = (plan.bar.length > 0 || plan.menu) && <HeaderBarActions plan={plan} title={title} item={item} subtitle={artist ?? info} />;
-  // A menu entry the page features (a smart playlist's Edit Rules) is a button under the header too.
+  // A menu entry the page features (a custom mix's Edit mix) is a button under the header too.
   const featured = (plan.menu?.menu ?? []).filter(action => action.featured)
     .map(action => ({ label: sentenceCase(action.title), symbol: action.icon, onPress: action.onPress }));
   const headerButtons = [...buttons ?? [], ...featured];

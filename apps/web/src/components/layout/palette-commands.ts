@@ -1,6 +1,6 @@
 import { listedDevices, sleepTimerChoices } from '@squirmy/client-core'
 import {
-  AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Repeat,
+  AudioLines, AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Repeat,
   Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Volume2, VolumeX, Maximize2,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
@@ -87,6 +87,7 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     ...targets.map(device => ({ id: `device:${device.id}`, label: `Play on ${labelDevice(state, device).name}`, icon: MonitorSpeaker, keywords: ['switch device', 'transfer', 'speaker'], run: () => controls.transfer(device.id) })),
     { id: 'clear-queue', label: 'Clear queue', icon: ListX, keywords: ['empty up next'], disabled: !state.manual.length, run: controls.clearQueue },
     { id: 'new-playlist', label: 'New playlist', icon: ListPlus, keywords: ['create playlist'], run: () => library.newPlaylist() },
+    { id: 'new-mix', label: 'New mix', icon: AudioLines, keywords: ['create mix', 'custom mix', 'radio', 'discover weekly', 'release radar'], run: () => library.newMix() },
     { id: 'sidebar', label: 'Fold or unfold the sidebar', icon: PanelLeft, keywords: ['collapse', 'expand', 'toggle sidebar'], shortcut: `${mod}B`, run: shell.toggleSidebar },
     { id: 'settings', label: 'Open settings', icon: Settings, keywords: ['preferences', 'options'], shortcut: `${mod},`, run: () => shell.openSettings() },
     ...settingsSections.map(({ section, label, keywords = [] }) => ({ id: `settings:${section}`, label: `${label} settings`, icon: Settings, keywords: ['preferences', ...keywords], run: () => shell.openSettings(section) })),

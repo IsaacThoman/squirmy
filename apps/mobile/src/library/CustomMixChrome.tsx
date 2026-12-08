@@ -5,12 +5,11 @@ import { displayFontScale } from '../fontScale';
 import { IconButton, LoadingIndicator, Text, gutter, useM3Colors } from '../material';
 
 /**
- * The smart playlist editor's Material header on Android, the top app bar of a full-screen
- * dialog: close, the title, and its one main action at the end (Save or Create), opaque so the
- * rules scroll under it, and in reach whichever rule is on screen. Android only:
- * `SmartPlaylistSheet` requires it behind a platform check.
+ * The custom mix editor's Material header on Android, the top app bar of a full-screen dialog:
+ * close, the title, and its one main action at the end (Save or Create), opaque so the form
+ * scrolls under it. Android only: `CustomMixSheet` requires it behind a platform check.
  */
-export function SmartPlaylistHeader({ title, onClose, action }: { title: string; onClose: () => void; action?: ReactNode }) {
+export function CustomMixHeader({ title, onClose, action }: { title: string; onClose: () => void; action?: ReactNode }) {
   const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
   return <View style={[styles.header, { paddingTop: top, minHeight: top + 64, backgroundColor: colors.surface }]}>
@@ -20,11 +19,11 @@ export function SmartPlaylistHeader({ title, onClose, action }: { title: string;
   </View>;
 }
 
-/** The sheet while the playlist being edited loads, or why it could not. */
-export function SmartPlaylistPlaceholder({ title, error, onClose }: { title: string; error?: string; onClose: () => void }) {
+/** The dialog while the mix being edited loads, or why it could not. */
+export function CustomMixPlaceholder({ title, error, onClose }: { title: string; error?: string; onClose: () => void }) {
   const colors = useM3Colors();
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    <SmartPlaylistHeader title={title} onClose={onClose} />
+    <CustomMixHeader title={title} onClose={onClose} />
     <View style={styles.body}>
       {error
         ? <Text variant="bodyMedium" color={colors.error} accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>

@@ -1,5 +1,5 @@
 import type { Artwork } from '@squirmy/contracts'
-import { AudioLines, Heart, ListMusic, Sparkles } from 'lucide-react'
+import { AudioLines, Heart, ListMusic } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Cover } from './Cover'
@@ -21,20 +21,28 @@ export function PlaylistCover({ artworks, className }: { artworks: Artwork[]; cl
 /**
  * A mix made for the user: the covers of its first albums, as a playlist's, with its slot
  * ("Mix 1") written across the foot, so mixes tell apart from playlists at a glance. The words
- * scale with the cover, from a card to the page header.
+ * scale with the cover, from a card to the page header. Without a label (a sidebar row's tiny
+ * cover, where words would not read) the covers show alone.
  */
-export function MixCover({ artworks, label, className }: { artworks: Artwork[]; label: string; className?: string }) {
+export function MixCover({ artworks, label, className }: { artworks: Artwork[]; label?: string; className?: string }) {
+  const art = (artClass?: string) => (
+    <Mosaic artworks={artworks} className={artClass}>
+      {/* MIX_GRADIENT (lib/backdrop.ts). */}
+      <GradientArt colors="from-[#5E5A7A] via-[#3D3A56] to-[#252338]" className={artClass}>
+        <AudioLines aria-hidden strokeWidth={1.8} />
+      </GradientArt>
+    </Mosaic>
+  )
+  if (!label) return art(className)
   return (
     <div className={cn('@container relative', className)}>
-      <Mosaic artworks={artworks}>
-        {/* MIX_GRADIENT (lib/backdrop.ts). */}
-        <GradientArt colors="from-[#5E5A7A] via-[#3D3A56] to-[#252338]">
-          <AudioLines aria-hidden strokeWidth={1.8} />
-        </GradientArt>
-      </Mosaic>
-      <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-cover bg-linear-to-t from-black/70 via-black/35 to-transparent px-[7cqw] pb-[6cqw] pt-[16cqw] text-[11cqw] font-semibold leading-none tracking-tight text-white">
-        {label}
-      </span>
+      {art()}
+      {label && (
+        // A custom mix's own name can be long: it takes two lines at most.
+        <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-cover bg-linear-to-t from-black/70 via-black/35 to-transparent px-[7cqw] pb-[6cqw] pt-[16cqw] text-[11cqw] font-semibold leading-[1.05] tracking-tight text-white">
+          <span className="line-clamp-2">{label}</span>
+        </span>
+      )}
     </div>
   )
 }
@@ -83,9 +91,4 @@ function GradientArt({ colors, className, children }: { colors: string; classNam
       <span aria-hidden className={edge} />
     </div>
   )
-}
-
-/** The mark of a smart playlist beside its name or kind: its songs come from rules. Words beside it say so to screen readers. */
-export function SmartMark({ className }: { className?: string }) {
-  return <Sparkles aria-hidden className={cn('shrink-0', className)} />
 }

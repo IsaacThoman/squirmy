@@ -13,7 +13,7 @@ const track = (id: string, availability: TrackSummary['availability'] = 'server'
   availability, liked: false, explicit: null, hasLyrics: false, inLibrary: false, rating: null, blocked: false,
 });
 const playlist = (id: string, name: string): PlaylistSummary => ({
-  id, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
+  id, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z',
 });
 const results = (parts: Partial<SearchResults>): SearchResults => ({ artists: [], albums: [], tracks: [], provider: null, top: null, ranked: [], ...parts });
 const requester = { role: 'member', canAcquire: true } as const;

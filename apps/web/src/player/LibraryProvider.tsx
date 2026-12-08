@@ -1,18 +1,22 @@
 import { cachedInLibrary, heartFields, heartRollback } from '@squirmy/client-core'
-import { queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type CreatePlaylistRequest, type EntityFields, type Page, type PlaylistSummary, type TrackSummary, type User, type WantItem } from '@squirmy/contracts'
+import {
+  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
+  type PlaylistSummary, type TrackSummary, type User, type WantItem,
+} from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
+import { matchPath, useLocation, useNavigate } from 'react-router'
 import { applyChanges } from '@/realtime/apply-changes'
 import { failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
-import { playlistQuery, useCachePins, usePlaylists, useUserSettings, useWants } from '@/api/queries'
+import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { setupStatusKey, useCachePinsEnabled, useCurrentUser, useFileDownloads, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
 import { AlreadyInPlaylistDialog, type RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
 import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
 import { ShareDialog, type ShareTarget } from '@/components/share/ShareDialog'
-import { SmartPlaylistDialog } from '@/components/layout/SmartPlaylistDialog'
+import { MixBuilderDialog, type MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
+import { ConfirmDialog } from '@/components/ui/dialog'
 import { downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
 import { LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
@@ -71,7 +75,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const allPlaylists = usePlaylists().data
   const showRatings = useUserSettings().data?.showRatings ?? false
   const [draft, setDraft] = useState<{ tracks: TrackSummary[] } | null>(null)
-  const [smartDraft, setSmartDraft] = useState(false)
+  const [mixDraft, setMixDraft] = useState<MixBuilderTarget | null>(null)
+  const [deleting, setDeleting] = useState<Pick<MixSummary, 'id' | 'name'> | null>(null)
+  const location = useLocation()
+  const mixes = useCustomMixMutations()
   const [repeatedAdd, setRepeatedAdd] = useState<RepeatedAdd | null>(null)
   const [failures] = useState(() => new LibraryFailures())
   const announced = useSyncExternalStore(failures.subscribe, failures.latest)
@@ -216,13 +223,22 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
   })
   const { mutateAsync: setTrackBlocked } = blockTrack
-  const createSmart = useMutation({
-    mutationFn: (request: CreatePlaylistRequest) => api.userdata.createPlaylist(request),
-    onSuccess: async (playlist) => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.playlists() })
-      void navigate(`/playlist/${playlist.id}`)
-    },
-  })
+  // A summary from a card has no recipe: the mix is loaded (from the cache when it was opened) first.
+  const editMix = useCallback(async (mix: MixSummary) => {
+    const detail: MixDetail = 'config' in mix && mix.config ? mix as MixDetail : await queryClient.fetchQuery(mixQuery(api, mix.id))
+    setMixDraft({ kind: 'edit', mix: detail })
+  }, [api, queryClient])
+  // Its page, when open, goes back to the mixes before the mix is gone, so it never says "Nothing here".
+  const pathname = location.pathname
+  const deleteMix = async (mix: Pick<MixSummary, 'id' | 'name'>) => {
+    await mixes.remove.mutateAsync(mix, {
+      onSuccess: () => {
+        if (matchPath('/mix/:id', pathname)?.params.id === mix.id) void navigate('/library?filter=mixes', { replace: true })
+        // Dropped once its page has gone, rather than asked for again: it is gone.
+        queryClient.removeQueries({ queryKey: queryKeys.mix(mix.id) })
+      },
+    })
+  }
   const openDraft = useCallback((tracks: TrackSummary[]) => {
     made.current = null
     setDraft({ tracks })
@@ -256,7 +272,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   const wantedIds = useMemo(() => new Set(wants?.items.map(item => (item.type === 'album' ? item.album.id : item.track.id))), [wants])
   const ownPlaylists = useMemo(() => allPlaylists?.items.filter(playlist => playlist.ownerId === user.id) ?? [], [allPlaylists, user.id])
-  const playlists = useMemo(() => allPlaylists?.items.filter(playlist => !playlist.smart && (playlist.ownerId === user.id || playlist.collaboratorRole)) ?? [], [allPlaylists, user.id])
+  const playlists = useMemo(() => allPlaylists?.items.filter(playlist => (playlist.ownerId === user.id || playlist.collaboratorRole)) ?? [], [allPlaylists, user.id])
   const { mutateAsync: setSaved } = save
   const { mutateAsync: setWanted } = want
   const { mutateAsync: addTo } = add
@@ -305,12 +321,14 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     share: setSharing,
     canDownloadFiles,
     downloadTrackFile: track => handled(downloadTrackFile(track)),
-    newSmartPlaylist: () => setSmartDraft(true),
+    newMix: initial => setMixDraft({ kind: 'create', initial }),
+    editMix: mix => handled(editMix(mix)),
+    deleteMix: setDeleting,
     showRatings,
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
     setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, setCachePinned, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, canDownloadFiles, downloadTrackFile, showRatings, setRating, setArtistBlocked, setTrackBlocked])
+  }), [wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, setCachePinned, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, canDownloadFiles, downloadTrackFile, editMix, showRatings, setRating, setArtistBlocked, setTrackBlocked])
 
   return (
     <LibraryContext value={actions}>
@@ -345,7 +363,24 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
           return link
         }}
       />
-      <SmartPlaylistDialog open={smartDraft} onOpenChange={setSmartDraft} showRatings={showRatings} onSubmit={request => createSmart.mutateAsync(request)} />
+      <MixBuilderDialog
+        target={mixDraft}
+        onOpenChange={open => { if (!open) setMixDraft(null) }}
+        showRatings={showRatings}
+        onCreate={async request => {
+          const mix = await mixes.create.mutateAsync(request)
+          void navigate(`/mix/${mix.id}`)
+        }}
+        onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
+      />
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={open => { if (!open) setDeleting(null) }}
+        title={`Delete “${deleting?.name ?? ''}”?`}
+        description="Its recipe, schedule and past runs go away. Playlists you saved from it stay."
+        confirmLabel="Delete mix"
+        onConfirm={() => deleteMix(deleting!)}
+      />
     </LibraryContext>
   )
 }

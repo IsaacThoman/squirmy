@@ -80,16 +80,17 @@ describe('AppShell', () => {
 
   it('opens the new playlist dialog from the sidebar', async () => {
     await renderShell()
-    await userEvent.click(screen.getByRole('button', { name: 'New playlist' }))
+    await userEvent.click(screen.getByRole('button', { name: 'New playlist or mix' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Playlist' }))
     expect(await screen.findByRole('dialog', { name: 'New playlist' })).toBeInTheDocument()
   })
 
-  it('opens the new smart playlist dialog from the sidebar', async () => {
+  it('opens the mix builder from the sidebar, at its templates', async () => {
     await renderShell()
-    await userEvent.click(screen.getByRole('button', { name: 'New playlist' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Smart playlist' }))
-    expect(await screen.findByRole('dialog', { name: 'New smart playlist' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'New playlist or mix' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Mix' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New mix' })
+    expect(within(dialog).getByRole('button', { name: /Discover Weekly/ })).toBeInTheDocument()
   })
 
   describe('search', () => {
@@ -378,13 +379,13 @@ describe('AppShell', () => {
       expect(screen.getByRole('button', { name: 'Open sidebar' })).toBeInTheDocument()
       // Folded, the playlists stay as covers; only their heading and New playlist go.
       expect(screen.getByRole('list', { name: 'Playlists' })).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'New playlist' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'New playlist or mix' })).not.toBeInTheDocument()
       expect(screen.getByRole('link', { name: 'Library' })).toBeInTheDocument()
       expect(localStorage.getItem(COLLAPSED_KEY)).toBe('1')
 
       await press('b', modifier)
       expect(folded()).toBe(false)
-      expect(screen.getByRole('button', { name: 'New playlist' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'New playlist or mix' })).toBeInTheDocument()
       expect(localStorage.getItem(COLLAPSED_KEY)).toBe('0')
     })
 
@@ -871,7 +872,7 @@ describe('AppShell', () => {
       stubViewport(true)
       await renderShell()
       await userEvent.click(opener())
-      await userEvent.click(within(sidebar()).getByRole('button', { name: 'New playlist' }))
+      await userEvent.click(within(sidebar()).getByRole('button', { name: 'New playlist or mix' }))
       await userEvent.click(await screen.findByRole('menuitem', { name: 'Playlist' }))
       const dialog = within(await screen.findByRole('dialog', { name: 'New playlist' }))
       expect(drawerOpen()).toBe(true)

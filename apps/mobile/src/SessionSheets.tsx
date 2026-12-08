@@ -298,8 +298,7 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
   const { state } = useAccount();
   const userId = state.status === 'signedIn' ? state.user.id : null;
   const list = useAllPlaylists();
-  // A smart playlist's songs come from its rules, so nothing is added to one.
-  const owned = list.items.filter(playlist => !playlist.smart && (playlist.ownerId === userId || playlist.collaboratorRole));
+  const owned = list.items.filter(playlist => playlist.ownerId === userId || playlist.collaboratorRole);
   const [query, setQuery] = useState('');
   const playlists = usePlaylistActions();
   // The playlist being added to: the sheet waits for the server with a spinner on its row.
@@ -448,10 +447,10 @@ export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
       <SheetField label="Playlist name" value={value} onChange={setValue} onSubmit={save} autoFocus maxLength={PLAYLIST_NAME_MAX_LENGTH} />
       {failed && <SheetNote error>{failed}</SheetNote>}
       <SheetAction title={mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create'} disabled={!ready} onPress={save} />
-      {/* Made from the Library, a playlist can be a smart one instead: its songs come from rules. */}
+      {/* Made from the Library, the list can be a mix instead: songs from a recipe, made again on a schedule. */}
       {mode === 'create' && !withSongs && <SheetRows>
-        <SheetRow title="New Smart Playlist" subtitle="Songs that match rules you choose" icon="gearshape.2"
-          onPress={() => router.replace('/smart-playlist')} />
+        <SheetRow title="New Mix" subtitle="Songs from a recipe you choose, refreshed on a schedule" icon="waveform"
+          onPress={() => router.replace('/custom-mix')} />
       </SheetRows>}
     </Sheet>
   );

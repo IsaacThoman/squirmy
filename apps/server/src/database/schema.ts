@@ -32,10 +32,11 @@ import { sql } from 'drizzle-orm'
 import type {
   AudioTier,
   CreditRole,
+  CustomMixConfig,
   HistoryImport,
   HistoryImportSource,
+  MixSchedule,
   ShareKind,
-  SmartPlaylistRules,
   SpatialAudio,
 } from '@squirmy/contracts'
 
@@ -996,11 +997,6 @@ export const playlists = pgTable('playlists', {
   isPublic: boolean('is_public').notNull().default(false),
   folderId: uuid('folder_id').references(() => playlistFolders.id, { onDelete: 'set null' }),
   artworkAssetId: uuid('artwork_asset_id').references(() => assets.id, { onDelete: 'set null' }),
-  /**
-   * A smart playlist's rules (`userdata/smart.ts` evaluates them on every read); null for a
-   * playlist of items. A smart playlist has no `playlist_items`.
-   */
-  rules: jsonb('rules').$type<SmartPlaylistRules>(),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (t) => [index('playlists_owner').on(t.ownerId), index('playlists_folder').on(t.folderId)])
@@ -1068,6 +1064,8 @@ export const plays = pgTable('plays', {
   /** Session context when the play started. Radio context ids are not UUIDs. */
   contextType: text('context_type'),
   contextId: text('context_id'),
+  /** When true (e.g. a play from a custom mix configured to skip taste), ignored by recommendations and mixes. */
+  excludeFromTaste: boolean('exclude_from_taste').notNull().default(false),
 }, (t) => [
   index('plays_user_recent').on(t.userId, t.startedAt, t.id),
   index('plays_recording').on(t.recordingId),
@@ -1151,6 +1149,44 @@ export const similarMixes = pgTable('similar_mixes', {
 }, (t) => [
   uniqueIndex('similar_mixes_user_seed').on(t.userId, t.seedType, t.seedId),
   index('similar_mixes_opened_at').on(t.openedAt),
+])
+
+/**
+ * User-created custom mixes (radio/custom-mixes.ts): recipe-driven, scheduled mixes that
+ * materialize their tracklists on each run. Always part of the owner's library (never
+ * requiring a separate heart). `tracks` uses the same shape as `mixes` and `similar_mixes`.
+ */
+export const customMixes = pgTable('custom_mixes', {
+  id: id(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  description: text('description'),
+  config: jsonb('config').$type<CustomMixConfig>().notNull(),
+  schedule: jsonb('schedule').$type<MixSchedule>().notNull(),
+  artistIds: uuid('artist_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull().default([]),
+  generatedAt: at('generated_at').notNull().defaultNow(),
+  nextRunAt: at('next_run_at'),
+  lastRunError: text('last_run_error'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [
+  index('custom_mixes_user').on(t.userId, t.createdAt.desc(), t.id.desc()),
+  index('custom_mixes_next_run').on(t.nextRunAt).where(sql`${t.nextRunAt} is not null`),
+])
+
+/**
+ * Archived runs of a custom mix (kept up to `CUSTOM_MIX_RUN_HISTORY` per mix): drives
+ * repeat-avoidance cooldowns across refreshes and lets the owner restore a prior run.
+ */
+export const customMixRuns = pgTable('custom_mix_runs', {
+  id: id(),
+  mixId: uuid('mix_id').notNull().references(() => customMixes.id, { onDelete: 'cascade' }),
+  artistIds: uuid('artist_ids').array().notNull().default(sql`'{}'::uuid[]`),
+  tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
+  createdAt: createdAt(),
+}, (t) => [
+  index('custom_mix_runs_mix_recent').on(t.mixId, t.createdAt.desc(), t.id.desc()),
 ])
 
 /**

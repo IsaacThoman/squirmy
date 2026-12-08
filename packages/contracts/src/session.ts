@@ -962,6 +962,10 @@ export const queryKeys = {
   home: () => ['home'] as const,
   /** A mix made for the user (`GET /mixes/:id`). Under `home()`: mixes are made again with Home's rails. */
   mix: (id: string) => ['home', 'mix', id] as const,
+  /** Past runs of a custom mix (`GET /mixes/:id/runs`). Under `mix(id)`. */
+  mixRuns: (id: string) => ['home', 'mix', id, 'runs'] as const,
+  /** The user's custom mixes (`GET /mixes`). */
+  customMixes: () => ['mixes'] as const,
   /** A song's, album's or artist's Similar songs (`GET /mixes/track/:id`, `GET /mixes/album/:id`, `GET /mixes/artist/:id`), by the seed. Under `home()` too. */
   similarMix: (type: 'track' | 'album' | 'artist', id: string) => ['home', 'similar', type, id] as const,
   libraryAlbums: () => ['library', 'albums'] as const,

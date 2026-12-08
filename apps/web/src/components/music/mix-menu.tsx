@@ -1,17 +1,29 @@
 import type { MixSummary, PlaylistSummary } from '@squirmy/contracts'
-import { ListEnd, ListMusic, ListPlus, ListStart, Play, Plus, Shuffle } from 'lucide-react'
+import { History, ListEnd, ListMusic, ListPlus, ListStart, Pencil, Play, Plus, RefreshCw, Save, Shuffle, SlidersHorizontal, Trash2 } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import { librarySaveEntry } from './library-save-entry'
 
-/** Daily mix covers show their slot ("Mix 1"); seeded mixes have no slot. */
-export const mixSlot = (mix: Pick<MixSummary, 'name' | 'seed'>) => mix.seed ? 'Mix' : mix.name.split(' · ')[0] ?? mix.name
+/** Daily mix covers show their slot ("Mix 1"); seeded mixes have no slot; a custom mix shows its own name. */
+export const mixSlot = (mix: Pick<MixSummary, 'name' | 'seed'> & { custom?: boolean }) => mix.custom ? mix.name : mix.seed ? 'Mix' : mix.name.split(' · ')[0] ?? mix.name
+
+/** What only a custom mix's menu offers: it is the user's own, changed and removed rather than saved. */
+export type CustomMixMenu = {
+  onRefresh: () => void | Promise<unknown>
+  onEdit: () => void | Promise<unknown>
+  onSnapshot: () => void | Promise<unknown>
+  /** Opens its past runs, where there is room to list them (its page). */
+  onRuns?: () => void
+  onDelete: () => void
+}
 
 /**
  * What a mix's menu offers, on its page and its card: play it in order or shuffled (on a card;
  * its page has its own Play and Shuffle), queue it, save it to the library, or keep it as a
- * playlist (a mix changes every day; a playlist made of it does not).
+ * playlist (a mix changes every day; a playlist made of it does not). A mix made for the user
+ * can be made into a custom mix (`onCustomize`); a custom mix (`custom`) is refreshed, edited,
+ * saved as a playlist or deleted instead of saved to the library.
  */
-export function mixMenuEntries({ onPlay, onShuffle, onEnqueue, playlists, onAddToPlaylist, liked, onToggleSaved }: {
+export function mixMenuEntries({ onPlay, onShuffle, onEnqueue, playlists, onAddToPlaylist, liked, onToggleSaved, onCustomize, custom }: {
   onPlay?: () => void
   onShuffle?: () => void
   onEnqueue: (placement: 'next' | 'last') => void | Promise<unknown>
@@ -19,6 +31,8 @@ export function mixMenuEntries({ onPlay, onShuffle, onEnqueue, playlists, onAddT
   onAddToPlaylist: (playlist: PlaylistSummary | null) => void | Promise<unknown>
   liked?: boolean
   onToggleSaved?: () => void | Promise<unknown>
+  onCustomize?: () => void | Promise<unknown>
+  custom?: CustomMixMenu
 }): MenuEntry[] {
   return [
     ...(onPlay ? [{ label: 'Play', icon: <Play />, onSelect: onPlay }] : []),
@@ -35,6 +49,19 @@ export function mixMenuEntries({ onPlay, onShuffle, onEnqueue, playlists, onAddT
         ...playlists.map(playlist => ({ label: playlist.name, icon: <ListMusic />, onSelect: () => onAddToPlaylist(playlist), done: `Added to ${playlist.name}` })),
       ],
     },
-    ...(onToggleSaved ? [librarySaveEntry({ liked: liked ?? false }, onToggleSaved)] : []),
+    ...(custom
+      ? [
+          { kind: 'separator' as const },
+          { label: 'Refresh now', icon: <RefreshCw />, onSelect: custom.onRefresh, done: 'Refreshed' },
+          { label: 'Edit mix…', icon: <Pencil />, onSelect: custom.onEdit },
+          { label: 'Save as playlist', icon: <Save />, onSelect: custom.onSnapshot, done: 'Saved to your playlists' },
+          ...(custom.onRuns ? [{ label: 'Past runs…', icon: <History />, onSelect: custom.onRuns }] : []),
+          { kind: 'separator' as const },
+          { label: 'Delete mix…', icon: <Trash2 />, danger: true, onSelect: custom.onDelete },
+        ]
+      : [
+          ...(onToggleSaved ? [librarySaveEntry({ liked: liked ?? false }, onToggleSaved)] : []),
+          ...(onCustomize ? [{ label: 'Customize as mix…', icon: <SlidersHorizontal />, onSelect: onCustomize }] : []),
+        ]),
   ]
 }
