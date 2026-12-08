@@ -111,7 +111,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'new-to-you',
     'New to you',
-    'Artists you haven’t played yet, close to the ones you do.',
+    'Artists you haven’t played yet, close to the ones you do',
     {
       sources: [
         { kind: 'discover', weight: 70, familiarity: 'new' },
@@ -129,7 +129,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'new-releases',
     'New releases',
-    'Recent albums and singles from artists you play.',
+    'Recent albums and singles from artists you play',
     {
       sources: [{ kind: 'releases', weight: 100, windowDays: 45, includeSingles: true }],
       trackCount: 30,
@@ -143,7 +143,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'trending',
     'Trending',
-    'What’s charting now, leaning toward your taste.',
+    'What’s charting now, leaning toward your taste',
     {
       sources: [
         { kind: 'trending', weight: 60, scope: 'global' },
@@ -160,7 +160,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'daily-library',
     'Your library, daily',
-    'Favorites, deep cuts and old plays from your library.',
+    'Favorites, deep cuts and old plays from your library',
     {
       sources: [
         { kind: 'library', weight: 45, scope: 'library', focus: 'favorites' },
@@ -178,7 +178,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'rediscover',
     'Old favorites',
-    'Songs you played a lot a while ago and haven’t since.',
+    'Songs you played a lot a while ago and haven’t since',
     {
       sources: [{ kind: 'history', weight: 100, mode: 'rediscover', lookbackDays: 365, notPlayedInDays: 60 }],
       trackCount: 30,
@@ -192,7 +192,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'wind-down',
     'Wind down',
-    'Quieter songs. Playing them doesn’t change your recommendations.',
+    'Quieter songs that don’t change your recommendations',
     {
       sources: [
         { kind: 'library', weight: 60, scope: 'library', focus: 'all' },
@@ -211,7 +211,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'new-on-server',
     'New on this server',
-    'Music added in the last two months, newest first.',
+    'Music added in the last two months, newest first',
     {
       sources: [{ kind: 'recentlyAdded', weight: 100, windowDays: 60 }],
       filters: { availability: 'owned' },
@@ -226,7 +226,7 @@ export const MIX_TEMPLATES: readonly MixTemplate[] = [
   makeTemplate(
     'blank',
     'From scratch',
-    'Choose the sources yourself.',
+    'Choose the sources yourself',
     {
       sources: [{ kind: 'library', weight: 100, scope: 'library', focus: 'all' }],
       trackCount: 30,
@@ -336,7 +336,7 @@ function sourcePhrase(source: MixSource): string {
       return source.mode === 'strict' ? 'your picks' : picked ? 'songs like your picks' : 'your picks'
     }
     case 'recentlyAdded':
-      return 'new on this server'
+      return 'recent additions'
   }
 }
 

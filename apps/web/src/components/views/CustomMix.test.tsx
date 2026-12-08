@@ -72,14 +72,14 @@ describe('custom mixes', () => {
       let dialog = await openBuilder()
       const templates = within(dialog).getByRole('list', { name: 'Templates' })
       expect(within(templates).getAllByRole('button').map(button => button.textContent)).toEqual([
-        'New to youArtists you haven’t played yet, close to the ones you do.',
-        'New releasesRecent albums and singles from artists you play.',
-        'TrendingWhat’s charting now, leaning toward your taste.',
-        'Your library, dailyFavorites, deep cuts and old plays from your library.',
-        'Old favoritesSongs you played a lot a while ago and haven’t since.',
-        'Wind downQuieter songs. Playing them doesn’t change your recommendations.',
-        'New on this serverMusic added in the last two months, newest first.',
-        'From scratchChoose the sources yourself.',
+        'New to youArtists you haven’t played yet, close to the ones you do',
+        'New releasesRecent albums and singles from artists you play',
+        'TrendingWhat’s charting now, leaning toward your taste',
+        'Your library, dailyFavorites, deep cuts and old plays from your library',
+        'Old favoritesSongs you played a lot a while ago and haven’t since',
+        'Wind downQuieter songs that don’t change your recommendations',
+        'New on this serverMusic added in the last two months, newest first',
+        'From scratchChoose the sources yourself',
       ])
       await userEvent.click(within(dialog).getByRole('button', { name: /^New releases/ }))
       dialog = await screen.findByRole('dialog', { name: 'New mix' })
