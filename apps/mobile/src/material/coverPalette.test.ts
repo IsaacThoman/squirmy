@@ -2,7 +2,7 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { contrast } from './contrast';
-import { clearOfOlive, coverSwatches, meshAccents, pageMesh, readableUnder, seedColor, tileColor } from './coverPalette';
+import { clearOfOlive, coverSwatches, darkMeshTones, meshAccents, pageMesh, readableUnder, salience, secondGlow, seedColor, tileColor } from './coverPalette';
 import { artworkSeed, schemeFromSeed } from './scheme';
 
 type Paint = (x: number, y: number) => [number, number, number];
@@ -20,8 +20,10 @@ function cover(paint: Paint): string {
 const hct = (hex: string) => Hct.fromInt(argbFromHex(hex.slice(0, 7)));
 const isWarm = (hex: string) => { const { hue } = hct(hex); return hue >= 345 || hue <= 105; };
 
-/** A navy and violet night with a small orange sun: Night Drive's cover, roughly. */
+/** A navy and violet night with a small orange sun. */
 const nightSky = cover((x, y) => ((x - 0.5) ** 2 + (y - 0.55) ** 2 < 0.02 ? [250, 140, 40] : y < 0.5 ? [12, 18, 90] : [70, 30, 110]));
+/** A mid-tone teal field with a vivid orange speck in a corner. */
+const tealWithSpeck = cover((x, y) => (x > 0.85 && y > 0.85 ? [255, 120, 20] : [40, 140, 150]));
 /** Mint, with a large peach fruit in the middle: Pale Fruit's, roughly. */
 const paleFruit = cover((x, y) => ((x - 0.4) ** 2 + (y - 0.55) ** 2 < 0.06 ? [245, 170, 150] : [176, 214, 196]));
 /** Black, with a small lime mark: Concrete Gospel's. */
@@ -63,11 +65,31 @@ const meshPixels = (mesh: { rgba: Uint8Array }) => {
 const limeAndLilac = cover((x, y) => (Math.abs(x - 0.5) < 0.12 && Math.abs(y - 0.4) < 0.12 ? [200, 250, 50] : x > 0.75 && y > 0.75 ? [170, 140, 230] : [14, 14, 14]));
 
 describe('cover colours', () => {
-  it('picks the colour that covers the cover, not its most vivid speck', () => {
-    const seed = artworkSeed({ thumbhash: nightSky, color: null })!;
-    expect(isWarm(seed)).toBe(false);
-    expect(hct(seed).hue).toBeGreaterThan(240);
-    expect(hct(seed).hue).toBeLessThan(320);
+  it('picks the colour that weighs most, not its most vivid speck', () => {
+    const seed = artworkSeed({ thumbhash: tealWithSpeck, color: null })!;
+    expect(hct(seed).hue).toBeGreaterThan(170);
+    expect(hct(seed).hue).toBeLessThan(230);
+  });
+
+  it('weighs colours by salience, so Night Drive’s sunset outweighs its near-black sky', () => {
+    // Afterglow Drive, Night Drive's cover: a near-black navy sky has the most pixels, the
+    // magenta sea and the orange sun in the middle weigh more.
+    const swatches = coverSwatches(demoCovers.afterglowDrive);
+    const sky = swatches.find(swatch => swatch.hue > 250 && swatch.hue < 300)!;
+    expect(sky.share).toBeGreaterThan(swatches[0]!.share);
+    expect(salience(swatches[0]!)).toBeGreaterThan(salience(sky) * 3);
+    const seed = artworkSeed({ thumbhash: demoCovers.afterglowDrive, color: null })!;
+    expect(isWarm(seed)).toBe(true);
+    for (const dark of [false, true]) {
+      const scheme = schemeFromSeed(seed, dark, 'content');
+      expect(isWarm(scheme.primary)).toBe(true);
+      const mesh = pageMesh(swatches, { hue: 0, chroma: 0 }, dark, readableUnder(scheme));
+      // Light and dark alike, the page is warm where its bar fills and where the chrome sits.
+      expect(isWarm(mesh.top)).toBe(true);
+      expect(isWarm(mesh.bottom)).toBe(true);
+    }
+    // Red Mesa reads as its glowing orange sky, not the dark red-brown ground.
+    expect(hct(artworkSeed({ thumbhash: demoCovers.redMesa, color: null })!).hue).toBeGreaterThan(25);
   });
 
   it('ranks a cover’s colours by dominance', () => {
@@ -137,44 +159,64 @@ describe('cover colours', () => {
     }
   });
 
-  it('keeps a dark page to its cover’s dominant hue, deep and quiet, every pixel readable', () => {
-    const covers = [nightSky, paleFruit, blackWithLime, sepia, limeAndLilac, ...Object.values(demoCovers)];
+  it('keeps a dark page to one rich hue family, tones 20 to 30 at chroma 24 and up, every pixel readable', () => {
+    const covers = [nightSky, paleFruit, blackWithLime, sepia, limeAndLilac, tealWithSpeck, ...Object.values(demoCovers)];
     for (const thumbhash of covers) {
       const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
       const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
       const family = hct(mesh.top).hue;
+      const pixel = (x: number, y: number) => {
+        const at = (y * mesh.w + x) * 4;
+        return `#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`;
+      };
       for (const color of meshPixels(mesh)) {
         expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.primary, color)).toBeGreaterThanOrEqual(3);
         const { hue, chroma, tone } = hct(color);
-        // One hue: only tone and a little chroma change across the page (a near-grey's hue means nothing).
-        if (chroma > 6) expect(hueApart(hue, family)).toBeLessThanOrEqual(8);
-        // Dark and quiet: a low tone, the colour carried by the accents rather than the surface.
-        expect(tone).toBeLessThanOrEqual(30);
-        expect(chroma).toBeLessThanOrEqual(31);
+        // Rich, not muted: tone 20 to 30 (a rounding step either side), chroma 24 and up.
+        expect(tone).toBeGreaterThanOrEqual(19);
+        expect(tone).toBeLessThanOrEqual(31);
+        expect(chroma).toBeGreaterThanOrEqual(22);
+        // A second colour only within reach of the first, so nothing blends to mud.
+        expect(hueApart(hue, family)).toBeLessThanOrEqual(secondGlow.reach + 8);
       }
+      // A second colour is a glow at the start edge, never a band through the page: the end edge
+      // and the foot stay the page's own hue all the way down and across.
+      for (let y = 0; y < mesh.h; y++) expect(hueApart(hct(pixel(mesh.w - 1, y)).hue, family)).toBeLessThanOrEqual(8);
+      for (let y = Math.ceil(mesh.h * 0.86); y < mesh.h; y++) {
+        for (let x = 0; x < mesh.w; x++) {
+          // The foot is the plain ground the bottom chrome takes, so rows run into the bar.
+          expect(contrast(pixel(x, y), mesh.bottom)).toBeLessThan(1.04);
+        }
+      }
+      expect(hct(mesh.top).chroma).toBeGreaterThanOrEqual(darkMeshTones.floor - 1);
       // An artist's page keeps the quiet ground.
       expect(hct(mesh.ground).chroma).toBeLessThanOrEqual(21);
     }
-    const dominant = (thumbhash: string) => {
+    const dark = (thumbhash: string) => {
       const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
-      return hct(pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme)).top).hue;
+      return pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
     };
-    // Pale Fruit is mint all the way down: no maroon band from its peach.
-    expect(dominant(demoCovers.paleFruit)).toBeGreaterThan(140);
-    expect(dominant(demoCovers.paleFruit)).toBeLessThan(200);
-    // Concrete Gospel is its neon lime turned green, not slate or violet from its black.
-    expect(dominant(demoCovers.concreteGospel)).toBeGreaterThan(120);
-    expect(dominant(demoCovers.concreteGospel)).toBeLessThan(160);
-    // Night Drive's covers stay their navy and violet, with no magenta or orange from their suns.
-    for (const thumbhash of [nightSky, demoCovers.afterglowDrive, demoCovers.nightBus]) {
-      expect(dominant(thumbhash)).toBeGreaterThan(240);
-      expect(dominant(thumbhash)).toBeLessThan(300);
+    // Pale Fruit is mint all the way down: its faint peach weighs too little to glow, so no maroon.
+    for (const color of meshPixels(dark(demoCovers.paleFruit))) {
+      if (hct(color).chroma > 6) expect(hueApart(hct(color).hue, 162)).toBeLessThanOrEqual(10);
     }
-    // A sepia cover stays a quiet page: its colour is barely there to begin with.
-    const old = pageMesh(coverSwatches(sepia), { hue: 0, chroma: 0 }, true, readableUnder(schemeFromSeed(artworkSeed({ thumbhash: sepia, color: null })!, true, 'content')));
-    expect(hct(old.top).chroma).toBeLessThan(16);
+    // Concrete Gospel is its neon lime turned green, not slate or violet from its black.
+    expect(hct(dark(demoCovers.concreteGospel).top).hue).toBeGreaterThan(120);
+    expect(hct(dark(demoCovers.concreteGospel).top).hue).toBeLessThan(160);
+    // Sleep Cycles is a deep, electric blue, not slate.
+    expect(hct(dark(demoCovers.sleepCycles).top).hue).toBeGreaterThan(250);
+    expect(hct(dark(demoCovers.sleepCycles).top).chroma).toBeGreaterThanOrEqual(30);
+    // Night Drive is its sunset: warm, with its magenta as a glow at the start edge.
+    const night = dark(demoCovers.afterglowDrive);
+    expect(isWarm(night.top)).toBe(true);
+    expect(hct(night.start).hue).toBeGreaterThan(300);
+    expect(hct(night.start).hue).toBeLessThan(355);
+    // A sepia map gets a warm brown at the floor, never khaki or green.
+    const map = dark(demoCovers.detailedMap);
+    expect(hct(map.top).hue).toBeGreaterThan(40);
+    expect(hct(map.top).hue).toBeLessThan(70);
   });
 
   it('gives a dark page depth in tone: lighter glows beside the header, deeper at the foot', () => {
