@@ -27,6 +27,7 @@ import { explicitRoots } from '../userdata/settings.js'
 import { queueNewlyPossibleMatching } from '../matching/retry.js'
 import { queueSonicSweep } from '../sonic/index.js'
 import { checkImportSettings } from '../imports/settings.js'
+import { registerHostRoutes } from './host.js'
 
 const IdParams = z.object({ id: Id })
 const SessionParams = z.object({ id: Id, sessionId: Id })
@@ -285,4 +286,6 @@ export async function adminRoutes(app: FastifyInstance) {
     if (query.path !== undefined && !path.isAbsolute(query.path)) throw badRequest('Give an absolute path', 'relative_path')
     return listDirectories(query.path ?? homedir())
   })
+
+  registerHostRoutes(app)
 }
