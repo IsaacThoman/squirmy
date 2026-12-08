@@ -9,6 +9,8 @@ import { loadFailure } from '../data/errors';
 import { usePlaylistActions } from '../data/library';
 import { conditionCount, matchCountLabel } from './smartPlaylistText';
 
+const noKeys: ReadonlySet<string> = new Set();
+
 /** `value`, once it has stayed the same for `ms`. */
 function useSettled<T>(value: T, ms: number): T {
   const [settled, setSettled] = useState(value);
@@ -68,6 +70,9 @@ export function useSmartPlaylistEditor(playlist: PlaylistDetail | undefined, onS
     name, setName, description, setDescription, isPublic, setPublic, draft, change, canAdd,
     unfinished: tried && 'unfinished' in built ? built.unfinished : new Set<string>(),
     badLimit: tried && 'badLimit' in built && built.badLimit,
+    /** The rules still to finish and whether the limit is not a count, as typed, before any Save (Android shows them in place, Save disabled). */
+    incomplete: 'unfinished' in built ? built.unfinished : noKeys,
+    limitInvalid: 'badLimit' in built && built.badLimit,
     matchCount: matchCountLabel(rules, preview.data, preview.isError),
     saving, failure,
     addRule: () => change({ rules: [...draft.rules, newCondition()] }),
