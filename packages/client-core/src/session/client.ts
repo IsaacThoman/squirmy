@@ -1459,6 +1459,7 @@ export class SessionClient {
       this.applyRate()
       const startMs = positionAt({ ...this.local, current: entry, ...request }, this.serverNow())
       engine.load({ entryId: entry.id, url: streamUrl(baseUrl, descriptor), startMs, autoplay: request.playing, gain: 0, media: mediaOf(descriptor) })
+      this.loadedTrack = { entryId: entry.id, trackId: entry.trackId }
     } catch {
       if (this.preparation === request) this.reportPreparation(request, 'error', 0)
     }
