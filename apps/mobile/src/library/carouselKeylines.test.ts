@@ -3,11 +3,13 @@ import { carouselKeylines, carouselPlace, carouselScrollRange, carouselVisible }
 
 describe('carouselKeylines', () => {
   it('fills a phone\'s width with a large, a medium and a small item', () => {
-    const keylines = carouselKeylines(379, 190);
+    const keylines = carouselKeylines(380, 184);
     expect(keylines.largeCount).toBe(1);
-    expect(keylines.large).toBe(190);
-    expect(keylines.medium).toBeGreaterThan(keylines.small);
-    expect(keylines.large + keylines.medium + keylines.small + keylines.gap * 2).toBe(379);
+    expect(keylines.large).toBe(184);
+    // The next card peeks about a quarter of a large one; the medium is wide enough for two words a line.
+    expect(keylines.small / keylines.large).toBeCloseTo(0.26, 1);
+    expect(keylines.medium).toBeGreaterThanOrEqual(128);
+    expect(keylines.large + keylines.medium + keylines.small + keylines.gap * 2).toBe(380);
   });
 
   it('leads with more large items on a wide screen', () => {

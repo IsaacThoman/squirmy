@@ -8,14 +8,15 @@ import { useMenuSheet } from '../MenuSheet';
 import { unavailableOpacity } from '../theme';
 import type { RowAction } from './BrowseControls';
 import { carouselKeylines, carouselPlace, carouselScrollRange, type CarouselKeylines } from './carouselKeylines';
+import { compactTitle } from './carouselTitle';
 import { useCollectionActions } from './collectionActions';
 import { collectionLabel } from './collectionLabel';
 import { mosaicCovers } from './mosaic';
 import { CollectionCover, useCollectionDim, type Collection } from './shared';
 import { ZoomLink } from './ZoomLink';
 
-/** The large item's preferred width: about half a phone's width, as Compose's multi-browse default suggests. */
-const preferredLarge = 190;
+/** The large item's preferred width: under half a phone's width, so the medium card has room for its label. */
+const preferredLarge = 184;
 /** The scrim's stops: clear over the top of the cover, near-solid under the title. */
 const scrimStops = [0, 0.32, 0.58, 1] as const;
 
@@ -92,6 +93,7 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
   }, [item, dark]);
   const open = actions.length ? () => { haptics.longPress(); menu.open(item.title, actions); } : undefined;
   const label = collectionLabel(item);
+  const compact = useMemo(() => compactTitle(item.title), [item.title]);
   return <Animated.View style={[styles.mask, { height: large, borderRadius: shape.extraLarge }, maskStyle]}>
     <Animated.View style={[{ width: large, height: large }, coverStyle]}>
       <ZoomLink href={item.href} preview={item.preview}>
@@ -101,7 +103,8 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
           <CollectionCover item={item} size={large} radius={0} />
           <LinearGradient pointerEvents="none" colors={scrim} locations={scrimStops} style={styles.scrim} />
           <Animated.View pointerEvents="none" style={[styles.label, labelStyle]}>
-            <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2} maxFontSizeMultiplier={displayFontScale}>{item.title}</Text>
+            <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.85}
+              maxFontSizeMultiplier={displayFontScale}>{item.title}</Text>
             {item.subtitle ? <Text variant="bodySmall" color="rgba(255,255,255,0.86)" numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{item.subtitle}</Text> : null}
           </Animated.View>
         </Pressable>
@@ -109,7 +112,9 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
     </Animated.View>
     {/* The medium item's title: on the mask's start edge (not the cover's), at the medium width, so it is never cut. */}
     <Animated.View pointerEvents="none" style={[styles.compact, { width: medium - 24 }, compactStyle]}>
-      <Text variant="titleSmallEmphasized" color="#FFFFFF" numberOfLines={2} maxFontSizeMultiplier={displayFontScale}>{item.title}</Text>
+      {compact.lead ? <Text variant="labelMedium" color="rgba(255,255,255,0.86)" numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{compact.lead}</Text> : null}
+      <Text variant="titleSmallEmphasized" color="#FFFFFF" numberOfLines={3} adjustsFontSizeToFit minimumFontScale={0.8}
+        maxFontSizeMultiplier={displayFontScale}>{compact.name}</Text>
     </Animated.View>
     {menu.sheet}
   </Animated.View>;
