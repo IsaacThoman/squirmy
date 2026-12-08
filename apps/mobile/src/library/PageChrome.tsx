@@ -24,6 +24,7 @@ import { unavailableOpacity } from '../theme';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import type { AlbumMetadataProps, DetailLine } from './AlbumMetadata';
 import { ArtistLine, HeaderBarActions, HeaderButtons } from './HeaderParts';
+import { headerTitleLayout, type HeaderTitleLayout } from './headerTitle';
 import { planHeaderActions } from './headerActions';
 import { SpecialCover } from './SpecialCover';
 import { CollectionGridRow } from './BrowseControls';
@@ -134,21 +135,18 @@ function usePageMesh(artwork: Artwork | null | undefined): Mesh {
   return mesh;
 }
 
-/** A title longer than this steps down a size, and its artist with it. */
-const longTitle = 40;
-
 /**
- * The page's title beside its cover, emphasized: headlineMedium, a step down for a longer one
- * and another for a long one, at most three lines so a long name never pushes the songs off the
- * screen. A title cut short shows in full when tapped (and the small bar and TalkBack always
- * have all of it).
+ * The page's title in its header, emphasized, at the size `headerTitleLayout` picked. Beside the
+ * cover it keeps to three lines so a long name never pushes the songs off the screen, and a title
+ * cut short anyway (a font wider than the estimate) shows in full when tapped; under the cover
+ * (`stacked`) it takes the full width and every line it needs. The small bar and TalkBack always
+ * have all of it.
  */
-function HeaderTitle({ title }: { title: string }) {
+function HeaderTitle({ title, layout }: { title: string; layout: HeaderTitleLayout }) {
   const [full, setFull] = useState(false);
-  const long = title.length > longTitle;
-  const text = <Text variant={long ? 'titleLargeEmphasized' : title.length > 18 ? 'headlineSmallEmphasized' : 'headlineMediumEmphasized'}
-    accessibilityRole="header" numberOfLines={full ? undefined : 3} maxFontSizeMultiplier={displayFontScale}>{title}</Text>;
-  if (!long) return text;
+  const text = <Text variant={layout.variant} accessibilityRole="header" numberOfLines={full || layout.stacked ? undefined : 3}
+    maxFontSizeMultiplier={displayFontScale}>{title}</Text>;
+  if (layout.stacked || layout.variant !== 'titleLargeEmphasized') return text;
   return <Pressable onPress={() => setFull(shown => !shown)} accessibilityRole="header" accessibilityLabel={title}
     accessibilityHint={full ? 'Shows the title shorter' : 'Shows the whole title'}>{text}</Pressable>;
 }
@@ -168,7 +166,7 @@ function DetailPageContent({
   // Its sheets take the page's colours while it shows.
   usePageScheme(backdrop);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
   // Where the header has gone under the bar: measured, since covers and titles vary.
   const [collapseAt, setCollapseAt] = useState(0);
@@ -185,6 +183,11 @@ function DetailPageContent({
   const banner = hero && Boolean(item.artwork);
   const bannerHeight = Math.round(Math.min(width * 1.05, 460));
   const coverSize = headerCoverSize(width);
+  const titleLayout = headerTitleLayout({
+    title, artist, column: width - gutter * 2 - coverSize - 16, full: width - gutter * 2,
+    titleScale: Math.min(fontScale, displayFontScale), artistScale: Math.min(fontScale, secondaryFontScale),
+  });
+  const stacked = titleLayout.stacked;
   const coverRadius = item.round ? coverSize / 2 : shape.largeIncreased;
   // A tap on the cover, or on an artist's picture, shows the artwork on its own, larger.
   const coverRef = useRef<HostInstance>(null);
@@ -202,13 +205,15 @@ function DetailPageContent({
   // The bar fills, and takes the title, once the header's bottom has gone under it.
   const headerLayout = (bottom: number) => setCollapseAt(Math.max(0, bottom - coveredTop));
   // The identity block drifts up slower than the page and fades as it goes under the bar, Expressive's flexible header.
-  const identityHeight = coverSize + 8;
+  // Its height is measured: a stacked title (`headerTitleLayout`) makes it taller than the cover.
+  const identityHeight = useSharedValue(coverSize + 8);
   const recede = useAnimatedStyle(() => {
     // Clamped: once the block has gone, its style stops changing, so a long fling does not redraw it.
-    const y = Math.min(Math.max(0, scrollOffset.value), identityHeight);
+    const height = identityHeight.value;
+    const y = Math.min(Math.max(0, scrollOffset.value), height);
     return {
-      opacity: interpolate(y, [0, identityHeight * 0.75], [1, 0], 'clamp'),
-      transform: [{ translateY: y * 0.3 }, { scale: interpolate(y, [0, identityHeight], [1, 0.94], 'clamp') }],
+      opacity: interpolate(y, [0, height * 0.75], [1, 0], 'clamp'),
+      transform: [{ translateY: y * 0.3 }, { scale: interpolate(y, [0, height], [1, 0.94], 'clamp') }],
     };
   });
 
@@ -244,17 +249,21 @@ function DetailPageContent({
     {children}
   </> : <>
     <View style={[styles.header, { paddingTop: coveredTop + 4 }]}>
-      <Animated.View style={[styles.identity, recede]} renderToHardwareTextureAndroid
-        onLayout={event => headerLayout(event.nativeEvent.layout.y + event.nativeEvent.layout.height)}>
-        <ZoomTarget style={[styles.cover, { borderRadius: coverRadius }, viewing?.hidden && styles.hidden]}>
+      <Animated.View style={[stacked ? styles.identityStacked : styles.identity, recede]} renderToHardwareTextureAndroid
+        onLayout={event => {
+          identityHeight.value = event.nativeEvent.layout.height + 8;
+          headerLayout(event.nativeEvent.layout.y + event.nativeEvent.layout.height);
+        }}>
+        <ZoomTarget style={[styles.cover, { borderRadius: coverRadius }, stacked && styles.coverStacked, viewing?.hidden && styles.hidden]}>
           <Pressable ref={coverRef} onPress={viewable ? openViewer : undefined} disabled={!viewable} accessible={viewable}
             accessibilityRole="imagebutton" accessibilityLabel={`Artwork for ${title}`} accessibilityHint="Shows the artwork larger">
             <HeaderCover item={item} size={coverSize} radius={coverRadius} />
           </Pressable>
         </ZoomTarget>
-        <View style={[styles.identityText, { minHeight: coverSize }]}>
-          <HeaderTitle title={title} />
-          {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} small={title.length > longTitle} /> : null}
+        <View style={stacked ? styles.identityTextStacked : [styles.identityText, { minHeight: coverSize }]}>
+          <HeaderTitle title={title} layout={titleLayout} />
+          {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} small={titleLayout.variant === 'titleLargeEmphasized' && !stacked}
+            oneLine={stacked} size={titleLayout.artistSize} /> : null}
           <View style={styles.facts}>
             {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{info}</Text> : null}
             <DetailLines lines={lines} />
@@ -670,7 +679,11 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: gutter, gap: 12 },
   identity: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   identityText: { flex: 1, gap: 4, paddingTop: 2 },
+  // A title too long to sit beside the cover goes under it, across the full width.
+  identityStacked: { gap: 16 },
+  identityTextStacked: { gap: 4 },
   cover: { overflow: 'hidden' },
+  coverStacked: { alignSelf: 'flex-start' },
   coverShadow: { elevation: 3, overflow: 'hidden' },
   facts: { gap: 2, marginTop: 2 },
   done: { marginHorizontal: 8 },

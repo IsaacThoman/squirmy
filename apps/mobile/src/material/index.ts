@@ -4,7 +4,7 @@
  */
 export { ContentScheme, MaterialThemeProvider, ShownPageScheme, useArtworkScheme, useM3Colors, useM3Scheme, useShowPageScheme, useShowPlayerScheme, useShownPageSeed, type SchemeSource } from './MaterialTheme';
 export { coverSwatches, pageMesh, readableUnder, tileColor, type PageMesh, type Swatch } from './coverPalette';
-export { artworkSeed, brandSeed, contrast, inkTone, schemeFromSeed, withAlpha, type M3Colors, type M3Role } from './scheme';
+export { artworkSeed, brandSeed, contrast, inkTone, schemeFromSeed, sheetSurface, withAlpha, type M3Colors, type M3Role } from './scheme';
 export { appBar, buttonSizes, floatingMiniPlayer, elevation, fabSizes, fonts, gutter, iconButtonSizes, list, listPressDelay, minTouchTarget, motion, navigationBar, shape, state, type, type ButtonSize, type IconButtonWidth, type Spring, type TypeRole, type TypeStyle } from './tokens';
 export { haptics } from './haptics';
 export { useKeyboardInset } from './keyboard';
@@ -25,5 +25,5 @@ export { AppBarTitle, TopAppBar, useAppBarScroll, type AppBarAction } from './co
 export { SearchBar } from './components/SearchBar';
 export { NavigationBar, type NavigationItem } from './components/NavigationBar';
 export { TextField, type TextFieldHandle, type TextFieldProps } from './components/TextField';
-export { BottomSheet, ChoiceDialog, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, MaterialShape, Slider, Switch, type ChoiceOption, type DialogAction, type MaterialShapeName, type ModalBottomSheetRef } from './components/Compose';
+export { BottomSheet, ChoiceDialog, sheetEnd, CircularProgress, Dialog, LinearProgress, LoadingIndicator, M3Host, MaterialShape, Slider, Switch, type ChoiceOption, type DialogAction, type MaterialShapeName, type ModalBottomSheetRef } from './components/Compose';
 export { DropdownMenu, MenuAnchor, MenuSheet, type MenuEntry } from './components/Menu';
