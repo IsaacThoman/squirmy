@@ -172,13 +172,13 @@ export const list = {
 export const navigationBar = { height: 64, indicatorWidth: 56, indicatorHeight: 32, icon: 24, indicatorToLabel: 4 } as const;
 
 /**
- * Android's mini-player, docked on the navigation bar as one block of `surfaceContainer`: a
- * flat `secondaryContainer` card inset by `margin` on its top and sides (no shadow: the card and
- * the bar are one surface), its cover `coverInset` from its start edge and its progress the
- * card's bottom edge. 56 dp, as Material's other compact rows over a bar, so the pair takes
- * little more than the bar. Now Playing grows out of exactly this shape.
+ * Android's mini-player: a card floating over the page above the navigation bar, `gap` over the
+ * bar and `margin` in from the sides, with full corners and level-2 elevation, the page fading
+ * under it over `fade` (see `MaterialTabs`). Its cover is `coverInset` from its start edge, and
+ * its progress runs along the straight part of its foot. 56 dp, as Material's other compact rows
+ * over a bar. Now Playing grows out of exactly this shape.
  */
-export const dockedMiniPlayer = { height: 56, margin: 8, radius: 16, coverSize: 40, coverInset: 8, coverRadius: 8, progress: 3 } as const;
+export const floatingMiniPlayer = { height: 56, margin: 12, gap: 8, radius: 28, coverSize: 40, coverInset: 8, coverRadius: 8, progress: 3, fade: 56 } as const;
 
 /** Top app bars: collapsed height and the flexible bars' expanded heights. */
 export const appBar = { small: 64, medium: 112, mediumWithSubtitle: 136, large: 120, largeWithSubtitle: 152, padding: 4 } as const;
