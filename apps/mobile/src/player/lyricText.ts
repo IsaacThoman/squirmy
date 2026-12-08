@@ -13,7 +13,7 @@ import { lineSpacing } from './lyrics';
  */
 export const lyricText = StyleSheet.create({
   row: { paddingHorizontal: 24, paddingBottom: lineSpacing, maxWidth: 578 },
-  // About iOS's sung line (34 pt heavy): the others are drawn smaller (`unsungScale`), so the
+  // About iOS's sung line (34 pt heavy): the others are drawn smaller (`followedScale`), so the
   // sung one is the biggest and boldest thing on the page.
   line: { ...typeScale.headlineLarge, fontSize: 34, lineHeight: 42, fontWeight: '800' },
   translation: { ...typeScale.titleMedium, marginTop: 4 },
@@ -22,6 +22,12 @@ export const lyricText = StyleSheet.create({
 
 /** How both lyric texts break their lines: evenly, rather than filling each line and leaving a stub. */
 export const lyricBreakStrategy = 'balanced' as const;
+
+/**
+ * How long a press on a line waits before the page shows it pressed, as Android's lists wait,
+ * so a scroll that starts on a line does not flash it. A quicker tap still shows it, briefly.
+ */
+export const lyricPressDelay = 100;
 
 /** The words still to come in the sung line: the text's colour at this alpha, under the words sung. */
 export const comingWordAlpha = 0.45;

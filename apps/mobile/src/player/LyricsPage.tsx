@@ -5,10 +5,10 @@ import { memo, use, useCallback, useEffect, useImperativeHandle, useMemo, useRef
 import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type HostInstance, type LayoutChangeEvent } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
-  withTiming, type SharedValue,
+  withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
-import { Chip, withAlpha } from '../material';
+import { Chip, shape, state, useM3Colors, withAlpha } from '../material';
 import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import {
@@ -17,7 +17,7 @@ import {
 } from './lyrics';
 import { BackdropContext, backdropColorAt } from './backdrop';
 import LyricsEmpty from './LyricsEmpty';
-import { lookIndex, lookTable, type LookTable } from './lyricsMotion';
+import { lookIndex, lookTable, sungLineAnchor, type LookTable } from './lyricsMotion';
 import { blurPixels, canBlurLyrics } from './lyricText';
 import { SungLyricButton } from './SungLyric';
 import { useTrackLyrics } from './useTrackLyrics';
@@ -41,6 +41,8 @@ export type LyricsProps = {
   topChrome?: number;
   /** How much of the page's bottom the transport covers while it shows, in points: the empty state centres above it. */
   bottomChrome?: number;
+  /** How far down the screen the page starts, in points, open: the sung line sits a third of the way down the screen (`sungLineAnchor`). */
+  screenTop?: number;
 };
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
@@ -54,6 +56,16 @@ const topFade = 40;
 const hideFadeMs = 250;
 /** Lines ease to a new look (brighter, dimmer, sharper, softer) as iOS's do. */
 const lookEase = { duration: 420, easing: Easing.inOut(Easing.ease), reduceMotion: ReduceMotion.Never };
+/**
+ * And grow or shrink to their new size on a gentle spring, the new sung line settling at full
+ * size with the slightest overshoot, as the lines spring up into place (`waveDuration`).
+ */
+const scaleSpring = { dampingRatio: 0.72, duration: 650, reduceMotion: ReduceMotion.System };
+/** Under the transport hidden, the lines fade out into the bottom edge over this much, rather than being cut by it. */
+const bottomFade = 72;
+/** A line's pressed state comes in quickly, and stays long enough after a quick tap to be seen. */
+const pressIn = { duration: 90 };
+const pressOut = { duration: 260 };
 /** Credits after the last line: quieter than the lines, a little brighter while a reader scrolls. */
 const creditsOpacity = { following: 0.45, browsing: 0.62 };
 
@@ -83,7 +95,11 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * line until `progress` reaches 1, when it looks as it does from `to`, and `browse` (0 to 1)
  * eases every line to its look while a reader scrolls. One change moves every line, and no line re-renders for it.
  */
-type Looks = { from: SharedValue<number>; to: SharedValue<number>; progress: SharedValue<number>; browse: SharedValue<number> };
+type Looks = {
+  from: SharedValue<number>; to: SharedValue<number>; progress: SharedValue<number>; browse: SharedValue<number>;
+  /** How far the lines have grown or shrunk from their size `from` lines away to their size `to` lines away: on a spring, so it overshoots 1 a little. */
+  sized: SharedValue<number>;
+};
 
 /**
  * Lyrics on Android, behaving as the iOS page does (`LyricsPage.ios.tsx`) and drawn in Material:
@@ -94,7 +110,7 @@ type Looks = { from: SharedValue<number>; to: SharedValue<number>; progress: Sha
  * scrolling back up, brings the transport back. Scrolling by hand clears the blur, and a few seconds after the scroll
  * rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, topChrome = 0, bottomChrome = 0 }: LyricsProps) {
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, topChrome = 0, bottomChrome = 0, screenTop = 0 }: LyricsProps) {
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -182,10 +198,10 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const lastScrolled = useRef<LyricScrollState | null>(null);
   // The chrome over the top of the lines while the transport shows: the song's row, then the chips.
   const chromeHeight = topChrome + chipsHeight;
-  // The sung line's top sits this far down the page: under the chrome, with room for the line
-  // before it to show above. The same whether the chrome shows or not, so the line read never
-  // moves when it comes and goes: the lines before it take the room it leaves.
-  const anchor = chromeHeight + Math.round(Math.min(40 + 26 * fontScale, viewport * 0.3 || Infinity));
+  // The sung line's top sits about a third of the way down the page, under the chrome with room
+  // for the lines before it to show above and the ones to come filling the page below it. The
+  // same whether the transport shows or not, so the line read never moves when it comes and goes.
+  const anchor = sungLineAnchor({ page: viewport, chrome: chromeHeight, fontScale, screen: screenHeight, pageTop: screenTop + scrollTop });
   // Beside the cover, the sung line is centred on the cover's middle instead. Plain lyrics start at the top either way.
   const middle = timed && coverMiddle !== undefined ? coverMiddle - scrollTop : undefined;
   // The room above the first line: as far down as a sung line's top may sit, so the lines never move for a change of padding.
@@ -203,7 +219,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const to = useSharedValue(sung);
   const progress = useSharedValue(1);
   const browse = useSharedValue(0);
-  const looks = useMemo<Looks>(() => ({ from, to, progress, browse }), [from, to, progress, browse]);
+  const sized = useSharedValue(1);
+  const looks = useMemo<Looks>(() => ({ from, to, progress, browse, sized }), [from, to, progress, browse, sized]);
   const lookedAt = useRef(sung);
   useEffect(() => {
     if (lookedAt.current === sung) return;
@@ -215,10 +232,13 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
       if (progress.value >= 0.5) from.value = to.value;
       to.value = sung;
       cancelAnimation(progress);
+      cancelAnimation(sized);
       progress.value = 0;
       progress.value = eases ? withTiming(1, lookEase) : 1;
+      sized.value = 0;
+      sized.value = eases ? withSpring(1, scaleSpring) : 1;
     });
-  }, [sung, drawn, from, to, progress]);
+  }, [sung, drawn, from, to, progress, sized]);
   useEffect(() => {
     const target = browsing ? 1 : 0;
     const eases = drawn;
@@ -322,6 +342,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const seek = useCallback((startMs: number) => {
     if (!revealing.current) actionsRef.current.seek(startMs);
   }, []);
+  // So a line shows it is pressed only when the press will seek: the tap that brings the
+  // transport back is the page's, not the line's.
+  const canSeek = useCallback(() => !controlsHiddenRef.current, []);
   const watched = Math.max(0, sung);
   const watchedRef = useRef(watched);
   watchedRef.current = watched;
@@ -362,7 +385,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
         contentContainerStyle={{ paddingTop: lead, paddingBottom: middle === undefined ? screenHeight * 0.6 : Math.max(screenHeight * 0.6, viewport) }}
         showsVerticalScrollIndicator={false}
         // Lines going under the chips (or the header) fade out rather than being cut through.
-        fadingEdgeLength={{ start: 24, end: 0 }}
+        // At the bottom (seen once the transport hides) they fade into the edge, as on iOS.
+        fadingEdgeLength={{ start: 24, end: bottomFade }}
         onScrollBeginDrag={() => {
           clearTimeout(restTimer.current);
           dragged.current = true;
@@ -393,7 +417,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             return <LyricRow key={index} index={index} text={line.text} words={line.words}
               translation={shownLyricAlternates(line, shownAlternates).join('\n')}
               startMs={line.startMs} endMs={lines[index + 1]?.startMs ?? null} active={active} live={active && shown}
-              table={table} looks={looks} onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
+              table={table} looks={looks} onSeek={seek} canSeek={canSeek} onLayout={lineLaidOut} watched={index === watched} />;
           })}
           {credits && <Animated.View style={creditsStyle}><LyricCredits credits={credits} opacity={1} /></Animated.View>}
         </Riding>
@@ -439,6 +463,8 @@ type LyricRowProps = {
   table: LookTable;
   looks: Looks;
   onSeek: (startMs: number) => void;
+  /** Whether a press on the line would seek now (not while the transport is hidden). */
+  canSeek: () => boolean;
   onLayout: (index: number, box: LineBox) => void;
   /** The sung line reports where it is laid out, so the page can keep it in its place. */
   watched: boolean;
@@ -448,7 +474,8 @@ type LyricRowProps = {
  * One line, dimmed and blurred by its distance from the sung line on the UI thread. It renders
  * again only when it becomes or stops being the sung line, or its text changes.
  */
-const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, endMs, active, live, table, looks, onSeek, onLayout, watched }: LyricRowProps) {
+const LyricRow = memo(function LyricRow({ index, text, words, translation, startMs, endMs, active, live, table, looks, onSeek, canSeek, onLayout, watched }: LyricRowProps) {
+  const colors = useM3Colors();
   const box = useRef<LineBox | null>(null);
   const laidOut = (event: LayoutChangeEvent) => {
     const { y, height } = event.nativeEvent.layout;
@@ -459,6 +486,12 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
   useEffect(() => {
     if (watched && box.current) onLayout(index, box.current);
   }, [watched, index, onLayout]);
+  const sizeOf = () => {
+    'worklet';
+    const was = lookIndex(table, index - looks.from.value);
+    const is = lookIndex(table, index - looks.to.value);
+    return table.scale[was]! + (table.scale[is]! - table.scale[was]!) * looks.sized.value;
+  };
   const look = useAnimatedStyle(() => {
     const { from, to, progress, browse } = looks;
     const was = lookIndex(table, index - from.value);
@@ -467,7 +500,7 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     const read = browse.value;
     const followed = table.opacity[was]! + (table.opacity[is]! - table.opacity[was]!) * eased;
     const opacity = followed + (table.browsedOpacity[is]! - followed) * read;
-    const scale = table.scale[was]! + (table.scale[is]! - table.scale[was]!) * eased;
+    const scale = sizeOf();
     if (!canBlurLyrics) return { opacity, transform: [{ scale }] };
     // Scrolling by hand clears the blur.
     const blur = (table.blur[was]! + (table.blur[is]! - table.blur[was]!) * eased) * (1 - read);
@@ -475,11 +508,29 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     return { opacity, transform: [{ scale }], filter: blur > 0.01 ? [{ blur: blurPixels(blur) }] : [] };
   });
   const press = startMs === null ? undefined : () => onSeek(startMs);
+  // The line's pressed state: a rounded state layer behind it, inset from the page's edges like a
+  // list item's, rather than a ripple across the whole row.
+  const pressed = useSharedValue(0);
+  // Drawn the row's full width whatever size the line is drawn at, so it sits evenly inset.
+  const pressedStyle = useAnimatedStyle(() => (pressed.value > 0 ? { opacity: pressed.value, transform: [{ scaleX: 1 / sizeOf() }] } : { opacity: 0, transform: [{ scaleX: 1 }] }));
+  const armed = useRef(false);
+  const pressStart = () => {
+    armed.current = canSeek();
+    if (armed.current) pressed.set(withTiming(1, pressIn));
+  };
+  // A quick tap still shows the layer coming in before it goes.
+  const pressEnd = () => {
+    if (armed.current) pressed.set(withSequence(withTiming(1, pressIn), withTiming(0, pressOut)));
+    armed.current = false;
+  };
   return (
     <Animated.View onLayout={laidOut} style={[styles.line, look]}>
+      {press && <Animated.View pointerEvents="none" style={[styles.pressed, { backgroundColor: withAlpha(colors.onSurface, state.pressed) }, pressedStyle]} />}
       {active && words?.length
-        ? <SungLyricButton line={text} words={words} translation={translation} active live={live} endMs={endMs} onPress={press} />
-        : <LyricButton line={text} words={words} translation={translation} active={active} onPress={press} />}
+        ? <SungLyricButton line={text} words={words} translation={translation} active live={live} endMs={endMs} onPress={press}
+          onPressIn={pressStart} onPressOut={pressEnd} />
+        : <LyricButton line={text} words={words} translation={translation} active={active} onPress={press}
+          onPressIn={pressStart} onPressOut={pressEnd} />}
     </Animated.View>
   );
 });
@@ -488,6 +539,8 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   // A line smaller than the sung one shrinks toward its start, keeping its top where it is laid out.
   line: { transformOrigin: 'left top' },
+  // Inset from the row's 24 dp text edges by half, and a little above and below the text.
+  pressed: { position: 'absolute', left: 12, right: 12, top: -8, bottom: 12, borderRadius: shape.large, transformOrigin: 'left top' },
   alternates: { position: 'absolute', left: 0, right: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 24, paddingBottom: 8 },
   wash: { position: 'absolute', top: 0, left: 0, right: 0 },
 });

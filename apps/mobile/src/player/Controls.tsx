@@ -3,10 +3,10 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, t
 import { Icon } from '../ui';
 import { createThemedStyles, useColors } from '../theme';
 import { displayFontScale } from '../fontScale';
-import { shape, state, useM3Colors, withAlpha } from '../material';
+import { useM3Colors, withAlpha } from '../material';
 import { writtenBy } from './lyrics';
 import { keepTogether, keepWordsTogether } from './lyricBreaks';
-import { blurPixels, canBlurLyrics, comingWordAlpha, lyricBreakStrategy, lyricText } from './lyricText';
+import { blurPixels, canBlurLyrics, comingWordAlpha, lyricBreakStrategy, lyricPressDelay, lyricText } from './lyricText';
 
 export type PlayerButtonProps = {
   icon: string;
@@ -42,6 +42,9 @@ export type LyricButtonProps = {
   sung?: number;
   /** A translation or romanization, smaller under the line. */
   translation?: string;
+  /** The page draws the line's pressed state (`LyricsPage`): only when a press would seek. */
+  onPressIn?: () => void;
+  onPressOut?: () => void;
 };
 
 export function PlayerButton({ icon, label, size = 20, color, onPress, style, selected, busy, filled }: PlayerButtonProps) {
@@ -83,7 +86,7 @@ export function DeviceButton({ icon, name, highlighted, onPress }: DeviceButtonP
   </Pressable>;
 }
 
-export function LyricButton({ line, active, onPress, opacity, blur = 0, words, sung = 0, translation }: LyricButtonProps) {
+export function LyricButton({ line, active, onPress, onPressIn, onPressOut, opacity, blur = 0, words, sung = 0, translation }: LyricButtonProps) {
   const colors = useM3Colors();
   const lit = colors.onSurface;
   const coming = withAlpha(lit, comingWordAlpha);
@@ -103,7 +106,7 @@ export function LyricButton({ line, active, onPress, opacity, blur = 0, words, s
   const label = translation ? `${line}\n${translation}` : line;
   if (!onPress) return <View style={[lyricText.row, look]} accessible accessibilityLabel={label}>{content}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint="Seek to this line" accessibilityState={{ selected: active }} onPress={onPress}
-    android_ripple={{ color: withAlpha(lit, state.pressed), foreground: true }} style={[lyricText.row, styles.lyricPress, look]}>
+    onPressIn={onPressIn} onPressOut={onPressOut} unstable_pressDelay={lyricPressDelay} style={[lyricText.row, look]}>
     {content}
   </Pressable>;
 }
@@ -114,10 +117,6 @@ export function LyricCredits({ credits, opacity }: { credits: string; opacity: n
   return <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.row, lyricText.credits, { color: colors.onSurface, opacity }]}>{writtenBy(credits)}</Text>;
 }
 
-const styles = StyleSheet.create({
-  // The line's pressed state layer, rounded like a list item's.
-  lyricPress: { borderRadius: shape.large },
-});
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
