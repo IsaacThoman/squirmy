@@ -15,6 +15,14 @@ const quickOrder: readonly (readonly TrackActionId[])[] = [['play', 'resume'], [
 const quickSize = 4;
 
 /**
+ * Now Playing's row, for the song playing: Play and Play next can't apply to it (the player's
+ * own button plays it), and queueing it again is rarely meant, so the row holds what you do with
+ * the song you're hearing (keep it, find more like it, send it, see what plays) and only what it
+ * can do now: a slot it can't use is left out rather than drawn disabled.
+ */
+const nowPlayingSlots: readonly TrackActionId[] = ['playlist', 'similarSongs', 'share', 'info'];
+
+/**
  * The list under the row, in three groups at most so the sheet fits a phone without scrolling:
  * playing it and what it is and where it leads (Track info, then its album, artist and credits),
  * keeping and finding more (library, rating, download, playlists, wantlist, similar songs,
@@ -38,18 +46,31 @@ export type SongSheetRow =
 /**
  * A song's actions laid out as its Android sheet draws them: the quick row (`quickOrder`) and the
  * grouped list. The row goes only when the song can do none of its actions, as a song that isn't
- * available. `nowPlaying` leaves out Play, which is the player's own button there.
+ * available. `nowPlaying` is the playing song's sheet in Now Playing, with a row of its own
+ * (`nowPlayingSlots`) and without Play.
  */
 export function songSheet(actions: readonly TrackAction[], { nowPlaying = false }: { nowPlaying?: boolean } = {}): {
   quick: SongQuickSlot[]; groups: SongSheetRow[][];
 } {
   const shown = (nowPlaying ? actions.filter(action => action.id !== 'resume' && action.id !== 'play') : actions).map(asDrawn);
+  if (nowPlaying) return playingSheet(shown);
   const quick = quickOrder
     .flatMap(ids => shown.filter(action => ids.includes(action.id)).slice(0, 1))
     .slice(0, quickSize)
     .map((action): SongQuickSlot => ({ id: action.id, title: action.title, icon: action.icon, action }));
   const inRow = new Set(quick.map(slot => slot.action));
   const listed = shown.filter(action => !inRow.has(action));
+  const groups = listGroups
+    .map(ids => collapse(ids.flatMap(id => listed.filter(action => action.id === id))))
+    .filter(group => group.length > 0);
+  return { quick, groups };
+}
+
+/** Now Playing's sheet (`nowPlayingSlots`): a row of two or more, or none and everything in the list. */
+function playingSheet(shown: readonly TrackAction[]): { quick: SongQuickSlot[]; groups: SongSheetRow[][] } {
+  const inRow = nowPlayingSlots.flatMap(id => shown.filter(action => action.id === id).slice(0, 1));
+  const quick = inRow.length >= 2 ? inRow.map((action): SongQuickSlot => ({ id: action.id, title: action.title, icon: action.icon, action })) : [];
+  const listed = shown.filter(action => !quick.some(slot => slot.action === action));
   const groups = listGroups
     .map(ids => collapse(ids.flatMap(id => listed.filter(action => action.id === id))))
     .filter(group => group.length > 0);

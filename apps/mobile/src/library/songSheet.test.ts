@@ -25,10 +25,18 @@ describe('songSheet', () => {
     expect(rows(paused)).toEqual([['info'], ['like', 'similarSongs']]);
   });
 
-  it('leaves Play to the player in Now Playing', () => {
+  it('gives Now Playing a row for the song playing, without Play or a disabled slot', () => {
     const sheet = songSheet(actions('resume', 'last', 'like', 'playlist', 'similarSongs', 'share', 'info'), { nowPlaying: true });
-    expect(slots(sheet)).toEqual(['last', 'playlist', 'share', 'similarSongs']);
+    expect(slots(sheet)).toEqual(['playlist', 'similarSongs', 'share', 'info']);
     expect(rows(sheet).flat()).not.toContain('resume');
+    expect(rows(sheet).flat()).toContain('last');
+  });
+
+  it('leaves out what the playing song can’t do now, and the row when one slot is left', () => {
+    expect(slots(songSheet(actions('resume', 'last', 'playlist', 'similarSongs', 'info'), { nowPlaying: true }))).toEqual(['playlist', 'similarSongs', 'info']);
+    const offline = songSheet(actions('resume', 'last', 'like', 'info'), { nowPlaying: true });
+    expect(offline.quick).toEqual([]);
+    expect(rows(offline).flat()).toContain('info');
   });
 
   it('draws only the buttons the song can use offline', () => {

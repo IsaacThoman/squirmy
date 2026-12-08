@@ -5,6 +5,7 @@ import { AppState } from 'react-native';
 import { PaletteOverride, useAppearance, type Palettes } from '../theme';
 import { appPalette, artworkPalette } from './palette';
 import { chromeSurfaces } from './chromeColors';
+import { chromeRecolour, RecolourContext, type ChromeChange } from './easedColor';
 import { artworkSeed, brandSeed, fromSystem, schemeFromSeed, type M3Colors } from './scheme';
 
 /** Where the scheme came from: the wallpaper (Material You), Squirmy's purple, or a cover. */
@@ -174,13 +175,14 @@ function SchemeLayer({ pair, children }: { pair: SchemePair; children: ReactNode
  * Back from the app bar, a tab switch: the same commit that starts the transition) and as a pop
  * the system started natively begins (a back gesture's commit, which JS hears as the screen
  * beneath starting to appear, long before the stack's state pops). Pages with colours of their
- * own register them under their screen's key (`useChromePage`).
+ * own register them under their screen's key (`useChromePage`). What brought a screen to the
+ * front (`ChromeChange`) sets how the chrome's colours follow its transition (`chromeRecolour`).
  */
 type ChromePage = { seed: string | null; ground: string | null };
-type Chrome = { front: string | null; readonly pages: Map<string, ChromePage>; readonly listeners: Set<() => void> };
+type Chrome = { front: string | null; change: ChromeChange; readonly pages: Map<string, ChromePage>; readonly listeners: Set<() => void> };
 
 function createChrome(): Chrome {
-  return { front: null, pages: new Map(), listeners: new Set() };
+  return { front: null, change: 'tab', pages: new Map(), listeners: new Set() };
 }
 
 const ChromeContext = createContext<Chrome | null>(null);
@@ -192,22 +194,31 @@ function chromeChanged(chrome: Chrome) {
 /**
  * The browse screen `key` is in front while `shown` holds (its tab selected, the top of its
  * stack), and from the moment `onAppearStart` says it has begun to appear again in the selected
- * tab (`visible`): a back gesture's commit.
+ * tab (`visible`): a back gesture's commit. `root`: it is its tab's first screen, which comes in
+ * by the tabs' fade through the first time, not by a push.
  */
-export function useChromeFront(key: string, shown: boolean, visible: boolean, onAppearStart: (listener: () => void) => () => void): void {
+export function useChromeFront(key: string, shown: boolean, visible: boolean, onAppearStart: (listener: () => void) => () => void, root = false): void {
   const chrome = use(ChromeContext);
   const inTab = useRef(visible);
+  const seen = useRef(false);
   useLayoutEffect(() => {
+    // Its tab just selected: the fade through. Shown for the first time: pushed (or its tab's
+    // first showing). Shown again: what was over it went back.
+    const tabSwitch = visible && !inTab.current;
+    const first = !seen.current;
     inTab.current = visible;
+    if (shown) seen.current = true;
     if (!chrome || !shown || chrome.front === key) return;
     chrome.front = key;
+    chrome.change = tabSwitch || (first && root) ? 'tab' : first ? 'enter' : 'return';
     chromeChanged(chrome);
-  }, [chrome, key, shown, visible]);
+  }, [chrome, key, root, shown, visible]);
   useEffect(() => {
     if (!chrome) return;
     return onAppearStart(() => {
       if (!inTab.current || chrome.front === key) return;
       chrome.front = key;
+      chrome.change = 'return';
       chromeChanged(chrome);
     });
   }, [chrome, key, onAppearStart]);
@@ -232,12 +243,22 @@ export function useChromePage(key: string | null, seed: string | null, ground: s
 
 const noChrome = () => () => undefined;
 
+function subscribeChrome(chrome: Chrome | null) {
+  return chrome ? (listener: () => void) => { chrome.listeners.add(listener); return () => { chrome.listeners.delete(listener); }; } : noChrome;
+}
+
 function useChromePageInFront(): ChromePage | null {
   const chrome = use(ChromeContext);
   return useSyncExternalStore(
-    chrome ? listener => { chrome.listeners.add(listener); return () => { chrome.listeners.delete(listener); }; } : noChrome,
+    subscribeChrome(chrome),
     () => (chrome?.front != null ? chrome.pages.get(chrome.front) ?? null : null),
   );
+}
+
+/** What brought the screen in front, for the chrome's colours to follow its transition. */
+function useChromeChange(): ChromeChange {
+  const chrome = use(ChromeContext);
+  return useSyncExternalStore(subscribeChrome(chrome), () => chrome?.change ?? 'tab');
 }
 
 const chromePairs = new Map<string, SchemePair>();
@@ -258,12 +279,18 @@ function chromePair(parent: SchemePair, page: ChromePage | null, dark: boolean):
   return pair;
 }
 
-/** The bottom chrome's scheme (see `useChromeFront`), around the navigation bar and the mini-player. */
+/**
+ * The bottom chrome's scheme (see `useChromeFront`), around the navigation bar and the
+ * mini-player, whose colours ease into a new one at the pace of the transition that brought it.
+ */
 export function ChromeScheme({ children }: { children: ReactNode }) {
   const page = useChromePageInFront();
+  const change = useChromeChange();
   const parent = use(SchemeContext) ?? fallback;
   const dark = useAppearance() === 'dark';
-  return <SchemeLayer pair={chromePair(parent, page, dark)}>{children}</SchemeLayer>;
+  return <RecolourContext value={chromeRecolour[change]}>
+    <SchemeLayer pair={chromePair(parent, page, dark)}>{children}</SchemeLayer>
+  </RecolourContext>;
 }
 
 /** The bottom chrome's colours, for Now Playing growing out of the mini-player. */
