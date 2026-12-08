@@ -1,5 +1,12 @@
 package com.squirmy.audio
 
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessingPipeline
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
+import androidx.media3.common.audio.BaseAudioProcessor
+import com.google.common.collect.ImmutableList
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -12,6 +19,43 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackDspTest {
+  /**
+   * Media3's pipeline tells a processor its stream has ended again on every pass while the one
+   * before it has ended (as the sink drains when a song's audio setup changes, AAC to FLAC). The
+   * lookahead's tail goes out once: re-sent, the drain never ended and the sink played it on a
+   * loop, the song's clock running on past its end.
+   */
+  @Test fun drainBehindAnotherProcessorEndsWithEveryFrameOnce() {
+    val passThrough = object : BaseAudioProcessor() {
+      override fun onConfigure(inputAudioFormat: AudioFormat) = inputAudioFormat
+      override fun queueInput(inputBuffer: ByteBuffer) {
+        val output = replaceOutputBuffer(inputBuffer.remaining())
+        output.put(inputBuffer).flip()
+      }
+    }
+    val pipeline = AudioProcessingPipeline(ImmutableList.of<AudioProcessor>(passThrough, PlaybackDsp()))
+    pipeline.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+    pipeline.flush(StreamMetadata.DEFAULT)
+    val frames = 4096
+    val input = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.nativeOrder())
+    repeat(frames * 2) { input.putShort((it % 200 - 100).toShort()) }
+    input.flip()
+    var out = 0
+    while (input.hasRemaining()) {
+      pipeline.queueInput(input)
+      out += pipeline.output.remaining().also { pipeline.output.position(pipeline.output.limit()) }
+    }
+    pipeline.queueEndOfStream()
+    var passes = 0
+    while (!pipeline.isEnded && passes++ < 100) {
+      val output = pipeline.output
+      out += output.remaining()
+      output.position(output.limit())
+    }
+    assertTrue("the drain never ended", pipeline.isEnded)
+    assertEquals(frames * 4, out)
+  }
+
   @Test fun quietSignalKeepsEverySampleAcrossTheLookaheadAndDrain() {
     val samples = ShortArray(217) { (it * 17 - 800).toShort() }
     val output = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.nativeOrder())

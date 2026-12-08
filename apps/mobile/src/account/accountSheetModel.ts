@@ -20,7 +20,8 @@ const dismissMs = 400;
 
 /** This app's version and build, for bug reports: `Squirmy for iOS 1.0.0 (12)`. */
 export function appLine(): string {
-  const build = Platform.OS === 'ios' ? Constants.platform?.ios?.buildNumber : null;
+  // Android's build is the version code set in app.json (expo-constants reads no native one there).
+  const build = Platform.OS === 'ios' ? Constants.platform?.ios?.buildNumber : Constants.expoConfig?.android?.versionCode?.toString();
   return `Squirmy for ${Platform.OS === 'ios' ? 'iOS' : 'Android'} ${appVersion(Constants.expoConfig?.version, build)}`.trim();
 }
 

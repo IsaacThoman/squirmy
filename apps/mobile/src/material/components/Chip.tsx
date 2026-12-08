@@ -17,7 +17,7 @@ export type ChipKind = 'filter' | 'assist' | 'input' | 'suggestion';
  * value the user entered, with a trailing remove button; `suggestion` offers a query.
  */
 export const Chip = memo(function Chip({
-  label, kind = 'filter', selected = false, icon, onPress, onRemove, disabled = false, elevated = false, style, accessibilityLabel,
+  label, kind = 'filter', selected = false, icon, onPress, onRemove, disabled = false, elevated = false, style, accessibilityLabel, menu = false,
 }: {
   label: string;
   kind?: ChipKind;
@@ -32,6 +32,8 @@ export const Chip = memo(function Chip({
   elevated?: boolean;
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
+  /** Opens a menu of choices (Material's filter chip with a menu): a trailing ▾, and no check when selected. */
+  menu?: boolean;
 }) {
   const colors = useM3Colors();
   const on = (kind === 'filter' || kind === 'input') && selected;
@@ -39,11 +41,11 @@ export const Chip = memo(function Chip({
   const iconColor = disabled ? content : on ? colors.onSecondaryContainer : kind === 'assist' ? colors.primary : colors.onSurfaceVariant;
   const container = on ? colors.secondaryContainer : elevated ? colors.surfaceContainerLow : undefined;
   const border = on || elevated ? undefined : disabled ? withAlpha(colors.onSurface, state.disabledContainer) : colors.outlineVariant;
-  const leading = icon ?? (kind === 'filter' && selected ? 'checkmark' : undefined);
+  const leading = icon ?? (kind === 'filter' && selected && !menu ? 'checkmark' : undefined);
   const morphs = kind === 'filter' || kind === 'input';
   return <Touchable
     onPress={event => {
-      if (kind === 'filter') haptics.segmentTick();
+      if (kind === 'filter' && !menu) haptics.segmentTick();
       onPress?.(event);
     }}
     disabled={disabled}
@@ -56,17 +58,18 @@ export const Chip = memo(function Chip({
     selected={selected}
     selectedRadius={morphs ? 16 : shape.small}
     elevation={elevated ? 1 : 0}
-    accessibilityRole={kind === 'filter' ? 'togglebutton' : 'button'}
+    accessibilityRole={kind === 'filter' && !menu ? 'togglebutton' : 'button'}
     accessibilityLabel={accessibilityLabel ?? label}
-    accessibilityState={kind === 'filter' ? { selected } : undefined}
+    accessibilityState={kind === 'filter' && !menu ? { selected } : undefined}
     hitSlop={{ top: 8, bottom: 8 }}
     style={[styles.chip, style]}
-    contentStyle={[styles.content, { paddingLeft: leading ? 8 : 16, paddingRight: onRemove ? 8 : 16 }]}>
+    contentStyle={[styles.content, { paddingLeft: leading ? 8 : 16, paddingRight: onRemove || menu ? 8 : 16 }]}>
     {leading ? <Icon name={leading} size={18} color={iconColor} filled={on} /> : null}
     <Text variant="labelLarge" color={content} numberOfLines={1}>{label}</Text>
     {onRemove ? <Touchable onPress={onRemove} contentColor={content} radius={9} accessibilityLabel={`Remove ${label}`} hitSlop={12} contentStyle={styles.remove}>
       <Icon name="xmark" size={18} color={content} />
     </Touchable> : null}
+    {menu ? <Icon name="chevron.down" size={18} color={iconColor} /> : null}
   </Touchable>;
 });
 

@@ -67,6 +67,8 @@ export type GenreCardProps = {
   title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void;
   /** Android: the genre's page, which grows out of the card (its container transform) in place of `onPress`. */
   href?: Href;
+  /** Gray, as an unavailable tile is: offline, where only the server has the genre's page. */
+  dim?: boolean;
 };
 /** One row of a grid of collections; a long grid is a virtualized list of these. */
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
@@ -265,14 +267,14 @@ function GenreCard({ href, onPress, ...card }: GenreCardProps) {
  * The card itself, the source of its page's container transform: the page's header band is
  * the card's colour, so the card grows into it (`CollectionGridPage`'s `band`).
  */
-function GenreButton({ title, width, cover, artwork, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
+function GenreButton({ title, width, cover, artwork, dim, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
   const { dark } = useM3Scheme();
   const fill = tileColor(artwork?.thumbhash, artwork?.color, dark);
   // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
   const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
-    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }}
-    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
+    android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }} needsOffscreenAlphaCompositing={dim}
+    style={[styles.genre, dim && styles.dim, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
     {({ pressed }) => <ZoomSource radius={shape.large} style={[styles.genreFill, { backgroundColor: fill }]}>
       <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
         <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
