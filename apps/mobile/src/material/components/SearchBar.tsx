@@ -31,7 +31,12 @@ export function SearchBar({ value, onChangeText, placeholder = 'Search', onBack,
   const field = useRef<ComponentRef<typeof TextInput>>(null);
   useImperativeHandle(inputRef, () => field.current!, []);
   // Leaving the screen (another tab, a page pushed over it) leaves the field: its keyboard stayed
-  // up over the next tab, typing into a field no longer on screen.
+  // up over the next tab, typing into a field no longer on screen. Nor may the field take focus
+  // again while its screen is away: once keys have been pressed (a hardware keyboard, a remote)
+  // Android is out of touch mode, hands a cleared focus to the first focusable view it finds,
+  // and that was this field on the hidden tab, bringing the keyboard up over Home with no field
+  // to type in and no way for back to find it. A field that is not editable raises no keyboard and
+  // takes no text.
   const shown = useIsFocused();
   useEffect(() => {
     if (!shown) field.current?.blur();
@@ -52,6 +57,7 @@ export function SearchBar({ value, onChangeText, placeholder = 'Search', onBack,
       selectionColor={withAlpha(colors.primary, 0.4)}
       cursorColor={colors.primary}
       selectionHandleColor={colors.primary}
+      editable={shown && input.editable !== false}
       returnKeyType={input.returnKeyType ?? 'search'}
       onFocus={event => {
         setFocused(true);
