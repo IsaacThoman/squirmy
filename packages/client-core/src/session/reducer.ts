@@ -45,7 +45,16 @@ export type SessionInput = {
    * `trackEnded` from a device other than the active one is ignored.
    */
   deviceId?: string
+  /**
+   * True when the session's current active device is away (disconnected, within its grace
+   * period). Commands from `deviceId` that start playback then take over instead of leaving
+   * playback on a device that is not there.
+   */
+  activeDeviceAway?: boolean
 }
+
+/** Commands that take over playback for `deviceId` when the active device is away. */
+const PLAYBACK_START_COMMANDS = new Set<AnySessionCommand['type']>(['play', 'playTracks', 'playQueueEntry', 'next', 'previous'])
 
 const AnyCommand = z.union([SessionCommand, ServerSessionCommand])
 
@@ -131,7 +140,12 @@ export function reduceSession(session: Session, input: SessionInput): Session {
 export function reduceParsedSession(session: Session, input: SessionInput): Session {
   if (!Number.isFinite(input.now)) return session
   let serial = 0
-  const context: Context = { now: input.now, deviceId: input.deviceId, nextId: () => `${input.commandId}.${(serial++).toString(36)}` }
+  const context: Context = {
+    now: input.now,
+    deviceId: input.deviceId,
+    activeDeviceAway: input.activeDeviceAway ?? false,
+    nextId: () => `${input.commandId}.${(serial++).toString(36)}`,
+  }
   const command = input.command
   const playHere = 'playHere' in command && command.playHere
   if (playHere && (!input.deviceId || (command.type === 'play' && session.playing
@@ -139,19 +153,26 @@ export function reduceParsedSession(session: Session, input: SessionInput): Sess
   let next = apply(session, command, context)
   if (next === session) return session
   if (next.playOrder.length > next.queue.length + next.playedInCycle.length + 1 + PLAY_ORDER_SLACK) next = prunePlayOrder(next)
-  if (next.playing && input.deviceId && next.activeDeviceId !== input.deviceId
-    && (next.activeDeviceId === null || playHere)) return { ...next, activeDeviceId: input.deviceId }
+  const takeOver = next.activeDeviceId === null
+    || playHere
+    || (context.activeDeviceAway && PLAYBACK_START_COMMANDS.has(command.type))
+  if (next.playing && input.deviceId && next.activeDeviceId !== input.deviceId && takeOver) {
+    return { ...next, activeDeviceId: input.deviceId, stalled: isPreparing(next.current) }
+  }
   return next
 }
 
-type Context = { now: number; deviceId: string | undefined; nextId: () => string }
+type Context = { now: number; deviceId: string | undefined; activeDeviceAway: boolean; nextId: () => string }
 
 function apply(s: Session, command: AnySessionCommand, context: Context): Session {
   const { now } = context
   switch (command.type) {
     case 'play': {
       if (!s.current || !isPlayable(s.current)) return advance(s, context, 'manual')
-      if (s.playing) return s
+      if (s.playing) {
+        if (!context.activeDeviceAway || !context.deviceId || s.activeDeviceId === context.deviceId) return s
+        return reanchor(s, now)
+      }
       const atEnd = s.current.durationMs > 0 && s.positionMs >= s.current.durationMs
       return { ...s, playing: true, positionMs: atEnd ? 0 : s.positionMs, anchorAt: now }
     }
@@ -269,7 +290,7 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       return updateTracks(s, command)
     case 'setAutoplayQueue': {
       if (!command.tracks.length && !s.autoplayQueue.length) return s
-      return { ...s, autoplayQueue: command.tracks.slice(0, QUEUE_LIMIT).map(seed => toEntry(seed, context.nextId())) }
+      return { ...s, autoplayQueue: command.tracks.slice(0, QUEUE_LIMIT).map(seed => ({ ...toEntry(seed, context.nextId()), autoplay: true as const })) }
     }
     case 'deviceLost':
       if (s.activeDeviceId !== command.deviceId) return s

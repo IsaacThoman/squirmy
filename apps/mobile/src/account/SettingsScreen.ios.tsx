@@ -26,7 +26,7 @@ import { WatchSection } from '../watch/WatchSection';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
-  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, dolbyAtmosNote, dolbyAtmosOptions, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityNote, qualityOptions, ratingsLabel, ratingsNote, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareNowPlayingLabel,
   shareActivityLabel, shareActivityNote, shareNowPlayingNote, targetOptions, useSettingsScreen,
 } from './settings';
@@ -51,7 +51,7 @@ export function SettingsScreen() {
   const queueHeaders = useQueueHeaderMode();
   const playbackNote = [
     normalizationNote(useNormalizationBoosts()), equalizerAvailable ? equalizerNote : null, crossfadeAvailable ? crossfadeNote : null,
-    smartAvailable ? smartTransitionsNote : null,
+    smartAvailable ? smartTransitionsNote : null, dolbyAtmosNote,
   ].filter(Boolean).join('\n\n');
 
   return <KeyboardAvoidingView behavior="padding" style={styles.page}>
@@ -68,6 +68,8 @@ export function SettingsScreen() {
             {/* Only normalization has a target: with it off, songs play as they are. */}
             {settings.normalization !== 'off' && <SheetPickerRow label="Target Loudness" value={normalizationTarget(settings)} options={targetOptions}
               onChange={target => update({ normalizationTarget: target })} />}
+            <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions}
+              onChange={dolbyAtmos => update({ dolbyAtmos })} />
             {/* The device's own, so it changes at once and needs no account settings. */}
             {equalizerAvailable && <SheetPickerRow label="Equalizer" value={equalizer.preset} options={equalizerOptions}
               onChange={preset => setEqualizer({ ...equalizer, preset })} />}

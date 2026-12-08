@@ -11,13 +11,13 @@
  * Home also queues a user's run when theirs are due (`queueHomePicksWhenDue`), so a new
  * listener's first mixes do not wait for the next morning.
  */
-import { queryKeys } from '@squirmy/contracts'
+import { queryKeys, type EntityChange } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { homePicks } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
-import { invalidate } from '../../realtime/index.js'
-import { becauseYouListened, makeMixes, saveMixes } from '../radio/index.js'
+import { invalidate, publishChanges } from '../../realtime/index.js'
+import { becauseYouListened, homeMixId, makeMixes, saveMixes } from '../radio/index.js'
 import { completedPlay, placeholderArtist, playArtist } from './sql.js'
 
 export type HomePicksJob = { userId: string }
@@ -103,7 +103,7 @@ export async function makeHomePicks(userId: string) {
     rediscoverTracks(userId),
     hourlyListening(userId),
   ])
-  await saveMixes(userId, made)
+  const { savedUpdatedIds, savedDeletedIds } = await saveMixes(userId, made)
   const values = {
     generatedAt: new Date(),
     becauseArtistId: because?.artistId ?? null,
@@ -113,7 +113,16 @@ export async function makeHomePicks(userId: string) {
     hourly,
   }
   await db.insert(homePicks).values({ userId, ...values }).onConflictDoUpdate({ target: homePicks.userId, set: values })
-  await invalidate({ user: userId }, [queryKeys.home()])
+  const rediscoverId = homeMixId(userId, 'rediscover')
+  const [savedRediscover] = await db.execute<{ found: boolean }>(sql`
+    select exists (select 1 from likes where user_id = ${userId} and entity_type = 'mix' and entity_id = ${rediscoverId}) as found`)
+  const updatedIds = savedRediscover?.found ? [...savedUpdatedIds, rediscoverId] : savedUpdatedIds
+  const mixChanges: EntityChange[] = [
+    ...(updatedIds.length > 0 ? [{ kind: 'updated' as const, entity: 'mix' as const, ids: updatedIds }] : []),
+    ...(savedDeletedIds.length > 0 ? [{ kind: 'deleted' as const, entity: 'mix' as const, ids: savedDeletedIds }] : []),
+  ]
+  if (mixChanges.length > 0) await publishChanges({ user: userId }, mixChanges)
+  await invalidate({ user: userId }, mixChanges.length > 0 ? [queryKeys.home(), queryKeys.libraryItems()] : [queryKeys.home()])
 }
 
 /**

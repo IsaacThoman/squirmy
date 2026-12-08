@@ -2,18 +2,20 @@ import { ApiError } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Linking } from 'react-native';
+import { Linking } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
 import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, type FieldHandle } from './AuthForm';
 import { useApprovalSocket } from './approval';
+import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
 import { ConnectError, findServer } from './server';
 import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
+import { showAlert } from '../dialog';
 
 const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
 const savedNote = `Accounts on this ${deviceNoun()}. One that’s still signed in opens at once.`;
@@ -248,7 +250,7 @@ export function PendingScreen() {
   const { server, user } = state;
   const confirmSignOut = () => {
     void Haptics.selectionAsync();
-    Alert.alert(`Sign out of ${server.name}?`, 'You can sign back in at any time to see whether you’re approved.', [
+    showAlert(...signOutText(server.name, 'You can sign back in at any time to see whether you’re approved.'), [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign Out', style: 'destructive', onPress: signOut },
     ]);

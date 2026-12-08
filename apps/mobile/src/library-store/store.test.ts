@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryStorage } from './database';
 import type { Dirty, LibraryIndex } from './model';
 import { LibraryStore, seqAfter, type SyncApi } from './store';
-import { album, changes, id, library, LIKED_SONGS_ID, page, playlist, track } from './testRows';
+import { album, changes, id, library, LIKED_SONGS_ID, mix, page, playlist, track } from './testRows';
 
 const timings = { snapshotDelayMs: 100, pullDelayMs: 10, saveDelayMs: 50, retryMs: 1000, retryMaxMs: 4000, likesResyncMs: 60_000 };
 
@@ -27,7 +27,7 @@ function memoryStorage(saved?: (index: LibraryIndex) => void) {
   return { storage, writes };
 }
 
-function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = [], rows: SyncRows = { albums: [], artists: [], playlists: [], tracks: [] }) {
+function fakeApi(pages: SyncSnapshotPage[], answers: SyncChanges[] = [], rows: SyncRows = { albums: [], artists: [], playlists: [], mixes: [], tracks: [] }) {
   const calls: string[] = [];
   const api: SyncApi = {
     snapshot: vi.fn(async ({ cursor }) => {
@@ -145,7 +145,7 @@ describe('LibraryStore', () => {
     await store.pull();
     expect(calls).toEqual(['changes 10', 'tracks 1']);
     expect(store.index.playlist(id('pl1'))!.items.map(item => item.track.id)).toEqual([two.id, added.id]);
-    expect(pulled.at(-1)).toEqual({ albums: [], playlists: [id('pl1')], askedAt: expect.any(Number) });
+    expect(pulled.at(-1)).toEqual({ albums: [], playlists: [id('pl1')], mixes: [], askedAt: expect.any(Number) });
     store.stop();
   });
 
@@ -230,14 +230,14 @@ describe('LibraryStore', () => {
       // A scan re-added an album's files: the order names it, the change carries no row.
       changes({ seq: '11', library: { hash: 'h2', order: { recent: [id('al1'), id('pl1'), id('al9'), id('gone'), LIKED_SONGS_ID] } } }),
       changes({ seq: '12' }),
-    ], { albums: [album('al9', [back])], artists: [], playlists: [], tracks: [back] });
+    ], { albums: [album('al9', [back])], artists: [], playlists: [], mixes: [], tracks: [back] });
     const store = new LibraryStore(api, memoryStorage().storage, timings);
     await store.start();
     await vi.advanceTimersByTimeAsync(200);
     calls.length = 0;
     await store.pull();
     expect(calls).toEqual(['changes 10', 'rows 2']);
-    expect(api.rows).toHaveBeenLastCalledWith({ albums: [id('al9'), id('gone')], artists: [id('al9'), id('gone')], playlists: [id('al9'), id('gone')] });
+    expect(api.rows).toHaveBeenLastCalledWith({ albums: [id('al9'), id('gone')], artists: [id('al9'), id('gone')], playlists: [id('al9'), id('gone')], mixes: [id('al9'), id('gone')] });
     expect(store.index.libraryItems('recent')!.map(item => item.kind)).toEqual(['album', 'playlist', 'album', 'liked']);
     expect(store.index.album(id('al9'))!.discs[0]!.tracks[0]!.id).toBe(back.id);
     // What the server would not answer is not asked for on every pull.
@@ -336,6 +336,47 @@ describe('LibraryStore', () => {
     expect(store.covers(['playlists', id('pl1')])).toBe(true);
     expect(store.covers(['playlists', 'list'])).toBe(false);
     expect(store.covers(['album', id('al1'), 'versions'])).toBe(false);
+    store.stop();
+  });
+
+  it('syncs saved mixes, reports them in onPulled, and covers their query keys', async () => {
+    const saved = mix('m1', [one]);
+    const { api } = fakeApi([firstPage, secondPage], [
+      changes({ seq: '10' }),
+      changes({ seq: '11', mixes: [saved], library: { hash: 'h-mix', order: { played: [id('al1'), id('pl1'), saved.id, LIKED_SONGS_ID] } } }),
+    ]);
+    const pulled: string[][] = [];
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    store.onPulled(event => pulled.push(event.mixes));
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(store.covers(['home', 'mix', saved.id])).toBe(false);
+    await store.pull();
+    expect(store.covers(['home', 'mix', saved.id])).toBe(true);
+    expect(store.index.mix(saved.id)?.tracks).toEqual([one]);
+    expect(pulled.at(-1)).toEqual([saved.id]);
+    store.stop();
+  });
+
+  it('optimistically reorders Recently played on markPlayed and reconciles on the next pull', async () => {
+    const { api } = fakeApi([firstPage, secondPage], [
+      changes({ seq: '10' }),
+      changes({ seq: '11', library: { hash: 'h-played', order: { played: [id('pl1'), id('al1'), LIKED_SONGS_ID] } } }),
+    ]);
+    const store = new LibraryStore(api, memoryStorage().storage, timings);
+    await store.start();
+    await vi.advanceTimersByTimeAsync(200);
+    let emits = 0;
+    store.subscribe(() => { emits += 1; });
+
+    store.markPlayed({ type: 'playlist', id: id('pl1'), title: 'pl1' });
+    expect(emits).toBe(1);
+    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'liked']);
+
+    // Server hash was preserved, so the next pull sends it and reconciles to the server's order.
+    await store.pull();
+    expect(store.index.library!.hash).toBe('h-played');
+    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'liked']);
     store.stop();
   });
 });

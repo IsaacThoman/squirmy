@@ -1,5 +1,5 @@
 import { ApiError } from '@squirmy/client-core'
-import { queryKeys, type HomeResponse, type MixDetail, type RadioResponse, type StationSummary } from '@squirmy/contracts'
+import { queryKeys, type HomeResponse, type MixDetail } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
@@ -24,7 +24,7 @@ describe('personal home', () => {
     expect(fake.api.catalog.home).toHaveBeenCalledWith({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })
   })
 
-  it('jumps back into albums, mixes, playlists, radios and Liked Songs, each with its own card', async () => {
+  it('jumps back into albums, mixes, playlists and Liked Songs, each with its own card', async () => {
     renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Jump back in' })
     const links = within(rail).getAllByRole('link')
@@ -32,10 +32,8 @@ describe('personal home', () => {
       ['Blue Hour', `/album/${album('blue-hour').id}`],
       [mixes[1]!.name, `/mix/${mixes[1]!.id}`],
       ['After Dark', expect.stringMatching(/^\/playlist\//)],
-      [`${artists[0]!.name} Radio`, `/artist/${artists[0]!.id}`],
       ['Liked Songs', '/liked'],
     ])
-    expect(within(rail).getByText('Radio')).toBeInTheDocument()
   })
 
   it('leads with Jump back in under no visible title, still named for screen readers', async () => {
@@ -60,65 +58,12 @@ describe('personal home', () => {
     expect(fake.api.radio.mix).toHaveBeenCalledWith(mixes[0]!.id)
   })
 
-  it('plays the illustrated opener from the entire station card and shows pending playback', async () => {
-    const opener = track('night-swimming')
-    const station: StationSummary = {
-      id: 'preset:mood:chill', title: 'Chill', preset: { type: 'mood', mood: 'chill' },
-      startTrackId: opener.id, artwork: opener.album?.artwork ?? null,
-    }
-    const fake = renderHome({ sections: [
-      { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'station', station }] },
-      { kind: 'stations', id: 'stations', title: 'Stations', stations: [station] },
-    ] })
-    let start!: (response: RadioResponse) => void
-    const response = new Promise<RadioResponse>(resolve => { start = resolve })
-    fake.api.radio.preset.mockReturnValue(response)
-    const rail = await screen.findByRole('region', { name: 'Stations' })
-    const card = within(rail).getByRole('button', { name: 'Play Chill station' })
-    expect(within(rail).queryByRole('link')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Radio presets' })).toBeNull()
-    await userEvent.click(within(card).getByText('Chill'))
-    expect(fake.api.radio.preset).toHaveBeenCalledWith({ ...station.preset, startTrackId: opener.id })
-    await waitFor(() => expect(card).toHaveAttribute('aria-busy', 'true'))
-    const jump = screen.getByRole('region', { name: 'Jump back in' })
-    expect(within(jump).getByRole('button', { name: 'Play Chill station' })).toHaveAttribute('aria-busy', 'true')
-    const context = { type: 'radio', id: station.id, title: station.title } as const
-    start({ context, tracks: [{ trackId: opener.id, albumId: opener.album!.id, durationMs: opener.durationMs, state: 'ready' }] })
-    await waitFor(() => expect(fake.socket.commands.find(command => command.type === 'playTracks')).toMatchObject({ context, startIndex: 0 }))
-    expect(card).not.toHaveAttribute('aria-busy')
-
-    fake.api.radio.preset.mockRejectedValueOnce(new Error('There are no playable songs for this station'))
-    await userEvent.click(card)
-    expect(await screen.findByText(/Couldn’t start this station/)).toBeInTheDocument()
-    expect(card).not.toHaveAttribute('aria-busy')
-  })
-
-  it('starts a radio again from its card', async () => {
-    const fake = renderHome(personalHome)
+  it('drags a mix from Jump back in', async () => {
+    renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Jump back in' })
-    await userEvent.click(within(rail).getByRole('button', { name: `Play ${artists[0]!.name} Radio` }))
-    await waitFor(() => expect(fake.api.radio.artist).toHaveBeenCalledWith(artists[0]!.id))
-  })
-
-  it('starts a radio again or goes to its artist from its card’s right-click menu, and drags a mix but not a radio', async () => {
-    const fake = renderHome(personalHome)
-    const rail = await screen.findByRole('region', { name: 'Jump back in' })
-    const radio = within(rail).getByRole('link', { name: `${artists[0]!.name} Radio` })
-    // A radio's card keeps its look: its menu is a right-click (or a long press) alone.
-    expect(within(rail).queryByRole('button', { name: `More options for ${artists[0]!.name} Radio` })).toBeNull()
-    fireEvent.contextMenu(radio)
-    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Start radio', 'Go to artist'])
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Start radio' }))
-    await waitFor(() => expect(fake.api.radio.artist).toHaveBeenCalledWith(artists[0]!.id))
-
-    // A mix's songs load when it lands; a radio's are only picked once it starts, so it brings nothing.
-    const dragged = (link: HTMLElement) => {
-      const transfer = dataTransfer()
-      fireEvent.dragStart(link, { dataTransfer: transfer })
-      return transfer.types
-    }
-    expect(dragged(within(rail).getByRole('link', { name: mixes[1]!.name }))).toContain('application/x-squirmy-collection')
-    expect(dragged(radio)).not.toContain('application/x-squirmy-collection')
+    const transfer = dataTransfer()
+    fireEvent.dragStart(within(rail).getByRole('link', { name: mixes[1]!.name }), { dataTransfer: transfer })
+    expect(transfer.types).toContain('application/x-squirmy-collection')
   })
 
   it('shows artist rails without a See all, since no page holds more of them', async () => {
@@ -191,6 +136,27 @@ describe('Home song rows', () => {
     expect(await screen.findByRole('button', { name: 'Back to Most played' })).toBeInTheDocument()
   })
 
+  it('saves a Home song list backed by a live mix to the library', async () => {
+    const fake = fakeServices()
+    const homeMix = {
+      id: '00000000-0000-5000-8000-000000000001',
+      name: 'Most played',
+      description: 'Mira Vale and North Index',
+      artworks: [],
+      trackCount: songs.length,
+      durationMs: songs.reduce((sum, track) => sum + track.durationMs, 0),
+      generatedAt: '2026-11-28T05:00:00.000Z',
+      seed: null,
+      liked: false,
+    }
+    fake.api.catalog.home.mockResolvedValue({ sections: [{ ...mostPlayed, mix: homeMix }] })
+    renderWithApp(<AppRoutes />, '/home/most-played', fake.services)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Most played' })).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'Save to library' }))
+    await waitFor(() => expect(fake.api.userdata.like).toHaveBeenCalledWith('mix', homeMix.id))
+    expect(await screen.findByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
+  })
+
   it('says a row Home no longer has is not here', async () => {
     const fake = fakeServices()
     fake.api.catalog.home.mockResolvedValue({ sections: [mostPlayed] })
@@ -221,6 +187,20 @@ describe('mix page', () => {
     }))
   })
 
+  it('saves and removes a mix from the library with the heart', async () => {
+    const fake = fakeServices()
+    const mix = mixes[0]!
+    renderWithApp(<AppRoutes />, `/mix/${mix.id}`, fake.services)
+    const heart = await screen.findByRole('button', { name: 'Save to library' })
+    await userEvent.click(heart)
+    await waitFor(() => expect(fake.api.userdata.like).toHaveBeenCalledWith('mix', mix.id))
+    expect(await screen.findByRole('button', { name: 'Remove from library' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove from library' }))
+    await waitFor(() => expect(fake.api.userdata.unlike).toHaveBeenCalledWith('mix', mix.id))
+    expect(await screen.findByRole('button', { name: 'Save to library' })).toBeInTheDocument()
+  })
+
   it('says a mix that is gone is not here', async () => {
     renderWithApp(<AppRoutes />, '/mix/00000000-0000-4000-8600-0000000000ff', fakeServices().services)
     expect(await screen.findByRole('heading', { name: 'Nothing here' })).toBeInTheDocument()
@@ -229,6 +209,7 @@ describe('mix page', () => {
   it.each([
     { type: 'track', id: track('night-swimming').id, endpoint: 'trackMix' },
     { type: 'album', id: album('blue-hour').id, endpoint: 'albumMix' },
+    { type: 'artist', id: artists[0]!.id, endpoint: 'artistMix' },
   ] as const)('loads and plays a $type mix by its stable mix id', async ({ type, id, endpoint }) => {
     const { api, services, socket } = fakeServices()
     const mix = similarMixDetail(type, id)!

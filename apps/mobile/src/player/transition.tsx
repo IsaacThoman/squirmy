@@ -16,6 +16,8 @@ export type Bubble = {
   coverSize: number;
   coverInset: number;
   compact: boolean;
+  /** Its corner radius where it is not a pill (Android's docked mini-player); a pill's is half its height. */
+  radius?: number;
 };
 
 export type BubbleVariant = { compact: boolean; native: boolean; width: number; height: number };

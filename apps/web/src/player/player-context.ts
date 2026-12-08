@@ -1,5 +1,5 @@
 import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
-import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RadioPresetRequest, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
+import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
 import type { PlayerStatus } from './status'
@@ -54,8 +54,6 @@ export type PlayerState = {
   canDetach: boolean
   /** The line under the song: what just happened to playback, or what is on its way. Left out by fixtures. */
   status?: PlayerStatus | null
-  /** The radio being started, while it is. Left out by fixtures. */
-  radioPending?: RadioSeed | null
   /** Why playback stopped on a failed current entry, when the server said (client-core's `SessionOutage`). */
   outage?: SessionOutage | null
   /** What the playing device plays, as it plays it (client-core's `SessionClientSnapshot.signal`). Left out by fixtures. */
@@ -84,8 +82,7 @@ export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
  * `collection`: the listener played the list as a whole (a header's or card's Play), not one of
  * its songs by name, so a first song that cannot be had is passed over. Shuffle always is.
  */
-export type PlayOptions = { shuffle?: boolean; collection?: boolean }
-export type RadioSeed = { type: 'track' | 'artist'; id: string } | { type: 'preset'; id: string; preset: RadioPresetRequest }
+export type PlayOptions = { shuffle?: boolean; collection?: boolean; prepare?: boolean }
 
 /** The commands the UI sends. They mirror `SessionCommand` in the contracts. */
 export type PlayerControls = {
@@ -112,7 +109,6 @@ export type PlayerControls = {
   enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => void
   /** Moves an entry of Next from or Autoplay (`track` is its song) into Next in queue: at its front, or at its end. */
   queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => void
-  startRadio: (seed: RadioSeed) => void
   /** Plays an entry of the queue, the autoplay queue or the history. */
   playEntry: (entryId: string) => void
   removeEntry: (entryId: string) => void
@@ -139,7 +135,7 @@ export type PlayerControls = {
    * Loads songs again from the server the next time they start (all of them, or one track's),
    * for when the copy they play from changed: the user picked another version. What plays now goes on.
    */
-  forgetPlayback: (trackId?: string) => void
+  forgetPlayback: (trackId?: string, options?: { reloadCurrent?: boolean; albumId?: string }) => void
   /**
    * Says something on the player's status line, under the song: a playback command that failed
    * (an album that did not load to play, a device that could not be moved to), or what one
@@ -160,15 +156,6 @@ export const JamContext = createContext<JamInfo | undefined>(undefined)
 
 /** The controls alone. They keep one identity, so readers that only send commands skip every session update. */
 export const PlayerControlsContext = createContext<PlayerControls | null>(null)
-
-/** The radio being started, while it is: a value of its own, so the control that started it re-renders only when it changes. */
-export const RadioPendingContext = createContext<RadioSeed | null>(null)
-
-/** Whether a radio is starting from `seed`: its control shows that it is on its way. */
-export function useRadioStarting(seed: RadioSeed): boolean {
-  const pending = useContext(RadioPendingContext)
-  return pending?.type === seed.type && pending.id === seed.id
-}
 
 /**
  * How `device` is named here: "This browser", "Another tab" for this browser's other tabs,

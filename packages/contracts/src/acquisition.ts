@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AudioTier, SpatialAudio, VersionId, VersionQuality } from './catalog.js'
 import { Id, IsoDateTime, PageQuery, page } from './common.js'
 import { ImportFileResult } from './imports.js'
 
@@ -100,6 +101,11 @@ export const ProviderOffer = z.object({
   bitrate: z.number().int().nullable().optional(),
   sampleRate: z.number().int().nullable().optional(),
   bitDepth: z.number().int().nullable().optional(),
+  channels: z.number().int().min(1).max(16).nullable().optional(),
+  /** Set for spatial/immersive mixes (e.g. `dolby_atmos`); omitted or null for stereo/mono. */
+  spatial: SpatialAudio.nullable().optional(),
+  /** Optional display label supplied by the provider (e.g. "Dolby Atmos", "24-bit FLAC"). */
+  label: z.string().trim().min(1).max(80).nullable().optional(),
   bytes: z.number().int().nullable().optional(),
   /** Rough time to deliver, for the "preparing" UI. */
   etaSeconds: z.number().int().nullable().optional(),
@@ -273,8 +279,10 @@ export const AcquisitionJob = z.object({
   id: Id,
   providerId: Id,
   providerName: z.string(),
-  /** Username of whoever asked; null once that user is deleted. */
+  /** Username of whoever asked; null once that user is deleted or when requested by a peer server. */
   requestedBy: z.string().nullable(),
+  /** Name of the peer Squirmy instance that triggered this fetch via passthrough, when applicable. */
+  requestedByPeer: z.string().nullable().optional(),
   trackId: Id.nullable(),
   albumId: Id.nullable(),
   title: z.string(),
@@ -283,6 +291,10 @@ export const AcquisitionJob = z.object({
   /** The import that received the delivery, once files arrived. */
   importId: Id.nullable(),
   origin: AcquisitionOrigin,
+  /** Target quality tier requested for this job, or null/omitted for the server's default stereo policy. */
+  tier: AudioTier.nullable().optional(),
+  /** Spatial format requested for this job (`dolby_atmos`), or null/omitted for standard stereo. */
+  spatial: SpatialAudio.nullable().optional(),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   completedAt: IsoDateTime.nullable(),
@@ -304,8 +316,38 @@ export type AcquisitionJobList = z.infer<typeof AcquisitionJobList>
 export const AcquireQuery = z.object({
   albumId: Id.optional(),
   origin: z.enum(['library', 'download']).optional(),
+  /** Request a specific quality tier (`hi_res_lossless`, `lossless`, `dolby_atmos`, `lossy`) instead of the default policy. */
+  tier: AudioTier.optional(),
+  /** Request an additional spatial format (`dolby_atmos`); equivalent to `tier: 'dolby_atmos'`. */
+  spatial: SpatialAudio.optional(),
 })
 export type AcquireQuery = z.infer<typeof AcquireQuery>
+
+/** One format an enabled provider can supply for an album (`GET /albums/:id/acquire/formats`). */
+export const AcquirableFormat = z.object({
+  tier: AudioTier,
+  /** The album's version id for this tier (`<displayReleaseId>:<tier>`), when the album has a display release. */
+  versionId: VersionId.optional(),
+  /** Provider-supplied label when present; clients otherwise format `quality`. */
+  label: z.string().nullable().optional(),
+  quality: VersionQuality,
+  /** Tracks on the album's display edition. */
+  trackCount: z.number().int().nonnegative(),
+  /** Tracks already held on the server in this tier. */
+  ownedTrackCount: z.number().int().nonnegative(),
+  /** Tracks missing in this tier that can be requested. */
+  missingTrackCount: z.number().int().nonnegative(),
+  /** True while an acquisition job for this album and tier is already running. */
+  inFlight: z.boolean(),
+})
+export type AcquirableFormat = z.infer<typeof AcquirableFormat>
+
+/** `GET /albums/:id/acquire/formats`: formats providers can supply for an album. */
+export const AlbumAcquirableFormats = z.object({
+  albumId: Id,
+  items: z.array(AcquirableFormat),
+})
+export type AlbumAcquirableFormats = z.infer<typeof AlbumAcquirableFormats>
 
 /**
  * `POST /tracks/:id/acquire` and `POST /albums/:id/acquire` (202). The jobs now working on
@@ -322,6 +364,8 @@ export type AcquireResponse = z.infer<typeof AcquireResponse>
 export const AcquisitionPolicy = z.object({
   /** Prefer lossless offers when a provider returns several. */
   preferLossless: z.boolean().default(true),
+  /** Also queue a Dolby Atmos copy when a provider offers one alongside stereo. */
+  fetchDolbyAtmos: z.boolean().default(false),
   subsonicOnDemand: z.boolean().default(false),
   subsonicStreamWaitSeconds: z.number().int().min(5).max(120).default(30),
   /** Reject deliveries larger than this per file. */
@@ -332,6 +376,18 @@ export const AcquisitionPolicy = z.object({
    * 0 means unlimited.
    */
   storageQuotaBytes: z.number().int().min(0).default(0),
+  /**
+   * Keep saved (hearted) albums, songs and playlist tracks from being evicted, and fetch
+   * missing tracks when an album or song is saved. When false, saving has no effect on
+   * fetching or cache retention: cached files are kept only while queued, played in the
+   * last day, within their arrival grace period, or explicitly pinned in the cache.
+   */
+  keepSavedMusic: z.boolean().default(true),
+  /**
+   * Allow pinning albums, songs or playlists in the server cache so eviction never deletes
+   * their cached files. Disabled by default.
+   */
+  cachePinsEnabled: z.boolean().default(false),
   /** Fail a job whose provider has not delivered after this long. */
   timeoutSeconds: z.number().int().min(30).max(86_400).default(900),
   /** Managed library root that receives the files. Null means the root imports go to (`importRootId`). */
@@ -345,8 +401,9 @@ export const AcquisitionPolicy = z.object({
 export type AcquisitionPolicy = z.infer<typeof AcquisitionPolicy>
 
 /**
- * `GET /admin/acquisition/usage`: the provider cache against its limit. Pinned files (saved,
- * liked, in a playlist or a stored queue, or played in the last day) are never evicted.
+ * `GET /admin/acquisition/usage`: the provider cache against its limit. Pinned files (in a
+ * stored queue or played in the last day, plus saved/playlist music while `keepSavedMusic`
+ * is on and cache-pinned items while `cachePinsEnabled` is on) are never evicted.
  * `limitBytes` is `storageQuotaBytes`, 0 for unlimited.
  */
 export const AcquisitionUsage = z.object({
@@ -373,7 +430,7 @@ export type ClearAcquisitionCacheScope = z.infer<typeof ClearAcquisitionCacheSco
 export const ClearAcquisitionCacheRequest = z.object({
   /** `'lossy'` deletes only probed non-lossless cached files; `'all'` deletes every cached format. */
   scope: ClearAcquisitionCacheScope.default('lossy'),
-  /** Also delete pinned cached files (saved, liked, in a playlist or queue, or played in the last day). */
+  /** Also delete pinned cached files (in a stored queue, played in the last day, saved/playlist when `keepSavedMusic` is on, or explicitly pinned when `cachePinsEnabled` is on). */
   includePinned: z.boolean().default(false),
 })
 export type ClearAcquisitionCacheRequest = z.infer<typeof ClearAcquisitionCacheRequest>
@@ -388,12 +445,76 @@ export type ClearAcquisitionCacheResponse = z.infer<typeof ClearAcquisitionCache
 /** `PATCH /admin/acquisition/policy`. Keys left out keep their value. */
 export const UpdateAcquisitionPolicy = z.object({
   preferLossless: z.boolean(),
+  fetchDolbyAtmos: z.boolean(),
   subsonicOnDemand: z.boolean(),
   subsonicStreamWaitSeconds: z.number().int().min(5).max(120),
   maxFileBytes: z.number().int().min(0),
   storageQuotaBytes: z.number().int().min(0),
+  keepSavedMusic: z.boolean(),
+  cachePinsEnabled: z.boolean(),
   timeoutSeconds: z.number().int().min(30).max(86_400),
   targetRootId: Id.nullable(),
   deliveryBaseUrl: z.string().url().nullable(),
 }).partial()
 export type UpdateAcquisitionPolicy = z.infer<typeof UpdateAcquisitionPolicy>
+
+// ---------------------------------------------------------------------------
+// Serving this server as an acquisition provider to other Squirmy instances
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings for exposing this server as a protocol v1 acquisition provider under
+ * `/api/v1/acquisition/provider`. Off by default.
+ */
+export const ProviderServerSettings = z.object({
+  /** Whether peer Squirmy instances may query and fetch music from this server. */
+  enabled: z.boolean().default(false),
+  /** Also serve cached files fetched by this server's own acquisition providers (`_Fetched/`). */
+  includeCachedFiles: z.boolean().default(true),
+  /** Forward missing track requests to this server's own enabled acquisition providers. */
+  passthroughEnabled: z.boolean().default(false),
+  /** Maximum seconds to wait for an upstream provider to deliver a passthrough track. */
+  passthroughTimeoutSeconds: z.number().int().min(10).max(600).default(60),
+  /** Maximum chained Squirmy hops allowed when forwarding passthrough requests. */
+  passthroughMaxHops: z.number().int().min(1).max(3).default(1),
+  /** Maximum concurrent acquire jobs accepted from downstream peers. */
+  maxConcurrent: z.number().int().min(1).max(32).default(4),
+  /** Allow delivering files to RFC1918 LAN / Docker private addresses. */
+  allowPrivateDelivery: z.boolean().default(false),
+  /** Base URL downstream instances configure as a provider, derived from PUBLIC_URL. Read only. */
+  providerUrl: z.string().nullable().default(null),
+})
+export type ProviderServerSettings = z.infer<typeof ProviderServerSettings>
+
+/** `PATCH /admin/acquisition/server`. Keys left out keep their value. */
+export const UpdateProviderServerSettings = z.object({
+  enabled: z.boolean(),
+  includeCachedFiles: z.boolean(),
+  passthroughEnabled: z.boolean(),
+  passthroughTimeoutSeconds: z.number().int().min(10).max(600),
+  passthroughMaxHops: z.number().int().min(1).max(3),
+  maxConcurrent: z.number().int().min(1).max(32),
+  allowPrivateDelivery: z.boolean(),
+}).partial()
+export type UpdateProviderServerSettings = z.infer<typeof UpdateProviderServerSettings>
+
+/** Named shared secret authorizing a peer Squirmy instance to use this server as a provider. */
+export const ProviderPeerKey = z.object({
+  id: Id,
+  name: z.string(),
+  createdAt: IsoDateTime,
+  lastUsedAt: IsoDateTime.nullable(),
+  /** Returned once, on creation. */
+  secret: z.string().optional(),
+})
+export type ProviderPeerKey = z.infer<typeof ProviderPeerKey>
+
+/** `GET /admin/acquisition/server/keys`: every peer key, with `nextCursor: null`. */
+export const ProviderPeerKeyList = page(ProviderPeerKey)
+export type ProviderPeerKeyList = z.infer<typeof ProviderPeerKeyList>
+
+/** `POST /admin/acquisition/server/keys`. */
+export const CreateProviderPeerKeyRequest = z.object({
+  name: z.string().trim().min(1).max(80),
+})
+export type CreateProviderPeerKeyRequest = z.infer<typeof CreateProviderPeerKeyRequest>

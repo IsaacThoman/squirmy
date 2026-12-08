@@ -1,92 +1,1242 @@
-diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.h b/node_modules/react-native-screens/ios/RNSScreenStack.h
-index 9ae11c3..c5b8d21 100644
---- a/node_modules/react-native-screens/ios/RNSScreenStack.h
-+++ b/node_modules/react-native-screens/ios/RNSScreenStack.h
-@@ -45,6 +45,8 @@ NS_ASSUME_NONNULL_BEGIN
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
+index 6f935c1..b535fb9 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
+@@ -386,6 +386,8 @@ open class ScreenContainer(
+         needsUpdate = false
+         onUpdate()
+         notifyContainerUpdate()
++        // Squirmy: which stack takes the system back gesture may have changed.
++        com.swmansion.rnscreens.stack.ScreenStackPredictiveBack.refreshAll()
+     }
  
- @property (nonatomic, strong, readonly, nullable) UIColor *nativeContainerBackgroundColor;
+     open fun onUpdate() {
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
+index 2372cac..572f415 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
+@@ -11,6 +11,8 @@ import com.swmansion.rnscreens.bottomsheet.requiresEnterTransitionPostponing
+ import com.swmansion.rnscreens.bottomsheet.sheetShouldUseDimmingView
+ import com.swmansion.rnscreens.bottomsheet.usesFormSheetPresentation
+ import com.swmansion.rnscreens.events.StackFinishTransitioningEvent
++import com.swmansion.rnscreens.stack.ScreenStackPredictiveBack
++import com.swmansion.rnscreens.stack.ScreenStackZoom
+ import com.swmansion.rnscreens.stack.views.ChildrenDrawingOrderStrategy
+ import com.swmansion.rnscreens.stack.views.ReverseFromIndex
+ import com.swmansion.rnscreens.stack.views.ReverseOrder
+@@ -36,6 +38,43 @@ class ScreenStack(
  
-+@property (nonatomic, readonly) BOOL zoomPullDownDismissAllowed;
+     var goingForward = false
+ 
++    // Squirmy: the system back gesture for pushed screens (see ScreenStackPredictiveBack).
++    internal val predictiveBack = ScreenStackPredictiveBack(this)
 +
- @end
++    internal val topWrapper: ScreenStackFragmentWrapper?
++        get() = topScreenWrapper
++
++    internal fun isDismissed(wrapper: ScreenStackFragmentWrapper): Boolean = dismissedWrappers.contains(wrapper)
++
++    internal fun visibleWrappers(): List<ScreenStackFragmentWrapper> =
++        screenWrappers
++            .filter { !dismissedWrappers.contains(it) && it.screen.activityState !== Screen.ActivityState.INACTIVE }
++            .map { it as ScreenStackFragmentWrapper }
++
++    /** Attaches the screen beneath the top one while a back gesture reveals it. */
++    internal fun attachForPredictiveBack(wrapper: ScreenStackFragmentWrapper) {
++        if (wrapper.fragment.isAdded) return
++        createTransaction().add(id, wrapper.fragment).commitNowAllowingStateLoss()
++    }
++
++    /** Detaches it again once a cancelled gesture has settled, unless it is shown by then. */
++    internal fun detachAfterPredictiveBack(wrapper: ScreenStackFragmentWrapper) {
++        if (wrapper === topScreenWrapper || !wrapper.fragment.isAdded || !screenWrappers.contains(wrapper)) return
++        createTransaction().remove(wrapper.fragment).commitNowAllowingStateLoss()
++        // Lets the usual update attach anything that should be visible after all.
++        performUpdatesNow()
++    }
++
++    override fun onAttachedToWindow() {
++        super.onAttachedToWindow()
++        predictiveBack.onAttachedToWindow()
++    }
++
++    override fun onDetachedFromWindow() {
++        predictiveBack.onDetachedFromWindow()
++        super.onDetachedFromWindow()
++    }
++
+     /**
+      * Marks given fragment as to-be-dismissed and performs updates on container
+      *
+@@ -151,6 +190,7 @@ class ScreenStack(
+         super.hasScreen(screenFragmentWrapper) && !dismissedWrappers.contains(screenFragmentWrapper)
  
- #if defined(__cplusplus)
+     override fun onUpdate() {
++        predictiveBack.onStackUpdate()
+         // When going back from a nested stack with a single screen on it, we may hit an edge case
+         // when all screens are dismissed and no screen is to be displayed on top. We need to gracefully
+         // handle the case of newTop being NULL, which happens in several places below
+@@ -217,6 +257,17 @@ class ScreenStack(
+ 
+         goingForward = shouldUseOpenAnimation
+ 
++        // Squirmy: a page opened from a tile grows out of it and goes back into it (ScreenStackZoom).
++        ScreenStackZoom.clearPlans(screenWrappers.map { it.fragment })
++        val previousTop = topScreenWrapper
++        if (stackAnimation === StackAnimation.DEFAULT && newTop is ScreenStackFragmentWrapper && previousTop != null && topScreenWillChange) {
++            if (shouldUseOpenAnimation && !newTopAlreadyInStack && screenWrappers.contains(previousTop)) {
++                ScreenStackZoom.planPush(newTop, previousTop)
++            } else if (!shouldUseOpenAnimation && newTopAlreadyInStack) {
++                ScreenStackZoom.planPop(previousTop, newTop)
++            }
++        }
++
+         if (shouldUseOpenAnimation &&
+             newTop != null &&
+             needsDrawReordering(newTop, stackAnimation) &&
+@@ -275,6 +326,8 @@ class ScreenStack(
+                 .asSequence()
+                 .takeWhile { it !== visibleBottom }
+                 .filter { (it !== newTop && !dismissedWrappers.contains(it)) || it.screen.activityState === Screen.ActivityState.INACTIVE }
++                // Squirmy: keep the screen a back gesture is revealing.
++                .filter { !predictiveBack.keepsAttached(it as ScreenStackFragmentWrapper) }
+                 .forEach { wrapper -> transaction.remove(wrapper.fragment) }
+ 
+             // attach screens that just became visible
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt
+index 10b64cf..74bc8e3 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStackFragment.kt
+@@ -352,6 +352,8 @@ class ScreenStackFragment :
+         enter: Boolean,
+         nextAnim: Int,
+     ): Animation? {
++        // Squirmy: a page growing out of its tile, or going back into it (ScreenStackZoom).
++        com.swmansion.rnscreens.stack.ScreenStackZoom.animationFor(this, enter)?.let { return it }
+         // Ensure onCreateAnimator is called
+         return null
+     }
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
+new file mode 100644
+index 0000000..390e360
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
+@@ -0,0 +1,461 @@
++package com.swmansion.rnscreens.stack
++
++import android.animation.Animator
++import android.animation.AnimatorListenerAdapter
++import android.animation.ValueAnimator
++import android.content.Context
++import android.content.ContextWrapper
++import android.graphics.Color
++import android.graphics.Outline
++import android.graphics.drawable.ColorDrawable
++import android.os.Build
++import android.view.RoundedCorner
++import android.view.View
++import android.view.ViewOutlineProvider
++import android.view.ViewParent
++import androidx.activity.BackEventCompat
++import androidx.activity.ComponentActivity
++import androidx.activity.OnBackPressedCallback
++import androidx.core.view.animation.PathInterpolatorCompat
++import com.facebook.react.bridge.ReactContext
++import com.google.android.material.bottomsheet.BottomSheetBehavior
++import com.swmansion.rnscreens.Screen
++import com.swmansion.rnscreens.ScreenFragment
++import com.swmansion.rnscreens.ScreenStack
++import com.swmansion.rnscreens.ScreenStackFragmentWrapper
++import com.swmansion.rnscreens.bottomsheet.usesFormSheetPresentation
++import java.lang.ref.WeakReference
++import kotlin.math.abs
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.sign
++
++/**
++ * Squirmy: Android's predictive back for pushed stack screens.
++ *
++ * While the stack can pop its top screen, it takes the system back gesture ahead of React Native's
++ * own back handling. As the finger moves, the screen beneath is attached again and the top one
++ * shrinks towards the swipe edge with rounded corners, as Android's cross-activity animation and
++ * Material's predictive back for full-screen surfaces do. Releasing past the threshold dismisses
++ * the top screen natively (JS hears it as a native dismissal, as with a header back button), and
++ * its pop animation continues from where the finger left it; letting go settles it back.
++ *
++ * Only the stack whose screens are in front takes the gesture: every ancestor screen must be the
++ * top of its stack, or the selected one of a tab container. A form sheet on top follows the
++ * gesture as Material's bottom sheet does (it shrinks a little toward its bottom edge) and hides,
++ * which dismisses it. Modals keep React Native's back handling.
++ */
++internal class ScreenStackPredictiveBack(
++    private val stack: ScreenStack,
++) {
++    private var activity: ComponentActivity? = null
++
++    /** The gesture in progress, or null. `forward` gestures go to the next handler on commit. */
++    private var gesture: Gesture? = null
++
++    /** The settle (cancel) or commit animation still running. */
++    private var settle: ValueAnimator? = null
++
++    private class Gesture(
++        val top: ScreenStackFragmentWrapper?,
++        val below: ScreenStackFragmentWrapper?,
++        val leftEdge: Boolean,
++        val startY: Float,
++        /** A form sheet on top: Material's bottom sheet follows the gesture itself. */
++        val sheet: BottomSheetBehavior<Screen>? = null,
++        /** A page opened from a tile that still shows: the gesture previews its way back into it. */
++        val zoom: ScreenStackZoom.Geometry? = null,
++    ) {
++        val forward get() = top == null && sheet == null
++        var progress = 0f
++        var touchY = startY
++
++        /** The zoom's pose (1 open, 0 in the tile) where the gesture has it. */
++        var zoomProgress = 1f
++    }
++
++    private val callback =
++        object : OnBackPressedCallback(false) {
++            override fun handleOnBackStarted(backEvent: BackEventCompat) = start(backEvent)
++
++            override fun handleOnBackProgressed(backEvent: BackEventCompat) = progress(backEvent)
++
++            override fun handleOnBackCancelled() = cancel()
++
++            override fun handleOnBackPressed() = commit()
++        }
++
++    fun onAttachedToWindow() {
++        val activity = findActivity(stack.context) ?: return
++        if (this.activity !== activity) {
++            callback.remove()
++            activity.onBackPressedDispatcher.addCallback(callback)
++            this.activity = activity
++        }
++        stacks.add(WeakReference(stack))
++        refresh()
++    }
++
++    fun onDetachedFromWindow() {
++        finishSettle()
++        gesture?.let { reset(it) }
++        gesture = null
++        callback.isEnabled = false
++        callback.remove()
++        activity = null
++        stacks.removeAll { it.get() == null || it.get() === stack }
++    }
++
++    /** Called after the stack (or any screen container) updates: whether this stack takes back now. */
++    fun refresh() {
++        callback.isEnabled = gesture != null || canPop() || topSheet() != null
++    }
++
++    /** The stack's screens changed under a gesture (JS navigated): drop the gesture's visuals. */
++    fun onStackUpdate() {
++        val current = gesture ?: return
++        if (current.forward) return
++        if (stack.visibleWrappers().lastOrNull() !== current.top) {
++            reset(current)
++            gesture = Gesture(null, null, current.leftEdge, current.startY)
++        }
++    }
++
++    /** Whether the gesture's below screen must stay attached (it is being revealed). */
++    fun keepsAttached(wrapper: ScreenStackFragmentWrapper): Boolean {
++        val current = gesture
++        return (current != null && current.below === wrapper) || revealing === wrapper
++    }
++
++    /** The screen beneath while a cancel settles: it stays attached until the settle ends. */
++    private var revealing: ScreenStackFragmentWrapper? = null
++
++    private fun belowTop(): ScreenStackFragmentWrapper? {
++        val shown = stack.visibleWrappers()
++        if (shown.size < 2 || shown.last() !== stack.topWrapper) return null
++        val below = shown[shown.size - 2]
++        // The screen beneath must cover the stack on its own, as a pushed page or the root does.
++        if (below.isTranslucent()) return null
++        return below
++    }
++
++    /** The top screen's bottom sheet, when the top screen is a form sheet this stack may dismiss. */
++    private fun topSheet(): BottomSheetBehavior<Screen>? {
++        if (!stack.isAttachedToWindow || activity == null) return null
++        val top = stack.topWrapper ?: return null
++        if (stack.isDismissed(top) || !top.screen.usesFormSheetPresentation()) return null
++        return top.screen.sheetBehavior?.takeIf { it.isHideable && isInFront() }
++    }
++
++    private fun canPop(): Boolean {
++        if (!stack.isAttachedToWindow || activity == null) return false
++        val top = stack.topWrapper ?: return false
++        val screen = top.screen
++        // React Navigation sets `gestureEnabled` and `nativeBackButtonDismissalEnabled` false on
++        // Android whatever the options say, so they cannot opt a screen out here. Something open
++        // inside a page takes back ahead of the stack with a callback registered after this one.
++        if (stack.isDismissed(top) || screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        return belowTop() != null && isInFront()
++    }
++
++    private fun isInFront(): Boolean {
++        var parent: ViewParent? = stack.parent
++        while (parent != null) {
++            if (parent is Screen) {
++                val container = parent.container
++                if (container is ScreenStack) {
++                    if (container.topScreen !== parent) return false
++                } else if (parent.activityState != Screen.ActivityState.ON_TOP) {
++                    return false
++                }
++            }
++            parent = parent.parent
++        }
++        return true
++    }
++
++    private fun start(event: BackEventCompat) {
++        finishSettle()
++        gesture?.let { reset(it) }
++        topSheet()?.let { sheet ->
++            gesture = Gesture(null, null, event.swipeEdge == BackEventCompat.EDGE_LEFT, event.touchY, sheet)
++            sheet.startBackProgress(event)
++            return
++        }
++        val top = stack.topWrapper
++        val below = belowTop()
++        if (!canPop() || top == null || below == null || top.fragment.view == null) {
++            gesture = Gesture(null, null, event.swipeEdge == BackEventCompat.EDGE_LEFT, event.touchY)
++            return
++        }
++        stack.attachForPredictiveBack(below)
++        // The screen beneath was attached after the top one: draw the top one above it.
++        top.fragment.view?.bringToFront()
++        val zoom = if (ScreenStackZoom.animationsEnabled()) ScreenStackZoom.geometry(top.screen, below.screen) else null
++        if (zoom == null) below.fragment.view?.foreground = ColorDrawable(Color.BLACK).apply { alpha = 0 }
++        gesture = Gesture(top, below, event.swipeEdge == BackEventCompat.EDGE_LEFT, event.touchY, zoom = zoom)
++        progress(event)
++    }
++
++    private fun progress(event: BackEventCompat) {
++        val current = gesture ?: return
++        current.sheet?.let {
++            it.updateBackProgress(event)
++            return
++        }
++        if (current.forward) return
++        current.progress = event.progress
++        current.touchY = event.touchY
++        apply(current, progressInterpolator.getInterpolation(event.progress))
++    }
++
++    /** Lays out the gesture at eased progress `p` (0 at rest, 1 fully pulled). */
++    private fun apply(
++        current: Gesture,
++        p: Float,
++    ) {
++        val top = current.top?.fragment?.view ?: return
++        val below = current.below?.fragment?.view
++        current.zoom?.let { zoom ->
++            // The page shrinks back towards its tile with the finger, as its pop will finish doing.
++            val at = 1f - ZOOM_REACH * p
++            current.zoomProgress = at
++            ScreenStackZoom.pose(top, zoom, at)
++            below?.let { ScreenStackZoom.scrim(it, at) }
++            return
++        }
++        val density = top.resources.displayMetrics.density
++        val width = top.width.toFloat()
++        val height = top.height.toFloat()
++        val scale = 1f - (1f - MIN_SCALE) * p
++        val gap = MIN_EDGE_GAP_DP * density
++        val reachX = max(0f, (width - width * MIN_SCALE) / 2f - gap)
++        val reachY = min(max(0f, (height - height * MIN_SCALE) / 2f - gap), MAX_SHIFT_Y_DP * density)
++        val dy = current.touchY - current.startY
++        top.pivotX = width / 2f
++        top.pivotY = height / 2f
++        top.scaleX = scale
++        top.scaleY = scale
++        top.translationX = reachX * p * (if (current.leftEdge) 1f else -1f)
++        top.translationY = reachY * min(1f, abs(dy) / (height / 2f)) * sign(dy) * p
++        setCorners(top, cornerRadius(top) * min(1f, p * 4f))
++        if (below != null) {
++            // The page beneath waits where a pop (shared axis X) starts it, and comes forward.
++            below.translationX = -BELOW_OFFSET_DP * density * (1f - p) * (if (current.leftEdge) 1f else -1f)
++            (below.foreground as? ColorDrawable)?.alpha = (255 * SCRIM * (1f - p)).toInt()
++        }
++    }
++
++    private fun cancel() {
++        val current = gesture ?: return
++        gesture = null
++        current.sheet?.let {
++            it.cancelBackProgress()
++            refresh()
++            return
++        }
++        if (current.forward) {
++            refresh()
++            return
++        }
++        revealing = current.below
++        val from = progressInterpolator.getInterpolation(current.progress)
++        settle =
++            ValueAnimator.ofFloat(from, 0f).apply {
++                duration = SETTLE_MS
++                interpolator = emphasizedDecelerate
++                addUpdateListener { apply(current, it.animatedValue as Float) }
++                addListener(
++                    object : AnimatorListenerAdapter() {
++                        override fun onAnimationEnd(animation: Animator) {
++                            settle = null
++                            reset(current)
++                            revealing = null
++                            current.below?.let { stack.detachAfterPredictiveBack(it) }
++                            refresh()
++                        }
++                    },
++                )
++                start()
++            }
++    }
++
++    private fun commit() {
++        val current = gesture
++        gesture = null
++        // Hidden, the sheet dismisses itself (react-native-screens' sheet delegate), and JS hears it.
++        current?.sheet?.let {
++            it.handleBackInvoked()
++            refresh()
++            return
++        }
++        if (current == null) {
++            // Three-button navigation or Android 13 and older: no gesture came first.
++            val sheet = topSheet()
++            if (sheet != null) {
++                sheet.handleBackInvoked()
++            } else if (canPop()) {
++                stack.topWrapper?.dismissFromContainer()
++            } else {
++                forward()
++            }
++            return
++        }
++        if (current.forward) {
++            forward()
++            return
++        }
++        val top = current.top ?: return
++        val below = current.below
++        val belowView = below?.fragment?.view
++        // Below comes forward on its own animation: the pop's transaction only removes the top screen.
++        (below?.fragment as? ScreenFragment)?.let { it.dispatchLifecycleEvent(ScreenFragment.ScreenLifecycleEvent.WILL_APPEAR, it) }
++        // Dismisses natively: the stack removes the top screen at once, running its pop animation from
++        // its current pose, and tells JS, as a header back button does.
++        val zoom = current.zoom
++        if (zoom != null) {
++            // The pop goes on into the tile from where the finger let go, as the view's own animation.
++            // The stack pops on its next update, so the page keeps the gesture's pose until then.
++            ScreenStackZoom.letGo(top.fragment, zoom, current.zoomProgress)
++            top.dismissFromContainer()
++        } else {
++            top.dismissFromContainer()
++        }
++        if (belowView != null) {
++            val startX = belowView.translationX
++            // A page going back into its tile leaves the scrim beneath it to its own animation (ScreenStackZoom).
++            val ownScrim = zoom == null
++            val startScrim = if (ownScrim) (belowView.foreground as? ColorDrawable)?.alpha ?: 0 else 0
++            settle =
++                ValueAnimator.ofFloat(1f, 0f).apply {
++                    duration = COMMIT_MS
++                    interpolator = emphasized
++                    addUpdateListener {
++                        val rest = it.animatedValue as Float
++                        belowView.translationX = startX * rest
++                        if (ownScrim) (belowView.foreground as? ColorDrawable)?.alpha = (startScrim * rest).toInt()
++                    }
++                    addListener(
++                        object : AnimatorListenerAdapter() {
++                            override fun onAnimationEnd(animation: Animator) {
++                                settle = null
++                                belowView.translationX = 0f
++                                if (ownScrim) belowView.foreground = null else ScreenStackZoom.clearScrimUnlessCarried(belowView)
++                                (below.fragment as? ScreenFragment)?.let {
++                                    it.dispatchLifecycleEvent(ScreenFragment.ScreenLifecycleEvent.DID_APPEAR, it)
++                                }
++                                refresh()
++                            }
++                        },
++                    )
++                    start()
++                }
++        }
++        refresh()
++    }
++
++    /** Hands a back this stack does not take to the next handler (React Native's). */
++    private fun forward() {
++        val dispatcher = activity?.onBackPressedDispatcher ?: return
++        callback.isEnabled = false
++        dispatcher.onBackPressed()
++        refresh()
++    }
++
++    private fun finishSettle() {
++        settle?.end()
++        settle = null
++    }
++
++    private fun reset(current: Gesture) {
++        if (current.zoom != null) {
++            current.top?.fragment?.view?.let { ScreenStackZoom.clearPose(it) }
++            current.below?.fragment?.view?.let { ScreenStackZoom.reset(it) }
++            return
++        }
++        current.top?.fragment?.view?.let { view ->
++            view.scaleX = 1f
++            view.scaleY = 1f
++            view.translationX = 0f
++            view.translationY = 0f
++            setCorners(view, 0f)
++        }
++        current.below?.fragment?.view?.let { view ->
++            view.translationX = 0f
++            view.foreground = null
++        }
++    }
++
++    private fun setCorners(
++        view: View,
++        radius: Float,
++    ) {
++        if (radius <= 0f) {
++            if (view.outlineProvider is CornersOutline) {
++                view.clipToOutline = false
++                view.outlineProvider = ViewOutlineProvider.BACKGROUND
++            }
++            return
++        }
++        val outline = view.outlineProvider as? CornersOutline ?: CornersOutline().also { view.outlineProvider = it }
++        if (outline.radius != radius) {
++            outline.radius = radius
++            view.invalidateOutline()
++        }
++        view.clipToOutline = true
++    }
++
++    private class CornersOutline : ViewOutlineProvider() {
++        var radius = 0f
++
++        override fun getOutline(
++            view: View,
++            outline: Outline,
++        ) {
++            outline.setRoundRect(0, 0, view.width, view.height, radius)
++        }
++    }
++
++    /** The display's own corner radius where Android reports it, as the system animation uses. */
++    private fun cornerRadius(view: View): Float {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            val corner = view.rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
++            if (corner != null && corner.radius > 0) return corner.radius.toFloat()
++        }
++        return FALLBACK_CORNER_DP * view.resources.displayMetrics.density
++    }
++
++    companion object {
++        private const val MIN_SCALE = 0.9f
++        private const val MIN_EDGE_GAP_DP = 8f
++        private const val MAX_SHIFT_Y_DP = 24f
++        private const val FALLBACK_CORNER_DP = 28f
++        private const val BELOW_OFFSET_DP = 30f
++        private const val SCRIM = 0.12f
++        private const val SETTLE_MS = 300L
++        private const val COMMIT_MS = 400L
++
++        /** How far towards its tile the gesture carries a zoomed page (0 to 1 of the way). */
++        private const val ZOOM_REACH = 0.35f
++
++        // Material's predictive back progress curve, and the emphasized easing curves.
++        private val progressInterpolator = PathInterpolatorCompat.create(0.1f, 0.1f, 0f, 1f)
++        private val emphasized = PathInterpolatorCompat.create(0.2f, 0f, 0f, 1f)
++        private val emphasizedDecelerate = PathInterpolatorCompat.create(0.05f, 0.7f, 0.1f, 1f)
++
++        private val stacks = mutableListOf<WeakReference<ScreenStack>>()
++
++        /** Any container changed: which stack takes back may have changed with it. */
++        fun refreshAll() {
++            stacks.removeAll { it.get() == null }
++            stacks.toList().forEach { it.get()?.predictiveBack?.refresh() }
++        }
++
++        private fun findActivity(context: Context?): ComponentActivity? {
++            var current = context
++            if (current is ReactContext) current = current.currentActivity ?: current
++            while (current is ContextWrapper && current !is ComponentActivity) current = current.baseContext
++            return current as? ComponentActivity
++        }
++    }
++}
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
+new file mode 100644
+index 0000000..0a996e1
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
+@@ -0,0 +1,443 @@
++package com.swmansion.rnscreens.stack
++
++import android.animation.ValueAnimator
++import android.graphics.Color
++import android.graphics.Outline
++import android.graphics.RectF
++import android.graphics.drawable.ColorDrawable
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewOutlineProvider
++import android.view.animation.Animation
++import android.view.animation.LinearInterpolator
++import android.view.animation.Transformation
++import androidx.core.view.animation.PathInterpolatorCompat
++import androidx.fragment.app.Fragment
++import com.facebook.react.R
++import com.swmansion.rnscreens.Screen
++import com.swmansion.rnscreens.ScreenStackFragmentWrapper
++import java.lang.ref.WeakReference
++import java.util.WeakHashMap
++import kotlin.math.max
++import kotlin.math.min
++
++/**
++ * Squirmy: Material's container transform between a tile and the page it opens.
++ *
++ * JavaScript marks the views with React Native `nativeID`s. A tile's cover is the source,
++ * `squirmy.zoom|<corner radius, dp>|<key>`; the page the tile opens wraps itself in
++ * `squirmy.zoom-page|<key>`, and the view its cover lands on (the header's cover, an artist's
++ * picture) is `squirmy.zoom-target|<key>`. When a push puts such a page over the page that shows
++ * its source, the page grows out of the source: its target is laid over the tile's cover at first,
++ * clipped to it with the tile's corners, and the clip and the scale open out to the full page on
++ * Material's emphasized curve. A pop runs it backwards, into the tile, and the back gesture
++ * previews it (see ScreenStackPredictiveBack). Where the target has scrolled away, the page's top
++ * fits the source's width instead (Material's fit-width container transform).
++ *
++ * Without a source that still shows (gone, scrolled off, behind something), or with animations
++ * off (the system's remove animations, which is also React Native's reduce motion), the stack
++ * keeps its shared axis. Everything runs as the fragments' own view animations, on the UI thread,
++ * so the stack's transition events and the removal of the page beneath are as with any push.
++ */
++internal object ScreenStackZoom {
++    private const val SOURCE = "squirmy.zoom|"
++    private const val PAGE = "squirmy.zoom-page|"
++    private const val TARGET = "squirmy.zoom-target|"
++
++    /** Opening and closing, as Material's container transform (motionDurationLong1/Medium4). */
++    const val OPEN_MS = 450L
++    const val CLOSE_MS = 400L
++
++    /** The scrim over the page beneath while the page above covers it. */
++    const val SCRIM = 0.16f
++
++    /** How much of the source must show for the page to grow out of it (or go back into it). */
++    private const val MIN_VISIBLE = 0.5f
++
++    private val emphasized = PathInterpolatorCompat.create(0.2f, 0f, 0f, 1f)
++
++    /** Where the page comes from and goes to, in the stack's coordinates (both pages fill the stack). */
++    class Geometry(
++        /** The source's frame, and its corner radius in pixels. */
++        val source: RectF,
++        val sourceRadius: Float,
++        /** The frame in the page that is laid over the source. */
++        target: RectF,
++        val width: Float,
++        val height: Float,
++        /** Finds the target again once the page is laid out (a page being pushed is not yet). */
++        private var relocate: (() -> RectF?)? = null,
++    ) {
++        /** The page's scale at the source, filling it (the target may be another shape than the source). */
++        var startScale = 1f
++            private set
++        var startX = 0f
++            private set
++        var startY = 0f
++            private set
++
++        init {
++            aim(target)
++        }
++
++        private fun aim(target: RectF) {
++            startScale = max(source.width() / target.width(), source.height() / target.height())
++            startX = source.centerX() - startScale * target.centerX()
++            startY = source.centerY() - startScale * target.centerY()
++        }
++
++        /** Takes the target where the laid-out page has it, once, as the animation starts. */
++        fun settle() {
++            val find = relocate ?: return
++            relocate = null
++            find()?.let { aim(it) }
++        }
++
++        /** The page at `p` (0 on the source, 1 full screen): scale about the top left, then offset. */
++        fun scale(p: Float) = startScale + (1f - startScale) * p
++
++        fun offsetX(p: Float) = startX * (1f - p)
++
++        fun offsetY(p: Float) = startY * (1f - p)
++
++        /** The clip at `p`, in the page's own coordinates: the source mapped into the page, opening to all of it. */
++        fun clip(
++            p: Float,
++            out: RectF,
++        ) {
++            val left = (source.left - startX) / startScale
++            val top = (source.top - startY) / startScale
++            val right = (source.right - startX) / startScale
++            val bottom = (source.bottom - startY) / startScale
++            out.set(left * (1f - p), top * (1f - p), right + (width - right) * p, bottom + (height - bottom) * p)
++        }
++
++        /** The clip's corner radius at `p`, in the page's coordinates: the tile's on screen, straightening as it opens. */
++        fun radius(p: Float) = sourceRadius * (1f - p) / scale(p)
++
++        /** The page shows over the tile from its first moves, and fades into it on its last. */
++        fun alpha(p: Float) = min(1f, p / 0.12f)
++    }
++
++    private enum class Role { PAGE, BELOW }
++
++    private class Plan(
++        val geometry: Geometry,
++        val role: Role,
++        val enter: Boolean,
++        val from: Float,
++        val to: Float,
++        val duration: Long,
++        /**
++         * The page beneath when it is on screen already (a back gesture revealed it): the fragment
++         * manager gives it no animation of its own then, so the page's carries its scrim away.
++         */
++        val under: WeakReference<View>? = null,
++    )
++
++    private val plans = WeakHashMap<Fragment, Plan>()
++
++    /** A closing page's view and the page beneath whose scrim its animation carries (see `Plan.under`). */
++    private val carried = WeakHashMap<View, WeakReference<View>>()
++
++    /** Pages a committed back gesture let go of, with their geometry and how open they were. */
++    private val released = WeakHashMap<Fragment, Pair<Geometry, Float>>()
++
++    /** A back gesture let go of `page` at `at` (1 open): its pop goes on into the tile from there. */
++    fun letGo(
++        page: Fragment,
++        geometry: Geometry,
++        at: Float,
++    ) {
++        released[page] = geometry to at
++    }
++
++    fun animationsEnabled() = ValueAnimator.areAnimatorsEnabled()
++
++    /**
++     * Plans a push of `top` over `below`. Returns whether it zooms: the fragments' animations
++     * (`animationFor`) then replace the shared axis.
++     */
++    fun planPush(
++        top: ScreenStackFragmentWrapper,
++        below: ScreenStackFragmentWrapper,
++    ): Boolean {
++        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
++        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        val geometry = geometry(top.screen, below.screen) ?: return false
++        plans[top.fragment] = Plan(geometry, Role.PAGE, enter = true, from = 0f, to = 1f, duration = OPEN_MS)
++        plans[below.fragment] = Plan(geometry, Role.BELOW, enter = false, from = 0f, to = 1f, duration = OPEN_MS)
++        return true
++    }
++
++    /** Plans a pop of `top` back into its tile on `below`, from where a back gesture let go of it if one did. */
++    fun planPop(
++        top: ScreenStackFragmentWrapper,
++        below: ScreenStackFragmentWrapper,
++    ): Boolean {
++        val gesture = released.remove(top.fragment)
++        val planned = planPop(top, below, gesture?.second ?: 1f, gesture?.first)
++        if (!planned) {
++            // Not going back into the tile after all: the page drops the gesture's pose for the
++            // stack's own pop, and the page beneath the scrim the gesture (or a key's back) put on it.
++            if (gesture != null) top.fragment.view?.let { clearPose(it) }
++            below.fragment.view?.let { clearScrim(it) }
++        }
++        return planned
++    }
++
++    private fun planPop(
++        top: ScreenStackFragmentWrapper,
++        below: ScreenStackFragmentWrapper,
++        from: Float,
++        geometry: Geometry?,
++    ): Boolean {
++        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
++        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        val shape = geometry ?: geometry(top.screen, below.screen) ?: return false
++        val duration = max(120L, (CLOSE_MS * from).toLong())
++        val belowView = below.fragment.view
++        if (below.fragment.isAdded && belowView != null) {
++            // A back gesture (Android 16 starts one for the back key too) attached the page beneath
++            // and dimmed it; it gets no animation from this pop, so the page's own clears its scrim.
++            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration, under = WeakReference(belowView))
++        } else {
++            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration)
++            plans[below.fragment] = Plan(shape, Role.BELOW, enter = true, from = from, to = 0f, duration = duration)
++        }
++        return true
++    }
++
++    /** Drops the plans for `fragments` the fragment manager did not ask for (no animation that time). */
++    fun clearPlans(fragments: Collection<Fragment>) {
++        plans.keys.removeAll(fragments.toSet())
++    }
++
++    /** The animation for `fragment` in the transaction being run, if it zooms. */
++    fun animationFor(
++        fragment: Fragment,
++        enter: Boolean,
++    ): Animation? {
++        val plan = plans[fragment]?.takeIf { it.enter == enter } ?: return null
++        plans.remove(fragment)
++        val view = fragment.view ?: return null
++        // Going back, the animation takes over from a back gesture's pose (set through the view's
++        // properties) in the same frame.
++        if (plan.role == Role.PAGE && !plan.enter && view.scaleX != 1f) clearPose(view)
++        plan.under?.let { carried[view] = it }
++        return ZoomAnimation(view, plan)
++    }
++
++    /** A view animation ended or was cut short: leave nothing of the zoom on the view. */
++    fun reset(view: View) {
++        carried.remove(view)?.get()?.let { clearScrim(it) }
++        clearClip(view)
++        clearScrim(view)
++    }
++
++    /**
++     * A back gesture let go over `view` (the page beneath) and its pop has had time to run: if no
++     * closing page's animation carries its scrim (the stack did not pop into the tile), clear it.
++     */
++    fun clearScrimUnlessCarried(view: View) {
++        if (carried.values.none { it.get() === view }) clearScrim(view)
++    }
++
++    private fun clearScrim(view: View) {
++        if (view.foreground is ScrimDrawable) view.foreground = null
++    }
++
++    /**
++     * The geometry of `page` growing out of its source on `below`, or null when it should not:
++     * the page is not a zoom page, or the source is gone, hidden or mostly off screen.
++     */
++    fun geometry(
++        page: Screen,
++        below: Screen,
++    ): Geometry? {
++        // Both pages fill the stack; a page being pushed is not attached yet, so take the page beneath's size.
++        val width = (if (page.width > 0) page.width else below.width).toFloat()
++        val height = (if (page.height > 0) page.height else below.height).toFloat()
++        if (width <= 0f || height <= 0f) return null
++        val key = find(page) { it.startsWith(PAGE) }?.let { nativeId(it)?.removePrefix(PAGE) } ?: return null
++        val sourceView = find(below) { it.startsWith(SOURCE) && it.endsWith("|$key") } ?: return null
++        val radiusDp = nativeId(sourceView)!!.removePrefix(SOURCE).substringBefore('|').toFloatOrNull() ?: 0f
++        val source = frameIn(sourceView, below) ?: return null
++        if (source.width() < 1f || source.height() < 1f || opacityIn(sourceView, below) < 0.5f) return null
++        val shown = RectF(source)
++        if (!shown.intersect(0f, 0f, width, height)) return null
++        if (shown.width() * shown.height() < MIN_VISIBLE * source.width() * source.height()) return null
++        val density = page.resources.displayMetrics.density
++        // The target while it shows at rest on the page; scrolled away or faded, the page's top fits the source's width.
++        val target = {
++            find(page) { it == "$TARGET$key" }
++                ?.takeIf { opacityIn(it, page) > 0.9f }
++                ?.let { frameIn(it, page) }
++                ?.takeIf { it.width() >= 1f && it.height() >= 1f && it.top >= 0f && it.bottom <= height }
++        }
++        val fit = RectF(0f, 0f, width, width * source.height() / source.width())
++        return Geometry(source, radiusDp * density, target() ?: fit, width, height, target)
++    }
++
++    /** Applies the page's pose at `p` through the view's own properties (for the back gesture). */
++    fun pose(
++        view: View,
++        geometry: Geometry,
++        p: Float,
++    ) {
++        val scale = geometry.scale(p)
++        view.pivotX = 0f
++        view.pivotY = 0f
++        view.scaleX = scale
++        view.scaleY = scale
++        view.translationX = geometry.offsetX(p)
++        view.translationY = geometry.offsetY(p)
++        view.alpha = geometry.alpha(p)
++        clip(view, geometry, p)
++    }
++
++    /** Takes the gesture's pose off the view, once an animation has taken over or the gesture is over. */
++    fun clearPose(view: View) {
++        view.scaleX = 1f
++        view.scaleY = 1f
++        view.translationX = 0f
++        view.translationY = 0f
++        view.alpha = 1f
++        clearClip(view)
++    }
++
++    /** The scrim over the page beneath at `p`. */
++    fun scrim(
++        view: View,
++        p: Float,
++    ) {
++        val drawable = view.foreground as? ScrimDrawable ?: ScrimDrawable().also { view.foreground = it }
++        drawable.alpha = (255 * SCRIM * p).toInt()
++    }
++
++    private fun clip(
++        view: View,
++        geometry: Geometry,
++        p: Float,
++    ) {
++        val outline = view.outlineProvider as? ZoomOutline ?: ZoomOutline().also { view.outlineProvider = it }
++        geometry.clip(p, outline.rect)
++        outline.radius = geometry.radius(p)
++        view.invalidateOutline()
++        view.clipToOutline = true
++    }
++
++    private fun clearClip(view: View) {
++        if (view.outlineProvider !is ZoomOutline) return
++        view.clipToOutline = false
++        view.outlineProvider = ViewOutlineProvider.BACKGROUND
++    }
++
++    /** The page in flight, or the page beneath holding still under a scrim, on the view animation clock. */
++    private class ZoomAnimation(
++        private val view: View,
++        private val plan: Plan,
++    ) : Animation() {
++        init {
++            duration = plan.duration
++            interpolator = LinearInterpolator()
++            // Holds the last pose until the fragment manager removes the view, so a page going back
++            // into its tile is never drawn whole for a frame.
++            fillAfter = true
++            isFillEnabled = true
++        }
++
++        override fun applyTransformation(
++            interpolatedTime: Float,
++            t: Transformation,
++        ) {
++            val p = plan.from + (plan.to - plan.from) * emphasized.getInterpolation(interpolatedTime)
++            val geometry = plan.geometry
++            if (plan.role == Role.PAGE) geometry.settle()
++            when (plan.role) {
++                Role.PAGE -> {
++                    val scale = geometry.scale(p)
++                    t.matrix.setScale(scale, scale)
++                    t.matrix.postTranslate(geometry.offsetX(p), geometry.offsetY(p))
++                    t.alpha = geometry.alpha(p)
++                    if (p >= 1f) clearClip(view) else clip(view, geometry, p)
++                    plan.under?.get()?.let { if (p <= 0f) clearScrim(it) else scrim(it, p) }
++                }
++                Role.BELOW -> {
++                    if (p <= 0f && plan.enter) {
++                        clearScrim(view)
++                    } else {
++                        scrim(view, p)
++                    }
++                }
++            }
++        }
++    }
++
++    private class ZoomOutline : ViewOutlineProvider() {
++        val rect = RectF()
++        var radius = 0f
++
++        override fun getOutline(
++            view: View,
++            outline: Outline,
++        ) {
++            outline.setRoundRect(
++                rect.left.toInt(),
++                rect.top.toInt(),
++                rect.right.toInt(),
++                rect.bottom.toInt(),
++                max(0f, radius),
++            )
++        }
++    }
++
++    /** A black foreground whose alpha is the scrim, told apart from a view's own foreground. */
++    private class ScrimDrawable : ColorDrawable(Color.BLACK)
++
++    private fun nativeId(view: View) = view.getTag(R.id.view_tag_native_id) as? String
++
++    /** The first view under `root` whose nativeID matches, depth first. */
++    private fun find(
++        root: View,
++        matches: (String) -> Boolean,
++    ): View? {
++        nativeId(root)?.let { if (matches(it)) return root }
++        if (root !is ViewGroup) return null
++        for (index in 0 until root.childCount) {
++            find(root.getChildAt(index), matches)?.let { return it }
++        }
++        return null
++    }
++
++    /** `view`'s frame in `ancestor`'s coordinates, through scrolling and transforms; null if it is not under it or hidden. */
++    private fun frameIn(
++        view: View,
++        ancestor: View,
++    ): RectF? {
++        val rect = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
++        var current: View = view
++        while (current !== ancestor) {
++            if (current.visibility != View.VISIBLE) return null
++            if (!current.matrix.isIdentity) current.matrix.mapRect(rect)
++            val parent = current.parent as? View ?: return null
++            rect.offset((current.left - parent.scrollX).toFloat(), (current.top - parent.scrollY).toFloat())
++            current = parent
++        }
++        return rect
++    }
++
++    /** How opaque `view` draws within `ancestor`. */
++    private fun opacityIn(
++        view: View,
++        ancestor: View,
++    ): Float {
++        var alpha = 1f
++        var current: View? = view
++        while (current != null && current !== ancestor) {
++            alpha *= current.alpha
++            current = current.parent as? View
++        }
++        return alpha
++    }
++}
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt
+index d215687..5309fd9 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/views/ScreensCoordinatorLayout.kt
+@@ -39,6 +39,8 @@ internal class ScreensCoordinatorLayout(
+                     blockFrameworkTransitionFinalization = false
+                     needsTransitionFinalization = true
+                 }
++                // Squirmy: nothing of a container transform stays on the view (ScreenStackZoom).
++                com.swmansion.rnscreens.stack.ScreenStackZoom.reset(this@ScreensCoordinatorLayout)
+                 fragment.onViewAnimationEnd()
+                 needsTransitionFinalization = false
+             }
+@@ -94,6 +96,8 @@ internal class ScreensCoordinatorLayout(
+         // doesn't detach the view that the should be kept alive after navigating back.
+         blockFrameworkTransitionFinalization = false
+         needsTransitionFinalization = false
++        // Squirmy: an aborted container transform leaves no clip or scrim (ScreenStackZoom).
++        com.swmansion.rnscreens.stack.ScreenStackZoom.reset(this)
+ 
+         super.clearAnimation()
+     }
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt
+index c80aff1..a4bb6ad 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/utils/FragmentTransactionKt.kt
+@@ -10,10 +10,11 @@ internal fun FragmentTransaction.setTweenAnimations(
+ ) {
+     if (shouldUseOpenAnimation) {
+         when (stackAnimation) {
++            // Squirmy: Material's shared axis X in place of the platform's activity transition.
+             StackAnimation.DEFAULT ->
+                 this.setCustomAnimations(
+-                    R.anim.rns_default_enter_in,
+-                    R.anim.rns_default_enter_out,
++                    R.anim.rns_shared_axis_x_enter_in,
++                    R.anim.rns_shared_axis_x_enter_out,
+                 )
+ 
+             StackAnimation.NONE ->
+@@ -59,8 +60,8 @@ internal fun FragmentTransaction.setTweenAnimations(
+         when (stackAnimation) {
+             StackAnimation.DEFAULT ->
+                 this.setCustomAnimations(
+-                    R.anim.rns_default_exit_in,
+-                    R.anim.rns_default_exit_out,
++                    R.anim.rns_shared_axis_x_exit_in,
++                    R.anim.rns_shared_axis_x_exit_out,
+                 )
+ 
+             StackAnimation.NONE ->
+diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_emphasized_interpolator.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_emphasized_interpolator.xml
+new file mode 100644
+index 0000000..3640a57
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_emphasized_interpolator.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Squirmy: Material's emphasized easing (motion.easing.emphasized in src/material/tokens.ts). -->
++<pathInterpolator xmlns:android="http://schemas.android.com/apk/res/android"
++    android:controlX1="0.2"
++    android:controlY1="0"
++    android:controlX2="0"
++    android:controlY2="1" />
+diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_in.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_in.xml
+new file mode 100644
+index 0000000..ee2a3f5
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_in.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
++<set xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shareInterpolator="false">
++    <alpha
++        android:fromAlpha="0"
++        android:toAlpha="1"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@android:interpolator/linear"
++        android:startOffset="50"
++        android:duration="250" />
++    <translate
++        android:fromXDelta="30dp"
++        android:toXDelta="0"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@anim/rns_emphasized_interpolator"
++        android:duration="400" />
++</set>
+diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_out.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_out.xml
+new file mode 100644
+index 0000000..e504464
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_enter_out.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
++<set xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shareInterpolator="false">
++    <alpha
++        android:fromAlpha="1"
++        android:toAlpha="0"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@android:interpolator/linear"
++        android:startOffset="0"
++        android:duration="150" />
++    <translate
++        android:fromXDelta="0"
++        android:toXDelta="-30dp"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@anim/rns_emphasized_interpolator"
++        android:duration="400" />
++</set>
+diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_in.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_in.xml
+new file mode 100644
+index 0000000..27c099e
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_in.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
++<set xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shareInterpolator="false">
++    <alpha
++        android:fromAlpha="0"
++        android:toAlpha="1"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@android:interpolator/linear"
++        android:startOffset="50"
++        android:duration="250" />
++    <translate
++        android:fromXDelta="-30dp"
++        android:toXDelta="0"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@anim/rns_emphasized_interpolator"
++        android:duration="400" />
++</set>
+diff --git a/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_out.xml b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_out.xml
+new file mode 100644
+index 0000000..880ea04
+--- /dev/null
++++ b/node_modules/react-native-screens/android/src/main/res/base/anim/rns_shared_axis_x_exit_out.xml
+@@ -0,0 +1,26 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Squirmy: Material's shared axis X (MaterialSharedAxis.X): 30 dp of travel on the emphasized
++     curve over 400 ms (motion.duration.medium4). The outgoing page fades out over the first 150 ms
++     and the incoming one fades in from 50 ms to 300 ms: they overlap, so no frame shows neither
++     page (a strict fade out and then in left a frame of the bare background). A page opened from a
++     tile grows out of it instead (stack/ScreenStackZoom.kt). -->
++<set xmlns:android="http://schemas.android.com/apk/res/android"
++    android:shareInterpolator="false">
++    <alpha
++        android:fromAlpha="1"
++        android:toAlpha="0"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@android:interpolator/linear"
++        android:startOffset="0"
++        android:duration="150" />
++    <translate
++        android:fromXDelta="0"
++        android:toXDelta="30dp"
++        android:fillEnabled="true"
++        android:fillBefore="true"
++        android:fillAfter="true"
++        android:interpolator="@anim/rns_emphasized_interpolator"
++        android:duration="400" />
++</set>
 diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.mm b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-index 5da1196..8f58771 100644
+index 5da1196..12ddbdc 100644
 --- a/node_modules/react-native-screens/ios/RNSScreenStack.mm
 +++ b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-@@ -1,4 +1,5 @@
- #import "RNSScreenStack.h"
-+#import <QuartzCore/QuartzCore.h>
- #import <React/RCTConversions.h>
- #import <React/RCTFabricComponentsPlugins.h>
- #import <React/RCTFabricSurface.h>
-@@ -251,6 +252,14 @@ @interface RNSPanGestureRecognizer : UIPanGestureRecognizer
- 
- @implementation RNSPanGestureRecognizer
- @end
-+
-+// Squirmy: fallback pull-down recognizer for zoomed pages when UIKit's own
-+// _UIContentSwipeDismissGestureRecognizer rejects fast or slightly angled thumb pulls.
-+@interface RNSZoomPullDownGestureRecognizer : UIPanGestureRecognizer
-+@end
-+
-+@implementation RNSZoomPullDownGestureRecognizer
-+@end
- #endif
- 
- @implementation RNSScreenStackView {
-@@ -258,6 +267,17 @@ @implementation RNSScreenStackView {
+@@ -258,6 +258,7 @@ @implementation RNSScreenStackView {
    NSMutableArray<RNSScreenView *> *_reactSubviews;
    BOOL _invalidated;
    BOOL _isFullWidthSwipingWithPanGesture; // used only for content swipe with RNSPanGestureRecognizer
-+  __weak UIViewController *_zoomSwipeScreen;
-+#if !TARGET_OS_TV && !TARGET_OS_VISION
-+  __weak UIViewController *_zoomPullScreen;
-+  __weak UIScrollView *_zoomPullScrollView;
-+  __weak UIScrollView *_zoomPullTrackedScrollView;
-+  NSTimer *_zoomPullDecelTimer;
-+  CFTimeInterval _zoomPullReturnedToTopAt;
-+  BOOL _zoomPullScrollReturning;
-+  BOOL _zoomPullEligible;
-+  BOOL _zoomPullPopped;
-+#endif
++  BOOL _isPullDownDismissing;
    RNSPercentDrivenInteractiveTransition *_interactionController;
    __weak RNSScreenStackManager *_manager;
    BOOL _updateScheduled;
-@@ -292,6 +312,7 @@ - (void)initCommonProps
-   _controller.delegate = self;
-   _nativeContainerBackgroundColor = nil;
- #if !TARGET_OS_TV && !TARGET_OS_VISION
-+  _zoomPullEligible = YES;
-   [self setupGestureHandlers];
- #endif
-   // we have to initialize viewControllers with a non empty array for
-@@ -301,6 +322,23 @@ - (void)initCommonProps
-   [_controller setViewControllers:@[ [UIViewController new] ]];
- }
- 
-+#if !TARGET_OS_TV && !TARGET_OS_VISION
-+- (void)dealloc
-+{
-+  [_zoomPullDecelTimer invalidate];
-+  _zoomPullDecelTimer = nil;
-+}
-+#endif
-+
-+- (BOOL)zoomPullDownDismissAllowed
-+{
-+#if !TARGET_OS_TV && !TARGET_OS_VISION
-+  return _zoomPullEligible;
-+#else
-+  return YES;
-+#endif
-+}
-+
- #pragma mark - helper methods
- 
- - (BOOL)shouldCancelDismissFromView:(RNSScreenView *)fromView toView:(RNSScreenView *)toView
-@@ -662,6 +700,30 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -662,6 +663,30 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
    finish();
  }
  
@@ -117,7 +1267,7 @@ index 5da1196..8f58771 100644
  - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
  {
    // when there is no change we return immediately
-@@ -681,6 +743,10 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -681,6 +706,10 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    // making any updated when transition is ongoing and schedule updates for when the transition
    // is complete.
    if (_controller.transitionCoordinator != nil) {
@@ -128,14 +1278,20 @@ index 5da1196..8f58771 100644
      if (!_updateScheduled) {
        _updateScheduled = YES;
        __weak RNSScreenStackView *weakSelf = self;
-@@ -884,20 +950,19 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
-   return YES;
+@@ -854,7 +883,9 @@ - (void)layoutSubviews
+       // otherwise the screen will be just popped immediately due to no animation
+       ((operation == UINavigationControllerOperationPop && shouldCancelDismiss) || _isFullWidthSwipingWithPanGesture ||
+        [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation] || _customAnimation)) {
+-    return [[RNSScreenStackAnimator alloc] initWithOperation:operation];
++    RNSScreenStackAnimator *animator = [[RNSScreenStackAnimator alloc] initWithOperation:operation];
++    animator.isPullDown = _isFullWidthSwipingWithPanGesture && _isPullDownDismissing;
++    return animator;
+   }
+   return nil;
+ }
+@@ -885,23 +916,34 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
  #else
  
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    return _zoomPullEligible && [self isZoomPullDown:(UIPanGestureRecognizer *)gestureRecognizer];
-+  }
-+
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]]) {
 -    // On iOS < 26, we have a custom full screen swipe recognizer that functions similarily
 -    // to interactiveContentPopGestureRecognizer introduced in iOS 26.
@@ -144,82 +1300,118 @@ index 5da1196..8f58771 100644
 -    // for this one case only.
 -    if (@available(iOS 26, *)) {
 -      if (!customAnimationOnSwipePropSetAndSelectedAnimationIsCustom) {
--        return NO;
--      }
 +    // Squirmy: this recognizer is the full screen back swipe on iOS 26 too (see shouldReceivePressOrTouchEvent).
-+    // It starts only for a swipe toward the back, away from the edge, and not over something that scrolls back.
-+    if (topScreen.swipeDirection != RNSScreenSwipeDirectionVertical &&
-+        ![self isBackSwipe:(UIPanGestureRecognizer *)gestureRecognizer]) {
++    // For non-zoomed pushed pages it handles both a back swipe away from the edge and a pull-down from the top.
++    if (@available(iOS 18, *)) {
++      if (_controller.topViewController.preferredTransition != nil) {
++        _isPullDownDismissing = NO;
++        return NO;
++      }
++    }
++    if (_controller.transitionCoordinator != nil || _controller.viewControllers.count < 2) {
++      _isPullDownDismissing = NO;
 +      return NO;
++    }
++    BOOL isPullDown = NO;
++    if (topScreen.swipeDirection != RNSScreenSwipeDirectionVertical) {
++      BOOL isBack = [self isBackSwipe:(UIPanGestureRecognizer *)gestureRecognizer];
++      isPullDown = !isBack && [self isPullDownSwipe:(UIPanGestureRecognizer *)gestureRecognizer];
++      if (!isBack && !isPullDown) {
+         return NO;
+       }
      }
  
      if ([self isInGestureResponseDistance:gestureRecognizer topScreen:topScreen]) {
 -      _isFullWidthSwipingWithPanGesture = YES;
++      _isPullDownDismissing = isPullDown;
        [self cancelTouchesInParent];
        return YES;
      }
-@@ -967,6 +1032,17 @@ - (void)setupGestureHandlers
-                                                                                     action:@selector(handleSwipe:)];
-   panRecognizer.delegate = self;
-   [self addGestureRecognizer:panRecognizer];
-+
-+  // Squirmy: UIKit's zoom dismissal gesture rejects fast flicks and thumb arcs past ~23 deg off vertical,
-+  // leaving the scroll view to rubber-band instead. This passive pan runs alongside it and pops with the
-+  // zoom transition only when the gesture began settled at the top and UIKit did not take over.
-+  RNSZoomPullDownGestureRecognizer *zoomPullDownRecognizer =
-+      [[RNSZoomPullDownGestureRecognizer alloc] initWithTarget:self action:@selector(handleZoomPullDown:)];
-+  zoomPullDownRecognizer.delegate = self;
-+  zoomPullDownRecognizer.cancelsTouchesInView = NO;
-+  zoomPullDownRecognizer.delaysTouchesBegan = NO;
-+  zoomPullDownRecognizer.delaysTouchesEnded = NO;
-+  [self addGestureRecognizer:zoomPullDownRecognizer];
- }
  
- - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
-@@ -997,6 +1073,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
++    _isPullDownDismissing = NO;
+     return NO;
+   }
+ 
+@@ -975,7 +1017,8 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+   float translation;
+   float velocity;
+   float distance;
+-  if (topScreen.swipeDirection == RNSScreenSwipeDirectionVertical) {
++  BOOL isPullDown = _isPullDownDismissing && [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]];
++  if (topScreen.swipeDirection == RNSScreenSwipeDirectionVertical || isPullDown) {
+     translation = [gestureRecognizer translationInView:gestureRecognizer.view].y;
+     velocity = [gestureRecognizer velocityInView:gestureRecognizer.view].y;
+     distance = gestureRecognizer.view.bounds.size.height;
+@@ -990,13 +1033,29 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+     }
+   }
+ 
+-  bool isInverted = topScreen.stackAnimation == RNSScreenStackAnimationSlideFromLeft;
++  bool isInverted = !isPullDown && topScreen.stackAnimation == RNSScreenStackAnimationSlideFromLeft;
+ 
+   float transitionProgress = (translation / distance);
+   transitionProgress = isInverted ? transitionProgress * -1 : transitionProgress;
++  if (isPullDown) {
++    transitionProgress = fmaxf(0.0f, fminf(1.0f, transitionProgress));
++  }
  
    switch (gestureRecognizer.state) {
      case UIGestureRecognizerStateBegan: {
-+      // Squirmy: UIKit drives its own interactive zoom at the edge and on pull-down.
-+      // For our full-screen pan, wait for a committed swipe and let UIKit animate the zoom back.
-+      UIViewController *top = _controller.topViewController;
 +      if (@available(iOS 18, *)) {
-+        if (top.preferredTransition != nil) {
-+          _zoomSwipeScreen = top;
++        if (_controller.topViewController.preferredTransition != nil) {
++          _isFullWidthSwipingWithPanGesture = NO;
++          _isPullDownDismissing = NO;
 +          break;
 +        }
++      }
++      if (_controller.transitionCoordinator != nil || _controller.viewControllers.count < 2) {
++        _isFullWidthSwipingWithPanGesture = NO;
++        _isPullDownDismissing = NO;
++        break;
 +      }
 +      _isFullWidthSwipingWithPanGesture = [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]];
        _interactionController = [RNSPercentDrivenInteractiveTransition new];
        [_controller popViewControllerAnimated:YES];
        break;
-@@ -1008,7 +1094,10 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
-     }
+@@ -1009,13 +1068,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
  
      case UIGestureRecognizerStateCancelled: {
-+      _zoomSwipeScreen = nil;
        [_interactionController cancelInteractiveTransition];
 +      _interactionController = nil;
 +      _isFullWidthSwipingWithPanGesture = NO;
++      _isPullDownDismissing = NO;
        break;
      }
  
-@@ -1019,6 +1108,14 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+     case UIGestureRecognizerStateEnded: {
+       // values taken from
+       // https://github.com/react-navigation/react-navigation/blob/54739828598d7072c1bf7b369659e3682db3edc5/packages/stack/src/views/Stack/Card.tsx#L316
+-      float snapPoint = distance / 2;
++      float snapPoint = isPullDown ? distance * 0.35f : distance / 2;
        float gestureDistance = translation + velocity * 0.3;
        gestureDistance = isInverted ? gestureDistance * -1 : gestureDistance;
        BOOL shouldFinishTransition = gestureDistance > snapPoint;
-+      if (UIViewController *zoomScreen = _zoomSwipeScreen) {
-+        _zoomSwipeScreen = nil;
-+        // The screen may already have closed or another screen may have opened during the drag.
-+        if (shouldFinishTransition && _controller.topViewController == zoomScreen) {
-+          [_controller popViewControllerAnimated:YES];
-+        }
-+        break;
-+      }
-       if (shouldFinishTransition) {
-         [_interactionController finishInteractiveTransition];
-       } else {
-@@ -1142,6 +1239,232 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+@@ -1026,6 +1088,7 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+       }
+       _interactionController = nil;
+       _isFullWidthSwipingWithPanGesture = NO;
++      _isPullDownDismissing = NO;
+     }
+     default: {
+       break;
+@@ -1037,6 +1100,11 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+                          interactionControllerForAnimationController:
+                              (id<UIViewControllerAnimatedTransitioning>)animationController
+ {
++  // Squirmy: RNSPercentDrivenInteractiveTransition only drives RNSScreenStackAnimator.
++  // Handing it to a UIKit transition animator (such as _UIZoomTransitionController) traps in _startInterruptibleTransition:.
++  if (![animationController isKindOfClass:[RNSScreenStackAnimator class]]) {
++    return nil;
++  }
+   RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];
+   RNSScreenView *toView = [_controller.transitionCoordinator viewForKey:UITransitionContextToViewKey];
+   // we can intercept clicking back button here, we check reactSuperview since this method also fires when
+@@ -1142,6 +1210,114 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
  
  #if !TARGET_OS_TV && !TARGET_OS_VISION
  
@@ -277,12 +1469,6 @@ index 5da1196..8f58771 100644
 +  return NO;
 +}
 +
-+static const CGFloat RNSZoomPullDownMinTranslation = 110;
-+static const CGFloat RNSZoomPullDownMinOverscroll = 48;
-+static const CGFloat RNSZoomPullDownFlickMinTranslation = 28;
-+static const CGFloat RNSZoomPullDownFlickSnapDistance = 140;
-+static const CFTimeInterval RNSZoomPullDownReturnCooldown = 0.25;
-+
 +// Squirmy: innermost vertically scrollable scroll view containing `point`, skipping horizontal-only rails.
 +- (nullable UIScrollView *)verticalScrollViewAtPoint:(CGPoint)point
 +{
@@ -303,59 +1489,9 @@ index 5da1196..8f58771 100644
 +  return nil;
 +}
 +
-+- (BOOL)isScrollViewAtTop:(UIScrollView *)scrollView
-+{
-+  return scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 0.5;
-+}
-+
-+- (BOOL)isScrollViewSettledAtTop:(UIScrollView *)scrollView
-+{
-+  return fabs(scrollView.contentOffset.y - (-scrollView.adjustedContentInset.top)) <= 0.5;
-+}
-+
-+// Squirmy: keep pull-down dismissal disarmed while a scroll view that was scrolled down coasts or rebounds
-+// back to the top, then apply a brief cooldown once it rests at the top so rapid flicks back up never close.
-+- (void)watchZoomPullReturnToTop:(UIScrollView *)scrollView
-+{
-+  _zoomPullTrackedScrollView = scrollView;
-+  _zoomPullScrollReturning = YES;
-+  [_zoomPullDecelTimer invalidate];
-+  __weak RNSScreenStackView *weakSelf = self;
-+  _zoomPullDecelTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0
-+                                                        repeats:YES
-+                                                          block:^(NSTimer *timer) {
-+                                                            RNSScreenStackView *strongSelf = weakSelf;
-+                                                            if (strongSelf == nil) {
-+                                                              [timer invalidate];
-+                                                              return;
-+                                                            }
-+                                                            UIScrollView *tracked = strongSelf->_zoomPullTrackedScrollView;
-+                                                            if (tracked == nil) {
-+                                                              [timer invalidate];
-+                                                              strongSelf->_zoomPullDecelTimer = nil;
-+                                                              strongSelf->_zoomPullScrollReturning = NO;
-+                                                              return;
-+                                                            }
-+                                                            if (!tracked.isDragging && !tracked.isDecelerating) {
-+                                                              if ([strongSelf isScrollViewSettledAtTop:tracked]) {
-+                                                                strongSelf->_zoomPullReturnedToTopAt = CACurrentMediaTime();
-+                                                                strongSelf->_zoomPullScrollReturning = NO;
-+                                                                [timer invalidate];
-+                                                                strongSelf->_zoomPullDecelTimer = nil;
-+                                                              } else if (![strongSelf isScrollViewAtTop:tracked]) {
-+                                                                // Came to rest still scrolled down; a subsequent drag
-+                                                                // starts below the top and re-arms this, while a status-bar
-+                                                                // scroll-to-top will not stay permanently blocked.
-+                                                                strongSelf->_zoomPullScrollReturning = NO;
-+                                                                [timer invalidate];
-+                                                                strongSelf->_zoomPullDecelTimer = nil;
-+                                                              }
-+                                                            }
-+                                                          }];
-+  [[NSRunLoop mainRunLoop] addTimer:_zoomPullDecelTimer forMode:NSRunLoopCommonModes];
-+}
-+
-+- (BOOL)isZoomPullDown:(UIPanGestureRecognizer *)gestureRecognizer
++// Squirmy: a pull-down dismissal on a non-zoomed pushed page moves down more than sideways,
++// starts away from the edge, and begins at the top of any vertical scroll view under the touch.
++- (BOOL)isPullDownSwipe:(UIPanGestureRecognizer *)gestureRecognizer
 +{
 +  UIView *view = gestureRecognizer.view;
 +  BOOL isRTL = _controller.view.semanticContentAttribute == UISemanticContentAttributeForceRightToLeft;
@@ -370,94 +1506,50 @@ index 5da1196..8f58771 100644
 +  if (fromEdge < RNSBackSwipeEdgeWidth) {
 +    return NO;
 +  }
-+  if (UIScrollView *scrollView = _zoomPullScrollView) {
-+    if ([self showsSwipeActions:scrollView depth:3]) {
++  UIScrollView *scrollView = [self verticalScrollViewAtPoint:start];
++  if (scrollView != nil) {
++    if (scrollView.refreshControl != nil || [self showsSwipeActions:scrollView depth:3]) {
++      return NO;
++    }
++    CGFloat topOffset = -scrollView.adjustedContentInset.top;
++    if (scrollView.contentOffset.y > topOffset + 0.5) {
++      return NO;
++    }
++    // Skip while a fast upward fling is actively rebounding from the top bounce so rapid scroll-up flicks don't close.
++    if (scrollView.isDecelerating && scrollView.contentOffset.y < topOffset - 0.5) {
 +      return NO;
 +    }
 +  }
 +  return YES;
 +}
 +
-+- (BOOL)canTriggerZoomPullDownPopForScreen:(UIViewController *)top
-+{
-+  id<UIViewControllerTransitionCoordinator> coordinator = _controller.transitionCoordinator;
-+  // Do not pop again if UIKit's native interactive zoom dismissal already started for `top`.
-+  // A push spring tail has `top` as the `to` controller, so pulling down right after opening still works.
-+  if (coordinator != nil &&
-+      [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey] == top) {
-+    return NO;
-+  }
-+  return _controller.topViewController == top;
-+}
-+
-+- (void)triggerZoomPullDownPopForScreen:(UIViewController *)top
-+{
-+  _zoomPullPopped = YES;
-+  if (UIScrollView *scrollView = _zoomPullScrollView) {
-+    // Stop the scroll view's rubber-band drag cleanly before UIKit snapshots and animates the zoom back.
-+    scrollView.panGestureRecognizer.enabled = NO;
-+    scrollView.panGestureRecognizer.enabled = YES;
-+  }
-+  [_controller popViewControllerAnimated:YES];
-+}
-+
-+- (void)handleZoomPullDown:(UIPanGestureRecognizer *)gestureRecognizer
-+{
-+  CGPoint translation = [gestureRecognizer translationInView:self];
-+  CGPoint velocity = [gestureRecognizer velocityInView:self];
-+
-+  if (UIScrollView *scrollView = _zoomPullScrollView) {
-+    if (scrollView.contentOffset.y > -scrollView.adjustedContentInset.top + 2.0) {
-+      _zoomPullEligible = NO;
-+      [self watchZoomPullReturnToTop:scrollView];
-+    }
-+  }
-+
-+  switch (gestureRecognizer.state) {
-+    case UIGestureRecognizerStateBegan:
-+      _zoomPullPopped = NO;
-+      break;
-+    case UIGestureRecognizerStateChanged: {
-+      UIViewController *top = _zoomPullScreen;
-+      if (!_zoomPullEligible || _zoomPullPopped || top == nil || ![self canTriggerZoomPullDownPopForScreen:top]) {
-+        return;
-+      }
-+      if (translation.y <= 0 || translation.y <= fabs(translation.x)) {
-+        return;
-+      }
-+      UIScrollView *scrollView = _zoomPullScrollView;
-+      CGFloat overscroll = scrollView != nil ? (-scrollView.adjustedContentInset.top) - scrollView.contentOffset.y
-+                                             : translation.y;
-+      if (translation.y >= RNSZoomPullDownMinTranslation && overscroll >= RNSZoomPullDownMinOverscroll) {
-+        [self triggerZoomPullDownPopForScreen:top];
-+      }
-+      break;
-+    }
-+    case UIGestureRecognizerStateEnded: {
-+      UIViewController *top = _zoomPullScreen;
-+      if (!_zoomPullEligible || _zoomPullPopped || top == nil || ![self canTriggerZoomPullDownPopForScreen:top]) {
-+        return;
-+      }
-+      if (translation.y >= RNSZoomPullDownFlickMinTranslation && translation.y > fabs(translation.x) &&
-+          (translation.y + velocity.y * 0.2) >= RNSZoomPullDownFlickSnapDistance) {
-+        [self triggerZoomPullDownPopForScreen:top];
-+      }
-+      break;
-+    }
-+    default:
-+      break;
-+  }
-+}
-+
  - (BOOL)isScrollViewPanGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  {
    // NOTE: This hack is required to restore native behavior of edge swipe (interactive pop gesture)
-@@ -1192,13 +1515,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+@@ -1187,18 +1363,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+   BOOL customAnimationOnSwipePropSetAndSelectedAnimationIsCustom =
+       topScreen.customAnimationOnSwipe && [RNSScreenStackAnimator isCustomAnimation:topScreen.stackAnimation];
+ 
++  // Squirmy: a page that zoomed open closes interactively with UIKit's own zoom gestures
++  // (edge swipe, full-screen right swipe, and pull-down from the top). Check both the JS top screen
++  // and UIKit's topViewController so a brief lag between them never lets RNSPanGestureRecognizer pop a zoomed page.
++  if (@available(iOS 18, *)) {
++    BOOL hasZoom = topScreen.controller.preferredTransition != nil ||
++        _controller.topViewController.preferredTransition != nil;
++    if (hasZoom &&
++        (gestureRecognizer == _controller.interactivePopGestureRecognizer ||
++         [gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]])) {
++      return NO;
++    }
++  }
++
+ #if RNS_IPHONE_OS_VERSION_AVAILABLE(26_0)
+   if (@available(iOS 26, *)) {
      // On iOS 26, depending on whether custom animations are on, we select
      // either interactiveContentPopGestureRecognizer or RNSPanGestureRecognizer,
      // then we allow them to proceed iff full screen swipe is enabled.
-+    // Squirmy: use our full-screen pan so zoomed pages can close from the content area and
-+    // horizontal scroll views can hand off the back swipe when scrolled all the way back.
++    // Squirmy: use our full-screen pan for non-zoomed pushed pages so horizontal scroll views
++    // can hand off the back swipe when scrolled all the way back, and pull-down closes from the top.
      if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]]) {
 -      return customAnimationOnSwipePropSetAndSelectedAnimationIsCustom ? topScreen.isFullScreenSwipeEffectivelyEnabled
 -                                                                       : NO;
@@ -470,93 +1562,18 @@ index 5da1196..8f58771 100644
      }
    } else {
      // We want to pass events to RNSPanGestureRecognizer iff full screen swipe is enabled.
-@@ -1213,23 +1536,85 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
-   }
- #endif // check for iOS >= 26
- 
-+  // Squirmy: a page that zoomed open closes from the edge with the zoom's own interactive dismissal.
-+  if (@available(iOS 18, *)) {
-+    if (gestureRecognizer == _controller.interactivePopGestureRecognizer &&
-+        topScreen.controller.preferredTransition != nil) {
-+      return NO;
-+    }
-+  }
-+
-   // RNSScreenEdgeGestureRecognizer || _UIParallaxTransitionPanGestureRecognizer
-   return YES;
- }
- 
- - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceivePress:(UIPress *)press;
- {
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    return NO;
-+  }
-   return [self gestureRecognizer:gestureRecognizer shouldReceivePressOrTouchEvent:press];
- }
- 
- - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch;
- {
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    RNSScreenView *topScreen = _reactSubviews.lastObject;
-+    for (RNSScreenView *s in _reactSubviews.reverseObjectEnumerator) {
-+      if (s.activityState == RNSActivityStateOnTop) {
-+        topScreen = s;
-+        break;
-+      }
-+    }
-+    if (![topScreen isKindOfClass:[RNSScreenView class]] || !topScreen.gestureEnabled || _disableSwipeBack ||
-+        _controller.viewControllers.count < 2 || [topScreen isModal]) {
-+      _zoomPullEligible = NO;
-+      return NO;
-+    }
-+    if (@available(iOS 18, *)) {
-+      UIViewController *top = _controller.topViewController;
-+      if (top == nil || top.preferredTransition == nil) {
-+        _zoomPullEligible = YES;
-+        return NO;
-+      }
-+      UIScrollView *scrollView = [self verticalScrollViewAtPoint:[touch locationInView:self]];
-+      _zoomPullScreen = top;
-+      _zoomPullScrollView = scrollView;
-+      _zoomPullPopped = NO;
-+      if (scrollView != nil) {
-+        if (_zoomPullTrackedScrollView != scrollView) {
-+          [_zoomPullDecelTimer invalidate];
-+          _zoomPullDecelTimer = nil;
-+          _zoomPullTrackedScrollView = scrollView;
-+          _zoomPullScrollReturning = NO;
-+          _zoomPullReturnedToTopAt = 0;
-+        }
-+        CFTimeInterval now = CACurrentMediaTime();
-+        BOOL atTop = [self isScrollViewAtTop:scrollView];
-+        BOOL recentlyReturned =
-+            _zoomPullReturnedToTopAt > 0 && (now - _zoomPullReturnedToTopAt) < RNSZoomPullDownReturnCooldown;
-+        BOOL hasRefresh = scrollView.refreshControl != nil;
-+        if (!atTop) {
-+          [self watchZoomPullReturnToTop:scrollView];
-+        }
-+        _zoomPullEligible = atTop && !_zoomPullScrollReturning && !recentlyReturned && !hasRefresh;
-+      } else {
-+        _zoomPullEligible = YES;
-+      }
-+      return _zoomPullEligible;
-+    }
-+    _zoomPullEligible = YES;
-+    return NO;
-+  }
-   return [self gestureRecognizer:gestureRecognizer shouldReceivePressOrTouchEvent:touch];
- }
- 
- - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
-     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
- {
-+  if ([gestureRecognizer isKindOfClass:[RNSZoomPullDownGestureRecognizer class]]) {
-+    return YES;
-+  }
+@@ -1233,8 +1422,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]] &&
        [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
      RNSPanGestureRecognizer *panGestureRecognizer = (RNSPanGestureRecognizer *)gestureRecognizer;
-@@ -1251,6 +1636,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+-    BOOL isBackGesture = [panGestureRecognizer translationInView:panGestureRecognizer.view].x > 0 &&
+-        _controller.viewControllers.count > 1;
++    CGPoint t = [panGestureRecognizer translationInView:panGestureRecognizer.view];
++    BOOL isBackGesture = (t.x > 0 || t.y > 0) && _controller.viewControllers.count > 1;
+ 
+     if (otherGestureRecognizer.state == UIGestureRecognizerStateBegan ||
+         gestureRecognizer.state == UIGestureRecognizerStateBegan || isBackGesture) {
+@@ -1251,6 +1440,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
      shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
  {
@@ -568,7 +1585,7 @@ index 5da1196..8f58771 100644
    if (@available(iOS 26, *)) {
      if (gestureRecognizer == _controller.interactiveContentPopGestureRecognizer &&
          [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
-@@ -1280,6 +1670,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1280,6 +1474,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    }
  #endif // check for iOS >= 26
  
@@ -582,6 +1599,94 @@ index 5da1196..8f58771 100644
    // edge swipe to dismiss should take precedence over scrolling (both horizontally and vertically)
    return isEdgeSwipeGestureRecognizer && [self isScrollViewPanGestureRecognizer:otherGestureRecognizer];
  }
+diff --git a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h
+index 0870f8d..b11320c 100644
+--- a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h
++++ b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.h
+@@ -7,6 +7,9 @@
+ /// This property is filled whenever there is an ongoing animation and cleared on animation end.
+ @property (nonatomic, strong, nullable, readonly) UIViewPropertyAnimator *inFlightAnimator;
+ 
++/// Squirmy: whether this interactive pop slides the screen downward instead of sideways.
++@property (nonatomic) BOOL isPullDown;
++
+ - (nonnull instancetype)initWithOperation:(UINavigationControllerOperation)operation;
+ 
+ /// In case of interactive / interruptible transition (e.g. swipe back gesture) this method should return
+diff --git a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm
+index 90792c3..c28023e 100644
+--- a/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm
++++ b/node_modules/react-native-screens/ios/RNSScreenStackAnimator.mm
+@@ -87,6 +87,11 @@ - (void)animateTransition:(id<UIViewControllerContextTransitioning>)transitionCo
+     if ([screen.reactSuperview isKindOfClass:[RNSScreenStackView class]] &&
+         ((RNSScreenStackView *)(screen.reactSuperview)).customAnimation) {
+       [self animateWithNoAnimation:transitionContext toVC:toViewController fromVC:fromViewController];
++    } else if (_operation == UINavigationControllerOperationPop && _isPullDown && transitionContext.isInteractive) {
++      [self animatePullDownWithShadowEnabled:screen.fullScreenSwipeShadowEnabled
++                           transitionContext:transitionContext
++                                        toVC:toViewController
++                                      fromVC:fromViewController];
+     } else if (screen.isFullScreenSwipeEffectivelyEnabled && transitionContext.isInteractive) {
+       // we are swiping with full width gesture
+       if (screen.customAnimationOnSwipe) {
+@@ -121,6 +126,57 @@ - (void)animationEnded:(BOOL)transitionCompleted
+ 
+ #pragma mark - Animation implementations
+ 
++- (void)animatePullDownWithShadowEnabled:(BOOL)shadowEnabled
++                       transitionContext:(id<UIViewControllerContextTransitioning>)transitionContext
++                                    toVC:(UIViewController *)toViewController
++                                  fromVC:(UIViewController *)fromViewController
++{
++  CGFloat containerHeight = transitionContext.containerView.bounds.size.height;
++  CGAffineTransform downTransform = CGAffineTransformMakeTranslation(0, containerHeight);
++
++  UIView *shadowView;
++  if (shadowEnabled) {
++    shadowView = [[UIView alloc] initWithFrame:fromViewController.view.frame];
++    shadowView.backgroundColor = [UIColor blackColor];
++  }
++
++  CGFloat priorCornerRadius = fromViewController.view.layer.cornerRadius;
++  CALayerCornerCurve priorCornerCurve = fromViewController.view.layer.cornerCurve;
++  BOOL priorClipsToBounds = fromViewController.view.clipsToBounds;
++  fromViewController.view.layer.cornerRadius = 34.0;
++  fromViewController.view.layer.cornerCurve = kCACornerCurveContinuous;
++  fromViewController.view.clipsToBounds = YES;
++
++  [[transitionContext containerView] insertSubview:toViewController.view belowSubview:fromViewController.view];
++  if (shadowView) {
++    [[transitionContext containerView] insertSubview:shadowView belowSubview:fromViewController.view];
++    shadowView.alpha = RNSShadowViewMaxAlpha;
++  }
++
++  UIViewPropertyAnimator *animator =
++      [[UIViewPropertyAnimator alloc] initWithDuration:[self transitionDuration:transitionContext]
++                                                 curve:UIViewAnimationCurveLinear
++                                            animations:^{
++                                              fromViewController.view.transform = downTransform;
++                                              if (shadowView) {
++                                                shadowView.alpha = 0.0;
++                                              }
++                                            }];
++
++  [animator addCompletion:^(UIViewAnimatingPosition finalPosition) {
++    if (shadowView) {
++      [shadowView removeFromSuperview];
++    }
++    fromViewController.view.transform = CGAffineTransformIdentity;
++    fromViewController.view.layer.cornerRadius = priorCornerRadius;
++    fromViewController.view.layer.cornerCurve = priorCornerCurve;
++    fromViewController.view.clipsToBounds = priorClipsToBounds;
++    [transitionContext completeTransition:![transitionContext transitionWasCancelled]];
++  }];
++  [animator setUserInteractionEnabled:YES];
++  _inFlightAnimator = animator;
++}
++
+ - (void)animateSimplePushWithShadowEnabled:(BOOL)shadowEnabled
+                          transitionContext:(id<UIViewControllerContextTransitioning>)transitionContext
+                                       toVC:(UIViewController *)toViewController
 diff --git a/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm b/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm
 index b806d38..422dc3f 100644
 --- a/node_modules/react-native-screens/ios/tabs/bottom-accessory/RNSTabsBottomAccessoryWrapperView.mm

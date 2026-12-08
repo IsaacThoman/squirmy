@@ -155,7 +155,7 @@ describe('AppShell', () => {
       const places = within(await screen.findByRole('listbox', { name: 'Go to' }))
       // The places lead; the commands follow under their own heading.
       expect(places.getAllByRole('option').filter(option => !option.closest('[role="group"]')).map(option => option.textContent)).toEqual([
-        expect.stringMatching(/^Home/), 'Search and browse genres', 'Library', 'Albums', 'Artists', 'Songs', 'Playlists', 'Liked Songs', 'Wantlist', 'Add music', 'Admin panel',
+        expect.stringMatching(/^Home/), 'Search and browse genres', 'Library', 'Albums', 'Artists', 'Songs', 'Playlists', 'Mixes', 'Liked Songs', 'Wantlist', 'Add music', 'Admin panel',
       ])
       expect(within(places.getByRole('group', { name: 'Commands' })).getByRole('option', { name: /^Keyboard shortcuts/ })).toBeInTheDocument()
       await userEvent.click(places.getByRole('option', { name: 'Artists' }))

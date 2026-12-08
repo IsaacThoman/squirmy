@@ -62,7 +62,7 @@ export function useMix(id: string) {
   return useQuery(mixQuery(useApi(), id))
 }
 
-/** A song's or album's Similar songs mix. `enabled: false` waits: an album page asks once it knows the album has music that plays. */
+/** A song's, album's or artist's Similar songs mix. `enabled: false` waits: an album page asks once it knows the album has music that plays. */
 export function useSimilarMix(type: MixSeed['type'], id: string, { enabled = true }: { enabled?: boolean } = {}) {
   const api = useApi()
   const queryClient = useQueryClient()
@@ -70,7 +70,7 @@ export function useSimilarMix(type: MixSeed['type'], id: string, { enabled = tru
     queryKey: queryKeys.similarMix(type, id),
     enabled,
     queryFn: ({ signal }) => byId(id, async () => {
-      const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id))
+      const mix = await (type === 'track' ? api.radio.trackMix(id) : type === 'album' ? api.radio.albumMix(id) : api.radio.artistMix(id))
       // Playback and drops refer to the resulting mix by its own id.
       // A request that outlives sign-out must not put the old user's mix back in the cache.
       if (!signal.aborted) queryClient.setQueryData(queryKeys.mix(mix.id), mix)
@@ -159,9 +159,24 @@ export function usePlaylists() {
   })
 }
 
+/** Mixes the user saved to their library, newest save first. */
+export function useLikedMixes(enabled = true) {
+  const api = useApi()
+  return useQuery({
+    queryKey: [...queryKeys.likes(), 'mix'],
+    queryFn: () => everything(cursor => api.userdata.likes('mix', { cursor, limit: 200 })),
+    enabled,
+  })
+}
+
 export function useWants(enabled = true) {
   const api = useApi()
   return useQuery({ queryKey: queryKeys.wants(), queryFn: () => everything(cursor => api.userdata.wants({ cursor, limit: 200 })), enabled })
+}
+
+export function useCachePins(enabled = true) {
+  const api = useApi()
+  return useQuery({ queryKey: queryKeys.cachePins(), queryFn: () => api.userdata.cachePins(), enabled })
 }
 
 export function useGenres() {

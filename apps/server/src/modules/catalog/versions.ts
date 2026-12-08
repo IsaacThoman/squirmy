@@ -9,25 +9,39 @@
  * plays by default (`version_picks`); the file choice of every playback path reads the
  * picks through `filePreferences` or `pickedFirst`.
  */
-import { queryKeys, type AlbumVersion, type AudioTier, type TrackVersion, type TrackVersions, type VersionPickType } from '@squirmy/contracts'
+import { queryKeys, type AlbumVersion, type AudioTier, type TrackVersion, type TrackVersions, type VersionPickRequest, type VersionPickType } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { notFound } from '../../lib/errors.js'
 import { invalidate } from '../../realtime/index.js'
-import { codecFamily } from '../streaming/profiles.js'
+import { activeProviders } from '../acquisition/providers.js'
+import { syncVersionPick } from '../sessions/service.js'
+import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
+import { fetchMissingOf } from '../userdata/library.js'
 import { canonicalRelease, canonicalReleaseText } from './availability.js'
 import { resolveOne } from './redirects.js'
 import { uuidArray } from './sql.js'
 
-const tierRank: Record<AudioTier, number> = { hi_res_lossless: 0, lossless: 1, lossy: 2 }
+const tierRank: Record<AudioTier, number> = { hi_res_lossless: 0, lossless: 1, lossy: 2, dolby_atmos: 3 }
+
+/** SQL condition for multichannel Dolby Digital Plus on a `media_files` alias. */
+export function isDolbyAtmosFile(file: string): SQL {
+  return sql`(lower(${sql.raw(`${file}.codec`)}) in (${sql.join(dolbyDigitalPlusCodecs.map((codec) => sql`${codec}`), sql`, `)})
+    and coalesce(${sql.raw(`${file}.channels`)}, 0) > 2)`
+}
 
 /**
  * SQL for the tier of a `media_files` row (alias given): the line client-core's quality
  * badge draws, lossless above 48 kHz or 16 bits being hi-res.
  */
 export function tierOf(file: string): SQL {
-  return sql.raw(`(case when ${file}.lossless and (coalesce(${file}.sample_rate, 0) > 48000 or coalesce(${file}.bit_depth, 0) > 16) then 'hi_res_lossless'
-    when ${file}.lossless then 'lossless' else 'lossy' end)`)
+  const row = sql.raw(file)
+  return sql`(case when ${row}.lossless and (coalesce(${row}.sample_rate, 0) > 48000 or coalesce(${row}.bit_depth, 0) > 16) then 'hi_res_lossless'
+    when ${row}.lossless then 'lossless' when ${isDolbyAtmosFile(file)} then 'dolby_atmos' else 'lossy' end)`
+}
+
+export function tierMatchesFile(file: string, tier: AudioTier): SQL {
+  return sql`${tierOf(file)} = ${tier}`
 }
 
 /**
@@ -203,10 +217,15 @@ export type ShownVersion = AlbumVersions & {
  * pick, else the display release, else (no file is of the display release, but files of
  * other editions are) the best version's edition.
  */
-export async function shownVersion(userId: string, albumId: string): Promise<ShownVersion> {
+export async function shownVersion(userId: string, albumId: string, options: { canAcquire?: boolean } = {}): Promise<ShownVersion> {
   const [held, picked] = await Promise.all([albumVersions(albumId), pickOf(userId, 'album', albumId)])
   const pick = held.versions.find((version) => version.id === picked)
   if (pick) return { ...held, pickedId: pick.id, editionId: parseVersionId(pick.id).releaseId }
+  if (picked && options.canAcquire) {
+    const { releaseId } = parseVersionId(picked)
+    const [exists] = await db.execute<{ id: string }>(sql`select id from releases where id = ${releaseId} and album_id = ${albumId}`)
+    if (exists) return { ...held, pickedId: picked, editionId: releaseId }
+  }
   const displayHeld = held.versions.some((version) => parseVersionId(version.id).releaseId === held.displayReleaseId)
   const best = displayHeld || held.versions.length === 0 ? null : [...held.versions].sort(betterVersion)[0]!
   return { ...held, pickedId: null, editionId: best ? parseVersionId(best.id).releaseId : held.displayReleaseId }
@@ -250,48 +269,153 @@ export async function trackVersions(userId: string, recordingId: string, albumId
 
 const entityOf = { album: { table: 'albums', kind: 'album', what: 'album' }, track: { table: 'recordings', kind: 'recording', what: 'track' } } as const
 
+/** The user's picked quality tier for an album, or null for Automatic. */
+export async function albumPickedTier(userId: string, albumId: string): Promise<AudioTier | null> {
+  const resolved = await resolveOne('albums', albumId)
+  if (!resolved) return null
+  const [row] = await db.execute<{ tier: AudioTier }>(sql`
+    select tier from version_picks where user_id = ${userId} and entity_type = 'album' and entity_id = ${resolved}`)
+  return row?.tier ?? null
+}
+
 /**
- * Makes `id` the version of an album or song that plays by default for the user, or goes
- * back to Automatic with null. Follows merges; 404 for an unknown album or song, and
- * `version_not_found` for a version the server does not hold of it.
+ * The user's picked quality tier for a recording in `albumId`: the song's own pick takes
+ * precedence over the album's pick. Null for Automatic.
  */
-export async function setVersionPick(userId: string, type: VersionPickType, id: string, version: string | null): Promise<void> {
+export async function pickedTierFor(userId: string, recordingId: string, albumId: string | null): Promise<AudioTier | null> {
+  const map = await pickedTiersFor(userId, [{ recordingId, albumId }])
+  return map.get(`${recordingId}:${albumId ?? ''}`) ?? null
+}
+
+export type PickedTierDetail = { tier: AudioTier; pickedAt: Date }
+
+/**
+ * Batch lookup of the user's picked quality tier and pick timestamp for `(recordingId, albumId)`
+ * pairs (ids already redirect-resolved). Keyed by `${recordingId}:${albumId ?? ''}`.
+ */
+export async function pickedTierDetailsFor(
+  userId: string,
+  pairs: readonly { recordingId: string; albumId: string | null }[],
+): Promise<Map<string, PickedTierDetail>> {
+  if (pairs.length === 0) return new Map()
+  const recordingIds = [...new Set(pairs.map((pair) => pair.recordingId))]
+  const albumIds = [...new Set(pairs.flatMap((pair) => (pair.albumId ? [pair.albumId] : [])))]
+  const rows = await db.execute<{ entityType: 'album' | 'recording'; entityId: string; tier: AudioTier; pickedAt: Date }>(sql`
+    select entity_type as "entityType", entity_id as "entityId", tier, picked_at as "pickedAt" from version_picks
+    where user_id = ${userId} and (
+      (entity_type = 'recording' and entity_id = any(${uuidArray(recordingIds)}))
+      ${albumIds.length > 0 ? sql`or (entity_type = 'album' and entity_id = any(${uuidArray(albumIds)}))` : sql``}
+    )`)
+  if (rows.length === 0) return new Map()
+  const songPicks = new Map<string, PickedTierDetail>()
+  const albumPicks = new Map<string, PickedTierDetail>()
+  for (const row of rows) {
+    const detail = { tier: row.tier, pickedAt: new Date(row.pickedAt) }
+    if (row.entityType === 'recording') songPicks.set(row.entityId, detail)
+    else albumPicks.set(row.entityId, detail)
+  }
+  const result = new Map<string, PickedTierDetail>()
+  for (const { recordingId, albumId } of pairs) {
+    const picked = songPicks.get(recordingId) ?? (albumId ? albumPicks.get(albumId) : undefined)
+    if (picked) result.set(`${recordingId}:${albumId ?? ''}`, picked)
+  }
+  return result
+}
+
+/**
+ * Batch lookup of the user's picked quality tier for `(recordingId, albumId)` pairs
+ * (ids already redirect-resolved). Keyed by `${recordingId}:${albumId ?? ''}`.
+ */
+export async function pickedTiersFor(
+  userId: string,
+  pairs: readonly { recordingId: string; albumId: string | null }[],
+): Promise<Map<string, AudioTier>> {
+  const details = await pickedTierDetailsFor(userId, pairs)
+  return new Map([...details].map(([key, { tier }]) => [key, tier]))
+}
+
+async function userCanAcquire(userId: string): Promise<boolean> {
+  if ((await activeProviders()).length === 0) return false
+  const [user] = await db.execute<{ ok: boolean }>(sql`
+    select (disabled_at is null and (role = 'admin' or can_acquire)) as ok from users where id = ${userId}`)
+  return Boolean(user?.ok)
+}
+
+/**
+ * Makes a version (or, for an album with an active acquisition provider, a quality tier)
+ * the one that plays by default for the user, or goes back to Automatic with null. Follows
+ * merges; 404 for an unknown album or song, and `version_not_found` for a version the
+ * server neither holds nor can acquire.
+ */
+export async function setVersionPick(userId: string, type: VersionPickType, id: string, pick: VersionPickRequest | string | null): Promise<void> {
   const entity = entityOf[type]
   const entityId = await resolveOne(entity.table, id)
   if (!entityId) throw notFound(`No such ${entity.what}`, `${entity.what}_not_found`)
-  if (version === null) {
+  if (pick === null) {
     await db.execute(sql`delete from version_picks where user_id = ${userId} and entity_type = ${entity.kind} and entity_id = ${entityId}`)
   } else {
-    const held = type === 'album'
-      ? (await albumVersions(entityId)).versions.some((one) => one.id === version)
-      : (await trackVersions(userId, entityId)).versions.some((one) => one.id === version)
-    if (!held) throw notFound('The server holds no such version', 'version_not_found')
-    const { releaseId, tier } = parseVersionId(version)
+    let releaseId: string
+    let tier: AudioTier
+    if (type === 'album') {
+      const held = await albumVersions(entityId)
+      if (typeof pick === 'string') {
+        ({ releaseId, tier } = parseVersionId(pick))
+      } else if ('versionId' in pick) {
+        ({ releaseId, tier } = parseVersionId(pick.versionId))
+      } else {
+        if (!held.displayReleaseId) throw notFound('The server holds no such version', 'version_not_found')
+        releaseId = held.displayReleaseId
+        tier = pick.tier
+      }
+      const key = versionId(releaseId, tier)
+      if (!held.versions.some((one) => one.id === key)) {
+        const [release] = await db.execute<{ id: string }>(sql`select id from releases where id = ${releaseId} and album_id = ${entityId}`)
+        if (!release || !(await userCanAcquire(userId))) throw notFound('The server holds no such version', 'version_not_found')
+      }
+    } else {
+      const target = typeof pick === 'string' ? pick : 'versionId' in pick ? pick.versionId : null
+      if (!target) throw notFound('The server holds no such version', 'version_not_found')
+      const held = (await trackVersions(userId, entityId)).versions.some((one) => one.id === target)
+      if (!held) throw notFound('The server holds no such version', 'version_not_found')
+      ;({ releaseId, tier } = parseVersionId(target))
+    }
     await db.execute(sql`
       insert into version_picks (user_id, entity_type, entity_id, release_id, tier) values (${userId}, ${entity.kind}, ${entityId}, ${releaseId}, ${tier})
       on conflict (user_id, entity_type, entity_id) do update set release_id = excluded.release_id, tier = excluded.tier, picked_at = now()`)
   }
   // The album page lists the picked edition; Track info marks the pick.
   await invalidate({ user: userId }, [type === 'album' ? queryKeys.album(entityId) : queryKeys.track(entityId)])
+  // Re-evaluate queued tracks in any loaded playback session so upcoming tracks prepare in the chosen format.
+  await syncVersionPick(userId, type, entityId)
+  // If the user already hearted this album, queue any missing tracks in the newly picked format.
+  if (type === 'album' && pick !== null) {
+    const [saved] = await db.execute<{ ok: boolean }>(sql`
+      select true as ok from likes where user_id = ${userId} and entity_type = 'album' and entity_id = ${entityId}`)
+    if (saved?.ok) await fetchMissingOf(userId, 'album', entityId)
+  }
 }
 
-export type FilePreference = { songPick: boolean; albumPick: boolean; versionId: string | null }
+export type FilePreference = { songPick: boolean; albumPick: boolean; albumTierPick: boolean; versionId: string | null }
 
 /**
  * For each of a recording's files: whether it is in the user's pick for the song or for
- * the file's album, and its version id. One query; none for a single file without a user.
+ * the file's album (exact edition+tier, or matching tier on that album), and its version id.
+ * One query; none for a single file without a user.
  */
 export async function filePreferences(userId: string | undefined, recordingId: string, fileIds: readonly string[]): Promise<Map<string, FilePreference>> {
   if (fileIds.length === 0 || (!userId && fileIds.length === 1)) return new Map()
   const picks = userId
-    ? sql`${pickedBy(userId, 'recording', 'f', sql`${recordingId}::uuid`)} as "songPick", ${pickedBy(userId, 'album', 'f')} as "albumPick"`
-    : sql`false as "songPick", false as "albumPick"`
-  const rows = await db.execute<{ id: string; edition: string | null; tier: AudioTier; songPick: boolean; albumPick: boolean }>(sql`
+    ? sql`${pickedBy(userId, 'recording', 'f', sql`${recordingId}::uuid`)} as "songPick",
+      ${pickedBy(userId, 'album', 'f')} as "albumPick",
+      exists (select 1 from version_picks pick where pick.user_id = ${userId} and pick.entity_type = 'album' and pick.entity_id = f.album_id and pick.tier = ${tierOf('f')}) as "albumTierPick"`
+    : sql`false as "songPick", false as "albumPick", false as "albumTierPick"`
+  const rows = await db.execute<{ id: string; edition: string | null; tier: AudioTier; songPick: boolean; albumPick: boolean; albumTierPick: boolean }>(sql`
     select f.id, ${editionOf('f')} as edition, ${tierOf('f')} as tier, ${picks}
     from media_files f where f.id = any(${uuidArray(fileIds)})`)
   return new Map(rows.map((row) => [row.id, {
     songPick: row.songPick,
     albumPick: row.albumPick,
+    albumTierPick: row.albumTierPick,
     versionId: row.edition ? versionId(row.edition, row.tier) : null,
   }]))
 }

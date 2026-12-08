@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { albumFooter, blockedArtistBody, discHeading, stationSubtitle } from './pageText';
-
-describe('stationSubtitle', () => {
-  it('says a station is starting, or that it could not start', () => {
-    expect(stationSubtitle({ starting: 's', failures: new Set() }, 's')).toBe('Starting…');
-    expect(stationSubtitle({ starting: null, failures: new Set(['s']) }, 's')).toBe('Couldn’t start');
-    expect(stationSubtitle({ starting: 'other', failures: new Set() }, 's')).toBe('Station');
-  });
-});
+import { albumFooter, blockedArtistBody, discHeading } from './pageText';
 
 describe('discHeading', () => {
   it('names the disc, with its title when it has one', () => {

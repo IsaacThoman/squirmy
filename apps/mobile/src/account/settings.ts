@@ -1,17 +1,17 @@
 import {
-  isLastFmReturn, queryKeys, type NormalizationMode, type NormalizationTarget, type ScrobbleService, type ScrobblingStatus, type StreamQuality,
+  isLastFmReturn, queryKeys, type DolbyAtmosMode, type NormalizationMode, type NormalizationTarget, type ScrobbleService, type ScrobblingStatus, type StreamQuality,
   type UpdateUserSettings, type UserSettings,
 } from '@squirmy/contracts';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import * as Linking from 'expo-linking';
 import { useState } from 'react';
-import { Alert } from 'react-native';
 import { loadFailure } from '../data/errors';
 import { useScrobbling, useUpdateSettings, useUserSettings } from '../data/queries';
 import { announce } from '../inlineFeedback';
 import { useAccount, useSignedInApi } from './AccountProvider';
 import { disconnectConfirmation, lastFmReturnFailure } from './scrobbling';
+import { showAlert } from '../dialog';
 
 export { lastFmNote, scrobbleDetail, scrobbleFooter } from './scrobbling';
 
@@ -40,6 +40,13 @@ export const qualityOptions: readonly { value: StreamQuality; label: string }[] 
   { value: 'high', label: 'High' },
   { value: 'data_saver', label: 'Data Saver' },
 ];
+
+export const dolbyAtmosOptions: readonly { value: DolbyAtmosMode; label: string }[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'auto', label: 'Automatic' },
+];
+
+export const dolbyAtmosNote = 'Prefer Dolby Atmos over stereo by default on devices that support it natively. You can still choose Dolby Atmos on any album.';
 
 /**
  * What turning songs up comes to: `boosts` when the engine playing can (the native one, which
@@ -84,7 +91,7 @@ export const ratingsLabel = 'Show star ratings';
 export const ratingsNote = 'Rate songs from one to five stars in their menus, and use ratings in smart playlists. The heart still decides what is in your library.';
 
 export const explicitLabel = 'Allow explicit content';
-export const explicitNote = 'Turn it off to gray out songs marked explicit and keep them out of search, radio and your queue. A clean version plays instead when there is one.';
+export const explicitNote = 'Turn it off to gray out songs marked explicit and keep them out of search, mixes, autoplay and your queue. A clean version plays instead when there is one.';
 export const explicitRestrictedNote = 'An admin turned explicit content off for your account. Ask them to turn it back on.';
 
 export const shareActivityLabel = 'Share Listening Activity';
@@ -216,7 +223,7 @@ export function useSettingsScreen() {
     disconnect: (target: ScrobbleService['target']) => {
       const { title, message } = disconnectConfirmation(target);
       void Haptics.selectionAsync();
-      Alert.alert(title, message, [
+      showAlert(title, message, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Disconnect', style: 'destructive', onPress: () => disconnect.mutate(target) },
       ]);

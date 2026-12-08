@@ -1,5 +1,5 @@
-import type { AlbumDetail, AlbumSummary, ArtistDetail, MixDetail } from '@squirmy/contracts'
-import { albumFormat, songCountLabel } from '@squirmy/client-core'
+import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
+import { albumFormat, albumNeedsPreparing, songCountLabel } from '@squirmy/client-core'
 import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -68,7 +68,8 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const target = { kind: 'album', summary: album } as const
   const download = useDownloadMenu(target, () => tracks, tracks.some(track => track.availability === 'server' && isPlayable(track, viewer)))
   const context = { type: 'album' as const, id: album.id, title: album.title }
-  const actions = useTrackActions(tracks, context)
+  const prepare = albumNeedsPreparing(album, viewer)
+  const actions = useTrackActions(tracks, context, prepare ? { onPlay: index => controls.playTracks(tracks, index, context, { prepare: true }) } : undefined)
   const wanted = library.isWanted(album.id, album.wanted)
   const playable = tracks.filter(track => isPlayable(track, viewer))
   const dimmed = albumPresentation(album, viewer) === 'dimmed'
@@ -88,11 +89,13 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const { versions, more } = relatedAlbums(album, artist)
   const owned = album.availability === 'full' || album.availability === 'partial'
 
-  const play = (shuffle: boolean) => controls.playTracks(tracks, 0, context, { shuffle, collection: true })
+  const play = (shuffle: boolean) => controls.playTracks(tracks, 0, context, { shuffle, collection: true, prepare })
 
   // The header's buttons show the change; the menu's entries wait for the server and say it worked.
   const want = () => library.setWanted({ type: 'album', album }, !wanted)
   const toggleSaved = () => library.setSaved({ type: 'album', id: album.id, title: album.title }, !album.liked)
+  const cachePinned = library.isCachePinned('album', album.id)
+  const toggleCachePin = () => library.setCachePinned({ type: 'album', id: album.id, title: album.title }, !cachePinned)
   const enqueue = (placement: 'next' | 'last') => controls.enqueue(playable, placement)
   const note = albumNote(album, viewer)
 
@@ -129,6 +132,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                   songsKnown: tracks.length > 0,
                   liked: album.liked,
                   onToggleSaved: toggleSaved,
+                  cachePin: library.cachePinsEnabled && (!dimmed || cachePinned) ? { pinned: cachePinned, onToggle: toggleCachePin } : undefined,
                   want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
                   onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
                   blockedArtistIds: viewer?.blockedArtistIds,

@@ -17,7 +17,7 @@ import { offlineAt, type SocketLink } from './reachability';
 import { libraryStoreOf } from '../library-store/registry';
 import { refreshAfterReconnect } from './reconnect';
 import { ChangeRefetch } from './refetchThrottle';
-import { isShownQuery } from '../screenVisibility';
+import { onScreenFront, queryVisibility } from '../screenVisibility';
 import { scanRoots, scanTotal, type ScanProgress, type ScanRoots } from './scanProgress';
 
 type Keys = readonly (readonly unknown[])[];
@@ -124,11 +124,15 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     const next: SquirmySocket = io(origin, {
       path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
     });
-    // Stale either way, so the next screen to show the data refetches it; only another
-    // device's change is refetched at once.
-    const changes = new ChangeRefetch(queryClient, isShownQuery);
+    // Stale either way, so the next screen to show the data refetches it; front screens refetch at
+    // once and warm hidden root tabs refresh calmly in the background.
+    const changes = new ChangeRefetch(queryClient, queryVisibility);
+    const stopFront = onScreenFront(hashes => changes.promote(hashes));
     const batch = new RealtimeBatch<'own' | 'others'>(({ keys }) => {
-      for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
+      const own = keys.get('own') ?? [];
+      // An own echo leaves the front screen to its optimistic state, while warm hidden root tabs
+      // (such as Home) still refresh calmly in the background.
+      if (own.length) changes.changedWarm(own);
       changes.changed(keys.get('others') ?? []);
     }, batchMs);
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
@@ -139,10 +143,15 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     // Runs whenever the socket or a request says something new, and again when the wait runs out.
     const updateOffline = () => {
       clearTimeout(goingOffline);
+      if (parking.parked) return;
       const at = offlineAt(link, reach);
       const wait = at === null ? null : at - Date.now();
       setOffline(wait !== null && wait <= 0);
       if (wait !== null && wait > 0) goingOffline = setTimeout(updateOffline, wait);
+    };
+    const markDisconnected = () => {
+      link = { ...link, connected: false, downSince: Date.now() };
+      updateOffline();
     };
     // A refused handshake usually means the session ended; asking for `me` lets a 401 sign out.
     const recheckSession = () => void queryClient.invalidateQueries({ queryKey: queryKeys.me() });
@@ -150,7 +159,17 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       next.disconnect();
       next.connect();
     };
-    const parking = new BackgroundPresence(next, AppState.currentState !== 'background');
+    const parking = new BackgroundPresence({
+      connect: () => {
+        // Parking skipped the disconnect update; unparking starts a fresh reconnect window.
+        markDisconnected();
+        next.connect();
+      },
+      disconnect: () => {
+        clearTimeout(goingOffline);
+        next.disconnect();
+      },
+    }, AppState.currentState !== 'background');
     parking.setPlaying(playingHere.current);
     for (const hold of holds.current) hold.releases.push(parking.hold());
     presence.current = parking;
@@ -161,7 +180,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
         batch.clear();
         changes.clear();
         const store = libraryStoreOf(queryClient);
-        void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined);
+        void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined, warm => changes.warm(warm));
       }
       link = { ...link, connected: true, everConnected: true };
       updateOffline();
@@ -169,8 +188,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     next.on('disconnect', reason => {
       // Closed on purpose in the background: nobody is looking, and it opens on return.
       if (parking.parked) return;
-      link = { ...link, connected: false, downSince: Date.now() };
-      updateOffline();
+      markDisconnected();
       if (reason === 'io server disconnect') {
         recheckSession();
         next.connect();
@@ -198,17 +216,23 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     });
     next.io.on('ping', heard);
 
+    // Keep the socket open whenever CarPlay is connected (even while Maps or Siri covers the
+    // CarPlay screen), so brief interruptions do not park and disconnect playback controls.
     let releaseCarPlay: (() => void) | undefined;
+    let wasCarPlayActive = false;
     const followCarPlay = () => {
-      const active = getCarPlayState().active;
-      if (Boolean(releaseCarPlay) === active) return;
+      const { connected, active } = getCarPlayState();
       const wasParked = parking.parked;
-      if (active) releaseCarPlay = parking.hold();
-      else {
-        releaseCarPlay?.();
+      const becameConnected = connected && !releaseCarPlay;
+      const becameActive = active && !wasCarPlayActive;
+      wasCarPlayActive = active;
+      if (connected && !releaseCarPlay) {
+        releaseCarPlay = parking.hold();
+      } else if (!connected && releaseCarPlay) {
+        releaseCarPlay();
         releaseCarPlay = undefined;
       }
-      if (!active || wasParked) return;
+      if ((!becameConnected && !becameActive) || wasParked) return;
       if (!next.connected) next.connect();
       else if (Date.now() - lastHeard > staleAfterMs) renew();
     };
@@ -243,6 +267,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       clearTimeout(goingOffline);
       setOffline(false);
       answers();
+      stopFront();
       batch.clear();
       changes.clear();
       stopCarPlay();

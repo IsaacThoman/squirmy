@@ -1,6 +1,6 @@
 import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
-  type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
+  type AppPassword, type ArtistSummary, type DolbyAtmosMode, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
 } from '@squirmy/contracts'
 import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
@@ -61,6 +61,11 @@ const qualityOptions: SelectOption<StreamQuality>[] = [
   { value: 'original', label: 'Original' },
   { value: 'high', label: 'High' },
   { value: 'data_saver', label: 'Data saver' },
+]
+
+const dolbyAtmosOptions: SelectOption<DolbyAtmosMode>[] = [
+  { value: 'off', label: 'Off' },
+  { value: 'auto', label: 'Automatic' },
 ]
 
 const shortcuts: { keys: string[]; action: string }[] = [
@@ -225,6 +230,9 @@ export function SettingsDialog({
                         <Select id="normalization-target" label="Target loudness" value={`${settings.normalizationTarget ?? -18}`} options={targetOptions} onValueChange={target => onSettingsChange({ normalizationTarget: Number(target) as NormalizationTarget })} className="w-52" />
                       </Row>
                     )}
+                    <Row htmlFor="dolby-atmos" label="Dolby Atmos" description="Prefer Dolby Atmos over stereo by default on devices that support it natively. You can still choose Dolby Atmos on any album.">
+                      <Select id="dolby-atmos" label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions} onValueChange={dolbyAtmos => onSettingsChange({ dolbyAtmos })} className="w-40" />
+                    </Row>
                     <Row htmlFor="quality-wifi" label="Streaming quality" description="On Wi-Fi and in the browser. Original plays the file untouched when your device supports it.">
                       <Select id="quality-wifi" label="Streaming quality" value={settings.qualityWifi} options={qualityOptions} onValueChange={qualityWifi => onSettingsChange({ qualityWifi })} className="w-40" />
                     </Row>
@@ -280,7 +288,7 @@ export function SettingsDialog({
                       label="Allow explicit content"
                       description={user.explicitRestricted
                         ? 'An admin turned explicit content off for your account. Ask them to turn it back on.'
-                        : 'Turn it off to gray out songs marked explicit and keep them out of search, radio and your queue. A clean version plays instead when there is one.'}
+                        : 'Turn it off to gray out songs marked explicit and keep them out of search, mixes and your queue. A clean version plays instead when there is one.'}
                     >
                       <Switch
                         id="allow-explicit"
@@ -788,7 +796,7 @@ function BlockedArtistsSettings({ artists, onUnblock, onOpenArtist }: {
     <div className="flex flex-col gap-3">
       <div>
         <h3 className="text-sm font-medium">Blocked artists</h3>
-        <p className="text-xs text-muted-foreground">Songs by blocked artists are grayed out and skipped everywhere, and left out of station and mix artwork.</p>
+        <p className="text-xs text-muted-foreground">Songs by blocked artists are grayed out and skipped everywhere, and left out of mix artwork.</p>
       </div>
       {artists === undefined ? (
         <LoadingRows rows={2} />

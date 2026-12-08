@@ -28,6 +28,12 @@ import {
   AcquisitionProvider,
   AcquisitionProviderList,
   AcquisitionUsage,
+  AlbumAcquirableFormats,
+  type CreateProviderPeerKeyRequest,
+  ProviderPeerKey,
+  ProviderPeerKeyList,
+  ProviderServerSettings,
+  type UpdateProviderServerSettings,
   AlbumDetail,
   AlbumPage,
   AlbumSummary,
@@ -50,6 +56,8 @@ import {
   TvPairing,
   TvPairingPoll,
   TvPairingPreview,
+  type CachePinEntityType,
+  CachePinsResponse,
   CatalogIndexStatus,
   type ClearAcquisitionCacheRequest,
   ClearAcquisitionCacheResponse,
@@ -95,6 +103,8 @@ import {
   WebhookDelivery,
   type HomeQuery,
   MixDetail,
+  MixPage,
+  MixSummary,
   Import,
   ImportAlbumList,
   ImportFilesResponse,
@@ -122,6 +132,7 @@ import {
   MatchReviewList,
   type MatchReviewQuery,
   type MovePlaylistItemRequest,
+  type RatingEntityType,
   type RatingRequest,
   Ok,
   PublicShare,
@@ -152,8 +163,6 @@ import {
   PlaylistSummary,
   type DeleteAccountRequest,
   type SignupRequest,
-  RadioResponse,
-  type RadioPresetRequest,
   type RematchAlbumRequest,
   type ResolveReviewRequest,
   ScanRootResponse,
@@ -311,13 +320,13 @@ const DeviceList = page(DeviceInfo)
  * checking each cost a phone about as much as reading the JSON, for a read made once.
  */
 const SyncSnapshotFrame = SyncSnapshotPage.extend({
-  albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
+  albums: z.array(z.unknown()), artists: z.array(z.unknown()), playlists: z.array(z.unknown()), mixes: z.array(z.unknown()).default([]), likes: z.array(z.unknown()), tracks: z.array(z.unknown()),
 }).transform((page) => page as SyncSnapshotPage)
 const JamPeople = page(JamPerson)
 const JobList = z.array(JobQueueStats)
-const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage } as const
+const likedPages = { track: TrackPage, album: AlbumPage, artist: ArtistPage, mix: MixPage } as const
 type SearchParams = SearchFacets & { genre?: string; catalog?: boolean; q: string; limit?: number; type?: SearchResultKind; offset?: number; scope?: 'library' | 'server' }
-type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary }
+type LikedItems = { track: TrackSummary; album: AlbumSummary; artist: ArtistSummary; mix: MixSummary }
 
 /**
  * Typed client for the native API, one method per route of the architecture's HTTP
@@ -567,9 +576,9 @@ export function createApiClient(options: ApiClientOptions) {
       trackSummaries: (body: TrackSummariesRequest) => send('POST', '/tracks/summaries', TrackSummariesResponse, body),
       /** Every version of a song the server holds, with the user's picks: Track info's list. */
       trackVersions: (trackId: string, query: TrackVersionsQuery = {}) => get(`/tracks/${id(trackId)}/versions`, TrackVersions, query),
-      /** Makes a version the one that plays by default for an album or a song, for this user everywhere. */
-      pickVersion: (type: VersionPickType, entityId: string, versionId: string) =>
-        send('PUT', `/me/versions/${type}/${id(entityId)}`, Ok, { versionId } satisfies VersionPickRequest),
+      /** Makes a version or format tier the one that plays by default for an album or a song, for this user everywhere. */
+      pickVersion: (type: VersionPickType, entityId: string, pick: string | VersionPickRequest) =>
+        send('PUT', `/me/versions/${type}/${id(entityId)}`, Ok, (typeof pick === 'string' ? { versionId: pick } : pick) satisfies VersionPickRequest),
       /** Back to Automatic: the album's own edition, each song from its best copy. */
       clearVersion: (type: VersionPickType, entityId: string) => send('DELETE', `/me/versions/${type}/${id(entityId)}`, Ok),
     },
@@ -593,7 +602,7 @@ export function createApiClient(options: ApiClientOptions) {
        */
       unlike: (type: LikeEntityType, entityId: string) => send('DELETE', `/me/likes/${type}/${id(entityId)}`, UnlikeResponse),
       /** The user's 1 to 5 stars for a track, album or artist; 0 removes them. */
-      rate: (type: LikeEntityType, entityId: string, rating: number) => send('PUT', `/me/ratings/${type}/${id(entityId)}`, Ok, { rating } satisfies RatingRequest),
+      rate: (type: RatingEntityType, entityId: string, rating: number) => send('PUT', `/me/ratings/${type}/${id(entityId)}`, Ok, { rating } satisfies RatingRequest),
       likes: <T extends LikeEntityType>(type: T, query: Partial<PageQuery> = {}) =>
         get(`/me/likes/${type}`, likedPages[type] as unknown as z.ZodType<Page<LikedItems[T]>>, query),
       /** Pins an item to the top of the Library's All, on every device; Liked Songs by `LIKED_SONGS_ID`. */
@@ -632,6 +641,9 @@ export function createApiClient(options: ApiClientOptions) {
       wants: (query: Partial<PageQuery> = {}) => get('/me/wants', WantPage, query),
       want: (type: WantEntityType, entityId: string) => send('PUT', `/me/wants/${type}/${id(entityId)}`, Ok),
       unwant: (type: WantEntityType, entityId: string) => send('DELETE', `/me/wants/${type}/${id(entityId)}`, Ok),
+      cachePins: () => get('/me/cache-pins', CachePinsResponse),
+      pinCache: (type: CachePinEntityType, entityId: string) => send('PUT', `/me/cache-pins/${type}/${id(entityId)}`, Ok),
+      unpinCache: (type: CachePinEntityType, entityId: string) => send('DELETE', `/me/cache-pins/${type}/${id(entityId)}`, Ok),
       blockedArtists: (query: Partial<PageQuery> = {}) => get('/me/blocked-artists', ArtistPage, query),
       blockArtist: (artistId: string) => send('PUT', `/me/blocked-artists/${id(artistId)}`, Ok),
       unblockArtist: (artistId: string) => send('DELETE', `/me/blocked-artists/${id(artistId)}`, Ok),
@@ -674,15 +686,14 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      preset: (preset: RadioPresetRequest) => send('POST', '/radio/preset', RadioResponse, preset),
-      track: (trackId: string) => send('POST', `/radio/track/${id(trackId)}`, RadioResponse),
-      artist: (artistId: string) => send('POST', `/radio/artist/${id(artistId)}`, RadioResponse),
-      /** A mix made for the user: Home's Made for you, or a song's Similar songs. */
+      /** A mix made for the user: Home's Made for you, Home's live song mixes, or Similar songs. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
       /** A song's Similar songs mix: the song and songs like it, made at most once a day. */
       trackMix: (trackId: string) => get(`/mixes/track/${id(trackId)}`, MixDetail),
       /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */
       albumMix: (albumId: string) => get(`/mixes/album/${id(albumId)}`, MixDetail),
+      /** An artist's Similar songs mix: their best-known song and songs like them, made at most once a day. */
+      artistMix: (artistId: string) => get(`/mixes/artist/${id(artistId)}`, MixDetail),
     },
     imports: {
       /** Your own imports, or every import for an admin, newest first. */
@@ -754,10 +765,18 @@ export function createApiClient(options: ApiClientOptions) {
       clearCache: (body: Input<typeof ClearAcquisitionCacheRequest> = {}) =>
         send('POST', '/admin/acquisition/cache/clear', ClearAcquisitionCacheResponse, body),
       jobs: (query: Partial<AcquisitionJobListQuery> = {}) => get('/admin/acquisition/jobs', AcquisitionJobList, query),
+      serverSettings: () => get('/admin/acquisition/server', ProviderServerSettings),
+      updateServerSettings: (body: UpdateProviderServerSettings) => send('PATCH', '/admin/acquisition/server', ProviderServerSettings, body),
+      peerKeys: () => get('/admin/acquisition/server/keys', ProviderPeerKeyList),
+      /** Creates a named peer key; the secret is returned once. */
+      createPeerKey: (body: CreateProviderPeerKeyRequest) => send('POST', '/admin/acquisition/server/keys', ProviderPeerKey, body),
+      deletePeerKey: (keyId: string) => send('DELETE', `/admin/acquisition/server/keys/${id(keyId)}`, Ok),
       /** Fetches a track the server lacks. Playing one does this by itself. */
       acquireTrack: (trackId: string, query: AcquireQuery = {}) => request('POST', `/tracks/${id(trackId)}/acquire`, { schema: AcquireResponse, query }),
       acquireAlbum: (albumId: string, query: Omit<AcquireQuery, 'albumId'> = {}) =>
         request('POST', `/albums/${id(albumId)}/acquire`, { schema: AcquireResponse, query }),
+      /** Lists formats enabled providers can supply for an album, with per-tier ownership counts. */
+      albumFormats: (albumId: string) => get(`/albums/${id(albumId)}/acquire/formats`, AlbumAcquirableFormats),
     },
   }
 }

@@ -1,0 +1,48 @@
+import type { Artwork } from '@squirmy/contracts';
+import type { ReactNode } from 'react';
+import type { M3Colors } from './scheme';
+
+/**
+ * iOS and tvOS keep their own palettes (`theme.ts`): the Material scheme is Android's. The
+ * provider and `ContentScheme` stand in so shared code (the root layout) renders them on every
+ * platform; the hooks are for Android files only.
+ */
+export type SchemeSource = 'wallpaper' | 'brand' | 'artwork';
+
+export function MaterialThemeProvider({ children }: { children: ReactNode }) {
+  return children;
+}
+
+export function ContentScheme({ children }: { artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined; children: ReactNode }) {
+  return children;
+}
+
+const androidOnly = () => new Error('Material colour roles are for the Android files; iOS reads theme.ts.');
+
+export function useM3Scheme(): { colors: M3Colors; dark: boolean; source: SchemeSource } {
+  throw androidOnly();
+}
+
+export function useM3Colors(): M3Colors {
+  throw androidOnly();
+}
+
+export function useArtworkScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined): M3Colors | null {
+  throw androidOnly();
+}
+
+export function ShownPageScheme({ children }: { sheet?: boolean; children: ReactNode }) {
+  return children;
+}
+
+export function useShowPageScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, _shown: () => boolean, _follow?: (listener: () => void) => () => void): void {
+  throw androidOnly();
+}
+
+export function useShowPlayerScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, _open: boolean): void {
+  throw androidOnly();
+}
+
+export function useShownPageSeed(_sheets?: boolean): string | null {
+  throw androidOnly();
+}

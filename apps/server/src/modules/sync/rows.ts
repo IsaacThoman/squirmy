@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { Id, LibraryItemsSort, syncLibraryParts, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncLibraryChange, type SyncLibraryPart, type SyncPlaylist, type SyncRows, type SyncRowsRequest, type TrackSummary } from '@squirmy/contracts'
+import { Id, LibraryItemsSort, syncLibraryParts, syncTrackKey, type SyncAlbum, type SyncArtist, type SyncLibrary, type SyncLibraryChange, type SyncLibraryPart, type SyncMix, type SyncPlaylist, type SyncRows, type SyncRowsRequest, type TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
@@ -8,6 +8,7 @@ import { albumIsMember, artistIsMember } from '../catalog/library.js'
 import { syncAlbumDetail } from '../catalog/pages.js'
 import { uuidArray } from '../catalog/sql.js'
 import { alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
+import { storedMixDetails } from '../radio/index.js'
 import { getPlaylist } from '../userdata/playlists.js'
 
 const partHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 11)
@@ -94,6 +95,17 @@ export async function syncPlaylist(userId: string, id: string) {
   }
 }
 
+export async function syncMixes(userId: string, ids?: readonly string[]) {
+  const details = await storedMixDetails(userId, ids)
+  const mixes: SyncMix[] = []
+  const tracks: TrackSummary[] = []
+  for (const { tracks: list, ...summary } of details) {
+    mixes.push({ ...summary, tracks: list.map((track) => syncTrackKey(track)) })
+    tracks.push(...list)
+  }
+  return { mixes, tracks: uniqueTracks(tracks) }
+}
+
 /** Of `ids`, the albums or artists in the user's library. */
 export async function libraryMembers(userId: string, entity: 'album' | 'artist', ids: readonly string[]): Promise<Set<string>> {
   if (ids.length === 0) return new Set()
@@ -110,16 +122,20 @@ export async function syncRows(userId: string, request: SyncRowsRequest): Promis
     libraryMembers(userId, 'album', request.albums),
     libraryMembers(userId, 'artist', request.artists),
   ])
-  const [albums, artists] = await Promise.all([syncAlbums(userId, [...albumIds]), syncArtists(userId, [...artistIds])])
+  const [albums, artists, mixRows] = await Promise.all([
+    syncAlbums(userId, [...albumIds]),
+    syncArtists(userId, [...artistIds]),
+    syncMixes(userId, request.mixes),
+  ])
   const playlists: SyncPlaylist[] = []
-  const tracks = [...albums.tracks]
+  const tracks = [...albums.tracks, ...mixRows.tracks]
   for (const id of request.playlists) {
     const row = await syncPlaylist(userId, id)
     if (!row) continue
     playlists.push(row.playlist)
     tracks.push(...row.tracks)
   }
-  return { albums: albums.albums, artists, playlists, tracks: uniqueTracks(tracks) }
+  return { albums: albums.albums, artists, playlists, mixes: mixRows.mixes, tracks: uniqueTracks(tracks) }
 }
 
 export function uniqueTracks(tracks: readonly TrackSummary[]): TrackSummary[] {

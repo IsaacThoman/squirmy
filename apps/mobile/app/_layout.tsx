@@ -11,14 +11,19 @@ import { LibraryProvider } from '../src/data/library';
 import { KeptArtworkProvider } from '../src/data/artwork';
 import { LibraryStoreProvider } from '../src/library-store/LibraryStoreProvider';
 import { RealtimeProvider } from '../src/data/realtime';
+import { DialogHost } from '../src/dialog';
 import { DownloadsProvider } from '../src/downloads/DownloadsProvider';
 import Player from '../src/Player';
+import { materialGalleryEnabled } from '../src/dev/gallery';
+import { MaterialThemeProvider } from '../src/material/MaterialTheme';
+import { ShareLinkDialogHost } from '../src/library/ShareLinkDialog';
 import { PlayerErrorBoundary } from '../src/player/PlayerError';
 import { PlayerTransitionProvider } from '../src/player/transition';
 import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
+import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
 import { useAppearance, useColors } from '../src/theme';
 import { WatchCompanion } from '../src/watch/WatchCompanion';
 
@@ -38,6 +43,10 @@ const BenchRunner: ComponentType | null = process.env.EXPO_PUBLIC_SQUIRMY_BENCH 
   : null;
 
 export default function RootLayout() {
+  return <MaterialThemeProvider><Root /></MaterialThemeProvider>;
+}
+
+function Root() {
   const appearance = useAppearance();
   const colors = useColors();
   const theme = appearance === 'dark' ? DarkTheme : DefaultTheme;
@@ -62,6 +71,7 @@ export default function RootLayout() {
                             <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
                             <Routes />
+                            <DialogHost />
                           </PlaybackProvider>
                         </KeptArtworkProvider>
                       </StreamingCacheProvider>
@@ -88,6 +98,11 @@ function Routes() {
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
   const sheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  // The song sheets draw a Compose bottom sheet on Android (src/library/TrackSheets.tsx), which
+  // opens in its own window: above Now Playing, with its drag, scrim and predictive back.
+  const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
+  // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a tall sheet.
+  const tall = Platform.OS === 'android' ? pageOptions : { ...sheet, sheetAllowedDetents: [0.92] };
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
@@ -109,32 +124,58 @@ function Routes() {
         <Stack.Screen name="(tabs)" options={authOptions} />
         <Stack.Screen name="devices" options={sheet} />
         <Stack.Screen name="listen-together" options={sheet} />
-        <Stack.Screen name="track-actions" options={sheet} />
-        <Stack.Screen name="track-info" options={sheet} />
-        <Stack.Screen name="track-credits" options={sheet} />
-        <Stack.Screen name="add-to-playlist" options={sheet} />
+        <Stack.Screen name="track-actions" options={trackSheet} />
+        <Stack.Screen name="track-info" options={trackSheet} />
+        <Stack.Screen name="track-credits" options={trackSheet} />
+        <Stack.Screen name="add-to-playlist" options={trackSheet} />
         <Stack.Screen name="account" options={sheet} />
         <Stack.Screen name="pair" options={sheet} />
-        <Stack.Screen name="settings" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="downloads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="your-uploads" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="name-playlist" options={sheet} />
-        <Stack.Screen name="smart-playlist" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
-        <Stack.Screen name="delete-account" options={{ ...sheet, sheetAllowedDetents: [0.92] }} />
+        <Stack.Screen name="settings" options={tall} />
+        <Stack.Screen name="downloads" options={tall} />
+        <Stack.Screen name="your-uploads" options={tall} />
+        <Stack.Screen name="name-playlist" options={trackSheet} />
+        {/* Android: a full-screen dialog, as Material's long forms are. */}
+        <Stack.Screen name="smart-playlist" options={tall} />
+        <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
         </Stack.Protected>
+        <Stack.Protected guard={materialGalleryEnabled}>
+          <Stack.Screen name="dev/material" />
+          <Stack.Screen name="dev/material-bench" />
+        </Stack.Protected>
       </Stack.Protected>
     </Stack>
-    {signedIn && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
+    {/* Android's Now Playing is part of the tabs screen (MaterialTabs), so the sheets above it in this stack show over it. */}
+    {signedIn && Platform.OS !== 'android' && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
+    {signedIn && <ShareLinkDialogHost />}
+    {Platform.OS === 'android' && <AppBackPolicy />}
+    {Platform.OS === 'android' && <KeyboardBack />}
   </>;
 }
 
 const authOptions = { animation: 'fade' } as const;
+
+/**
+ * A full page pushed over the app (Android's settings screens), on the same shared axis X as
+ * pushes within a tab (react-native-screens' default animation, patched to Material's).
+ */
+const pageOptions = { presentation: 'card', animation: 'default' } as const;
 
 const sheetOptions = {
   presentation: 'formSheet',
   sheetAllowedDetents: 'fitToContents',
   sheetGrabberVisible: true,
   sheetCornerRadius: 34,
+} as const;
+
+/**
+ * A route whose screen only hosts a sheet in its own window: it shows nothing itself and leaves
+ * the screen beneath it attached (react-native-screens keeps the screen under a transparent
+ * modal), so neither appears nor goes with an animation of its own.
+ */
+const composeSheetHost = {
+  presentation: 'transparentModal',
+  animation: 'none',
+  contentStyle: { backgroundColor: 'transparent' },
 } as const;

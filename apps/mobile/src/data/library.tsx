@@ -1,6 +1,6 @@
 import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore } from '@squirmy/client-core';
 import {
-  queryKeys, type AlbumDetail, type ArtistDetail, type CreatePlaylistRequest, type LikeEntityType, type Page, type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary,
+  changedEntityKey, queryKeys, type AlbumDetail, type ArtistDetail, type CreatePlaylistRequest, type LikeEntityType, type Page, type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary,
   type User, type WantEntityType,
 } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
@@ -117,7 +117,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     // The server patches this phone too (it already shows the change, so that echo is not
     // refetched) and invalidates the lists that gain or lose the item: the library's, Liked
     // Songs and Home. A reconnect refreshes them if that is missed.
-    expectEcho([type, id]);
+    expectEcho(changedEntityKey(type, id));
     return liked ? api.userdata.like(type, id) : api.userdata.unlike(type, id);
   }) : null, [account, api, expectEcho]);
   const [likes] = useState(() => new KeyedValues<boolean>());
@@ -131,7 +131,12 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   // remembered for albums and artists gives way to the server's.
   useEffect(() => onInvalidate((keys, { own }) => {
     if (own) return;
-    for (const [root, id] of keys) {
+    for (const key of keys) {
+      const [root, id] = key;
+      if (root === 'home' && id === 'mix' && typeof key[2] === 'string') {
+        remember(`mix:${key[2]}`, undefined);
+        continue;
+      }
       if (typeof id !== 'string') continue;
       if (root === 'track' && api) {
         api.catalog.track(id).then(track => {
@@ -276,7 +281,6 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     queryClient.setQueryData<ArtistDetail>(queryKeys.artist(id), current => current && {
       ...current,
       blocked,
-      ...(blocked ? { radio: false } : {}),
     });
     try {
       if (blocked) await api.userdata.blockArtist(id);

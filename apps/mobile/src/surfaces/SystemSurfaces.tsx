@@ -202,7 +202,6 @@ type Live = {
 function intentDeps({ api, serverUrl, offline, viewer, canPlay, tracks, playback }: Live): IntentDeps {
   return {
     api, serverUrl, offline, viewer, canPlay,
-    currentTrackId: () => playback.current?.trackId ?? null,
     prime: list => tracks.prime(list),
     actions: playback.actions,
   };

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { AlbumDetail, ArtistSummary, LibraryItemsSort, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime } from './common.js'
-import { PlaylistDetail } from './userdata.js'
+import { MixDetail, PlaylistDetail } from './userdata.js'
 
 /**
  * Library sync: the user's library as rows a client keeps on the device, so a library
@@ -69,6 +69,10 @@ export type SyncPlaylistItem = z.infer<typeof SyncPlaylistItem>
 export const SyncPlaylist = PlaylistDetail.omit({ items: true }).extend({ items: z.array(SyncPlaylistItem) })
 export type SyncPlaylist = z.infer<typeof SyncPlaylist>
 
+/** A mix the user saved: `GET /mixes/:id` as stored, with its songs as track row keys. */
+export const SyncMix = MixDetail.omit({ tracks: true }).extend({ tracks: z.array(z.string()) })
+export type SyncMix = z.infer<typeof SyncMix>
+
 /** A liked song (a saved recording) and when it was saved. Liked Songs lists them newest first. */
 export const SyncLike = z.object({ id: Id, key: z.string(), likedAt: IsoDateTime })
 export type SyncLike = z.infer<typeof SyncLike>
@@ -125,6 +129,7 @@ export const SyncSnapshotPage = z.object({
   albums: z.array(SyncAlbum),
   artists: z.array(SyncArtist),
   playlists: z.array(SyncPlaylist),
+  mixes: z.array(SyncMix).default([]),
   likes: z.array(SyncLike),
   tracks: z.array(TrackSummary),
   nextCursor: z.string().nullable(),
@@ -139,16 +144,15 @@ export const SyncChangesQuery = z.object({
 export type SyncChangesQuery = z.infer<typeof SyncChangesQuery>
 
 /**
- * `GET /sync/changes`: the current rows of what changed after `since`. Albums, artists and
- * playlists listed are upserted and those in `removed*` dropped; `tracks` are rows that
- * changed and the rows of albums listed here (a playlist's new items that the client does
- * not hold are asked for with `POST /sync/tracks`). `likes` set or clear (`likedAt: null`) a
- * song's place in Liked Songs. `library` comes when the Library's order changed, with the
- * parts that changed. `liked`
- * comes when the likes may have changed in a way `likes` does not carry; a client whose own
- * count or latest differs takes a new snapshot. `resync`: the client is too far behind (the
- * log was pruned, or more changed than a delta carries) and takes a new snapshot; nothing
- * else is set then.
+ * `GET /sync/changes`: the current rows of what changed after `since`. Albums, artists,
+ * playlists and mixes listed are upserted and those in `removed*` dropped; `tracks` are rows
+ * that changed and the rows of albums and mixes listed here (a playlist's new items that the
+ * client does not hold are asked for with `POST /sync/tracks`). `likes` set or clear
+ * (`likedAt: null`) a song's place in Liked Songs. `library` comes when the Library's order
+ * changed, with the parts that changed. `liked` comes when the likes may have changed in a way
+ * `likes` does not carry; a client whose own count or latest differs takes a new snapshot.
+ * `resync`: the client is too far behind (the log was pruned, or more changed than a delta
+ * carries) and takes a new snapshot; nothing else is set then.
  */
 export const SyncChanges = z.object({
   seq: SyncSeq,
@@ -159,6 +163,8 @@ export const SyncChanges = z.object({
   removedArtists: z.array(Id),
   playlists: z.array(SyncPlaylist),
   removedPlaylists: z.array(Id),
+  mixes: z.array(SyncMix).default([]),
+  removedMixes: z.array(Id).default([]),
   tracks: z.array(TrackSummary),
   likes: z.array(z.object({ id: Id, key: z.string(), likedAt: IsoDateTime.nullable() })),
   liked: SyncLikedSummary.nullable(),
@@ -166,26 +172,28 @@ export const SyncChanges = z.object({
 })
 export type SyncChanges = z.infer<typeof SyncChanges>
 
-/** Most albums, artists and playlists one `POST /sync/rows` asks for, of each. */
+/** Most albums, artists, playlists and mixes one `POST /sync/rows` asks for, of each. */
 export const SYNC_ROWS_LIMIT = 200
 
 /**
- * `POST /sync/rows`: rows of albums, artists and playlists the Library's order lists and the
- * client does not hold (an album back in the library after a scan re-added its files).
+ * `POST /sync/rows`: rows of albums, artists, playlists and mixes the Library's order lists
+ * and the client does not hold (an album back in the library after a scan re-added its files).
  * Ids that are not in the user's library, or a playlist they cannot see, are left out.
  */
 export const SyncRowsRequest = z.object({
   albums: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
   artists: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
   playlists: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
+  mixes: z.array(Id).max(SYNC_ROWS_LIMIT).default([]),
 })
 export type SyncRowsRequest = z.infer<typeof SyncRowsRequest>
 
-/** The rows asked for, and the track rows their albums and playlists list. */
+/** The rows asked for, and the track rows their albums, playlists and mixes list. */
 export const SyncRows = z.object({
   albums: z.array(SyncAlbum),
   artists: z.array(SyncArtist),
   playlists: z.array(SyncPlaylist),
+  mixes: z.array(SyncMix).default([]),
   tracks: z.array(TrackSummary),
 })
 export type SyncRows = z.infer<typeof SyncRows>

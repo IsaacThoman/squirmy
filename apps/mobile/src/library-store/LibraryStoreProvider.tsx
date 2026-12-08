@@ -1,4 +1,4 @@
-import { queryKeys, type AlbumDetail, type PlaylistDetail } from '@squirmy/contracts';
+import { queryKeys, type AlbumDetail, type MixDetail, type PlaylistDetail } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { useAccount, type Api } from '../account/AccountProvider';
@@ -81,7 +81,7 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   // are not saved apart in the persisted cache, where an older copy would be read before them;
   // a library album's saved page stays for its other versions and More by, the only parts of
   // it read back once the store has the album (`restorePages`).
-  useEffect(() => store?.onPulled(({ albums, playlists, askedAt }) => {
+  useEffect(() => store?.onPulled(({ albums, playlists, mixes, askedAt }) => {
     const index = store.index;
     const untouched = (key: readonly unknown[]) => (queryClient.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt;
     for (const id of albums) {
@@ -93,6 +93,10 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
     for (const id of playlists) {
       const playlist = index.playlist(id);
       if (playlist && untouched(queryKeys.playlist(id))) queryClient.setQueryData<PlaylistDetail>(queryKeys.playlist(id), current => current && playlist);
+    }
+    for (const id of mixes) {
+      const mix = index.mix(id);
+      if (mix && untouched(queryKeys.mix(id))) queryClient.setQueryData<MixDetail>(queryKeys.mix(id), current => current && mix);
     }
     forgetSavedPages(key => key[0] !== 'album' && store.covers(key));
   }), [queryClient, store]);

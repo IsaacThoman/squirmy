@@ -13,7 +13,7 @@ import { handedOff } from './handoff';
 import { albumMixAvailable } from '../library/albumActions';
 import type { AlbumMembership } from '../library/librarySearch';
 import type { LibraryStore } from '../library-store/store';
-import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredPlaylist } from '../library-store/hooks';
+import { useLibraryStore, useStoredAlbum, useStoredArtist, useStoredLibraryItems, useStoredLiked, useStoredMix, useStoredMixes, useStoredPlaylist, useStoredPlaylists } from '../library-store/hooks';
 import { useTrackStore } from './library';
 import { useScreenQueries } from '../screenVisibility';
 
@@ -117,18 +117,35 @@ export function useHome(enabled = true) {
     home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled });
 }
 
-/** A mix by its id, from Home's Made for you or Jump back in. Under Home's key for refreshes. */
+/** A mix by its id, from Home's Made for you, Jump back in, or the Library. Saved mixes open from the library store. */
 export function useMix(id: string, enabled = true) {
   const prime = usePrime();
-  return useApiQuery(queryKeys.mix(id), async api => prime(await api.radio.mix(id), mix => mix.tracks), { enabled });
+  const api = useSignedInApi();
+  const store = useLibraryStore();
+  const stored = useStoredMix(id);
+  useScreenQueries(queryKeys.mix(id));
+  const query = useQuery({
+    queryKey: queryKeys.mix(id),
+    queryFn: async () => {
+      const mix = await api!.radio.mix(id);
+      store?.absorbMix(mix);
+      return prime(mix, value => value.tracks);
+    },
+    enabled: Boolean(api) && enabled,
+    initialData: stored,
+    initialDataUpdatedAt: store?.freshAt(),
+  });
+  const tracks = query.data?.tracks;
+  usePrimeStored(tracks && tracks === stored?.tracks ? tracks : undefined);
+  return query;
 }
 
-/** The request behind a song's or album's Similar songs mix, shared by its page and by `usePagePrefetch`. */
+/** The request behind a song's, album's or artist's Similar songs mix, shared by its page and by `usePagePrefetch`. */
 function similarMixQuery(api: Api, queryClient: QueryClient, prime: ReturnType<typeof usePrime>, { type, id }: MixSeed) {
   return {
     queryKey: queryKeys.similarMix(type, id),
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
-      const mix = await (type === 'track' ? api.radio.trackMix(id) : api.radio.albumMix(id));
+      const mix = await (type === 'track' ? api.radio.trackMix(id) : type === 'album' ? api.radio.albumMix(id) : api.radio.artistMix(id));
       if (!signal.aborted) {
         // A request from a closed page or account must not write to the active cache.
         queryClient.setQueryData(queryKeys.mix(mix.id), mix);
@@ -225,14 +242,36 @@ export function useLikedTracks(enabled = true) {
   return useStoredPages(query, enabled ? stored : undefined, likedStep);
 }
 
+/** Saved mixes, newest first: from the library store once it has synced, else a page at a time. */
+export function useLikedMixes(enabled = true) {
+  const stored = useStoredMixes();
+  const query = usePagedQuery([...queryKeys.likes(), 'mix'],
+    (api, cursor) => api.userdata.likes('mix', { cursor, limit: pageSize }), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
+}
+
+/** Every saved mix, for filtering and finding one by name in the Library. */
+export function useAllLikedMixes(enabled = true) {
+  const list = useLikedMixes(enabled);
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = list;
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [enabled, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  return { ...list, complete: Boolean(list.data) && !hasNextPage };
+}
+
 export function useHistory() {
   const prime = usePrime();
   return usePagedQuery(queryKeys.history(),
     async (api, cursor) => prime(await api.userdata.history({ cursor, limit: pageSize }), page => page.items.map(item => item.track)));
 }
 
+/** Visible playlists, newest updated first: from the library store once it has synced, else a page at a time. */
 export function usePlaylists(enabled = true) {
-  return usePagedQuery([...queryKeys.playlists(), 'list'], (api, cursor) => api.userdata.playlists({ cursor, limit: pageSize }), enabled);
+  const stored = useStoredPlaylists();
+  const query = usePagedQuery([...queryKeys.playlists(), 'list'],
+    (api, cursor) => api.userdata.playlists({ cursor, limit: pageSize }), enabled && !stored);
+  return useStoredPages(query, enabled ? stored : undefined);
 }
 
 /**
@@ -748,6 +787,21 @@ export function useScrobbling() {
  * What the server's sonic analysis found of a song (its tempo and key, `analysisRows`), for
  * Track info on the phone and the TV. A song not analysed yet is not asked for again.
  */
+/**
+ * The file a song plays from (`GET /tracks/:id/playback`'s `source`), for Track info before the
+ * song has played on any device: its format, rate, depth, bitrate, channels and size.
+ */
+export function useTrackFile(trackId: string | undefined, albumId: string | null | undefined, { enabled = true }: { enabled?: boolean } = {}) {
+  const api = useSignedInApi();
+  return useQuery({
+    queryKey: [...queryKeys.track(trackId ?? ''), 'file', albumId ?? ''],
+    queryFn: async () => (await api!.streaming.playback(trackId!, albumId ? { albumId } : {})).source,
+    enabled: Boolean(api && trackId && enabled),
+    retry: false,
+    staleTime: Infinity,
+  });
+}
+
 export function useTrackSonic(trackId: string | undefined) {
   const api = useSignedInApi();
   return useQuery({

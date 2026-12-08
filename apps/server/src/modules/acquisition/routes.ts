@@ -1,25 +1,30 @@
 import { timingSafeEqual } from 'node:crypto'
 import {
-  AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
-  type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
+  AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, queryKeys, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
+  type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
   type AcquisitionProviderList, type ClearAcquisitionCacheResponse, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
 } from '@squirmy/contracts'
 import { and, desc, eq, inArray, lt, sql, type SQL } from 'drizzle-orm'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders, albums, recordings, users } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionPeerKeys, acquisitionProviders, albums, recordings, users } from '../../database/schema.js'
 import { requireAdmin, requireUser } from '../../lib/auth.js'
 import { hashToken } from '../../lib/crypto.js'
 import { AppError, badRequest, conflict, unauthorized } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
+import { invalidate } from '../../realtime/index.js'
+import { albumPickedTier, pickedTierFor } from '../catalog/versions.js'
 import { addImportFile } from '../imports/index.js'
+import { albumAcquirableFormats } from './formats.js'
 import {
-  completeDelivery, DELIVERING, ensureImport, finishJob, loadJob, providerFailed, markDownloading, requestAlbum, requestTrack, touchJob, type JobRow,
+  checkRequest, completeDelivery, DELIVERING, ensureImport, finishJob, loadJob, providerFailed, markDownloading, requestAlbum, requestTrack, touchJob, type JobRow,
 } from './jobs.js'
 import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
 import { clearProviderMisses, createProvider, deleteProvider, listProviders, testProvider, updateProvider } from './providers.js'
+import { requestedTier } from './tiers.js'
+import { providerServerRoutes } from './server-routes.js'
 
 const IdParams = z.object({ id: Id })
 const JobParams = z.object({ jobId: Id })
@@ -51,19 +56,22 @@ async function selectJobs(where: SQL | undefined, limit: number): Promise<Acquis
     job: acquisitionJobs,
     providerName: acquisitionProviders.name,
     requestedBy: users.username,
+    requestedByPeer: acquisitionPeerKeys.name,
     title: sql<string | null>`coalesce(${recordings.title} || ' — ' || ${recordings.artistCredit}, ${albums.title} || ' — ' || ${albums.artistCredit})`,
   }).from(acquisitionJobs)
     .innerJoin(acquisitionProviders, eq(acquisitionProviders.id, acquisitionJobs.providerId))
     .leftJoin(users, eq(users.id, acquisitionJobs.requestedBy))
+    .leftJoin(acquisitionPeerKeys, eq(acquisitionPeerKeys.id, acquisitionJobs.peerKeyId))
     .leftJoin(recordings, eq(recordings.id, acquisitionJobs.recordingId))
     .leftJoin(albums, eq(albums.id, acquisitionJobs.albumId))
     .where(where)
     .orderBy(desc(acquisitionJobs.id)).limit(limit)
-  return rows.map(({ job, providerName, requestedBy, title }) => ({
+  return rows.map(({ job, providerName, requestedBy, requestedByPeer, title }) => ({
     id: job.id,
     providerId: job.providerId,
     providerName,
     requestedBy,
+    requestedByPeer,
     trackId: job.recordingId,
     albumId: job.albumId,
     title: title ?? 'Unknown',
@@ -71,6 +79,8 @@ async function selectJobs(where: SQL | undefined, limit: number): Promise<Acquis
     error: job.error,
     importId: job.importId,
     origin: job.origin,
+    spatial: job.spatial ?? null,
+    tier: requestedTier(job),
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
     completedAt: job.completedAt?.toISOString() ?? null,
@@ -168,7 +178,20 @@ export async function acquisitionRoutes(app: FastifyInstance) {
 
   app.patch('/admin/acquisition/policy', async (request): Promise<AcquisitionPolicy> => {
     requireAdmin(request)
-    return updateAcquisitionPolicy(UpdateAcquisitionPolicy.parse(request.body))
+    const before = await getAcquisitionPolicy()
+    const updated = await updateAcquisitionPolicy(UpdateAcquisitionPolicy.parse(request.body))
+    if (before.cachePinsEnabled !== updated.cachePinsEnabled) {
+      await invalidate('all', [queryKeys.setupStatus(), queryKeys.cachePins()])
+    }
+    if (
+      before.keepSavedMusic !== updated.keepSavedMusic
+      || before.cachePinsEnabled !== updated.cachePinsEnabled
+      || before.storageQuotaBytes !== updated.storageQuotaBytes
+    ) {
+      await invalidate('admins', [queryKeys.admin()])
+      await evictWhenOver()
+    }
+    return updated
   })
 
   app.get('/admin/acquisition/jobs', async (request): Promise<AcquisitionJobList> => {
@@ -188,8 +211,10 @@ export async function acquisitionRoutes(app: FastifyInstance) {
 
   app.post('/tracks/:id/acquire', { preHandler: limitAcquires }, async (request, reply): Promise<AcquireResponse> => {
     const user = requireUser(request)
-    const { albumId, origin } = AcquireQuery.parse(request.query)
-    const job = await requestTrack(user.id, IdParams.parse(request.params).id, albumId ?? null, origin ?? 'library')
+    const query = AcquireQuery.parse(request.query)
+    const trackId = IdParams.parse(request.params).id
+    const tier = requestedTier(query) ?? await pickedTierFor(user.id, trackId, query.albumId ?? null)
+    const job = await requestTrack(user.id, trackId, query.albumId ?? null, query.origin ?? 'library', undefined, tier)
     reply.code(202)
     return { items: await jobsById([job.id]) }
   })
@@ -200,10 +225,17 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     // Fetching never adds to a library: only the heart does (`PUT /me/likes/album/:id`, which
     // asks for the files itself). This used to save the album for the default origin, so any
     // caller that only meant to fetch put albums in the user's library unasked.
-    const { origin = 'library' } = AcquireQuery.parse(request.query)
-    const jobs = await requestAlbum(user.id, albumId, origin)
+    const query = AcquireQuery.parse(request.query)
+    const tier = requestedTier(query) ?? await albumPickedTier(user.id, albumId)
+    const jobs = await requestAlbum(user.id, albumId, query.origin ?? 'library', tier)
     reply.code(202)
     return { items: await jobsById(jobs.map((job) => job.id)) }
+  })
+
+  app.get('/albums/:id/acquire/formats', { preHandler: limitAcquires }, async (request): Promise<AlbumAcquirableFormats> => {
+    const user = requireUser(request)
+    const { providers } = await checkRequest(user.id, { listFormats: true })
+    return albumAcquirableFormats(IdParams.parse(request.params).id, providers)
   })
 
   app.post('/acquisition/deliveries/:jobId/files', { preHandler: limitDeliveries }, async (request): Promise<ProviderUploadResponse> => {
@@ -250,4 +282,6 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     }
     return { ok: true }
   })
+
+  await providerServerRoutes(app)
 }

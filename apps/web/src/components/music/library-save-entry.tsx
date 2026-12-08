@@ -1,4 +1,4 @@
-import { BookmarkCheck, BookmarkPlus, Heart } from 'lucide-react'
+import { BookmarkCheck, BookmarkPlus, HardDrive, Heart } from 'lucide-react'
 import type { MenuItem } from '@/components/ui/menu'
 import { librarySave } from '@/lib/catalog'
 
@@ -19,5 +19,15 @@ export function wantEntry(wanted: boolean, onSelect: () => void | Promise<unknow
     icon: wanted ? <BookmarkCheck /> : <BookmarkPlus />,
     onSelect,
     done: wanted ? 'Removed from Wantlist' : 'Added to Wantlist',
+  }
+}
+
+/** Cache pin entry, offered while the admin turned cache pinning on. */
+export function cachePinEntry(pinned: boolean, onSelect: () => void | Promise<unknown>): MenuItem {
+  return {
+    label: pinned ? 'Stop keeping in cache' : 'Keep in server cache',
+    icon: <HardDrive />,
+    onSelect,
+    done: pinned ? 'Removed cache pin' : 'Kept in server cache',
   }
 }

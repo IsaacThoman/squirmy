@@ -1,5 +1,5 @@
 import { Button, Divider, Host, HStack, Menu, ProgressView, RNHostView, ScrollView, Slider, Spacer, Text, TextField, VStack, useNativeState } from '@expo/ui/swift-ui';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import { SystemVolumeSlider } from '../modules/now-playing';
 import {
@@ -29,6 +29,11 @@ const fitsContent = [fixedSize({ horizontal: false, vertical: true }), scrollDis
  * scrolls under the title: a sheet that fits its content stops growing at the top of the
  * screen and would otherwise cut off its last rows, such as Sign out.
  */
+/** Android puts a sheet in the scheme of what opened it; iOS sheets keep the system's colours. */
+export function SheetScheme({ children }: { children: ReactNode }) {
+  return children;
+}
+
 export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
   const colors = useColors();
   const { top, bottom } = useSafeAreaInsets();

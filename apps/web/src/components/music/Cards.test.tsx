@@ -74,8 +74,8 @@ describe('card menus and drags', () => {
     renderWithApp(<ArtistCard artist={artist} />)
     expect(screen.queryByRole('button', { name: `More options for ${artist.name}` })).toBeNull()
     fireEvent.contextMenu(screen.getByRole('link', { name: artist.name }))
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: 'Go to artist' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: 'Go to artist' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Block artist' })).toBeInTheDocument()
   })
 
   it('opens a playlist’s menu from a right-click: play, queue, add to another playlist, share, open', async () => {

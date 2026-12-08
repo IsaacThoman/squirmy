@@ -1,7 +1,7 @@
 import type { ArtistRef, PlaylistSummary } from '@squirmy/contracts'
 import { AudioWaveform, Ban, ListEnd, ListMusic, ListPlus, ListStart, MicVocal, Play, Plus, Share2, Shuffle } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
-import { librarySaveEntry, wantEntry } from './library-save-entry'
+import { librarySaveEntry, cachePinEntry, wantEntry } from './library-save-entry'
 
 export type AlbumMenuOptions = {
   artists: ArtistRef[]
@@ -28,6 +28,8 @@ export type AlbumMenuOptions = {
   onToggleSaved: () => void | Promise<unknown>
   /** For music that does not play, while the server has the Wantlist on. */
   want?: { wanted: boolean; onToggle: () => void | Promise<unknown> }
+  /** Pins the album in the server's provider cache, while the admin has cache pinning on. */
+  cachePin?: { pinned: boolean; onToggle: () => void | Promise<unknown> }
   onGoToArtist: (artist: ArtistRef) => void
   /** Artists currently blocked by the viewer, to offer Block / Unblock artist. */
   blockedArtistIds?: readonly string[]
@@ -42,7 +44,7 @@ export type AlbumMenuOptions = {
  * play, and its artists.
  */
 export function albumMenuEntries(options: AlbumMenuOptions): MenuEntry[] {
-  const { artists, playable, onPlay, onShuffle, onSimilarSongs, onEnqueue, playlists, onAddToPlaylist, songsKnown = true, liked, onToggleSaved, want, onGoToArtist, blockedArtistIds, onToggleBlockArtist, onShare } = options
+  const { artists, playable, onPlay, onShuffle, onSimilarSongs, onEnqueue, playlists, onAddToPlaylist, songsKnown = true, liked, onToggleSaved, want, cachePin, onGoToArtist, blockedArtistIds, onToggleBlockArtist, onShare } = options
   const blockedSet = new Set(blockedArtistIds ?? [])
   const blockEntries: MenuEntry[] = onToggleBlockArtist
     ? artists.map(artist => {
@@ -75,6 +77,7 @@ export function albumMenuEntries(options: AlbumMenuOptions): MenuEntry[] {
       ],
     },
     { ...librarySaveEntry({ liked: liked ?? false }, onToggleSaved), disabled: liked === undefined },
+    ...(cachePin ? [cachePinEntry(cachePin.pinned, cachePin.onToggle)] : []),
     ...(want ? [wantEntry(want.wanted, want.onToggle)] : []),
     ...(onShare ? [{ label: 'Share…', icon: <Share2 />, onSelect: onShare }] : []),
     { kind: 'separator' },
@@ -93,12 +96,14 @@ export type PlaylistMenuOptions = {
   playlists: PlaylistSummary[]
   onAddToPlaylist: (playlist: PlaylistSummary | null) => void | Promise<unknown>
   onOpen: () => void
+  /** Pins the playlist's songs in the server's provider cache, while cache pinning is on. */
+  cachePin?: { pinned: boolean; onToggle: () => void | Promise<unknown> }
   /** Makes a public link to the playlist, while the server allows sharing. */
   onShare?: () => void
 }
 
 /** A playlist's menu on its card: as an album's, without the library (a playlist is the user's already) and the artists. */
-export function playlistMenuEntries({ empty, onPlay, onEnqueue, playlists, onAddToPlaylist, onOpen, onShare }: PlaylistMenuOptions): MenuEntry[] {
+export function playlistMenuEntries({ empty, onPlay, onEnqueue, playlists, onAddToPlaylist, onOpen, cachePin, onShare }: PlaylistMenuOptions): MenuEntry[] {
   return [
     { label: 'Play', icon: <Play />, disabled: empty, onSelect: onPlay },
     { label: 'Play next', icon: <ListStart />, disabled: empty, onSelect: () => onEnqueue('next'), done: 'Playing next' },
@@ -114,6 +119,7 @@ export function playlistMenuEntries({ empty, onPlay, onEnqueue, playlists, onAdd
         ...playlists.map(playlist => ({ label: playlist.name, icon: <ListMusic />, onSelect: () => onAddToPlaylist(playlist), done: `Added to ${playlist.name}` })),
       ],
     },
+    ...(cachePin ? [cachePinEntry(cachePin.pinned, cachePin.onToggle)] : []),
     ...(onShare ? [{ label: 'Share…', icon: <Share2 />, onSelect: onShare }] : []),
     { kind: 'separator' },
     { label: 'Go to playlist', icon: <ListMusic />, onSelect: onOpen },

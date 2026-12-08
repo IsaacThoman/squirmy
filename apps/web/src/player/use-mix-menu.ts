@@ -25,6 +25,8 @@ export function useMixMenu(mix: MixSummary): CardMenu {
         library.newPlaylist(tracks)
         return false
       }),
+      liked: mix.liked,
+      onToggleSaved: () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked),
     }),
   }
 }

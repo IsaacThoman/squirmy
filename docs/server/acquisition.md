@@ -20,7 +20,7 @@ In **Admin → Providers**:
 2. **Tell the provider where to deliver**, under **Policy → Delivery address**, when it reaches the server at another address than `PUBLIC_URL` or `http://localhost:4747` (see below).
 3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users**.
 
-The switch on a provider's card turns it off and on, and its menu edits or deletes it. **Cache** shows what fetched music takes: **Cached** (size and number of files, with how many are lossy), **Kept** (files that are never deleted by eviction because someone saved, liked, queued or put them in a playlist, or played them in the last day), **Can make room** (the rest, least recently played first), and the **Limit** with how much of it is used, plus **Clear cache…** to delete lossy or all cached files on demand. **Requests**, at the bottom, lists every fetch with who asked, what for, the provider, the state and the error, as they happen, newest first; filter it by state. It shows 100 at a time, and **Show older requests** under the list loads the next 100.
+The switch on a provider's card turns it off and on, and its menu edits or deletes it. **Cache** shows what fetched music takes: **Cached** (size and number of files, with how many are lossy), **Kept** (files that are never deleted by eviction because someone queued or put them in a playlist, played them in the last day, or — while **Keep library saves** is on — saved or liked them), **Can make room** (the rest, least recently played first), and the **Limit** with how much of it is used, plus **Clear cache…** to delete lossy or all cached files on demand. **Requests**, at the bottom, lists every fetch with who asked, what for, the provider, the state and the error, as they happen, newest first; filter it by state. It shows 100 at a time, and **Show older requests** under the list loads the next 100.
 
 ### Through the API
 
@@ -64,6 +64,8 @@ Other calls:
 | `GET /api/v1/admin/acquisition/jobs` | Every fetch: who asked, for what, why (`origin`), which provider, status and error. |
 | `GET /api/v1/admin/acquisition/usage` | The fetched-music cache: `cachedFiles`, `cachedBytes`, `pinnedFiles`, `pinnedBytes`, `lossyFiles`, `lossyBytes`, `lossyPinnedFiles`, `lossyPinnedBytes` and `limitBytes` (see [The cache](#the-cache)). |
 | `POST /api/v1/admin/acquisition/cache/clear` | Clears cached files by `scope` (`"lossy"` or `"all"`) and `includePinned` (`true` or `false`), returning `{ deletedFiles, deletedBytes, usage }`. |
+| `GET/PATCH /api/v1/admin/acquisition/server` | Configures sharing this Squirmy instance as a protocol v1 acquisition provider for other Squirmy servers (off by default). |
+| `GET/POST /api/v1/admin/acquisition/server/keys`, `DELETE /api/v1/admin/acquisition/server/keys/:id` | Creates, lists, and revokes named peer keys used as the shared secret by downstream Squirmy instances. |
 
 ## Coverage modes
 
@@ -97,8 +99,11 @@ Under **Admin → Providers → Policy**, or `GET` and `PATCH /api/v1/admin/acqu
 | `subsonicOnDemand` | `false` | Let users with fetch permission search provider music and play it in [Subsonic clients](./subsonic.md#on-demand-search-and-playback). |
 | `subsonicStreamWaitSeconds` | `30` | Seconds a Subsonic request waits for a missing song, from 5 to 120. The job can finish after the client disconnects. |
 | `preferLossless` | `true` | With several offers, take lossless first, then the highest quality. |
+| `fetchDolbyAtmos` | `false` | **Also fetch Dolby Atmos** on screen. When a provider offers Dolby Atmos alongside stereo, also fetch it as an additional [version](./library.md#several-copies-of-one-album). |
 | `maxFileBytes` | 500 MiB | A delivered file above this fails the job. A job may receive 1.25 × this per requested track in all, and four files per track plus two (audio, cover, lyrics, cue sheet); more fails the job. |
 | `storageQuotaBytes` | `0` (no limit) | **Cache limit** on screen. The cache limit: once fetched music adds up to more, the least recently played files nobody holds on to are deleted, down to 90%. A fetch is never refused because of it. See [The cache](#the-cache). |
+| `keepSavedMusic` | `true` | **Keep saved music in cache** on screen. While on, saving (hearting) an album or song fetches its missing tracks in the background and protects saved music and playlists from eviction. Turn it off so saving has no effect on fetching or eviction and unused library songs can be cleared and fetched again when played. |
+| `cachePinsEnabled` | `false` | **Allow pinning music in cache** on screen. Lets people explicitly pin albums, songs or playlists (**Keep in server cache**) so eviction never deletes their cached files. Stored pins are kept if you turn it back off. |
 | `timeoutSeconds` | `900` | A job that has not delivered by then fails. 30 to 86,400. |
 | `targetRootId` | `null` | **Keep in** on screen. The managed folder whose `_Fetched/` holds the cache. `null` uses the same folder as uploads (`importRootId`, else the only managed folder). |
 | `deliveryBaseUrl` | `null` | The origin of the delivery URLs handed to providers. |
@@ -111,7 +116,7 @@ Everything a provider delivers is cache, not part of anyone's library. Playing a
 - open no reviews, are left out of **Imports** (`GET /imports?kind=acquisition` lists them) and of the counts in **Admin → Library**, and are counted by `GET /admin/acquisition/usage` instead;
 - are deleted when they are not what was asked for (another song, an extra track nobody uses, a file nothing identified), rather than kept for review.
 
-With `storageQuotaBytes` set, an hourly job (and one after each fetch that goes over the limit) deletes the least recently played files until the cache is under 90% of the limit. A file is never deleted while anyone has saved (hearted) its album or the track, has the track in a playlist or in their queue, or played it in the last 24 hours, nor in its first hour on the server. A deleted track is still playable: the next play fetches it again. If what people hold on to is more than the limit, everything else goes and the cache stays over it; raise the limit. With `0` nothing is deleted.
+With `storageQuotaBytes` set, an hourly job (and one after each fetch, policy change or cache-pin removal that leaves the cache over the limit) deletes the least recently played files until the cache is under 90% of the limit. A file is never deleted while it is in anyone's queue, was played in the last 24 hours, or is in its first hour on the server. While `keepSavedMusic` is on (the default), files are also kept while anyone has saved (hearted) the album or track or has the track in a playlist; turning `keepSavedMusic` off lets unused library and playlist songs be cleared like anything else and stops saving from fetching missing tracks ahead of time. When `cachePinsEnabled` is turned on, people can also choose **Keep in server cache** on specific albums, songs or playlists to protect them from eviction even with `keepSavedMusic` off. A deleted track stays in libraries and is still playable: the next play fetches it again. If what people hold on to is more than the limit, everything else goes and the cache stays over it; raise the limit. With `0` nothing is deleted.
 
 To free space right away, or to let older lossy deliveries re-fetch as lossless after changing **Prefer lossless** or upgrading a provider, press **Clear cache…** under **Admin → Providers → Cache**. Choose **Lossy files only** or **Everything in the cache**, and optionally turn on **Include saved and pinned files** to include kept files as well. Active imports, read-only folders and songs playing right now are left alone, cached offers for the cleared songs are dropped so providers are asked fresh, and libraries and playlists stay untouched.
 
@@ -121,18 +126,19 @@ Upgrading from a version where the quota refused new fetches: if fetched music w
 
 ## Limits
 
-- One fetch runs per track or album at a time. If two people or devices ask for the same thing, they share it.
+- One fetch runs per track or album and requested tier at a time. If two people or devices ask for the same tier, they share it.
 - Waiting fetches start in this order: the track being played, then tracks coming up in a queue, then downloads to a device, then songs and albums someone saved to their library. A playing track never waits behind a library save.
-- A member allowed to fetch can have 100 fetches running at once (admins have no limit); `POST /tracks/:id/acquire` and `POST /albums/:id/acquire` take 120 requests a minute per user.
+- A member allowed to fetch can have 100 fetches running at once (admins have no limit). The acquire routes, including format lookups, allow 120 requests a minute per user.
 
 ## What users see
 
-- In the web app, albums and tracks a provider can supply look like any other for people who may fetch: nothing says where their files are ([The web app](../use/web.md#music-that-is-not-on-the-server-yet)). The [iOS app](../use/ios.md#on-demand-songs) shows them the same way, and downloading an album, playlist or song to the phone asks the server to fetch what it is missing, then downloads each song as it arrives. Hearting an album (saving it to your library) asks the server to fetch its missing songs. Songs fetched by playing them, fetched ahead of playing, or downloaded to a device are kept as cache and are not added to anyone's library.
+- **Get another format…** appears in the album menu and, when shown, at the bottom of **Versions** for listeners with fetch permission and an active provider. Choose an offered tier to fetch its missing songs alongside the files already on the server. This also works for a stereo tier when the server has only Dolby Atmos. The new version appears after delivery. Admins can see the requested tier under **Requests**.
+- In the web app, albums and tracks a provider can supply look like any other for people who may fetch: nothing says where their files are ([The web app](../use/web.md#music-that-is-not-on-the-server-yet)). The [iOS app](../use/ios.md#on-demand-songs) shows them the same way, and downloading an album, playlist or song to the phone asks the server to fetch what it is missing, then downloads each song as it arrives. While **Keep saved music in cache** is on, hearting an album (saving it to your library) asks the server to fetch its missing songs; when it is off, saving adds the album to your library without fetching its files until you play them. Songs fetched by playing them, fetched ahead of playing, or downloaded to a device are kept as cache and are not added to anyone's library.
 - Pressing play queues them as usual. While the current track is fetched the web player shows its buffering spinner (and "Still loading…" after eight seconds), and the session waits at its start; it plays as soon as the file arrives. Upcoming tracks in the queue are fetched ahead of time.
 - If the provider doesn't have the song playing (it has no free offer, declines, or delivers something else), a light notice says **Skipped “Title” — not available** (one notice that counts them when several are skipped in a row), playback moves on to the next song it can play, and the song shows gray, "Not available", for a day. An upcoming song that fails turns gray at once and is skipped, with the same notice, when its turn comes. The song a listener started themselves is not skipped: playback stays on it, paused, with **Couldn’t play “Title”**. When none of the songs left in the queue are available, playback stops with one notice saying so. After five different songs in a row turn out unavailable with nothing delivered in between, playback pauses instead of skipping on: that usually means the provider is wrongly answering that it has nothing, so check its card.
 - When fetching itself is down (the provider counts as failing, can't be reached, or no provider is enabled), playback pauses at the first song that fails, keeps the rest of the queue, and the notice says the server can't fetch music on demand right now. An outage grays nothing out: the songs it touched stay playable, including any skipped as unavailable before the provider was marked failing, and they are fetched again when playback goes on.
 - Any other failure skips the song with **Couldn’t play “Title”**; after three of those in a row playback pauses rather than skipping through the queue.
-- Autoplay and radios include tracks the provider can fetch for members allowed to fetch, chosen for how well they fit, not for being on the server already (a song on the server only wins a near tie for the first spot, so it starts at once); other members get only tracks on the server. For members allowed to fetch, a radio can start from any artist or song the provider covers, even with none of it on the server; for others, an artist radio is offered only when the server has some of that artist's music, and a song radio only from a song they can play.
+- Autoplay and mixes include tracks the provider can fetch for members allowed to fetch, chosen for how well they fit, not for being on the server already (a song on the server only wins a near tie for the first spot, so it starts at once); other members get only tracks on the server. For members allowed to fetch, a **Similar songs** mix can start from any song or album the provider covers, even with none of it on the server; for others, it is offered only from a song or album they can play.
 - A member without **Can fetch missing music** sees those tracks gray, and their row and menu say to ask an admin.
 - Subsonic apps sync each person’s library from files already on the server. The optional [on-demand policy](./subsonic.md#on-demand-search-and-playback) also lets eligible listeners discover provider music in live search and fetch it on first play.
 
@@ -150,6 +156,24 @@ A verified file goes on the album it was asked for, as that album's track, and i
 A file that does not match is deleted, is never linked to the requested track, and the job fails. So are extra files the request did not ask for, unless one is the only copy of a track and already in use (queued, liked, saved, or fetched for someone else), which is kept as cache. An empty audio file is refused on upload.
 
 Every call to a provider has a timeout, sends the shared secret, follows redirects only within the provider's own address and reads at most 4 MiB. A misbehaving provider fails its own jobs and nothing else.
+
+## Sharing a Squirmy server as a provider
+
+Another Squirmy instance can use your Squirmy server directly as an acquisition provider — no separate adapter service is required.
+
+1. On the upstream server (the one with your music), open **Admin → Providers → Share this server as a provider** and turn on **Serve as an acquisition provider** (off by default).
+2. Click **Add peer key**, give it a name (for example `"Preview deployments"`), and copy the generated secret (shown once).
+3. Copy the **Provider address** (`https://your-server.example/api/v1/acquisition/provider`).
+4. On the downstream Squirmy instance, open **Admin → Providers → Add provider**, paste the address and peer secret, and ensure its `PUBLIC_URL` (or **Policy → Delivery address**) is reachable from the upstream server.
+
+### Passthrough and limits
+
+- **Local files first.** Matching checks MusicBrainz recording ID, ISRC, and edition-free title + artist + duration. Whole-album requests are fulfilled when every wanted track exists locally (tracks marked `wanted: false` are omitted); partial albums fall back to per-track requests on the downstream server.
+- **Include cached files** (on by default) also shares files previously fetched into `_Fetched/` from the upstream server's own providers.
+- **Forward missing songs (passthrough)** (off by default) lets the upstream server forward missing recording requests to its own enabled acquisition providers. Fetched files are imported into the upstream server's `_Fetched/` cache first and then streamed to the downstream server, warming the cache for subsequent requests.
+- **Passthrough time limit** (`passthroughTimeoutSeconds`, default `60`, range `10`–`600`) caps how long the upstream server waits for its own provider before failing the peer's request. The upstream server's own fetch continues in the background to warm its cache. Resolve passthrough is separately capped under the protocol's 15-second resolve timeout; timed-out items are omitted rather than cached as misses.
+- **Loop prevention and hop limits.** Chained Squirmy servers propagate `X-Squirmy-Origin-Chain` and `X-Squirmy-Max-Hops` (`passthroughMaxHops`, default `1`, range `1`–`3`). Self-loops and cycles are refused with `400 loop_detected`, and requests at `0` remaining hops serve local files only.
+- **Delivery safety.** Upstream uploads validate matching origins, refuse redirects, and allow public internet delivery destinations only unless **Allow private delivery addresses** (`allowPrivateDelivery`) is enabled for LAN or Docker networks.
 
 ## Worked example: cold storage
 

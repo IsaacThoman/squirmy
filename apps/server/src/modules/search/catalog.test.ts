@@ -8,6 +8,8 @@ import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { albumArtists, albums, artists, assets, externalIds, recordingArtists, recordings, releases } from '../../database/schema.js'
 import { clearReadCache } from '../../lib/read-cache.js'
+import { newId } from '../../lib/ids.js'
+import { creditKey, matchKey } from '../../lib/text.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -446,6 +448,67 @@ describe('GET /search catalog results', () => {
       resolve(remote)
       provider.mockRestore()
     }
+  })
+
+  it('replaces dangling external_ids and ignores broken merge redirects when materializing', async () => {
+    const artist = { id: '991001', name: 'Gorillaz' }
+    const deletedAlbumId = newId()
+    const existingTrackId = newId()
+    const existingArtist = await createArtist({ name: artist.name })
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'artist', externalId: artist.id, entityId: existingArtist.id })
+    await db.insert(recordings).values({
+      id: existingTrackId,
+      title: 'She’s My Collar',
+      artistCredit: artist.name,
+      primaryArtistId: existingArtist.id,
+      titleKey: matchKey('She’s My Collar'),
+      matchKey: creditKey(artist.name, 'She’s My Collar'),
+      albumHintId: null,
+    })
+    await db.insert(externalIds).values([
+      { provider: 'deezer', entityType: 'recording', externalId: '991003', entityId: existingTrackId },
+      { provider: 'deezer', entityType: 'album', externalId: '991002', entityId: deletedAlbumId },
+    ])
+
+    // Also include a dangling artist external_id and an artist with a broken merged_into_id.
+    const deletedArtistId = newId()
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'artist', externalId: '991005', entityId: deletedArtistId })
+    const brokenRedirectArtist = await createArtist({ name: 'Broken Redirect Artist' })
+    await db.update(artists).set({ mergedIntoId: newId() }).where(eq(artists.id, brokenRedirectArtist.id))
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'artist', externalId: '991006', entityId: brokenRedirectArtist.id })
+
+    // Also include an album whose external_id points to a row with a broken merged_into_id.
+    const brokenRedirectAlbum = await createAlbum({ title: 'Broken Redirect Album', artist: existingArtist })
+    await db.update(albums).set({ mergedIntoId: newId() }).where(eq(albums.id, brokenRedirectAlbum.albumId))
+    await db.insert(externalIds).values({ provider: 'deezer', entityType: 'album', externalId: '991004', entityId: brokenRedirectAlbum.albumId })
+
+    const trackAlbum = album('991002', 'Humanz (Deluxe)', artist)
+    const brokenAlbum = album('991004', 'Broken Redirect Album', artist)
+    const result = await materialize('deezer', {
+      artists: [
+        { id: '991005', mbid: null, name: 'Recovered Artist', imageUrl: null, popularity: null },
+        { id: '991006', mbid: null, name: 'Broken Redirect Artist', imageUrl: null, popularity: null },
+      ],
+      albums: [trackAlbum, brokenAlbum],
+      tracks: [{
+        id: '991003', mbid: null, title: 'She’s My Collar', artistCredit: artist.name,
+        artists: [{ id: artist.id, mbid: null, name: artist.name, joinPhrase: '' }],
+        album: trackAlbum, durationMs: 209_000, isrcs: [], popularity: null, explicit: null,
+      }],
+    })
+
+    expect(result.artists).toHaveLength(2)
+    expect(result.artists[0]).not.toBe(deletedArtistId)
+    expect(result.artists[1]).not.toBe(brokenRedirectArtist.id)
+    expect(await externalIdOf('artist', result.artists[0]!)).toEqual([{ provider: 'deezer', externalId: '991005' }])
+    expect(result.albums).toHaveLength(2)
+    expect(result.albums[0]).not.toBe(deletedAlbumId)
+    expect(result.albums[1]).not.toBe(brokenRedirectAlbum.albumId)
+    expect(result.tracks).toEqual([existingTrackId])
+
+    const [updatedTrack] = await db.select({ albumHintId: recordings.albumHintId }).from(recordings).where(eq(recordings.id, existingTrackId))
+    expect(updatedTrack?.albumHintId).toBe(result.albums[0])
+    expect(await externalIdOf('album', result.albums[0]!)).toEqual([{ provider: 'deezer', externalId: '991002' }])
   })
 
   it('needs a session', async () => {

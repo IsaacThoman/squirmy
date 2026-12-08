@@ -1,9 +1,9 @@
 import { queryKeys, type JamInfo, type JamQueuePolicy, type JamRequest } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Alert, Share } from 'react-native';
+import { Platform, Share } from 'react-native';
 import { useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { closeSheet } from './closeSheet';
 import { announce } from './inlineFeedback';
@@ -11,6 +11,7 @@ import { jamFailure, usePlaybackState } from './playback';
 import { jamIdFrom } from './player/jam';
 import { SheetAction, SheetField, SheetFrame, SheetNote, SheetPickerRow, SheetRow, SheetRows } from './SheetUI';
 import { deviceNoun } from './thisDevice';
+import { showAlert } from './dialog';
 
 const policies: readonly { value: JamQueuePolicy; label: string }[] = [
   { value: 'everyone', label: 'Everyone' },
@@ -23,6 +24,9 @@ const policies: readonly { value: JamQueuePolicy; label: string }[] = [
  */
 export function ListenTogetherSheet() {
   const router = useRouter();
+  // Opened from the device picker on Android, it took that sheet's place; back returns to it.
+  const { from } = useLocalSearchParams<{ from?: string }>();
+  const back = Platform.OS === 'android' && from === 'devices' ? () => router.replace('/devices') : undefined;
   const { jam, canJam, detached, actions } = usePlaybackState();
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -43,7 +47,7 @@ export function ListenTogetherSheet() {
   };
   const close = () => closeSheet(router);
   return (
-    <SheetFrame title={jam ? 'Listening together' : 'Listen together'} onClose={close}>
+    <SheetFrame title={jam ? 'Listening together' : 'Listen together'} onClose={close} onBack={back}>
       {!canJam
         ? <SheetNote>This server can’t listen together yet.</SheetNote>
         : jam
@@ -60,7 +64,7 @@ function StartJam({ detached, busy, run }: { detached: boolean; busy: string | n
   const [link, setLink] = useState('');
   const join = () => {
     const jamId = jamIdFrom(link);
-    if (!jamId) return Alert.alert('That isn’t an invite link', 'Paste the link someone shared with you.');
+    if (!jamId) return showAlert('That isn’t an invite link', 'Paste the link someone shared with you.');
     void run('join', { action: 'join', jamId });
   };
   if (detached) return <SheetNote>{`This ${deviceNoun()} plays separately. Rejoin your other devices to listen together.`}</SheetNote>;
@@ -79,7 +83,7 @@ function RunningJam({ jam, busy, run, onDone }: { jam: JamInfo; busy: string | n
   const serverUrl = useServerUrl();
   const host = jam.members.find(member => member.userId === jam.hostUserId);
   const link = `${serverUrl.replace(/\/+$/, '')}/jam/${encodeURIComponent(jam.id)}`;
-  const remove = (userId: string, name: string) => Alert.alert(`Remove ${name}?`, 'They stop hearing what you play.', [
+  const remove = (userId: string, name: string) => showAlert(`Remove ${name}?`, 'They stop hearing what you play.', [
     { text: 'Cancel', style: 'cancel' },
     { text: 'Remove', style: 'destructive', onPress: () => void run(`remove:${userId}`, { action: 'remove', userId }) },
   ]);

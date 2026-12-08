@@ -8,7 +8,7 @@ import { appVersion, displayAddress, serverVersion } from '../account/address';
 import { unsavedSignIn, useAccount } from '../account/AccountProvider';
 import { serviceNames } from '../account/scrobbling';
 import {
-  adaptiveQualityLabel, adaptiveQualityNote, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityLabel, adaptiveQualityNote, dolbyAtmosNote, dolbyAtmosOptions, explicitLabel, explicitNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   qualityOptions, ratingsLabel, ratingsNote, saveFailure, scrobbleDetail, scrobbleFooter, serverMusicLabel, serverMusicNote, shareActivityLabel, shareActivityNote,
   shareNowPlayingLabel, shareNowPlayingNote, targetNote, targetOptions, useSettingsScreen,
 } from '../account/settings';
@@ -168,6 +168,8 @@ export function TvSettingsScreen() {
           note={normalizationNote(boosts)} onNote={setNote} onPress={() => open('normalization')} />
         {settings.normalization !== 'off' && <Row title="Target Loudness" value={optionLabel(targetOptions, normalizationTarget(settings))} chevron
           note={targetNote(boosts)} onNote={setNote} onPress={() => open('target')} />}
+        <Row title="Dolby Atmos" value={optionLabel(dolbyAtmosOptions, settings.dolbyAtmos ?? 'off')} chevron
+          note={dolbyAtmosNote} onNote={setNote} onPress={() => open('dolby-atmos')} />
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
         <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality)} note={adaptiveQualityNote} onNote={setNote}
@@ -280,6 +282,7 @@ export function TvSettingsChoiceScreen() {
   if (!settings.data) return <QueryPageState query={settings} what="your settings" />;
   const spec = choiceSpec(choice, {
     normalization: normalizationOptions, target: targetOptions, quality: qualityOptions,
+    dolbyAtmos: dolbyAtmosOptions, dolbyAtmosNote,
     normalizationNote: normalizationNote(boosts), targetNote: targetNote(boosts),
   });
   const current = spec.current(settings.data);

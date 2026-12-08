@@ -98,7 +98,10 @@ struct TitleMenuView: ExpoSwiftUI.View {
             .font(.system(size: size, weight: .heavy, design: .default))
             .kerning(-1.65)
             .foregroundStyle(props.textColor)
-            .lineLimit(2)
+            // A single word has nowhere to wrap: where the row is too narrow for it, it shrinks
+            // rather than break apart. A longer name, such as a folder's, takes a second line.
+            .lineLimit(props.title.contains(" ") ? 2 : 1)
+            .minimumScaleFactor(0.65)
           BrowseSymbol(name: "chevron.down", size: (size * 0.45).rounded(), color: props.accentColor)
         }
         .frame(minHeight: 48)

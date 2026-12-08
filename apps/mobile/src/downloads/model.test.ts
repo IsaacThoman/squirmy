@@ -2,7 +2,7 @@ import { ApiError } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  acquireOutcome, afterAcquire, canPlay, collectionDownload, collectionMark, downloadStatus, extensionFor, markProgress, fetchRecheckDelay,
+  acquireOutcome, afterAcquire, canPlay, collectionDownload, collectionMark, downloadStatus, extensionFor, isCodecStale, markProgress, fetchRecheckDelay,
   maxFetchAsks, retryDelay, savedLimit, sizeMatches, songPage, trackMark, unavailableReason, waitReason, withTrack, type CollectionRow, type DownloadRow,
   type DownloadState,
 } from './model';
@@ -107,9 +107,21 @@ describe('download rules', () => {
     expect(sizeMatches(null, [])).toBe(false);
   });
 
+  it('flags codec-transcoded copies once this device decodes their source codec natively', () => {
+    const codecs = new Set(['flac', 'aac', 'opus', 'eac3']);
+    const staleAtmos = { transcoded: true, transcodeReason: 'codec' as const, source: { codec: 'eac3' } };
+    expect(isCodecStale(staleAtmos, codecs)).toBe(true);
+    expect(isCodecStale({ ...staleAtmos, source: { codec: ' EAC3 ' } }, codecs)).toBe(true);
+    expect(isCodecStale(staleAtmos, new Set(['flac', 'aac', 'opus']))).toBe(false);
+    expect(isCodecStale({ ...staleAtmos, transcodeReason: 'quality' as const }, codecs)).toBe(false);
+    expect(isCodecStale({ ...staleAtmos, transcoded: false, transcodeReason: null }, codecs)).toBe(false);
+    expect(isCodecStale(null, codecs)).toBe(false);
+  });
+
   it('names files so AVPlayer recognises them', () => {
     expect(extensionFor({ mime: 'audio/flac', codec: 'flac', transcoded: false })).toBe('flac');
     expect(extensionFor({ mime: 'audio/mp4', codec: 'alac', transcoded: false })).toBe('m4a');
+    expect(extensionFor({ mime: 'audio/mp4', codec: 'eac3', transcoded: false })).toBe('m4a');
     expect(extensionFor({ mime: 'audio/aac', codec: 'aac', transcoded: true })).toBe('aac');
     expect(extensionFor({ mime: 'audio/mpeg', codec: 'mp3', transcoded: true })).toBe('mp3');
     expect(extensionFor({ mime: 'application/octet-stream', codec: 'wav', transcoded: false })).toBe('wav');

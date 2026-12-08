@@ -4,7 +4,7 @@ const fake = vi.hoisted(() => ({
   native: {
     start: vi.fn(async () => {}),
     getStatus: vi.fn(() => ({ entryId: null, state: 'idle', playing: false, positionMs: 0 })),
-    probeCodecs: vi.fn(() => ['flac', 'aac']),
+    probeCodecs: vi.fn(() => ['flac', 'aac', 'eac3']),
     addListener: () => ({ remove: () => undefined }),
   },
   module: null as object | null,
@@ -23,12 +23,13 @@ beforeEach(() => {
 
 describe('starting the engine', () => {
   it('starts the native engine off the JavaScript thread, without a synchronous call', async () => {
-    const { startEngine, createPlayerEngine, NativeEngine, playbackRequest } = await import('./index');
+    const { startEngine, createPlayerEngine, NativeEngine, playbackRequest, supportedCodecs } = await import('./index');
     await expect(startEngine()).resolves.toBe(true);
     expect(fake.native.start).toHaveBeenCalledOnce();
     expect(fake.native.getStatus).not.toHaveBeenCalled();
     expect(createPlayerEngine()).toBeInstanceOf(NativeEngine);
-    expect(playbackRequest()).toEqual({ codecs: 'flac,aac', containers: 'fmp4', engine: 'native' });
+    expect(playbackRequest()).toEqual({ codecs: 'flac,aac,eac3', containers: 'fmp4', engine: 'native' });
+    expect([...supportedCodecs()]).toEqual(['flac', 'aac', 'eac3']);
   });
 
   it('reports failure when the native engine fails to start', async () => {

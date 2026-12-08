@@ -1,11 +1,11 @@
-import { albumNote, releaseSubtitle } from '@squirmy/client-core';
+import { albumFormat, albumNeedsPreparing, albumNote, releaseSubtitle } from '@squirmy/client-core';
 import type { AlbumDetail, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { useWantlistEnabled } from '../../account/AccountProvider';
 import { awaitsTrackList } from '../../data/albums';
 import { useLibraryActions, useLiked, useLikeFailure, useWanted, useWantFailure } from '../../data/library';
-import { useAlbum, useSimilarMix } from '../../data/queries';
+import { useAlbum, useSimilarMix, useUserSettings } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { useBriefFailures } from '../../inlineFeedback';
 import { albumActions, albumMixAvailable } from '../../library/albumActions';
@@ -19,6 +19,7 @@ import { songCount } from '../../library/songCount';
 import { albumFooter, discHeading } from '../../library/pageText';
 import { reportQueued } from '../../library/queued';
 import { useOverdue } from '../../library/useOverdue';
+import { useAlbumFormats } from '../../library/useAcquireFormats';
 import { useVersionPick } from '../../library/useVersionPick';
 import { versionFailure, versionsButton } from '../../library/versions';
 import { usePlaybackActions } from '../../playback';
@@ -50,6 +51,11 @@ const similarLimit = 16;
 export function AlbumPage({ id }: { id: string }) {
   const { query: album, checkAgain } = useAlbum(id);
   const { canPlay, offline, viewer } = useAvailability();
+  const settings = useUserSettings();
+  const formats = useAlbumFormats(!offline && !album.isPlaceholderData ? album.data : undefined, viewer);
+  const pickVersion = useVersionPick();
+  const versionPicks = useStartGuard();
+  const versionFailures = useBriefFailures<true>();
   const actions = usePlaybackActions();
   const liked = useLiked('album', id, album.data?.liked);
   const likeFailure = useLikeFailure('album', id);
@@ -67,9 +73,6 @@ export function AlbumPage({ id }: { id: string }) {
   const data = album.data;
   // Other versions and more by the lead artist come with the album (`AlbumDetail.versions`, `moreBy`).
   const otherVersions = useMemo(() => data?.versions.filter(other => other.id !== data.id) ?? [], [data]);
-  const pickVersion = useVersionPick();
-  const versionPicks = useStartGuard();
-  const versionFailures = useBriefFailures<true>();
   const [checking, setChecking] = useState(false);
   const lookingUp = !album.isPlaceholderData && awaitsTrackList(data);
   const overdue = useOverdue(lookingUp, id);
@@ -80,7 +83,8 @@ export function AlbumPage({ id }: { id: string }) {
   if (!data) return <QueryPageState query={album} what="this album" />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
-  const play = (shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context });
+  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
+  const play = (shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context, prepare });
   const playable = tracks.some(canPlay);
   const awaiting = album.isPlaceholderData || lookingUp;
   const checkNow = () => {
@@ -115,14 +119,21 @@ export function AlbumPage({ id }: { id: string }) {
       rows[Number(choice)]?.onPress();
     },
   };
-  // Which edition plays by default, as on the phone; only from the server's answer, and online.
+  // Which format plays by default, as on the phone; only from the server's answer, and online.
   const versionFailed = versionFailures.failures.has('version');
-  const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, versionId => {
+  const versions = !album.isPlaceholderData && !offline && versionsButton(data, { busy: versionPicks.pending('version'), failed: versionFailed }, pick => {
     versionFailures.drop('version');
-    versionPicks.run('version', () => pickVersion('album', data.id, versionId).catch(() => versionFailures.fail('version', true)));
+    versionPicks.run('version', () => pickVersion('album', data.id, pick).catch(() => versionFailures.fail('version', true)));
+  }, {
+    viewer,
+    formats: formats.data?.items,
+    formatsError: formats.isError,
+    onRetryFormats: () => { void formats.refetch(); },
+    preferAtmos: settings.data?.dolbyAtmos === 'auto',
   });
   // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
-  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, albumNote(data, viewer)].filter(Boolean).join(' · ');
+  const format = album.isPlaceholderData ? null : albumFormat(data);
+  const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, format?.label, albumNote(data, viewer)].filter(Boolean).join(' · ');
   const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
   const similarTracks = similar.data ? similarShown(similar.data, data.id) : [];
 
@@ -231,6 +242,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', alignItems: 'center', gap: 24, marginTop: 44, marginBottom: 36 },
   spacer: { flex: 1 },
   failure: { ...type.callout, color: colors.danger, marginTop: -16, marginBottom: 24 },
+  status: { ...type.callout, color: artworkInk.secondary, marginTop: -16, marginBottom: 24 },
   tracks: { marginHorizontal: -30 },
   disc: { ...type.headline, color: artworkInk.secondary, marginTop: 28, marginBottom: 8, marginHorizontal: 30 },
   note: { ...type.body, color: artworkInk.secondary, marginTop: 20 },

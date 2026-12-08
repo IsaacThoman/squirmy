@@ -349,7 +349,6 @@ export function artistDetail(id: string): ArtistDetail | null {
     releaseCount: releases.length,
     ownedReleaseCount: releases.filter(item => item.availability === 'full' || item.availability === 'partial').length,
     similar: artists.filter(artist => artist.id !== id && artist.inLibrary).slice(index % 4, (index % 4) + 6),
-    radio: own.length > 0,
   }
 }
 
@@ -401,12 +400,12 @@ export const home: HomeResponse = {
   ],
 }
 
-function mix(n: number, name: string, slugs: string[], seed: MixSeed | null = null): MixDetail {
+function mix(n: number, name: string, slugs: string[], seed: MixSeed | null = null, liked = false): MixDetail {
   const tracks = slugs.map(track)
   const artistNames = [...new Set(tracks.map(item => item.artistCredit))]
   const artworks = [...new Map(tracks.flatMap(item => (item.album?.artwork ? [[item.album.id, item.album.artwork] as const] : []))).values()].slice(0, 4)
   return {
-    id: uuid(6, n), name, seed,
+    id: uuid(6, n), name, seed, liked,
     description: artistNames.length > 3 ? `${artistNames.slice(0, 3).join(', ')} and more` : artistNames.join(', '),
     artworks, trackCount: tracks.length, durationMs: tracks.reduce((sum, item) => sum + item.durationMs, 0), generatedAt: '2026-11-28T05:00:00.000Z', tracks,
   }
@@ -424,6 +423,7 @@ const similarMixes: MixDetail[] = [
   mix(4, 'Similar to Blue Hour', ['night-swimming', 'static-bloom', 'amber', 'passing-glass'], { type: 'album', id: album('blue-hour').id }),
   mix(5, 'Similar to Amber', ['amber', 'after-the-rain', 'night-swimming'], { type: 'track', id: track('amber').id }),
   mix(6, 'Similar to Slow Motion', ['amber', 'night-swimming', 'static-bloom'], { type: 'album', id: album('slow-motion').id }),
+  mix(7, `Similar to ${artists[0]!.name}`, ['night-swimming', 'static-bloom', 'amber', 'blue-in-the-dark'], { type: 'artist', id: artists[0]!.id }),
 ]
 
 export function similarMixDetail(type: MixSeed['type'], id: string) {
@@ -441,7 +441,6 @@ export const personalHome: HomeResponse = {
       { kind: 'album', album: summary(album('blue-hour')) },
       { kind: 'mix', mix: mixSummaries[1]! },
       { kind: 'playlist', playlist: playlistSummaries[0]! },
-      { kind: 'radio', radio: { seed: 'artist', id: artists[0]!.id, title: artists[0]!.name, subtitle: null, albumId: null, artwork: artists[0]!.image } },
       { kind: 'liked' },
     ] },
     { kind: 'items', id: 'made-for-you', title: 'Made for you', items: mixSummaries.map(item => ({ kind: 'mix' as const, mix: item })) },

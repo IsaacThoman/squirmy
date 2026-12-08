@@ -351,11 +351,18 @@ describe('sessions end to end', () => {
   it('stops a returning device when another one took over while it was gone', async () => {
     const a = await device('device-a-e2e3')
     const b = await device('device-b-e2e3')
+    const session = () => b.client.getSnapshot().session
+    a.engine.holdLoads = true
     a.client.dispatch(playAlbum())
-    await settled()
+    // The loading report stalls the server clock. Wait for the playing report to restart it.
+    await eventually(() => expect(session()).toMatchObject({ activeDeviceId: a.id, playing: true, stalled: true }))
+    a.engine.holdLoads = false
+    a.engine.ready()
+    await eventually(() => expect(session()).toMatchObject({ activeDeviceId: a.id, playing: true, stalled: false }))
     time += 20_000
 
     await offline(a)
+    await eventually(() => expect(session()).toMatchObject({ activeDeviceId: a.id, stalled: true, positionMs: 20_000 }))
     b.client.dispatch({ type: 'transfer', deviceId: 'device-b-e2e3', play: true })
     await settled()
     await eventually(() => expect(engineState(b)).toMatchObject({ state: 'playing', positionMs: 20_000 }))
@@ -403,6 +410,43 @@ describe('sessions end to end', () => {
     await settled()
     expect(b.client.getSnapshot().session).toMatchObject({ activeDeviceId: 'device-a-e2e4', playing: true, positionMs: 42_000 })
     expect(engineState(a)).toMatchObject({ state: 'playing', positionMs: 42_000 })
+  })
+
+  it('hands playback and signal path to a new tab that plays within the closed tab’s grace period', async () => {
+    configureSessions({ deviceGraceMs: 250 })
+    const first = await device('tab-grace-1')
+    first.client.dispatch(playAlbum())
+    await settled()
+    await eventually(() => expect(first.client.getSnapshot().signal?.deviceId).toBe('tab-grace-1'))
+
+    // Close the first tab; its grace timer is still running.
+    await offline(first)
+    first.client.dispose()
+
+    const second = await device('tab-grace-2')
+    await eventually(() => expect(second.client.getSnapshot().away?.id).toBe('tab-grace-1'))
+    // Queue edits during grace do not steal playback from the away device.
+    second.client.dispatch({ type: 'setRepeat', value: 'all' })
+    await settled()
+    expect(second.client.getSnapshot().session.activeDeviceId).toBe('tab-grace-1')
+
+    // Starting playback on the new tab takes over immediately, loads audio, and reports its signal path.
+    second.client.dispatch({ ...playAlbum(), startIndex: 1 })
+    await settled()
+    await eventually(() => expect(engineState(second).state).toBe('playing'))
+    await eventually(() => expect(second.client.getSnapshot().signal).toMatchObject({
+      deviceId: 'tab-grace-2',
+      entryId: current(second)!.id,
+      delivery: { codec: 'flac', lossless: true },
+    }))
+
+    // The first tab's grace timer was cancelled and never pauses the new tab.
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    expect(second.client.getSnapshot()).toMatchObject({
+      isActiveDevice: true,
+      away: null,
+      session: { activeDeviceId: 'tab-grace-2', playing: true, stalled: false },
+    })
   })
 
   it('detaches a playing device without a gap, plays on its own, and brings its queue back', async () => {

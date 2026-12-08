@@ -39,9 +39,9 @@ struct SurfaceNowPlaying: Codable, Equatable {
   var device: String?
 }
 
-/// A card of Jump back in: an album, artist, playlist, Liked Songs, a mix or a radio.
+/// A card of Jump back in: an album, artist, playlist, Liked Songs, or a mix.
 struct SurfaceItem: Codable, Equatable, Identifiable {
-  /// `album:<id>`, `artist:<id>`, `playlist:<id>`, `liked`, `mix:<id>`, `radio:track:<id>` or `radio:artist:<id>`.
+  /// `album:<id>`, `artist:<id>`, `playlist:<id>`, `liked`, or `mix:<id>`.
   var id: String
   var kind: String
   var title: String

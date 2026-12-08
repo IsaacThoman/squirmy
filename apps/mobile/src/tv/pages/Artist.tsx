@@ -1,4 +1,4 @@
-import { albumTypeLabel, isArtistBlocked, plural } from '@squirmy/client-core';
+import { albumTypeLabel, canFetch, isArtistBlocked, plural } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistDetail, Artwork as ArtworkInfo, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -11,7 +11,6 @@ import { useArtist } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { artistFacts } from '../../library/artistFacts';
 import { heartButton } from '../../library/heart';
-import { useArtistRadio } from '../../library/useArtistRadio';
 import { blockedArtistBody, blockedArtistTitle } from '../../library/pageText';
 import { pageHref } from '../../library/links';
 import { albumCollection, artistCollection, useCollectionDim, type Collection } from '../../library/shared';
@@ -32,6 +31,7 @@ import { colors, tv, type } from '../theme';
 import { latestRelease, shelfLimit, topRow, type TopRowItem } from './artistShelves';
 import { releasesId, songsId } from '../../library/pageIds';
 import { releaseTile } from '../../library/releaseTile';
+import { similarSongsId } from '../../library/similarSongs';
 import { SeeAllTile } from './SeeAllTile';
 
 /** Where the name sits over the artist's picture, as the system's music app sets it. */
@@ -43,7 +43,7 @@ const topRowHeight = compactCardHeight * 2 + rowGap;
 
 /**
  * An artist, as the system's music app lays one out: their picture across the screen with the
- * name over it, Play (their top songs), Shuffle, a radio and the heart; then their newest
+ * name over it, Play (their top songs), Shuffle and the heart; then their newest
  * release beside their top songs, their discography a shelf per heading, similar artists, and
  * About. The picture blurs behind the shelves as the page scrolls. An artist the server is
  * still filling in is asked for again until it is done, as on the phone.
@@ -76,14 +76,8 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
     actions.playTracks(top, { start, shuffle, context });
   }, [actions, blocked, context, top]);
   const playable = !blocked && top.some(canPlay);
-  // Only when the server says a radio starts for this viewer; an older server does not say, and then the library decides.
-  const radioOffered = !placeholder && !offline && !blocked && artist.radio;
-  const artistRadio = useArtistRadio();
-  const radio = () => {
-    if (!blocked) artistRadio.start(artist);
-  };
   const heart = heartButton(liked, artist.name, likeFailure);
-  const facts = artistFacts(artist, { blocked, placeholder, viewer, lead: false });
+  const facts = artistFacts(artist, { blocked, placeholder, viewer });
   const hasImage = Boolean(artist.image);
 
   return <View style={styles.page}>
@@ -101,11 +95,11 @@ function ArtistBody({ artist, placeholder }: { artist: ArtistDetail; placeholder
         <View style={styles.buttons}>
           {playable && <SystemButton label="Play" icon="play.fill" prominent onPress={() => play(false)} />}
           {playable && <SystemButton icon="shuffle" accessibilityLabel="Shuffle" onPress={() => play(true)} />}
-          {radioOffered && (playable
-            ? <SystemButton icon="dot.radiowaves.left.and.right" accessibilityLabel={`Start a radio for ${artist.name}`} onPress={radio} />
-            : <SystemButton label="Start radio" icon="dot.radiowaves.left.and.right" prominent onPress={radio} />)}
           {!placeholder && <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : heart.selected ? colors.accent : undefined}
             accessibilityLabel={heart.label} onPress={() => setLiked('artist', artist.id, !liked, artist.name)} />}
+          {!placeholder && !offline && !blocked && (playable || artist.ownedReleaseCount > 0 || (canFetch(viewer) && artist.releaseCount > 0)) && (
+            <SystemButton icon="waveform" accessibilityLabel="Similar songs" onPress={() => open('songs', similarSongsId('artist', artist.id))} />
+          )}
           {!placeholder && !offline && !blocked && (
             <SystemButton icon="nosign" accessibilityLabel={`Block ${artist.name}`} onPress={() => void setArtistBlocked(artist.id, true, artist.name)} />
           )}
@@ -169,7 +163,7 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
   artistId: string; items: TopRowItem[]; top: readonly TrackSummary[]; blocked: boolean; onPlay: (start: number) => void; onSeeAll: () => void;
   onOpenAlbum: (id: string) => void; link: (page: Parameters<typeof pageHref>[1], id: string) => ReturnType<typeof pageHref>;
 }) {
-  const { toggleIfCurrent } = usePlaybackActions();
+  const { restartIfCurrent } = usePlaybackActions();
   // On the artist's own page their songs' menus offer neither Go to artist nor Block artist for them.
   const menuOptions = useMemo(() => ({ artist: artistId }), [artistId]);
   const render = useCallback(({ item }: { item: TopRowItem }) => {
@@ -183,8 +177,8 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
         <View style={styles.songColumn}>
           {item.tracks.map((track, index) => <SongCard key={track.id} track={track} compact width={cardWidth} forceDim={blocked} menuOptions={menuOptions}
             subtitle={track.album ? track.album.title : track.artistCredit}
-            // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
-            onPress={() => { if (!blocked && !toggleIfCurrent(track.id)) onPlay(item.start + index); }} />)}
+            // The song playing (or paused) restarts from the beginning, as its row does.
+            onPress={() => { if (!blocked && !restartIfCurrent(track.id)) onPlay(item.start + index); }} />)}
         </View>
       </View>;
       case 'all': return <View>
@@ -192,7 +186,7 @@ function TopRow({ artistId, items, top, blocked, onPlay, onSeeAll, onOpenAlbum, 
         <SeeAllTile size={200} height={topRowHeight} onPress={onSeeAll} label={`All ${plural(top.length, 'song')}`} />
       </View>;
     }
-  }, [blocked, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, toggleIfCurrent, top.length]);
+  }, [blocked, link, menuOptions, onOpenAlbum, onPlay, onSeeAll, restartIfCurrent, top.length]);
   return <View style={styles.topRow}>
     <FlatList horizontal data={items} renderItem={render} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false}
       contentContainerStyle={styles.topRowContent} style={styles.visible} removeClippedSubviews={false} />

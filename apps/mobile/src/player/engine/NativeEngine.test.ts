@@ -193,6 +193,15 @@ describe('NativeEngine', () => {
     expect(native.preloaded).toMatchObject({ entryId: 'b', cacheKey: 'file-b:opus_mp4_192' });
   });
 
+  it('loads and preloads original E-AC-3 with the native file decoder', () => {
+    const { native, engine } = setup();
+    const media = { profile: 'original', mime: 'audio/mp4', codec: 'eac3', transcoded: false } as const;
+    engine.load({ ...load, media });
+    expect(native.loaded).toMatchObject({ entryId: 'a', decoder: 'file' });
+    engine.preload({ entryId: 'b', url: 'https://music.test/stream/b', gain: 1, media });
+    expect(native.preloaded).toMatchObject({ entryId: 'b', decoder: 'file' });
+  });
+
   it('loads and autoplays, reporting loading at once, then playing', () => {
     const { native, engine, states } = setup();
     engine.load(load);
@@ -218,6 +227,25 @@ describe('NativeEngine', () => {
     ]);
     // As the engine says it once it has the load.
     expect(engine.getStatus()).toEqual(events[1]!.type === 'status' && events[1]!.status);
+  });
+
+  it('answers with the last status when the engine cannot be asked in time', () => {
+    const logs: string[] = [];
+    const native = new FakeNative();
+    const engine = new NativeEngine({ native, log: message => logs.push(message) });
+    const events: EngineEvent[] = [];
+    engine.subscribe(event => events.push(event));
+    engine.load(load);
+    native.ready();
+    expect(engine.getStatus().state).toBe('playing');
+    // Android's main thread was busy for 4 seconds: the read throws instead of answering.
+    vi.spyOn(native, 'getStatus').mockImplementation(() => { throw new Error('Call to function SquirmyAudioEngine.getStatus has been rejected: timeout'); });
+    expect(engine.getStatus()).toEqual({ entryId: 'a', state: 'playing', positionMs: 0 });
+    expect(engine.isTryingToPlay()).toBe(false);
+    // A status event still reaches the client, checked against the last entry it heard of.
+    expect(() => native.deliver()).not.toThrow();
+    expect(events.at(-1)).toEqual({ type: 'status', status: { entryId: 'a', state: 'playing', positionMs: 0 } });
+    expect(logs[0]).toMatch(/getStatus failed/);
   });
 
   it('drops a status for an entry a newer load replaced', () => {

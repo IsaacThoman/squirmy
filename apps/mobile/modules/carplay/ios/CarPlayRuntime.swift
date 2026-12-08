@@ -229,9 +229,19 @@ public final class CarPlayRuntime: NSObject, CPInterfaceControllerDelegate, @pre
       return
     }
     let ok = CPAlertAction(title: NSLocalizedString("OK", comment: "Dismiss CarPlay alert"), style: .default) { _ in }
-    let titles = detail.map { ["\(title)\n\($0)", title] } ?? [title]
+    let titles = Self.alertTitleVariants(title: title, detail: detail)
     let alert = CPAlertTemplate(titleVariants: titles, actions: [ok])
     controller.presentTemplate(alert, animated: true, completion: completion)
+  }
+
+  /// `CPAlertTemplate` strips newlines in `titleVariants`, so join title and detail with punctuation.
+  private static func alertTitleVariants(title: String, detail: String?) -> [String] {
+    let heading = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let rawDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDetail.isEmpty else {
+      return [heading]
+    }
+    let separator = heading.last.map { ".!?:…".contains($0) } == true ? " " : ". "
+    return ["\(heading)\(separator)\(rawDetail)", heading]
   }
 
   func finishSelection(_ requestId: String) {

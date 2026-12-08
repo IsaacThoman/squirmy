@@ -2,13 +2,13 @@ import type { AlbumSummary, LibraryItem, LibrarySort, TrackSummary } from '@squi
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, ScrollView, StyleSheet, Text, TVFocusGuideView, useWindowDimensions, View } from 'react-native';
 import type { Api } from '../../account/AccountProvider';
-import { useAllPlaylists, useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylistFolders, useServerAlbums } from '../../data/queries';
+import { useAllLikedMixes, useAllPlaylists, useGenreAlbums, useGenres, useLibraryItems, useLibraryList, usePlaylistFolders, useServerAlbums } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
 import { playAllFailure } from '../../library/failures';
 import { emptyServer } from '../../library/libraryEmpty';
 import { pageHref, type Page } from '../../library/links';
 import {
-  albumCollection, artistCollection, likedCollection, playlistCollection, recentCollection, type Collection,
+  albumCollection, artistCollection, likedCollection, mixCollection, playlistCollection, recentCollection, type Collection,
 } from '../../library/shared';
 import { pinnedFirst, playlistsShown } from '../../library/playlistFolders';
 import { sortOptions, type SortName } from '../../library/sorting';
@@ -112,6 +112,7 @@ function CategoryContent(props: ContentProps) {
   switch (props.category.id) {
     case 'all': return <AllContent {...props} />;
     case 'playlists': return <PlaylistsContent {...props} />;
+    case 'mixes': return <MixesContent {...props} />;
     case 'artists': return <ArtistsContent {...props} />;
     case 'albums': return <AlbumsContent {...props} />;
     case 'songs': return <SongsContent {...props} />;
@@ -139,6 +140,7 @@ function AllContent({ category, sort, onSort }: ContentProps) {
       case 'playlist': return { ...playlistCollection(item.playlist, link), ...pinned };
       case 'album': return { ...albumCollection(item.album, link, albumSubtitle(item.album, sort)), ...pinned };
       case 'artist': return { ...artistCollection(item.artist, link), ...pinned };
+      case 'mix': return { ...mixCollection(item.mix, link), ...pinned };
     }
   }), [list.items, sort]);
   return <Grid category={category} detail={countLabel(list.items.length, !list.hasNextPage, 'item')} sort={sort} onSort={onSort} list={list} items={items} />;
@@ -169,6 +171,17 @@ function PlaylistsContent({ category, sort, onSort }: ContentProps) {
       {shownFolders.map(item => <Button key={item.id} label={item.name} icon="folder" accessibilityLabel={`Open folder ${item.name}`} onPress={() => setFolderId(item.id)} />)}
     </View>}
     empty={folder && <Empty icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />} />;
+}
+
+/** Mixes the viewer hearted to keep in their library, pins first. */
+function MixesContent({ category, sort, onSort }: ContentProps) {
+  const list = useAllLikedMixes();
+  const library = useLibraryItems(sortOptions[defaultCategorySort('all')]);
+  const pins = useMemo(() => new Set(library.items.flatMap(item => item.pinned && item.kind === 'mix' ? [item.mix.id] : [])), [library.items]);
+  const items = useMemo(() => pinnedFirst(list.items.map(mix => ({ ...mixCollection(mix, link), pinned: pins.has(mix.id) })), pins), [list.items, pins]);
+  return <Grid category={category} detail={countLabel(items.length, !list.hasNextPage, 'mix', 'mixes')}
+    sort={sort} onSort={onSort} list={list} items={items}
+    empty={<Empty icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />} />;
 }
 
 function ArtistsContent({ category, sort, onSort }: ContentProps) {

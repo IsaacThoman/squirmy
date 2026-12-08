@@ -4,14 +4,47 @@
  * With no acquisition provider configured (the default) nothing is on demand and
  * requests are answered as failed.
  */
-import type { AcquisitionOrigin, EntryFailure } from '@squirmy/contracts'
+import type { AcquisitionOrigin, AudioTier, EntryFailure } from '@squirmy/contracts'
+import { sql } from 'drizzle-orm'
+import { db } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
-import { requestTrack } from './jobs.js'
+import { uuidArray } from '../catalog/sql.js'
+import { ownedRecordings } from './catalog.js'
+import { requestAlbum, requestTrack } from './jobs.js'
 import { announceOutcome, stillWorking, waitForRecording, type WaitResult } from './outcomes.js'
-import { activeProviders } from './providers.js'
-import { announceAvailability, coveredRecordings, type RecordingTarget } from './resolve.js'
+import { activeProviders, providerSupportsTier, supportsDolbyAtmos } from './providers.js'
+import { announceAvailability, cachedOffers, coveredRecordings, FRESH_OFFER_MS, usableOffers, type RecordingTarget } from './resolve.js'
+import { jobTier } from './tiers.js'
 
 export { queueAlbumResolve, resolveSearchRecordings } from './resolve.js'
+
+/** Cooldown after a failed tier-specific playback fetch before retrying the same tier on demand. */
+const TIER_FAILURE_COOLDOWN_MS = 10 * 60_000
+
+export async function hasActiveAcquisitionProvider(): Promise<boolean> {
+  return (await activeProviders()).length > 0
+}
+
+/**
+ * Of the given `(recordingId, tier)` pairs, the ones that can be attempted on demand: an
+ * active provider supports that tier and no job for that recording and tier failed recently.
+ */
+export async function acquirableRecordingTiers(pairs: readonly { recordingId: string; tier: AudioTier }[]): Promise<Set<string>> {
+  if (pairs.length === 0) return new Set()
+  const providers = await activeProviders()
+  if (providers.length === 0) return new Set()
+  const supported = pairs.filter(({ tier }) => providers.some((provider) => providerSupportsTier(provider, tier)))
+  if (supported.length === 0) return new Set()
+  const ids = [...new Set(supported.map((pair) => pair.recordingId))]
+  const since = new Date(Date.now() - TIER_FAILURE_COOLDOWN_MS)
+  const failed = await db.execute<{ id: string; tier: AudioTier }>(sql`
+    select distinct unnest(j.recording_ids) as id, ${jobTier('j')} as tier
+    from acquisition_jobs j
+    where j.status in ('failed', 'rejected') and j.completed_at > ${since.toISOString()}
+      and ${jobTier('j')} is not null and j.recording_ids && ${uuidArray(ids)}`)
+  const blocked = new Set(failed.map((row) => `${row.id}:${row.tier}`))
+  return new Set(supported.map(({ recordingId, tier }) => `${recordingId}:${tier}`).filter((key) => !blocked.has(key)))
+}
 
 /**
  * Of the given unowned recordings (ids already redirect-resolved), the ones an enabled
@@ -35,12 +68,23 @@ export async function albumCoveredWithoutTracks(): Promise<boolean> {
   return (await activeProviders()).some((provider) => provider.coverage === 'assume_available')
 }
 
+/** A fresh Atmos offer, or optimistic coverage from providers with outstanding answers. */
+export async function albumDolbyAtmosAvailable(trackIds: readonly string[]): Promise<boolean> {
+  if (trackIds.length === 0) return false
+  const providers = (await activeProviders()).filter(supportsDolbyAtmos)
+  if (providers.length === 0) return false
+  const ids = [...new Set(trackIds)]
+  const cached = await cachedOffers(providers.map((provider) => provider.id), ids, FRESH_OFFER_MS)
+  if (cached.some((row) => usableOffers(row.offers).some((offer) => offer.spatial === 'dolby_atmos'))) return true
+  return cached.length < ids.length * providers.length && providers.some((provider) => provider.coverage === 'assume_available')
+}
+
 /**
  * Ask providers for a recording because a user is about to play it. Resolves at once;
  * the result arrives later as a `setEntryState` session command and an invalidation.
- * A request that cannot go ahead (the user may not fetch, nothing covers it, the user has
- * too many fetches running) is answered as failed straight away, with its cause, unless
- * another job is already fetching it. The cache limit never refuses one: it evicts instead (evict.ts).
+ * When `tier` is set, tries to acquire that specific tier first (falling back to an album
+ * job for album-only providers), and if unavailable falls back to an already-held copy on
+ * disk or a default stereo fetch before failing.
  */
 export async function requestRecording(request: {
   userId: string
@@ -54,9 +98,46 @@ export async function requestRecording(request: {
   origin?: Extract<AcquisitionOrigin, 'play' | 'prefetch'>
   /** Other entries nearing playback, with the album context of each entry. */
   upcoming?: readonly RecordingTarget[]
+  /** Preferred quality tier from the user's song or album pick, when set. */
+  tier?: AudioTier | null
+  /** Request a stereo copy even when a multichannel (Dolby Atmos) copy is already held. */
+  requireStereo?: boolean
 }): Promise<void> {
+  const origin = request.origin ?? 'play'
+  const albumId = request.albumId ?? null
+  const tier = request.tier ?? null
+  if (tier) {
+    try {
+      await requestTrack(request.userId, request.recordingId, albumId, origin, request.upcoming, tier)
+      return
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error
+      if (error.code === 'already_available') {
+        await announceOutcome({ ready: [request.recordingId] })
+        return
+      }
+      if (error.code === 'not_available' && albumId) {
+        try {
+          await requestAlbum(request.userId, albumId, origin, tier)
+          return
+        } catch (albumError) {
+          if (!(albumError instanceof AppError)) throw albumError
+          if (albumError.code === 'already_available') {
+            await announceOutcome({ ready: [request.recordingId] })
+            return
+          }
+        }
+      }
+      if ((await stillWorking([request.recordingId], tier)).size > 0) return
+      // The requested tier couldn't be started: play any copy already on disk, or fall back to stereo.
+      if ((await ownedRecordings([request.recordingId])).size > 0) {
+        await announceOutcome({ ready: [request.recordingId] })
+        return
+      }
+    }
+  }
   try {
-    await requestTrack(request.userId, request.recordingId, request.albumId ?? null, request.origin ?? 'play', request.upcoming)
+    await requestTrack(request.userId, request.recordingId, albumId, origin, request.upcoming, null, { stereoOnly: Boolean(request.requireStereo) })
   } catch (error) {
     if (!(error instanceof AppError)) throw error
     if (error.code === 'already_available') {
@@ -64,6 +145,10 @@ export async function requestRecording(request: {
       return
     }
     if ((await stillWorking([request.recordingId])).size > 0) return
+    if (request.requireStereo && (await ownedRecordings([request.recordingId])).size > 0) {
+      await announceOutcome({ ready: [request.recordingId] })
+      return
+    }
     await announceOutcome({ failed: [request.recordingId], cause: await refusalCause(error.code) })
     // Nothing covers it (a miss, a provider turned off): lists that still show it as on
     // demand gray it out where it is, for everyone. A refusal of this user changes nothing.

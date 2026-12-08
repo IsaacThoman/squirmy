@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { creditEntries, queuedNotice, radioStartingNotice, ratingAction, trackActionKey, trackActions, trackLinks, type TrackActionState } from './trackActionList';
+import { creditEntries, queuedNotice, ratingAction, trackActionKey, trackActions, trackLinks, type TrackActionState } from './trackActionList';
 
 const track = (parts: Partial<TrackSummary> = {}): TrackSummary => ({
   id: 't', mbid: null, title: 'Song', artistCredit: 'Artist', artists: [{ id: 'ar', name: 'Artist' }], durationMs: 1,
@@ -19,11 +19,9 @@ describe('trackActions', () => {
   });
 
 
-  it('opens a song’s similar mix beside Start radio even when transport cannot play', () => {
+  it('opens a song’s similar mix even when transport cannot play', () => {
     const actions = trackActions(track(), state({ playable: false }));
-    const radioAt = actions.findIndex(action => action.id === 'radio');
-    expect(radioAt).toBeGreaterThanOrEqual(0);
-    expect(actions[radioAt + 1]).toEqual({
+    expect(actions.find(action => action.id === 'similarSongs')).toEqual({
       id: 'similarSongs', title: 'Similar songs', icon: 'waveform', page: { page: 'songs', id: 'similar-track~t' },
     });
   });
@@ -52,11 +50,11 @@ describe('trackActions', () => {
   });
 
   it('offers everything for a playable track on the server', () => {
-    expect(ids(track(), state())).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'album', 'artist', 'blockTrack', 'blockArtist']);
+    expect(ids(track(), state())).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'similarSongs', 'album', 'artist', 'blockTrack', 'blockArtist']);
   });
 
-  it('offers Share after the radio while the server allows links, online only', () => {
-    expect(ids(track(), state({ sharing: true }))).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'share', 'album', 'artist', 'blockTrack', 'blockArtist']);
+  it('offers Share after Similar songs while the server allows links, online only', () => {
+    expect(ids(track(), state({ sharing: true }))).toEqual(['play', 'next', 'last', 'like', 'download', 'playlist', 'similarSongs', 'share', 'album', 'artist', 'blockTrack', 'blockArtist']);
     // A gray song can be shared too: the page shows it as not available.
     expect(ids(track({ availability: 'none' }), state({ sharing: true, playable: false }))).toContain('share');
     expect(ids(track(), state({ sharing: true, offline: true }))).not.toContain('share');
@@ -81,9 +79,9 @@ describe('trackActions', () => {
   });
 
   it('offers the current track only Play while paused, and never Play next', () => {
-    expect(ids(track(), state({ current: 'paused' }))).toEqual(['resume', 'last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'album', 'artist', 'blockTrack', 'blockArtist', 'info']);
+    expect(ids(track(), state({ current: 'paused' }))).toEqual(['resume', 'last', 'like', 'download', 'playlist', 'similarSongs', 'album', 'artist', 'blockTrack', 'blockArtist', 'info']);
     expect(trackActions(track(), state({ current: 'paused' }))[0]?.title).toBe('Play');
-    expect(ids(track(), state({ current: 'playing' }))).toEqual(['last', 'like', 'download', 'playlist', 'radio', 'similarSongs', 'album', 'artist', 'blockTrack', 'blockArtist', 'info']);
+    expect(ids(track(), state({ current: 'playing' }))).toEqual(['last', 'like', 'download', 'playlist', 'similarSongs', 'album', 'artist', 'blockTrack', 'blockArtist', 'info']);
   });
 
   it('offers Track info for the current track only, as a sheet', () => {
@@ -112,15 +110,6 @@ describe('trackActions', () => {
 
   it('lets a gray track only be saved, wanted, opened, and its artist blocked', () => {
     expect(ids(track({ availability: 'none' }), state({ playable: false }))).toEqual(['like', 'want', 'album', 'artist', 'blockTrack', 'blockArtist']);
-  });
-
-  it('starts a radio only from a song the server plays for this user', () => {
-    const requester = { role: 'member', canAcquire: true } as const;
-    const member = { role: 'member', canAcquire: false } as const;
-    expect(ids(track({ availability: 'on_demand' }), state({ viewer: requester }))).toContain('radio');
-    // Downloaded before the server let the file go: it plays here, but the server has no radio from it.
-    expect(ids(track({ availability: 'on_demand' }), state({ viewer: member }))).not.toContain('radio');
-    expect(ids(track({ availability: 'none' }), state({ viewer: requester }))).not.toContain('radio');
   });
 
   it('downloads a song the server does not have yet only for someone who may have it fetched', () => {
@@ -233,14 +222,10 @@ describe('trackLinks', () => {
   });
 });
 
-describe('queuedNotice and radioStartingNotice', () => {
+describe('queuedNotice', () => {
   it('says where a queued song went, and names it under that', () => {
     expect(queuedNotice('Song', 'next')).toEqual({ message: 'Playing next', detail: 'Song' });
     expect(queuedNotice('Song', 'last')).toEqual({ message: 'Added to queue', detail: 'Song' });
-  });
-
-  it('says a radio is on its way, as the web does', () => {
-    expect(radioStartingNotice).toEqual({ message: 'Starting radio…' });
   });
 });
 

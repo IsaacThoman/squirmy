@@ -1,10 +1,10 @@
-import { ApiError, isPlayable, type Viewer } from '@squirmy/client-core';
+import { ApiError, type Viewer } from '@squirmy/client-core';
 import type {
-  AcquireQuery, AcquireResponse, AlbumDetail, ArtistSummary, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
+  AcquireQuery, AcquireResponse, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 import {
-  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, artistCollectionId, checkIntervalMs, collectionDownload, concurrency, dueFetches,
-  extensionFor, fetchGapMs, fetchPauseMs, nextToStart, reconcile, sizeMatches, songsId, trackDownload, unreferenced, waitReason,
+  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, checkIntervalMs, collectionDownload, concurrency, dueFetches,
+  extensionFor, fetchGapMs, fetchPauseMs, isCodecStale, nextToStart, reconcile, sizeMatches, songsId, trackDownload, unreferenced, waitReason,
   withTrack, type AcquireOutcome, type CollectionDownload, type CollectionKind, type CollectionRow, type DownloadRow,
   type NetworkKind, type TrackDownload, type WaitReason,
 } from './model';
@@ -61,7 +61,7 @@ export type CachedStreams = {
 
 export type DownloadNetwork = { kind(): NetworkKind; subscribe(listener: () => void): () => void };
 
-export type CollectionContent = { tracks: readonly TrackSummary[]; album?: AlbumDetail; artist?: ArtistSummary; playlist?: PlaylistDetail };
+export type CollectionContent = { tracks: readonly TrackSummary[]; album?: AlbumDetail; playlist?: PlaylistDetail };
 
 /** The server, as downloads need it. */
 export type DownloadSource = {
@@ -88,7 +88,7 @@ export type DownloadSource = {
 export type DownloadOptions = { quality: StreamQuality; wifiOnly: boolean; capBytes: number | null; canFetch: boolean; otherBytes?: number; viewer?: Viewer | null };
 
 /** What `addCollection` needs to know about the album, playlist or Liked Songs. */
-export type CollectionMeta = Pick<CollectionRow, 'id' | 'kind' | 'title' | 'subtitle' | 'artworks'> & Partial<Pick<CollectionRow, 'album' | 'artist' | 'playlist'>>;
+export type CollectionMeta = Pick<CollectionRow, 'id' | 'kind' | 'title' | 'subtitle' | 'artworks'> & Partial<Pick<CollectionRow, 'album' | 'playlist'>>;
 
 type Job = {
   transfer: Transfer | null;
@@ -135,7 +135,6 @@ export class DownloadManager {
   private readonly art = new Set<string>();
   /** Bumped when a cover is kept or dropped, so readers of `artworkUri` can skip the other changes. */
   private artVersion = 0;
-  private readonly artistSyncs = new Map<string, symbol>();
   private readonly artFetches = new Map<string, Promise<string | null>>();
   private readonly listeners = new Set<() => void>();
   private readonly fileListeners = new Set<() => void>();
@@ -164,6 +163,8 @@ export class DownloadManager {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private progressTimer: ReturnType<typeof setTimeout> | undefined;
   private syncing: Promise<void> | null = null;
+  private checkingFiles: Promise<void> | null = null;
+  private recheckPending = false;
   /** Acquire requests go one at a time, paced, so a long playlist stays under the server's rate limit. */
   private fetching: Promise<void> | null = null;
   private fetchPausedUntil = 0;
@@ -176,6 +177,8 @@ export class DownloadManager {
     network: DownloadNetwork;
     source: DownloadSource;
     options: DownloadOptions;
+    /** The codecs this device currently decodes natively, so codec-transcoded downloads refresh after upgrades. */
+    codecs?: () => ReadonlySet<string>;
     now?: () => number;
   }) {}
 
@@ -195,13 +198,17 @@ export class DownloadManager {
       this.rows = new Map(downloads.map(row => [row.trackId, row]));
       this.usedBytes = 0;
       for (const row of this.rows.values()) this.usedBytes += fileBytes(row);
-      this.collections = new Map(collections.map(row => [row.id, row]));
+      // Earlier builds downloaded whole artists. Forget those, so songs kept only for one go.
+      const artists = collections.filter(row => row.id.startsWith('artist:'));
+      for (const row of artists) index.removeCollection(row.id);
+      this.collections = new Map(collections.filter(row => !artists.includes(row)).map(row => [row.id, row]));
       const { orphans, updates } = reconcile(downloads, onDisk, referenced);
       if (updates.length) this.put(updates);
       for (const name of orphans) files.remove(name);
       const orphanNames = new Set(orphans);
       for (const name of onDisk.keys()) if (name.endsWith(artSuffix) && !orphanNames.has(name)) this.addArt(name);
       this.loaded = true;
+      if (artists.length) this.dropUnreferenced();
       this.stopNetwork = network.subscribe(() => {
         this.changed();
         this.pump();
@@ -212,6 +219,7 @@ export class DownloadManager {
         this.filesChanged();
       }
       this.pump();
+      if (this.online && this.hasUrgentChecks()) void this.checkDueFiles();
     } finally {
       this.markReady();
     }
@@ -234,6 +242,7 @@ export class DownloadManager {
     this.online = online;
     this.changed();
     this.pump();
+    if (online && this.loaded && this.hasUrgentChecks()) void this.checkDueFiles();
   }
 
   /** The streaming cache whose whole files a download takes instead of fetching, or null. */
@@ -335,11 +344,37 @@ export class DownloadManager {
     return value;
   }
 
-  /** A descriptor for the downloaded file, or null when the track is not downloaded. */
-  playback(trackId: string): PlaybackDescriptor | null {
+  /**
+   * A descriptor for the downloaded file, or null when the track is not downloaded. With
+   * `any: false` (online playback), passes over a download known to be stale (transcoded for
+   * a codec this device now decodes, marked for re-check, or being replaced) so playback can
+   * stream the new format while the download refreshes.
+   */
+  playback(trackId: string, any = true): PlaybackDescriptor | null {
     const row = this.rows.get(trackId);
     if (!row?.file || !row.descriptor) return null;
+    if (!any && (row.state !== 'done' || row.checkedAt === 0 || isCodecStale(row.descriptor, this.ports.codecs?.()))) return null;
     return { ...row.descriptor, url: this.ports.files.uri(row.file), expiresAt: farFuture };
+  }
+
+  /**
+   * Confirms a server descriptor against a downloaded file that was skipped for a check:
+   * keeps and returns the local file when `fileId` and `profile` still match, or queues a
+   * replacement download when they differ.
+   */
+  confirm(trackId: string, descriptor: PlaybackDescriptor): PlaybackDescriptor | null {
+    const row = this.rows.get(trackId);
+    if (!row?.file || !row.descriptor) return null;
+    const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
+    if (row.descriptor.fileId === descriptor.fileId && row.descriptor.profile === descriptor.profile) {
+      if (row.state === 'done') this.put([{ ...row, descriptor: kept, checkedAt: this.now }]);
+      return { ...kept, url: this.ports.files.uri(row.file), expiresAt: farFuture };
+    }
+    if (row.state === 'done' && !row.gone) {
+      this.put([{ ...row, state: 'queued', attempts: 0, retryAt: null, checkedAt: this.now }]);
+      this.pump();
+    }
+    return null;
   }
 
   /**
@@ -405,27 +440,6 @@ export class DownloadManager {
     this.pump();
   }
 
-  /** Reads the owned discography before saving it, so a failed lookup can be retried. */
-  async addArtist(id: string): Promise<boolean> {
-    await this.ready;
-    const key = artistCollectionId(id);
-    if (this.collections.has(key)) return true;
-    const { artist, tracks } = await this.ports.source.collection('artist', id);
-    if (this.disposed || !artist) return false;
-    const playable = this.artistTracks(tracks);
-    if (!playable.length) return false;
-    if (!this.collections.has(key)) this.addCollection(this.artistMeta(key, artist), playable);
-    return true;
-  }
-
-  private artistTracks(tracks: readonly TrackSummary[]): TrackSummary[] {
-    return tracks.filter(track => track.availability === 'server' && isPlayable(track, this.ports.options.viewer));
-  }
-
-  private artistMeta(id: string, artist: ArtistSummary): CollectionMeta {
-    return { id, kind: 'artist', artist, title: artist.name, subtitle: 'Artist', artworks: artist.image ? [artist.image] : [] };
-  }
-
   /** Downloads one track on its own. */
   addTrack(track: TrackSummary): void {
     if (this.afterLoad(() => this.addTrack(track))) return;
@@ -442,7 +456,6 @@ export class DownloadManager {
     if (this.afterLoad(() => this.removeCollection(id))) return;
     if (!this.collections.has(id)) return;
     this.collections.delete(id);
-    this.artistSyncs.delete(id);
     this.ports.index.removeCollection(id);
     this.dropUnreferenced();
     this.changed();
@@ -468,7 +481,6 @@ export class DownloadManager {
     if (this.afterLoad(() => this.removeAll())) return;
     for (const id of [...this.collections.keys()]) this.ports.index.removeCollection(id);
     this.collections.clear();
-    this.artistSyncs.clear();
     this.dropUnreferenced();
     this.changed();
   }
@@ -523,13 +535,30 @@ export class DownloadManager {
         if (collection.kind !== 'songs') await this.syncCollection(collection);
       }
       await this.checkSongs();
-      await this.checkFiles();
+      await this.checkDueFiles();
       await this.fetchMissingLyrics();
     })().finally(() => {
       this.syncing = null;
       this.pump();
     });
     return this.syncing;
+  }
+
+  /**
+   * Marks downloaded files (all of them, or the named tracks) for an immediate server check,
+   * e.g. after a version pick or a Dolby Atmos setting change. Existing files stay on disk for
+   * offline playback and are re-downloaded only when the server now serves a different file or profile.
+   */
+  recheck(trackIds?: readonly string[]): void {
+    if (this.afterLoad(() => this.recheck(trackIds))) return;
+    const filter = trackIds ? new Set(trackIds) : null;
+    const stale = [...this.rows.values()].flatMap(row => {
+      if (!row.file || row.gone || (filter && !filter.has(row.trackId))) return [];
+      if (row.state === 'done' && row.checkedAt === 0) return [];
+      return [{ ...row, checkedAt: 0 }];
+    });
+    if (stale.length) this.put(stale);
+    if (this.online && !this.disposed) void this.checkDueFiles();
   }
 
   /** Re-reads the downloaded collections whose server data changed, e.g. after an `invalidate`. */
@@ -915,35 +944,22 @@ export class DownloadManager {
   private async syncCollection(collection: CollectionRow): Promise<void> {
     const { kind, id } = collection;
     if (kind === 'songs' || this.disposed || !this.online || !this.collections.has(id)) return;
-    const request = Symbol();
-    // Library invalidations can overlap a periodic refresh during a large discography read.
-    // Only the latest artist read can update it, and removing it invalidates that read.
-    if (kind === 'artist') this.artistSyncs.set(id, request);
-    const latest = () => !this.disposed && (kind !== 'artist' || this.artistSyncs.get(id) === request)
-      ? this.collections.get(id) : undefined;
+    const latest = () => this.disposed ? undefined : this.collections.get(id);
+    let content: CollectionContent;
     try {
-      let content: CollectionContent;
-      try {
-        content = await this.ports.source.collection(kind, id.slice(id.indexOf(':') + 1));
-      } catch (error) {
-        const current = latest();
-        if (current && error instanceof ApiError && error.status === 404) this.putCollection({ ...current, gone: true });
-        return;
-      }
-      const { album, artist, playlist, tracks } = content;
+      content = await this.ports.source.collection(kind, id.slice(id.indexOf(':') + 1));
+    } catch (error) {
       const current = latest();
-      if (!current) return;
-      if (kind === 'artist' && artist) {
-        this.addCollection(this.artistMeta(id, artist), this.artistTracks(tracks));
-        return;
-      }
-      const meta: Partial<CollectionRow> = album
-        ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: withoutDiscs(album) }
-        : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: withoutItems(playlist) } : {};
-      this.addCollection({ ...current, ...meta }, tracks);
-    } finally {
-      if (this.artistSyncs.get(id) === request) this.artistSyncs.delete(id);
+      if (current && error instanceof ApiError && error.status === 404) this.putCollection({ ...current, gone: true });
+      return;
     }
+    const { album, playlist, tracks } = content;
+    const current = latest();
+    if (!current) return;
+    const meta: Partial<CollectionRow> = album
+      ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: withoutDiscs(album) }
+      : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: withoutItems(playlist) } : {};
+    this.addCollection({ ...current, ...meta }, tracks);
   }
 
   /** Flags songs downloaded on their own that the server no longer has. */
@@ -974,10 +990,36 @@ export class DownloadManager {
     }
   }
 
-  /** Asks the server, at most daily per file, which file it would serve now; a different one is downloaded again. */
+  private hasUrgentChecks(): boolean {
+    const codecs = this.ports.codecs?.();
+    for (const row of this.rows.values()) {
+      if (row.file && row.state === 'done' && !row.gone && (row.checkedAt === 0 || isCodecStale(row.descriptor, codecs))) return true;
+    }
+    return false;
+  }
+
+  private checkDueFiles(): Promise<void> {
+    if (this.checkingFiles) {
+      this.recheckPending = true;
+      return this.checkingFiles;
+    }
+    this.checkingFiles = (async () => {
+      do {
+        this.recheckPending = false;
+        await this.checkFiles();
+      } while (this.recheckPending && this.online && !this.disposed);
+    })().finally(() => {
+      this.checkingFiles = null;
+      this.pump();
+    });
+    return this.checkingFiles;
+  }
+
+  /** Asks the server, at most daily per file (or immediately when stale), which file it would serve now; a different one is downloaded again. */
   private async checkFiles(): Promise<void> {
+    const codecs = this.ports.codecs?.();
     const due = [...this.rows.values()].filter(row => row.file && row.state === 'done' && !row.gone
-      && (row.checkedAt === null || this.now - row.checkedAt >= checkIntervalMs));
+      && (row.checkedAt === null || row.checkedAt === 0 || this.now - row.checkedAt >= checkIntervalMs || isCodecStale(row.descriptor, codecs)));
     const check = async (row: DownloadRow) => {
       let descriptor: PlaybackDescriptor;
       try {
@@ -990,7 +1032,10 @@ export class DownloadManager {
       const current = this.rows.get(row.trackId);
       if (!current || current.state !== 'done') return;
       const replaced = descriptor.fileId !== current.descriptor?.fileId || descriptor.profile !== current.descriptor?.profile;
-      this.put([replaced ? { ...current, state: 'queued', attempts: 0, retryAt: null, checkedAt: this.now } : { ...current, checkedAt: this.now }]);
+      const { url: _url, expiresAt: _expiresAt, ...kept } = descriptor;
+      this.put([replaced
+        ? { ...current, state: 'queued', attempts: 0, retryAt: null, checkedAt: this.now }
+        : { ...current, descriptor: kept, checkedAt: this.now }]);
     };
     for (let start = 0; start < due.length; start += checkConcurrency) {
       if (!this.online || this.disposed) return;

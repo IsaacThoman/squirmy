@@ -1,45 +1,66 @@
-import { hasVersions, versionDetail, versionQuality, versionSongs, versionTitle } from '@squirmy/client-core';
-import type { AlbumDetail } from '@squirmy/contracts';
+import { albumFormatChoices, canChooseAlbumFormat, type Viewer } from '@squirmy/client-core';
+import type { AcquirableFormat, AlbumDetail, VersionPickRequest } from '@squirmy/contracts';
 import type { AlbumNavProps } from './AlbumButtons';
 
-type Album = Pick<AlbumDetail, 'title' | 'ownedVersions' | 'versionId'>;
+type Album = Pick<AlbumDetail, 'title' | 'ownedVersions' | 'versionId' | 'canAcquireFormats'>;
+
+export type VersionsButtonOptions = {
+  viewer?: Viewer | null;
+  formats?: readonly AcquirableFormat[];
+  formatsError?: boolean;
+  onRetryFormats?: () => void;
+  preferAtmos?: boolean;
+};
 
 /** What a pick the server refused says, on the Versions button and to VoiceOver. */
 export function versionFailure(title: string): string {
-  return `Couldn’t change the version of “${title}”. Try again.`;
+  return `Couldn’t change the format of “${title}”. Try again.`;
 }
 
 /**
- * The album page's Versions button, while the server holds two versions of the album or more
- * (client-core's `hasVersions`), false otherwise. Its menu, worded as on web: Automatic (the
- * album's own edition, each song from its best copy), then each version with its quality, how
- * many songs it has and the release's facts. The user's pick is checked, and choosing it again
- * does nothing; a pick the server no longer holds counts as Automatic, as the server does.
- * `choose` takes null for Automatic. `busy`: a pick is on its way; `failed`: the server refused
- * the last one.
+ * The album page's compact format menu button in the navigation bar, shown when the album has
+ * more than one format on the server or can be fetched on demand (`canChooseAlbumFormat`), false
+ * otherwise. Merges server-held versions and on-demand formats into Automatic (best stereo by
+ * default), Stereo, and Spatial (or grouped by edition when multiple editions exist). Picking an
+ * option sets it as the album's default format for playback and on-demand fetching.
  */
-export function versionsButton(album: Album, { busy, failed }: { busy: boolean; failed: boolean },
-  choose: (versionId: string | null) => void): AlbumNavProps | false {
-  if (!hasVersions(album)) return false;
-  const versions = album.ownedVersions;
-  const picked = versions.find(version => version.id === album.versionId);
-  const pick = (versionId: string | null) => () => {
-    if (versionId !== (picked?.id ?? null)) choose(versionId);
-  };
+export function versionsButton(
+  album: Album,
+  { busy, failed }: { busy: boolean; failed: boolean },
+  choose: (pick: VersionPickRequest | null) => void,
+  options: VersionsButtonOptions = {},
+): AlbumNavProps | false {
+  if (!canChooseAlbumFormat(album, options.viewer)) return false;
+  const groups = albumFormatChoices(album, options.formats, { preferAtmos: options.preferAtmos });
+  const checked = groups.flatMap(group => group.choices).find(choice => choice.checked);
+  const pickedTitle = checked?.title ?? 'Automatic';
+  const choices: NonNullable<AlbumNavProps['choices']> = [
+    ...groups.map((group, index) => ({
+      heading: index === 0
+        ? 'Plays by default'
+        : group.heading
+          ? (group.subheading ? `${group.heading} · ${group.subheading}` : group.heading)
+          : undefined,
+      options: group.choices.map(choice => ({
+        id: choice.id,
+        title: choice.title,
+        subtitle: choice.subtitle ?? undefined,
+        checked: choice.checked,
+        onPress: () => {
+          if (!choice.checked) choose(choice.pick);
+        },
+      })),
+    })),
+    ...(options.formatsError && options.onRetryFormats
+      ? [{ options: [{ id: 'retry-formats', title: 'Retry checking formats', onPress: options.onRetryFormats }] }]
+      : []),
+  ];
   return {
-    icon: failed ? 'exclamationmark.circle' : 'square.stack', busy, failed,
-    label: failed ? versionFailure(album.title) : `Versions of ${album.title}, ${picked ? versionTitle(picked) : 'Automatic'}`,
-    choices: [
-      { heading: 'Plays by default', options: [{ id: 'automatic', title: 'Automatic', subtitle: 'The best copy of each song', checked: !picked, onPress: pick(null) }] },
-      {
-        options: versions.map(version => ({
-          id: version.id,
-          title: versionTitle(version),
-          subtitle: [`${versionQuality(version.quality)} · ${versionSongs(version)}`, versionDetail(version)].filter(Boolean).join('\n'),
-          checked: version === picked,
-          onPress: pick(version.id),
-        })),
-      },
-    ],
+    icon: failed ? 'exclamationmark.circle' : 'square.stack',
+    role: 'versions',
+    busy,
+    failed,
+    label: failed ? versionFailure(album.title) : `Audio format for ${album.title}, ${pickedTitle}`,
+    choices,
   };
 }

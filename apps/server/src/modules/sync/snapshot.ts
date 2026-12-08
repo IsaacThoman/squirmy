@@ -7,13 +7,14 @@ import { artistIsMember, libraryAlbumIds } from '../catalog/library.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pagination.js'
 import { isoTime } from '../catalog/sql.js'
 import { alignedTrackSummaries } from '../catalog/summaries.js'
+import { mixOwnedByUser } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { currentSeq } from './log.js'
-import { syncAlbums, syncArtists, syncLibrary, syncPlaylist, uniqueTracks } from './rows.js'
+import { syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylist, uniqueTracks } from './rows.js'
 
 const Cursor = z.object({
   seq: SyncSeq,
-  phase: z.enum(['albums', 'playlists', 'likes']),
+  phase: z.enum(['albums', 'playlists', 'mixes', 'likes']),
   position: z.string().nullable(),
 })
 type Cursor = z.infer<typeof Cursor>
@@ -21,7 +22,7 @@ type Phase = Cursor['phase']
 
 const albumLimit = 40
 const itemLimit = 2_000
-const phases: Phase[] = ['albums', 'playlists', 'likes']
+const phases: Phase[] = ['albums', 'playlists', 'mixes', 'likes']
 
 function decodeCursor(cursor: string): Cursor {
   try {
@@ -60,6 +61,15 @@ function playlistIds(userId: string, position: string | null, limit: number) {
     order by p.id limit ${limit}`)
 }
 
+function savedMixIds(userId: string, position: string | null, limit: number) {
+  return db.execute<{ id: string }>(sql`
+    select l.entity_id as id from likes l
+    where l.user_id = ${userId} and l.entity_type = 'mix'
+      and ${mixOwnedByUser(sql`l.entity_id`, userId)}
+      and (${position}::uuid is null or l.entity_id > ${position})
+    order by l.entity_id limit ${limit}`)
+}
+
 async function nextPhase(userId: string, seq: string, start: number): Promise<string | null> {
   const [row] = await db.execute<{ phase: Phase }>(sql`
     select phase from (
@@ -68,7 +78,11 @@ async function nextPhase(userId: string, seq: string, start: number): Promise<st
       union all
       select 1, 'playlists' where ${start} <= 1 and exists (select 1 from playlists p where ${playlistVisibleTo(userId)})
       union all
-      select 2, 'likes' where ${start} <= 2 and exists (select 1 from likes where user_id = ${userId} and entity_type = 'recording')
+      select 2, 'mixes' where ${start} <= 2 and exists (
+        select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'mix'
+          and ${mixOwnedByUser(sql`l.entity_id`, userId)})
+      union all
+      select 3, 'likes' where ${start} <= 3 and exists (select 1 from likes where user_id = ${userId} and entity_type = 'recording')
     ) available order by n limit 1`)
   return row ? encodeCursor({ seq, phase: row.phase, position: null }) : null
 }
@@ -76,7 +90,7 @@ async function nextPhase(userId: string, seq: string, start: number): Promise<st
 export async function snapshot(userId: string, cursor: string | undefined): Promise<SyncSnapshotPage> {
   const state = cursor === undefined ? null : decodeCursor(cursor)
   const seq = state?.seq ?? await currentSeq()
-  const page: SyncSnapshotPage = { seq, library: null, albums: [], artists: [], playlists: [], likes: [], tracks: [], nextCursor: null }
+  const page: SyncSnapshotPage = { seq, library: null, albums: [], artists: [], playlists: [], mixes: [], likes: [], tracks: [], nextCursor: null }
 
   if (!state) {
     const [library, artists, nextCursor] = await Promise.all([
@@ -112,6 +126,11 @@ export async function snapshot(userId: string, cursor: string | undefined): Prom
       if (items >= itemLimit) break
     }
     if (rows.length > 0 && last !== rows.at(-1)!.id) page.nextCursor = encodeCursor({ seq, phase, position: last })
+  } else if (phase === 'mixes') {
+    const rows = await savedMixIds(userId, position, albumLimit + 1)
+    const ids = rows.slice(0, albumLimit).map(({ id }) => id)
+    Object.assign(page, await syncMixes(userId, ids))
+    if (rows.length > albumLimit) page.nextCursor = encodeCursor({ seq, phase, position: ids.at(-1)! })
   } else {
     const rows = await db.execute<{ id: string; likedAt: string; cursorKeys: string[] }>(sql`
       select l.entity_id as id, ${isoTime('l.created_at')} as "likedAt", ${cursorKeys(likeOrder)}

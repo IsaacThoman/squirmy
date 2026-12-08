@@ -26,9 +26,9 @@ export type SurfaceNowPlaying = {
 };
 
 export type SurfaceItem = {
-  /** `album:<id>`, `artist:<id>`, `playlist:<id>`, `liked`, `mix:<id>`, `radio:track:<id>` or `radio:artist:<id>`. */
+  /** `album:<id>`, `artist:<id>`, `playlist:<id>`, `liked`, or `mix:<id>`. */
   id: string;
-  kind: 'album' | 'artist' | 'playlist' | 'liked' | 'mix' | 'radio';
+  kind: 'album' | 'artist' | 'playlist' | 'liked' | 'mix';
   title: string;
   subtitle?: string;
   artwork?: string;

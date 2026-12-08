@@ -1,10 +1,10 @@
-import { LibraryItemPage, type LibraryItem, type LibraryItemsSort } from '@squirmy/contracts'
+import { LibraryItemPage, MixDetail, MixPage, type LibraryItem, type LibraryItemsSort } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, collectionPlays, likes, mediaFiles, playlists } from '../../database/schema.js'
+import { albums, collectionPlays, likes, mediaFiles, mixes, playlists, similarMixes } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -27,6 +27,7 @@ describe('the Library\'s All', () => {
       case 'album': return names.get(item.album.id)!
       case 'artist': return names.get(item.artist.id)!
       case 'playlist': return names.get(item.playlist.id)!
+      case 'mix': return names.get(item.mix.id) ?? item.mix.name
     }
   }
 
@@ -191,5 +192,51 @@ describe('the Library\'s All', () => {
     expect(created.statusCode).toBe(201)
     names.set(created.json<{ id: string }>().id, 'New mix')
     expect((await walk('', 2)).slice(0, 3)).toEqual(['New mix', 'Liked Songs', 'Fresh'])
+  })
+
+  it('adds hearted daily and similar mixes to the library, lists them in All and /me/likes/mix, and removes them cleanly', async () => {
+    const other = await createUser({ username: 'mix-other' })
+    const dailyId = newId()
+    const similarId = newId()
+    const otherMixId = newId()
+    const track = { id: bright.tracks[0]!.recordingId, albumId: bright.albumId, durationMs: 180_000 }
+    await db.insert(mixes).values([
+      { id: dailyId, userId: user.id, position: 1, label: 'Indie Folk', artistIds: [moss.id], tracks: [track] },
+      { id: otherMixId, userId: other.id, position: 1, label: 'Other', artistIds: [moss.id], tracks: [track] },
+    ])
+    await db.insert(similarMixes).values({
+      id: similarId, userId: user.id, seedType: 'album', seedId: bright.albumId, artistIds: [moss.id], tracks: [track],
+    })
+
+    // Another user's mix is 404; ratings refuse mixes.
+    expect(errorCode(await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${otherMixId}`, headers: user.headers }), 404)).toBe('mix_not_found')
+    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/ratings/mix/${dailyId}`, headers: user.headers, payload: { rating: 5 } })).statusCode).toBe(400)
+
+    // Unhearted mixes are not in the library.
+    expect(body(await app.inject({ url: `/api/v1/mixes/${dailyId}`, headers: user.headers }), MixDetail).liked).toBe(false)
+    expect((await walk('', 50))).not.toContain('Mix 1 · Indie Folk')
+
+    // Hearting puts both in Library All (at the top of Recently played) and /me/likes/mix.
+    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${dailyId}`, headers: user.headers })).statusCode).toBe(200)
+    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${similarId}`, headers: user.headers })).statusCode).toBe(200)
+    expect(body(await app.inject({ url: `/api/v1/mixes/${dailyId}`, headers: user.headers }), MixDetail).liked).toBe(true)
+    const likedMixes = body(await app.inject({ url: '/api/v1/me/likes/mix', headers: user.headers }), MixPage)
+    expect(likedMixes.items.map((mix) => [mix.id, mix.liked])).toEqual([[similarId, true], [dailyId, true]])
+
+    for (const sort of ['played', 'recent', 'title', 'artist', 'year']) {
+      const items = await walk(`?sort=${sort}`, 2)
+      expect(items, sort).toContain('Mix 1 · Indie Folk')
+      expect(items, sort).toContain('Similar to Bright')
+    }
+    // Genre filter keeps only albums.
+    expect(await walk('?genre=rock', 10)).toEqual(['Bright'])
+
+    // Unhearting removes them from All and /me/likes/mix.
+    const removed = await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/mix/${dailyId}`, headers: user.headers })
+    expect(removed.statusCode).toBe(200)
+    expect(removed.json<{ savedAt: string | null }>().savedAt).toEqual(expect.any(String))
+    expect(await walk('', 50)).not.toContain('Mix 1 · Indie Folk')
+    expect(await walk('', 50)).toContain('Similar to Bright')
+    await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/mix/${similarId}`, headers: user.headers })
   })
 })

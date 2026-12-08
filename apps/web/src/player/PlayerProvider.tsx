@@ -3,7 +3,7 @@ import {
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useFollowPending } from '@/api/follow-pending'
 import { useUserSettings } from '@/api/queries'
@@ -24,8 +24,8 @@ import type { BrowserEngine } from './engine/types'
 import { MediaSessionAdapter, mediaArtwork, type MediaSessionTrack } from './engine/media-session'
 import { Listening, type Audible } from './listening'
 import {
-  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, RadioPendingContext, useNowPlayingStore, type JamInvite, type PlayerControls, type PlayerState,
-  type QueueItem, type RadioSeed,
+  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type JamInvite, type PlayerControls, type PlayerState,
+  type QueueItem,
 } from './player-context'
 import { useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
@@ -141,12 +141,12 @@ function hydrate(store: TrackStore, entries: readonly QueueEntry[]): QueueItem[]
 }
 
 /** What the session needs of a track. The server looks up the rest and drops what cannot play. */
-function seedOf(track: TrackSummary, blocked = false): QueueSeed {
+function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSeed {
   return {
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: track.availability === 'on_demand' ? 'preparing' : 'ready',
+    state: prepare || track.availability === 'on_demand' ? 'preparing' : 'ready',
     ...(blocked ? { blocked: true } : {}),
   }
 }
@@ -293,39 +293,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     hasLyrics: track?.hasLyrics, answer: lyrics.data, kept: local?.lyrics, offline, failed: Boolean(lyrics.error) && !lyrics.isFetching,
   })
 
-
-  // The player says a radio is starting, and why one did not; a second press while one starts does nothing.
-  const radio = useMutation({
-    mutationFn: (seed: RadioSeed) => {
-      switch (seed.type) {
-        case 'preset': return api.radio.preset(seed.preset)
-        case 'artist': return api.radio.artist(seed.id)
-        case 'track': return api.radio.track(seed.id)
-      }
-    },
-    onMutate: () => status.show({ message: 'Starting radio…', tone: 'busy', key: RADIO_STATUS }),
-    onSuccess: ({ tracks, context }) => {
-      status.clear(RADIO_STATUS)
-      picked.set(null)
-      client.dispatch({ type: 'playTracks', tracks, startIndex: 0, shuffle: false, seed: randomSeed(), context, startedFrom: 'collection' })
-    },
-    onError: (error, seed) => status.show({
-      message: seed.type === 'preset' ? 'Couldn’t start this station' : seed.type === 'artist' ? 'Couldn’t start this artist’s radio' : 'Couldn’t start a radio from this song',
-      detail: seed.type === 'preset' && error instanceof Error ? error.message : 'Try again.',
-      tone: 'error',
-      key: RADIO_STATUS,
-    }, STATUS_ERROR_MS),
-    onSettled: () => { radioBusy.current = false },
-  })
-  const radioPending = radio.isPending ? radio.variables ?? null : null
-  const radioBusy = useRef(false)
-  const startRadioNow = radio.mutate
-  const startRadio = useCallback((seed: RadioSeed) => {
-    if (radioBusy.current) return
-    radioBusy.current = true
-    startRadioNow(seed)
-  }, [startRadioNow])
-
   const controls = useMemo<PlayerControls>(() => {
     const dispatch = (command: SessionCommand) => client.dispatch(command)
     const latest = () => client.getSnapshot()
@@ -411,7 +378,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const sent = options.shuffle || fits ? candidates.slice(0, MAX_SEEDS) : candidates.slice(start, start + MAX_SEEDS)
         dispatch({
           type: 'playTracks',
-          tracks: sent.map(candidate => seedOf(candidate.track, candidate.blocked)),
+          tracks: sent.map(candidate => seedOf(candidate.track, candidate.blocked, Boolean(options.prepare))),
           startIndex: options.shuffle ? undefined : fits ? start : 0,
           shuffle: options.shuffle || undefined,
           seed: randomSeed(),
@@ -492,9 +459,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // In someone's jam that is the host's, so a member's pick stays a copy.
         if (latest().queue.manual.length > before && !followsJam(latest().session)) dispatch({ type: 'removeFromQueue', entryId })
       },
-      startRadio: seed => {
-        if (!hostChooses()) startRadio(seed)
-      },
       playEntry: entryId => {
         if (hostChooses()) return
         const { queue: lists } = latest()
@@ -542,11 +506,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         saveBrowserName(name)
         client.rename(browserName())
       },
-      forgetPlayback: trackId => client.forgetPlayback(trackId),
+      forgetPlayback: (trackId, options) => client.forgetPlayback(trackId, options),
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, startRadio, viewer, picked, status, invites, downloads])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket!)
@@ -585,7 +549,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     detached: snapshot.detached,
     canDetach: snapshot.canDetach,
     status: statusLine,
-    radioPending,
     outage: snapshot.outage,
     signal: snapshot.signal,
     rate: session.rate,
@@ -602,25 +565,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   return (
     <PlayerControlsContext value={controls}>
       <PlayerContext value={{ state, controls }}>
-        <RadioPendingContext value={radioPending}>
-          <NowPlayingContext value={nowPlaying}>
-            <JamContext value={session.jam}>
-              <PositionContext value={clock}>{children}</PositionContext>
-            </JamContext>
-          </NowPlayingContext>
-        </RadioPendingContext>
+        <NowPlayingContext value={nowPlaying}>
+          <JamContext value={session.jam}>
+            <PositionContext value={clock}>{children}</PositionContext>
+          </JamContext>
+        </NowPlayingContext>
       </PlayerContext>
     </PlayerControlsContext>
   )
 }
 
 /**
- * Status keys: a line about one song, a stop (kept until playback resumes), a radio starting,
+ * Status keys: a line about one song, a stop (kept until playback resumes),
  * and what a command from elsewhere in the app said (`tell`).
  */
 const NOTICE_STATUS = 'notice'
 const STOP_STATUS = 'stop'
-const RADIO_STATUS = 'radio'
 const ACTION_STATUS = 'action'
 const UNDO_STATUS = 'undo'
 /**

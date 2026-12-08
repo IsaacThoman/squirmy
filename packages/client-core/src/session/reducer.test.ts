@@ -114,6 +114,17 @@ describe('reduceSession', () => {
       expect(session.autoplayQueue).toEqual([])
     })
 
+    it('marks the suggestions, and the mark goes with one as it plays and into the history', () => {
+      let session = run(playing(1), { type: 'setAutoplayQueue', tracks: seeds(50, 51) })
+      expect(session.autoplayQueue.every(entry => entry.autoplay)).toBe(true)
+      expect(session.current!.autoplay).toBeUndefined()
+      session = run(session, { type: 'next' })
+      expect(currentTrack(session)).toBe(50)
+      expect(session.current!.autoplay).toBe(true)
+      session = run(session, { type: 'next' })
+      expect(session.history.at(-1)!.autoplay).toBe(true)
+    })
+
     it('derives entry ids from the command id', () => {
       const session = reduceSession(createInitialSession(), { command: { type: 'playTracks', tracks: seeds(1, 2), seed: 1 }, now: 0, commandId: 'abc' })
       expect([session.current!.id, ...session.queue.map(entry => entry.id)]).toEqual(['abc.0', 'abc.1'])
@@ -221,6 +232,92 @@ describe('reduceSession', () => {
     it('does not change when another device starts playback', () => {
       const paused = run(playing(), { type: 'pause' })
       expect(run(paused, { type: 'play' }, 2000, 'web').activeDeviceId).toBe('phone')
+    })
+
+    it('takes over from an away active device when another playable device starts playback', () => {
+      const stalled = { ...playing(3), stalled: true }
+      const fromTracks = reduceSession(stalled, {
+        command: { type: 'playTracks', tracks: seeds(4, 5), seed: 1 },
+        now: 2000,
+        commandId: 'c1',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(fromTracks).toMatchObject({ activeDeviceId: 'web', playing: true, stalled: false })
+
+      const fromQueue = reduceSession(stalled, {
+        command: { type: 'playQueueEntry', entryId: stalled.queue[0]!.id },
+        now: 2000,
+        commandId: 'c2',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(fromQueue).toMatchObject({ activeDeviceId: 'web', playing: true, stalled: false })
+
+      const fromNext = reduceSession(stalled, {
+        command: { type: 'next' },
+        now: 2000,
+        commandId: 'c3',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(fromNext).toMatchObject({ activeDeviceId: 'web', playing: true, stalled: false })
+
+      const fromPlayWhilePlaying = reduceSession(stalled, {
+        command: { type: 'play' },
+        now: 2000,
+        commandId: 'c4',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(fromPlayWhilePlaying).toMatchObject({ activeDeviceId: 'web', playing: true, stalled: false, positionMs: 0, anchorAt: 2000 })
+
+      const pausedStalled = run(stalled, { type: 'pause' }, 2000)
+      const fromResume = reduceSession(pausedStalled, {
+        command: { type: 'play' },
+        now: 3000,
+        commandId: 'c5',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(fromResume).toMatchObject({ activeDeviceId: 'web', playing: true, stalled: false })
+
+      // Non-playback edits and pauses leave the away device active while it has time to return.
+      const enqueued = reduceSession(stalled, {
+        command: { type: 'enqueue', tracks: seeds(9), placement: 'last' },
+        now: 2000,
+        commandId: 'c6',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(enqueued.activeDeviceId).toBe('phone')
+
+      const paused = reduceSession(stalled, {
+        command: { type: 'pause' },
+        now: 2000,
+        commandId: 'c7',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(paused.activeDeviceId).toBe('phone')
+
+      // A remote-only client (no deviceId) never claims playback, and an unsolicited playHere keeps its guard.
+      const byRemote = reduceSession(stalled, {
+        command: { type: 'playTracks', tracks: seeds(4), seed: 1 },
+        now: 2000,
+        commandId: 'c8',
+        activeDeviceAway: true,
+      })
+      expect(byRemote.activeDeviceId).toBe('phone')
+
+      const unsolicited = reduceSession(stalled, {
+        command: { type: 'play', playHere: true },
+        now: 2000,
+        commandId: 'c9',
+        deviceId: 'web',
+        activeDeviceAway: true,
+      })
+      expect(unsolicited).toBe(stalled)
     })
 
     it('transfer re-anchors and moves playback', () => {

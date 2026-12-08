@@ -5,7 +5,9 @@ import { reportIntervalMs, settleMs, syncSystemVolume, type SystemVolumePort } f
 
 const PHONE = 'phone';
 
-function harness({ active = true, system: start = 0.5, session: level }: { active?: boolean; system?: number; session?: number } = {}) {
+function harness({ active = true, system: start = 0.5, session: level, available: startAvailable = true }: {
+  active?: boolean; system?: number; session?: number; available?: boolean;
+} = {}) {
   let now = 0;
   let timers: { at: number; run: () => void; id: number }[] = [];
   let serial = 0;
@@ -54,8 +56,11 @@ function harness({ active = true, system: start = 0.5, session: level }: { activ
   };
 
   let level$ = start;
+  let available$ = startAvailable;
   const systemListeners = new Set<(volume: number) => void>();
+  const availabilityListeners = new Set<(available: boolean) => void>();
   const sets: number[] = [];
+  const availability: boolean[] = [];
   const system: SystemVolumePort = {
     get: () => level$,
     set: volume => {
@@ -67,10 +72,20 @@ function harness({ active = true, system: start = 0.5, session: level }: { activ
       systemListeners.add(listener);
       return () => systemListeners.delete(listener);
     },
+    isAvailable: () => available$,
+    subscribeAvailability: listener => {
+      availabilityListeners.add(listener);
+      return () => availabilityListeners.delete(listener);
+    },
   };
   const press = (volume: number) => {
     level$ = volume;
     for (const listener of [...systemListeners]) listener(volume);
+  };
+  const setAvailable = (next: boolean, volume?: number) => {
+    if (volume !== undefined) level$ = volume;
+    available$ = next;
+    for (const listener of [...availabilityListeners]) listener(next);
   };
 
   const sent: SessionCommand[] = [];
@@ -79,9 +94,11 @@ function harness({ active = true, system: start = 0.5, session: level }: { activ
     sent.push(command);
     if (command.type === 'setVolume') update({ volume: command.value });
   };
-  const stop = syncSystemVolume({ system, session, deviceId: PHONE, send, timers: clock });
+  const stop = syncSystemVolume({
+    system, session, deviceId: PHONE, send, onAvailabilityChange: value => availability.push(value), timers: clock,
+  });
   const levels = () => sent.map(command => command.type === 'setVolume' ? command.value : null);
-  return { press, update, advance, sets, levels, stop, system };
+  return { press, update, advance, setAvailable, sets, levels, availability, stop, system };
 }
 
 describe('syncSystemVolume', () => {
@@ -132,9 +149,49 @@ describe('syncSystemVolume', () => {
   });
 
   it('stops following', () => {
-    const { stop, press, levels } = harness({ system: 0.5, session: 0.5 });
+    const { stop, press, setAvailable, levels, availability } = harness({ system: 0.5, session: 0.5 });
     stop();
     press(0.9);
+    setAvailable(false);
     expect(levels()).toEqual([]);
+    expect(availability).toEqual([true]);
+  });
+
+  it('stays out of the way when system volume control is unavailable (fixed HDMI)', () => {
+    const { press, update, advance, sets, levels, availability } = harness({ available: false, system: 1, session: 0.5 });
+    expect(availability).toEqual([false]);
+    expect(levels()).toEqual([]);
+    press(0.8);
+    advance(settleMs);
+    update({ volume: 0.3 });
+    expect(sets).toEqual([]);
+    expect(levels()).toEqual([]);
+  });
+
+  it('starts syncing and reports the real output level when a route gains system volume control', () => {
+    const { setAvailable, update, advance, sets, levels, availability } = harness({ available: false, system: 1, session: 0.8 });
+    // Switching from HDMI to HomePod (at 35%): report 35% rather than blasting HomePod to 80%.
+    setAvailable(true, 0.35);
+    expect(availability).toEqual([false, true]);
+    expect(levels()).toEqual([0.35]);
+    expect(sets).toEqual([]);
+    // Subsequent remote changes from other clients move the system output volume.
+    advance(settleMs);
+    update({ volume: 0.6 });
+    expect(sets).toEqual([0.6]);
+  });
+
+  it('cancels pending reports and stops moving system volume when a route loses volume control', () => {
+    const { press, setAvailable, update, advance, sets, levels, availability } = harness({ available: true, system: 0.5, session: 0.5 });
+    press(0.6);
+    press(0.7);
+    expect(levels()).toEqual([0.6]);
+    setAvailable(false);
+    advance(reportIntervalMs + settleMs);
+    // The throttled 0.7 press was cancelled when switching away.
+    expect(levels()).toEqual([0.6]);
+    update({ volume: 0.25 });
+    expect(sets).toEqual([]);
+    expect(availability).toEqual([true, false]);
   });
 });

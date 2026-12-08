@@ -1,10 +1,10 @@
 import { homeSectionTitled } from '@squirmy/client-core'
-import type { AlbumSummary, HomeItem, HomeSection, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts'
+import type { AlbumSummary, HomeItem, HomeSection, MixSummary, PlaylistSummary } from '@squirmy/contracts'
 import { FolderPlus, Search } from 'lucide-react'
 import { useMemo } from 'react'
 import { Link } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
-import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard, RadioCard, StationCard } from '@/components/music/Cards'
+import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard } from '@/components/music/Cards'
 import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { TrackList } from '@/components/music/TrackList'
@@ -33,10 +33,9 @@ type HomeViewProps = {
   onPlayPlaylist: (playlist: PlaylistSummary) => void
   onPlayMix: (mix: MixSummary) => void
   onPlayLiked: () => void
-  onStartRadio: (radio: RadioSummary) => void
 }
 
-type ItemHandlers = Pick<HomeViewProps, 'onPlayAlbum' | 'onPlayPlaylist' | 'onPlayMix' | 'onPlayLiked' | 'onStartRadio'>
+type ItemHandlers = Pick<HomeViewProps, 'onPlayAlbum' | 'onPlayPlaylist' | 'onPlayMix' | 'onPlayLiked'>
 
 /**
  * Home sections, in the order the server sends them, each drawn by its kind alone. A kind this
@@ -72,13 +71,6 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
                   {section.artists.map(artist => <RailItem key={artist.id}><ArtistCard artist={artist} /></RailItem>)}
                 </Rail>
               )
-            case 'stations':
-              if (!section.stations.length) return null
-              return (
-                <Rail key={section.id} title={section.title}>
-                  {section.stations.map(station => <RailItem key={station.id}><StationCard station={station} /></RailItem>)}
-                </Rail>
-              )
             case 'items':
               if (!section.items.length) return null
               return (
@@ -110,21 +102,17 @@ function itemKey(item: HomeItem): string {
     case 'playlist': return `playlist:${item.playlist.id}`
     case 'liked': return 'liked'
     case 'mix': return `mix:${item.mix.id}`
-    case 'radio': return `radio:${item.radio.seed}:${item.radio.id}`
-    case 'station': return item.station.id
   }
 }
 
 /** One card of a rail of several kinds (Jump back in, Made for you): each kind's own card. */
-function ItemCard({ item, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked, onStartRadio }: { item: HomeItem } & ItemHandlers) {
+function ItemCard({ item, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked }: { item: HomeItem } & ItemHandlers) {
   switch (item.kind) {
     case 'album': return <AlbumCard album={item.album} onPlay={() => onPlayAlbum(item.album)} />
     case 'artist': return <ArtistCard artist={item.artist} />
     case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} />
     case 'liked': return <LikedCard onPlay={onPlayLiked} />
     case 'mix': return <HomeMixCard mix={item.mix} onPlay={() => onPlayMix(item.mix)} />
-    case 'station': return <StationCard station={item.station} />
-    case 'radio': return <RadioCard radio={item.radio} onPlay={() => onStartRadio(item.radio)} />
     default: return null
   }
 }
@@ -144,9 +132,9 @@ const homeSongsHref = (sectionId: string) => `/home/${encodeURIComponent(section
  * plays the whole list from that song, under the row's name, as its page does.
  */
 function TrackSection({ section }: { section: Extract<HomeSection, { kind: 'tracks' }> }) {
-  const { id, title, tracks } = section
+  const { id, title, tracks, mix } = section
   const controls = usePlayerControls()
-  const context = useMemo(() => ({ type: 'other', id, title }) as const, [id, title])
+  const context = useMemo(() => (mix ? { type: 'mix' as const, id: mix.id, title: mix.name } : { type: 'other' as const, id, title }), [id, mix, title])
   const shown = useMemo(() => tracks.slice(0, HOME_SONG_LIMIT), [tracks])
   const actions = useTrackActions(shown, context, {
     onPlay: index => controls.playTracks(tracks, index, context),
@@ -154,7 +142,7 @@ function TrackSection({ section }: { section: Extract<HomeSection, { kind: 'trac
   })
   return (
     <section aria-label={title}>
-      <SectionHeader title={title} href={tracks.length > HOME_SONG_LIMIT ? homeSongsHref(id) : undefined} />
+      <SectionHeader title={title} href={tracks.length > HOME_SONG_LIMIT || Boolean(mix) ? homeSongsHref(id) : undefined} />
       <div className="-mx-2"><TrackList label={title} tracks={shown} variant="compact" header={false} {...actions} /></div>
     </section>
   )

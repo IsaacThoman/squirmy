@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  ArtistDetail, ArtistSummary, HomeResponse, MixDetail, PlaybackDescriptor,
-  RadioResponse, User, page, type CommandAck, type SessionCommand,
+  ArtistDetail, ArtistSummary, MixDetail, PlaybackDescriptor,
+  User, page, type CommandAck, type SessionCommand,
 } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -18,7 +18,7 @@ import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
-import { createAsset, createPlay } from '../../test/catalog.js'
+import { createAsset } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createLibraryRoot } from '../../test/factories.js'
 import { subsonicClient, type SubsonicClient } from '../../test/subsonic-client.js'
@@ -49,8 +49,6 @@ describe('artist blocking', () => {
   const get = (user: { headers: Record<string, string> }, url: string) => app.inject({ url: `/api/v1${url}`, headers: user.headers })
   const put = (user: { headers: Record<string, string> }, url: string) => app.inject({ method: 'PUT', url: `/api/v1${url}`, headers: user.headers })
   const del = (user: { headers: Record<string, string> }, url: string) => app.inject({ method: 'DELETE', url: `/api/v1${url}`, headers: user.headers })
-  const post = (user: { headers: Record<string, string> }, url: string, payload?: object) =>
-    app.inject({ method: 'POST', url: `/api/v1${url}`, headers: user.headers, payload })
   const withSubsonic = async (user: Awaited<ReturnType<typeof signIn>>) => {
     const { secret } = await createAppPassword(user.id, 'Subsonic')
     return { ...user, subsonic: subsonicClient(app, { username: user.username, secret: secret! }) }
@@ -95,7 +93,7 @@ describe('artist blocking', () => {
       position: 1,
     })
 
-    // Give both albums real artwork rows so we can verify mix and station covers exclude blocked artists.
+    // Give both albums real artwork rows so we can verify mix covers exclude blocked artists.
     blockedArtId = (await createAsset()).id
     allowedArtId = (await createAsset()).id
     await db.update(albums).set({ artworkAssetId: blockedArtId }).where(eq(albums.id, blockedAlbum.albumId))
@@ -126,7 +124,7 @@ describe('artist blocking', () => {
   describe('block and unblock endpoints', () => {
     it('blocks, lists, exposes on /auth/me and artist detail, and unblocks per user', async () => {
       expect(body(await get(listener, '/auth/me'), User).blockedArtistIds).toEqual([])
-      expect(body(await get(listener, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: false, radio: true })
+      expect(body(await get(listener, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: false })
 
       expect((await put(listener, `/me/blocked-artists/${blockedArtist.id}`)).statusCode).toBe(200)
       // Idempotent repeat block.
@@ -137,15 +135,15 @@ describe('artist blocking', () => {
       expect(body(await get(listener, '/me/blocked-artists'), page(ArtistSummary)).items.map((a) => ({ id: a.id, blocked: a.blocked }))).toEqual([
         { id: blockedArtist.id, blocked: true },
       ])
-      // Artist detail reflects blocked state and disables artist radio for this user only.
-      expect(body(await get(listener, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: true, radio: false })
-      expect(body(await get(other, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: false, radio: true })
+      // Artist detail reflects blocked state for this user only.
+      expect(body(await get(listener, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: true })
+      expect(body(await get(other, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: false })
 
       // Unblocking clears it everywhere.
       expect((await del(listener, `/me/blocked-artists/${blockedArtist.id}`)).statusCode).toBe(200)
       expect((await del(listener, `/me/blocked-artists/${blockedArtist.id}`)).statusCode).toBe(200)
       expect(body(await get(listener, '/auth/me'), User).blockedArtistIds).toEqual([])
-      expect(body(await get(listener, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: false, radio: true })
+      expect(body(await get(listener, `/artists/${blockedArtist.id}`), ArtistDetail)).toMatchObject({ blocked: false })
     })
 
     it('rejects blocking an unknown artist', async () => {
@@ -286,11 +284,9 @@ describe('artist blocking', () => {
     })
   })
 
-  describe('radio, autoplay, stations, and mixes', () => {
-    it('refuses artist and track radio for blocked artists, and keeps blocked songs marked in autoplay', async () => {
+  describe('autoplay and mixes', () => {
+    it('keeps blocked songs marked in autoplay', async () => {
       await put(listener, `/me/blocked-artists/${blockedArtist.id}`)
-      expect(errorCode(await post(listener, `/radio/artist/${blockedArtist.id}`), 409)).toBe('nothing_playable')
-      expect(errorCode(await post(listener, `/radio/track/${blockedAlbum.tracks[0]!.recordingId}`), 409)).toBe('not_playable')
 
       const suggested = await suggest({
         userId: listener.id,
@@ -335,37 +331,6 @@ describe('artist blocking', () => {
         blockedAlbum.tracks[0]!.recordingId,
         allowedAlbum.tracks[0]!.recordingId,
       ])
-    })
-
-    it('never uses a blocked artist in station pictures while keeping blocked songs marked in station queues', async () => {
-      // Give the blocked track more plays than the allowed track so without filtering it would be chosen as the 1990s opener/picture.
-      for (let i = 0; i < 4; i += 1) {
-        await createPlay({ userId: listener.id, recordingId: blockedAlbum.tracks[0]!.recordingId, albumId: blockedAlbum.albumId })
-      }
-      await createPlay({ userId: listener.id, recordingId: allowedAlbum.tracks[0]!.recordingId, albumId: allowedAlbum.albumId })
-
-      await put(listener, `/me/blocked-artists/${blockedArtist.id}`)
-      const home = body(await get(listener, '/home'), HomeResponse)
-      const stationsSection = home.sections.find((section) => section.kind === 'stations')
-      const nineties = stationsSection?.kind === 'stations'
-        ? stationsSection.stations.find((station) => station.id === 'preset:decade:1990')
-        : undefined
-      expect(nineties).toBeDefined()
-      expect(nineties!.artwork?.id).toBe(allowedArtId)
-      expect(nineties!.artwork?.id).not.toBe(blockedArtId)
-
-      const started = body(await post(listener, '/radio/preset', { type: 'decade', decade: 1990 }), RadioResponse)
-      expect(started.tracks.length).toBeGreaterThan(0)
-      // Opener is guaranteed unblocked.
-      expect(started.tracks[0]!.blocked).toBeUndefined()
-      // Blocked tracks in the 1990s station are present and marked blocked: true.
-      const blockedInStation = started.tracks.filter((seed) => seed.blocked)
-      expect(blockedInStation.length).toBeGreaterThan(0)
-      expect(blockedInStation.every((seed) => (
-        seed.trackId === blockedAlbum.tracks[0]!.recordingId
-        || seed.trackId === blockedAlbum.tracks[1]!.recordingId
-        || seed.trackId === collabAlbum.tracks[1]!.recordingId
-      ))).toBe(true)
     })
   })
 })

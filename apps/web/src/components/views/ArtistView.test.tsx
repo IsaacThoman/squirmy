@@ -10,24 +10,6 @@ import { renderWithApp } from '@/test/render'
 
 const id = '00000000-0000-4000-8100-000000000001'
 
-async function renderArtist(radio: boolean, { inLibrary = false, requester = true } = {}) {
-  const fake = fakeServices({ user: requester ? currentUser : { ...currentUser, role: 'member', canAcquire: false } })
-  fake.api.catalog.artist.mockResolvedValue({ ...artistDetail(id)!, inLibrary, radio })
-  renderWithApp(<AppRoutes />, `/artist/${id}`, fake.services)
-  await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
-  return screen.queryByRole('button', { name: 'Start Mira Vale radio' })
-}
-
-describe('artist radio', () => {
-  it('is offered when the server says a radio starts, even with nothing in the library', async () => {
-    expect(await renderArtist(true, { requester: false })).toBeInTheDocument()
-  })
-
-  it('is left out when the server says nothing plays, even for a requester', async () => {
-    expect(await renderArtist(false)).toBeNull()
-  })
-})
-
 const blueHour = summary(album('blue-hour'))
 const lowTide = summary(album('low-tide'))
 const paperMoons = summary(album('paper-moons'))
@@ -209,7 +191,6 @@ describe('the artist page', () => {
       artist => ({
         ...artist,
         blocked: true,
-        radio: false,
         composedOrProduced: [contributed],
         sections: [
           { key: 'album', title: 'Albums', total: 1, items: [blueHour] },
@@ -222,7 +203,6 @@ describe('the artist page', () => {
           fake.api.catalog.artist.mockImplementation(async () => ({
             ...artistDetail(id)!,
             blocked,
-            radio: !blocked,
             composedOrProduced: [contributed],
             sections: [
               { key: 'album', title: 'Albums', total: 1, items: [blueHour] },
@@ -237,9 +217,8 @@ describe('the artist page', () => {
       },
     )
     await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
-    // Prominent banner with Unblock button and no radio button.
+    // Prominent banner with Unblock button.
     expect(screen.getByText('You’ve blocked this artist')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Start Mira Vale radio' })).toBeNull()
 
     // Every song (Top songs and Composed / Produced) is grayed out with no play button.
     const topSongs = screen.getByRole('list', { name: 'Top songs' })
@@ -261,13 +240,13 @@ describe('the artist page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Unblock artist' }))
     await waitFor(() => expect(fake.api.userdata.unblockArtist).toHaveBeenCalledWith(id))
     await waitFor(() => expect(screen.queryByText('You’ve blocked this artist')).toBeNull())
-    expect(screen.getByRole('button', { name: 'Start Mira Vale radio' })).toBeInTheDocument()
   })
 
   it('lets a user block an artist from the profile menu', async () => {
     const { fake } = await renderPage(artist => artist)
     await screen.findByRole('heading', { level: 1, name: 'Mira Vale' })
     await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toBeInTheDocument()
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Block artist' }))
     await waitFor(() => expect(fake.api.userdata.blockArtist).toHaveBeenCalledWith(id))
   })

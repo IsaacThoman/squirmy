@@ -1,0 +1,89 @@
+import { memo } from 'react';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import { displayFontScale } from '../../fontScale';
+import { useM3Scheme } from '../MaterialTheme';
+import { withAlpha } from '../scheme';
+import { gutter, motion, shape, state, type as typeScale } from '../tokens';
+import { Icon } from '../../ui';
+import { Text } from './Text';
+
+export type QuickAction = {
+  key: string; title: string; icon: string; onPress: () => void; accessibilityLabel?: string;
+  /** Kept in its slot but unavailable (the song playing can't be played next): Material's disabled button. */
+  disabled?: boolean;
+};
+
+/**
+ * The few actions a sheet is mostly opened for (Play, Shuffle, Play next, Add to queue), as an
+ * Expressive connected button group across its top: the buttons share the row's width 2 dp
+ * apart, the group's outer corners large and its inner ones small, each a 24 dp icon over a
+ * labelMedium (12 sp) label. A pressed button squares its inner corners up on the fast spring,
+ * as a connected group's do. Tonal, in the secondary colours: the group is the sheet's one
+ * coloured block. In light mode it takes `secondaryFixedDim` (tone 80) with `onSecondaryFixed`,
+ * as `secondaryContainer` (tone 90) on the sheet's tone 96 read as disabled; dark mode keeps
+ * `secondaryContainer` (tone 30), which already stands off the sheet. The rest of the sheet's
+ * actions stay list items.
+ *
+ * Every label fits one line, so they all sit on one baseline: long names take their short form
+ * here ("Add to queue" is Queue, the icon says the rest; the full name is the accessibility
+ * label). At large font sizes every label gets a two-line slot, the same for all, rather than
+ * shrinking. The label sits in that slot rather than in the flow: a bottom sheet measures its
+ * content at its natural width first, and a label in the flow gave each button its own width.
+ */
+export function QuickActions({ actions }: { actions: readonly QuickAction[] }) {
+  return <View style={styles.row} accessibilityRole="toolbar">
+    {actions.map((action, index) => <QuickButton key={action.key} action={action}
+      first={index === 0} last={index === actions.length - 1} />)}
+  </View>;
+}
+
+const QuickButton = memo(function QuickButton({ action, first, last }: { action: QuickAction; first: boolean; last: boolean }) {
+  const { colors, dark } = useM3Scheme();
+  const disabled = Boolean(action.disabled);
+  const container = disabled ? withAlpha(colors.onSurface, state.disabledContainer) : dark ? colors.secondaryContainer : colors.secondaryFixedDim;
+  const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : dark ? colors.onSecondaryContainer : colors.onSecondaryFixed;
+  const { fontScale } = useWindowDimensions();
+  const scale = Math.min(fontScale, displayFontScale);
+  const lines = scale > twoLineScale ? 2 : 1;
+  const start = first ? outer : inner;
+  const end = last ? outer : inner;
+  const startCorner = useSharedValue<number>(start);
+  const endCorner = useSharedValue<number>(end);
+  const corners = useAnimatedStyle(() => ({
+    borderTopLeftRadius: startCorner.value, borderBottomLeftRadius: startCorner.value,
+    borderTopRightRadius: endCorner.value, borderBottomRightRadius: endCorner.value,
+  }));
+  const press = (pressed: boolean) => {
+    startCorner.value = withSpring(pressed && !first ? pressedInner : start, motion.spatial.fast);
+    endCorner.value = withSpring(pressed && !last ? pressedInner : end, motion.spatial.fast);
+  };
+  return <Animated.View style={[styles.button, { backgroundColor: container }, corners]}>
+    <Pressable onPress={action.onPress} onPressIn={() => press(true)} onPressOut={() => press(false)} disabled={disabled}
+      accessibilityRole="button" accessibilityLabel={action.accessibilityLabel ?? action.title} accessibilityState={{ disabled }}
+      android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }} style={styles.content}>
+      <Icon name={action.icon} size={24} color={content} />
+      <View style={[styles.slot, { height: Math.ceil(lines * typeScale.labelMedium.lineHeight * scale) }]}>
+        <Text variant="labelMedium" color={content} numberOfLines={lines} maxFontSizeMultiplier={displayFontScale} style={styles.label}>
+          {shortLabels[action.title] ?? action.title}
+        </Text>
+      </View>
+    </Pressable>
+  </Animated.View>;
+});
+
+/** Past this font scale a label may need two lines: every button then has a two-line slot. */
+const twoLineScale = 1.15;
+/** The names too long for a quarter of the row, in their short form. */
+const shortLabels: Record<string, string> = { 'Add to queue': 'Queue', 'Add to playlist': 'Playlist', 'Similar songs': 'Similar' };
+const outer = shape.large;
+const inner = shape.small;
+const pressedInner = shape.extraSmall;
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', gap: 2, paddingHorizontal: gutter, paddingTop: 4, paddingBottom: 12 },
+  button: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, overflow: 'hidden' },
+  content: { flexGrow: 1, minHeight: 80, alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 6, paddingTop: 14, paddingBottom: 10 },
+  slot: { alignSelf: 'stretch' },
+  label: { position: 'absolute', left: 0, right: 0, top: 0, textAlign: 'center' },
+});

@@ -49,12 +49,12 @@ export const SongRow = memo(function SongRow({ track, number, subtitle, cover, a
   const { offline } = useRealtime();
   const viewer = useViewer();
   const { actions, onAction } = useTrackMenu(track, menu);
-  const { toggleIfCurrent } = usePlaybackActions();
+  const { restartIfCurrent } = usePlaybackActions();
   const openPage = useOpenPage();
-  // As on the phone: the song playing (or paused) pauses or resumes rather than starting over,
-  // and one that can't play opens its album, where the rest of it may.
+  // As on the phone: the song playing (or paused) restarts from the beginning rather than pausing or
+  // rebuilding the queue, and one that can't play opens its album, where the rest of it may.
   const press = () => {
-    if (toggleIfCurrent(track.id)) return;
+    if (playable && restartIfCurrent(track.id)) return;
     if (playable) onPress();
     else if (track.album && track.album.id !== menu?.album) openPage('album', track.album.id);
   };

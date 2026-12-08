@@ -14,7 +14,7 @@ import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
   isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
-  useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
+  useLikedMixes, useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useMergedSearch, useSearchPages } from '@/api/use-search'
@@ -122,7 +122,6 @@ export function HomePage() {
       onPlayPlaylist={playlist => void playPlaylist(playlist)}
       onPlayMix={mix => void playMix(mix)}
       onPlayLiked={playLiked}
-      onStartRadio={radio => controls.startRadio({ type: radio.seed, id: radio.id })}
     />
   )
 }
@@ -134,7 +133,6 @@ const isEmptySection = (section: HomeSection) => {
     case 'playlists': return !section.playlists.length
     case 'tracks': return !section.tracks.length
     case 'items': return !section.items.length
-    case 'stations': return !section.stations.length
     // A kind from a newer server than this app shows nothing.
     default: return true
   }
@@ -160,14 +158,18 @@ function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
     <Loaded query={query} skeleton={<CollectionSkeleton />}>
       {mix => {
         const playable = mix.tracks.filter(track => isPlayable(track, viewer))
+        const toggleSaved = () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
         return (
           <MixView
             key={mix.id}
             mix={mix}
+            onToggleSaved={toggleSaved}
             menu={mixMenuEntries({
               onEnqueue: placement => controls.enqueue(playable, placement),
               playlists: library.playlists,
               onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
+              liked: mix.liked,
+              onToggleSaved: toggleSaved,
             })}
           />
         )
@@ -190,6 +192,24 @@ export function HomeSongsPage() {
         // Home leaves out a row with nothing in it, so a row that emptied has no page.
         if (!section) return <NotFoundPage />
         const playable = section.tracks.filter(track => isPlayable(track, viewer))
+        if (section.mix) {
+          const mix: MixDetail = { ...section.mix, tracks: section.tracks }
+          const toggleSaved = () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
+          return (
+            <MixView
+              key={mix.id}
+              mix={mix}
+              onToggleSaved={toggleSaved}
+              menu={mixMenuEntries({
+                onEnqueue: placement => controls.enqueue(playable, placement),
+                playlists: library.playlists,
+                onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
+                liked: mix.liked,
+                onToggleSaved: toggleSaved,
+              })}
+            />
+          )
+        }
         return (
           <HomeSongsView
             key={section.id}
@@ -613,6 +633,7 @@ function itemText(item: LibraryItem): string[] {
   switch (item.kind) {
     case 'liked': return ['Liked Songs']
     case 'playlist': return [item.playlist.name, item.playlist.ownerName]
+    case 'mix': return [item.mix.name, item.mix.description]
     case 'album': return [item.album.title, item.album.artistCredit]
     case 'artist': return [item.artist.name]
   }
@@ -620,14 +641,14 @@ function itemText(item: LibraryItem): string[] {
 
 /**
  * The combined Library. Only the lists the filter shows are loaded. Two characters or more
- * search the whole library on the server (playlists are only ever filtered here); one
+ * search the whole library on the server (playlists and mixes are only ever filtered here); one
  * character filters what is loaded.
  */
 function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const user = useCurrentUser()
   const library = useLibrary()
   const controls = usePlayerControls()
-  const { playAlbum, playPlaylist, playLoaded } = usePlayCollections()
+  const { playAlbum, playMix, playPlaylist, playLoaded } = usePlayCollections()
   const [params, setParams] = useSearchParams()
   const [layout, setLayout] = useState(readLibraryLayout)
   const [query, setQuery] = useState('')
@@ -639,6 +660,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const genre = params.get('genre') ?? undefined
 
   const showsPlaylists = filter === 'all' || filter === 'playlists'
+  const showsMixes = filter === 'all' || filter === 'mixes'
   const showsAlbums = filter === 'all' || filter === 'albums'
   // All is one list from the server, in the sort's order; a search of it adds the albums and artists found.
   const all = useLibraryList('items', { sort, genre }, filter === 'all')
@@ -648,12 +670,14 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const songs = useLibraryList('tracks', { sort, genre }, filter === 'songs')
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
+  const mixList = useLikedMixes(filter === 'mixes' || (filter === 'all' && searchesServer(query)))
+  const savedMixes = mixList.data?.items
   // Without the playlists, Liked Songs and the albums still show; the page says the rest failed.
   // Under All the server lists them, so only a search of All (which lists them here) needs them.
   const playlistsFailed = showsPlaylists && (filter === 'playlists' || searchesServer(query)) && !playlists && Boolean(playlistList.error)
   const liked = useLikedTracks()
 
-  const searchText = filter === 'playlists' ? '' : query
+  const searchText = filter === 'playlists' || filter === 'mixes' ? '' : query
   // A search keeps to the genre chosen, as the lists do; the artists' list takes no genre.
   const found = useLibraryMatches(searchText, filter === 'artists' ? undefined : genre)
   const searching = searchesServer(searchText)
@@ -661,8 +685,9 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
   const matched = searching ? found.data : undefined
   const listed = filter === 'all' ? all : filter === 'artists' ? artists : filter === 'songs' ? songs : filter === 'albums' ? albums : null
+  const mixesFailed = filter === 'mixes' && !savedMixes && Boolean(mixList.error)
   // The list's first answer failed. The page stays: the chips, and under All the playlists, are still usable.
-  const listFailed = Boolean(listed?.error && !listed.data)
+  const listFailed = Boolean(listed?.error && !listed.data) || mixesFailed
   const albumsFailed = showsAlbums && listFailed
 
   const items = useMemo((): LibraryItem[] | undefined => {
@@ -670,6 +695,10 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     if (filter === 'all' && !searching) {
       if (listFailed) return []
       return all.data && itemsOf(all.data).filter(item => matches(query, ...itemText(item)))
+    }
+    if (filter === 'mixes') {
+      if (mixesFailed) return []
+      return savedMixes?.filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
     }
     const collections: LibraryItem[] = []
     if (showsPlaylists) {
@@ -683,6 +712,11 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       if (selectedFolder) return collections.filter(item => item.kind === 'playlist' && item.playlist.folderId === selectedFolder.id)
       if (!query.trim()) return collections.filter(item => item.kind !== 'playlist' || !item.playlist.folderId || !folderIds.has(item.playlist.folderId))
     }
+    if (showsMixes && savedMixes) {
+      collections.push(
+        ...savedMixes.filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const),
+      )
+    }
     if (showsAlbums && !(albumsFailed && !searching)) {
       const list = searching ? matched?.albums : albums.data && itemsOf(albums.data).filter(album => matches(query, album.title, album.artistCredit))
       if (!list) return undefined
@@ -695,7 +729,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       collections.push(...list.map(artist => ({ kind: 'artist', artist }) as const))
     }
     return collections
-  }, [filter, selectedFolder, folderIds, showsPlaylists, showsAlbums, albumsFailed, listFailed, playlists, playlistsFailed, query, searching, matched, all.data, albums.data, artists.data])
+  }, [filter, selectedFolder, folderIds, showsPlaylists, showsMixes, showsAlbums, albumsFailed, listFailed, mixesFailed, playlists, playlistsFailed, savedMixes, query, searching, matched, all.data, albums.data, artists.data])
 
   const tracks = useMemo(() => {
     if (filter !== 'songs') return undefined
@@ -709,8 +743,9 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const count = filter === 'albums' ? listCount(albums, 'album')
     : filter === 'artists' ? listCount(artists, 'artist')
       : filter === 'songs' ? listCount(songs, 'song')
-        // Liked Songs is listed, and labeled, as a playlist, so it counts as one.
-        : filter === 'playlists' && items ? plural(items.length, 'playlist') : undefined
+        : filter === 'mixes' && items ? plural(items.length, 'mix', 'mixes')
+          // Liked Songs is listed, and labeled, as a playlist, so it counts as one.
+          : filter === 'playlists' && items ? plural(items.length, 'playlist') : undefined
   const setParam = (key: string, value: string | undefined) => setParams(current => {
     const next = new URLSearchParams(current)
     if (value) next.set(key, value)
@@ -757,7 +792,9 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       // All lists collections; a search also finds songs, which follow them rather than going unsaid.
       songMatches={filter === 'all' ? matched?.tracks : undefined}
       playlistsFailure={playlistsFailed ? { error: playlistList.error, onRetry: () => void playlistList.refetch() } : undefined}
-      listFailure={listFailed ? { error: listed!.error, retrying: listed!.isFetching, onRetry: () => void listed!.refetch() } : undefined}
+      listFailure={listFailed ? (mixesFailed
+        ? { error: mixList.error, retrying: mixList.isFetching, onRetry: () => void mixList.refetch() }
+        : { error: listed!.error, retrying: listed!.isFetching, onRetry: () => void listed!.refetch() }) : undefined}
       searchFailure={searchFailed ?{ error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
       likedCount={liked.data ? listCount(liked, 'song') : undefined}
@@ -769,6 +806,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       canAddMusic={user.role === 'admin'}
       onPlayAlbum={album => void playAlbum(album)}
       onPlayPlaylist={playlist => void playPlaylist(playlist)}
+      onPlayMix={mix => void playMix(mix)}
       onPlayLiked={() => void playLoaded(liked, 5000, list => controls.playTracks(list, 0, likedContext, { collection: true }))}
       onPlaySong={index => void playSong(index)}
       onNewPlaylist={() => library.newPlaylist()}

@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { AlbumSummary, ArtistSummary, Artwork, TrackSummary } from './catalog.js'
 import { Id, IsoDateTime, page } from './common.js'
-import { StationSummary } from './radio.js'
 
 /** One live listener who has opted in to sharing with signed-in users on the server. */
 export const FriendActivity = z.object({
@@ -21,12 +20,18 @@ export type ActivityResponse = z.infer<typeof ActivityResponse>
  * `PUT/DELETE /me/likes/:type/:id`, both idempotent: the heart, the one way to save something
  * to a library. A user's library is the server's collection plus what they saved, so saving
  * never needs a file and removing deletes nothing but the save. Saving an album or track also
- * asks for its missing files when the user may fetch music. Saving an unknown id is 404.
- * `PUT` answers `Ok`, `DELETE` an `UnlikeResponse`. `GET /me/likes/:type` lists the saves,
- * newest first (Liked Songs).
+ * asks for its missing files when the user may fetch music; saving a mix keeps it in the
+ * library and spares a Similar songs mix from pruning without fetching its rotating songs.
+ * Saving an unknown id is 404. `PUT` answers `Ok`, `DELETE` an `UnlikeResponse`.
+ * `GET /me/likes/:type` lists the saves, newest first (Liked Songs for tracks, saved mixes
+ * for `mix`).
  */
-export const LikeEntityType = z.enum(['track', 'album', 'artist'])
+export const LikeEntityType = z.enum(['track', 'album', 'artist', 'mix'])
 export type LikeEntityType = z.infer<typeof LikeEntityType>
+
+/** Entities that accept 1–5 star ratings (`PUT /me/ratings/:type/:id`). */
+export const RatingEntityType = z.enum(['track', 'album', 'artist'])
+export type RatingEntityType = z.infer<typeof RatingEntityType>
 
 /**
  * Query of `PUT /me/likes/:type/:id`. `savedAt`: when the save was made, for Undo of a removal,
@@ -238,10 +243,71 @@ export type PlaylistDetail = z.infer<typeof PlaylistDetail>
 export const PlaylistPage = page(PlaylistSummary)
 export type PlaylistPage = z.infer<typeof PlaylistPage>
 
+/** The song, album or artist a Similar songs mix was made from. */
+export const MixSeed = z.object({ type: z.enum(['track', 'album', 'artist']), id: Id })
+export type MixSeed = z.infer<typeof MixSeed>
+
+/**
+ * A mix made for the user. Three kinds share this shape and `GET /mixes/:id`:
+ *
+ * - Home's Made for you: a few artists they play who belong together, by the artists' genres,
+ *   similar-artist data and what the user plays side by side, with songs they love and songs
+ *   like them. Its id is a slot ("Mix 1").
+ * - Home's live song lists (Most played, Rediscover): built-in per-user mixes whose ids stay
+ *   fixed while their songs follow the user's listening.
+ * - Similar songs, from a song (`GET /mixes/track/:id`), an album (`GET /mixes/album/:id`)
+ *   or an artist (`GET /mixes/artist/:id`): an opener, then songs that sound like the seed and
+ *   share its genres. Its id belongs to the user and the seed.
+ *
+ * Daily mixes and Similar songs are made at most once a (UTC) day, so they stay the same all
+ * day while their ids stay fixed from day to day. Hearting a mix (`PUT /me/likes/mix/:id`)
+ * saves it to the user's library.
+ */
+export const MixSummary = z.object({
+  id: Id,
+  /**
+   * "Mix 1 · Indie, Folk": the slot and the mix's leading genres, or its first artists without
+   * genres. A Similar songs mix is "Similar to ‹song or album title›".
+   */
+  name: z.string(),
+  /** Its leading artists: "Mira Vale, Low Tide and more". */
+  description: z.string(),
+  /** Up to four covers of different albums, for a mosaic. */
+  artworks: z.array(Artwork),
+  trackCount: z.number().int(),
+  durationMs: z.number().int(),
+  /** When its songs were picked. */
+  generatedAt: IsoDateTime,
+  /** What a Similar songs mix was made from; null for Home's mixes. */
+  seed: MixSeed.nullable(),
+  /** The heart: the viewer saved this mix to their library (`PUT /me/likes/mix/:id`). */
+  liked: z.boolean().default(false),
+})
+export type MixSummary = z.infer<typeof MixSummary>
+
+/** `GET /me/likes/mix`: the user's saved mixes, newest save first. */
+export const MixPage = page(MixSummary)
+export type MixPage = z.infer<typeof MixPage>
+
+/**
+ * `GET /mixes/:id`: the mix with its songs in play order, only those the user can play now.
+ * Play it with `playTracks` and the context `{ type: 'mix', id, title: name }`. Another
+ * user's mix, or one gone since, is 404. A Similar songs mix last made on an earlier day is
+ * made again first.
+ *
+ * `GET /mixes/track/:id`, `GET /mixes/album/:id`, `GET /mixes/artist/:id`: the user's Similar
+ * songs mix of a track, album or artist, made on the first open of the day and stored. 404
+ * for an unknown one; 409 `not_playable` for a track the user cannot start or an album or
+ * artist with no track they can (or a blocked artist).
+ */
+export const MixDetail = MixSummary.extend({ tracks: z.array(TrackSummary) })
+export type MixDetail = z.infer<typeof MixDetail>
+
 /**
  * One item of the Library's All (`GET /library/items`, sorted by `LibraryItemsSort`): an
- * album or artist in the user's library, a playlist they can see, or Liked Songs, which is
- * always there. Defined here rather than in catalog.ts because it holds a `PlaylistSummary`.
+ * album or artist in the user's library, a playlist they can see, a mix they saved, or Liked
+ * Songs, which is always there. Defined here rather than in catalog.ts because it holds a
+ * `PlaylistSummary` and `MixSummary`.
  *
  * `playedAt` is when the user last started playback from it: Play, Shuffle or a song of its
  * page (or a card's Play), on any device. Songs started from Search, Home, a radio or the
@@ -254,6 +320,7 @@ export const LibraryItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('album'), album: AlbumSummary, playedAt, pinned }),
   z.object({ kind: z.literal('artist'), artist: ArtistSummary, playedAt, pinned }),
   z.object({ kind: z.literal('playlist'), playlist: PlaylistSummary, playedAt, pinned }),
+  z.object({ kind: z.literal('mix'), mix: MixSummary, playedAt, pinned }),
   z.object({ kind: z.literal('liked'), playedAt, pinned }),
 ])
 export type LibraryItem = z.infer<typeof LibraryItem>
@@ -266,12 +333,13 @@ export const LIKED_SONGS_ID = '00000000-0000-0000-0000-000000000000'
  * Library's All to its top, or unpins it. The first page of `GET /library/items` (no cursor)
  * starts with the pinned items, most recently pinned first, whatever the sort, and the rest of
  * the list leaves them out; so that page holds up to `limit` items beyond the pins. A pin shows
- * while its item is in the library (a playlist while the user may see it), and under a genre
- * only pinned albums of that genre show. Album and artist ids follow merges; an unknown id is
- * 404. Liked Songs is pinned with `LIKED_SONGS_ID`. More than `LIBRARY_PIN_LIMIT` pins is
- * `too_many_pins` (409); pins whose item left the library do not count.
+ * while its item is in the library (a playlist while the user may see it, a mix while it is
+ * saved), and under a genre only pinned albums of that genre show. Album and artist ids follow
+ * merges; an unknown id is 404. Liked Songs is pinned with `LIKED_SONGS_ID`. More than
+ * `LIBRARY_PIN_LIMIT` pins is `too_many_pins` (409); pins whose item left the library do not
+ * count.
  */
-export const LibraryPinKind = z.enum(['album', 'artist', 'playlist', 'liked'])
+export const LibraryPinKind = z.enum(['album', 'artist', 'playlist', 'liked', 'mix'])
 export type LibraryPinKind = z.infer<typeof LibraryPinKind>
 
 /** Most items one user pins. */
@@ -346,73 +414,6 @@ export type HistoryItem = z.infer<typeof HistoryItem>
 export const HistoryPage = page(HistoryItem)
 export type HistoryPage = z.infer<typeof HistoryPage>
 
-/** The song or album a Similar songs mix was made from. */
-export const MixSeed = z.object({ type: z.enum(['track', 'album']), id: Id })
-export type MixSeed = z.infer<typeof MixSeed>
-
-/**
- * A mix made for the user. Two kinds share this shape and `GET /mixes/:id`:
- *
- * - Home's Made for you: a few artists they play who belong together, by the artists' genres,
- *   similar-artist data and what the user plays side by side, with songs they love and songs
- *   like them. Its id is a slot ("Mix 1").
- * - Similar songs, from a song (`GET /mixes/track/:id`) or an album (`GET /mixes/album/:id`):
- *   the song (or the album's best-known song), then songs that sound like it and share its
- *   genres. Its id belongs to the user and the seed.
- *
- * Either is made at most once a (UTC) day, so it stays the same all day; its id stays the same
- * from day to day while its songs change.
- */
-export const MixSummary = z.object({
-  id: Id,
-  /**
-   * "Mix 1 · Indie, Folk": the slot and the mix's leading genres, or its first artists without
-   * genres. A Similar songs mix is "Similar to ‹song or album title›".
-   */
-  name: z.string(),
-  /** Its leading artists: "Mira Vale, Low Tide and more". */
-  description: z.string(),
-  /** Up to four covers of different albums, for a mosaic. */
-  artworks: z.array(Artwork),
-  trackCount: z.number().int(),
-  durationMs: z.number().int(),
-  /** When its songs were picked. */
-  generatedAt: IsoDateTime,
-  /** What a Similar songs mix was made from; null for Home's mixes. */
-  seed: MixSeed.nullable(),
-})
-export type MixSummary = z.infer<typeof MixSummary>
-
-/**
- * `GET /mixes/:id`: the mix with its songs in play order, only those the user can play now.
- * Play it with `playTracks` and the context `{ type: 'mix', id, title: name }`. Another
- * user's mix, or one gone since, is 404. A song's mix last made on an earlier day is made
- * again first.
- *
- * `GET /mixes/track/:id`, `GET /mixes/album/:id`: the user's Similar songs mix of a track or
- * an album, made on the first open of the day and stored. 404 for an unknown one; 409
- * `not_playable` for a track the user cannot start (the rule a radio applies), or an album with
- * no track they can.
- */
-export const MixDetail = MixSummary.extend({ tracks: z.array(TrackSummary) })
-export type MixDetail = z.infer<typeof MixDetail>
-
-/**
- * A radio the user played, for Jump back in: started from a track or an artist (the radio's
- * context id is `track:<id>` or `artist:<id>`). Started again with `POST /radio/track/:id`
- * or `/radio/artist/:id`. `title` is the track's or artist's name, `subtitle` the track's
- * artist; `albumId` the track's album, the page a track radio's card opens.
- */
-export const RadioSummary = z.object({
-  seed: z.enum(['track', 'artist']),
-  id: Id,
-  title: z.string(),
-  subtitle: z.string().nullable(),
-  albumId: Id.nullable(),
-  artwork: Artwork.nullable(),
-})
-export type RadioSummary = z.infer<typeof RadioSummary>
-
 /** One card of a Home rail that holds several kinds of things (Jump back in, Made for you). */
 export const HomeItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('album'), album: AlbumSummary }),
@@ -420,8 +421,6 @@ export const HomeItem = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('playlist'), playlist: PlaylistSummary }),
   z.object({ kind: z.literal('liked') }),
   z.object({ kind: z.literal('mix'), mix: MixSummary }),
-  z.object({ kind: z.literal('radio'), radio: RadioSummary }),
-  z.object({ kind: z.literal('station'), station: StationSummary }),
 ])
 export type HomeItem = z.infer<typeof HomeItem>
 
@@ -433,9 +432,8 @@ export type HomeItem = z.infer<typeof HomeItem>
 export const HomeSection = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('albums'), id: z.string(), title: z.string(), albums: z.array(AlbumSummary) }),
   z.object({ kind: z.literal('artists'), id: z.string(), title: z.string(), artists: z.array(ArtistSummary) }),
-  z.object({ kind: z.literal('tracks'), id: z.string(), title: z.string(), tracks: z.array(TrackSummary) }),
+  z.object({ kind: z.literal('tracks'), id: z.string(), title: z.string(), tracks: z.array(TrackSummary), mix: MixSummary.optional() }),
   z.object({ kind: z.literal('playlists'), id: z.string(), title: z.string(), playlists: z.array(PlaylistSummary) }),
-  z.object({ kind: z.literal('stations'), id: z.string(), title: z.string(), stations: z.array(StationSummary) }),
   z.object({ kind: z.literal('items'), id: z.string(), title: z.string(), items: z.array(HomeItem) }),
 ])
 export type HomeSection = z.infer<typeof HomeSection>
@@ -464,3 +462,15 @@ export const WantItem = z.discriminatedUnion('type', [
 export type WantItem = z.infer<typeof WantItem>
 export const WantPage = page(WantItem)
 export type WantPage = z.infer<typeof WantPage>
+
+/** `PUT/DELETE /me/cache-pins/:type/:id`: pin an item in the provider cache so eviction never deletes it. */
+export const CachePinEntityType = z.enum(['album', 'track', 'playlist'])
+export type CachePinEntityType = z.infer<typeof CachePinEntityType>
+
+/** `GET /me/cache-pins`: ids the viewer pinned in the server cache. Empty while cache pins are off. */
+export const CachePinsResponse = z.object({
+  albumIds: z.array(Id),
+  trackIds: z.array(Id),
+  playlistIds: z.array(Id),
+})
+export type CachePinsResponse = z.infer<typeof CachePinsResponse>

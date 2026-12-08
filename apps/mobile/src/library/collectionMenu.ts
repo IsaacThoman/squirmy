@@ -26,9 +26,7 @@ export function besideArtist(collection: Collection, artistId: string): Collecti
 export function pinTarget(item: Collection): [LibraryPinKind, string] | null {
   switch (item.kind) {
     case 'liked': return ['liked', LIKED_SONGS_ID];
-    case 'recent':
-    case 'mix':
-    case 'radio': return null;
+    case 'recent': return null;
     default: return [item.kind, item.key];
   }
 }
@@ -36,7 +34,7 @@ export function pinTarget(item: Collection): [LibraryPinKind, string] | null {
 /**
  * The menu of a tile: an album has its page's menu (`albumActions`) but for saving, as its
  * row in Search does; anything else opens. Saving and downloading stay on the pages, which
- * show their state, and so does an artist's radio. In the Library, where it is known whether an item is
+ * show their state. In the Library, where it is known whether an item is
  * pinned, Pin or Unpin ends the menu. Offline only what opens a page is offered.
  */
 export function collectionActions(item: Collection, context: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
@@ -62,6 +60,9 @@ function ownActions(item: Collection, { offline, viewer }: { offline: boolean; v
       goToArtist: index => run.open(artists[index]!.href),
     });
     return entries.length ? entries : [open];
+  }
+  if (item.kind === 'artist' && !offline && !item.dim && item.similarSongsHref) {
+    return [open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];
   }
   return [open];
 }

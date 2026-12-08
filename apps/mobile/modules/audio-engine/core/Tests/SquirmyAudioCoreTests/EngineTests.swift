@@ -471,4 +471,104 @@ final class EngineTests: XCTestCase {
     let steps = zip(gains, gains.dropFirst()).map { abs($1.gain - $0.gain) / Float($1.frame - $0.frame) }
     XCTAssertLessThan(steps.max()!, 0.015, "the gain jumped")
   }
+
+  func testLoadingANewEntryRecoversAfterRepeatedOutputFailures() {
+    let flac = Fixtures.pair("flac", "flac")
+    let harness = Harness()
+    harness.engine.load(harness.item("a", flac.a), autoplay: true)
+    harness.settle()
+    // Fail the renderer persistently past the rebuild budget (3) so entry "a" fails for good.
+    harness.engine.queue.sync {
+      let err = EngineError(message: "renderer lost")
+      harness.output.persistentFailure = err
+      harness.output.failure = err
+    }
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.status.state, .error)
+    XCTAssertNotNil(harness.output.failure)
+
+    // Once the audio subsystem recovers, loading a new song must rebuild the failed output and play.
+    harness.engine.queue.sync { harness.output.persistentFailure = nil }
+    harness.engine.load(harness.item("b", flac.b), autoplay: true)
+    harness.settle()
+    harness.run(seconds: 0.5)
+    XCTAssertEqual(harness.status.entryId, "b")
+    XCTAssertEqual(harness.status.state, .playing)
+    XCTAssertGreaterThan(harness.status.positionMs, 400)
+  }
+
+  func testPlayWhileLoadingStartsPlaybackWhenFramesArrive() throws {
+    let url = Fixtures.pair("flac", "flac").a
+    let gate = try GatedSource(url: url, allowed: 0)
+    let harness = Harness()
+    harness.factory.gates[url] = gate
+    harness.engine.load(harness.item("a", url), autoplay: false)
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.status.state, .loading)
+    XCTAssertFalse(harness.status.playing)
+
+    harness.engine.play()
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.status.state, .loading)
+    XCTAssertTrue(harness.status.playing)
+
+    gate.allow(Int64.max)
+    harness.settle()
+    harness.run(seconds: 0.2)
+    XCTAssertEqual(harness.status.state, .playing)
+    XCTAssertGreaterThan(harness.status.positionMs, 100)
+  }
+
+  func testAudioSessionActivationFailureThrottlesAndPausesAfterTimeout() {
+    final class FlakySession: EngineSession {
+      var route = OutputRoute(airPlay: false, sampleRate: Fixtures.rate)
+      var allow = false
+      var attempts = 0
+      func activate() -> Bool {
+        attempts += 1
+        return allow
+      }
+      func deactivate() {}
+    }
+
+    var clock: TimeInterval = 100
+    let harness = Harness(now: { clock })
+    let session = FlakySession()
+    harness.engine.session = session
+
+    harness.engine.load(harness.item("a", Fixtures.pair("flac", "flac").a), autoplay: true)
+    harness.settle()
+    XCTAssertEqual(harness.status.state, .buffering)
+    XCTAssertEqual(harness.output.rate, 0)
+    XCTAssertEqual(session.attempts, 1)
+
+    // Within the retry interval, ticks do not hammer AVAudioSession.
+    clock += 0.05
+    harness.engine.tickNow()
+    XCTAssertEqual(session.attempts, 1)
+
+    // After the retry interval, it tries again and still stays buffering before the timeout.
+    clock += 0.2
+    harness.engine.tickNow()
+    XCTAssertEqual(session.attempts, 2)
+    XCTAssertEqual(harness.status.state, .buffering)
+
+    // Past the timeout, it pauses and emits .interrupted instead of hanging at "playing".
+    clock += 3.0
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.status.state, .paused)
+    XCTAssertFalse(harness.status.playing)
+    let interrupted = harness.events.contains {
+      if case .interrupted(let id) = $0 { return id == "a" }
+      return false
+    }
+    XCTAssertTrue(interrupted, "expected .interrupted when audio session refuses activation")
+
+    // When the session becomes available and the user presses play, playback starts immediately.
+    session.allow = true
+    harness.engine.play()
+    harness.settle()
+    XCTAssertEqual(harness.status.state, .playing)
+    XCTAssertEqual(harness.output.rate, 1)
+  }
 }

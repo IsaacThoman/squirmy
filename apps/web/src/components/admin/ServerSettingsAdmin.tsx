@@ -79,13 +79,13 @@ export function ServerSettingsAdmin({ settings, failure, managedRoots, onSave, s
             <DraftField id="mb-url" field="musicBrainzBaseUrl" value={settings.musicBrainzBaseUrl} schema={UpdateServerSettings} onSave={onSave} className="w-64 font-mono md:text-xs" />
           </Row>
           {toggle('coverArtArchiveEnabled', 'Cover Art Archive', 'Album covers.')}
-          {toggle('deezerEnabled', 'Deezer', 'Search for music you do not have, artist images, top songs, missing covers and radio.')}
+          {toggle('deezerEnabled', 'Deezer', 'Search for music you do not have, artist images, top songs, missing covers, mixes and autoplay.')}
           {toggle('wikidataEnabled', 'Wikidata and Wikipedia', 'Artist images and bios, and album descriptions.')}
           {toggle('lrclibEnabled', 'LRCLIB', 'Lyrics, synced where available.')}
         </Section>
 
         <Section title="API keys" description="Stored encrypted. Once saved, a key is never shown again.">
-          {secret('listenBrainz', settings.listenBrainzTokenSet, 'ListenBrainz', 'Top songs and popularity on artist pages, and similar artists for radio. Not used for scrobbling: each user connects their own ListenBrainz account in their settings.')}
+          {secret('listenBrainz', settings.listenBrainzTokenSet, 'ListenBrainz', 'Top songs and popularity on artist pages, and similar artists for mixes and autoplay. Not used for scrobbling: each user connects their own ListenBrainz account in their settings.')}
           {secret('acoustId', settings.acoustIdKeySet, 'AcoustID', 'Identifies untagged files by fingerprint.')}
           {secret('fanart', settings.fanartKeySet, 'fanart.tv', 'Better artist images.')}
           {secret('lastFm', settings.lastFmKeySet, 'Last.fm', 'Lets users connect their Last.fm account for scrobbling.')}
@@ -102,7 +102,7 @@ export function ServerSettingsAdmin({ settings, failure, managedRoots, onSave, s
           <Row htmlFor="health-days" label="Check file health every" description="Days between background audio integrity checks. Set to 0 to turn off automatic checks.">
             <DraftField id="health-days" field="fileHealthIntervalDays" value={settings.fileHealthIntervalDays} schema={UpdateServerSettings} onSave={onSave} type="number" inputMode="numeric" className="w-24 text-right" unit="days" />
           </Row>
-          {toggle('sonicAnalysisEnabled', 'Sonic analysis', 'Listens to every song for its tempo, key, energy and sound, so radio keeps a consistent feel. Runs in the background, one song at a time. Off stops new analysis and keeps what was measured.')}
+          {toggle('sonicAnalysisEnabled', 'Sonic analysis', 'Listens to every song for its tempo, key, energy and sound, so mixes and autoplay keep a consistent feel. Runs in the background, one song at a time. Off stops new analysis and keeps what was measured.')}
         </Section>
 
         <ImportSettings settings={settings} managedRoots={managedRoots} onSave={onSave} />

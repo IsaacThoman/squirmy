@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { contextLabel, isOtherContext, nextFromTitle, previousFromTitle, searchContext } from './context.js'
+import { contextLabel, isOtherContext, nextFromTitle, playingFromLabel, previousFromTitle, searchContext } from './context.js'
 
 describe('contextLabel', () => {
   it('names the kind of collection over its name', () => {
     expect(contextLabel({ type: 'album', id: 'a', title: 'Dummy' })).toEqual({ heading: 'Playing from album', title: 'Dummy' })
-    expect(contextLabel({ type: 'radio', id: 'track:t', title: 'Roads' })).toEqual({ heading: 'Playing from radio', title: 'Roads' })
+    expect(contextLabel({ type: 'mix', id: 'm', title: 'Mix 1 · Trip Hop' })).toEqual({ heading: 'Playing from mix', title: 'Mix 1 · Trip Hop' })
   })
 
   it('quotes the query of a search, and says nothing of a search without one', () => {
@@ -17,6 +17,22 @@ describe('contextLabel', () => {
     expect(contextLabel({ type: 'other', id: null, title: null })).toBeNull()
     expect(contextLabel({ type: 'album', id: 'a', title: ' ' })).toBeNull()
     expect(contextLabel(null)).toBeNull()
+  })
+})
+
+describe('playingFromLabel', () => {
+  it('says Autoplay while one of its suggestions plays, and the context otherwise', () => {
+    const album = { type: 'album' as const, id: 'a', title: 'Dummy' }
+    expect(playingFromLabel(album, { autoplay: true })).toEqual({ heading: 'Playing from', title: 'Autoplay' })
+    expect(playingFromLabel(album, {})).toEqual({ heading: 'Playing from album', title: 'Dummy' })
+    expect(playingFromLabel(null, null)).toBeNull()
+  })
+
+  it('says the queue while a song queued by hand plays, when the player passes it', () => {
+    const album = { type: 'album' as const, id: 'a', title: 'Dummy' }
+    expect(playingFromLabel(album, {}, { fromManual: true })).toEqual({ heading: 'Playing from', title: 'Next in queue' })
+    expect(playingFromLabel(null, null, { fromManual: true })).toEqual({ heading: 'Playing from', title: 'Next in queue' })
+    expect(playingFromLabel(album, { autoplay: true }, { fromManual: true })).toEqual({ heading: 'Playing from', title: 'Autoplay' })
   })
 })
 

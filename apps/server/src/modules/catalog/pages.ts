@@ -9,11 +9,11 @@ import { z } from 'zod'
 import { db } from '../../database/client.js'
 import { badRequest, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
-import { queueAlbumResolve } from '../acquisition/coverage.js'
+import { albumDolbyAtmosAvailable, hasActiveAcquisitionProvider, queueAlbumResolve } from '../acquisition/coverage.js'
 import { ensureAlbumDetail, ensureArtistDetail, ensureLyrics, warmAlbums, type DetailOptions } from '../enrichment/detail.js'
 import { servedLyrics } from '../library/lyrics.js'
 import { specialPurposeArtists } from '../metadata/musicbrainz.js'
-import { canStartArtistRadio, similarArtists } from '../radio/index.js'
+import { similarArtists } from '../radio/index.js'
 import { editionFreeTitle, labelFreeKey, prefixEnd, printedTitleKey, releaseKey } from '../search/keys.js'
 import { canonicalRelease, collectionCounts, collectionFile } from './availability.js'
 import { cleanTrackList } from './explicit.js'
@@ -210,8 +210,15 @@ export async function syncAlbumDetail(userId: string, id: string): Promise<Album
 async function albumPage(userId: string, id: string, { online, settled }: { online: boolean; settled: boolean }): Promise<AlbumDetail> {
   // Completing a stub may merge it into the album's existing row.
   const albumId = await resolveOrThrow('albums', id, 'album')
+  const [viewerCanAcquire, hasProviders] = online
+    ? await Promise.all([
+        db.execute<{ mayAcquire: boolean }>(sql`select (role = 'admin' or can_acquire) as "mayAcquire" from users where id = ${userId}`).then(([row]) => Boolean(row?.mayAcquire)),
+        hasActiveAcquisitionProvider(),
+      ])
+    : [false, false]
+  const canAcquireFormats = online && viewerCanAcquire && hasProviders
   // The edition whose songs the page lists: the viewer's pick, else the album's own.
-  const shown = await shownVersion(userId, albumId)
+  const shown = await shownVersion(userId, albumId, { canAcquire: canAcquireFormats })
   const summaries = albumSummaries([albumId])
   const [[summary], [extra], tracks, { wantlistEnabled }, related] = await Promise.all([
     summaries,
@@ -239,6 +246,10 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
       : { versions: [], moreBy: null },
   ])
   if (!summary || !extra) throw notFound('No such album', 'album_not_found')
+  const details = extra
+  const hasCompleteAtmos = shown.versions.some((version) => version.quality.tier === 'dolby_atmos'
+    && version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
+  const dolbyAtmosAvailable = canAcquireFormats && !hasCompleteAtmos && await albumDolbyAtmosAvailable(tracks.map((track) => track.recordingId))
   // Its other versions are a tap away.
   if (online) void warmAlbums(related.versions.map((version) => version.id))
 
@@ -261,8 +272,10 @@ async function albumPage(userId: string, id: string, { online, settled }: { onli
   const durationMs = discs.reduce((total, disc) => total + disc.tracks.reduce((sum, track) => sum + track.durationMs, 0), 0)
   // A switched-off wantlist keeps its rows but marks nothing as wanted.
   return {
-    ...summary, ...extra, wanted: wantlistEnabled && extra.wanted, durationMs, discs, ...related,
+    ...summary, ...details, wanted: wantlistEnabled && details.wanted, durationMs, discs, ...related,
     ownedVersions: shown.versions, versionId: shown.pickedId,
+    ...(dolbyAtmosAvailable ? { dolbyAtmosAvailable } : {}),
+    ...(canAcquireFormats ? { canAcquireFormats } : {}),
     ...(settled ? {} : { detailPending: true as const }),
   }
 }
@@ -396,7 +409,7 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
   const artistId = await resolveOrThrow('artists', id, 'artist')
   const [artist] = await db.execute<{ mbid: string | null }>(sql`select mbid::text as mbid from artists where id = ${artistId}`)
   const placeholder = Boolean(artist?.mbid && specialPurposeArtists.has(artist.mbid))
-  const [[summary], [profile], { rows, section }, top, similar, radio, composed] = await Promise.all([
+  const [[summary], [profile], { rows, section }, top, similar, composed] = await Promise.all([
     artistSummaries([artistId], userId),
     db.execute<{ sortName: string | null; disambiguation: string | null; bio: string | null; bioUrl: string | null; genres: string[]; liked: boolean }>(sql`
       select a.sort_name as "sortName", a.disambiguation, a.bio, a.bio_url as "bioUrl", a.genres,
@@ -405,7 +418,6 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
     discography(artistId),
     placeholder ? [] : topTrackIds(artistId),
     placeholder ? [] : similarArtists(artistId, { limit: SIMILAR }).then((found) => artistSummaries(found.map((row) => row.artistId), userId)),
-    placeholder ? false : canStartArtistRadio(userId, artistId),
     placeholder ? [] : composedOrProducedIds(artistId),
   ])
   if (!summary || !profile) throw notFound('No such artist', 'artist_not_found')
@@ -434,7 +446,6 @@ export async function artistDetail(userId: string, id: string, options: DetailOp
     releaseCount: led.length,
     ownedReleaseCount: led.filter((row) => row.owned).length,
     similar,
-    radio: summary.blocked ? false : radio,
     ...(settled ? {} : { detailPending: true as const }),
   }
 }

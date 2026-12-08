@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
@@ -30,11 +30,13 @@ function readMapping() {
   return map;
 }
 
-it('maps app icons and indirect SF Symbol references to glyphs included with expo-symbols', () => {
+it('maps app icons and indirect SF Symbol references to glyphs in the bundled Material Symbols font', () => {
   const mapping = readMapping();
-  const material = require(join(dirname(require.resolve('expo-symbols')), 'android/symbols.json')) as Record<string, number>;
+  // Android draws icons by ligature in Material Symbols Rounded; its codepoints file lists every name it has.
+  const codepoints = readFileSync(join(mobile, 'assets/fonts/MaterialSymbolsRounded.codepoints'), 'utf8');
+  const material = new Set(codepoints.split('\n').map(line => line.split(' ')[0]).filter(Boolean));
   expect(mapping.size).toBeGreaterThan(0);
-  expect([...mapping].filter(([, icon]) => !Object.hasOwn(material, icon))).toEqual([]);
+  expect([...mapping].filter(([, icon]) => !material.has(icon))).toEqual([]);
   expect([...mapping].filter(([, icon]) => icon === 'music_note')).toEqual([['music.note', 'music_note']]);
 
   // Many Icon calls take a prop supplied by a button, a menu item or an exported constant.

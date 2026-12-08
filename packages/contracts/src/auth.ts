@@ -77,6 +77,8 @@ export const SetupStatus = z.object({
   wantlistEnabled: z.boolean(),
   /** Whether members can make public share links. */
   sharingEnabled: z.boolean(),
+  /** Whether pinning albums, songs or playlists in the server cache is turned on. */
+  cachePinsEnabled: z.boolean().default(false),
   /** Who may download original audio files to disk from the web app. */
   fileDownloads: FileDownloads.default('off'),
   /** Whether the sign-in page can offer passkeys: PUBLIC_URL is an https address (or localhost). */

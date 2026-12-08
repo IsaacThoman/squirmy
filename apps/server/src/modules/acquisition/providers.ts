@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   Id, ProviderCapabilities,
-  type AcquisitionProvider, type ClearProviderMissesResponse, type CreateAcquisitionProviderRequest, type ProviderCoverage, type UpdateAcquisitionProviderRequest,
+  type AcquisitionProvider, type AudioTier, type ClearProviderMissesResponse, type CreateAcquisitionProviderRequest, type ProviderCoverage, type UpdateAcquisitionProviderRequest,
 } from '@squirmy/contracts'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
@@ -11,6 +11,7 @@ import { decrypt, encrypt } from '../../lib/crypto.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { dropCachedReads } from '../../lib/read-cache.js'
+import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
 import { fetchCapabilities, ProviderCallError, type ProviderEndpoint } from './client.js'
 import { forgetMisses, unavailableCounts } from './misses.js'
 import { announceAvailability, forgetAsked } from './resolve.js'
@@ -25,6 +26,22 @@ export type ActiveProvider = ProviderEndpoint & {
   missEpoch: number
   priority: number
   capabilities: ProviderCapabilities
+}
+
+const atmosFormats = new Set([...dolbyDigitalPlusCodecs, 'dolby_atmos', 'atmos'])
+
+export function supportsDolbyAtmos(provider: ActiveProvider): boolean {
+  return provider.capabilities.formats.some((format) => atmosFormats.has(format.toLowerCase()))
+}
+
+const losslessFormats = new Set(['flac', 'alac', 'wav', 'aiff', 'aif', 'aifc', 'wv', 'ape', 'dsf', 'dff'])
+const lossyFormats = new Set(['m4a', 'aac', 'mp3', 'opus', 'ogg', 'vorbis', 'wma', 'ac3'])
+
+export function providerSupportsTier(provider: ActiveProvider, tier: AudioTier): boolean {
+  if (tier === 'dolby_atmos') return supportsDolbyAtmos(provider)
+  const { formats } = provider.capabilities
+  const allowed = tier === 'lossy' ? lossyFormats : losslessFormats
+  return formats.length === 0 || formats.some((format) => allowed.has(codecFamily({ codec: format, container: format, relPath: `.${format}` })))
 }
 
 const secretPurpose = 'acquisition-provider-secret'

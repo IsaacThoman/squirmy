@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { albumDetail, libraryAlbums, libraryArtists, libraryTracks, playlistSummaries, searchFixtures } from '@/fixtures/catalog'
+import { albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, playlistSummaries, searchFixtures } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -53,7 +53,7 @@ describe('Library', () => {
   it('has one set of filter chips and no genre menu', async () => {
     await renderLibrary('/library?filter=all')
     await main().findByRole('list', { name: 'Library' })
-    expect(filters().getAllByRole('link').map(link => link.textContent)).toEqual(['All', 'Playlists', 'Albums', 'Artists', 'Songs'])
+    expect(filters().getAllByRole('link').map(link => link.textContent)).toEqual(['All', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'])
     expect(chosenFilter()).toEqual(['All'])
     expect(screen.queryByRole('combobox', { name: 'Genre' })).toBeNull()
   })
@@ -77,7 +77,7 @@ describe('Library', () => {
       const nav = screen.getByRole('navigation', { name: 'Library filters' })
       expect(nav.closest('header')).toBeNull()
       expect(nav).toHaveClass('flex-wrap')
-      expect(filters().getAllByRole('link').map(link => link.textContent)).toEqual(['All', 'Playlists', 'Albums', 'Artists', 'Songs'])
+      expect(filters().getAllByRole('link').map(link => link.textContent)).toEqual(['All', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'])
     } finally {
       vi.unstubAllGlobals()
     }
@@ -497,7 +497,7 @@ describe('Library', () => {
       const failed = await screen.findByRole('alert')
       expect(failed).toHaveTextContent('Your library didn’t load')
       expect(failed).toHaveTextContent('The library is resting')
-      expect(filters().getAllByRole('link')).toHaveLength(5)
+      expect(filters().getAllByRole('link')).toHaveLength(6)
       expect(screen.queryByRole('heading', { name: 'This page did not load' })).toBeNull()
 
       fake.api.catalog.items.mockResolvedValue({ items: [{ kind: 'liked', playedAt: null, pinned: false }, ...libraryAlbums.map(album => ({ kind: 'album' as const, album, playedAt: null, pinned: false }))], nextCursor: null })
@@ -608,5 +608,33 @@ describe('loading more', () => {
     expect(await within(list).findByText(rest[0]!.title)).toBeInTheDocument()
     expect(main().queryByText('More songs didn’t load')).toBeNull()
     expect(fake.api.catalog.tracks).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe('saved mixes in Library', () => {
+  it('lists saved mixes in All and under the Mixes filter, and pins them', async () => {
+    const fake = fakeServices()
+    const savedMix = { ...mixSummaries[0]!, liked: true }
+    fake.api.catalog.items.mockResolvedValue({
+      items: [
+        { kind: 'mix', mix: savedMix, playedAt: null, pinned: false },
+        { kind: 'liked', playedAt: null, pinned: false },
+      ],
+      nextCursor: null,
+    })
+    fake.api.userdata.likes.mockImplementation(async (type = 'track') => (
+      (type === 'mix' ? { items: [savedMix], nextCursor: null } : { items: [], nextCursor: null }) as never
+    ))
+    await renderLibrary('/library', fake)
+    const grid = await main().findByRole('list', { name: 'Library' })
+    expect(titles(grid)).toEqual([savedMix.name, 'Liked Songs'])
+
+    await userEvent.click(within(grid).getByRole('button', { name: `More options for ${savedMix.name}` }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Pin to top' }))
+    await waitFor(() => expect(fake.api.userdata.pin).toHaveBeenCalledWith('mix', savedMix.id))
+
+    await userEvent.click(filters().getByRole('link', { name: 'Mixes' }))
+    const mixGrid = await main().findByRole('list', { name: 'Mixes' })
+    expect(titles(mixGrid)).toEqual([savedMix.name])
   })
 })

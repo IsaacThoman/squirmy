@@ -1,12 +1,12 @@
 import { homeSectionTitled } from '@squirmy/client-core';
-import type { HomeSection, StationSummary } from '@squirmy/contracts';
+import type { HomeSection } from '@squirmy/contracts';
 import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, railSection, stationKey, stationTile, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, railSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { usePlaybackActions } from '../playback';
@@ -16,8 +16,7 @@ import { useCollectionActions } from './collectionActions';
 import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
-import { stationSubtitle } from './pageText';
-import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim, type Collection } from './shared';
+import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
 
@@ -40,7 +39,7 @@ const pillTop = 8;
  * scrolls sideways, or its first songs as song rows. Nothing in it is a React view but the page's
  * title and buttons (`header`, a `ListSlot`), so neither scrolling Home nor a rail runs React.
  */
-export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, stations, top, contentGap, bottomInset }: HomeListProps) {
+export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
   const listId = useListId('home');
   const theme = useListTheme();
   const source = useArtworkSources();
@@ -54,7 +53,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   // Each songs section's first few, played with the rest of the section.
   const songSections = useMemo(() => sections.flatMap(section => {
     if (section.kind !== 'tracks') return [];
-    const context = { type: 'other' as const, id: section.id, title: section.title };
+    const context = section.mix
+      ? { type: 'mix' as const, id: section.mix.id, title: section.mix.name }
+      : { type: 'other' as const, id: section.id, title: section.title };
     const songs: SongListProps = {
       tracks: section.tracks.slice(0, homeSongLimit), onTrackMenu: track => onTrackMenu(track), context,
       onPlay: start => actions.playTracks(section.tracks, { start, context }),
@@ -64,9 +65,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   }), [actions, onTrackMenu, sections]);
   const rows = useNativeSongRows(songSections);
 
-  /** Each rail's collections, dimmed for the viewer, and its stations. */
+  /** Each rail's collections, dimmed for the viewer. */
   const rails = useMemo(() => new Map(sections.filter(section => section.kind !== 'tracks').map(section => [section.id,
-    homeRailItems(section, link).map(item => 'preset' in item ? item : collectionDim(item))])), [collectionDim, link, sections]);
+    homeRailItems(section, link).map(collectionDim)])), [collectionDim, link, sections]);
 
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -77,11 +78,8 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         // text sizes one to a row, as the grids drop a column, so a title wraps into words.
         const columns = fontScale >= largeTextScale ? 1 : 2;
         const pillWidth = Math.floor((width - gutter * 2 - pillGap * (columns - 1)) / columns);
-        const pills = (rails.get(section.id) ?? []).slice(0, pillLimit).map(item => 'preset' in item
-          ? stationTile(item, {
-            size: pillCover, radius: 0, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting,
-          }, source)
-          : collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true, mark: markOf(item) }));
+        const pills = (rails.get(section.id) ?? []).slice(0, pillLimit).map(item =>
+          collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true, mark: markOf(item) }));
         parts.push(gridSection(`pills:${section.id}`, pills, { columns, size: pillWidth, inset: gutter, pill: true, top: pillTop }));
         continue;
       }
@@ -99,11 +97,8 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         continue;
       }
       const size = railTileSize(homeRailSize(section), width, fontScale);
-      const tiles = (rails.get(section.id) ?? []).map(item => 'preset' in item
-        ? stationTile(item, {
-          size, radius: radii.tile, subtitle: stationSubtitle(stations, item.id), offline: stations.offline, starting: stations.starting,
-        }, source)
-        : collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
+      const tiles = (rails.get(section.id) ?? []).map(item =>
+        collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
       parts.push(railSection(`rail:${section.id}`, tiles, size));
     }
     const built = joinSections(parts);
@@ -111,20 +106,19 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
       data: { ...built.items, ...rows.items },
     };
-  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, stations, width]);
+  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, width]);
   useListData(listId, snapshot, data);
 
-  // What a key names: a collection on a rail, or a station, which plays rather than opens.
+  // What a key names: a collection on a rail.
   const targets = useMemo(() => {
     const map = new Map<string, BrowseTarget>();
     for (const items of rails.values()) {
       for (const item of items) {
-        if ('preset' in item) map.set(stationKey(item.id), { onPress: () => { tapFeedback(); void stations.play(item as StationSummary); } });
-        else if (!map.has(item.key)) map.set(item.key, { collection: item as Collection });
+        if (!map.has(item.key)) map.set(item.key, { collection: item });
       }
     }
     return map;
-  }, [rails, stations]);
+  }, [rails]);
   const find = useCallback((key: string) => targets.get(key), [targets]);
   const sectionsById = useMemo(() => new Map(sections.map((section): [string, HomeSection] => [`title:${section.id}`, section])), [sections]);
   const browse = useBrowseEvents(listId, {

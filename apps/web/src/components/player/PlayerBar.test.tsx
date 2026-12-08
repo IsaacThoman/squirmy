@@ -49,7 +49,7 @@ describe('PlayerBar menus and the pop-out player', () => {
   it('opens the song’s menu from a right-click on what shows it', async () => {
     renderWithApp(bar(player('ready', 'entry-menu')))
     fireEvent.contextMenu(within(screen.getByRole('region', { name: 'Player' })).getByRole('button', { name: 'Open Now Playing' }))
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Go to album' })).toBeInTheDocument()
   })
 

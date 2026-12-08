@@ -29,6 +29,7 @@ export function usePlaylistMenu(playlist: PlaylistSummary, onPlay?: () => void) 
     return then(loaded.items.map(item => item.track))
   }
   const download = useDownloadMenu({ kind: 'playlist', summary: playlist }, () => withTracks(tracks => tracks), playlist.trackCount > 0)
+  const cachePinned = library.isCachePinned('playlist', playlist.id)
   const entries = [...playlistMenuEntries({
     empty: playlist.trackCount === 0,
     onPlay: onPlay ?? (() => void playPlaylist(playlist)),
@@ -46,6 +47,9 @@ export function usePlaylistMenu(playlist: PlaylistSummary, onPlay?: () => void) 
       return false
     }),
     onOpen: () => void navigate(`/playlist/${playlist.id}`),
+    cachePin: library.cachePinsEnabled && !playlist.smart
+      ? { pinned: cachePinned, onToggle: () => library.setCachePinned({ type: 'playlist', id: playlist.id, title: playlist.name }, !cachePinned) }
+      : undefined,
     onShare: library.sharingEnabled && (playlist.isPublic || !playlist.collaboratorRole) ? () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) : undefined,
   }), ...download]
   return { entries }

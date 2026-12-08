@@ -1,5 +1,5 @@
 import { canFetch, homeSectionTitled } from '@squirmy/client-core';
-import type { HomeSection, StationSummary, TrackSummary } from '@squirmy/contracts';
+import type { HomeSection, TrackSummary } from '@squirmy/contracts';
 import { useRouter } from 'expo-router';
 import { useCallback, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -9,15 +9,12 @@ import { useScanProgress } from '../../data/realtime';
 import { useViewer } from '../../downloads/DownloadsProvider';
 import { homeEmpty } from '../../library/homeEmpty';
 import { homeSeeAll } from '../../library/homeSeeAll';
-import { stationSubtitle } from '../../library/pageText';
-import { useStationPlayback, type StationPlayback } from '../../library/stationPlayback';
 import { pageHref } from '../../library/links';
 import { albumCollection, artistCollection, homeItemCollection, playlistCollection, useCollectionDim, type Collection } from '../../library/shared';
 import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
 import { Button } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
-import { Lockup } from '../Lockup';
 import { useCollectionMenu } from '../menus';
 import { EmptyMessage, Page, QueryPageState } from '../Page';
 import { SeeAllTile } from '../pages/SeeAllTile';
@@ -38,7 +35,6 @@ function sectionSize(section: HomeSection) {
     case 'tracks': return section.tracks.length;
     case 'playlists': return section.playlists.length;
     case 'items': return section.items.length;
-    case 'stations': return section.stations.length;
     // A kind from a newer server than this app shows nothing.
     default: return 0;
   }
@@ -47,7 +43,6 @@ function sectionSize(section: HomeSection) {
 /** Home: what you played, your playlists, what is new on the server, as shelves of covers. */
 export function HomeScreen() {
   const home = useHome();
-  const stations = useStationPlayback();
   const wantlist = useWantlistEnabled();
   const { state } = useAccount();
   const viewer = useViewer();
@@ -74,53 +69,44 @@ export function HomeScreen() {
       </View>}
     </Page>;
   }
-  const heroIndex = sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items' || section.kind === 'stations');
+  const heroIndex = sections.findIndex(section => section.kind === 'albums' || section.kind === 'playlists' || section.kind === 'items');
   return <Page onFocusCapture={first.onFocusCapture}>
     {sections.map((section, index) => {
       const hero = index === heroIndex;
-      const collections: (Collection | StationSummary)[] | null = section.kind === 'albums' ? section.albums.map(album => dim(albumCollection(album, link)))
+      const collections: Collection[] | null = section.kind === 'albums' ? section.albums.map(album => dim(albumCollection(album, link)))
         : section.kind === 'artists' ? section.artists.map(artist => artistCollection(artist, link))
           : section.kind === 'playlists' ? section.playlists.map(playlist => playlistCollection(playlist, link))
-            : section.kind === 'stations' ? section.stations
-              : section.kind === 'items' ? section.items.flatMap<Collection | StationSummary>(item => {
-                if (item.kind === 'station') return [item.station];
-                const collection = homeItemCollection(item, link);
-                return collection ? [dim(collection)] : [];
-              }) : null;
+            : section.kind === 'items' ? section.items.flatMap(item => {
+              const collection = homeItemCollection(item, link);
+              return collection ? [dim(collection)] : [];
+            }) : null;
       // See all ends the shelf where the phone has one and the TV has its page (not On this server, which is a Library category here).
       const target = homeSeeAll(section);
       const seeAll = target && target !== 'server' ? () => open(target.page, target.id) : undefined;
       if (collections) {
         const size = hero ? heroSize : section.kind === 'artists' ? 220 : tv.tile;
-        return <Shelf<Collection | StationSummary | null> key={section.id} title={homeSectionTitled(section) ? section.title : undefined} items={seeAll ? [...collections, null] : collections}
-          keyOf={item => item === null ? 'see-all' : 'preset' in item ? item.id : item.key} lift={hero ? 60 : 40}
+        return <Shelf<Collection | null> key={section.id} title={homeSectionTitled(section) ? section.title : undefined} items={seeAll ? [...collections, null] : collections}
+          keyOf={item => item === null ? 'see-all' : item.key} lift={hero ? 60 : 40}
           render={(item, at) => {
             const preferred = first.preferred && hero && at === 0;
             if (item === null) return <SeeAllTile size={size} onPress={seeAll!} />;
-            return 'preset' in item
-              ? <StationTile station={item} playback={stations} size={size} preferred={preferred} />
-              : <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferred} />;
+            return <CollectionLockup item={item} menu={menu} size={size} hasTVPreferredFocus={preferred} />;
           }} />;
       }
-      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} onSeeAll={seeAll} />;
+      if (section.kind === 'tracks') return <SongShelf key={section.id} title={section.title} id={section.id} tracks={section.tracks} mix={section.mix} onSeeAll={seeAll} />;
       return null;
     })}
     {home.isFetching && !home.isLoading ? null : <View style={styles.end} />}
   </Page>;
 }
 
-function StationTile({ station, playback, size, preferred }: { station: StationSummary; playback: StationPlayback; size: number; preferred: boolean }) {
-  return <Lockup artwork={station.artwork} title={station.title} subtitle={stationSubtitle(playback, station.id)}
-    icon="dot.radiowaves.left.and.right" color="#563A3D" dim={playback.offline} size={size}
-    hasTVPreferredFocus={preferred} onPress={() => void playback.play(station)} />;
-}
-
 /** Songs as covers: choosing one plays the shelf from it. A long one ends with See all, its page with Play and Shuffle. */
-function SongShelf({ title, id, tracks, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; onSeeAll?: () => void }) {
+function SongShelf({ title, id, tracks, mix, onSeeAll }: { title: string; id: string; tracks: TrackSummary[]; mix?: Extract<HomeSection, { kind: 'tracks' }>['mix']; onSeeAll?: () => void }) {
   const actions = usePlaybackActions();
+  const context = mix ? { type: 'mix' as const, id: mix.id, title: mix.name } : { type: 'other' as const, id, title };
   return <Shelf<TrackSummary | null> title={title} items={onSeeAll ? [...tracks, null] : tracks} keyOf={track => track?.id ?? 'see-all'}
     render={(track, index) => track
-      ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context: { type: 'other', id, title } })} />
+      ? <SongTile track={track} onPlay={() => actions.playTracks(tracks, { start: index, context })} />
       : <SeeAllTile size={tv.tile} onPress={onSeeAll!} />} />;
 }
 

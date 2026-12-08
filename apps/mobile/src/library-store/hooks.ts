@@ -1,4 +1,4 @@
-import type { AlbumDetail, ArtistSummary, LibraryItem, LibraryItemsSort, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, ArtistSummary, LibraryItem, LibraryItemsSort, MixDetail, MixSummary, PlaylistDetail, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { LibraryIndex } from './model';
 import type { LibraryStore } from './store';
@@ -38,6 +38,11 @@ export function useStoredPlaylist(id: string): PlaylistDetail | undefined {
   return useStoreRead(index => (id ? index.playlist(id) : undefined));
 }
 
+/** A saved mix, from the device; undefined unless it is saved in the library. */
+export function useStoredMix(id: string): MixDetail | undefined {
+  return useStoreRead(index => (id ? index.mix(id) : undefined));
+}
+
 /**
  * Liked Songs, whole, from the device; undefined until the library has been synced, and while
  * the store cannot keep up with the server (`LibraryStore.serves`): the list is then the server's.
@@ -51,5 +56,17 @@ export function useStoredLiked(): readonly TrackSummary[] | undefined {
 export function useStoredLibraryItems(sort: LibraryItemsSort): readonly LibraryItem[] | undefined {
   const store = useLibraryStore();
   return useStoreRead(index => (store?.serves() ? index.libraryItems(sort) : undefined));
+}
+
+/** Visible playlists, newest updated first, from the device once the library has synced. */
+export function useStoredPlaylists(): readonly PlaylistSummary[] | undefined {
+  const store = useLibraryStore();
+  return useStoreRead(index => (store?.serves() ? index.playlistSummaries() : undefined));
+}
+
+/** Saved mixes, newest saved first, from the device once the library has synced. */
+export function useStoredMixes(): readonly MixSummary[] | undefined {
+  const store = useLibraryStore();
+  return useStoreRead(index => (store?.serves() ? index.mixSummaries() : undefined));
 }
 

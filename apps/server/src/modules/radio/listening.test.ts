@@ -21,7 +21,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
 import { artistRadioTracks } from '../enrichment/detail.js'
-import { artistRadio, trackRadio } from './radio.js'
+import { suggest } from './ranking.js'
 
 // The provider covers everything that is not on the server, as an `assume_available` one does.
 vi.mock('../acquisition/coverage.js', () => ({
@@ -129,13 +129,16 @@ describe('radio, as a listener hears it', () => {
     await updateServerSettings({ deezerEnabled: false })
   })
 
-  async function lines(radio: { tracks: { trackId: string; state?: string }[] }): Promise<Line[]> {
+  async function lines(tracks: { trackId: string; state?: string }[]): Promise<Line[]> {
     const rows = await db.execute<{ id: string; title: string; artist: string }>(sql`
       select r.id, r.title, coalesce(a.name, r.artist_credit) as artist from recordings r left join artists a on a.id = r.primary_artist_id
-      where r.id = any(${`{${radio.tracks.map((track) => track.trackId).join(',')}}`}::uuid[])`)
+      where r.id = any(${`{${tracks.map((track) => track.trackId).join(',')}}`}::uuid[])`)
     const byId = new Map(rows.map((row) => [row.id, row]))
-    return radio.tracks.map((track) => ({ artist: byId.get(track.trackId)!.artist, title: byId.get(track.trackId)!.title, state: track.state ?? 'ready' }))
+    return tracks.map((track) => ({ artist: byId.get(track.trackId)!.artist, title: byId.get(track.trackId)!.title, state: track.state ?? 'ready' }))
   }
+
+  const fromTrack = (track: string, seed: number) =>
+    suggest({ userId, seeds: [ids.get(track)!], exclude: [], limit: 49 }, { random: seeded(seed), similarTimeoutMs: wait })
 
   function print(name: string, radio: Line[]) {
     if (!process.env.SQUIRMY_RADIO_PRINT) return
@@ -150,9 +153,8 @@ describe('radio, as a listener hears it', () => {
   }
 
   it('plays Khruangbin and artists like them after "Texas Sun", not what the server happens to hold', async () => {
-    const radio = await lines(await trackRadio(userId, ids.get('Khruangbin - Texas Sun')!, { random: seeded(1), similarTimeoutMs: wait }))
-    print('Track radio: Khruangbin - Texas Sun', radio)
-    const rest = radio.slice(1)
+    const rest = await lines(await fromTrack('Khruangbin - Texas Sun', 1))
+    print('Suggestions: Khruangbin - Texas Sun', rest)
     // Cached music in other genres, liked or played next to the seed on one afternoon.
     const unrelated = ['Tate McRae', 'Fcukers', 'Death Grips', 'Portishead', 'Talk Talk', 'Aphex Twin', 'Björk', 'Grimes', 'Cocteau Twins', 'Slowdive']
     expect(rest.filter((line) => unrelated.includes(line.artist))).toEqual([])
@@ -164,29 +166,28 @@ describe('radio, as a listener hears it', () => {
   })
 
   it('plays dream pop after Cocteau Twins, with the server\'s Slowdive and Mazzy Star early', async () => {
-    const radio = await lines(await artistRadio(userId, artistIds.get('Cocteau Twins')!, { random: seeded(2), similarTimeoutMs: wait }))
-    print('Artist radio: Cocteau Twins', radio)
-    expect(radio[0]!.artist).toBe('Cocteau Twins')
+    const rest = await lines(await fromTrack('Cocteau Twins - Heaven or Las Vegas', 2))
+    print('Suggestions: Cocteau Twins', rest)
     const unrelated = ['Tate McRae', 'Fcukers', 'Death Grips', 'Khruangbin', 'The Strokes', 'Aphex Twin']
-    expect(radio.filter((line) => unrelated.includes(line.artist))).toEqual([])
-    const early = radio.slice(1, 21).map((line) => line.artist)
+    expect(rest.filter((line) => unrelated.includes(line.artist))).toEqual([])
+    const early = rest.slice(0, 20).map((line) => line.artist)
     expect(early).toContain('Slowdive')
     expect(early).toContain('Mazzy Star')
   })
 
   it('plays trip hop after "Glory Box"', async () => {
-    const radio = await lines(await trackRadio(userId, ids.get('Portishead - Glory Box')!, { random: seeded(3), similarTimeoutMs: wait }))
-    print('Track radio: Portishead - Glory Box', radio)
+    const rest = await lines(await fromTrack('Portishead - Glory Box', 3))
+    print('Suggestions: Portishead - Glory Box', rest)
     const unrelated = ['Tate McRae', 'Fcukers', 'Death Grips', 'Khruangbin', 'The Strokes', 'Tame Impala', 'Talk Talk']
-    expect(radio.filter((line) => unrelated.includes(line.artist))).toEqual([])
-    expect(radio.length).toBeGreaterThanOrEqual(20)
+    expect(rest.filter((line) => unrelated.includes(line.artist))).toEqual([])
+    expect(rest.length).toBeGreaterThanOrEqual(20)
   })
 
   it('plays pop after "greedy"', async () => {
-    const radio = await lines(await trackRadio(userId, ids.get('Tate McRae - greedy')!, { random: seeded(4), similarTimeoutMs: wait }))
-    print('Track radio: Tate McRae - greedy', radio)
+    const rest = await lines(await fromTrack('Tate McRae - greedy', 4))
+    print('Suggestions: Tate McRae - greedy', rest)
     const unrelated = ['Death Grips', 'Cocteau Twins', 'Slowdive', 'Portishead', 'Aphex Twin', 'Khruangbin', 'Talk Talk']
-    expect(radio.filter((line) => unrelated.includes(line.artist))).toEqual([])
-    expect(radio.length).toBeGreaterThanOrEqual(20)
+    expect(rest.filter((line) => unrelated.includes(line.artist))).toEqual([])
+    expect(rest.length).toBeGreaterThanOrEqual(20)
   })
 })

@@ -1,6 +1,6 @@
 import { homeSectionTitled, releaseSubtitle, type Viewer } from '@squirmy/client-core';
 import type {
-  AlbumSummary, ArtistSummary, Artwork, HomeItem, HomeResponse, LibraryItem, PlaybackContext, PlaylistSummary, QueueEntry, RadioPresetRequest, StationSummary, TrackSummary,
+  AlbumSummary, ArtistSummary, Artwork, HomeItem, HomeResponse, LibraryItem, PlaybackContext, PlaylistSummary, QueueEntry, TrackSummary,
 } from '@squirmy/contracts';
 import { NOT_DOWNLOADED_LABEL, unavailableReason } from '../downloads/model';
 import { pendingQueueRow, queueRow } from '../player/session';
@@ -44,7 +44,7 @@ export type CarPlayList = {
 
 export type BrowseRoute =
   | { type: 'album' | 'playlist'; id: string; title: string; downloaded?: boolean }
-  | { type: 'artist'; id: string; title: string; downloaded?: boolean }
+  | { type: 'artist'; id: string; title: string }
   | { type: 'mix'; id: string; title: string }
   | { type: 'liked'; title: string; downloaded?: boolean }
   | { type: 'downloaded-songs'; title: string };
@@ -58,8 +58,6 @@ type PlayAction = {
 
 export type BrowseAction = PlayAction
   | { type: 'open'; route: BrowseRoute }
-  | { type: 'radio'; seed: 'artist' | 'track'; id: string }
-  | { type: 'station'; preset: RadioPresetRequest }
   | { type: 'queue'; entryId: string; track: TrackSummary }
   | { type: 'run'; run: () => void | Promise<void> };
 
@@ -245,13 +243,6 @@ function trackRows(
   });
 }
 
-function stationRow(station: StationSummary, id: string, ui: BrowsePresentation): Row {
-  return {
-    item: { id, title: station.title, detail: 'Station', icon: 'antenna.radiowaves.left.and.right', enabled: !ui.offline },
-    artwork: station.artwork, action: { type: 'station', preset: { ...station.preset, startTrackId: station.startTrackId } },
-  };
-}
-
 function homeItemRow(item: HomeItem, idFor: (id: string) => string, ui: BrowsePresentation): Row {
   switch (item.kind) {
     case 'album': return albumRow(item.album, idFor(`album:${item.album.id}`), ui);
@@ -261,14 +252,6 @@ function homeItemRow(item: HomeItem, idFor: (id: string) => string, ui: BrowsePr
     case 'mix': {
       const { id, name, description, artworks } = item.mix;
       return routeRow({ type: 'mix', id, title: name }, idFor(`mix:${id}`), description, 'music.note.list', artworks[0], ui);
-    }
-    case 'station': return stationRow(item.station, idFor(item.station.id), ui);
-    case 'radio': {
-      const { id, seed, title, subtitle, artwork } = item.radio;
-      return {
-        item: { id: idFor(`radio:${seed}:${id}`), title, detail: subtitle ?? 'Station', icon: 'antenna.radiowaves.left.and.right', enabled: !ui.offline },
-        artwork, action: { type: 'radio', seed, id },
-      };
     }
   }
 }
@@ -285,7 +268,6 @@ export function homePage(home: HomeResponse, ui: BrowsePresentation): BrowsePage
       case 'albums': rows = section.albums.map(album => albumRow(album, idFor(album.id), ui)); break;
       case 'artists': rows = section.artists.map(artist => artistRow(artist, idFor(artist.id), ui)); break;
       case 'playlists': rows = section.playlists.map(playlist => playlistRow(playlist, idFor(playlist.id), ui)); break;
-      case 'stations': rows = section.stations.map(station => stationRow(station, idFor(station.id), ui)); break;
       case 'tracks': rows = trackRows(idFor('song'), section.tracks, { type: 'other', id: section.id, title: section.title }, ui); break;
     }
     return rows.length ? [{ id: section.id, title: section.title, titled: homeSectionTitled(section), rows }] : [];
@@ -317,6 +299,7 @@ export function libraryPage(items: readonly LibraryItem[], ui: BrowsePresentatio
       case 'album': return albumRow(item.album, `album:${item.album.id}`, ui);
       case 'artist': return artistRow(item.artist, `artist:${item.artist.id}`, ui);
       case 'playlist': return playlistRow(item.playlist, `playlist:${item.playlist.id}`, ui);
+      case 'mix': return routeRow({ type: 'mix', id: item.mix.id, title: item.mix.name }, `mix:${item.mix.id}`, item.mix.description, 'music.note.list', item.mix.artworks[0], ui);
     }
   });
   return page(libraryTab, [{ rows: allRows(rows, ui, paging) }], ui, { title: 'Your library is empty' });
@@ -356,23 +339,20 @@ export function songsPage(
 
 export function artistPage(
   route: Extract<BrowseRoute, { type: 'artist' }>,
-  artist: { id: string; name: string; radio?: boolean; topTracks: readonly TrackSummary[]; albums: readonly AlbumSummary[] },
+  artist: { id: string; name: string; topTracks: readonly TrackSummary[]; albums: readonly AlbumSummary[] },
   ui: BrowsePresentation,
   paging: Paging,
 ): BrowsePage {
-  const radio: Row[] = artist.radio && !ui.offline ? [
-    { item: { id: 'radio', title: 'Start Station', icon: 'antenna.radiowaves.left.and.right' }, action: { type: 'radio', seed: 'artist', id: artist.id } },
-  ] : [];
   const top = trackRows('top', artist.topTracks, { type: 'artist', id: artist.id, title: artist.name }, ui);
   const albums = artist.albums.map(album => albumRow(album, `album:${album.id}`, ui, releaseSubtitle(album)));
-  // Leave room for a release as well as the station and top songs on smaller displays.
-  const preview = top.slice(0, Math.max(1, Math.min(5, itemLimit(ui.limits) - radio.length - (albums.length ? 3 : 0))));
-  const combined = !albums.length || sectionLimit(ui.limits) < 3 || itemLimit(ui.limits) < 6;
+  // Leave room for a release as well as top songs on smaller displays.
+  const preview = top.slice(0, Math.max(1, Math.min(5, itemLimit(ui.limits) - (albums.length ? 3 : 0))));
+  const combined = !albums.length || sectionLimit(ui.limits) < 2 || itemLimit(ui.limits) < 6;
   const sections = combined
-    ? [{ rows: allRows([...radio, ...top, ...albums], ui, paging) }]
+    ? [{ rows: allRows([...top, ...albums], ui, paging) }]
     : [
-      { rows: radio }, { title: ui.offline ? 'Songs' : 'Top Songs', rows: preview },
-      { title: 'Releases', rows: allRows(albums, ui, paging, [...radio, ...preview]).slice(radio.length + preview.length) },
+      { title: ui.offline ? 'Songs' : 'Top Songs', rows: preview },
+      { title: 'Releases', rows: allRows(albums, ui, paging, preview).slice(preview.length) },
     ];
   return page({ ...routeHeader(route), title: artist.name }, sections, ui, { title: 'No songs or releases yet' });
 }

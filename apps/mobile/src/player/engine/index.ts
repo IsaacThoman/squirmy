@@ -54,6 +54,7 @@ function start(): Promise<boolean> {
 }
 
 let request: PlaybackRequest | undefined;
+let codecs: ReadonlySet<string> | undefined;
 
 /**
  * What `/tracks/:id/playback` asks for (`playbackRequestFor`), cached once `startEngine`
@@ -63,8 +64,22 @@ export function playbackRequest(): PlaybackRequest {
   if (request) return request;
   const native = NativeAudio;
   const next = playbackRequestFor(Platform.OS, native ? () => native.probeCodecs() : undefined);
-  if (settled) request = next;
+  if (settled) {
+    request = next;
+    codecs = parseSupportedCodecs(next.codecs);
+  }
   return next;
+}
+
+/** The codecs this device currently advertises to `/tracks/:id/playback`, lowercased. */
+export function supportedCodecs(): ReadonlySet<string> {
+  if (codecs) return codecs;
+  const next = playbackRequest();
+  return codecs ?? parseSupportedCodecs(next.codecs);
+}
+
+function parseSupportedCodecs(list: string | undefined): ReadonlySet<string> {
+  return new Set(list?.split(',').map(codec => codec.trim().toLowerCase()).filter(Boolean) ?? []);
 }
 
 /** Creates the native `PlayerEngine` (Core Audio on iOS/tvOS, Media3 on Android). */

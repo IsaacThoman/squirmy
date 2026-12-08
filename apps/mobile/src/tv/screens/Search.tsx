@@ -9,12 +9,10 @@ import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library'
 import { useGenreCovers, useGenres } from '../../data/queries';
 import { useRealtime } from '../../data/realtime';
 import { useCanPlay } from '../../downloads/DownloadsProvider';
-import { radioFailure } from '../../library/failures';
 import { pageHref, type Page } from '../../library/links';
 import { catalogNoteText, moreFailedText, searchEnd, searchFilterLabels, searchNotice, searchNoticeText } from '../../library/search';
 import { albumCollection, albumTypeLabels, artistCollection, playlistCollection, useCollectionDim } from '../../library/shared';
 import { libraryEntry } from '../../library/albumActions';
-import { useArtistRadio } from '../../library/useArtistRadio';
 import { useRecentSearches, useSearchList } from '../../library/useSearchList';
 import { usePlaybackActions } from '../../playback';
 import { Icon } from '../../ui';
@@ -186,8 +184,8 @@ function TrackResult({ track, matchDetail, term, stale, onViewed }: {
   return <SongCard track={track} detail={matchDetail} width={cardWidth} onPress={() => {
     if (stale) return;
     onViewed({ type: 'track', track });
-    // The song playing (or paused) pauses or resumes rather than starting over, as its row does.
-    if (actions.toggleIfCurrent(track.id)) return;
+    // The song playing (or paused) restarts from the beginning, as its row does.
+    if (playable && actions.restartIfCurrent(track.id)) return;
     // As on the web, a song that can't play opens its album, where there may be more to say or want.
     if (!playable) {
       if (track.album) open('album', track.album.id);
@@ -236,25 +234,15 @@ function AlbumResult({ album, stale, onViewed }: { album: AlbumSummary; stale: b
     }} />;
 }
 
-/**
- * An artist's menu, as the phone's Search row has it: a radio, and the heart where the server
- * said it. A radio already starting is not started again; one that did not start says so in its
- * entry for a few seconds, and in the player's status line, as the menu has closed by then.
- */
+/** An artist's menu, as the phone's Search row has it: the heart where the server said it. */
 function useArtistMenu(artist: ArtistSummary): { actions: MenuAction[]; onAction: (id: string) => void } | undefined {
   const { offline } = useRealtime();
-  const radio = useArtistRadio();
   const save = useSaveEntry('artist', artist.id, artist.name, artist.liked);
-  if (offline) return undefined;
-  const radioFailed = radio.failed(artist.id);
+  if (offline || !save) return undefined;
   return {
-    actions: [
-      { id: 'radio', title: radioFailed ? radioFailure : 'Start radio', image: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right' },
-      ...(save ? [save.action] : []),
-    ],
+    actions: [save.action],
     onAction: id => {
-      if (id === save?.action.id) return save.run();
-      if (id === 'radio') radio.start(artist);
+      if (id === save.action.id) save.run();
     },
   };
 }

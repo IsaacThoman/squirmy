@@ -2,7 +2,7 @@ import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, 
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
-  type AcquisitionPolicy, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PairingDeviceKind, type PlaylistSummary,
+  type AcquireResponse, type AcquisitionPolicy, type AlbumAcquirableFormats, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PairingDeviceKind, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
   type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
@@ -212,7 +212,7 @@ export const uploadFiles: UploadFile[] = libraryTracks.slice(0, 2).map((track, i
   codec: 'flac', bytes: 10 * 1024 ** 2, durationMs: track.durationMs, uploadedAt: uploadAlbum.uploadedAt,
 }))
 
-const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 5e8, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, fetchDolbyAtmos: false, maxFileBytes: 5e8, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 
 const stats: LibraryStats = { artists: 9, albums: 12, tracks: 118, files: 120, bytes: 4e8, durationMs: 3e7, matched: 100, unmatched: 8, inReview: 12, pending: 0, missing: 0 }
 
@@ -233,7 +233,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       jamPeople: vi.fn(async () => list([{ userId: '01900000-0000-7000-8000-0000000000f1', name: 'Sam' }])),
     },
     auth: {
-      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
+      setupStatus: vi.fn(async () => ({ needsSetup: false, version: '0.0.0', serverName: 'Squirmy', newAccounts: 'approval' as const, pendingMessage: 'An admin will let you in soon.', wantlistEnabled: true, sharingEnabled: true, cachePinsEnabled: false, fileDownloads: 'off' as const, passkeysAvailable: false, ssoName: null, passwordLoginEnabled: true, ...status })),
       me: vi.fn(async () => {
         if (user) return user
         throw new ApiError(401, 'unauthorized', 'Sign in to continue')
@@ -360,7 +360,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
     userdata: {
       settings: vi.fn(async () => userSettings),
       updateSettings: vi.fn(async (patch: object) => ({ ...userSettings, ...patch })),
-      likes: vi.fn(async () => list(likedTracks)),
+      likes: vi.fn(async (type: string = 'track') => list(type === 'mix' ? [] : likedTracks)),
       like: vi.fn(async () => ok),
       unlike: vi.fn(async (): Promise<{ ok: true; savedAt: string | null }> => ({ ok: true, savedAt: null })),
       playlists: vi.fn(async () => list(playlistSummaries.map(playlist => ({ ...playlist, ownerId: currentUser.id })))),
@@ -371,6 +371,9 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       wants: vi.fn(async () => list(wants)),
       want: vi.fn(async () => ok),
       unwant: vi.fn(async () => ok),
+      cachePins: vi.fn(async () => ({ albumIds: [] as string[], trackIds: [] as string[], playlistIds: [] as string[] })),
+      pinCache: vi.fn(async () => ok),
+      unpinCache: vi.fn(async () => ok),
       pin: vi.fn(async () => ok),
       unpin: vi.fn(async () => ok),
       blockedArtists: vi.fn(async () => list([])),
@@ -424,15 +427,10 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       trackPlayback: vi.fn(async () => ({ url: '/api/v1/share/stream?key=k', expiresAt: '2026-11-27T21:00:00.000Z', mime: 'audio/mpeg', preview: true, durationMs: 30_000 })),
     },
     radio: {
-      preset: vi.fn<ApiClient['radio']['preset']>(async () => ({
-        context: { type: 'radio', id: 'preset:deep-cuts', title: 'Deep cuts' },
-        tracks: libraryTracks.slice(0, 3).map(item => ({ trackId: item.id, durationMs: item.durationMs })),
-      })),
       mix: vi.fn(async (id: string) => found(mixDetail(id))),
       trackMix: vi.fn(async (id: string) => found(similarMixDetail('track', id))),
       albumMix: vi.fn(async (id: string) => found(similarMixDetail('album', id))),
-      track: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `track:${id}`, title: null }, tracks: [{ trackId: id, durationMs: 1000 }] })),
-      artist: vi.fn(async (id: string) => ({ context: { type: 'radio' as const, id: `artist:${id}`, title: null }, tracks: libraryTracks.slice(0, 3).map(item => ({ trackId: item.id, durationMs: item.durationMs })) })),
+      artistMix: vi.fn(async (id: string) => found(similarMixDetail('artist', id))),
     },
     acquisition: {
       providers: vi.fn(async () => list([])),
@@ -442,7 +440,23 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
         usage: { cachedFiles: 0, cachedBytes: 0, pinnedFiles: 0, pinnedBytes: 0, lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0 },
       })),
       jobs: vi.fn(async () => list([])),
-      acquireAlbum: vi.fn(async () => list([])),
+      serverSettings: vi.fn(async () => ({
+        enabled: false, includeCachedFiles: true, passthroughEnabled: false,
+        passthroughTimeoutSeconds: 60, passthroughMaxHops: 1, maxConcurrent: 4,
+        allowPrivateDelivery: false, providerUrl: null,
+      })),
+      updateServerSettings: vi.fn(async (patch: Record<string, unknown>) => ({
+        enabled: false, includeCachedFiles: true, passthroughEnabled: false,
+        passthroughTimeoutSeconds: 60, passthroughMaxHops: 1, maxConcurrent: 4,
+        allowPrivateDelivery: false, providerUrl: null, ...patch,
+      })),
+      peerKeys: vi.fn(async () => list([])),
+      createPeerKey: vi.fn(async ({ name }: { name: string }) => ({
+        id: '00000000-0000-4000-8000-000000000099', name, createdAt: '2026-11-27T20:00:00.000Z', lastUsedAt: null, secret: 'sqp_fixture-secret',
+      })),
+      deletePeerKey: vi.fn(async () => ({ ok: true as const })),
+      albumFormats: vi.fn(async (albumId: string): Promise<AlbumAcquirableFormats> => ({ albumId, items: [] })),
+      acquireAlbum: vi.fn(async (): Promise<AcquireResponse> => ({ items: [] })),
     },
   }
   const services: Services = { api: api as unknown as ApiClient, createSocket: () => socket as unknown as SquirmySocket }

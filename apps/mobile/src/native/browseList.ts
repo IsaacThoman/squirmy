@@ -1,4 +1,4 @@
-import type { Artwork, StationSummary } from '@squirmy/contracts';
+import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { BrowseContent, CoverArt, ListCover, ListItem, ListMark, ListSection, TileSpec } from '../../modules/lists';
 import { specialCovers, type Collection } from '../library/collections';
@@ -66,29 +66,6 @@ export function collectionTile(item: Collection, cover: CoverArt, { menu, mark }
     ...menu ? { menu: true, menuLabel: `More options for ${item.title}` } : {},
     zoom: true,
     label: collectionLabel(item),
-  };
-}
-
-/** A station's tile key, apart from the collections' keys. */
-export const stationKey = (id: string) => `station:${id}`;
-
-/**
- * A station as a tile (`StationTile`): its cover with the station mark, or the radio's gradient
- * without one. It plays rather than opens; offline it is gray, and while a station starts none
- * can be pressed. `starting`: the station starting, if any.
- */
-export function stationTile(station: StationSummary, { size, radius, subtitle, offline, starting }: {
-  size: number; radius: number; subtitle: string; offline: boolean; starting: string | null;
-}, source: CoverSource): TileSpec {
-  const cover: CoverArt = station.artwork
-    ? { covers: [source(station.artwork, size) ?? { uri: '' }], radius, mark: 'dot.radiowaves.left.and.right' }
-    : coverArt({ special: 'radio' }, size, radius, source);
-  return {
-    id: stationKey(station.id), title: station.title, subtitle, cover,
-    ...offline ? { dim: true } : {},
-    ...offline || starting !== null ? { disabled: true } : {},
-    ...starting === station.id ? { busy: true } : {},
-    label: collectionLabel({ title: station.title, subtitle }),
   };
 }
 

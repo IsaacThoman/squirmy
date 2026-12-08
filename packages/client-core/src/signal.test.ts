@@ -1,6 +1,6 @@
 import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
-import { audioFormat, audioQualityOf, bitrateStep, codecLabel, formatBitrate, formatGain, formatLoudness, formatSampleRate, signalReport, signalSections, streamFormat } from './signal.js'
+import { audioFormat, audioQualityOf, bitrateStep, codecLabel, formatBitrate, formatGain, formatLoudness, fileSection, formatSampleRate, signalReport, signalSections, streamFormat } from './signal.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
 
@@ -137,6 +137,14 @@ describe('signalSections', () => {
   })
 })
 
+describe('fileSection', () => {
+  it('describes a file before it plays as a playback report would', () => {
+    const { source } = descriptor()
+    expect(fileSection(source)).toEqual(signalSections(signalReport('e1', descriptor(), off, false))[0])
+    expect(fileSection(source).rows.map(row => row.label)).toEqual(['Format', 'Sample rate', 'Bit depth', 'Bitrate', 'Channels', 'File size'])
+  })
+})
+
 describe('formatting', () => {
   it('formats rates, bitrates, gains and codecs', () => {
     expect(formatSampleRate(44_100)).toBe('44.1 kHz')
@@ -146,6 +154,22 @@ describe('formatting', () => {
     expect(formatGain(0)).toBe('0.0 dB')
     expect(formatLoudness(-14)).toBe('−14 LUFS')
     expect(codecLabel('alac')).toBe('Apple Lossless')
+    expect(codecLabel('eac3')).toBe('E-AC-3')
     expect(codecLabel('wv')).toBe('WV')
+  })
+
+  it('formats multichannel E-AC-3 as Dolby Atmos', () => {
+    expect(audioFormat({ codec: 'eac3', lossless: false, bitrate: 768_000, channels: 6 })).toEqual({
+      label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos',
+    })
+    expect(audioFormat({ codec: 'eac3', lossless: false, bitrate: 256_000, channels: 2 })).toEqual({
+      label: 'E-AC-3 256kbps', accessibilityLabel: 'E-AC-3, 256 kilobits per second',
+    })
+    const atmos = signalReport('e1', descriptor({
+      codec: 'eac3', lossless: false, bitrate: 768_000, sampleRate: 48_000, bitDepth: 16,
+      source: { ...descriptor().source, codec: 'eac3', lossless: false, bitrate: 768_000, sampleRate: 48_000, bitDepth: 16, channels: 6 },
+    }), off, false)
+    expect(streamFormat(atmos)).toEqual({ label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' })
+    expect(streamFormat({ ...atmos, delivery: { ...atmos.delivery, channels: undefined } })).toEqual({ label: 'Dolby Atmos', accessibilityLabel: 'Dolby Atmos' })
   })
 })

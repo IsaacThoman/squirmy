@@ -1,7 +1,7 @@
 import type { DeviceInfo, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  codecsFor, deviceRows, playbackRequestFor, isPlayable, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
+  codecsFor, currentRowRestart, deviceRows, playbackRequestFor, isPlayable, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
   seedOf, whereItPlays,
 } from './session';
 
@@ -154,6 +154,11 @@ describe('qualityFor', () => {
     expect(playbackRequestFor('ios', () => ['flac', 'aac'])).toEqual({ codecs: 'flac,aac', containers: 'fmp4', engine: 'native' });
     expect(playbackRequestFor('ios')).toEqual({ codecs: codecsFor('ios') });
   });
+
+  it('advertises Dolby Digital Plus only when the native engine reports it', () => {
+    expect(playbackRequestFor('ios', () => ['flac', 'aac', 'eac3'])).toEqual({ codecs: 'flac,aac,eac3', containers: 'fmp4', engine: 'native' });
+    expect(playbackRequestFor('ios').codecs?.split(',')).not.toContain('eac3');
+  });
 });
 
 describe('availability', () => {
@@ -297,5 +302,37 @@ describe('queuePlacementEntries', () => {
     expect(queuePlacementEntries({ index: 1, total: 3 }).map(entry => queuePlacement(entry.id))).toEqual(['up', 'down', 'remove']);
     expect(queuePlacement('next')).toBeNull();
     expect(queuePlacement('queue')).toBeNull();
+  });
+});
+
+describe('currentRowRestart', () => {
+  const album = { type: 'album' as const, id: 'a1', title: 'Album' };
+  const playing = {
+    away: null,
+    session: { current: entry('t1', 'ready'), playing: true, context: album, activeDeviceId: 'phone' },
+  };
+  const jam = (role: 'member' | 'host') => ({
+    id: 'j1', hostUserId: 'u1', members: [], queuePolicy: 'everyone' as const, startedAt: 1, role,
+  });
+
+  it('restarts the current track when playing in the same context, or when no context is given', () => {
+    expect(currentRowRestart(playing, 'phone', 't1', album)).toBe('restart');
+    expect(currentRowRestart(playing, 'phone', 't1')).toBe('restart');
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, activeDeviceId: 'web' } }, 'phone', 't1', album)).toBe('restart');
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, current: entry('t1', 'preparing') } }, 'phone', 't1', album)).toBe('restart');
+  });
+
+  it('restarts and plays when paused or when another active device went away', () => {
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, playing: false } }, 'phone', 't1', album)).toBe('restart-and-play');
+    expect(currentRowRestart({ away: { id: 'web', device: web }, session: { ...playing.session, activeDeviceId: 'web' } }, 'phone', 't1', album)).toBe('restart-and-play');
+  });
+
+  it('falls through for another track, a failed entry, another context, or someone else’s jam', () => {
+    expect(currentRowRestart(playing, 'phone', 't2', album)).toBeNull();
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, current: null } }, 'phone', 't1', album)).toBeNull();
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, current: entry('t1', 'failed') } }, 'phone', 't1', album)).toBeNull();
+    expect(currentRowRestart(playing, 'phone', 't1', { type: 'liked', id: null, title: null })).toBeNull();
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, jam: jam('member') } }, 'phone', 't1', album)).toBeNull();
+    expect(currentRowRestart({ ...playing, session: { ...playing.session, jam: jam('host') } }, 'phone', 't1', album)).toBe('restart');
   });
 });

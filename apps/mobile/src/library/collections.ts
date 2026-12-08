@@ -2,7 +2,7 @@
  * Anything the browse screens show as a tile or row, and how each kind of thing becomes one.
  * Plain data, so it is shared by the phone and TV screens and tested without React Native.
  */
-import type { AlbumSummary, ArtistSummary, Artwork, HomeItem, MixSummary, PlaylistSummary, RadioSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSummary, Artwork, HomeItem, MixSummary, PlaylistSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
 import type { Page } from './links';
@@ -11,7 +11,7 @@ import { similarSongsId } from './similarSongs';
 /** Anything the browse screens show as a tile or row: an album, artist, playlist, or one of the built-in lists. */
 export type Collection = {
   key: string;
-  kind: 'album' | 'artist' | 'playlist' | 'liked' | 'recent' | 'mix' | 'radio';
+  kind: 'album' | 'artist' | 'playlist' | 'liked' | 'recent' | 'mix';
   title: string;
   subtitle: string;
   href: Href;
@@ -20,7 +20,7 @@ export type Collection = {
   artwork?: Artwork | null;
   /** A playlist's covers, shown as a mosaic. */
   artworks?: readonly Artwork[];
-  special?: 'liked' | 'recent' | 'playlist' | 'mix' | 'radio';
+  special?: 'liked' | 'recent' | 'playlist' | 'mix';
   round?: boolean;
   /** Nothing on it plays for this viewer, or not downloaded while offline: drawn gray, cover and title alike. */
   dim?: boolean;
@@ -44,7 +44,6 @@ export const specialCovers = {
   recent: { colors: ['#49665F', '#324747', '#212F3B'], icon: 'clock.arrow.circlepath' },
   playlist: { colors: ['#6C5A8E', '#47395F', '#272033'], icon: 'music.note.list' },
   mix: { colors: ['#5E5A7A', '#3D3A56', '#252338'], icon: 'waveform' },
-  radio: { colors: ['#7A5A5E', '#563A3D', '#382325'], icon: 'dot.radiowaves.left.and.right' },
 } as const satisfies Record<NonNullable<Collection['special']>, { colors: readonly string[]; icon: string }>;
 
 export const likedId = 'liked';
@@ -64,7 +63,8 @@ export function albumCollection(album: AlbumSummary, link: Link, subtitle = albu
 /** An artist as a tile. Never gray online: an artist's page lists their music whether or not it is in the library. */
 export function artistCollection(artist: ArtistSummary, link: Link): Collection {
   return {
-    key: artist.id, kind: 'artist', title: artist.name, subtitle: 'Artist', href: link('artist', artist.id), artwork: artist.image, round: true,
+    key: artist.id, kind: 'artist', title: artist.name, subtitle: 'Artist', href: link('artist', artist.id),
+    similarSongsHref: link('songs', similarSongsId('artist', artist.id)), artwork: artist.image, round: true,
     preview: { kind: 'artist', summary: artist },
   };
 }
@@ -88,15 +88,6 @@ export function mixCollection(mix: MixSummary, link: Link): Collection {
   };
 }
 
-/** A radio the user played (Home's Jump back in). It opens the artist it started from, or its song's album. */
-export function radioCollection(radio: RadioSummary, link: Link): Collection {
-  return {
-    key: `radio:${radio.seed}:${radio.id}`, kind: 'radio', title: `${radio.title} Radio`, subtitle: radio.subtitle ? `Radio · ${radio.subtitle}` : 'Radio',
-    href: radio.seed === 'artist' ? link('artist', radio.id) : radio.albumId ? link('album', radio.albumId) : link('songs', `home~jump-back-in`),
-    round: radio.seed === 'artist', ...(radio.artwork ? { artwork: radio.artwork } : { special: 'radio' as const }),
-  };
-}
-
 /** A card of a Home rail of several kinds (Jump back in, Made for you) as a tile. */
 export function homeItemCollection(item: HomeItem, link: Link): Collection | null {
   switch (item.kind) {
@@ -105,8 +96,6 @@ export function homeItemCollection(item: HomeItem, link: Link): Collection | nul
     case 'playlist': return playlistCollection(item.playlist, link);
     case 'liked': return likedCollection(link);
     case 'mix': return mixCollection(item.mix, link);
-    case 'radio': return radioCollection(item.radio, link);
-    case 'station': return null; // Station tiles play directly on Home and have no page to link to.
     default: return null; // A kind from a newer server than this app.
   }
 }

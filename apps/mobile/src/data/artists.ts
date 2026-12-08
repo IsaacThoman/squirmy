@@ -22,7 +22,7 @@ export function findArtistSummary(cached: readonly unknown[], id: string): Artis
 export function artistPlaceholder(artist: ArtistSummary): ArtistDetail {
   return {
     ...artist, sortName: null, disambiguation: null, bio: null, bioUrl: null, genres: [], liked: false,
-    topTracks: [], sections: [], releaseCount: 0, ownedReleaseCount: 0, similar: [], radio: false,
+    topTracks: [], sections: [], releaseCount: 0, ownedReleaseCount: 0, similar: [],
   };
 }
 

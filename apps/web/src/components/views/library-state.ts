@@ -2,13 +2,14 @@ import { LIKED_SONGS_ID, type LibraryItemsSort, type LibraryPinKind } from '@squ
 import type { LibraryItem } from './LibraryView'
 
 /**
- * The Library's filter chips. `all`: Liked Songs, the playlists, the albums and the artists
- * together, recently played first (`GET /library/items`), which is the iOS app's whole Library: it has no chips. The filter is in the URL (`/library?filter=albums`), which deep links use.
+ * The Library's filter chips. `all`: Liked Songs, the playlists, saved mixes, the albums and
+ * the artists together, recently played first (`GET /library/items`), which is the iOS app's
+ * whole Library. The filter is in the URL (`/library?filter=albums`), which deep links use.
  */
-export const LIBRARY_FILTERS = ['all', 'playlists', 'albums', 'artists', 'songs'] as const
+export const LIBRARY_FILTERS = ['all', 'playlists', 'mixes', 'albums', 'artists', 'songs'] as const
 export type LibraryFilterName = (typeof LIBRARY_FILTERS)[number]
 
-export const filterLabels: Record<LibraryFilterName, string> = { all: 'All', playlists: 'Playlists', albums: 'Albums', artists: 'Artists', songs: 'Songs' }
+export const filterLabels: Record<LibraryFilterName, string> = { all: 'All', playlists: 'Playlists', mixes: 'Mixes', albums: 'Albums', artists: 'Artists', songs: 'Songs' }
 
 export const isLibraryFilter = (value: string | null): value is LibraryFilterName => LIBRARY_FILTERS.includes(value as LibraryFilterName)
 
@@ -27,6 +28,7 @@ export function sortsFor(filter: LibraryFilterName): LibraryItemsSort[] {
     case 'all': return allSorts
     case 'songs': return listSorts.filter(sort => sort !== 'year')
     case 'artists':
+    case 'mixes':
     case 'playlists': return []
     default: return listSorts
   }
@@ -84,6 +86,7 @@ export function pinTarget(item: LibraryItem): [LibraryPinKind, string] {
   switch (item.kind) {
     case 'liked': return ['liked', LIKED_SONGS_ID]
     case 'playlist': return ['playlist', item.playlist.id]
+    case 'mix': return ['mix', item.mix.id]
     case 'album': return ['album', item.album.id]
     case 'artist': return ['artist', item.artist.id]
   }

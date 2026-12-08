@@ -5,15 +5,16 @@ import { sortNames, sortOptions, type SortName } from '../../library/sorting';
 /**
  * The Library's categories, listed down its left side as the system's music app lists its own:
  * All (the phone's Library: everything saved, the pins first), then one kind at a time in the
- * phone's order (Playlists, Albums, Artists, Songs), the server's music, and the library's genres.
+ * phone's order (Playlists, Mixes, Albums, Artists, Songs), the server's music, and the library's genres.
  */
-export type CategoryId = 'all' | 'playlists' | 'artists' | 'albums' | 'songs' | 'server' | `genre:${string}`;
+export type CategoryId = 'all' | 'playlists' | 'mixes' | 'artists' | 'albums' | 'songs' | 'server' | `genre:${string}`;
 
 export type Category = { id: CategoryId; title: string; icon: string };
 
 export const categories: readonly Category[] = [
   { id: 'all', title: 'All', icon: 'square.stack' },
   { id: 'playlists', title: 'Playlists', icon: 'music.note.list' },
+  { id: 'mixes', title: 'Mixes', icon: 'waveform' },
   { id: 'albums', title: 'Albums', icon: 'square.stack.fill' },
   { id: 'artists', title: 'Artists', icon: 'music.mic' },
   { id: 'songs', title: 'Songs', icon: 'music.note' },

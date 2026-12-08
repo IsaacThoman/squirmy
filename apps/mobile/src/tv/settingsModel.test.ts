@@ -7,7 +7,7 @@ import {
 const normalization = [{ value: 'auto', label: 'Automatic' }, { value: 'off', label: 'Off' }] as const;
 const quality = [{ value: 'original', label: 'Original' }, { value: 'high', label: 'High' }] as const;
 const target = [{ value: -14, label: 'Loud' }, { value: -18, label: 'Standard' }] as const;
-const content = { normalization, target, quality, normalizationNote: 'note', targetNote: 'how loud' };
+const content = { normalization, target, quality, dolbyAtmos: normalization, dolbyAtmosNote: 'spatial audio', normalizationNote: 'note', targetNote: 'how loud' };
 
 const service = (patch: Partial<ScrobbleService> = {}): ScrobbleService => ({
   target: 'listenbrainz', available: true, connected: true, needsAttention: false, enabled: true,
@@ -41,6 +41,16 @@ describe('choiceSpec', () => {
     expect(spec.current(settings)).toBe('high');
     expect(spec.change('original')).toEqual({ qualityWifi: 'original' });
   });
+
+  it('reads and changes the account’s Dolby Atmos preference', () => {
+    const spec = choiceSpec('dolby-atmos', content);
+    expect(spec.title).toBe('Dolby Atmos');
+    expect(spec.options).toEqual([{ value: 'auto', label: 'Automatic' }, { value: 'off', label: 'Off' }]);
+    expect(spec.current(settings)).toBe('off');
+    expect(spec.current({ ...settings, dolbyAtmos: 'auto' })).toBe('auto');
+    expect(spec.change('off')).toEqual({ dolbyAtmos: 'off' });
+    expect(spec.change('auto')).toEqual({ dolbyAtmos: 'auto' });
+  });
 });
 
 describe('isChoice', () => {
@@ -48,6 +58,7 @@ describe('isChoice', () => {
     expect(isChoice('quality')).toBe(true);
     expect(isChoice('normalization')).toBe(true);
     expect(isChoice('target')).toBe(true);
+    expect(isChoice('dolby-atmos')).toBe(true);
     expect(isChoice('volume')).toBe(false);
     expect(isChoice(undefined)).toBe(false);
     // The device's own are not the account's.

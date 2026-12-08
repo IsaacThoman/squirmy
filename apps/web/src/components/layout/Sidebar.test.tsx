@@ -53,6 +53,9 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
   const library = {
     wantlistEnabled,
     isWanted: () => false,
+    cachePinsEnabled: false,
+    isCachePinned: () => false,
+    setCachePinned: vi.fn<LibraryActions['setCachePinned']>(async () => {}),
     setSaved: vi.fn<LibraryActions['setSaved']>(async () => {}),
     setWanted: vi.fn<LibraryActions['setWanted']>(async () => {}),
     playlists: playlistSummaries,

@@ -1,14 +1,14 @@
 import type { SearchItem } from '@squirmy/client-core'
 import type { AlbumSummary, TrackSummary } from '@squirmy/contracts'
 import { useQueryClient } from '@tanstack/react-query'
-import { Ban, ListMusic, MicVocal, Play, Radio, Share2 } from 'lucide-react'
+import { AudioWaveform, Ban, ListMusic, MicVocal, Play, Share2 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { albumQuery } from '@/api/queries'
 import { useApi } from '@/api/services'
 import type { MenuEntry } from '@/components/ui/menu'
 import { albumMenuEntries } from './album-menu'
-import { librarySaveEntry } from './library-save-entry'
-import { albumPresentation, artistBlocked, isArtistBlocked, isPlayable } from '@/lib/catalog'
+import { cachePinEntry, librarySaveEntry } from './library-save-entry'
+import { albumPresentation, artistBlocked, canFetch, isArtistBlocked, isPlayable } from '@/lib/catalog'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -44,11 +44,12 @@ export function useResultMenus() {
     if (item.type === 'artist') {
       const { artist } = item
       const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
+      const playable = !blocked && (artist.inLibrary || canFetch(viewer))
       const save = artist.liked === undefined ? [] : [librarySaveEntry({ liked: artist.liked }, () => library.setSaved({ type: 'artist', id: artist.id, title: artist.name }, !artist.liked))]
       return [
-        { label: 'Start radio', icon: <Radio />, disabled: blocked, onSelect: () => controls.startRadio({ type: 'artist', id: artist.id }) },
+        { label: 'Similar songs', icon: <AudioWaveform />, disabled: !playable, onSelect: () => navigate(`/similar/artist/${artist.id}`) },
         ...save,
-        { kind: 'separator' },
+        ...(save.length ? [{ kind: 'separator' as const }] : []),
         { label: 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) },
         {
           label: blocked ? 'Unblock artist' : 'Block artist',
@@ -60,8 +61,10 @@ export function useResultMenus() {
     }
     if (item.type === 'playlist') {
       const { playlist } = item
+      const cachePinned = library.isCachePinned('playlist', playlist.id)
       return [
         { label: 'Play', icon: <Play />, disabled: playlist.trackCount === 0, onSelect: () => void playPlaylist(playlist) },
+        ...(library.cachePinsEnabled && !playlist.smart ? [cachePinEntry(cachePinned, () => library.setCachePinned({ type: 'playlist', id: playlist.id, title: playlist.name }, !cachePinned))] : []),
         ...(library.sharingEnabled ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) }] : []),
         { kind: 'separator' },
         { label: 'Go to playlist', icon: <ListMusic />, onSelect: () => navigate(`/playlist/${playlist.id}`) },
@@ -71,6 +74,7 @@ export function useResultMenus() {
     const plays = albumPresentation(album, viewer) === 'normal'
     const wanted = library.isWanted(album.id)
     const want = () => library.setWanted({ type: 'album', album }, !wanted)
+    const cachePinned = library.isCachePinned('album', album.id)
     // The album's own menu, as on its page and its cards, with the saved state the search answer carries.
     return albumMenuEntries({
       artists: album.artists,
@@ -87,6 +91,9 @@ export function useResultMenus() {
       }),
       liked: album.liked,
       onToggleSaved: () => library.setSaved({ type: 'album', id: album.id, title: album.title }, !album.liked),
+      cachePin: library.cachePinsEnabled && (plays || cachePinned)
+        ? { pinned: cachePinned, onToggle: () => library.setCachePinned({ type: 'album', id: album.id, title: album.title }, !cachePinned) }
+        : undefined,
       // The Wantlist is for music that does not play, while the server has it on.
       want: library.wantlistEnabled && !plays && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
       onGoToArtist: artist => navigate(`/artist/${artist.id}`),

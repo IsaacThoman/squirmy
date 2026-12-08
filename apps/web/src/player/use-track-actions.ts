@@ -35,10 +35,10 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       controls.enqueue([track], action === 'play-next' ? 'next' : 'last')
     } else if (action === 'like') {
       return library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)
+    } else if (action === 'cache-pin') {
+      return library.setCachePinned({ type: 'track', id: track.id, title: track.title }, !library.isCachePinned('track', track.id))
     } else if (action === 'want') {
       return library.setWanted({ type: 'track', track }, !library.isWanted(track.id))
-    } else if (action === 'radio') {
-      controls.startRadio({ type: 'track', id: track.id })
     } else if (action === 'similar-songs') {
       void navigate(`/similar/track/${track.id}`)
     } else if (action === 'share') {
@@ -92,6 +92,7 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
   return {
     batch,
     isWanted: library.wantlistEnabled ? (track: TrackSummary) => library.isWanted(track.id) : undefined,
+    isCachePinned: library.cachePinsEnabled ? (track: TrackSummary) => library.isCachePinned('track', track.id) : undefined,
     playlists: library.playlists,
     canShare: library.sharingEnabled,
     canDownloadFile: library.canDownloadFiles,

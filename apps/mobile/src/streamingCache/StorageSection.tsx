@@ -1,41 +1,33 @@
-import { StyleSheet, Text, View } from 'react-native';
 import { useAccountStorage } from '../account/storageUsage';
-import { SheetRow, SheetRows } from '../SheetUI';
-import { createThemedStyles, useColors } from '../theme';
+import { ActionItem, ChoiceItem, SettingsSection, ValueItem } from '../account/SettingsList';
+import { deviceNoun } from '../thisDevice';
 import { accountNote, cacheNote, limitOptions, signedOutNote, useStorageSection } from './settings';
 
-/** The Storage section of Settings. */
+/**
+ * The Storage section of Settings: the streaming cache's limit (a radio dialog), what it holds,
+ * Clear, then what each account on this phone keeps here, the one in use and those kept for
+ * switching back.
+ */
 export function StorageSection() {
-  const colors = useColors();
-  const styles = useStyles();
   const storage = useStorageSection();
   const accounts = useAccountStorage();
   return <>
-    <Text style={styles.heading}>Streaming cache</Text>
-    <SheetRows>
-      {limitOptions.map(option => <SheetRow key={option.label} title={option.label} icon="internaldrive"
-        selected={storage.limitBytes === option.value} onPress={() => storage.setLimit(option.value)} />)}
-    </SheetRows>
-    <Text style={styles.note}>{cacheNote}</Text>
-    {!storage.empty && <SheetRows>
-      <SheetRow title="Clear" subtitle={storage.used} icon="trash" color={colors.danger} onPress={storage.clear} />
-    </SheetRows>}
-    {/* What each account on this phone keeps here: the one in use, and those kept for switching back. */}
-    {accounts.map(({ account, title, downloads, downloadsLine, cacheLine, removeDownloads, removeAccount }) => <View key={account.key} style={styles.account}>
-      <Text style={styles.heading}>{account.server.name}</Text>
-      <SheetRows>
-        <SheetRow title={title} subtitle={`Downloads: ${downloadsLine} · Streaming cache: ${cacheLine}`} icon="person.crop.circle"
-          selected={account.current} onPress={() => undefined} />
-        {downloads.count > 0 && <SheetRow title="Remove Downloads for This Server" icon="trash" color={colors.danger} onPress={removeDownloads} />}
-        {removeAccount && <SheetRow title="Remove Account" icon="person.crop.circle.badge.minus" color={colors.danger} onPress={removeAccount} />}
-      </SheetRows>
-      {!account.current && <Text style={styles.note}>{account.signedIn ? accountNote : signedOutNote}</Text>}
-    </View>)}
+    <SettingsSection title="Storage" footer={cacheNote}>
+      <ChoiceItem headline="Streaming cache" value={storage.limitBytes} options={limitOptions} note={cacheNote} onChange={storage.setLimit} />
+      <ValueItem headline="Used" value={storage.used} />
+      <ActionItem headline="Clear streaming cache" icon="trash" destructive disabled={storage.empty} onPress={storage.clear} />
+    </SettingsSection>
+    {accounts.map(({ account, title, downloads, downloadsLine, cacheLine, removeDownloads, removeAccount }) => (
+      <SettingsSection key={account.key} title={account.server.name}
+        footer={account.current ? null : account.signedIn ? accountNote : signedOutNote}>
+        <ValueItem headline={title} value={account.current ? 'In use' : account.signedIn ? 'Signed in' : 'Signed out'} />
+        <ValueItem headline="Downloads" value={downloadsLine} />
+        <ValueItem headline="Streaming cache" value={cacheLine} />
+        <ActionItem headline="Remove downloads for this server" icon="trash" destructive disabled={!downloads.count} onPress={removeDownloads}
+          accessibilityLabel={`Remove ${title}’s downloads for ${account.server.name}`} />
+        {removeAccount && <ActionItem headline="Remove account" icon="person.crop.circle.badge.minus" destructive onPress={removeAccount}
+          accessibilityLabel={`Remove ${title} on ${account.server.name} from this ${deviceNoun()}`} />}
+      </SettingsSection>
+    ))}
   </>;
 }
-
-const useStyles = createThemedStyles(colors => StyleSheet.create({
-  heading: { color: colors.text, fontSize: 17, fontWeight: '700', marginTop: 6 },
-  note: { color: colors.muted, fontSize: 13, lineHeight: 19 },
-  account: { gap: 8 },
-}));

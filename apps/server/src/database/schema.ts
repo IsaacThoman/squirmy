@@ -30,11 +30,13 @@ import {
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import type {
+  AudioTier,
   CreditRole,
   HistoryImport,
   HistoryImportSource,
   ShareKind,
   SmartPlaylistRules,
+  SpatialAudio,
 } from '@squirmy/contracts'
 
 const id = () => uuid('id').primaryKey()
@@ -50,7 +52,8 @@ export type SignInMethod = 'password' | 'two_factor' | 'recovery_code' | 'passke
 export type PairingDeviceKind = 'tv' | 'speaker' | 'watch'
 export type AuthChallengeKind = 'two_factor' | 'passkey_register' | 'passkey_login' | 'sso' | 'sso_exchange'
 export type CatalogEntityType = 'artist' | 'album' | 'release' | 'recording'
-export type LikeEntityType = 'recording' | 'album' | 'artist'
+export type LikeEntityType = 'recording' | 'album' | 'artist' | 'mix'
+export type RatingEntityType = 'recording' | 'album' | 'artist'
 export type LibraryRootMode = 'read_only' | 'managed'
 export type MatchStatus = 'pending' | 'matched' | 'review' | 'unmatched'
 /** How a file's links were decided. `request`: the file was delivered for an acquisition request that named them. */
@@ -973,7 +976,7 @@ export const likes = pgTable('likes', {
 /** 1..5 stars. Exists for Subsonic clients. */
 export const ratings = pgTable('ratings', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<LikeEntityType>().notNull(),
+  entityType: text('entity_type').$type<RatingEntityType>().notNull(),
   entityId: uuid('entity_id').notNull(),
   rating: smallint('rating').notNull(),
   updatedAt: updatedAt(),
@@ -1139,7 +1142,7 @@ export const mixes = pgTable('mixes', {
 export const similarMixes = pgTable('similar_mixes', {
   id: id(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  seedType: text('seed_type').$type<'track' | 'album'>().notNull(),
+  seedType: text('seed_type').$type<'track' | 'album' | 'artist'>().notNull(),
   seedId: uuid('seed_id').notNull(),
   artistIds: uuid('artist_ids').array().notNull(),
   tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
@@ -1171,17 +1174,15 @@ export const homePicks = pgTable('home_picks', {
 
 /**
  * When the user last started playback from a place: an album, artist or playlist page,
- * Liked Songs (`entity_type` 'liked', `entity_id` the nil uuid), a mix, the radio of a song
- * (`track-radio`, the song's id) or an artist (`artist-radio`, the artist's id), or a station
- * (`station`, `md5` of its id `preset:…` as a uuid). Written by the sessions module when a
- * `playTracks` command names one as its context. The Library's "Recently played" order reads
- * the albums, artists, playlists and Liked Songs; Home's Jump back in reads every kind. One
- * row per place, so it stays small however much is played. Album and artist rows follow
- * merges; rows of deleted entities are never members.
+ * Liked Songs (`entity_type` 'liked', `entity_id` the nil uuid), or a mix. Written by the
+ * sessions module when a `playTracks` command names one as its context. The Library's
+ * "Recently played" order reads the albums, artists, playlists and Liked Songs; Home's Jump
+ * back in reads every kind. One row per place, so it stays small however much is played.
+ * Album and artist rows follow merges; rows of deleted entities are never members.
  */
 export const collectionPlays = pgTable('collection_plays', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked' | 'mix' | 'track-radio' | 'artist-radio' | 'station'>().notNull(),
+  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked' | 'mix'>().notNull(),
   entityId: uuid('entity_id').notNull(),
   playedAt: at('played_at').notNull().defaultNow(),
 }, (t) => [
@@ -1194,19 +1195,36 @@ export const collectionPlays = pgTable('collection_plays', {
 
 /**
  * What each user pinned to the top of the Library's All (`userdata/library-pins.ts`, read by
- * `catalog/library-items.ts`): an album, artist or playlist, or Liked Songs under
+ * `catalog/library-items.ts`): an album, artist, playlist or saved mix, or Liked Songs under
  * `LIKED_SONGS_ID`. A pin shows while its item is in the user's library. Album and artist
  * rows follow merges.
  */
 export const libraryPins = pgTable('library_pins', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked'>().notNull(),
+  entityType: text('entity_type').$type<'album' | 'artist' | 'playlist' | 'liked' | 'mix'>().notNull(),
   entityId: uuid('entity_id').notNull(),
   pinnedAt: at('pinned_at').notNull().defaultNow(),
 }, (t) => [
   primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
   // Merges repoint rows by entity.
   index('library_pins_entity').on(t.entityType, t.entityId),
+])
+
+/**
+ * Explicit cache pins (`userdata/cache-pins.ts`, read by `userdata/pins.ts`): albums,
+ * recordings or playlists a user marked to keep in the provider cache so eviction never
+ * deletes their cached files while `cachePinsEnabled` is on. Album and recording rows
+ * follow merges.
+ */
+export const cachePins = pgTable('cache_pins', {
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  entityType: text('entity_type').$type<'album' | 'recording' | 'playlist'>().notNull(),
+  entityId: uuid('entity_id').notNull(),
+  createdAt: at('created_at').notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
+  // Eviction and merges look up by entity.
+  index('cache_pins_entity').on(t.entityType, t.entityId),
 ])
 
 /**
@@ -1320,9 +1338,15 @@ export const acquisitionJobs = pgTable('acquisition_jobs', {
   id: id(),
   providerId: uuid('provider_id').notNull().references(() => acquisitionProviders.id, { onDelete: 'cascade' }),
   requestedBy: uuid('requested_by').references(() => users.id, { onDelete: 'set null' }),
+  /** Peer Squirmy key that triggered this job through passthrough, if any. */
+  peerKeyId: uuid('peer_key_id').references(() => acquisitionPeerKeys.id, { onDelete: 'set null' }),
+  /** Loop-prevention chain forwarded when this job was triggered by a peer server. */
+  peerChain: jsonb('peer_chain').$type<{ origins: string[]; remainingHops: number }>(),
   recordingId: uuid('recording_id').references(() => recordings.id, { onDelete: 'set null' }),
   albumId: uuid('album_id').references(() => albums.id, { onDelete: 'set null' }),
   offer: jsonb('offer').$type<Record<string, unknown>>(),
+  spatial: text('spatial').$type<SpatialAudio>(),
+  tier: text('tier').$type<AudioTier>(),
   /**
    * The recordings the job is for: the requested one, or an album's tracks that were not
    * owned when it was requested. A delivery is checked against these.
@@ -1385,6 +1409,55 @@ export const acquisitionMisses = pgTable('acquisition_misses', {
 }, (t) => [
   primaryKey({ columns: [t.providerId, t.entityType, t.entityId] }),
   index('acquisition_misses_entity').on(t.entityId),
+])
+
+/** Named peer credentials authorizing other Squirmy instances to use this server as a provider. */
+export const acquisitionPeerKeys = pgTable('acquisition_peer_keys', {
+  id: id(),
+  name: text('name').notNull(),
+  /** SHA-256 of the bearer secret. */
+  tokenHash: text('token_hash').notNull(),
+  lastUsedAt: at('last_used_at'),
+  createdAt: createdAt(),
+}, (t) => [
+  uniqueIndex('acquisition_peer_keys_token_hash').on(t.tokenHash),
+])
+
+/**
+ * Short-lived opaque offer descriptors issued by this server's provider endpoint for
+ * whole-album local offers and passthrough recording offers.
+ */
+export const acquisitionProviderOffers = pgTable('acquisition_provider_offers', {
+  id: id(),
+  peerKeyId: uuid('peer_key_id').notNull().references(() => acquisitionPeerKeys.id, { onDelete: 'cascade' }),
+  kind: text('kind').$type<'local_album' | 'passthrough_recording'>().notNull(),
+  payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+  expiresAt: at('expires_at').notNull(),
+  createdAt: createdAt(),
+}, (t) => [
+  index('acquisition_provider_offers_expires').on(t.expiresAt),
+])
+
+/** Inbound `POST /acquire` jobs accepted from peer Squirmy instances. */
+export const acquisitionProviderJobs = pgTable('acquisition_provider_jobs', {
+  id: id(),
+  peerKeyId: uuid('peer_key_id').notNull().references(() => acquisitionPeerKeys.id, { onDelete: 'cascade' }),
+  downstreamJobId: uuid('downstream_job_id').notNull(),
+  offerId: text('offer_id').notNull(),
+  status: text('status').$type<'queued' | 'running' | 'completed' | 'failed'>().notNull().default('queued'),
+  error: text('error'),
+  reason: text('reason'),
+  deliveryUploadUrl: text('delivery_upload_url').notNull(),
+  deliveryCompleteUrl: text('delivery_complete_url').notNull(),
+  /** AES-256-GCM encrypted delivery bearer token; cleared once the job finishes. */
+  deliveryTokenEncrypted: text('delivery_token_encrypted'),
+  upstreamJobId: uuid('upstream_job_id').references(() => acquisitionJobs.id, { onDelete: 'set null' }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+  completedAt: at('completed_at'),
+}, (t) => [
+  uniqueIndex('acquisition_provider_jobs_peer_downstream').on(t.peerKeyId, t.downstreamJobId),
+  index('acquisition_provider_jobs_status').on(t.status),
 ])
 
 // ---------------------------------------------------------------------------

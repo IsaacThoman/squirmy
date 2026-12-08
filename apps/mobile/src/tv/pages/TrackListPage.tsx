@@ -95,9 +95,9 @@ export function TrackListPage({ art, backdrop, title, credit, facts, count, adde
  * `playActions`), which reaches Play next and Add to queue, then `more` (Delete Playlist).
  * `busy`: Play or Shuffle is loading the rest of a long list first.
  */
-export function ListButtons({ title, songs, playable, play, enqueue, more, busy }: {
+export function ListButtons({ title, songs, playable, play, enqueue, more, extra, busy }: {
   title: string; songs: boolean; playable: boolean; play: (shuffle: boolean) => void; enqueue: (placement: 'next' | 'last') => void;
-  more?: readonly RowAction[]; busy?: 'play' | 'shuffle' | null;
+  more?: readonly RowAction[]; extra?: ReactNode; busy?: 'play' | 'shuffle' | null;
 }) {
   // Play and Shuffle have buttons of their own.
   const rows = [...playActions(playable, { play, enqueue }).slice(2), ...more ?? []];
@@ -105,6 +105,7 @@ export function ListButtons({ title, songs, playable, play, enqueue, more, busy 
     {songs && <SystemButton label={busy === 'play' ? 'Loading…' : 'Play'} icon="play.fill" prominent disabled={!playable} onPress={() => play(false)} />}
     {songs && <SystemButton icon="shuffle" accessibilityLabel={busy === 'shuffle' ? 'Loading…' : 'Shuffle'} disabled={!playable} onPress={() => play(true)} />}
     <View style={styles.spacer} />
+    {extra}
     {rows.length > 0 && <SystemButton icon="ellipsis" accessibilityLabel={`More options for ${title}`} menu={rowsMenu(rows)} />}
   </>;
 }

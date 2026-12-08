@@ -2,7 +2,7 @@ import { planChanges } from '@squirmy/client-core';
 import { syncTrackKey } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import { LibraryIndex } from './model';
-import { album, artist, changes, id, library, LIKED_SONGS_ID, page, playlist, track } from './testRows';
+import { album, artist, changes, id, library, LIKED_SONGS_ID, mix, page, playlist, track } from './testRows';
 
 function filled() {
   const one = track('t1', 'al1');
@@ -154,5 +154,84 @@ describe('LibraryIndex', () => {
     const list = index.playlist(id('pl1'))!;
     expect(index.absorbPlaylist({ ...list, items: list.items.slice(1) })).toBe(true);
     expect(index.playlist(id('pl1'))!.items).toHaveLength(1);
+  });
+
+  it('composes saved mixes, lists them in the library, patches their heart, and drops them when removed', () => {
+    const index = new LibraryIndex();
+    const one = track('t1', 'al1');
+    const two = track('t2', null);
+    const saved = mix('m1', [one, two]);
+    index.addSnapshotPage(page({
+      library: library([saved.id, LIKED_SONGS_ID], [saved.id]),
+      mixes: [saved],
+      tracks: [one, two],
+    }));
+    index.loaded = true;
+
+    const detail = index.mix(saved.id)!;
+    expect(detail.tracks).toEqual([one, two]);
+    expect(detail.liked).toBe(true);
+    expect(index.libraryItems('played')).toMatchObject([
+      { kind: 'mix', pinned: true, mix: { id: saved.id, name: 'Mix m1', liked: true } },
+      { kind: 'liked', pinned: false },
+    ]);
+
+    expect(index.patch(planChanges([{ kind: 'patch', entity: 'mix', id: saved.id, fields: { liked: false } }]))).toBe(true);
+    expect(index.mix(saved.id)!.liked).toBe(false);
+
+    expect(index.absorbMix({ ...detail, name: 'Mix m1 · Refreshed', tracks: [one] })).toBe(true);
+    expect(index.mix(saved.id)!.name).toBe('Mix m1 · Refreshed');
+    expect(index.mix(saved.id)!.tracks).toEqual([one]);
+
+    index.applyChanges(changes({ removedMixes: [saved.id], library: { hash: 'h2', pins: [], order: { played: [LIKED_SONGS_ID] } } }));
+    expect(index.mix(saved.id)).toBeUndefined();
+    index.dropUnlisted();
+    expect(index.tracks.size).toBe(0);
+  });
+
+  it('optimistically bumps played library collections to the top of Recently played without changing the server hash', () => {
+    const { index } = filled();
+    const originalHash = index.library!.hash;
+    // Initial: pl1 is pinned; unpinned played order is [al1, ar1, LIKED_SONGS_ID].
+    expect(index.markPlayed({ type: 'liked', id: null, title: 'Liked Songs' }, '2026-12-01T00:00:00.000Z')).toBe(true);
+    expect(index.library!.hash).toBe(originalHash);
+    expect(index.library!.order.played![0]).toBe(LIKED_SONGS_ID);
+    expect(index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'liked', 'album', 'artist']);
+    // Already at the top: no-op.
+    expect(index.markPlayed({ type: 'liked', id: null, title: 'Liked Songs' }, '2026-12-01T00:01:00.000Z')).toBe(false);
+    // Playing something outside the library never adds it.
+    expect(index.markPlayed({ type: 'album', id: id('outside'), title: 'Outside' }, '2026-12-01T00:02:00.000Z')).toBe(false);
+    // Playing a pinned item keeps it pinned and updates playedAt.
+    expect(index.markPlayed({ type: 'playlist', id: id('pl1'), title: 'pl1' }, '2026-12-01T00:03:00.000Z')).toBe(true);
+    expect(index.library!.pins).toEqual([id('pl1')]);
+    expect(index.library!.playedAt[id('pl1')]).toBe('2026-12-01T00:03:00.000Z');
+  });
+
+  it('composes visible playlist summaries newest-updated first and saved mix summaries in pin + recent order', () => {
+    const index = new LibraryIndex();
+    const one = track('t1', 'al1');
+    const plOld = { ...playlist('pl1', [one]), updatedAt: '2026-11-01T00:00:00.000Z' };
+    const plNew = { ...playlist('pl2', [one]), updatedAt: '2026-12-01T00:00:00.000Z' };
+    const m1 = mix('m1', [one]);
+    const m2 = mix('m2', [one]);
+    const baseLibrary = library([m2.id, m1.id, plOld.id, plNew.id], [m1.id]);
+    index.addSnapshotPage(page({
+      library: {
+        ...baseLibrary,
+        order: { ...baseLibrary.order, played: [m2.id, plOld.id, plNew.id], recent: [m2.id, plNew.id, plOld.id] },
+      },
+      playlists: [plOld, plNew],
+      mixes: [m1, m2],
+      tracks: [one],
+    }));
+    index.loaded = true;
+
+    const playlists = index.playlistSummaries()!;
+    expect(playlists.map(item => item.id)).toEqual([plNew.id, plOld.id]);
+    expect(index.playlistSummaries()).toBe(playlists);
+
+    const mixes = index.mixSummaries()!;
+    expect(mixes.map(item => item.id)).toEqual([m1.id, m2.id]);
+    expect(index.mixSummaries()).toBe(mixes);
   });
 });

@@ -16,7 +16,7 @@ import { queryKeys } from './session.js'
  */
 
 /** The entities a change can name, with the query key root of their own pages. */
-export const ChangedEntity = z.enum(['track', 'album', 'artist', 'playlist'])
+export const ChangedEntity = z.enum(['track', 'album', 'artist', 'playlist', 'mix'])
 export type ChangedEntity = z.infer<typeof ChangedEntity>
 
 export const TrackAvailabilityChange = z.object({ id: Id, availability: TrackAvailability })
@@ -84,5 +84,6 @@ export function changedEntityKey(entity: ChangedEntity, id: string): readonly un
   if (entity === 'track') return queryKeys.track(id)
   if (entity === 'album') return queryKeys.album(id)
   if (entity === 'artist') return queryKeys.artist(id)
+  if (entity === 'mix') return queryKeys.mix(id)
   return queryKeys.playlist(id)
 }

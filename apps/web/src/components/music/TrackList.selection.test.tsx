@@ -120,7 +120,7 @@ describe('TrackList selection', () => {
     clickRow(0)
     clickRow(1, { ctrlKey: true })
     fireEvent.contextMenu(rows()[3], { clientX: 10, clientY: 10 })
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: 'Similar songs' })).toBeInTheDocument()
   })
 
   it('drags every picked song together, and one that is not picked alone', () => {

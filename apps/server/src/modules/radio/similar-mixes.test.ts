@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, recordings, similarMixes } from '../../database/schema.js'
+import { albums, blockedArtists, likes, recordings, similarMixes } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -45,7 +45,7 @@ describe('similar songs', () => {
     return made
   }
 
-  const open = async (user: { headers: Record<string, string> }, type: 'track' | 'album', id: string) =>
+  const open = async (user: { headers: Record<string, string> }, type: 'track' | 'album' | 'artist', id: string) =>
     body(await app.inject({ url: `/api/v1/mixes/${type}/${id}`, headers: user.headers }), MixDetail)
   const ids = (mix: MixDetail) => mix.tracks.map((track) => track.id)
 
@@ -158,43 +158,75 @@ describe('similar songs', () => {
     expect(others.length).toBeLessThanOrEqual(10)
   })
 
+  it('opens an artist’s mix on their best-known song, mixes in similar artists, and can be saved', async () => {
+    const band = await shelf('Artist Band', 'rock')
+    const fav = band.tracks[5]!
+    const listener = await signIn()
+    for (let play = 0; play < 3; play++) await createPlay({ userId: listener.id, recordingId: fav.recordingId, albumId: fav.albumId, minutesAgo: 10 + play })
+    const mix = await open(listener, 'artist', band.artist.id)
+    expect(mix).toMatchObject({
+      name: 'Similar to Artist Band',
+      seed: { type: 'artist', id: band.artist.id },
+      description: expect.stringMatching(/^Artist Band/),
+      liked: false,
+    })
+    expect(mix.tracks[0]!.id).toBe(fav.recordingId)
+    expect(mix.tracks.length).toBeGreaterThan(20)
+    expect(mix.tracks.some((track) => track.artists.every((artist) => artist.id !== band.artist.id))).toBe(true)
+    expect(new Set(ids(mix)).size).toBe(mix.tracks.length)
+
+    // Saving it marks it liked on subsequent reads and lists it in saved mixes.
+    expect((await app.inject({ method: 'PUT', url: `/api/v1/me/likes/mix/${mix.id}`, headers: listener.headers })).statusCode).toBe(200)
+    expect((await open(listener, 'artist', band.artist.id)).liked).toBe(true)
+
+    // Unplayed: most popular song opens it.
+    await db.update(recordings).set({ popularity: 95 }).where(eq(recordings.id, band.tracks[2]!.recordingId))
+    const fresh = await signIn()
+    expect((await open(fresh, 'artist', band.artist.id)).tracks[0]!.id).toBe(band.tracks[2]!.recordingId)
+  })
+
   it('answers 404 for an unknown seed or another user’s mix, and 409 for a seed the user cannot start', async () => {
     const user = await signIn()
     const unknown = newId()
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/track/${unknown}`, headers: user.headers }), 404)).toBe('not_found')
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/album/${unknown}`, headers: user.headers }), 404)).toBe('not_found')
+    expect(errorCode(await app.inject({ url: `/api/v1/mixes/artist/${unknown}`, headers: user.headers }), 404)).toBe('not_found')
     const mine = await open(user, 'track', rock[3]!.tracks[0]!.recordingId)
     const other = await signIn()
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/${mine.id}`, headers: other.headers }), 404)).toBe('not_found')
 
-    // A blocked artist's song or album.
+    // A blocked artist's song, album or artist mix.
     await db.insert(blockedArtists).values({ userId: other.id, artistId: rock[4]!.artist.id })
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/track/${rock[4]!.tracks[0]!.recordingId}`, headers: other.headers }), 409)).toBe('not_playable')
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/album/${rock[4]!.albumIds[0]}`, headers: other.headers }), 409)).toBe('not_playable')
+    expect(errorCode(await app.inject({ url: `/api/v1/mixes/artist/${rock[4]!.artist.id}`, headers: other.headers }), 409)).toBe('not_playable')
 
     // An explicit song for a user who has explicit content off.
     const rude = await createAlbum({ owned: true, title: 'Rude', tracks: [{ title: 'Rude', explicit: true }] })
     const restricted = await signIn({ explicitRestricted: true })
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/track/${rude.tracks[0]!.recordingId}`, headers: restricted.headers }), 409)).toBe('not_playable')
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/album/${rude.albumId}`, headers: restricted.headers }), 409)).toBe('not_playable')
+    expect(errorCode(await app.inject({ url: `/api/v1/mixes/artist/${rude.artist.id}`, headers: restricted.headers }), 409)).toBe('not_playable')
     expect((await open(user, 'track', rude.tracks[0]!.recordingId)).tracks[0]!.id).toBe(rude.tracks[0]!.recordingId)
 
-    // An album with nothing on the server.
+    // An album or artist with nothing on the server.
     const missing = await createAlbum({ owned: false, title: 'Missing' })
     expect(errorCode(await app.inject({ url: `/api/v1/mixes/album/${missing.albumId}`, headers: user.headers }), 409)).toBe('not_playable')
+    expect(errorCode(await app.inject({ url: `/api/v1/mixes/artist/${missing.artist.id}`, headers: user.headers }), 409)).toBe('not_playable')
     expect((await app.inject({ url: `/api/v1/mixes/track/${rock[0]!.tracks[0]!.recordingId}` })).statusCode).toBe(401)
   })
 
-  it('deletes mixes not opened in 30 days, every day', async () => {
+  it('deletes mixes not opened in 30 days, every day, sparing saved ones', async () => {
     const user = await signIn()
     const row = (days: number) => ({
       id: newId(), userId: user.id, seedType: 'track' as const, seedId: newId(), artistIds: [], tracks: [],
       openedAt: new Date(Date.now() - days * 86_400_000),
     })
-    const [old, recent] = [row(31), row(29)]
-    await db.insert(similarMixes).values([old, recent])
+    const [old, savedOld, recent] = [row(31), row(31), row(29)]
+    await db.insert(similarMixes).values([old, savedOld, recent])
+    await db.insert(likes).values({ userId: user.id, entityType: 'mix', entityId: savedOld.id })
     await enqueue('radio.similar-mixes-prune', {})
     await drainJobs()
-    expect((await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).map((one) => one.id)).toEqual([recent.id])
+    expect((await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).map((one) => one.id).sort()).toEqual([savedOld.id, recent.id].sort())
   })
 })

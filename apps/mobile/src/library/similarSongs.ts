@@ -7,5 +7,6 @@ export const similarSongsId = (type: MixSeed['type'], id: string) => `similar-${
 export function similarSongsSeed(source: string, id: string): MixSeed | null {
   if (source === 'similar-track') return { type: 'track', id };
   if (source === 'similar-album') return { type: 'album', id };
+  if (source === 'similar-artist') return { type: 'artist', id };
   return null;
 }

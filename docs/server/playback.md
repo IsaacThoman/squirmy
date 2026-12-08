@@ -20,9 +20,11 @@ Each user picks a streaming quality in **Settings → Playback** (web) or **Sett
 | **High** | Opus at 192 kbps where the device plays Opus (current browsers), otherwise AAC at 256 kbps. A lossy file already at or below that bitrate, in a format the device plays, is sent as it is. |
 | **Data saver** | Opus at 96 kbps where the device plays Opus (current browsers), otherwise MP3 at 192 kbps. |
 
-Each client says which formats it decodes. The iOS app lists FLAC, ALAC, AAC, MP3, WAV and AIFF, so an Opus, Ogg Vorbis or WMA file is converted to AAC for it even at **Original**. No client lists Dolby Digital (AC-3) or Dolby Digital Plus (E-AC-3), the format of "Dolby Atmos" downloads, so those are always converted.
+Each client reports which formats it can decode. On iOS and Apple TV, the native engine can play the original Dolby Atmos stream (Dolby Digital Plus, or E-AC-3) when the device supports it and streaming quality is **Original**.
 
-Conversions are mono or stereo. A surround file, such as a 5.1 Dolby Atmos download or a 5.1 FLAC, is mixed down to stereo; a mono file stays mono. Track info still shows the file's own channel count.
+Under **Settings → Playback → Dolby Atmos**, **Off** (the default) prefers stereo over multichannel formats for automatic playback. Choose **Automatic** to prefer a Dolby Atmos copy when the device can decode it natively. You can still select Dolby Atmos on any album from its format picker. This preference belongs to your account and can also be set from the web app. It applies when the server chooses a stream. The iOS and Apple TV apps can still play copies already stored on the device.
+
+When a client cannot decode E-AC-3 and the server plays from a Dolby Atmos file, it mixes the surround channels down to stereo. Other surround transcodes are also stereo. Mono files stay mono. Track info still shows the source file’s channel count.
 
 Conversions are done with ffmpeg and sent as they are encoded, so playback can start while the rest of the file is being converted. The server reserves at most half the CPU cores (at least two) for encoders, with up to four concurrent conversions started by each user. New playback gets priority over preloading, cache fills and downloads. If a download or cache fill is interrupted to make room for playback, its conversion starts over when requested again. Subsonic apps can also ask for MP3 at 320 or 192 kbps. See [Subsonic clients](./subsonic.md#streaming-and-transcoding).
 
@@ -62,7 +64,7 @@ Albums are mastered at very different levels. Normalization evens them out so yo
 
 | Mode | Gain used |
 |---|---|
-| **Automatic** (default) | The album's gain when you play an album in order; each song's own gain otherwise (playlists, shuffle, radio). |
+| **Automatic** (default) | The album's gain when you play an album in order; each song's own gain otherwise (playlists, mixes, shuffle). |
 | **Per song** | Each song's own gain. |
 | **Per album** | The album's gain, falling back to the song's. |
 | **Off** | None. |
@@ -85,11 +87,11 @@ A louder target turns more songs up, and a quiet song turned up can have peaks a
 
 ## Listening history
 
-Squirmy records app plays with less than five seconds of listening as early skips when the play closes. They stay out of listening history, Home's rows, Subsonic's recently and frequently played albums, and scrobbles. Radio and Autoplay slightly lower a track's ranking if you skipped it early at least twice in the past 30 days.
+Squirmy records app plays with less than five seconds of listening as early skips when the play closes. They stay out of listening history, Home's rows, Subsonic's recently and frequently played albums, and scrobbles. Autoplay and mixes slightly lower a track's ranking if you skipped it early at least twice in the past 30 days.
 
 Home's **Most played** counts the past 90 days of plays that reached half the song or four minutes, whichever came first; so do mixes, **Your top artists** (30 days) and **Rediscover**, and Subsonic's `frequent` album list (all time). Scrobbles use the same listening threshold. Subsonic's `recent` list counts every play but early skips. **Jump back in** follows where playback was started from, as the Library's **Recently played** does, not each play.
 
-Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 (server time) for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from the same sources as radio (Deezer, and ListenBrainz with a token; see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes go by genres and listening alone and **Because you listened to** is not shown.
+Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 (server time) for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from Deezer, and ListenBrainz with a token (see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes go by genres and listening alone and **Because you listened to** is not shown.
 
 ## The queue
 

@@ -1,9 +1,9 @@
 import { Readable } from 'node:stream'
 import {
-  AddPlaylistItemsRequest, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
+  AddPlaylistItemsRequest, CachePinEntityType, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
   PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
-  RatingRequest, SmartPlaylistRules, UpdateUserSettings, WantEntityType,
-  type AlbumSummary, type ArtistPage, type ArtistSummary, type HistoryPage, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
+  RatingEntityType, RatingRequest, SmartPlaylistRules, UpdateUserSettings, WantEntityType,
+  type AlbumSummary, type ArtistPage, type ArtistSummary, type CachePinsResponse, type HistoryPage, type MixSummary, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type PlaylistCollaborator, type PlaylistDedupeResult, type PlaylistFolder, type PlaylistImportResult, type PlaylistPerson,
   type SmartPlaylistPreview, type TrackSummary, type UnlikeResponse, type UserSettings, type WantPage,
 } from '@squirmy/contracts'
@@ -14,6 +14,7 @@ import { notFound } from '../../lib/errors.js'
 import { cachedRead, type CacheTag } from '../../lib/read-cache.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { blockArtist, blockTrack, listBlockedArtists, unblockArtist, unblockTrack } from './blocked.js'
+import { listCachePins, pinCacheEntity, unpinCacheEntity } from './cache-pins.js'
 import { exportHistory } from './history-export.js'
 import { listHistoryImports, uploadHistory } from './history-import.js'
 import { listHistory } from './history.js'
@@ -31,7 +32,9 @@ import { listWants, unwantEntity, wantEntity } from './wants.js'
 const IdParams = z.object({ id: Id })
 const LikeParams = z.object({ type: LikeEntityType, id: Id })
 const LikeTypeParams = z.object({ type: LikeEntityType })
+const RatingParams = z.object({ type: RatingEntityType, id: Id })
 const WantParams = z.object({ type: WantEntityType, id: Id })
+const CachePinParams = z.object({ type: CachePinEntityType, id: Id })
 const PinParams = z.object({ kind: LibraryPinKind, id: Id })
 const CollaboratorParams = z.object({ id: Id, userId: Id })
 const ItemParams = z.object({ id: Id, itemId: Id })
@@ -61,11 +64,11 @@ export async function userdataRoutes(app: FastifyInstance) {
     const savedAt = await unlikeEntity(requireUser(request).id, type, id)
     return { ok: true, savedAt: savedAt?.toISOString() ?? null }
   })
-  app.get('/me/likes/:type', async (request): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary>> =>
+  app.get('/me/likes/:type', async (request): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary | MixSummary>> =>
     listLikes(requireUser(request).id, LikeTypeParams.parse(request.params).type, PageQuery.parse(request.query)))
 
   app.put('/me/ratings/:type/:id', async (request): Promise<Ok> => {
-    const { type, id } = LikeParams.parse(request.params)
+    const { type, id } = RatingParams.parse(request.params)
     await setRating(requireUser(request).id, type, id, RatingRequest.parse(request.body).rating)
     return { ok: true }
   })
@@ -212,6 +215,19 @@ export async function userdataRoutes(app: FastifyInstance) {
     const { type, id } = WantParams.parse(request.params)
     await requireWantlist()
     await unwantEntity(requireUser(request).id, type, id)
+    return { ok: true }
+  })
+
+  app.get('/me/cache-pins', async (request): Promise<CachePinsResponse> =>
+    listCachePins(requireUser(request).id))
+  app.put('/me/cache-pins/:type/:id', async (request): Promise<Ok> => {
+    const { type, id } = CachePinParams.parse(request.params)
+    await pinCacheEntity(requireUser(request).id, type, id)
+    return { ok: true }
+  })
+  app.delete('/me/cache-pins/:type/:id', async (request): Promise<Ok> => {
+    const { type, id } = CachePinParams.parse(request.params)
+    await unpinCacheEntity(requireUser(request).id, type, id)
     return { ok: true }
   })
 

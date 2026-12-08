@@ -1,5 +1,5 @@
 import { ApiError, songCountLabel } from '@squirmy/client-core'
-import type { AlbumDetail } from '@squirmy/contracts'
+import type { AcquirableFormat, AlbumAcquirableFormats, AlbumDetail } from '@squirmy/contracts'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -34,6 +34,17 @@ const remaster = {
   ...lp, id: '00000000-0000-4000-8000-000000000102:lossy', disambiguation: '2026 remaster', releaseDate: '2026-01-10', format: 'Digital Media',
   catalogNumber: null, ownedTrackCount: 4, quality: { tier: 'lossy' as const, codec: 'mp3', sampleRate: 44_100, bitDepth: null, bitrate: 320_000 },
 }
+const aac: AcquirableFormat = {
+  tier: 'lossy', quality: { tier: 'lossy', codec: 'aac', sampleRate: 44_100, bitDepth: null, bitrate: 320_000 },
+  trackCount: 5, ownedTrackCount: 0, missingTrackCount: 5, inFlight: false,
+}
+const atmos: AcquirableFormat = {
+  ...aac, tier: 'dolby_atmos', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null },
+}
+const openFormats = async () => {
+  await userEvent.click(await screen.findByRole('button', { name: 'Audio format for Blue Hour' }))
+  return within(await screen.findByRole('menu'))
+}
 
 describe('album page', () => {
   it('opens a similar mix from the album menu without starting playback', async () => {
@@ -55,11 +66,9 @@ describe('album page', () => {
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     const track = blueHour.discs[0]!.tracks[0]!
     await userEvent.click(await screen.findByRole('button', { name: `More options for ${track.title}` }))
-    expect(await screen.findByRole('menuitem', { name: 'Start radio' })).toHaveAttribute('aria-disabled', 'true')
-    await userEvent.click(screen.getByRole('menuitem', { name: 'Similar songs' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Similar songs' }))
     expect(await screen.findByRole('heading', { name: 'Similar to Night Swimming' })).toBeInTheDocument()
     expect(api.radio.trackMix).toHaveBeenCalledWith(track.id)
-    expect(api.radio.track).not.toHaveBeenCalled()
     expect(socket.session.current).toBeNull()
 
     await userEvent.click(await albumMenuItem('Play'))
@@ -106,37 +115,99 @@ describe('album page', () => {
     await waitFor(() => expect(socket.session.current?.trackId).toBe(tracks[1]!.id))
   })
 
+  describe('additional album formats', () => {
+    it('checks providers when opened and lets the user pick an on-demand stereo format directly', async () => {
+      const { services, api } = fakeServices()
+      const atmosphere = { ...atmos, ownedTrackCount: 5, missingTrackCount: 0 }
+      const lossless = {
+        ...aac, tier: 'lossless' as const, label: 'CD-quality FLAC', ownedTrackCount: 1, missingTrackCount: 4, inFlight: true,
+        quality: { tier: 'lossless' as const, codec: 'flac', sampleRate: 44_100, bitDepth: 16, bitrate: null },
+      }
+      api.catalog.album.mockResolvedValue({
+        ...blueHour, ownedVersions: [{ ...lp, id: lp.id.replace('hi_res_lossless', 'dolby_atmos'), quality: atmos.quality }], canAcquireFormats: true,
+      })
+      let listFormats!: (response: AlbumAcquirableFormats) => void
+      api.acquisition.albumFormats.mockReturnValueOnce(new Promise(resolve => { listFormats = resolve }))
+      const items = [aac, atmosphere, lossless]
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await screen.findByRole('list', { name: 'Blue Hour tracks' })
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
+      const menu = await openFormats()
+      expect(menu.getByText('Checking available formats…')).toBeInTheDocument()
+      expect(api.acquisition.albumFormats).toHaveBeenCalledWith(blueHour.id)
+      listFormats({ albumId: blueHour.id, items })
+      const stereo = await menu.findByRole('menuitemradio', { name: /AAC/ })
+      expect(stereo).toHaveTextContent('320 kbps · On demand')
+      expect(menu.getByRole('menuitemradio', { name: /CD-quality FLAC/ })).toHaveTextContent('Fetching…')
+      expect(menu.getByRole('menuitemradio', { name: /Dolby Atmos/ })).toHaveTextContent('On server')
+      await userEvent.click(stereo)
+      expect(api.catalog.pickVersion).toHaveBeenCalledWith('album', blueHour.id, { tier: 'lossy' })
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    })
+
+    it('lets the user retry a failed format lookup while keeping Automatic and owned versions usable', async () => {
+      const { services, api } = fakeServices()
+      api.catalog.album.mockResolvedValue({ ...blueHour, canAcquireFormats: true })
+      api.acquisition.albumFormats.mockRejectedValueOnce(new Error('Lookup failed'))
+      api.acquisition.albumFormats.mockResolvedValueOnce({ albumId: blueHour.id, items: [aac] })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      const menu = await openFormats()
+      const retry = await menu.findByRole('menuitem', { name: /Couldn’t check other formats/ })
+      await userEvent.click(retry)
+      expect(await menu.findByRole('menuitemradio', { name: /AAC/ })).toBeInTheDocument()
+      expect(api.acquisition.albumFormats).toHaveBeenCalledTimes(2)
+    })
+
+    it('hides on-demand format lookup for viewers who cannot fetch', async () => {
+      const { services, api } = fakeServices({ user: robin })
+      api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], canAcquireFormats: true })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await openFormats()
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
+    })
+
+    it.each([false, undefined])('hides the format control when single-version and format capability is %s', async canAcquireFormats => {
+      const { services, api } = fakeServices()
+      api.catalog.album.mockResolvedValue({ ...blueHour, canAcquireFormats, dolbyAtmosAvailable: true })
+      renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+      await screen.findByRole('list', { name: 'Blue Hour tracks' })
+      expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
+      expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
+    })
+  })
+
   describe('versions', () => {
-    it('shows no Versions control for one copy', async () => {
+    it('shows no Format control for one copy without acquirable formats', async () => {
       const { services, api } = fakeServices()
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp], versionId: null })
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
-      expect(screen.queryByRole('button', { name: 'Versions of Blue Hour' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
     })
 
     it('lists the editions the server holds, and plays the one picked from the next song on', async () => {
       const { services, api } = fakeServices()
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], versionId: null })
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-      const control = await screen.findByRole('button', { name: 'Versions of Blue Hour' })
-      expect(control).toHaveTextContent('2 versions')
+      const control = await screen.findByRole('button', { name: 'Audio format for Blue Hour' })
+      expect(control).toHaveTextContent('FLAC')
       await userEvent.click(control)
       const automatic = await screen.findByRole('menuitemradio', { name: /Automatic/ })
       expect(automatic).toHaveAttribute('aria-checked', 'true')
-      const vinyl = screen.getByRole('menuitemradio', { name: /2025 · 12" Vinyl/ })
-      expect(vinyl).toHaveTextContent('Hi-Res Lossless · FLAC 24-bit/96 kHz · 5 songs')
-      expect(vinyl).toHaveTextContent('Night Shift · NS 001 · GB')
-      const digital = screen.getByRole('menuitemradio', { name: /2026 remaster/ })
-      expect(digital).toHaveTextContent('MP3 · 320 kbps · 4 of 5 songs')
+      expect(screen.getByText('2025 · 12" Vinyl · Night Shift · NS 001 · GB')).toBeInTheDocument()
+      const vinyl = screen.getByRole('menuitemradio', { name: /Hi-Res Lossless/ })
+      expect(vinyl).toHaveTextContent('FLAC · 24-bit/96 kHz')
+      expect(screen.getByText('2026 remaster · 2026 Digital Media · Night Shift · GB')).toBeInTheDocument()
+      const digital = screen.getByRole('menuitemradio', { name: /MP3/ })
+      expect(digital).toHaveTextContent('320 kbps · 4 of 5 on server')
       expect(digital).toHaveAttribute('aria-checked', 'false')
 
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], versionId: remaster.id })
       await userEvent.click(digital)
-      expect(api.catalog.pickVersion).toHaveBeenCalledWith('album', blueHour.id, remaster.id)
+      expect(api.catalog.pickVersion).toHaveBeenCalledWith('album', blueHour.id, { versionId: remaster.id })
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-      await userEvent.click(screen.getByRole('button', { name: 'Versions of Blue Hour' }))
-      expect(await screen.findByRole('menuitemradio', { name: /2026 remaster/ })).toHaveAttribute('aria-checked', 'true')
+      await userEvent.click(screen.getByRole('button', { name: 'Audio format for Blue Hour' }))
+      expect(await screen.findByRole('menuitemradio', { name: /MP3/ })).toHaveAttribute('aria-checked', 'true')
       await userEvent.click(screen.getByRole('menuitemradio', { name: /Automatic/ }))
       expect(api.catalog.clearVersion).toHaveBeenCalledWith('album', blueHour.id)
     })
@@ -146,8 +217,8 @@ describe('album page', () => {
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], versionId: null })
       api.catalog.pickVersion.mockRejectedValueOnce(new ApiError(404, 'version_not_found', 'The server holds no such version'))
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-      await userEvent.click(await screen.findByRole('button', { name: 'Versions of Blue Hour' }))
-      const entry = await screen.findByRole('menuitemradio', { name: /2026 remaster/ })
+      await userEvent.click(await screen.findByRole('button', { name: 'Audio format for Blue Hour' }))
+      const entry = await screen.findByRole('menuitemradio', { name: /MP3/ })
       await userEvent.click(entry)
       await waitFor(() => expect(entry).toHaveTextContent('The server holds no such version'))
     })
@@ -654,6 +725,15 @@ describe('album page', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
     expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Fix match…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Keep in server cache' })).toBeNull()
+  })
+
+  it('offers Keep in server cache when cache pinning is enabled', async () => {
+    const { services, api } = fakeServices({ status: { cachePinsEnabled: true } })
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Keep in server cache' }))
+    expect(api.userdata.pinCache).toHaveBeenCalledWith('album', blueHour.id)
   })
 
   it.each([

@@ -1,5 +1,5 @@
 import type { Artwork } from '@squirmy/contracts'
-import { AudioLines, Heart, ListMusic, Radio, Sparkles } from 'lucide-react'
+import { AudioLines, Heart, ListMusic, Sparkles } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Cover } from './Cover'
@@ -35,26 +35,6 @@ export function MixCover({ artworks, label, className }: { artworks: Artwork[]; 
       <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-cover bg-linear-to-t from-black/70 via-black/35 to-transparent px-[7cqw] pb-[6cqw] pt-[16cqw] text-[11cqw] font-semibold leading-none tracking-tight text-white">
         {label}
       </span>
-    </div>
-  )
-}
-
-/** A radio: the cover of the song or the artist it started from, with the radio's mark in a corner. */
-export function RadioCover({ artwork, round, className }: { artwork: Artwork | null; round?: boolean; className?: string }) {
-  return (
-    <div className={cn('relative', className)}>
-      {artwork
-        ? <Cover artwork={artwork} round={round} />
-        : (
-          <GradientArt colors="from-[#7A5A5E] via-[#563A3D] to-[#382325]" className={cn(round && 'rounded-full')}>
-            <Radio aria-hidden strokeWidth={1.8} />
-          </GradientArt>
-        )}
-      {artwork && (
-        <span aria-hidden className="absolute left-2 top-2 flex size-7 items-center justify-center rounded-full bg-black/55 text-white shadow-sm backdrop-blur-sm [&_svg]:size-3.5">
-          <Radio strokeWidth={2.2} />
-        </span>
-      )}
     </div>
   )
 }

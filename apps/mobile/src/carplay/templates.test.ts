@@ -1,4 +1,4 @@
-import type { AlbumSummary, ArtistSummary, Artwork, HomeResponse, LibraryItem, QueueEntry, StationSummary, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSummary, Artwork, HomeResponse, LibraryItem, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   artistPage, downloadsPage, homePage, libraryPage, loadingPage, messagePage, queuePage, songsPage,
@@ -42,63 +42,44 @@ describe('CarPlay browse templates', () => {
     expect(result.actions['home:recently-added:Third']).toBeUndefined();
   });
 
-  it('renders the collections, mixes and stations in personal Home', () => {
+  it('renders the collections and mixes in personal Home', () => {
     const home: HomeResponse = { sections: [{
       kind: 'items', id: 'jump-back-in', title: 'Jump Back In', items: [
         { kind: 'album', album: album('Saved Album') },
         { kind: 'liked' },
         { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Artist', artworks: [art], trackCount: 1,
-          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null } },
-        { kind: 'radio', radio: { seed: 'track', id: 'song', title: 'Song', subtitle: 'Artist', artwork: art, albumId: null } },
+          durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false } },
       ],
     }] };
     const actions = homePage(home, presentation).actions;
     expect(actions['home:jump-back-in:liked']).toMatchObject({ type: 'open', route: { type: 'liked' } });
     expect(actions['home:jump-back-in:mix:mix']).toMatchObject({ type: 'open', route: { type: 'mix', id: 'mix' } });
-    expect(actions['home:jump-back-in:radio:track:song']).toEqual({ type: 'radio', seed: 'track', id: 'song' });
-    expect(homePage(home, { ...presentation, offline: true }).actions['home:jump-back-in:radio:track:song']).toBeUndefined();
-  });
-
-  it('shows a station cover on Home and starts the preset when selected', () => {
-    const station: StationSummary = { id: 'preset:mood:focus', title: 'Focus', preset: { type: 'mood', mood: 'focus' }, startTrackId: 'opener', artwork: art };
-    const home: HomeResponse = { sections: [
-      { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'station', station }] },
-      { kind: 'stations', id: 'stations', title: 'Stations', stations: [station] },
-    ] };
-    const result = homePage(home, presentation);
-    expect(visibleRows(result)).toMatchObject([
-      { chips: true, images: [{ title: 'Focus', imageUrl: 'file:///row-cover.webp', enabled: true }] },
-      { title: 'Focus', detail: 'Station', imageUrl: 'file:///row-cover.webp' },
-    ]);
-    const action = { type: 'station', preset: { ...station.preset, startTrackId: 'opener' } };
-    expect(result.actions).toEqual({ 'home:jump-back-in:preset:mood:focus': action, 'home:stations:preset:mood:focus': action });
-    expect(homePage(home, { ...presentation, offline: true }).actions).toEqual({});
   });
 
   it('leads with Jump back in as chips under no title, each enabled on its own', () => {
     const artist: ArtistSummary = { id: 'artist', mbid: null, name: 'Daine', image: art, inLibrary: true, blocked: false };
-    const station: StationSummary = { id: 'preset:mood:focus', title: 'Focus', preset: { type: 'mood', mood: 'focus' }, startTrackId: 'opener', artwork: null };
     const home: HomeResponse = { sections: [
       { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [
-        { kind: 'artist', artist }, { kind: 'liked' }, { kind: 'station', station },
+        { kind: 'artist', artist }, { kind: 'liked' },
+        { kind: 'mix', mix: { id: 'mix', name: 'Mix 1', description: 'Daine', artworks: [], trackCount: 1, durationMs: 200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: false } },
         ...Array.from({ length: 8 }, (_, n) => ({ kind: 'album' as const, album: album(`Album ${n}`) })),
       ] },
       { kind: 'albums', id: 'recently-added', title: 'Recently Added', albums: ['First', 'Second'].map(album) },
     ] };
     const limits = { ...presentation.limits, maximumImageRowItems: 12 };
-    const result = homePage(home, { ...presentation, limits, offline: true });
+    const result = homePage(home, { ...presentation, limits, offline: true, canOpen: route => route.type !== 'mix' });
     expect(result.list.sections.map(section => section.title)).toEqual([undefined, undefined]);
     const [chips, rail] = visibleRows(result);
     expect(chips).toMatchObject({ id: 'chips:jump-back-in', title: '', chips: true });
     expect(chips?.images?.slice(0, 3)).toEqual([
       { id: 'home:jump-back-in:artist:artist', title: 'Daine', imageUrl: 'file:///row-cover.webp', icon: 'person.crop.circle', round: true, enabled: true },
       { id: 'home:jump-back-in:liked', title: 'Liked Songs', imageUrl: undefined, icon: 'heart.fill', round: undefined, enabled: true },
-      { id: 'home:jump-back-in:preset:mood:focus', title: 'Focus', imageUrl: undefined, icon: 'antenna.radiowaves.left.and.right', round: undefined, enabled: false },
+      { id: 'home:jump-back-in:mix:mix', title: 'Mix 1', imageUrl: undefined, icon: 'music.note.list', round: undefined, enabled: false },
     ]);
-    // As many as the phone's pills; offline, the station can't start.
+    // As many as the phone's pills; offline, the mix can't open.
     expect(chips?.images).toHaveLength(8);
     expect(result.actions['home:jump-back-in:liked']).toMatchObject({ type: 'open' });
-    expect(result.actions['home:jump-back-in:preset:mood:focus']).toBeUndefined();
+    expect(result.actions['home:jump-back-in:mix:mix']).toBeUndefined();
     // Other sections keep their titled rails.
     expect(rail).toMatchObject({ id: 'rail:recently-added', title: 'Recently Added' });
   });
@@ -155,19 +136,32 @@ describe('CarPlay browse templates', () => {
     expect(onPage).toHaveBeenLastCalledWith(4);
   });
 
-  it('offers artist radio only when supported and online', () => {
+  it('renders saved mixes in the library page', () => {
+    const savedMix: LibraryItem = {
+      kind: 'mix',
+      mix: { id: 'mix-1', name: 'Mix 1 · Ambient', description: 'Low Hum', artworks: [art], trackCount: 10, durationMs: 1_200_000, generatedAt: '2026-11-28T00:00:00Z', seed: null, liked: true },
+      playedAt: null,
+      pinned: false,
+    };
+    const result = libraryPage([savedMix], presentation, firstPage);
+    expect(visibleRows(result)).toMatchObject([{ id: 'mix:mix-1', title: 'Mix 1 · Ambient', detail: 'Low Hum' }]);
+    expect(result.actions['mix:mix-1']).toEqual({ type: 'open', route: { type: 'mix', id: 'mix-1', title: 'Mix 1 · Ambient' } });
+  });
+
+  it('lists an artist’s top songs and releases', () => {
     const route = { type: 'artist', id: 'artist', title: 'Artist' } as const;
     const artist = { id: 'artist', name: 'Artist', topTracks: [track('Song')], albums: [album('Album')] };
-    expect(artistPage(route, artist, presentation, firstPage).actions.radio).toBeUndefined();
-    expect(artistPage(route, { ...artist, radio: true }, { ...presentation, offline: true }, firstPage).actions.radio).toBeUndefined();
-    expect(artistPage(route, { ...artist, radio: true }, presentation, firstPage).actions.radio).toEqual({ type: 'radio', seed: 'artist', id: 'artist' });
+    const result = artistPage(route, artist, presentation, firstPage);
+    expect(result.list.sections.map(section => section.title)).toEqual(['Top Songs', 'Releases']);
+    expect(result.actions['top:Song:0']).toMatchObject({ type: 'play' });
+    expect(result.actions['album:Album']).toMatchObject({ type: 'open' });
   });
 
   it('keeps download routes distinct from online routes', () => {
-    const route = { type: 'artist', id: 'artist', title: 'Artist', downloaded: true } as const;
+    const route = { type: 'album', id: 'album', title: 'Album', downloaded: true } as const;
     const result = downloadsPage([{ route, detail: '1 song' }], presentation, firstPage);
-    expect(result.actions['downloaded:artist:artist']).toEqual({ type: 'open', route });
-    expect(loadingPage(route).list).toMatchObject({ id: 'downloaded:artist:artist', loading: true });
+    expect(result.actions['downloaded:album:album']).toEqual({ type: 'open', route });
+    expect(loadingPage(route).list).toMatchObject({ id: 'downloaded:album:album', loading: true });
   });
 
   it('offers a retry only when the failure can be retried', () => {

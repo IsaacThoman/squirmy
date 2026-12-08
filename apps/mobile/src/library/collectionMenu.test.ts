@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { besideArtist, collectionActions, pinTarget } from './collectionMenu';
-import { albumCollection } from './collections';
+import { albumCollection, artistCollection } from './collections';
 import type { Collection } from './shared';
 
 const album = albumCollection({
@@ -49,6 +49,17 @@ describe('collectionActions', () => {
     expect(collectionActions({ ...album, availability: 'on_demand' }, { offline: false, viewer: { role: 'member', canAcquire: true } }, run)
       .map(action => action.title)).toEqual([...albumEntries, 'Go to artist']);
     expect(collectionActions(album, { offline: true, viewer: null }, run).map(action => action.title)).toEqual(['Go to artist']);
+  });
+
+  it('offers Similar songs for an artist tile online, and only Open offline or when dimmed', () => {
+    const run = runners();
+    const artist = artistCollection({ id: 'r1', mbid: null, name: 'Radiohead', image: null, inLibrary: true, blocked: false }, (page, id) => `/${page}/${id}`);
+    const actions = collectionActions(artist, online, run);
+    expect(actions.map(action => action.title)).toEqual(['Open', 'Similar songs']);
+    actions[1]!.onPress();
+    expect(run.open).toHaveBeenCalledWith('/songs/similar-artist~r1');
+    expect(collectionActions(artist, { offline: true, viewer: null }, run).map(action => action.title)).toEqual(['Open']);
+    expect(collectionActions({ ...artist, dim: true }, online, run).map(action => action.title)).toEqual(['Open']);
   });
 
   it('opens anything else', () => {

@@ -2,7 +2,11 @@ import type { TrackSummary } from '@squirmy/contracts';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from '../ui';
 import { createThemedStyles, useColors } from '../theme';
+import { displayFontScale } from '../fontScale';
+import { useM3Colors, withAlpha } from '../material';
 import { writtenBy } from './lyrics';
+import { keepTogether, keepWordsTogether } from './lyricBreaks';
+import { blurPixels, canBlurLyrics, comingWordAlpha, lyricBreakStrategy, lyricPressDelay, lyricText } from './lyricText';
 
 export type PlayerButtonProps = {
   icon: string;
@@ -23,9 +27,9 @@ export type TrackMenuButtonProps = { track: TrackSummary; onPress: () => void };
 /** The title and artist, which open a menu of the pages they lead to. */
 export type TrackLinksMenuProps = { track: TrackSummary | undefined; accessibilityLabel: string; children: React.ReactNode };
 /**
- * Without `onPress` (plain lyrics) the line is only text. iOS draws the line at `opacity` and
- * blurred by `blur` points, easing to a new look; elsewhere the
- * active line is bright and the rest quiet.
+ * Without `onPress` (plain lyrics) the line is only text. Given a look, the line is drawn at
+ * `opacity` and blurred by `blur` points: iOS eases to a new look itself; Android's lyrics page
+ * animates the look around the line instead and draws every line in the text colour.
  */
 export type LyricButtonProps = {
   line: string;
@@ -38,6 +42,9 @@ export type LyricButtonProps = {
   sung?: number;
   /** A translation or romanization, smaller under the line. */
   translation?: string;
+  /** The page draws the line's pressed state (`LyricsPage`): only when a press would seek. */
+  onPressIn?: () => void;
+  onPressOut?: () => void;
 };
 
 export function PlayerButton({ icon, label, size = 20, color, onPress, style, selected, busy, filled }: PlayerButtonProps) {
@@ -79,26 +86,37 @@ export function DeviceButton({ icon, name, highlighted, onPress }: DeviceButtonP
   </Pressable>;
 }
 
-export function LyricButton({ line, active, onPress, words, sung = 0, translation }: LyricButtonProps) {
-  const styles = useStyles();
-  const text = <>
-    {active && words?.length
-      ? words.map((word, index) => <Text key={index} style={index < sung ? styles.lyricActive : styles.lyricComing}>{word.text}</Text>)
-      : line}
-    {translation ? <Text style={styles.translation}>{`\n${translation}`}</Text> : null}
+export function LyricButton({ line, active, onPress, onPressIn, onPressOut, opacity, blur = 0, words, sung = 0, translation }: LyricButtonProps) {
+  const colors = useM3Colors();
+  const lit = colors.onSurface;
+  const coming = withAlpha(lit, comingWordAlpha);
+  // Every line is drawn in the text colour; a look (`opacity`, `blur`) dims and softens it.
+  const look = opacity === undefined ? undefined
+    : { opacity, filter: canBlurLyrics && blur > 0 ? [{ blur: blurPixels(blur) }] : undefined };
+  const content = <>
+    {/* Built from the words when the line has them, as the sung line is, so it wraps alike when its turn comes. */}
+    <Text maxFontSizeMultiplier={displayFontScale} textBreakStrategy={lyricBreakStrategy} style={[lyricText.line, { color: lit }]}>
+      {active && words?.length
+        ? keepWordsTogether(words.map(word => word.text)).map((text, index) => <Text key={index} style={{ color: index < sung ? lit : coming }}>{text}</Text>)
+        : words?.length ? keepWordsTogether(words.map(word => word.text)).join('') : keepTogether(line)}
+    </Text>
+    {translation ? <Text maxFontSizeMultiplier={displayFontScale} textBreakStrategy={lyricBreakStrategy}
+      style={[lyricText.translation, { color: colors.onSurfaceVariant }]}>{keepTogether(translation)}</Text> : null}
   </>;
-  if (!onPress) return <Text style={[styles.lyric, styles.lyricButton, active && styles.lyricActive]}>{text}</Text>;
-  return <Pressable accessibilityRole="button" accessibilityHint="Seek to this line"
-    accessibilityState={{ selected: active }} onPress={onPress} style={({ pressed }) => [styles.lyricButton, pressed && styles.pressed]}>
-    <Text style={[styles.lyric, active && styles.lyricActive]}>{text}</Text>
+  const label = translation ? `${line}\n${translation}` : line;
+  if (!onPress) return <View style={[lyricText.row, look]} accessible accessibilityLabel={label}>{content}</View>;
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint="Seek to this line" accessibilityState={{ selected: active }} onPress={onPress}
+    onPressIn={onPressIn} onPressOut={onPressOut} unstable_pressDelay={lyricPressDelay} style={[lyricText.row, look]}>
+    {content}
   </Pressable>;
 }
 
 /** "Written By" after the last line, quieter and smaller than the lyrics. */
 export function LyricCredits({ credits, opacity }: { credits: string; opacity: number }) {
-  const styles = useStyles();
-  return <Text style={[styles.credits, { opacity }]}>{writtenBy(credits)}</Text>;
+  const colors = useM3Colors();
+  return <Text maxFontSizeMultiplier={displayFontScale} style={[lyricText.row, lyricText.credits, { color: colors.onSurface, opacity }]}>{writtenBy(credits)}</Text>;
 }
+
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
@@ -110,11 +128,4 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   device: { height: 56, alignItems: 'center' },
   deviceIcon: { height: 38, justifyContent: 'center' },
   deviceName: { fontSize: 11, fontWeight: '600' },
-  lyricButton: { paddingBottom: 21, maxWidth: 530 },
-  lyric: { color: colors.quiet, fontWeight: '700', fontSize: 32, letterSpacing: -0.7 },
-  lyricActive: { color: colors.text },
-  // The words of the sung line still to come: lighter than the lines around it, dimmer than the words sung.
-  lyricComing: { color: colors.muted },
-  translation: { fontSize: 20, fontWeight: '600', letterSpacing: -0.2, color: colors.muted },
-  credits: { color: colors.text, fontSize: 15, fontWeight: '600', paddingTop: 8, paddingBottom: 21, maxWidth: 530 },
 }));

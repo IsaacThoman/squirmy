@@ -11,6 +11,7 @@ import { invalidate } from '../../realtime/index.js'
 import { listsEntry } from '../catalog/library-items.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
+import { userMixExists } from '../radio/index.js'
 import { resolveEntity } from './entities.js'
 
 /** The stored id of what `kind` and `id` name: albums and artists follow merges. 404 for what does not exist or the user may not see. */
@@ -26,6 +27,10 @@ async function pinnedId(userId: string, kind: LibraryPinKind, id: string): Promi
         select id from playlists where id = ${id} and (owner_id = ${userId} or is_public)`)
       if (!row) throw notFound('No such playlist', 'playlist_not_found')
       return row.id
+    }
+    case 'mix': {
+      if (!(await userMixExists(userId, id))) throw notFound('No such mix', 'mix_not_found')
+      return id
     }
   }
 }

@@ -1,7 +1,9 @@
 import type { Artwork, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import { useCallback, useMemo, type ReactElement } from 'react';
+import { useCallback, useMemo, type ReactElement, type ReactNode } from 'react';
+import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
 import { useArtist, useHome, useMix, useSimilarMix } from '../../data/queries';
 import { useAvailability } from '../../downloads/DownloadsProvider';
+import { heartButton } from '../../library/heart';
 import { collectionBackdrop } from '../../library/shared';
 import { emptyHomeSongs, emptyMix, emptyTopSongs, type ListEmpty } from '../../library/listEmpty';
 import { reportQueued } from '../../library/queued';
@@ -9,7 +11,9 @@ import { similarSongsSeed } from '../../library/similarSongs';
 import { songCount } from '../../library/songCount';
 import type { TrackActionOptions } from '../../library/trackActions';
 import { usePlaybackActions } from '../../playback';
+import { SystemButton } from '../Button';
 import { PageState, QueryPageState } from '../Page';
+import { colors } from '../theme';
 import { CollectionArt } from './CollectionArt';
 import { splitId } from '../../library/pageIds';
 import { artSize, ListButtons, ListEmptyMessage, TrackListPage } from './TrackListPage';
@@ -31,14 +35,20 @@ function SimilarMixSongs({ seed }: { seed: MixSeed }) {
   return <MixSongs mix={useSimilarMix(seed)} />;
 }
 
-/** A mix made for the user, read-only. */
+/** A mix made for the user, with a heart to save it to the library. */
 function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
   const loaded = mix.data;
+  const liked = useLiked('mix', loaded?.id, loaded?.liked);
+  const likeFailure = useLikeFailure('mix', loaded?.id);
+  const { setLiked } = useLibraryActions();
   const context = useMemo((): PlaybackContext | null => (loaded ? { type: 'mix', id: loaded.id, title: loaded.name } : null), [loaded]);
   if (!loaded || !context) {
     return <QueryPageState query={mix} what="this mix" />;
   }
+  const heart = heartButton(liked, loaded.name, likeFailure);
   return <SongList title={loaded.name} credit={loaded.description} tracks={loaded.tracks} context={context} empty={emptyMix}
+    extraButtons={<SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
+      onPress={() => setLiked('mix', loaded.id, !liked, loaded.name)} />}
     art={<CollectionArt artworks={loaded.artworks} size={artSize} />} backdrop={collectionBackdrop({ artworks: loaded.artworks, special: 'mix' })} />;
 }
 
@@ -60,10 +70,24 @@ function TopSongs({ artistId }: { artistId: string }) {
 function HomeSongs({ sectionId }: { sectionId: string }) {
   const home = useHome();
   const section = home.data?.sections.find((item): item is Extract<HomeSection, { kind: 'tracks' }> => item.kind === 'tracks' && item.id === sectionId);
-  const context = useMemo((): PlaybackContext | null => (section ? { type: 'other', id: section.id, title: section.title } : null), [section]);
+  const mix = section?.mix;
+  const liked = useLiked('mix', mix?.id, mix?.liked);
+  const likeFailure = useLikeFailure('mix', mix?.id);
+  const { setLiked } = useLibraryActions();
+  const context = useMemo((): PlaybackContext | null => {
+    if (!section) return null;
+    return mix ? { type: 'mix', id: mix.id, title: mix.name } : { type: 'other', id: section.id, title: section.title };
+  }, [mix, section]);
   if (!section || !context) {
     // Home no longer has the section: it says so as the phone does, with nothing to try again.
     return home.data ? <PageState title="Not available" message="Go back to browse your library." /> : <QueryPageState query={home} what="these songs" />;
+  }
+  if (mix) {
+    const heart = heartButton(liked, mix.name, likeFailure);
+    return <SongList title={mix.name} credit={mix.description} tracks={section.tracks} context={context} empty={emptyHomeSongs}
+      extraButtons={<SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
+        onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />}
+      art={<CollectionArt artworks={mix.artworks} size={artSize} />} backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
   }
   const artworks = section.tracks.slice(0, 8).map(track => track.album?.artwork);
   return <SongList title={section.title} credit="From Home" tracks={section.tracks} context={context} empty={emptyHomeSongs}
@@ -71,9 +95,9 @@ function HomeSongs({ sectionId }: { sectionId: string }) {
     backdrop={collectionBackdrop({ artworks: artworks.flatMap(artwork => artwork ? [artwork] : []), special: 'playlist' })} />;
 }
 
-function SongList({ title, credit, tracks, context, art, backdrop, empty, rowMenu }: {
+function SongList({ title, credit, tracks, context, art, backdrop, empty, rowMenu, extraButtons }: {
   title: string; credit: string; tracks: readonly TrackSummary[]; context: PlaybackContext; art: ReactElement; backdrop: Artwork | null;
-  empty: ListEmpty; rowMenu?: (index: number) => TrackActionOptions | undefined;
+  empty: ListEmpty; rowMenu?: (index: number) => TrackActionOptions | undefined; extraButtons?: ReactNode;
 }) {
   const actions = usePlaybackActions();
   const { canPlay } = useAvailability();
@@ -86,6 +110,6 @@ function SongList({ title, credit, tracks, context, art, backdrop, empty, rowMen
   };
   return <TrackListPage art={art} backdrop={backdrop} title={title} credit={credit}
     count={tracks.length ? songCount(tracks) : null}
-    buttons={tracks.length > 0 && <ListButtons title={title} songs playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} />}
+    buttons={(tracks.length > 0 || extraButtons) && <ListButtons title={title} songs={tracks.length > 0} playable={playable} play={shuffle => play(shuffle)} enqueue={enqueue} extra={extraButtons} />}
     tracks={tracks} rowMenu={rowMenu} onPlay={onPlay} empty={<ListEmptyMessage {...empty} />} />;
 }

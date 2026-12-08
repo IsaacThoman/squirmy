@@ -22,6 +22,11 @@ export function useSharingEnabled() {
   return useSetupStatus().data?.sharingEnabled ?? false
 }
 
+/** Whether the server lets users pin items in the provider cache so eviction skips them. */
+export function useCachePinsEnabled() {
+  return useSetupStatus().data?.cachePinsEnabled ?? false
+}
+
 /** Who may download original audio files to disk from the web app. Off by default. */
 export function useFileDownloads() {
   return useSetupStatus().data?.fileDownloads ?? 'off'

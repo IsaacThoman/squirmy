@@ -144,7 +144,7 @@ export async function catalogRoutes(app: FastifyInstance) {
   // The version of an album or a song that plays by default (docs/architecture.md, "Editions and versions").
   app.put('/me/versions/:type/:id', async (request): Promise<Ok> => {
     const { type, id } = PickParams.parse(request.params)
-    await setVersionPick(requireUser(request).id, type, id, VersionPickRequest.parse(request.body).versionId)
+    await setVersionPick(requireUser(request).id, type, id, VersionPickRequest.parse(request.body))
     return { ok: true }
   })
   app.delete('/me/versions/:type/:id', async (request): Promise<Ok> => {

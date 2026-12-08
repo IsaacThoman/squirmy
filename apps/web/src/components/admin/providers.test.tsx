@@ -1,4 +1,4 @@
-import type { AcquisitionJob, AcquisitionPolicy, AcquisitionProvider, LibraryRoot, ServerSettings } from '@squirmy/contracts'
+import type { AcquisitionJob, AcquisitionPolicy, AcquisitionProvider, LibraryRoot, ProviderPeerKey, ProviderServerSettings, ServerSettings } from '@squirmy/contracts'
 import { ApiError } from '@squirmy/client-core'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -15,7 +15,7 @@ const provider: AcquisitionProvider = {
   capabilities: { protocol: 1, name: 'Shelf service', coverage: 'assume_available', kinds: ['recording', 'album'], formats: ['flac'], maxConcurrent: 2 },
   lastOkAt: '2026-11-20T10:00:00.000Z', lastError: null, failingSince: null, unavailableTracks: 0,
 }
-const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
+const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, fetchDolbyAtmos: false, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
   id: id(2), providerId: id(1), providerName: 'Shelf', requestedBy: 'alex', trackId: id(3), albumId: null, title: 'Low Tide — Lune Park',
   status: 'failed', error: 'The provider failed: gone', importId: null, origin: 'library', createdAt: '2026-11-20T10:00:00.000Z', updatedAt: '2026-11-20T10:01:00.000Z', completedAt: '2026-11-20T10:01:00.000Z',
@@ -27,6 +27,24 @@ const emptyUsage = {
   lossyFiles: 0, lossyBytes: 0, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0,
 }
 
+const defaultServerSettings: ProviderServerSettings = {
+  enabled: false,
+  includeCachedFiles: true,
+  passthroughEnabled: false,
+  passthroughTimeoutSeconds: 60,
+  passthroughMaxHops: 1,
+  maxConcurrent: 4,
+  allowPrivateDelivery: false,
+  providerUrl: 'https://squirmy.deathgrips.org/api/v1/acquisition/provider',
+}
+
+const samplePeerKey: ProviderPeerKey = {
+  id: id(11),
+  name: 'Preview deployments',
+  createdAt: '2026-11-20T10:00:00.000Z',
+  lastUsedAt: null,
+}
+
 function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]> = {}) {
   const props = {
     providers: [provider], policy, usage: emptyUsage, managedRoots: [managed], jobs: [job], jobStatus: null, onJobStatusChange: vi.fn(),
@@ -34,6 +52,11 @@ function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]
     onTest: vi.fn(async () => provider), onClearMisses: vi.fn(async () => ({ cleared: 0, provider })),
     onClearCache: vi.fn(async () => ({ deletedFiles: 0, deletedBytes: 0, usage: emptyUsage })),
     onSavePolicy: vi.fn(async () => policy),
+    serverSettings: defaultServerSettings,
+    peerKeys: [] as ProviderPeerKey[],
+    onSaveServerSettings: vi.fn(async () => defaultServerSettings),
+    onCreatePeerKey: vi.fn(async ({ name }: { name: string }) => ({ ...samplePeerKey, name, secret: 'sqp_created-secret' })),
+    onDeletePeerKey: vi.fn(async () => ({ ok: true })),
     ...overrides,
   }
   renderWithApp(<ProvidersAdmin {...props} />)
@@ -74,10 +97,68 @@ describe('providers admin', () => {
     expect(screen.queryByText(/filed into the library|Fetching stops/)).not.toBeInTheDocument()
   })
 
+  it('toggles saved-music retention and cache pinning, and updates the kept description', async () => {
+    const GB = 1024 ** 3
+    const props = renderProviders({
+      policy: { ...policy, keepSavedMusic: false, cachePinsEnabled: true },
+      usage: { ...emptyUsage, cachedFiles: 10, cachedBytes: 2 * GB, pinnedFiles: 5, pinnedBytes: GB, limitBytes: 5 * GB },
+    })
+    const cache = screen.getByRole('heading', { name: 'Cache' }).closest('section')!
+    expect(within(cache).getByText('Pinned in cache, in a queue, or played in the last day')).toBeInTheDocument()
+
+    const keepSaved = screen.getByRole('switch', { name: 'Keep saved music in cache' })
+    const allowPins = screen.getByRole('switch', { name: 'Allow pinning music in cache' })
+    expect(keepSaved).not.toBeChecked()
+    expect(allowPins).toBeChecked()
+
+    await userEvent.click(keepSaved)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ keepSavedMusic: true })
+    await userEvent.click(allowPins)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ cachePinsEnabled: false })
+  })
+
   it('says when nothing is cached and there is no limit', () => {
     renderProviders()
     expect(screen.getByText('Nothing cached yet')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Clear cache…' })).not.toBeInTheDocument()
+  })
+
+  it('configures sharing this server as a provider, validates passthrough timeout, and manages peer keys', async () => {
+    const props = renderProviders({
+      serverSettings: { ...defaultServerSettings, enabled: true, passthroughEnabled: true },
+      peerKeys: [samplePeerKey],
+    })
+    expect(screen.getByLabelText('Provider address')).toHaveValue('https://squirmy.deathgrips.org/api/v1/acquisition/provider')
+
+    const timeout = screen.getByLabelText('Passthrough time limit')
+    await userEvent.clear(timeout)
+    await userEvent.type(timeout, '5{Enter}')
+    expect(timeout).toHaveAttribute('aria-invalid', 'true')
+    expect(props.onSaveServerSettings).not.toHaveBeenCalled()
+
+    await userEvent.clear(timeout)
+    await userEvent.type(timeout, '90{Enter}')
+    expect(props.onSaveServerSettings).toHaveBeenCalledWith({ passthroughTimeoutSeconds: 90 })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add peer key' }))
+    await userEvent.type(screen.getByLabelText('Name'), 'Staging')
+    await userEvent.click(screen.getByRole('button', { name: 'Create key' }))
+    expect(props.onCreatePeerKey).toHaveBeenCalledWith({ name: 'Staging' })
+    expect(await screen.findByLabelText('Peer secret')).toHaveValue('sqp_created-secret')
+    await userEvent.click(screen.getByRole('button', { name: 'Done' }))
+
+    const peerList = screen.getByRole('list', { name: 'Peer keys' })
+    await userEvent.click(within(peerList).getByRole('button', { name: 'Revoke' }))
+    const dialog = screen.getByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }))
+    expect(props.onDeletePeerKey).toHaveBeenCalledWith(samplePeerKey.id)
+  })
+
+  it('shows peer attribution on passthrough requests in the Requests list', () => {
+    renderProviders({
+      jobs: [{ ...job, requestedBy: null, requestedByPeer: 'Preview deployments' }],
+    })
+    expect(screen.getByText(/Peer: Preview deployments/)).toBeInTheDocument()
   })
 
   it('clears cached files with lossy vs everything and saved/pinned options', async () => {
@@ -135,6 +216,27 @@ describe('providers admin', () => {
     await userEvent.click(within(dialog).getByRole('switch', { name: 'Include saved and pinned files' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Clear 12 files' }))
     expect(await within(dialog).findByText('Disk busy')).toBeInTheDocument()
+  })
+
+  it('adjusts cache kept and clear descriptions when saved-music retention is off', async () => {
+    const MB = 1024 ** 2
+    const usage = {
+      cachedFiles: 10, cachedBytes: 100 * MB, pinnedFiles: 4, pinnedBytes: 40 * MB,
+      lossyFiles: 4, lossyBytes: 40 * MB, lossyPinnedFiles: 4, lossyPinnedBytes: 40 * MB, limitBytes: 0,
+    }
+    const props = renderProviders({ policy: { ...policy, keepSavedMusic: false }, usage })
+    const toggle = screen.getByRole('switch', { name: 'Keep saved music in cache' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ keepSavedMusic: true })
+
+    const cache = screen.getByRole('heading', { name: 'Cache' }).closest('section')!
+    expect(within(cache).getByText('In a queue, or played in the last day')).toBeInTheDocument()
+
+    await userEvent.click(within(cache).getByRole('button', { name: 'Clear cache…' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('switch', { name: 'Include pinned files' })).not.toBeChecked()
+    expect(within(dialog).getByText(/All 4 matching files are pinned\. Turn on “Include pinned files”/)).toBeInTheDocument()
   })
 
   it('adds a provider, checking the secret first', async () => {
@@ -233,6 +335,31 @@ describe('providers admin', () => {
     const requests = screen.getByRole('list', { name: 'Requests' })
     expect(within(requests).getByText('The provider failed: gone')).toBeInTheDocument()
     expect(within(requests).getByText('Failed')).toBeInTheDocument()
+  })
+
+  it('saves the Dolby Atmos policy', async () => {
+    const props = renderProviders()
+    const toggle = screen.getByRole('switch', { name: 'Also fetch Dolby Atmos' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    expect(props.onSavePolicy).toHaveBeenCalledWith({ fetchDolbyAtmos: true })
+  })
+
+  it('labels requests by tier and supports older job records', () => {
+    renderProviders({ jobs: [
+      job,
+      { ...job, id: id(4), tier: 'dolby_atmos' },
+      { ...job, id: id(5), tier: 'lossless' },
+      { ...job, id: id(6), tier: 'lossy' },
+      { ...job, id: id(7), tier: 'hi_res_lossless' },
+      { ...job, id: id(8), tier: null, spatial: 'dolby_atmos' },
+    ] })
+    const requests = screen.getByRole('list', { name: 'Requests' })
+    const rows = within(requests).getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent('Song · Shelf')
+    for (const [index, label] of ['Dolby Atmos', 'Lossless', 'Lossy', 'Hi-Res Lossless', 'Dolby Atmos'].entries()) {
+      expect(rows[index + 1]).toHaveTextContent(`Song · ${label} · Shelf`)
+    }
   })
 
   it('saves the delivery address, and empties it back to automatic', async () => {

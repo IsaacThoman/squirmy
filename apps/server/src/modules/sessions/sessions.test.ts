@@ -21,7 +21,6 @@ import { requestRecording } from '../acquisition/coverage.js'
 import { createSession } from '../auth/service.js'
 import { mergeRecording } from '../matching/merge.js'
 import { suggestAutoplay } from '../radio/suggest.js'
-import { stationPlayId } from './collection-plays.js'
 import { onPlayStart, sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, recordExternalPlay, replaceQueue } from './service.js'
 
@@ -1423,6 +1422,149 @@ describe('sessions', () => {
         { type: 'playback.unavailable', trackId: ids[0], kind: 'outage', reason: 'Fetching is down.' },
       ])
     })
+
+    it('keeps a newly-ready on-demand track stalled at 0 when the active device is away, and starts at 0 on reconnect', async () => {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const remote = await remoteAlbum(1)
+      const a = await device('device-a-0050')
+      const b = await device('device-b-0050')
+      await a.send({ type: 'playTracks', tracks: remote.seeds, seed: 1 })
+      await b.state(1)
+
+      // Active device disconnects while the on-demand track is still preparing.
+      a.socket.disconnect()
+      await eventually(() => b.lastDevices()?.map((item) => item.id), (value) => expect(value).toEqual(['device-b-0050']))
+      expect(timers.pending()).toBe(1)
+
+      // Track becomes ready while the active device is in its grace period.
+      clock.advance(5_000)
+      await markRecordingReady(remote.ids[0]!)
+      expect(await b.state(2)).toMatchObject({ stalled: true, positionMs: 0, current: { trackId: remote.ids[0], state: 'ready' } })
+
+      // Active device reconnects 15s later within grace: starts at 0, not 15s in.
+      clock.advance(15_000)
+      const back = await open('device-a-0050')
+      const hello = await back.hello()
+      expect(hello.snapshot.state).toMatchObject({
+        activeDeviceId: 'device-a-0050',
+        playing: true,
+        stalled: false,
+        positionMs: 0,
+        anchorAt: clock.now(),
+      })
+      await sessionsModule.stop!()
+      expect(await db.select({ msPlayed: plays.msPlayed }).from(plays).where(eq(plays.userId, user.id))).toEqual([])
+    })
+
+    it('resets an unconfirmed newly-ready track to 0 when a silently dead active device drops and reconnects', async () => {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const remote = await remoteAlbum(1)
+      const a = await device('device-a-0051')
+      const b = await device('device-b-0051')
+      await a.send({ type: 'playTracks', tracks: remote.seeds, seed: 1 })
+      await b.state(1)
+
+      // Track becomes ready while the active device's socket is silently gone (not detected for 15s).
+      await markRecordingReady(remote.ids[0]!)
+      const readyState = await b.state(2)
+      expect(readyState).toMatchObject({ stalled: false, positionMs: 0, current: { trackId: remote.ids[0], state: 'ready' } })
+
+      // 15s later heartbeat times out and the socket disconnects, never having reported `playing`.
+      clock.advance(15_000)
+      a.socket.disconnect()
+      await eventually(() => b.lastDevices()?.map((item) => item.id), (value) => expect(value).toEqual(['device-b-0051']))
+      expect(await b.state(3)).toMatchObject({ stalled: true, positionMs: 0 })
+
+      // Another 15s later (30s after ready), device reconnects within grace: starts at 0, not 30s in.
+      clock.advance(15_000)
+      const back = await open('device-a-0051')
+      const hello = await back.hello()
+      expect(hello.snapshot.state).toMatchObject({
+        activeDeviceId: 'device-a-0051',
+        playing: true,
+        stalled: false,
+        positionMs: 0,
+        anchorAt: clock.now(),
+      })
+      expect(timers.pending()).toBe(0)
+      await sessionsModule.stop!()
+      expect(await db.select({ msPlayed: plays.msPlayed }).from(plays).where(eq(plays.userId, user.id))).toEqual([])
+    })
+
+    it('resumes advancing normally across reconnect once the active device confirmed playing a newly-ready track', async () => {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const remote = await remoteAlbum(1)
+      const a = await device('device-a-0052')
+      const b = await device('device-b-0052')
+      await a.send({ type: 'playTracks', tracks: remote.seeds, seed: 1 })
+      await b.state(1)
+
+      await markRecordingReady(remote.ids[0]!)
+      const readyState = await b.state(2)
+      // Active device confirms it started playing (within drift threshold, so no syncPosition needed).
+      clock.advance(500)
+      a.socket.emit('session:report', { entryId: readyState.current!.id, status: 'playing', positionMs: 500, at: clock.now() })
+      await new Promise((resolve) => setTimeout(resolve, 30))
+
+      clock.advance(4_500)
+      a.socket.disconnect()
+      await eventually(() => b.lastDevices()?.map((item) => item.id), (value) => expect(value).toEqual(['device-b-0052']))
+      expect(await b.state(3)).toMatchObject({ stalled: true, positionMs: 5_000 })
+
+      clock.advance(3_000)
+      const back = await open('device-a-0052')
+      const hello = await back.hello()
+      expect(hello.snapshot.state).toMatchObject({
+        activeDeviceId: 'device-a-0052',
+        playing: true,
+        stalled: false,
+        positionMs: 8_000,
+        anchorAt: clock.now(),
+      })
+      expect(timers.pending()).toBe(0)
+    })
+
+    it('stalls at 0 when recheck marks a preparing entry ready while the active device is not connected', async () => {
+      const timers = manualTimers()
+      const clock = stoppedClock()
+      const remote = await remoteAlbum(1)
+      const a = await device('device-a-0053')
+      await a.send({ type: 'playTracks', tracks: remote.seeds, seed: 1 })
+      await a.state(1)
+
+      // Server restarts; file lands while the server was down and the active device is still away.
+      await sessionsModule.stop!()
+      a.socket.disconnect()
+      const root = await createLibraryRoot()
+      await db.insert(mediaFiles).values({ id: newId(), rootId: root.id, relPath: 'recheck-ready.flac', size: 1, mtime: new Date(), container: 'flac', codec: 'flac', durationMs: 180_000, recordingId: remote.ids[0]! })
+
+      // Another device loads the session first, triggering recheck while active device a is away.
+      const b = await device('device-b-0053')
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        activeDeviceId: 'device-a-0053',
+        playing: true,
+        stalled: true,
+        positionMs: 0,
+        current: { trackId: remote.ids[0], state: 'ready' },
+      })
+      expect(timers.pending()).toBe(1)
+
+      // Active device reconnects 12s later: starts at 0, not 12s in.
+      clock.advance(12_000)
+      const back = await open('device-a-0053')
+      const hello = await back.hello()
+      expect(hello.snapshot.state).toMatchObject({
+        activeDeviceId: 'device-a-0053',
+        playing: true,
+        stalled: false,
+        positionMs: 0,
+        anchorAt: clock.now(),
+      })
+      void b
+    })
   })
 
   it('follows a recording merged while its entry was preparing, taking its id and length', async () => {
@@ -1699,16 +1841,13 @@ describe('sessions', () => {
     clock.advance(60_000)
     for (const command of [{ type: 'pause' }, { type: 'play' }, { type: 'next' }, { type: 'previous' }] as const) await a.send(command)
     // Nor are songs started from Search, a song row on Home or the history, whatever album they are on.
-    for (const type of ['search', 'other', 'radio', 'history', 'mix'] as const) await a.send(playFrom({ type, id: null, title: type }, 0))
+    for (const type of ['search', 'other', 'history', 'mix'] as const) await a.send(playFrom({ type, id: null, title: type }, 0))
     await a.send(playFrom({ type: 'other', id: 'most-played', title: 'Most played' }, 0))
     // A context naming no place, or one that does not exist, records nothing either.
     await a.send(playFrom({ type: 'album', id: null, title: 'Album' }))
     await a.send(playFrom({ type: 'album', id: newId(), title: 'Gone' }))
-    await a.send(playFrom({ type: 'radio', id: `artist:${newId()}`, title: 'Gone' }))
-    await a.send(playFrom({ type: 'radio', id: 'preset:unknown', title: 'Unknown' }))
 
-    // Play and Shuffle on an artist, a playlist, Liked Songs and a mix each count, and so do
-    // radios of an artist and a song, and a station.
+    // Play and Shuffle on an artist, a playlist, Liked Songs and a mix each count.
     const playlistId = newId()
     const mixId = newId()
     const played: PlaybackContext[] = [
@@ -1716,9 +1855,6 @@ describe('sessions', () => {
       { type: 'playlist', id: playlistId, title: 'Mix' },
       { type: 'liked', id: null, title: 'Liked Songs' },
       { type: 'mix', id: mixId, title: 'Mix 1' },
-      { type: 'radio', id: `artist:${album.artist.id}`, title: 'Radio' },
-      { type: 'radio', id: `track:${album.tracks[0]!.recordingId}`, title: null },
-      { type: 'radio', id: 'preset:mood:focus', title: 'Focus' },
     ]
     for (const context of played) {
       clock.advance(1000)
@@ -1731,21 +1867,18 @@ describe('sessions', () => {
       { type: 'playlist', id: playlistId, at: new Date(start + 2000) },
       { type: 'liked', id: '00000000-0000-0000-0000-000000000000', at: new Date(start + 3000) },
       { type: 'mix', id: mixId, at: new Date(start + 4000) },
-      { type: 'artist-radio', id: album.artist.id, at: new Date(start + 5000) },
-      { type: 'track-radio', id: album.tracks[0]!.recordingId, at: new Date(start + 6000) },
-      { type: 'station', id: stationPlayId('preset:mood:focus'), at: new Date(start + 7000) },
     ]))
-    await eventually(itemsInvalidations, (count) => expect(count).toBe(8))
+    await eventually(itemsInvalidations, (count) => expect(count).toBe(5))
 
     // Starting the latest played again moves nothing, so no list is fetched again.
     clock.advance(1000)
-    await a.send(playFrom({ type: 'radio', id: 'preset:mood:focus', title: 'Focus' }, 0))
+    await a.send(playFrom({ type: 'mix', id: mixId, title: 'Mix 1' }, 0))
     await eventually(playedRows, (rows) => expect(rows.at(-1)?.at).toEqual(new Date(clock.now())))
     // The album played again comes to the front.
     clock.advance(1000)
     await a.send(playFrom({ type: 'album', id: album.albumId, title: album.title }))
     await eventually(playedRows, (rows) => expect(rows.at(-1)).toEqual({ type: 'album', id: album.albumId, at: new Date(clock.now()) }))
-    await eventually(itemsInvalidations, (count) => expect(count).toBe(9))
+    await eventually(itemsInvalidations, (count) => expect(count).toBe(6))
   })
 
   it('re-anchors on engine reports that drift or stall, and ignores the rest', async () => {

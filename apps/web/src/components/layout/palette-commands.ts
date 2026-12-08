@@ -1,6 +1,6 @@
 import { listedDevices, sleepTimerChoices } from '@squirmy/client-core'
 import {
-  AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Radio, Repeat,
+  AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Repeat,
   Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Volume2, VolumeX, Maximize2,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
@@ -61,7 +61,6 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
         shortcut: 'L',
         run: () => void library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked),
       },
-      { id: 'radio', label: `Start radio from “${track.title}”`, icon: Radio, keywords: ['station', 'similar'], run: () => controls.startRadio({ type: 'track', id: track.id }) },
       { id: 'similar-track', label: `Similar to “${track.title}”`, icon: AudioWaveform, keywords: similarKeywords, disabled: !isPlayable(track, viewer), run: () => void navigate(`/similar/track/${track.id}`) },
       ...(library.sharingEnabled ? [{ id: 'share', label: `Share “${track.title}”…`, icon: Share2, keywords: ['public link', 'send'], run: () => library.share({ kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title }) }] : []),
       ...(album ? [
@@ -97,5 +96,5 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   return rights.transport ? commands : commands.filter(command => !hostOnlyCommands.test(command.id))
 }
 
-/** The commands only a jam's host may run: playback, its modes, radio, the sleep timer and clearing the queue. */
-const hostOnlyCommands = /^(play-pause|next|previous|shuffle|repeat|autoplay|radio|clear-queue|sleep:.*)$/
+/** The commands only a jam's host may run: playback, its modes, the sleep timer and clearing the queue. */
+const hostOnlyCommands = /^(play-pause|next|previous|shuffle|repeat|autoplay|clear-queue|sleep:.*)$/

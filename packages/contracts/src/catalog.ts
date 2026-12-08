@@ -175,18 +175,23 @@ export const AlbumDisc = z.object({
 })
 export type AlbumDisc = z.infer<typeof AlbumDisc>
 
+/** Spatial audio format of a file or acquisition offer. */
+export const SpatialAudio = z.enum(['dolby_atmos'])
+export type SpatialAudio = z.infer<typeof SpatialAudio>
+
 /**
  * How good a held copy is, where music apps draw the line: `hi_res_lossless` is lossless
- * above 48 kHz or 16 bits, `lossless` any other lossless file, `lossy` the rest.
+ * above 48 kHz or 16 bits, `lossless` any other lossless file, `dolby_atmos` a multichannel
+ * Dolby Digital Plus (E-AC-3) copy, and `lossy` the rest.
  */
-export const AudioTier = z.enum(['hi_res_lossless', 'lossless', 'lossy'])
+export const AudioTier = z.enum(['hi_res_lossless', 'lossless', 'dolby_atmos', 'lossy'])
 export type AudioTier = z.infer<typeof AudioTier>
 
 /**
  * A version's id: an edition (release) and a tier, `<release id>:<tier>`. Opaque to
  * clients, which only send it back.
  */
-export const VersionId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(hi_res_lossless|lossless|lossy)$/)
+export const VersionId = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:(hi_res_lossless|lossless|dolby_atmos|lossy)$/)
 export type VersionId = z.infer<typeof VersionId>
 
 /** The files of a version: their tier, the most common codec, sample rate and bit depth, and the mean bitrate. */
@@ -260,8 +265,15 @@ export type TrackVersionsQuery = z.infer<typeof TrackVersionsQuery>
 export const VersionPickType = z.enum(['album', 'track'])
 export type VersionPickType = z.infer<typeof VersionPickType>
 
-/** `PUT /me/versions/:type/:id`. `DELETE` goes back to Automatic. */
-export const VersionPickRequest = z.object({ versionId: VersionId })
+/**
+ * `PUT /me/versions/:type/:id`. Names a held version (`versionId`) or, for an album with an
+ * active acquisition provider, a quality `tier` directly so missing tracks are fetched in it
+ * when played. `DELETE` goes back to Automatic.
+ */
+export const VersionPickRequest = z.union([
+  z.object({ versionId: VersionId }),
+  z.object({ tier: AudioTier }),
+])
 export type VersionPickRequest = z.infer<typeof VersionPickRequest>
 
 /**
@@ -327,6 +339,18 @@ export const AlbumDetail = AlbumSummary.extend({
    * edition is listed and each song plays from its best copy.
    */
   versionId: VersionId.nullable(),
+  /**
+   * True when the viewer may trigger acquisition, the album does not already hold a complete
+   * Dolby Atmos version, and an enabled acquisition provider can supply Dolby Atmos for it.
+   * Absent or false otherwise.
+   */
+  dolbyAtmosAvailable: z.boolean().optional(),
+  /**
+   * True when the viewer may trigger acquisition and at least one enabled provider can be
+   * queried for additional formats of this album (`GET /albums/:id/acquire/formats`).
+   * Absent or false otherwise.
+   */
+  canAcquireFormats: z.boolean().optional(),
 })
 export type AlbumDetail = z.infer<typeof AlbumDetail>
 
@@ -401,11 +425,6 @@ export const ArtistDetail = ArtistSummary.extend({
    */
   ownedReleaseCount: z.number().int().nonnegative(),
   similar: z.array(ArtistSummary),
-  /**
-   * Whether `POST /radio/artist/:id` starts a radio for the viewer: something of the artist
-   * plays for them (for a requester, fetched on demand included).
-   */
-  radio: z.boolean(),
   /**
    * As on `AlbumDetail`, for an artist the server had never filled in: the profile and
    * discography are still being fetched. The page shows what is known (a provider's

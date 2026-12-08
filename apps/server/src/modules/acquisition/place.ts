@@ -63,6 +63,7 @@ import { resolveMerged as resolveMergedIn } from '../matching/merge.js'
 import { editionFreeKey, textArray } from '../search/keys.js'
 import type { JobRow } from './jobs.js'
 import { announceAvailability } from './resolve.js'
+import { requestedTier, type TierRequest } from './tiers.js'
 import { asDelivered, deliveredFiles, mergeDelivered, sameRecording, type Recording } from './verify.js'
 
 const timing = {
@@ -93,7 +94,7 @@ export type PlaceOutcome = {
   deferred: string[]
 }
 
-type Job = Pick<JobRow, 'recordingIds' | 'albumId' | 'importId'>
+type Job = Pick<JobRow, 'recordingIds' | 'albumId' | 'importId'> & TierRequest
 type Row = Awaited<ReturnType<typeof deliveredFiles>>[number]
 
 function report(error: unknown) {
@@ -340,7 +341,7 @@ export async function placeDelivery(job: Job, options: PlaceOptions = {}): Promi
   if (!job.importId) return outcome
   const [delivery] = await db.select({ stats: imports.stats }).from(imports).where(eq(imports.id, job.importId))
   if (options.early && (delivery?.stats?.audioFiles ?? 0) !== 1) return outcome
-  const delivered = await deliveredFiles(job.importId, options.early ?? false)
+  const delivered = await deliveredFiles(job.importId, options.early ?? false, requestedTier(job))
   const open = delivered.filter(({ file }) => !file.matchLocked && !options.seen?.has(file.id)
     // The matcher's own confident answer stands, and so does a placement unless asked to look again.
     && (file.matchSource === 'request' ? options.again === true && file.matchStatus === 'matched' : file.matchStatus !== 'matched'))
@@ -411,7 +412,7 @@ export async function placeDelivery(job: Job, options: PlaceOptions = {}): Promi
         }
         if (holding.length === 0) return null
         const extraFileIds = albumId === home ? extras.filter((id) => now.some((row) => row.id === id && mine(row) && row.matchSource !== 'request')) : []
-        return placeFiles(tx, { albumId, files: holding, extraFileIds, redirect: options.redirect, sameAlbumIds: replaced.get(albumId) })
+        return placeFiles(tx, { albumId, files: holding, extraFileIds, redirect: options.redirect ?? true, sameAlbumIds: replaced.get(albumId) })
       })
       if (!result) continue
       outcome.placed.push(...result.changedFileIds)

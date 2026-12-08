@@ -88,16 +88,24 @@ export const SliderBar: ComponentType<SliderBarProps> | null = (globalThis as Ex
   : null;
 
 type SystemVolumeModule = {
-  /** The phone's output volume, 0 to 1. */
+  /** This device's output volume, 0 to 1. */
   getVolume(): number;
+  /**
+   * Whether the current audio route exposes controllable system output volume. Always true on
+   * iOS; on Apple TV, true for HomePod, AirPlay and Bluetooth outputs and false for fixed-level
+   * HDMI outputs (where Squirmy falls back to engine gain).
+   */
+  isAvailable(): boolean;
   /** Moves the output volume; the system shows its volume indicator. */
   setVolume(volume: number): Promise<void>;
   addListener(event: 'onVolumeChange', listener: (change: { volume: number }) => void): EventSubscription;
+  addListener(event: 'onAvailabilityChange', listener: (change: { available: boolean }) => void): EventSubscription;
 };
 
 /**
- * The phone's own output volume, which the side buttons and Control Center change. iOS only;
- * `null` elsewhere, the TV included.
+ * This device's own output volume: the phone's side buttons and Control Center on iOS, and
+ * controllable system outputs (HomePod, AirPlay, Bluetooth) on Apple TV. `null` on Android
+ * and without native modules.
  */
 export const SystemVolume = requireOptionalNativeModule<SystemVolumeModule>('SquirmySystemVolume');
 
@@ -139,3 +147,74 @@ export type ScrubberTimesProps = ViewProps & {
 export const ScrubberTimes: ComponentType<ScrubberTimesProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyScrubberTimes')
   ? requireNativeView<ScrubberTimesProps>('SquirmyScrubberTimes')
   : null;
+
+export type WavyBarProps = ViewProps & {
+  /** From 0 to 1, without a clock. */
+  value?: number;
+  /** From 0 to 1, shown in place of the clock while set; below 0 for none. Given from the UI thread while a finger holds the bar. */
+  held?: number;
+  /** While a finger drags: the handle grows. */
+  active?: boolean;
+  /** The song plays: the part played waves. */
+  playing?: boolean;
+  /** Draws the handle, the gap around it and the stop dot (the default); without, a plain line. */
+  handle?: boolean;
+  /** The line's thickness in dp; 4 by default. */
+  thickness?: number;
+  /** The playback clock: the bar moves with it by itself. */
+  clock?: PlaybackClock;
+  /** False while nothing can see the bar: it holds still. Defaults to true. */
+  running?: boolean;
+  /** The part played, the handle and the stop dot. */
+  tint?: string;
+  /** The track still to come. */
+  trackTint?: string;
+};
+
+/**
+ * Android's Now Playing scrubber: Material 3 Expressive's wavy progress with a handle, keeping
+ * time with `clock` natively. It only draws: the view around it takes touches and owns
+ * accessibility. Android only; `null` elsewhere.
+ */
+export const WavyBar: ComponentType<WavyBarProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyWavyBar')
+  ? requireNativeView<WavyBarProps>('SquirmyWavyBar')
+  : null;
+
+export type BackGestureEvent = { nativeEvent: { progress: number; edge: number } };
+
+export type PredictiveBackProps = ViewProps & {
+  /** Takes the back gesture ahead of the app's own back handling while true. */
+  enabled: boolean;
+  onBackStart?: (event: BackGestureEvent) => void;
+  /** As the finger moves: `progress` 0 to 1, `edge` 0 for a swipe from the left edge, 1 from the right. Android 14+. */
+  onBackProgress?: (event: BackGestureEvent) => void;
+  onBackCancel?: () => void;
+  onBackInvoke?: () => void;
+};
+
+/** The system back gesture as a whole (Android only; `null` elsewhere). */
+export const SystemBackModule = requireOptionalNativeModule<{
+  /**
+   * Whether React Native's back handling (`BackHandler`, React Navigation) takes back. Off where
+   * back would only leave the app, so Android shows its back-to-home preview. On by default.
+   */
+  setAppTakesBack(takes: boolean): Promise<void>;
+}>('SquirmyPredictiveBack');
+
+/** The system back gesture, followed as it moves (predictive back). Android only; `null` elsewhere. */
+export const PredictiveBack: ComponentType<PredictiveBackProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyPredictiveBack')
+  ? requireNativeView<PredictiveBackProps>('SquirmyPredictiveBack')
+  : null;
+
+type OutputSwitcherModule = {
+  /** Whether this Android has the system's output switcher (14 and later). */
+  isAvailable(): boolean;
+  /** Shows it; resolves false when it could not. */
+  show(): Promise<boolean>;
+};
+
+/**
+ * Android's own output switcher: where this phone's sound plays (speaker, Bluetooth, cast), as
+ * iOS's AirPlay picker (`showRoutePicker`). `null` elsewhere and without native modules.
+ */
+export const OutputSwitcher = requireOptionalNativeModule<OutputSwitcherModule>('SquirmyOutputSwitcher');

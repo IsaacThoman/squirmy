@@ -81,7 +81,7 @@ export function recentItems(home: HomeResponse | undefined): RecentItem[] {
   return section.items.flatMap((item): RecentItem[] => {
     const collection = homeItemCollection(item, link);
     if (!collection || collection.kind === 'recent') return [];
-    const id = collection.kind === 'liked' || collection.kind === 'radio' ? collection.key : `${collection.kind}:${collection.key}`;
+    const id = collection.kind === 'liked' ? collection.key : `${collection.kind}:${collection.key}`;
     return [{
       id, kind: collection.kind, title: collection.title, subtitle: collection.subtitle,
       link: String(collection.href), art: collection.artwork ?? collection.artworks?.[0],

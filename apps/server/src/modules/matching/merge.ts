@@ -38,13 +38,15 @@ export async function resolveMerged(tx: Executor, table: Mergeable, id: string):
  * Where the user has both, the older row wins: its values are copied onto the surviving
  * row, and the loser's row is deleted.
  */
-async function moveUserRows(tx: Transaction, table: 'likes' | 'ratings' | 'wants', type: EntityType, from: string, into: string) {
+async function moveUserRows(tx: Transaction, table: 'likes' | 'ratings' | 'wants' | 'cache_pins', type: EntityType, from: string, into: string) {
   const age = table === 'ratings' ? sql.raw('updated_at') : sql.raw('created_at')
   const copy: SQL = table === 'likes'
     ? sql`created_at = f.created_at, imported_heart = f.imported_heart`
     : table === 'ratings'
       ? sql`rating = f.rating, updated_at = f.updated_at`
-      : sql`created_at = f.created_at, fulfilled_at = f.fulfilled_at`
+      : table === 'wants'
+        ? sql`created_at = f.created_at, fulfilled_at = f.fulfilled_at`
+        : sql`created_at = f.created_at`
   const name = sql.raw(table)
   await tx.execute(sql`
     update ${name} t set ${copy} from ${name} f
@@ -57,8 +59,8 @@ async function moveUserRows(tx: Transaction, table: 'likes' | 'ratings' | 'wants
   await tx.execute(sql`update ${name} set entity_id = ${into} where entity_type = ${type} and entity_id = ${from}`)
 }
 
-/** Re-points plays of the collection or radio seed (`collection_plays`); where the user played both, the later play is kept. */
-async function moveCollectionPlays(tx: Transaction, type: 'album' | 'artist' | 'artist-radio' | 'track-radio', from: string, into: string) {
+/** Re-points plays of the collection (`collection_plays`); where the user played both, the later play is kept. */
+async function moveCollectionPlays(tx: Transaction, type: 'album' | 'artist', from: string, into: string) {
   await tx.execute(sql`
     update collection_plays t set played_at = f.played_at from collection_plays f
     where f.entity_type = ${type} and f.entity_id = ${from}
@@ -168,10 +170,9 @@ export async function mergeRecording(fromId: string, intoId: string, executor: E
       on conflict do nothing`)
     await tx.delete(recordingWorks).where(eq(recordingWorks.recordingId, fromId))
     await moveExternalIds(tx, 'recording', fromId, into)
-    for (const table of ['likes', 'ratings', 'wants'] as const) await moveUserRows(tx, table, 'recording', fromId, into)
+    for (const table of ['likes', 'ratings', 'wants', 'cache_pins'] as const) await moveUserRows(tx, table, 'recording', fromId, into)
     await moveVersionPicks(tx, 'recording', fromId, into)
     await moveBlocks(tx, 'track', fromId, into)
-    await moveCollectionPlays(tx, 'track-radio', fromId, into)
     await tx.execute(sql`
       insert into scrobble_hearts (user_id, connection, recording_id, remote_at, exported_heart_at, exported_at)
       select user_id, connection, ${into}, remote_at, exported_heart_at, exported_at
@@ -213,7 +214,7 @@ export async function mergeAlbum(fromId: string, intoId: string, executor: Execu
       update ${albumArtists} set album_id = ${into} where album_id = ${fromId}
         and not exists (select 1 from ${albumArtists} a where a.album_id = ${into})`)
     await moveExternalIds(tx, 'album', fromId, into)
-    for (const table of ['likes', 'ratings', 'wants'] as const) await moveUserRows(tx, table, 'album', fromId, into)
+    for (const table of ['likes', 'ratings', 'wants', 'cache_pins'] as const) await moveUserRows(tx, table, 'album', fromId, into)
     await moveCollectionPlays(tx, 'album', fromId, into)
     await moveLibraryPins(tx, 'album', fromId, into)
     await moveVersionPicks(tx, 'album', fromId, into)
@@ -251,7 +252,6 @@ export async function mergeArtist(fromId: string, intoId: string, executor: Exec
     await moveExternalIds(tx, 'artist', fromId, into)
     for (const table of ['likes', 'ratings'] as const) await moveUserRows(tx, table, 'artist', fromId, into)
     await moveCollectionPlays(tx, 'artist', fromId, into)
-    await moveCollectionPlays(tx, 'artist-radio', fromId, into)
     await moveLibraryPins(tx, 'artist', fromId, into)
     await moveBlocks(tx, 'artist', fromId, into)
     await tx.execute(sql`

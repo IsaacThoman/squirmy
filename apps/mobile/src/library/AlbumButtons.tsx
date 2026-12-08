@@ -11,7 +11,7 @@ import { useBrowseBackLabel } from './links';
  * in force; `subtitle` tells it from the others, on lines of its own. `id` keys it, since two
  * choices can share a title (one edition in two qualities).
  */
-export type NavChoice = { id: string; title: string; subtitle?: string; checked: boolean; onPress: () => void };
+export type NavChoice = { id: string; title: string; subtitle?: string; checked?: boolean; onPress: () => void };
 
 export type AlbumNavProps = {
   icon: string;
@@ -28,6 +28,11 @@ export type AlbumNavProps = {
   progress?: number;
   /** What the button did failed (the server refused it, or a download did): its icon takes the error color. */
   failed?: boolean;
+  /**
+   * What the button is, where a platform places it apart from the others: Android moves
+   * reordering, sharing and the audio format into the page's ⋮ menu (`PageChrome.tsx`).
+   */
+  role?: 'reorder' | 'share' | 'versions';
 };
 
 /** The buttons under a collection's title. The first is the prominent one. */

@@ -1,12 +1,10 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import type { DownloadTarget } from '@/lib/offline-downloads'
-import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary, RadioSummary, StationSummary } from '@squirmy/contracts'
-import { BookmarkCheck, BookmarkPlus, Disc3, MicVocal, MoreHorizontal, Pin, PinOff, Play, Radio } from 'lucide-react'
-import { useContext, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router'
+import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary } from '@squirmy/contracts'
+import { BookmarkCheck, BookmarkPlus, MoreHorizontal, Pin, PinOff, Play } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Link } from 'react-router'
 import { usePrefetch, type PrefetchHandlers } from '@/api/prefetch'
-import { Spinner } from '@/components/ui/feedback'
-import { RadioPendingContext, usePlayerControls } from '@/player/player-context'
 import { IconButton } from '@/components/ui/icon-button'
 import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -18,7 +16,7 @@ import { useAlbumMenu } from '@/player/use-album-menu'
 import { usePlaylistMenu } from '@/player/use-playlist-menu'
 import { endTrackDrag, startCollectionDrag, type CollectionDrag } from '@/lib/drag'
 import { useResultMenus } from './result-menus'
-import { LikedCover, MixCover, PlaylistCover, RadioCover, SmartMark } from './CollectionArt'
+import { LikedCover, MixCover, PlaylistCover, SmartMark } from './CollectionArt'
 import { mixSlot } from './mix-menu'
 import { Cover } from './Cover'
 
@@ -301,8 +299,8 @@ export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSumm
   )
 }
 
-/** A mix made for the user (Home's Made for you): its cover, name and leading artists. */
-export function MixCard({ mix, onPlay, menu }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu }) {
+/** A mix made for the user (Home's Made for you, or saved in Library): its cover, name and leading artists. */
+export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
   return (
     <Card
       to={`/mix/${mix.id}`}
@@ -310,64 +308,27 @@ export function MixCard({ mix, onPlay, menu }: { mix: MixSummary; onPlay?: () =>
       subtitle={mix.description}
       art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
       onPlay={mix.trackCount ? onPlay : undefined}
+      pin={pin}
       menu={menu}
       drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
     />
   )
 }
 
-/**
- * A radio the user played, started again from its play button. It opens the artist it
- * started from, or the album of its song. Its right-click menu starts it or goes there; it
- * has no queue entries and is not dragged, as its songs are only picked once it starts.
- */
-export function RadioCard({ radio, onPlay }: { radio: RadioSummary; onPlay: () => void }) {
-  const navigate = useNavigate()
-  const round = radio.seed === 'artist'
-  const to = radio.seed === 'artist' ? `/artist/${radio.id}` : radio.albumId ? `/album/${radio.albumId}` : '/'
-  const goTo: MenuEntry[] = radio.seed === 'artist'
-    ? [{ label: 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(to) }]
-    : radio.albumId ? [{ label: 'Go to album', icon: <Disc3 />, onSelect: () => navigate(to) }] : []
-  const menu: CardMenu = { entries: [{ label: 'Start radio', icon: <Radio />, onSelect: onPlay }, ...(goTo.length ? [{ kind: 'separator' as const }, ...goTo] : [])] }
+/** A mix as a row, for the Library's list layout. */
+export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; className?: string; pin?: CardPin }) {
+  const subtitle = ['Mix', mix.description].filter(Boolean).join(' · ')
   return (
-    <Card
-      to={to}
-      title={`${radio.title} Radio`}
-      subtitle={radio.subtitle ? `Radio · ${radio.subtitle}` : 'Radio'}
-      round={round}
-      art={<RadioCover artwork={radio.artwork} round={round} />}
-      onPlay={onPlay}
+    <CollectionRow
+      to={`/mix/${mix.id}`}
+      title={mix.name}
+      subtitle={subtitle}
+      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} className={className} />}
+      onPlay={mix.trackCount ? onPlay : undefined}
       menu={menu}
-      contextOnly
+      pin={pin}
+      drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
     />
-  )
-}
-
-/** A station's card starts playback from anywhere on the tile. */
-export function StationCard({ station }: { station: StationSummary }) {
-  const controls = usePlayerControls()
-  const pending = useContext(RadioPendingContext)
-  const starting = pending?.type === 'preset' && pending.id === station.id
-  return (
-    <button
-      type="button"
-      aria-label={`Play ${station.title} station`}
-      aria-busy={starting || undefined}
-      aria-disabled={Boolean(pending) || undefined}
-      onClick={() => {
-        if (!pending) controls.startRadio({ type: 'preset', id: station.id, preset: { ...station.preset, startTrackId: station.startTrackId } })
-      }}
-      className="group/card flex w-full min-w-0 flex-col rounded-cover text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-background"
-    >
-      <div className="relative w-full">
-        <RadioCover artwork={station.artwork} />
-        <span aria-hidden className={cn(overArt, 'bg-primary text-primary-foreground', !starting && 'opacity-0 group-hover/card:opacity-100 group-focus-visible/card:opacity-100')}>
-          {starting ? <Spinner label={null} className="text-current" /> : <Play className="size-5 fill-current" />}
-        </span>
-      </div>
-      <span className="mt-2 w-full truncate text-sm font-medium">{station.title}</span>
-      <span className="w-full truncate text-xs text-muted-foreground">{starting ? 'Starting…' : 'Station'}</span>
-    </button>
   )
 }
 

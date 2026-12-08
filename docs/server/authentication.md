@@ -98,7 +98,7 @@ On iOS 16 or later, a build linked to your server’s domain can register and us
 2. In the Expo iOS configuration in `apps/mobile/app.json`, set `ios.associatedDomains` to include `webcredentials:music.example.com`. Use your server's host without a scheme, port, or path. Generate and sign the iOS project.
 3. Serve `https://music.example.com/.well-known/apple-app-site-association` as JSON over HTTPS. Use the application identifier from your signed build, for example `{"webcredentials":{"apps":["TEAMID.com.example.squirmy"]}}`. Configure your reverse proxy to serve this file. [Apple’s Associated Domains guide](https://developer.apple.com/documentation/xcode/supporting-associated-domains) covers delivery and debugging.
 
-Standard builds ship without a server-specific Associated Domains entry. On your associated build, go to **Account → Settings → Passkeys** to add, rename, or remove a passkey. **Sign in with Passkey** asks iOS for a passkey for that server. Apple TV and Android use their existing sign-in methods.
+Standard builds ship without a server-specific Associated Domains entry. On your associated build, go to **Account → Settings → Passkeys** to add, rename, or remove a passkey. **Sign in with Passkey** asks iOS for a passkey for that server. Apple TV and Android use their existing sign-in methods; on Android, **Account → Settings → Passkeys** lists your passkeys to rename or remove, and **Add a passkey in your browser** opens the web app's security settings.
 
 ### Limits
 

@@ -11,7 +11,6 @@ export type CachedQuery = { queryKey: readonly unknown[]; data: unknown };
 export type KeptDownloads = {
   tracks: readonly TrackSummary[];
   albums: readonly Omit<AlbumDetail, 'discs'>[];
-  artists?: readonly ArtistSummary[];
   playlists: readonly PlaylistSummary[];
 };
 
@@ -43,7 +42,7 @@ function albumOf({ discs: _discs, versions: _versions, ...album }: AlbumDetail):
 export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDownloads, scope: 'all' | 'library'): LocalLibrary {
   const tracks: TrackSummary[] = [...downloads.tracks];
   const albums: AlbumSummary[] = [...downloads.albums];
-  const artists: ArtistSummary[] = [...downloads.artists ?? []];
+  const artists: ArtistSummary[] = [];
   const playlists: PlaylistSummary[] = [...downloads.playlists];
   // What the Library itself lists counts as in it whatever the item says.
   const listed = { albums: new Set<string>(), artists: new Set<string>() };
@@ -92,13 +91,12 @@ export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDow
   if (scope === 'all') return { tracks, albums, artists, playlists };
   const kept = new Set(downloads.tracks.map(track => track.id));
   const keptAlbums = new Set(downloads.albums.map(album => album.id));
-  const keptArtists = new Set(downloads.artists?.map(artist => artist.id));
   return {
     tracks: tracks.filter(track => kept.has(track.id) || track.inLibrary),
     albums: albums.filter(album => keptAlbums.has(album.id) || listed.albums.has(album.id) || album.liked === true
       // An album page says whether the album is in the library.
       || (album as Partial<Pick<AlbumDetail, 'library'>>).library != null),
-    artists: artists.filter(artist => keptArtists.has(artist.id) || listed.artists.has(artist.id) || artist.inLibrary),
+    artists: artists.filter(artist => listed.artists.has(artist.id) || artist.inLibrary),
     playlists,
   };
 }

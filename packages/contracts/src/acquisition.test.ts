@@ -9,6 +9,8 @@ describe('acquisition patches', () => {
     expect(UpdateAcquisitionProviderRequest.parse({ enabled: false })).toEqual({ enabled: false })
     expect(UpdateAcquisitionProviderRequest.parse({})).toEqual({})
     expect(UpdateAcquisitionPolicy.parse({ timeoutSeconds: 60 })).toEqual({ timeoutSeconds: 60 })
+    expect(UpdateAcquisitionPolicy.parse({ keepSavedMusic: false })).toEqual({ keepSavedMusic: false })
+    expect(AcquisitionPolicy.parse({}).keepSavedMusic).toBe(true)
   })
 
   it('can change everything a provider or the policy stores', () => {
@@ -58,6 +60,16 @@ describe('the streaming model fields', () => {
     expect(() => ClearAcquisitionCacheRequest.parse({ scope: 'flac' })).toThrow()
     expect(ClearAcquisitionCacheResponse.parse({ deletedFiles: 3, deletedBytes: 18_000_000, usage })).toEqual({
       deletedFiles: 3, deletedBytes: 18_000_000, usage,
+    })
+  })
+
+  it('defaults policy retention flags to keeping saved music with explicit cache pins off', () => {
+    const parsed = AcquisitionPolicy.parse({})
+    expect(parsed.keepSavedMusic).toBe(true)
+    expect(parsed.cachePinsEnabled).toBe(false)
+    expect(UpdateAcquisitionPolicy.parse({ keepSavedMusic: false, cachePinsEnabled: true })).toEqual({
+      keepSavedMusic: false,
+      cachePinsEnabled: true,
     })
   })
 })

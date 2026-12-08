@@ -42,16 +42,19 @@
  * the linking itself, are in place.ts.
  */
 import path from 'node:path'
+import type { AudioTier } from '@squirmy/contracts'
 import { and, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { db } from '../../database/client.js'
 import { libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
 import { resolveMerged } from '../catalog/redirects.js'
+import { tierMatchesFile } from '../catalog/versions.js'
 import { incomingFolder } from '../imports/service.js'
 import { lockCatalog } from '../library/cleanup.js'
 import { mergeRecording, resolveMerged as resolveMergedIn } from '../matching/merge.js'
 import { editionFreeKey } from '../search/keys.js'
+import { requestedTier, type TierRequest } from './tiers.js'
 import { acoustid } from '../metadata/index.js'
 import { ownedRecordings } from './catalog.js'
 import type { JobRow } from './jobs.js'
@@ -143,14 +146,14 @@ export async function mergeDelivered(requested: Recording, delivered: Recording,
  * import, or still in its `_Incoming` folder (the import marks its rows only every so
  * often). `early` keeps only files that are hashed and have no copy in the library.
  */
-export function deliveredFiles(importId: string, early: boolean) {
+export function deliveredFiles(importId: string, early: boolean, targetTier?: AudioTier | null) {
   const ofImport = or(eq(mediaFiles.importId, importId), sql`exists (
     select 1 from imports i where i.id = ${importId} and i.target_root_id = ${mediaFiles.rootId}
       and starts_with(${mediaFiles.relPath}, ${`${incomingFolder(importId)}/`}))`)
   const usable = early ? and(gte(mediaFiles.probeStage, 2), isNull(mediaFiles.probeError), sql`not exists (
     select 1 from media_files other where other.audio_hash = ${mediaFiles.audioHash} and other.id <> ${mediaFiles.id} and other.missing_since is null)`) : undefined
   return db.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles).innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
-    .where(and(ofImport, isNull(mediaFiles.missingSince), isNotNull(mediaFiles.recordingId), usable))
+    .where(and(ofImport, isNull(mediaFiles.missingSince), isNotNull(mediaFiles.recordingId), usable, targetTier ? tierMatchesFile('media_files', targetTier) : undefined))
     .orderBy(mediaFiles.relPath)
 }
 
@@ -169,12 +172,14 @@ export function asDelivered(row: { file: typeof mediaFiles.$inferSelect; rootPat
  * With `early`, only files usable now count, as the module comment describes. `copies` are
  * the library files the import kept instead of delivered duplicates of them.
  */
-export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importId'>, { early = false, copies = [] as readonly string[] } = {}): Promise<string[]> {
-  if (!job.importId) return early ? [] : [...await ownedRecordings(job.recordingIds)]
-  const delivered = await deliveredFiles(job.importId, early)
+export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importId'> & TierRequest, { early = false, copies = [] as readonly string[] } = {}): Promise<string[]> {
+  const targetTier = requestedTier(job)
+  const stereoOnly = targetTier === null
+  if (!job.importId) return early ? [] : [...await ownedRecordings(job.recordingIds, targetTier, { stereoOnly })]
+  const delivered = await deliveredFiles(job.importId, early, targetTier)
   const kept = copies.length === 0 ? [] : await db.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles)
     .innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
-    .where(and(inArray(mediaFiles.id, [...copies]), isNull(mediaFiles.missingSince), isNotNull(mediaFiles.recordingId)))
+    .where(and(inArray(mediaFiles.id, [...copies]), isNull(mediaFiles.missingSince), isNotNull(mediaFiles.recordingId), targetTier ? tierMatchesFile('media_files', targetTier) : undefined))
   const files = [...delivered, ...kept.filter((copy) => !delivered.some((row) => row.file.id === copy.file.id))].map((row) => ({ ...row.file, rootPath: row.rootPath }))
   // A kept copy is linked to a row the catalog already had, not one built from its tags.
   const keptIds = new Set(kept.map((row) => row.file.id))
@@ -182,7 +187,7 @@ export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importI
   const target = (id: string) => resolved.get(id) ?? id
   const satisfied = early
     ? new Set(job.recordingIds.filter((id) => files.some((file) => target(file.recordingId!) === target(id))))
-    : await ownedRecordings(job.recordingIds)
+    : await ownedRecordings(job.recordingIds, targetTier, { stereoOnly })
   const open = job.recordingIds.filter((id) => !satisfied.has(id))
   if (open.length === 0) return job.recordingIds.filter((id) => satisfied.has(id))
 

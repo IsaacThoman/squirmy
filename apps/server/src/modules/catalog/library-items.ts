@@ -24,6 +24,7 @@ import { LIKED_SONGS_ID, type LibraryItem, type LibraryItemPage, LibraryItemsSor
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { sortKey } from '../../lib/text.js'
+import { mixOwnedByUser, mixSummaries, savedMixCollectionRows } from '../radio/index.js'
 import { playlistSummaries } from '../userdata/playlists.js'
 import { collectionCounts, collectionFile } from './availability.js'
 import { albumIsMember, artistIsMember, hasGenre, libraryAlbumsQuery, libraryArtistIds, libraryShape, neverPlayed, type LibraryShape } from './library.js'
@@ -144,11 +145,11 @@ function artistsByRecency(userId: string, cursor: string | undefined, limit: num
   return branch
 }
 
-type Collection = { kind: 'playlist' | 'liked'; id: string; title: string; creator: string; at: string | null }
+type Collection = { kind: 'playlist' | 'liked' | 'mix'; id: string; title: string; creator: string; at: string | null }
 
-/** The playlists the user can see and Liked Songs, with what each order needs. */
+/** The playlists the user can see, their saved mixes and Liked Songs, with what each order needs. */
 async function collections(userId: string): Promise<Collection[]> {
-  const [playlists, liked] = await Promise.all([
+  const [playlists, liked, savedMixes] = await Promise.all([
     db.execute<{ id: string; name: string; owner: string; at: string }>(sql`
       select p.id, p.name, coalesce(u.display_name, u.username) as owner, ${isoTime('p.created_at')} as at
       from playlists p join users u on u.id = p.owner_id
@@ -158,10 +159,12 @@ async function collections(userId: string): Promise<Collection[]> {
         select (s.created_at)::text from likes s where s.user_id = u.id and s.entity_type = 'recording' order by s.created_at desc limit 1
       ) as at
       from users u where u.id = ${userId}`),
+    savedMixCollectionRows(userId),
   ])
   return [
     { kind: 'liked', id: LIKED_SONGS_ID, title: 'Liked Songs', creator: liked[0]?.owner ?? '', at: liked[0]?.at ?? null },
     ...playlists.map((row) => ({ kind: 'playlist' as const, id: row.id, title: row.name, creator: row.owner, at: row.at })),
+    ...savedMixes.map((row) => ({ kind: 'mix' as const, id: row.id, title: row.name, creator: row.description, at: row.savedAt })),
   ]
 }
 
@@ -191,7 +194,7 @@ function collectionsBranch(userId: string, list: Collection[], sort: LibraryItem
 /**
  * Condition: the row `alias` (with `entity_type` and `entity_id`, as in `collection_plays` and
  * `library_pins`) names an item the list holds: a library album or artist, a playlist the user
- * can see, or Liked Songs. Under a genre, only a library album of that genre.
+ * can see, a mix they saved, or Liked Songs. Under a genre, only a library album of that genre.
  */
 export function listsEntry(alias: string, userId: string, genre?: string): SQL {
   const type = sql.raw(`${alias}.entity_type`)
@@ -203,6 +206,9 @@ export function listsEntry(alias: string, userId: string, genre?: string): SQL {
         when 'album' then ${albumIsMember(id, userId)}
         when 'artist' then ${artistIsMember(id, userId)}
         when 'playlist' then ${playlistIsVisible(id, userId)}
+        when 'mix' then exists (
+          select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'mix' and saved.entity_id = ${sql.raw(id)}
+        ) and ${mixOwnedByUser(sql.raw(id), userId)}
         else ${type} = 'liked'
       end`
 }
@@ -309,10 +315,11 @@ export async function listLibraryItems(userId: string, query: LibraryItemsQuery)
   const pinnedKeys = new Set(pinned.map((pin) => `${pin.kind}:${pin.id}`))
   const shown = [...(query.cursor ? [] : pinned.filter((pin) => pin.shows)), ...rows.slice(0, query.limit)]
   const ids = (kind: Kind) => shown.filter((row) => row.kind === kind).map((row) => row.id)
-  const [albums, artists, playlists, played] = await Promise.all([
+  const [albums, artists, playlists, mixes, played] = await Promise.all([
     albumSummaries(ids('album')),
     artistSummaries(ids('artist'), userId),
     playlistSummaries(ids('playlist'), userId),
+    mixSummaries(userId, ids('mix')),
     shown.length === 0 ? [] : db.execute<{ kind: Kind; id: string; at: string }>(sql`
       select entity_type as kind, entity_id as id, ${isoTime('played_at')} as at from collection_plays
       where user_id = ${userId} and entity_id = any(${uuidArray(shown.map((row) => row.id))})`),
@@ -321,6 +328,7 @@ export async function listLibraryItems(userId: string, query: LibraryItemsQuery)
     album: new Map(albums.map((album) => [album.id, album])),
     artist: new Map(artists.map((artist) => [artist.id, artist])),
     playlist: new Map(playlists.map((playlist) => [playlist.id, playlist])),
+    mix: new Map(mixes.map((mix) => [mix.id, mix])),
   }
   const playedAt = new Map(played.map((row) => [`${row.kind}:${row.id}`, row.at]))
   const items = shown.flatMap((row): LibraryItem[] => {
@@ -340,6 +348,10 @@ export async function listLibraryItems(userId: string, query: LibraryItemsQuery)
       case 'playlist': {
         const playlist = byKind.playlist.get(row.id)
         return playlist ? [{ kind: 'playlist', playlist, playedAt: at, pinned: pin }] : []
+      }
+      case 'mix': {
+        const mix = byKind.mix.get(row.id)
+        return mix ? [{ kind: 'mix', mix, playedAt: at, pinned: pin }] : []
       }
     }
   })

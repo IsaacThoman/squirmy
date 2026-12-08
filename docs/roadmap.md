@@ -87,7 +87,6 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] A personal library: the library is what you heart (uploads hearted for their uploader), the server's music on Home and On this server, an opt-in to include all of it; Your Uploads to manage uploaded music (web and iOS), and Admin → Uploads on the web
 - [x] Fingerprinting for untagged files
 - [x] Offline downloads on mobile, with lyrics and search over what the phone holds while offline
-- [x] Artist downloads on iOS that follow library changes
 - [x] Web PWA offline app shell, song, album and playlist downloads with lyrics, and offline storage management
 - [x] Several accounts on one phone or Apple TV: a switcher, and each account's downloads, streaming cache and saved library kept on the device for switching back
 - [x] iPhone CarPlay browsing, playback and Siri media requests ([iOS guide](./use/ios.md#carplay))
@@ -101,15 +100,15 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Listening history import and export (web Settings)
 - [x] Scrobbling to ListenBrainz and Last.fm, compatible ListenBrainz destinations and optional two-way heart sync
 - [x] Webhooks, MQTT with Home Assistant discovery and scoped native API tokens
-- [x] Radio and autoplay (server, API, web and iOS, and Subsonic similar songs)
+- [x] Autoplay and Subsonic similar songs (server, API, web and iOS)
 - [x] A personal Home: Jump back in, daily mixes (Made for you) with their own page, Because you listened to, Your top artists, Rediscover, ordered by the time of day (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
 - [x] Recommended albums on genre pages, new to the listener and mostly by artists like the ones they play in the genre, on demand included for requesters (server, web, iOS and Apple TV; tvOS not yet checked on a device)
-- [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Radio ranks with it ([sonic-analysis.md](./server/sonic-analysis.md))
+- [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Mixes and autoplay rank with it ([sonic-analysis.md](./server/sonic-analysis.md))
 - [x] Tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
-- [x] **Similar songs** from a song or an album: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
+- [x] **Similar songs** from a song, album or artist: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
+- [x] Save mixes (**Made for you**, **Most played**, **Rediscover** and **Similar songs**) to the library with the heart, pin them, browse them in **Library → All** and **Mixes**, and sync them offline (server, web, iOS, Apple TV and CarPlay)
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
-- [x] Mood, decade and Deep cuts stations on Home with opening-song artwork (web, iOS, Apple TV and CarPlay)
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
 - [x] Smart playlists: rules evaluated live on the server, rule editors on the web and iOS, read-only in Subsonic and on Apple TV ([web.md](./use/web.md#smart-playlists))
@@ -122,8 +121,8 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Optional Discord Rich Presence for the headless speaker over local Discord IPC
 - [x] OpenID Connect single sign-on (server, web, admin settings, iOS sign-in), linking accounts, and turning password sign-in off
 - [x] Sign-up with a username and password on web and iOS, with admin approval (or open, or off) in place of invites, and deleting your own account from Settings
-- [x] Explicit content controls: a per-user switch an admin can enforce, explicit songs gray and kept out of queues, radio, search, Home and Subsonic, and known clean versions in their place (server, web, iOS and Apple TV)
-- [x] Artist blocking: per-user artist blocks that gray out and skip songs everywhere (including queues, mixes, stations, autoplay and downloads), exclude blocked artists from station and mix artwork, and show a blocked banner with Unblock on artist profiles (server, web, iOS and Apple TV)
+- [x] Explicit content controls: a per-user switch an admin can enforce, explicit songs gray and kept out of queues, mixes, autoplay, search, Home and Subsonic, and known clean versions in their place (server, web, iOS and Apple TV)
+- [x] Artist blocking: per-user artist blocks that gray out and skip songs everywhere (including queues, mixes, autoplay and downloads), exclude blocked artists from mix artwork, and show a blocked banner with Unblock on artist profiles (server, web, iOS and Apple TV)
 - [x] Song blocking: **Block song** in every song's menu grays out and skips that one song everywhere, as an artist block does (server, web, iOS and Apple TV)
 - [x] iOS outside the app: Now Playing and Jump back in widgets on the Home and Lock Screen, Siri, Shortcuts and Spotlight through App Intents, Siri suggestions from what you play, and a downloads Live Activity ([ios.md](./use/ios.md#widgets-siri-and-shortcuts))
 - [ ] A Live Activity while another device plays, which needs the server to push updates

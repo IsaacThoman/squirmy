@@ -1,12 +1,12 @@
 import { albumPresentation, canFetch, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
-import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
+import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
-  libraryMatchLimit, libraryMatchMinLength, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
+  libraryMatchLimit, libraryMatchMinLength, useAllLikedMixes, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
   useLibraryItems, useLibraryList, useLibraryMatches, useServerAlbums,
 } from './data/queries';
 import { useLibraryActions, useLikeFailures } from './data/library';
@@ -16,6 +16,9 @@ import {
   type RowAction, type SearchHandle,
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
+import {
+  FilterChips, materialTabs, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
+} from './library/MaterialTab';
 import { LibraryList, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
 import { emptyServer } from './library/libraryEmpty';
@@ -26,23 +29,22 @@ import {
   catalogNoteText, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
 } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
-import { radioFailure } from './library/failures';
+import { heldSearch, type SearchFrame } from './library/heldSearch';
+import { SkeletonRows } from './library/SkeletonRows';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
 import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions';
 import { albumActions, libraryEntry } from './library/albumActions';
-import { useArtistRadio } from './library/useArtistRadio';
 import { similarSongsId } from './library/similarSongs';
 import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption } from './library/gridLayout';
 import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
-  albumCollection, artistCollection, EmptyState, gutter, largeTextScale, likedCollection, matches,
-  OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
+  albumCollection, artistCollection, BusyIndicator, EmptyState, gutter, largeTextScale, likedCollection, matches,
+  mixCollection, OfflineBadge, playlistCollection, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection,
 } from './library/shared';
 import { useRealtime, useScanProgress } from './data/realtime';
-import { useStationPlayback, type StationPlayback } from './library/stationPlayback';
 import { homeEmpty } from './library/homeEmpty';
 import { pinnedFirst, playlistsShown } from './library/playlistFolders';
 import type { SongListProps } from './library/SongList';
@@ -58,7 +60,6 @@ export type BrowseProps = {
   link: (page: Page, id: string) => Href;
   onOpen: (href: Href) => void;
   onTrackMenu: (track: TrackSummary, playlist?: { id: string; itemId: string }) => void;
-  onOpenDevices?: () => void;
   onOpenAccount?: () => void;
   onOpenDownloads?: () => void;
   /** A page pushed over the tab's own: its back button. */
@@ -73,7 +74,6 @@ function sectionSize(section: HomeSection) {
     case 'tracks': return section.tracks.length;
     case 'playlists': return section.playlists.length;
     case 'items': return section.items.length;
-    case 'stations': return section.stations.length;
     // A kind from a newer server than this app shows nothing.
     default: return 0;
   }
@@ -99,14 +99,6 @@ function useMadeOnce<S extends object, T>(make: (source: S) => T): (source: S) =
     if (!made.has(source)) made.set(source, make(source));
     return made.get(source)!;
   }, [made, make]);
-}
-
-/** `stations`, as one object until what it says changes; `play` always reaches the latest. */
-function useSteadyStations(stations: StationPlayback): StationPlayback {
-  const play = useRef(stations.play);
-  play.current = stations.play;
-  const { starting, offline, failures } = stations;
-  return useMemo(() => ({ play: station => play.current(station), starting, offline, failures }), [failures, offline, starting]);
 }
 
 /**
@@ -145,17 +137,21 @@ function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: nu
   return { top: nav.contentTop, rowTop: nav.top - (titleRowHeight - navButtonHeight) / 2, titleRoom: room };
 }
 
-/** A tab's title and the buttons after it. With `titleRoom` (`useTitleRow`) the tabs are between them. */
+/** A tab's title, then the offline mark and the buttons. With `titleRoom` (`useTitleRow`) the tabs are between them. */
 function TitleRow({ title, titleRoom, style, children }: PropsWithChildren<{ title: ReactNode; titleRoom?: number; style?: ViewStyle }>) {
   const styles = useStyles();
   // In the tab bar's row a title that wraps, such as a long folder name, grows downward and leaves the buttons beside the tabs.
   return <View style={[styles.pageHeader, titleRoom !== undefined && styles.tabRowHeader, style]}>
     <View style={[styles.titleSlot, titleRoom === undefined ? styles.flex : { width: titleRoom }]}>{title}</View>
-    <View style={styles.titleEnd}>{children}</View>
+    <View style={styles.titleEnd}>
+      {/* The symbol alone: with the word beside it, a title such as Playlists broke apart. */}
+      <OfflineBadge iconOnly />
+      {children}
+    </View>
   </View>;
 }
 
-export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu, onOpenDevices, onOpenAccount, bottomInset = 155 }: BrowseProps) {
+export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu, onOpenAccount, bottomInset = 155 }: BrowseProps) {
   const styles = useStyles();
   // One of each for the screen's life, so the rails, which take them, are not drawn again for them.
   const link = useStableLink(anyLink);
@@ -166,7 +162,6 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   const { top, rowTop, titleRoom } = useTitleRow(12);
   const { state } = useAccount();
   const home = useHome();
-  const stations = useSteadyStations(useStationPlayback());
   const wantlist = useWantlistEnabled();
   // A Home saved before the wantlist was switched off may still have it.
   const sections = (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist'));
@@ -177,28 +172,39 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   const list = useRef<LibraryListHandle>(null);
   // Re-tapping Home goes back to its top, as the system's tabs do.
   useTabRetap(() => list.current?.scrollToTop(true));
+  // Android: Material's large top app bar, which follows the list's scroll on the UI thread.
+  const scrollY = useTabScroll();
+  const states = <>
+    {!home.data && <QueryState query={home} what="your music" />}
+    {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
+      action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
+  </>;
 
   return <View style={styles.page}>
-    <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} stations={stations}
-      top={top} contentGap={rowTop - top} bottomInset={bottomInset} header={<>
+    <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} scrollY={scrollY}
+      top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : rowTop - top} bottomInset={bottomInset} header={materialTabs ? <>
+      <TabTitle title="Listen now" inline endRoom={tabBarEnd(0, Boolean(onOpenAccount))} />
+      {states}
+    </> : <>
+      {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
       <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
-        title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
-        {onOpenDevices && <BrowseButton label="Playback devices" icon={deviceNoun() === 'iPad' ? 'laptopcomputer.and.ipad' : 'laptopcomputer.and.iphone'} glass onPress={onOpenDevices} />}
+        title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
+          style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </TitleRow>
-      <OfflineBadge style={styles.homeOffline} />
-      {!home.data && <QueryState query={home} what="your music" />}
-      {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
-        action={empty.findMusic ? { title: 'Find music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
+      {states}
     </>} />
+    {materialTabs && <TabAppBar title="Listen now" scrollY={scrollY} account={onOpenAccount} />}
   </View>;
 }
 
 
 // What the Library shows, chosen from its title. 'Library' is everything.
-const libraryCategories = ['Library', 'Playlists', 'Albums', 'Artists', 'Songs'] as const;
+const libraryCategories = ['Library', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'] as const;
 type LibraryCategory = typeof libraryCategories[number];
 const librarySections = [{ options: libraryCategories }];
+/** Android's filter chips: every category but Library, which is none of them chosen. */
+const libraryChips: readonly ChipGroup<LibraryCategory>[] = [{ options: libraryCategories.filter(category => category !== 'Library') }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
 
 /** Where the Library's Songs play from. */
@@ -237,10 +243,12 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const [query, setQuery] = useState('');
   const [folderId, setFolderId] = useState<string | null>(null);
   const playlistScope = category === 'Playlists';
+  const mixScope = category === 'Mixes';
   const folders = usePlaylistFolders(playlistScope);
   const currentFolder = folders.data?.find(folder => folder.id === folderId);
   const sort = sortOptions[sortName];
-  const { columns, tileSize } = gridLayout(width, fontScale, view.size);
+  const { columns, tileSize } = gridLayout(width, fontScale, view.size, tabGutter);
+  const scrollY = useTabScroll();
   const libraryItems = useLibraryItems(sort, !server);
   const serverAlbums = useServerAlbums(server && sort !== 'played' ? sort : serverSort(serverDefaultSort), server);
   const songSort = sortOptions[songSortName];
@@ -249,13 +257,14 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // A single character narrows what is loaded. Longer queries search the server's library, or
   // offline what the phone holds of it (`useLocalSearch`), ranked the same way.
   const searching = [...query.trim()].length >= libraryMatchMinLength;
-  const libraryFound = useLibraryMatches(offline || playlistScope ? '' : query);
-  const localFound = useLocalSearch(query, server ? 'all' : 'library', searching && offline && !playlistScope);
-  // Every playlist, so one far down the list is found too.
+  const libraryFound = useLibraryMatches(offline || playlistScope || mixScope ? '' : query);
+  const localFound = useLocalSearch(query, server ? 'all' : 'library', searching && offline && !playlistScope && !mixScope);
+  // Every playlist and saved mix, so one far down the list is found too.
   const playlists = useAllPlaylists((playlistScope || (searching && category === 'Library')) && !server);
+  const likedMixes = useAllLikedMixes((mixScope || (searching && category === 'Library')) && !server);
   // The search finds albums with any file on the server; the Albums list's own membership
   // decides which of them are in the library (`libraryAlbumMatches`). On this server keeps them all.
-  const needsAlbumMembership = !server && !playlistScope && !showSongs && category !== 'Artists';
+  const needsAlbumMembership = !server && !playlistScope && !mixScope && !showSongs && category !== 'Artists';
   const albumIds = useLibraryAlbumIds(searching && needsAlbumMembership);
   // A list that could not be read cannot rule a match out.
   const membership = useMemo(() => albumIds.data ?? (albumIds.isError ? { ids: [], complete: false } : undefined), [albumIds.data, albumIds.isError]);
@@ -264,7 +273,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     : libraryFound.data && shownMatches(libraryFound.data, server ? 'server' : 'library', membership),
   [libraryFound.data, localFound, membership, server]);
   // Offline, the saved list stands for the search: it has its answer already.
-  const active = playlistScope ? playlists : searching && !offline ? libraryFound : library;
+  const active = playlistScope ? playlists : mixScope ? likedMixes : searching && !offline ? libraryFound : library;
 
   // Sorted by year, the year says why an album is where it is.
   const albumSubtitle = useCallback((album: AlbumSummary) => sort === 'year' && album.year ? `${album.artistCredit} · ${album.year}` : album.artistCredit, [sort]);
@@ -277,10 +286,12 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       case 'playlist': return { ...playlistCollection(item.playlist, link), ...pinned };
       case 'album': return { ...albumCollection(item.album, link, albumSubtitle(item.album)), ...pinned };
       case 'artist': return { ...artistCollection(item.artist, link), ...pinned };
+      case 'mix': return { ...mixCollection(item.mix, link), ...pinned };
     }
   }, [albumSubtitle, link]));
   const serverCollection = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link, albumSubtitle(album)), [albumSubtitle, link]));
   const playlistItem = useMadeOnce(useCallback((playlist: PlaylistSummary) => playlistCollection(playlist, link), [link]));
+  const mixItem = useMadeOnce(useCallback((mix: MixSummary) => mixCollection(mix, link), [link]));
   const albumItem = useMadeOnce(useCallback((album: AlbumSummary) => albumCollection(album, link), [link]));
   const artistItem = useMadeOnce(useCallback((artist: ArtistSummary) => artistCollection(artist, link), [link]));
   const liked = useMemo(() => likedCollection(link), [link]);
@@ -299,16 +310,25 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       const pins = new Set(allItems.filter(item => item.pinned && (item.kind === 'playlist' || item.kind === 'liked')).map(item => item.key));
       return pinnedFirst([...(currentFolder ? [] : [liked]), ...nested.map(playlistItem)].filter(found).map(collectionDim), pins);
     }
+    if (mixScope) {
+      if (offline && !likedMixes.data) {
+        return allItems.filter(item => item.kind === 'mix' && found(item)).map(collectionDim);
+      }
+      const pins = new Set(allItems.filter(item => item.pinned && item.kind === 'mix').map(item => item.key));
+      return pinnedFirst(likedMixes.items.map(mix => ({ ...mixItem(mix), pinned: pins.has(mix.id) })).filter(found).map(collectionDim), pins);
+    }
     const categoryMatches = (item: Collection) => category === 'Library' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
     if (!searching) return allItems.filter(item => categoryMatches(item) && found(item)).map(collectionDim);
     const matchingPlaylists = server ? [] : [liked, ...playlists.items.map(playlistItem)].filter(found);
+    const matchingMixes = server ? [] : likedMixes.items.map(mixItem).filter(found);
     return [
       ...matchingPlaylists,
+      ...matchingMixes,
       ...(matched?.albums ?? []).map(albumItem),
       ...(matched?.artists ?? []).map(artistItem),
     ].filter(categoryMatches).map(collectionDim);
-  }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, matched, offline, playlistItem, playlistScope,
-    playlists.data, playlists.items, query, searching, server, showSongs]);
+  }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, likedMixes.data, likedMixes.items,
+    matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs]);
   const tracks = useMemo(() => {
     if (searching) return category === 'Library' || showSongs ? matched?.tracks ?? [] : [];
     if (!showSongs) return [];
@@ -325,9 +345,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const answered = offline ? undefined : libraryFound.data;
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
 
-  const title = server ? 'On this server' : currentFolder?.name ?? category;
+  // Android's chips say what is shown; its title stays the Library's.
+  const title = server ? 'On this server' : currentFolder?.name ?? (materialTabs ? 'Library' : category);
   const scrollToTop = () => list.current?.scrollToTop(false);
-  const loadMore = !playlistScope && !searching && !offline && library.hasNextPage;
+  const loadMore = !playlistScope && !mixScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
   // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
   const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
@@ -351,11 +372,72 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     },
   };
 
+  // What says why there is nothing to show, or that it is loading.
+  const states = <>
+    {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
+    {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
+    {mixScope && !query && active.data && empty
+      && <EmptyState icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />}
+    {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
+      && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
+        description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
+    {currentFolder && !query && active.data && empty && <EmptyState icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />}
+    {query && active.data && empty && !loadMore && !(searching && pending) && <EmptyState icon="magnifyingglass" title="Nothing found"
+      description="Try another search." />}
+  </>;
+  const folderRows = <>
+    {currentFolder && <View style={styles.sortRow}>
+      <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
+    </View>}
+    {playlistScope && !currentFolder && !query.trim() && folders.data?.map(folder =>
+      <View style={styles.sortRow} key={folder.id}><BrowseButton label={`Open folder ${folder.name}`} title={folder.name} icon="folder"
+        onPress={() => { setFolderId(folder.id); scrollToTop(); }} /></View>)}
+    {showSearch && <View style={styles.librarySearch}>
+      <SearchField value={query} onChange={setQuery} placeholder={server ? 'Find on this server' : 'Find in your library'} autoFocus />
+    </View>}
+  </>;
+  /* Matches from the server come best first, whatever the sort. */
+  const sortControl = !playlistScope && !mixScope && !searching && (showSongs
+    ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
+    : server
+    ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
+    : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />);
+  const viewControl = !showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
+    onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />;
+  const newPlaylistShown = !offline && !server;
+  // Android's app bar: Downloads, then the search of the library.
+  const barActions = materialTabs ? [
+    ...onOpenDownloads && !server ? [{ icon: 'arrow.down.circle', label: 'Downloads', onPress: onOpenDownloads }] : [],
+    // The field opens at the top of the list.
+    { icon: searchButton.icon, label: searchButton.label, onPress: () => { if (!showSearch) scrollToTop(); searchButton.onPress(); } },
+  ] : [];
+
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} songs={songList} showSongHeading={!showSongs}
-      columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined}
-      top={top} contentTop={contentTop} bottomInset={bottomInset} onOpen={onOpen}
-      header={<>
+      columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
+      top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset} onOpen={onOpen}
+      header={materialTabs ? <>
+        {/* The title and chips reach the screen's edges; the list pads its rows. */}
+        <View style={styles.bleed}>
+          <TabTitle title={title} inline={!onBack} endRoom={tabBarEnd(barActions.length, false)} />
+          {!server && <FilterChips groups={libraryChips} value={category === 'Library' ? null : category} onChange={next => {
+            setCategory(next ?? 'Library');
+            setFolderId(null);
+            scrollToTop();
+          }} />}
+        </View>
+        <View style={styles.materialFolders}>{folderRows}</View>
+        <View style={styles.sortRow}>
+          {sortControl}
+          <View style={styles.libraryActions}>
+            {/* Where playlists are listed, beside the view (as on iOS), labelled: a FAB here covered the grid's covers and rows' buttons. */}
+            {newPlaylistShown && (category === 'Library' || playlistScope) && <BrowseButton label="New playlist" title="New playlist" icon="plus" tonal onPress={newPlaylist} />}
+            {/* Nothing to arrange in an empty list of mixes. */}
+            {!(mixScope && empty) && viewControl}
+          </View>
+        </View>
+        {states}
+      </> : <>
         <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} style={styles.libraryHeader} title={server
           ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
           : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} value={category} onChange={next => {
@@ -364,53 +446,32 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
             setFolderId(null);
             scrollToTop();
           }} />}>
-          <OfflineBadge />
           {onOpenDownloads && !server && <BrowseButton glass icon="arrow.down.circle" label="Downloads" onPress={() => { tapFeedback(); onOpenDownloads(); }} />}
           {!searchInTabBar && <BrowseButton glass {...searchButton} />}
         </TitleRow>
-        {currentFolder && <View style={styles.sortRow}>
-          <BrowseButton label="All playlist folders" title="All folders" icon="chevron.left" onPress={() => { setFolderId(null); scrollToTop(); }} />
-        </View>}
-        {playlistScope && !currentFolder && !query.trim() && folders.data?.map(folder =>
-          <View style={styles.sortRow} key={folder.id}><BrowseButton label={`Open folder ${folder.name}`} title={folder.name} icon="folder"
-            onPress={() => { setFolderId(folder.id); scrollToTop(); }} /></View>)}
-        {showSearch && <View style={styles.librarySearch}>
-          <SearchField value={query} onChange={setQuery} placeholder={server ? 'Find on this server' : 'Find in your library'} autoFocus />
-        </View>}
+        {folderRows}
         <View style={styles.sortRow}>
-          {/* Matches from the server come best first, whatever the sort. */}
-          {!playlistScope && !searching && (showSongs
-            ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
-            : server
-            ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
-            : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />)}
+          {sortControl}
           <View style={styles.libraryActions}>
-            {!offline && !server && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
-            {!showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
-              onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />}
+            {newPlaylistShown && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
+            {viewControl}
           </View>
         </View>
-        {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
-        {!playlistScope && serverEmpty && <EmptyState {...emptyServer} />}
-        {!playlistScope && category !== 'Library' && !query && active.data && empty && !loadMore
-          && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
-            description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
-        {currentFolder && !query && active.data && empty && <EmptyState icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />}
-        {query && active.data && empty && !loadMore && !(searching && pending) && <EmptyState icon="magnifyingglass" title="Nothing found"
-          description="Try another search." />}
+        {states}
       </>}
       footer={<>
-        {(!playlistScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <ActivityIndicator style={styles.more} />}
+        {(!playlistScope && !mixScope && (searching ? pending && !empty : library.isFetchingNextPage)) && <BusyIndicator style={styles.more} />}
         {loadMore && !library.isFetchingNextPage && (library.isFetchNextPageError || (category !== 'Library' && !showSongs)) && <View style={styles.sortRow}>
           <BrowseButton label={library.isFetchNextPageError ? 'Try again' : 'Load more'}
             title={library.isFetchNextPageError ? 'Try again' : 'Load more'} onPress={library.loadMore} />
         </View>}
-        {!playlistScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
+        {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
-    {onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
+    {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
       {searchInTabBar && <View style={styles.navEnd}><AlbumNavButton {...searchButton} /></View>}
     </View>}
+    {materialTabs && <TabAppBar title={title} scrollY={scrollY} onBack={onBack} actions={barActions} />}
   </View>;
 }
 
@@ -420,6 +481,8 @@ const searchSections = [
   { title: 'Words in songs', options: ['lyrics', 'credits'] as const },
 ];
 const searchMenuLabel = (filter: SearchFilter) => filter === 'all' ? 'Everything' : searchFilterLabels[filter];
+/** Android's scope chips: All, the kinds of thing, then the words in songs under their heading. One is always chosen. */
+const searchChips: readonly ChipGroup<SearchFilter>[] = searchSections;
 const recentItems = 10;
 
 /**
@@ -431,7 +494,7 @@ function RetryNote({ message, retrying, onRetry }: { message: string; retrying: 
   const styles = useStyles();
   return <View style={styles.retryNote}>
     <Text style={styles.retryNoteText}>{message}</Text>
-    {retrying ? <ActivityIndicator style={styles.retryBusy} color={colors.muted} accessibilityLabel="Trying again" />
+    {retrying ? <BusyIndicator style={styles.retryBusy} color={colors.muted} accessibilityLabel="Trying again" />
       : <BrowseButton label="Try again" title="Try again" onPress={() => { tapFeedback(); onRetry(); }} />}
   </View>;
 }
@@ -469,17 +532,18 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const genreColumns = fontScale >= largeTextScale ? 1 : 2;
   // At accessibility sizes the history's Clear button goes under its heading, so each word of it keeps a whole line.
   const stackHeading = isAccessibilitySize(fontScale);
-  const genreWidth = Math.floor((width - gutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
+  const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
   const { offline } = useRealtime();
   const actions = usePlaybackActions();
   const albumPlayer = useAlbumPlayer();
   const viewer = useViewer();
   const { setLiked } = useLibraryActions();
   const likeFailures = useLikeFailures();
-  // An artist's radio that didn't start: its menu entry says so for a few seconds, and choosing it tries again.
-  const radio = useArtistRadio();
 
   useTabRetap(() => searchInput.current?.focus());
+  // Android: the search view is open (Material's search bar expands into it on focus).
+  const [searchView, setSearchView] = useState(false);
+  const scrollY = useTabScroll();
 
   // The server answers nothing under two characters; keep what was searched before until a search can find something.
   const term = query.trim();
@@ -487,8 +551,17 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
   const found = useReusedItems(active ? list.items : null);
   const shown: readonly SearchItem[] = active ? found ?? [] : viewed;
+  // Android keeps what it showed last, faded, while a search's first answer is on its way
+  // (`heldSearch`), so the page never goes blank as you type or change the filter. iOS shows
+  // `shown` as it is (`materialTabs` is false there, so nothing is ever held).
+  const waiting = materialTabs && active && !offline && list.items === null && !list.failed;
+  const lastFrame = useRef<SearchFrame | null>(null);
+  const hold = useMemo(() => heldSearch(lastFrame.current, { items: shown, active }, waiting), [active, shown, waiting]);
+  lastFrame.current = hold.keep;
+  const listItems = hold.frame?.items ?? shown;
+  const listActive = hold.frame?.active ?? active;
 
-  const tracks = useMemo(() => shown.flatMap(item => (item.type === 'track' ? [item.track] : [])), [shown]);
+  const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
   const songs = useMemo((): SongListProps => ({
     tracks, kind: 'Song', onTrackMenu: track => onTrackMenu(track),
     // As on the web, a song that can't play opens its album, where there may be more to say or want.
@@ -507,9 +580,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   }), [actions, active, link, onOpen, onTrackMenu, recents, term, tracks]);
 
   // What a row's menu does, reached through here so the menus need not change with every render.
-  const runners = useRef({ albumPlayer, setLiked, radio, onOpen, link, add: recents.add });
-  runners.current = { albumPlayer, setLiked, radio, onOpen, link, add: recents.add };
-  const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>, radioFailed: boolean): RowAction[] => {
+  const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });
+  runners.current = { albumPlayer, setLiked, onOpen, link, add: recents.add };
+  const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
     if (offline) return [];
     const run = () => runners.current;
     /** The heart's entry (`libraryEntry`); nothing when the answer does not say. */
@@ -533,14 +606,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       });
     }
     if (item.type === 'artist') {
-      // The menu has closed, so the player says the radio is on its way, and that it failed if it
-      // does (VoiceOver hears both from there).
-      return [{
-        title: radioFailed ? radioFailure : 'Start radio', icon: radioFailed ? 'exclamationmark.circle' : 'dot.radiowaves.left.and.right', onPress: () => {
-          tapFeedback();
-          run().radio.start(item.artist);
-        },
-      }, ...saveAction('artist', item.artist.id, item.artist.name, item.artist.liked)];
+      return saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
     }
     return [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(run().link('playlist', item.playlist.id)) }];
   }, [likeFailures, offline, viewer]);
@@ -555,41 +621,62 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const notice = active ? searchNotice(list, offline) : null;
   const noticeText = searchNoticeText(notice, { term, filter, device: deviceNoun() });
   const end = active ? searchEnd(list) : null;
-  const header = active ? <>
+  const header = listActive ? <>
     {noticeText ? <EmptyState icon={noticeText.icon} title={noticeText.title} description={noticeText.description}
-      action={noticeText.retry ? { title: 'Try again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } } : undefined} />
-      : notice === 'searching' ? <View style={styles.searching}><ActivityIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
+      action={noticeText.retry ? { title: 'Try again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } }
+        // Android: nothing of this kind, so a button searches every kind for the same words.
+        : materialTabs && notice === 'noResults' && filter !== 'all' ? { title: 'Search everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
+      // Android: what was shown stays, faded, under the search view's progress bar; with nothing to keep, rows stand in.
+      : notice === 'searching' ? materialTabs ? hold.held ? null : <SkeletonRows count={6} />
+        : <View style={styles.searching}><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
         : notice === 'catalogNote' && <RetryNote message={catalogNoteText} retrying={Boolean(list.retrying)} onRetry={retry} />}
   </> : undefined;
-  const footer = active ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
-    : end === 'loading' ? <ActivityIndicator style={styles.more} color={colors.muted} /> : undefined)
+  const footer = listActive ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
+    : end === 'loading' ? <BusyIndicator style={styles.more} color={colors.muted} /> : undefined)
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
     : genreNames.length === 0 ? shown.length ? undefined : genres.data
       ? <EmptyState icon="magnifyingglass" title="Search your music" description="Find songs, albums, artists and playlists by name." />
       : <QueryState query={genres} what="genres" />
-    : <View style={styles.searchGenres}>
-      <SectionTitle title="Browse by genre" />
-      <View style={styles.genres}>
+    : <View style={materialTabs ? styles.materialGenres : styles.searchGenres}>
+      {materialTabs ? <TabSection title="Browse by genre" /> : <SectionTitle title="Browse by genre" />}
+      <View style={materialTabs ? styles.materialGenreGrid : styles.genres}>
         <GenreGrid columns={genreColumns} items={genreNames.map((name, index) => {
           const artwork = genreCovers[index]?.artwork;
           return {
             id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork,
-            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)),
+            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)), href: link('genre', name),
           };
         })} />
       </View>
     </View>;
 
+  const searchList = <SearchList shown={listItems} active={listActive} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
+    stale={list.stale || hold.held} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
+    onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />;
+
+  if (materialTabs) {
+    return <View style={styles.page}>
+      <SearchViewHeader title="Search" value={query} onChangeText={setQuery} placeholder={searchPlaceholders[filter]} scrollY={scrollY}
+        active={searchView || query.length > 0} busy={active && list.pending && !offline} inputRef={searchInput}
+        onActiveChange={open => {
+          setSearchView(open);
+          // Closing the search view starts the next search from everything again.
+          if (!open) setFilter('all');
+        }}>
+        <FilterChips groups={searchChips} value={filter} label={filter => searchFilterLabels[filter]}
+          onChange={next => setFilter(next ?? 'all')} />
+      </SearchViewHeader>
+      {searchList}
+    </View>;
+  }
+
   return <View style={[styles.page, { paddingTop: rowTop }]}>
     <TitleRow titleRoom={titleRoom} title={<TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds"
       sections={searchSections} value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />}>
       {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
-      <OfflineBadge />
     </TitleRow>
     <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
-    <SearchList shown={shown} active={active} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
-      stale={list.stale} radioFailed={radio.failed} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer}
-      onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />
+    {searchList}
   </View>;
 }
 
@@ -597,7 +684,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   flex: { flex: 1 },
   homeHeader: { marginBottom: 19 },
-  homeOffline: { marginLeft: gutter, marginTop: -9, marginBottom: 19, alignSelf: 'flex-start' },
   pageTitle: { color: colors.text, fontSize: 37, letterSpacing: -1.65, fontWeight: '800' },
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight, gap: 12 },
   tabRowHeader: { alignItems: 'flex-start' },
@@ -619,4 +705,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   searchHeader: { marginHorizontal: gutter, marginTop: 13 },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
+  // Android's (`materialTabs`).
+  bleed: { marginHorizontal: -tabGutter },
+  materialFolders: { marginTop: 8 },
+  materialGenres: { marginTop: 8 },
+  materialGenreGrid: { paddingHorizontal: tabGutter, paddingTop: 4 },
 }));

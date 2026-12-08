@@ -1,11 +1,11 @@
-import type { AlbumSummary, ArtistSummary, LibraryItemsSort, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
 import { Link } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { usePrefetch } from '@/api/prefetch'
 import { searchesServer } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
-import { AlbumCard, AlbumRow, ArtistCard, CollectionRow, LikedCard, Monogram, PlaylistCard, PlaylistRow, type CardPin } from '@/components/music/Cards'
+import { AlbumCard, AlbumRow, ArtistCard, CollectionRow, LikedCard, MixCard, MixRow, Monogram, PlaylistCard, PlaylistRow, type CardPin } from '@/components/music/Cards'
 import { LikedCover } from '@/components/music/CollectionArt'
 import { Cover } from '@/components/music/Cover'
 import { GridSkeleton, TrackRowsSkeleton } from '@/components/music/Skeletons'
@@ -23,18 +23,20 @@ import { canFetch } from '@/lib/catalog'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
+import { useMixMenu } from '@/player/use-mix-menu'
 import { useAlbumWants, useTrackActions } from '@/player/use-track-actions'
 import { filterLabels, LIBRARY_FILTERS, type LibraryFilterName, type LibraryLayout } from './library-state'
 
 const sortLabels: Record<LibraryItemsSort, string> = { played: 'Recently played', recent: 'Recently added', title: 'Title', artist: 'Artist', year: 'Year' }
 
 /**
- * One tile or row of the Library: Liked Songs, a playlist, an album or an artist. `pinned` is
- * known for All's own list (not its search), whose first page starts with the pins.
+ * One tile or row of the Library: Liked Songs, a playlist, a saved mix, an album or an artist.
+ * `pinned` is known for All's own list (not its search), whose first page starts with the pins.
  */
 export type LibraryItem =
   | { kind: 'liked'; pinned?: boolean }
   | { kind: 'playlist'; playlist: PlaylistSummary; pinned?: boolean }
+  | { kind: 'mix'; mix: MixSummary; pinned?: boolean }
   | { kind: 'album'; album: AlbumSummary; pinned?: boolean }
   | { kind: 'artist'; artist: ArtistSummary; pinned?: boolean }
 
@@ -44,7 +46,7 @@ export type Failure = { error: unknown; onRetry: () => void; retrying?: boolean 
 /** Below this width the page header has room for the title alone, so the chips wrap above the list instead. */
 const NARROW_QUERY = '(width < 768px)'
 
-const itemKey = (item: LibraryItem) => (item.kind === 'liked' ? 'liked' : item.kind === 'playlist' ? item.playlist.id : item.kind === 'album' ? item.album.id : item.artist.id)
+const itemKey = (item: LibraryItem) => (item.kind === 'liked' ? 'liked' : item.kind === 'playlist' ? item.playlist.id : item.kind === 'mix' ? item.mix.id : item.kind === 'album' ? item.album.id : item.artist.id)
 
 export type LibraryViewProps = {
   /**
@@ -98,6 +100,7 @@ export type LibraryViewProps = {
   canAddMusic: boolean
   onPlayAlbum: (album: AlbumSummary) => void
   onPlayPlaylist: (playlist: PlaylistSummary) => void
+  onPlayMix?: (mix: MixSummary) => void
   onPlayLiked: () => void
   onPlaySong: (index: number) => void
   playlistFolders?: React.ReactNode
@@ -122,6 +125,7 @@ function itemPin(item: LibraryItem, onPin: LibraryViewProps['onPin']): CardPin |
 const empties = {
   all: { icon: <Disc3 />, title: 'Nothing here yet', description: 'Music you save shows up here.' },
   playlists: { icon: <ListMusic />, title: 'No playlists yet', description: 'Playlists you make or save show up here.' },
+  mixes: { icon: <Sparkles />, title: 'No mixes yet', description: 'Mixes you save from Home or Similar songs show up here.' },
   albums: { icon: <Disc3 />, title: 'No albums yet', description: 'Albums you save show up here, with the albums you upload.' },
   artists: { icon: <MicVocal />, title: 'No artists yet', description: 'Artists you save, and the artists of albums in your library, show up here.' },
   songs: { icon: <ListMusic />, title: 'No songs yet', description: 'Songs you save, and the songs of albums you save, show up here.' },
@@ -259,7 +263,7 @@ function Songs({ tracks, onPlay, onEndReached }: { tracks: TrackSummary[]; onPla
   return <div className="-mx-2"><VirtualTrackList label="Songs" tracks={tracks} variant="compact" onEndReached={onEndReached} {...actions} /></div>
 }
 
-function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAlbum, onPlayPlaylist, onPlayLiked, onPin }: LibraryViewProps & { items: LibraryItem[] }) {
+function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked, onPin }: LibraryViewProps & { items: LibraryItem[] }) {
   const wants = useAlbumWants()
   const list = layout === 'list'
   const label = filter === 'all' ? 'Library' : filterLabels[filter]
@@ -273,10 +277,11 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
         onEndReached={onEndReached}
         renderItem={item => {
           const pin = itemPin(item, onPin)
-          if (list) return <ItemRow item={item} pin={pin} likedCount={likedCount} onPlayAlbum={onPlayAlbum} onPlayPlaylist={onPlayPlaylist} onPlayLiked={onPlayLiked} />
+          if (list) return <ItemRow item={item} pin={pin} likedCount={likedCount} onPlayAlbum={onPlayAlbum} onPlayPlaylist={onPlayPlaylist} onPlayMix={onPlayMix} onPlayLiked={onPlayLiked} />
           switch (item.kind) {
             case 'liked': return <LikedCard count={likedCount} onPlay={onPlayLiked} pin={pin} />
             case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} pin={pin} />
+            case 'mix': return <LibraryMixCard mix={item.mix} onPlay={onPlayMix ? () => onPlayMix(item.mix) : undefined} pin={pin} />
             case 'album': return <AlbumCard album={item.album} onPlay={() => onPlayAlbum(item.album)} pin={pin} {...wants(item.album)} />
             case 'artist': return <ArtistCard artist={item.artist} pin={pin} />
           }
@@ -288,11 +293,20 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
 
 const rowArt = 'size-11 rounded-md'
 
+function LibraryMixCard({ mix, onPlay, pin }: { mix: MixSummary; onPlay?: () => void; pin?: CardPin }) {
+  return <MixCard mix={mix} onPlay={onPlay} menu={useMixMenu(mix)} pin={pin} />
+}
+
+function LibraryMixRow({ mix, onPlay, className, pin }: { mix: MixSummary; onPlay?: () => void; className?: string; pin?: CardPin }) {
+  return <MixRow mix={mix} onPlay={onPlay} menu={useMixMenu(mix)} className={className} pin={pin} />
+}
+
 /** A row of the list layout, with the same play button (and, for albums, menu) as its card. */
-function ItemRow({ item, pin, likedCount, onPlayAlbum, onPlayPlaylist, onPlayLiked }: Pick<LibraryViewProps, 'likedCount' | 'onPlayAlbum' | 'onPlayPlaylist' | 'onPlayLiked'> & { item: LibraryItem; pin?: CardPin }) {
+function ItemRow({ item, pin, likedCount, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked }: Pick<LibraryViewProps, 'likedCount' | 'onPlayAlbum' | 'onPlayPlaylist' | 'onPlayMix' | 'onPlayLiked'> & { item: LibraryItem; pin?: CardPin }) {
   switch (item.kind) {
     case 'liked': return <CollectionRow to="/liked" title="Liked Songs" subtitle={likedCount ? `Playlist · ${likedCount}` : 'Playlist'} art={<LikedCover className={rowArt} />} onPlay={onPlayLiked} pin={pin} />
     case 'playlist': return <PlaylistRow playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} className={rowArt} pin={pin} />
+    case 'mix': return <LibraryMixRow mix={item.mix} onPlay={onPlayMix ? () => onPlayMix(item.mix) : undefined} className={rowArt} pin={pin} />
     case 'album': return <AlbumRow album={item.album} onPlay={() => onPlayAlbum(item.album)} className={rowArt} pin={pin} />
     case 'artist': return <ArtistRow artist={item.artist} pin={pin} />
   }

@@ -166,8 +166,8 @@ export function useNativeSongRows(sections: readonly NativeSongSection[], { list
           if (row.opens) songs.onUnavailable?.(row.index);
           return true;
         }
-        // The song playing (or paused) pauses or resumes rather than starting over, as on the web.
-        if (latest.current.playback.toggleIfCurrent(track.id, songs.context)) return true;
+        // The song playing (or paused) restarts from the beginning rather than pausing or rebuilding the queue.
+        if (latest.current.playback.restartIfCurrent(track.id, songs.context)) return true;
         songs.onPlay(row.index);
         return true;
       }
