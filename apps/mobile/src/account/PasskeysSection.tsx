@@ -102,8 +102,7 @@ function RenameRow({ passkey, busy, onSave, onCancel, segment }: {
     borderBottomLeftRadius: segment?.last ? outer : inner, borderBottomRightRadius: segment?.last ? outer : inner,
   }]}>
     <TextField label="Passkey name" value={name} onChangeText={setName} autoFocus disabled={busy} returnKeyType="done"
-      onSubmitEditing={save} error={tooLong} supportingText={tooLong ? 'Use 60 characters or fewer.' : null}
-      background={colors.surfaceContainer} />
+      onSubmitEditing={save} error={tooLong} supportingText={tooLong ? 'Use 60 characters or fewer.' : null} />
     <ButtonGroup style={styles.buttons}>
       <Button label="Cancel" variant="text" disabled={busy} onPress={onCancel} />
       <Button label={busy ? 'Saving…' : 'Save'} variant="tonal" disabled={busy || !valid.success} onPress={save} />

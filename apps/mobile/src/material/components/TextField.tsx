@@ -20,18 +20,11 @@ export type TextFieldProps = Omit<TextInputProps, 'style' | 'placeholder' | 'edi
   counter?: boolean;
   /** Draws the field and its supporting text in `error`, with an error icon at the end. */
   error?: boolean;
-  /** `outlined` (the default) on a surface; `filled` on `surfaceContainerHighest` with an indicator line. */
-  variant?: 'outlined' | 'filled';
   /** An SF Symbol name before the text. */
   leadingIcon?: string;
   /** An icon button at the end (a password's show/hide). The error icon takes its place while `error`. */
   trailing?: { icon: string; accessibilityLabel: string; onPress: () => void; selected?: boolean };
   disabled?: boolean;
-  /**
-   * The outlined label's notch is cut out of this colour: the surface the field sits on
-   * (`surface` by default; a sheet's is `surfaceContainerLow`).
-   */
-  background?: string;
   style?: StyleProp<ViewStyle>;
   ref?: Ref<TextFieldHandle>;
 };
@@ -41,15 +34,16 @@ const labelScale = typeScale.bodySmall.fontSize / typeScale.bodyLarge.fontSize;
 const easing = Easing.bezier(...motion.easing.emphasized as unknown as [number, number, number, number]);
 
 /**
- * Material 3's text field, in React Native so it lays out, scrolls and autofills like any other
- * input (Android's autofill hints come from `autoComplete`): 56 dp, a 4 dp corner, the label
- * moving from the field onto its edge on a short emphasized tween (UI thread), the outline
- * thickening to 2 dp in `primary` while focused, supporting text below, and the error state.
- * `multiline` grows downwards with its label resting on the first line; `counter` counts
- * towards `maxLength`.
+ * Material 3's filled text field, the app's one field style (sign-in, naming a playlist,
+ * settings, the smart playlist editor), in React Native so it lays out, scrolls and autofills
+ * like any other input (Android's autofill hints come from `autoComplete`): 56 dp on
+ * `surfaceContainerHighest` with 4 dp top corners and an indicator line, the label moving from
+ * the field to its top on a short emphasized tween (UI thread), the indicator thickening to 2 dp
+ * in `primary` while focused, supporting text below, and the error state. `multiline` grows
+ * downwards with its label resting on the first line; `counter` counts towards `maxLength`.
  */
 export function TextField({
-  label, supportingText, counter = false, error = false, variant = 'outlined', leadingIcon, trailing, disabled = false, background, style, ref,
+  label, supportingText, counter = false, error = false, leadingIcon, trailing, disabled = false, style, ref,
   value, defaultValue, onFocus, onBlur, multiline, maxLength, ...input
 }: TextFieldProps) {
   const colors = useM3Colors();
@@ -76,37 +70,33 @@ export function TextField({
     focus.value = withTiming(focused ? 1 : 0, timing);
   }, [floated, focused, focus, lift, reduceMotion]);
 
-  const outlined = variant === 'outlined';
   const accent = error ? colors.error : colors.primary;
   const rest = disabled ? withAlpha(colors.onSurface, state.disabledContent) : error ? colors.error : colors.onSurfaceVariant;
-  const edge = disabled ? withAlpha(colors.onSurface, 0.12) : error ? colors.error : outlined ? colors.outline : colors.onSurfaceVariant;
-  const notch = background ?? colors.surface;
+  const edge = disabled ? withAlpha(colors.onSurface, 0.38) : error ? colors.error : colors.onSurfaceVariant;
   const leading = leadingIcon ? 52 : 16;
 
   const labelStyle = useAnimatedStyle(() => ({
     color: interpolateColor(focus.value, [0, 1], [rest, accent]),
     transform: [
-      // Floated, the outlined label's centre sits on the top edge; the filled one's at the top inside.
-      { translateY: interpolate(lift.value, [0, 1], [0, outlined ? -box.value / 2 : -box.value / 2 + 16]) },
-      { translateX: outlined && leadingIcon ? interpolate(lift.value, [0, 1], [0, 16 - leading]) : 0 },
+      // Floated, the label's centre sits 16 dp inside the top.
+      { translateY: interpolate(lift.value, [0, 1], [0, -box.value / 2 + 16]) },
       { scale: interpolate(lift.value, [0, 1], [1, labelScale]) },
     ],
   }));
   const borderStyle = useAnimatedStyle(() => ({
     borderColor: interpolateColor(focus.value, [0, 1], [edge, accent]),
-    borderWidth: outlined ? 1 + focus.value : 0,
-    borderBottomWidth: outlined ? 1 + focus.value : 1 + focus.value,
+    borderBottomWidth: 1 + focus.value,
   }));
 
   const showError = error && !trailing;
   const showCounter = counter && maxLength !== undefined;
-  const container = outlined ? undefined : disabled ? withAlpha(colors.onSurface, 0.04) : colors.surfaceContainerHighest;
+  const container = disabled ? withAlpha(colors.onSurface, 0.04) : colors.surfaceContainerHighest;
   return <View style={[styles.wrap, style]}>
-    <View onLayout={multiline ? undefined : event => { box.value = event.nativeEvent.layout.height; }} style={[styles.field, outlined ? styles.outlined : styles.filledShape, container ? { backgroundColor: container } : null]}>
-      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, outlined ? styles.outlined : styles.filledShape, borderStyle]} />
+    <View onLayout={multiline ? undefined : event => { box.value = event.nativeEvent.layout.height; }} style={[styles.field, styles.shape, { backgroundColor: container }]}>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.shape, borderStyle]} />
       {leadingIcon ? <View style={styles.leadingIcon}><Icon name={leadingIcon} size={24} color={colors.onSurfaceVariant} /></View> : null}
-      <View pointerEvents="none" style={[styles.labelSlot, multiline && styles.firstLine, { left: leading - (outlined ? 4 : 0) }]}>
-        <Animated.Text numberOfLines={1} style={[styles.label, outlined && { backgroundColor: floated ? notch : 'transparent', paddingHorizontal: 4 }, labelStyle]}>
+      <View pointerEvents="none" style={[styles.labelSlot, multiline && styles.firstLine, { left: leading }]}>
+        <Animated.Text numberOfLines={1} style={[styles.label, labelStyle]}>
           {label}
         </Animated.Text>
       </View>
@@ -122,7 +112,7 @@ export function TextField({
         style={[styles.input, {
           color: disabled ? withAlpha(colors.onSurface, state.disabledContent) : colors.onSurface,
           paddingLeft: leading, paddingRight: trailing || showError ? 52 : 16,
-          paddingTop: outlined ? 16 : 24, paddingBottom: outlined ? 16 : 8,
+          paddingTop: 24, paddingBottom: 8,
         }, multiline && styles.multilineInput]} />
       {trailing || showError ? <View style={styles.trailing}>
         {showError
@@ -142,8 +132,7 @@ export function TextField({
 const styles = StyleSheet.create({
   wrap: { alignSelf: 'stretch' },
   field: { minHeight: height, justifyContent: 'center' },
-  outlined: { borderRadius: shape.extraSmall },
-  filledShape: { borderTopLeftRadius: shape.extraSmall, borderTopRightRadius: shape.extraSmall },
+  shape: { borderTopLeftRadius: shape.extraSmall, borderTopRightRadius: shape.extraSmall },
   leadingIcon: { position: 'absolute', left: 12, top: 0, bottom: 0, justifyContent: 'center' },
   labelSlot: { position: 'absolute', top: 0, bottom: 0, right: 16, justifyContent: 'center', alignItems: 'flex-start' },
   firstLine: { bottom: undefined, height },

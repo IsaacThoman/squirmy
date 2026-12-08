@@ -23,12 +23,12 @@ import {
 } from '@expo/ui/jetpack-compose';
 import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, semantics, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { sentenceCase } from '../../dialogButtons';
 import { materialSymbol } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Scheme } from '../MaterialTheme';
-import { withAlpha } from '../scheme';
+import { sheetSurface, withAlpha } from '../scheme';
 import { fonts } from '../tokens';
 
 /**
@@ -370,9 +370,18 @@ function StopsDialog<T extends string | number>({ title, options, value, onChang
  * page, and the sheet's surface is pale too; a darker scrim sets the sheet apart in both.
  */
 const sheetScrim = { light: 0.4, dark: 0.5 } as const;
+/** Compose's `BottomSheetDefaults.SheetMaxWidth`. */
+const sheetMaxWidth = 640;
 
 /**
- * A modal bottom sheet: Compose's own (`surfaceContainerLow`, 28 dp top corners, the drag
+ * The room under a bottom sheet's last row: the gesture bar, which Compose's sheet draws under,
+ * and 16 dp more, so the last row never sits on the bar and reads as the end of the list. Every
+ * sheet pads its list's end by it (inside the scroll, so a long list scrolls its end clear).
+ */
+export const sheetEnd = (bottomInset: number) => bottomInset + 16;
+
+/**
+ * A modal bottom sheet: Compose's own (`sheetSurface`, 28 dp top corners, the drag
  * handle, the scrim, M3's settle motion, and the predictive back gesture that shrinks it as
  * the user swipes back) holding React Native content. Render it while open; `onDismiss` runs
  * once it has animated away (a drag down, the scrim, back). Content is laid out at its own
@@ -386,12 +395,16 @@ export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef 
   sheetRef?: Ref<ModalBottomSheetRef>;
 }) {
   const { colors, dark } = useM3Scheme();
+  // Content is laid out at the sheet's width (Compose's sheet is at most 640 dp wide), never its
+  // natural width: measured unbounded, a long title or subtitle ran off the sheet's edge rather
+  // than ending in an ellipsis.
+  const { width } = useWindowDimensions();
   return <M3Host style={styles.zero}>
     <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!fullHeight}
-      containerColor={colors.surfaceContainerLow} contentColor={colors.onSurface} showDragHandle
+      containerColor={sheetSurface(colors, dark)} contentColor={colors.onSurface} showDragHandle
       scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>
       <RNHostView matchContents={{ vertical: true }}>
-        <View>{children}</View>
+        <View style={{ width: Math.min(width, sheetMaxWidth) }}>{children}</View>
       </RNHostView>
     </ModalBottomSheet>
   </M3Host>;

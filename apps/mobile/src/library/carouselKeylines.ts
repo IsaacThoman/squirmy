@@ -23,16 +23,18 @@ export type CarouselKeylines = {
 };
 
 export const carouselGap = 8;
-export const smallItem = 56;
+/** The small item: a peek of about a quarter of a large one, enough to read as the next card, not a sliver. */
+export const smallItem = 48;
 
 /** Keylines for `available` points between gutters `edge` points wide, aiming for large items `preferred` points wide. */
 export function carouselKeylines(available: number, preferred: number, edge = 0): CarouselKeylines {
   const gap = carouselGap;
   const small = smallItem;
-  // The medium item is about this share of a large one. Of the counts of large items that fill
-  // the width with one medium and one small after them, the one whose large size is nearest
-  // `preferred`, as Compose chooses; the medium takes what rounding leaves.
-  const ratio = 0.62;
+  // The medium item is about this share of a large one: wide enough for a mix's genres on two
+  // lines. Of the counts of large items that fill the width with one medium and one small after
+  // them, the one whose large size is nearest `preferred`, as Compose chooses; the medium takes
+  // what rounding leaves.
+  const ratio = 0.72;
   const sizeFor = (count: number) => Math.round((available - small - gap - count * gap) / (count + ratio));
   let largeCount = 1;
   for (let count = 2; sizeFor(count) >= small * 2; count += 1) {
