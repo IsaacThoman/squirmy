@@ -21,7 +21,7 @@ import {
   type HostProps,
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
-import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
+import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, semantics, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { sentenceCase } from '../../dialogButtons';
@@ -200,7 +200,10 @@ const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32, font
 
 function DialogButton({ action }: { action: DialogAction }) {
   const { colors } = useM3Scheme();
-  return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}>
+  // Named on the button itself: Compose merges the label's text into it for TalkBack, but the
+  // node's own name stayed empty for every other accessibility client (Switch Access, tests).
+  return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}
+    modifiers={[semantics({ contentDescription: action.label })]}>
     <ComposeText style={buttonText}>{action.label}</ComposeText>
   </TextButton>;
 }
