@@ -38,7 +38,7 @@ export type MiniPlayerContentProps = Appearance & {
 /**
  * Android's mini-player: the docked card on the navigation bar (`dockedMiniPlayer`), cover,
  * two lines that swipe to change the song, then the playback device, the heart and a play/pause
- * that morphs between round and square, over a thin progress line that keeps time natively.
+ * that morphs between round and square, the progress its bottom edge, keeping time natively.
  * `compact` and `native` are iOS's.
  */
 export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, titles = true, swipe }: MiniPlayerContentProps) {
@@ -105,10 +105,12 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
 }
 
 /**
- * How far the song has played, along the card's bottom edge. The bar keeps time with the
- * playback clock natively (`WavyBar`, flat and without a handle), drawing again only when it has
- * moved a pixel, so nothing here re-renders as the song plays. It runs only while it can be
- * seen: the bubble's own while Now Playing is away, the preview's while it is up.
+ * How far the song has played, as the card's bottom edge: a line along the foot of the card,
+ * inside its shape (the card's corners round its ends off), so the progress is part of the
+ * card rather than a bar under it. It keeps time with the playback clock natively (`WavyBar`,
+ * flat and without a handle), drawing again only when it has moved a pixel, so nothing here
+ * re-renders as the song plays. It runs only while it can be seen: the bubble's own while Now
+ * Playing is away, the preview's while it is up.
  */
 function Progress({ preview }: { preview: boolean }) {
   const colors = useM3Colors();
@@ -116,12 +118,9 @@ function Progress({ preview }: { preview: boolean }) {
   const visible = usePlayerShown() === preview;
   const clock = usePositionClock(durationMs, visible);
   if (!WavyBar) return null;
-  return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={progressThickness} clock={clock} running={visible}
-    tint={colors.primary} trackTint={withAlpha(colors.primary, 0.22)} />;
+  return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={dockedMiniPlayer.progress} clock={clock} running={visible}
+    tint={colors.primary} trackTint={withAlpha(colors.onSecondaryContainer, 0.12)} />;
 }
-
-/** The progress line's thickness: Material's linear progress indicator, 4 dp. */
-const progressThickness = 4;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
@@ -131,5 +130,5 @@ const styles = StyleSheet.create({
   title: typeStyle('titleSmall'),
   subtitle: typeStyle('bodyMedium'),
   play: { marginLeft: 2, marginRight: 2 },
-  progress: { position: 'absolute', left: dockedMiniPlayer.radius, right: dockedMiniPlayer.radius, bottom: 2, height: progressThickness },
+  progress: { position: 'absolute', left: 0, right: 0, bottom: 0, height: dockedMiniPlayer.progress },
 });
