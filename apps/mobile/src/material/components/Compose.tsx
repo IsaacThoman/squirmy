@@ -21,7 +21,7 @@ import {
   type HostProps,
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
-import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, semantics, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
+import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight, type ModifierConfig } from '@expo/ui/jetpack-compose/modifiers';
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { sentenceCase } from '../../dialogButtons';
@@ -198,12 +198,19 @@ const buttonText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20, fontW
  */
 const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32, fontWeight: '700' } as const;
 
+/**
+ * The button as a single accessibility node, a button named `label` that presses as a tap does
+ * (`buttonSemantics` in the root patch to `@expo/ui`). Compose gives a node its role's class only
+ * when it has no children: a text button kept its label as a child, and every accessibility
+ * client but TalkBack saw a nameless group with a button and a name inside it.
+ */
+const buttonSemantics = (label: string, onPress: () => void): ModifierConfig =>
+  ({ $type: 'buttonSemantics', label, eventListener: onPress });
+
 function DialogButton({ action }: { action: DialogAction }) {
   const { colors } = useM3Scheme();
-  // Named on the button itself: Compose merges the label's text into it for TalkBack, but the
-  // node's own name stayed empty for every other accessibility client (Switch Access, tests).
   return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}
-    modifiers={[semantics({ contentDescription: action.label })]}>
+    modifiers={[buttonSemantics(action.label, action.onPress)]}>
     <ComposeText style={buttonText}>{action.label}</ComposeText>
   </TextButton>;
 }

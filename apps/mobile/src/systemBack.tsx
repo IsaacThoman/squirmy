@@ -14,22 +14,21 @@ import { appTakesBack } from './backPolicy';
  *    `patches/react-native-screens+…`): the page follows the finger and pops natively.
  * 4. React Navigation, through React Native's back handling: closes a sheet presented by the
  *    root stack, and from Library or Search goes to Home (the tabs' `firstRoute` history).
- * 5. Android itself, once none of the above has anything to do (Home, at its root): the
- *    back-to-home preview. `AppBackPolicy` turns step 4 off there, since React Native's
- *    always-enabled handler would otherwise hide that preview.
+ * 5. `AppBackPolicy`, once none of the above has anything to do (Home, at its root): the app goes
+ *    to the background, as Home does. Android would close the activity instead, and React
+ *    Native's surface and the player with it, stopping the music.
  */
 export function AppBackPolicy() {
   const navigation = useNavigationContainerRef();
   useEffect(() => {
     const module = SystemBackModule;
     if (Platform.OS !== 'android' || !module) return;
-    const update = () => void module.setAppTakesBack(appTakesBack(navigation));
-    update();
-    const unsubscribe = navigation.addListener('state', update);
-    return () => {
-      unsubscribe();
-      void module.setAppTakesBack(true);
-    };
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (appTakesBack(navigation)) return false;
+      void module.moveTaskToBack();
+      return true;
+    });
+    return () => subscription.remove();
   }, [navigation]);
   return null;
 }

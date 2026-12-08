@@ -48,6 +48,11 @@ const subjectCover = 40;
 const sheetChrome = 212;
 /** Compose's drag handle and the room around it at the sheet's top. */
 const sheetHandle = 48;
+/**
+ * Material's gap above a modal bottom sheet at its tallest: the page stays in sight above it, and
+ * the sheet, never pressed against the status bar, ends above the gesture bar.
+ */
+const sheetTopMargin = 72;
 
 
 type SheetControl = {
@@ -213,9 +218,11 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
         onPress={() => setExpanded(shown => shown === entry.key ? null : entry.key)} />
       {expanded === entry.key && entry.children.map(child => item(child, true))}
     </Fragment>;
-  // The list takes what the screen has left under the header and quick row (measured: they grow
-  // with the font size and a two-line title), so the sheet never runs past the screen's foot.
-  const room = height - insets.top - sheetHandle - chrome;
+  // The sheet opens at its content's height. The list takes at most what the screen has left
+  // under Material's top margin, the header and the quick row (measured: they grow with the font
+  // size and a two-line title), so the sheet never runs past the screen's foot and its last row
+  // rests above the gesture bar.
+  const room = height - insets.top - sheetTopMargin - sheetHandle - chrome;
   return <Sheet control={control}>
     <View onLayout={event => setChrome(event.nativeEvent.layout.height)}>
       {track
