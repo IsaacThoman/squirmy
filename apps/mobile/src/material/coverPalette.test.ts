@@ -29,6 +29,36 @@ const blackWithLime = cover((x, y) => (Math.abs(x - 0.5) < 0.1 && Math.abs(y - 0
 const grey = cover(() => [128, 128, 128]);
 /** A pale sepia map: beige paper with a few brown lines, the long-title album's cover. */
 const sepia = cover((x, y) => (Math.abs(Math.sin(x * 20 + y * 7)) < 0.08 ? [150, 120, 90] : [222, 212, 190]));
+/**
+ * The demo library's covers, as the server describes them (their ThumbHashes): mint and peach
+ * fruit, black with neon lime, navy and violet with an orange sun, a red sun over a blue sea, and
+ * the rest of the shelf.
+ */
+const demoCovers = {
+  paleFruit: 'MugFDwZKOqhbmXZghphopkhr90M5OngA',
+  concreteGospel: 'SvgFFwALlma/dWeed7ZYiHZmxvJr00AK',
+  afterglowDrive: 'kDcKJwgnh4iKhYiAikenh4iIeKAYZ4sA',
+  nightBus: 'kQYKHwRHWIeWdWiQeIiXJ5Z2hpf3inAI',
+  sleepCycles: 'i9YFFwIHh3iIiIeBeYaIh2eHdo/4+IcP',
+  yoakeNoNiwa: 'ZygSLwqGeod/iHeVZqhod4d4p/UYPI4A',
+  solDeMedianoche: 'FqkKNwgIV3iHeIhxiIl3WJiHiHAYF3gA',
+  technicolorHeart: 'WAgGHwxqiaW4qThvhUWpdaVrOdL3BVsJ',
+  detailedMap: '8xgCDwAGOGiWh3hhlJeHOHiIB6gmkGsD',
+  redMesa: 'UnkOJwhHmGeLd3eAeYWHmGeFdZgIp4kA',
+  goldenHour: 'WDcOJwQIZoeHd3dgi2mHeIiImHAnA3YA',
+  kitchenTableHymns: '0mkKHwQ3aFeFeXdwe0dneFiYeEMIV3AD',
+  greenhouseWeather: 'XJcNDwQHd1iEeYaEd2mHV5iGh5CYaI8N',
+  veranoEterno: '6EkKPxw3WVaMd4iQaMh4WIZ2Z9cHiH8E',
+  chromeTide: 'mfYJDwI5h4iAd4liiCiYSId4ecr3tJAK',
+} as const;
+
+const hueApart = (a: number, b: number) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+const meshPixels = (mesh: { rgba: Uint8Array }) => {
+  const pixels: string[] = [];
+  for (let at = 0; at < mesh.rgba.length; at += 4) pixels.push(`#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`);
+  return pixels;
+};
+
 /** Black with a lime mark and a lilac speck: the explicit album's lime and lilac. */
 const limeAndLilac = cover((x, y) => (Math.abs(x - 0.5) < 0.12 && Math.abs(y - 0.4) < 0.12 ? [200, 250, 50] : x > 0.75 && y > 0.75 ? [170, 140, 230] : [14, 14, 14]));
 
@@ -69,8 +99,8 @@ describe('cover colours', () => {
       const scheme = schemeFromSeed(artworkSeed({ thumbhash: paleFruit, color: null })!, dark, 'content');
       const mesh = pageMesh(coverSwatches(paleFruit), { hue: 0, chroma: 0 }, dark, readableUnder(scheme));
       expect(isWarm(mesh.top)).toBe(false);
-      // Pale Fruit is mint and peach: the peach glows on the page.
-      expect(isWarm(mesh.start)).toBe(true);
+      // Pale Fruit is mint and peach: the peach glows on a light page; a dark one stays mint.
+      expect(isWarm(mesh.start)).toBe(!dark);
       for (const color of [mesh.top, mesh.start, mesh.end, mesh.bottom]) {
         expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
@@ -107,30 +137,59 @@ describe('cover colours', () => {
     }
   });
 
-  it('carries a colourful cover’s colours across a dark page, every pixel readable', () => {
-    for (const thumbhash of [nightSky, paleFruit, blackWithLime, sepia]) {
+  it('keeps a dark page to its cover’s dominant hue, deep and quiet, every pixel readable', () => {
+    const covers = [nightSky, paleFruit, blackWithLime, sepia, limeAndLilac, ...Object.values(demoCovers)];
+    for (const thumbhash of covers) {
       const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
       const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
-      for (let at = 0; at < mesh.rgba.length; at += 4) {
-        const color = `#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`;
+      const family = hct(mesh.top).hue;
+      for (const color of meshPixels(mesh)) {
         expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.primary, color)).toBeGreaterThanOrEqual(3);
+        const { hue, chroma, tone } = hct(color);
+        // One hue: only tone and a little chroma change across the page (a near-grey's hue means nothing).
+        if (chroma > 6) expect(hueApart(hue, family)).toBeLessThanOrEqual(8);
+        // Dark and quiet: a low tone, the colour carried by the accents rather than the surface.
+        expect(tone).toBeLessThanOrEqual(30);
+        expect(chroma).toBeLessThanOrEqual(31);
       }
       // An artist's page keeps the quiet ground.
       expect(hct(mesh.ground).chroma).toBeLessThanOrEqual(21);
     }
-    // Night Drive's navy sky is a deep, vivid blue in dark, not slate.
-    const night = pageMesh(coverSwatches(nightSky), { hue: 0, chroma: 0 }, true, readableUnder(schemeFromSeed(artworkSeed({ thumbhash: nightSky, color: null })!, true, 'content')));
-    expect(hct(night.top).chroma).toBeGreaterThan(36);
+    const dominant = (thumbhash: string) => {
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
+      return hct(pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme)).top).hue;
+    };
+    // Pale Fruit is mint all the way down: no maroon band from its peach.
+    expect(dominant(demoCovers.paleFruit)).toBeGreaterThan(140);
+    expect(dominant(demoCovers.paleFruit)).toBeLessThan(200);
+    // Concrete Gospel is its neon lime turned green, not slate or violet from its black.
+    expect(dominant(demoCovers.concreteGospel)).toBeGreaterThan(120);
+    expect(dominant(demoCovers.concreteGospel)).toBeLessThan(160);
+    // Night Drive's covers stay their navy and violet, with no magenta or orange from their suns.
+    for (const thumbhash of [nightSky, demoCovers.afterglowDrive, demoCovers.nightBus]) {
+      expect(dominant(thumbhash)).toBeGreaterThan(240);
+      expect(dominant(thumbhash)).toBeLessThan(300);
+    }
     // A sepia cover stays a quiet page: its colour is barely there to begin with.
     const old = pageMesh(coverSwatches(sepia), { hue: 0, chroma: 0 }, true, readableUnder(schemeFromSeed(artworkSeed({ thumbhash: sepia, color: null })!, true, 'content')));
-    expect(hct(old.top).chroma).toBeLessThan(30);
+    expect(hct(old.top).chroma).toBeLessThan(16);
   });
 
-  it('turns mustard and olive to amber or green on a dark page', () => {
+  it('gives a dark page depth in tone: lighter glows beside the header, deeper at the foot', () => {
+    for (const thumbhash of Object.values(demoCovers)) {
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
+      const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
+      expect(hct(mesh.end).tone).toBeGreaterThan(hct(mesh.top).tone + 4);
+      expect(hct(mesh.bottom).tone).toBeLessThan(hct(mesh.top).tone - 4);
+    }
+  });
+
+  it('turns mustard, olive and lime to amber or green on a dark page', () => {
     expect(clearOfOlive(71)).toBe(50);
-    expect(clearOfOlive(97)).toBe(122);
+    expect(clearOfOlive(97)).toBe(138);
+    expect(clearOfOlive(117)).toBe(138);
     expect(clearOfOlive(30)).toBe(30);
     expect(clearOfOlive(140)).toBe(140);
   });

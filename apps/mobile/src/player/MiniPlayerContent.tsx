@@ -10,7 +10,7 @@ import { usePlayerTransition } from './transition';
 import { useColors } from '../theme';
 import { IconButton } from '../material/components/IconButton';
 import { typeStyle } from '../material/components/Text';
-import { useM3Colors } from '../material/MaterialTheme';
+import { useArtworkScheme, useM3Colors } from '../material/MaterialTheme';
 import { withAlpha } from '../material/scheme';
 import { floatingMiniPlayer, state } from '../material/tokens';
 import { usePlaybackStatus } from './usePlaybackStatus';
@@ -37,7 +37,7 @@ export type MiniPlayerContentProps = Appearance & {
 
 /**
  * Android's mini-player: the card floating over the navigation bar (`floatingMiniPlayer`), in the
- * playing song's scheme: cover, two lines that swipe to change the song, then the playback device,
+ * app's scheme, its progress line alone in the song's colour: cover, two lines that swipe to change the song, then the playback device,
  * the heart and a play/pause that morphs between round and square, the progress along its foot,
  * keeping time natively.
  * `compact` and `native` are iOS's.
@@ -55,6 +55,8 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
   const loading = useLoading();
   const status = usePlaybackStatus();
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
+  // The card is the app's; the song shows in its cover and, in its own colour, how far it has played.
+  const songColors = useArtworkScheme(track?.album?.artwork);
   // Until the current song's details load, say nothing rather than claim nothing is playing.
   const title = track?.title ?? (current ? '' : 'Not Playing');
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
@@ -99,7 +101,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
           <PlayPauseButton size="small" playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
             onPress={preview ? undefined : actions.playPause} />
         </View>
-        <Progress preview={preview} />
+        <Progress preview={preview} tint={songColors?.primary ?? colors.primary} />
       </Animated.View>
     </View>
   );
@@ -108,19 +110,20 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
 /**
  * How far the song has played: a line along the straight part of the card's foot, between its
  * rounded ends (as iOS's capsule has it), so the progress is part of the card rather than a bar
- * under it. It keeps time with the playback clock natively (`WavyBar`,
+ * under it, and the one thing on the card in the song's colour (`tint`, its scheme's `primary`,
+ * which keeps 3:1 on the app's light or dark card). It keeps time with the playback clock natively (`WavyBar`,
  * flat and without a handle), drawing again only when it has moved a pixel, so nothing here
  * re-renders as the song plays. It runs only while it can be seen: the bubble's own while Now
  * Playing is away, the preview's while it is up.
  */
-function Progress({ preview }: { preview: boolean }) {
+function Progress({ preview, tint }: { preview: boolean; tint: string }) {
   const colors = useM3Colors();
   const durationMs = useCurrentDurationMs();
   const visible = usePlayerShown() === preview;
   const clock = usePositionClock(durationMs, visible);
   if (!WavyBar) return null;
   return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={floatingMiniPlayer.progress} clock={clock} running={visible}
-    tint={colors.primary} trackTint={withAlpha(colors.onSecondaryContainer, 0.12)} />;
+    tint={tint} trackTint={withAlpha(colors.onSurface, 0.12)} />;
 }
 
 const styles = StyleSheet.create({

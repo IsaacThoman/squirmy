@@ -11,13 +11,13 @@ import { useTrack, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import {
-  Button, buttonColors, buttonSizes, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, useM3Scheme, withAlpha,
+  Button, ConnectedButtonGroup, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, useM3Colors, useM3Scheme, withAlpha,
 } from '../material';
 import { useAddedBy, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { Cover, Icon } from '../ui';
 import {
   movableParts, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
-  toggleHeight, type QueuePageItem,
+  type QueuePageItem,
 } from './queueLayout';
 import { queuePartEntries, type QueuePart } from './queueList';
 import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
@@ -97,7 +97,7 @@ const HandlersContext = createContext<QueueHandlers | null>(null);
 
 /**
  * Android's queue, under Now Playing's compact header (which shows the song playing). The
- * Shuffle / Repeat / Autoplay toggles are pinned at its top, then one virtualized list, as iOS
+ * Shuffle / Repeat / Autoplay toggle group is pinned at its top, then one virtualized list, as iOS
  * lays it out: Listening history and Previous from above, out of view; the page rests on Next in
  * queue, Next from (or an empty state) and Autoplay's suggestions, fading out at its bottom edge
  * over the transport rather than cut by it. A queued row reorders by a long press
@@ -416,47 +416,36 @@ const listFade = 32;
 /** How much a held row grows as it lifts. */
 const liftScale = 1.03;
 
-/** Shuffle, Repeat and Autoplay as three equal toggle buttons that square up when on. */
+type Mode = 'shuffle' | 'repeat' | 'autoplay';
+
+/**
+ * Shuffle, Repeat and Autoplay as Expressive's connected button group of toggle buttons, extra
+ * small, so the list keeps the room: three equal buttons 2 dp apart, each filling with `primary`
+ * and rounding its inner corners off when on, `secondaryContainer` with small inner corners when
+ * off. Repeat goes off, all, one: its icon says which.
+ */
 const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: number; offColor?: string }) {
+  const colors = useM3Colors();
   const { shuffle, repeat, autoplay } = usePlaybackModes();
   const actions = usePlaybackActions();
-  const { fontScale } = useWindowDimensions();
-  const button = toggleHeight(fontScale);
+  const value = useMemo(() => [shuffle && 'shuffle', repeat !== 'off' && 'repeat', autoplay && 'autoplay'].filter(Boolean) as Mode[], [autoplay, repeat, shuffle]);
+  const options = useMemo(() => [
+    { key: 'shuffle', icon: 'shuffle', label: 'Shuffle' },
+    { key: 'repeat', icon: repeat === 'one' ? 'repeat.1' : 'repeat', label: 'Repeat', accessibilityLabel: repeat === 'one' ? 'Repeat one' : 'Repeat' },
+    { key: 'autoplay', icon: 'infinity', label: 'Autoplay' },
+  ] as const, [repeat]);
+  // In dark, the buttons that are off are tonal containers on the backdrop where they sit (light keeps the scheme's pale ones).
+  const off = useMemo(() => ({ container: offColor ?? colors.secondaryContainer, content: offColor ? colors.onSurface : colors.onSecondaryContainer }), [colors, offColor]);
+  const change = (next: Mode[]) => {
+    const toggled = (['shuffle', 'repeat', 'autoplay'] as const).find(mode => next.includes(mode) !== value.includes(mode));
+    if (toggled === 'shuffle') actions.toggleShuffle();
+    else if (toggled === 'repeat') actions.cycleRepeat();
+    else if (toggled === 'autoplay') actions.toggleAutoplay();
+  };
   return <View style={[styles.toggles, { height }]}>
-    <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button} offColor={offColor}
-      onPress={() => { (shuffle ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleShuffle(); }} />
-    {/* Repeat one is said by its icon's 1; a third of a phone's width has no room for the words. */}
-    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button} offColor={offColor}
-      onPress={() => { (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)(); actions.cycleRepeat(); }} />
-    <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button} offColor={offColor}
-      onPress={() => { (autoplay ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleAutoplay(); }} />
+    <ConnectedButtonGroup multiple fill size="xs" accessibilityLabel="Playback modes" options={options} value={value} onChange={change} offColors={off} style={styles.toggleGroup} />
   </View>;
 });
-
-function ModeToggle({ icon, label, accessibilityLabel = label, on, height, offColor, onPress }: {
-  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; offColor?: string; onPress: () => void;
-}) {
-  const colors = useM3Colors();
-  const scheme = buttonColors(colors, 'filled', on ? 'on' : 'off');
-  const tone = !on && offColor ? { container: offColor, content: colors.onSurface } : scheme;
-  return <Touchable
-    onPress={onPress}
-    contentColor={tone.content}
-    containerColor={tone.container}
-    radius={height / 2}
-    pressedRadius={buttonSizes.s.pressed}
-    selected={on}
-    selectedRadius={buttonSizes.s.square}
-    accessibilityRole="switch"
-    accessibilityLabel={accessibilityLabel}
-    accessibilityState={{ checked: on }}
-    hitSlop={height < 48 ? { top: (48 - height) / 2, bottom: (48 - height) / 2 } : undefined}
-    style={styles.toggle}
-    contentStyle={[styles.toggleContent, { height }]}>
-    <Icon name={icon} size={buttonSizes.s.icon} color={tone.content} filled={on} />
-    <Text variant="labelLarge" color={tone.content} numberOfLines={1} style={styles.toggleLabel}>{label}</Text>
-  </Touchable>;
-}
 
 const Heading = memo(function Heading({ item, height, onAction }: {
   item: Extract<QueuePageItem, { kind: 'heading' }>; height: number; onAction: (action: 'clearHistory' | 'clearQueue') => void;
@@ -802,10 +791,8 @@ const styles = StyleSheet.create({
   liftedCell: { zIndex: 1 },
   // A held row is a card at level 4, as Material draws a dragged list item.
   liftedSurface: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: shape.large, elevation: elevation.level4 },
-  toggles: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: gutter },
-  toggle: { flex: 1 },
-  toggleContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 12 },
-  toggleLabel: { flexShrink: 1 },
+  toggles: { justifyContent: 'center', paddingHorizontal: gutter, paddingBottom: 4 },
+  toggleGroup: { alignSelf: 'stretch' },
   heading: { justifyContent: 'flex-end' },
   headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
   headingWithAction: { paddingRight: 4 },
