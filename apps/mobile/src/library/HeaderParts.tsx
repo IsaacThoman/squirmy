@@ -1,16 +1,16 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { secondaryFontScale } from '../fontScale';
 import {
-  BottomSheet, Button, IconButton, inkTone, ListItem, LoadingIndicator, QuickActions, SectionHeader, sheetEnd, splitQuick, Text, Touchable, useM3Colors, useM3Scheme,
-  type ModalBottomSheetRef,
+  BarButtonBacking, BottomSheet, Button, DropdownMenu, IconButton, inkTone, ListItem, LoadingIndicator, MenuAnchor, QuickActions, SectionHeader, sheetEnd, sheetSurface, splitQuick, Text, Touchable,
+  useBarOverArt, useM3Colors, useM3Scheme, type ModalBottomSheetRef,
 } from '../material';
 import { Icon } from '../ui';
 import type { AlbumNavProps, AlbumPlaybackProps, NavChoice } from './AlbumButtons';
 import type { RowAction } from './BrowseControls';
-import { overflowMenu, type HeaderActionPlan } from './headerActions';
+import { anchoredMenu, overflowMenu, type HeaderActionPlan } from './headerActions';
 import { CollectionCover, type Collection } from './shared';
 
 /**
@@ -55,6 +55,8 @@ export function ArtistLine({ artist, artistLinks = noLinks, small = false, oneLi
  * heart and a finished download filled in `primary`. ⋮ opens the collection's menu (playing
  * and shuffling it, the queue and the rest: collections play from it, as the owner decided on
  * 2026-11-25), with reordering, sharing and the audio format moved into it (`headerActions.ts`).
+ * A ⋮ with few actions (an artist's) opens as a menu anchored to it (`anchoredMenu`), on the
+ * page's tinted sheet surface; a longer one is a sheet.
  */
 export function HeaderBarActions({ plan, title, item, subtitle }: {
   plan: HeaderActionPlan;
@@ -62,13 +64,18 @@ export function HeaderBarActions({ plan, title, item, subtitle }: {
   item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>;
   subtitle?: string;
 }) {
+  const { colors, dark } = useM3Scheme();
   const [open, setOpen] = useState<'menu' | AlbumNavProps | null>(null);
+  const anchor = useRef<ComponentRef<typeof View>>(null);
   const { bar, menu, moved } = plan;
   const entries = menu?.menu ? overflowMenu(menu.menu, moved, button => setOpen(button)) : null;
+  const anchored = entries && anchoredMenu(entries);
   return <View style={styles.bar}>
     {bar.map(action => <BarAction key={action.label} action={action} />)}
-    {menu && <BarAction action={entries ? { ...menu, onPress: () => setOpen('menu') } : menu} />}
-    {open === 'menu' && entries && <ActionSheet title={title} subtitle={subtitle} item={item} actions={entries} onClose={() => setOpen(null)} />}
+    {menu && <MenuAnchor anchorRef={anchor}><BarAction action={entries ? { ...menu, onPress: () => setOpen('menu') } : menu} /></MenuAnchor>}
+    {anchored && <DropdownMenu anchor={anchor} visible={open === 'menu'} onDismiss={() => setOpen(null)} entries={anchored}
+      surface={sheetSurface(colors, dark)} />}
+    {open === 'menu' && entries && !anchored && <ActionSheet title={title} subtitle={subtitle} item={item} actions={entries} onClose={() => setOpen(null)} />}
     {open && open !== 'menu' && open.choices && <ChoiceSheet title={open.label} groups={open.choices} onClose={() => setOpen(null)} />}
   </View>;
 }
@@ -76,16 +83,18 @@ export function HeaderBarActions({ plan, title, item, subtitle }: {
 /** One button of the bar: a toggle, a download with its progress, a press, or a menu it opens. */
 function BarAction({ action }: { action: AlbumNavProps }) {
   const colors = useM3Colors();
+  const overArt = useBarOverArt();
   const [open, setOpen] = useState(false);
   const { icon, label, onPress, menu, choices, selected, busy, progress, failed } = action;
   const press = (menu || choices) && !onPress ? () => setOpen(true) : onPress;
   return <View style={styles.slot}>
+    <BarButtonBacking />
     {busy
       ? <View style={styles.slot} accessible accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy: true }}>
         <LoadingIndicator size={32} accessibilityLabel={label} />
       </View>
       : <IconButton icon={icon === 'ellipsis' ? 'ellipsis.vertical' : icon} accessibilityLabel={label} onPress={press} selected={selected}
-        color={failed ? colors.error : selected || progress !== undefined ? colors.primary : colors.onSurfaceVariant} />}
+        color={failed ? colors.error : selected || progress !== undefined ? colors.primary : overArt ? colors.onSecondaryContainer : colors.onSurfaceVariant} />}
     {progress !== undefined && <ProgressRing progress={progress} size={40} thickness={2.5} color={colors.primary} track="transparent"
       style={styles.ring} />}
     {open && menu && <ActionSheet title={label} actions={menu} onClose={() => setOpen(false)} />}

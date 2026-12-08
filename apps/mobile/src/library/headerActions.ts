@@ -57,3 +57,29 @@ export function overflowMenu(menu: readonly RowAction[], moved: readonly AlbumNa
 }
 
 const noop = () => undefined;
+
+/** An entry of an anchored menu (`DropdownMenu`'s `MenuEntry`): `divider` starts a group. */
+export type AnchoredEntry = { title: string; icon: string; onPress: () => void; destructive?: boolean; divider?: boolean };
+
+/** The most actions under a sheet's quick row that still open as an anchored menu rather than a sheet. */
+export const anchoredMenuLimit = 3;
+
+/**
+ * A ⋮ menu with few actions as an anchored menu (`DropdownMenu`), or null when it should be a
+ * sheet. A sheet for three rows took half the screen (an artist's Similar songs, Share and
+ * Block), so a menu with `anchoredMenuLimit` or fewer actions beside its quick row opens from
+ * its button instead, in groups: what plays (the quick row's actions, as items), the rest, then
+ * what is destructive (Block artist), each after a divider.
+ */
+export function anchoredMenu(menu: readonly RowAction[]): AnchoredEntry[] | null {
+  const quick = menu.filter(action => action.quick);
+  const rest = menu.filter(action => !action.quick);
+  if (!menu.length || rest.length > anchoredMenuLimit) return null;
+  const groups = [quick, rest.filter(action => !action.destructive), rest.filter(action => action.destructive)]
+    .filter(group => group.length > 0);
+  return groups.flatMap((group, index) => group.map((action, at): AnchoredEntry => ({
+    title: action.title, icon: action.icon, onPress: action.onPress,
+    ...action.destructive ? { destructive: true } : null,
+    ...index > 0 && at === 0 ? { divider: true } : null,
+  })));
+}
