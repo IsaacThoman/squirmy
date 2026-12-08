@@ -13,10 +13,13 @@ import { dataPath, writeAtomic } from './store.js'
 
 const Params = z.object({
   assetId: z.uuid(),
-  // `300` or `300.webp`. The extension lets a CDN in front keep renditions at the edge
-  // (Cloudflare caches by file extension); the web app asks with it.
-  size: z.string().regex(/^\d+(\.webp)?$/).transform((size) => Number.parseInt(size, 10))
-    .pipe(z.union(ART_SIZES.map((size) => z.literal(size)))),
+  // `300`, `300.webp` or `300.jpg`. The extension lets a CDN in front keep renditions at the edge
+  // (Cloudflare caches by file extension); the web app asks with it. `.jpg` is for clients
+  // without a WebP decoder (watchOS).
+  size: z.string().regex(/^\d+(\.(webp|jpg))?$/).transform((size) => ({
+    size: Number.parseInt(size, 10),
+    format: (size.endsWith('.jpg') ? 'jpeg' : 'webp') as RenditionFormat,
+  })).pipe(z.object({ size: z.union(ART_SIZES.map((size) => z.literal(size))), format: z.enum(['webp', 'jpeg']) })),
 })
 
 /** The sizes grids and lists ask for, rendered as soon as an image is stored (`artwork.render`). */
@@ -80,12 +83,12 @@ export async function artworkRoutes(app: FastifyInstance) {
   app.get('/art/:assetId/:size', async (request, reply) => {
     const parsed = Params.safeParse(request.params)
     if (!parsed.success) throw notFound('No such artwork')
-    const { assetId, size } = parsed.data
-    const etag = `"${assetId}-${size}"`
+    const { assetId, size: { size, format } } = parsed.data
+    const etag = `"${assetId}-${size}${format === 'jpeg' ? '-jpeg' : ''}"`
     const cacheForever = 'public, max-age=31536000, immutable'
     if (etagMatches(request.headers['if-none-match'], etag)) return reply.code(304).header('cache-control', cacheForever).header('etag', etag).send()
     // Only a rendered image is cacheable; a failed remote fetch may succeed later.
-    const image = await rendition(assetId, size)
-    return reply.header('cache-control', cacheForever).header('etag', etag).type('image/webp').send(image)
+    const image = await rendition(assetId, size, format)
+    return reply.header('cache-control', cacheForever).header('etag', etag).type(`image/${format}`).send(image)
   })
 }

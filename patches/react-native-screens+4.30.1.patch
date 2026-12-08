@@ -1,3 +1,35 @@
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt
+index 2f2133b..a26b6d3 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt
+@@ -19,6 +19,8 @@ import androidx.fragment.app.Fragment
+ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+ import com.facebook.react.bridge.ReactContext
+ import com.facebook.react.uimanager.PixelUtil
++import com.facebook.react.uimanager.PointerEvents
++import com.facebook.react.uimanager.ReactPointerEventsView
+ import com.facebook.react.uimanager.ThemedReactContext
+ import com.facebook.react.uimanager.UIManagerHelper
+ import com.facebook.react.uimanager.events.EventDispatcher
+@@ -46,7 +48,17 @@ class Screen(
+     val reactContext: ThemedReactContext,
+ ) : FabricEnabledViewGroup(reactContext),
+     ScreenContentWrapper.OnLayoutCallback,
+-    FragmentProviding {
++    FragmentProviding,
++    ReactPointerEventsView {
++    /**
++     * Squirmy: a transparent modal (the host of a Compose bottom sheet, which draws in its own
++     * window) is never a touch target itself. It stays in the stack while its sheet animates
++     * away, and a tap on the page beneath then (the ⋮ that opens the next sheet) would otherwise
++     * land on it and be lost.
++     */
++    override val pointerEvents: PointerEvents
++        get() = if (stackPresentation == StackPresentation.TRANSPARENT_MODAL) PointerEvents.BOX_NONE else PointerEvents.AUTO
++
+     val fragment: Fragment?
+         get() = fragmentWrapper?.fragment
+ 
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
 index 6f935c1..b535fb9 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
@@ -11,6 +43,33 @@ index 6f935c1..b535fb9 100644
      }
  
      open fun onUpdate() {
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt
+index d972f2a..1711ce1 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt
+@@ -2,6 +2,7 @@ package com.swmansion.rnscreens
+ 
+ import android.annotation.SuppressLint
+ import com.facebook.react.bridge.ReactContext
++import com.facebook.react.uimanager.PointerEvents
+ import com.facebook.react.views.view.ReactViewGroup
+ 
+ /**
+@@ -16,6 +17,14 @@ class ScreenContentWrapper(
+ ) : ReactViewGroup(reactContext) {
+     internal var delegate: OnLayoutCallback? = null
+ 
++    // Squirmy: a transparent modal's content takes touches only where it draws something (see
++    // `Screen.pointerEvents`); the page beneath takes the rest.
++    override var pointerEvents: PointerEvents
++        get() = if ((parent as? Screen)?.stackPresentation == Screen.StackPresentation.TRANSPARENT_MODAL) PointerEvents.BOX_NONE else super.pointerEvents
++        set(value) {
++            super.pointerEvents = value
++        }
++
+     interface OnLayoutCallback {
+         fun onContentWrapperLayout(
+             changed: Boolean,
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
 index 2372cac..572f415 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
@@ -118,10 +177,10 @@ index 10b64cf..74bc8e3 100644
      }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 new file mode 100644
-index 0000000..390e360
+index 0000000..deb6c7a
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,478 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.Animator
@@ -130,7 +189,6 @@ index 0000000..390e360
 +import android.content.Context
 +import android.content.ContextWrapper
 +import android.graphics.Color
-+import android.graphics.Outline
 +import android.graphics.drawable.ColorDrawable
 +import android.os.Build
 +import android.view.RoundedCorner
@@ -162,7 +220,8 @@ index 0000000..390e360
 + * shrinks towards the swipe edge with rounded corners, as Android's cross-activity animation and
 + * Material's predictive back for full-screen surfaces do. Releasing past the threshold dismisses
 + * the top screen natively (JS hears it as a native dismissal, as with a header back button), and
-+ * its pop animation continues from where the finger left it; letting go settles it back.
++ * its pop animation continues from where the finger left it (a page opened from a tile goes from
++ * there into the tile); letting go settles it back.
 + *
 + * Only the stack whose screens are in front takes the gesture: every ancestor screen must be the
 + * top of its stack, or the selected one of a tab container. A form sheet on top follows the
@@ -194,7 +253,7 @@ index 0000000..390e360
 +        var progress = 0f
 +        var touchY = startY
 +
-+        /** The zoom's pose (1 open, 0 in the tile) where the gesture has it. */
++        /** A zoomed page's scrim beneath (1 as the page left it open, 0 lifted) where the gesture has it. */
 +        var zoomProgress = 1f
 +    }
 +
@@ -213,7 +272,11 @@ index 0000000..390e360
 +        val activity = findActivity(stack.context) ?: return
 +        if (this.activity !== activity) {
 +            callback.remove()
-+            activity.onBackPressedDispatcher.addCallback(callback)
++            // Bound to the activity's lifecycle, as React Native's own back callback is: Android
++            // adds such a callback again each time the activity starts, last, which puts it first.
++            // Added plainly, this one fell behind React Native's after the app had been in the
++            // background, and a page then took back without the gesture (no shrink, a cross-fade).
++            activity.onBackPressedDispatcher.addCallback(activity, callback)
 +            this.activity = activity
 +        }
 +        stacks.add(WeakReference(stack))
@@ -340,14 +403,34 @@ index 0000000..390e360
 +    ) {
 +        val top = current.top?.fragment?.view ?: return
 +        val below = current.below?.fragment?.view
-+        current.zoom?.let { zoom ->
-+            // The page shrinks back towards its tile with the finger, as its pop will finish doing.
++        peek(top, current, p)
++        if (current.zoom != null) {
++            // The page beneath holds still (its tile is where the page goes back into) under a
++            // scrim that starts to lift; letting go, the page goes from this pose into the tile.
 +            val at = 1f - ZOOM_REACH * p
 +            current.zoomProgress = at
-+            ScreenStackZoom.pose(top, zoom, at)
 +            below?.let { ScreenStackZoom.scrim(it, at) }
 +            return
 +        }
++        if (below != null) {
++            // The page beneath waits where a pop (shared axis X) starts it, and comes forward.
++            val density = top.resources.displayMetrics.density
++            below.translationX = -BELOW_OFFSET_DP * density * (1f - p) * (if (current.leftEdge) 1f else -1f)
++            (below.foreground as? ColorDrawable)?.alpha = (255 * SCRIM * (1f - p)).toInt()
++        }
++    }
++
++    /**
++     * Material's predictive back for a full-screen surface at eased progress `p`: the page scales
++     * down to 90 % about its centre and moves toward the side the swipe came from, keeping 8 dp
++     * from the other edge, with the display's corner radius; it follows the finger up and down a
++     * little. Every page takes it, a page opened from a tile too (it goes into the tile on commit).
++     */
++    private fun peek(
++        top: View,
++        current: Gesture,
++        p: Float,
++    ) {
 +        val density = top.resources.displayMetrics.density
 +        val width = top.width.toFloat()
 +        val height = top.height.toFloat()
@@ -362,12 +445,8 @@ index 0000000..390e360
 +        top.scaleY = scale
 +        top.translationX = reachX * p * (if (current.leftEdge) 1f else -1f)
 +        top.translationY = reachY * min(1f, abs(dy) / (height / 2f)) * sign(dy) * p
-+        setCorners(top, cornerRadius(top) * min(1f, p * 4f))
-+        if (below != null) {
-+            // The page beneath waits where a pop (shared axis X) starts it, and comes forward.
-+            below.translationX = -BELOW_OFFSET_DP * density * (1f - p) * (if (current.leftEdge) 1f else -1f)
-+            (below.foreground as? ColorDrawable)?.alpha = (255 * SCRIM * (1f - p)).toInt()
-+        }
++        // The corners on screen are the display's; the outline is in the page's own coordinates.
++        setCorners(top, cornerRadius(top) * min(1f, p * 4f) / scale)
 +    }
 +
 +    private fun cancel() {
@@ -440,7 +519,9 @@ index 0000000..390e360
 +        if (zoom != null) {
 +            // The pop goes on into the tile from where the finger let go, as the view's own animation.
 +            // The stack pops on its next update, so the page keeps the gesture's pose until then.
-+            ScreenStackZoom.letGo(top.fragment, zoom, current.zoomProgress)
++            top.fragment.view?.let { view ->
++                ScreenStackZoom.letGo(top.fragment, zoom, current.zoomProgress, ScreenStackZoom.Peek.of(view, peekRadius(view)))
++            }
 +            top.dismissFromContainer()
 +        } else {
 +            top.dismissFromContainer()
@@ -493,7 +574,10 @@ index 0000000..390e360
 +
 +    private fun reset(current: Gesture) {
 +        if (current.zoom != null) {
-+            current.top?.fragment?.view?.let { ScreenStackZoom.clearPose(it) }
++            current.top?.fragment?.view?.let {
++                ScreenStackZoom.clearPose(it)
++                setCorners(it, 0f)
++            }
 +            current.below?.fragment?.view?.let { ScreenStackZoom.reset(it) }
 +            return
 +        }
@@ -515,13 +599,13 @@ index 0000000..390e360
 +        radius: Float,
 +    ) {
 +        if (radius <= 0f) {
-+            if (view.outlineProvider is CornersOutline) {
++            if (view.outlineProvider is ScreenStackZoom.PeekOutline) {
 +                view.clipToOutline = false
 +                view.outlineProvider = ViewOutlineProvider.BACKGROUND
 +            }
 +            return
 +        }
-+        val outline = view.outlineProvider as? CornersOutline ?: CornersOutline().also { view.outlineProvider = it }
++        val outline = view.outlineProvider as? ScreenStackZoom.PeekOutline ?: ScreenStackZoom.PeekOutline().also { view.outlineProvider = it }
 +        if (outline.radius != radius) {
 +            outline.radius = radius
 +            view.invalidateOutline()
@@ -529,16 +613,8 @@ index 0000000..390e360
 +        view.clipToOutline = true
 +    }
 +
-+    private class CornersOutline : ViewOutlineProvider() {
-+        var radius = 0f
-+
-+        override fun getOutline(
-+            view: View,
-+            outline: Outline,
-+        ) {
-+            outline.setRoundRect(0, 0, view.width, view.height, radius)
-+        }
-+    }
++    /** The corners a back gesture gives the page at its peak, in the page's own coordinates. */
++    private fun peekRadius(view: View) = (view.outlineProvider as? ScreenStackZoom.PeekOutline)?.radius ?: 0f
 +
 +    /** The display's own corner radius where Android reports it, as the system animation uses. */
 +    private fun cornerRadius(view: View): Float {
@@ -559,7 +635,7 @@ index 0000000..390e360
 +        private const val SETTLE_MS = 300L
 +        private const val COMMIT_MS = 400L
 +
-+        /** How far towards its tile the gesture carries a zoomed page (0 to 1 of the way). */
++        /** How much of the scrim over the page beneath a zoomed page's gesture lifts (its pop lifts the rest). */
 +        private const val ZOOM_REACH = 0.35f
 +
 +        // Material's predictive back progress curve, and the emphasized easing curves.
@@ -585,10 +661,10 @@ index 0000000..390e360
 +}
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
 new file mode 100644
-index 0000000..0a996e1
+index 0000000..a39c8b7
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,526 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.ValueAnimator
@@ -621,9 +697,9 @@ index 0000000..0a996e1
 + * picture) is `squirmy.zoom-target|<key>`. When a push puts such a page over the page that shows
 + * its source, the page grows out of the source: its target is laid over the tile's cover at first,
 + * clipped to it with the tile's corners, and the clip and the scale open out to the full page on
-+ * Material's emphasized curve. A pop runs it backwards, into the tile, and the back gesture
-+ * previews it (see ScreenStackPredictiveBack). Where the target has scrolled away, the page's top
-+ * fits the source's width instead (Material's fit-width container transform).
++ * Material's emphasized curve. A pop runs it backwards, into the tile; after a back gesture (see
++ * ScreenStackPredictiveBack) it starts from the gesture's pose. Where the target has scrolled
++ * away, the page's top fits the source's width instead (Material's fit-width container transform).
 + *
 + * Without a source that still shows (gone, scrolled off, behind something), or with animations
 + * off (the system's remove animations, which is also React Native's reduce motion), the stack
@@ -724,23 +800,65 @@ index 0000000..0a996e1
 +         * manager gives it no animation of its own then, so the page's carries its scrim away.
 +         */
 +        val under: WeakReference<View>? = null,
++        /** Where a back gesture let go of the page: the pop starts there and blends into the transform. */
++        val peek: Peek? = null,
 +    )
++
++    /**
++     * The page as a back gesture left it, through its view properties: scaled by `scale` about its
++     * top left, then offset, with its corners rounded by `radius` (in the page's own coordinates).
++     */
++    class Peek(
++        val scale: Float,
++        val offsetX: Float,
++        val offsetY: Float,
++        val radius: Float,
++    ) {
++        companion object {
++            fun of(view: View, radius: Float) =
++                Peek(
++                    scale = view.scaleX,
++                    offsetX = view.translationX + view.pivotX * (1f - view.scaleX),
++                    offsetY = view.translationY + view.pivotY * (1f - view.scaleY),
++                    radius = radius,
++                )
++        }
++    }
 +
 +    private val plans = WeakHashMap<Fragment, Plan>()
 +
 +    /** A closing page's view and the page beneath whose scrim its animation carries (see `Plan.under`). */
 +    private val carried = WeakHashMap<View, WeakReference<View>>()
 +
-+    /** Pages a committed back gesture let go of, with their geometry and how open they were. */
-+    private val released = WeakHashMap<Fragment, Pair<Geometry, Float>>()
++    /** Pages a committed back gesture let go of: their geometry, how open they were, and their pose. */
++    private class Release(
++        val geometry: Geometry,
++        val at: Float,
++        val peek: Peek,
++    )
 +
-+    /** A back gesture let go of `page` at `at` (1 open): its pop goes on into the tile from there. */
++    private val released = WeakHashMap<Fragment, Release>()
++
++    /**
++     * A zoom page's key and the view its cover lands on, as last found on it. A pop that
++     * JavaScript asks for (the app bar's back arrow) reaches the stack after React has deleted the
++     * page's views, which drops their nativeIDs (view recycling) though they still draw: the pop
++     * goes back into the tile by what the page was named when it opened.
++     */
++    private val pageKeys = WeakHashMap<Screen, String>()
++    private val targets = WeakHashMap<Screen, WeakReference<View>>()
++
++    /**
++     * A back gesture let go of `page`, `peek` being its pose, with the scrim beneath at `at`
++     * (1 open): its pop goes on from that pose into the tile, with no frame in between.
++     */
 +    fun letGo(
 +        page: Fragment,
 +        geometry: Geometry,
 +        at: Float,
++        peek: Peek,
 +    ) {
-+        released[page] = geometry to at
++        released[page] = Release(geometry, at, peek)
 +    }
 +
 +    fun animationsEnabled() = ValueAnimator.areAnimatorsEnabled()
@@ -755,6 +873,9 @@ index 0000000..0a996e1
 +    ): Boolean {
 +        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        // A page being pushed is named afresh (a recycled screen view may remember another).
++        pageKeys.remove(top.screen)
++        targets.remove(top.screen)
 +        val geometry = geometry(top.screen, below.screen) ?: return false
 +        plans[top.fragment] = Plan(geometry, Role.PAGE, enter = true, from = 0f, to = 1f, duration = OPEN_MS)
 +        plans[below.fragment] = Plan(geometry, Role.BELOW, enter = false, from = 0f, to = 1f, duration = OPEN_MS)
@@ -767,7 +888,7 @@ index 0000000..0a996e1
 +        below: ScreenStackFragmentWrapper,
 +    ): Boolean {
 +        val gesture = released.remove(top.fragment)
-+        val planned = planPop(top, below, gesture?.second ?: 1f, gesture?.first)
++        val planned = planPop(top, below, gesture?.at ?: 1f, gesture?.geometry, gesture?.peek)
 +        if (!planned) {
 +            // Not going back into the tile after all: the page drops the gesture's pose for the
 +            // stack's own pop, and the page beneath the scrim the gesture (or a key's back) put on it.
@@ -782,18 +903,20 @@ index 0000000..0a996e1
 +        below: ScreenStackFragmentWrapper,
 +        from: Float,
 +        geometry: Geometry?,
++        peek: Peek? = null,
 +    ): Boolean {
 +        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
 +        val shape = geometry ?: geometry(top.screen, below.screen) ?: return false
-+        val duration = max(120L, (CLOSE_MS * from).toLong())
++        // From a gesture's pose the page still has all of the way into the tile to go.
++        val duration = if (peek != null) CLOSE_MS else max(120L, (CLOSE_MS * from).toLong())
 +        val belowView = below.fragment.view
 +        if (below.fragment.isAdded && belowView != null) {
 +            // A back gesture (Android 16 starts one for the back key too) attached the page beneath
 +            // and dimmed it; it gets no animation from this pop, so the page's own clears its scrim.
-+            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration, under = WeakReference(belowView))
++            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration, under = WeakReference(belowView), peek = peek)
 +        } else {
-+            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration)
++            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration, peek = peek)
 +            plans[below.fragment] = Plan(shape, Role.BELOW, enter = true, from = from, to = 0f, duration = duration)
 +        }
 +        return true
@@ -813,8 +936,8 @@ index 0000000..0a996e1
 +        plans.remove(fragment)
 +        val view = fragment.view ?: return null
 +        // Going back, the animation takes over from a back gesture's pose (set through the view's
-+        // properties) in the same frame.
-+        if (plan.role == Role.PAGE && !plan.enter && view.scaleX != 1f) clearPose(view)
++        // properties) on its first frame (ZoomAnimation): cleared here, the page was drawn whole
++        // until the fragment manager started the animation.
 +        plan.under?.let { carried[view] = it }
 +        return ZoomAnimation(view, plan)
 +    }
@@ -850,7 +973,8 @@ index 0000000..0a996e1
 +        val width = (if (page.width > 0) page.width else below.width).toFloat()
 +        val height = (if (page.height > 0) page.height else below.height).toFloat()
 +        if (width <= 0f || height <= 0f) return null
-+        val key = find(page) { it.startsWith(PAGE) }?.let { nativeId(it)?.removePrefix(PAGE) } ?: return null
++        val key = find(page) { it.startsWith(PAGE) }?.let { nativeId(it)?.removePrefix(PAGE) }
++            ?.also { pageKeys[page] = it } ?: pageKeys[page] ?: return null
 +        val sourceView = find(below) { it.startsWith(SOURCE) && it.endsWith("|$key") } ?: return null
 +        val radiusDp = nativeId(sourceView)!!.removePrefix(SOURCE).substringBefore('|').toFloatOrNull() ?: 0f
 +        val source = frameIn(sourceView, below) ?: return null
@@ -861,7 +985,7 @@ index 0000000..0a996e1
 +        val density = page.resources.displayMetrics.density
 +        // The target while it shows at rest on the page; scrolled away or faded, the page's top fits the source's width.
 +        val target = {
-+            find(page) { it == "$TARGET$key" }
++            (find(page) { it == "$TARGET$key" }?.also { targets[page] = WeakReference(it) } ?: targets[page]?.get())
 +                ?.takeIf { opacityIn(it, page) > 0.9f }
 +                ?.let { frameIn(it, page) }
 +                ?.takeIf { it.width() >= 1f && it.height() >= 1f && it.top >= 0f && it.bottom <= height }
@@ -870,31 +994,18 @@ index 0000000..0a996e1
 +        return Geometry(source, radiusDp * density, target() ?: fit, width, height, target)
 +    }
 +
-+    /** Applies the page's pose at `p` through the view's own properties (for the back gesture). */
-+    fun pose(
-+        view: View,
-+        geometry: Geometry,
-+        p: Float,
-+    ) {
-+        val scale = geometry.scale(p)
-+        view.pivotX = 0f
-+        view.pivotY = 0f
-+        view.scaleX = scale
-+        view.scaleY = scale
-+        view.translationX = geometry.offsetX(p)
-+        view.translationY = geometry.offsetY(p)
-+        view.alpha = geometry.alpha(p)
-+        clip(view, geometry, p)
-+    }
-+
 +    /** Takes the gesture's pose off the view, once an animation has taken over or the gesture is over. */
 +    fun clearPose(view: View) {
++        clearTransform(view)
++        clearClip(view)
++    }
++
++    private fun clearTransform(view: View) {
 +        view.scaleX = 1f
 +        view.scaleY = 1f
 +        view.translationX = 0f
 +        view.translationY = 0f
 +        view.alpha = 1f
-+        clearClip(view)
 +    }
 +
 +    /** The scrim over the page beneath at `p`. */
@@ -911,15 +1022,17 @@ index 0000000..0a996e1
 +        geometry: Geometry,
 +        p: Float,
 +    ) {
-+        val outline = view.outlineProvider as? ZoomOutline ?: ZoomOutline().also { view.outlineProvider = it }
++        val outline = zoomOutline(view)
 +        geometry.clip(p, outline.rect)
 +        outline.radius = geometry.radius(p)
 +        view.invalidateOutline()
 +        view.clipToOutline = true
 +    }
 +
++    private fun zoomOutline(view: View) = view.outlineProvider as? ZoomOutline ?: ZoomOutline().also { view.outlineProvider = it }
++
 +    private fun clearClip(view: View) {
-+        if (view.outlineProvider !is ZoomOutline) return
++        if (view.outlineProvider !is ZoomOutline && view.outlineProvider !is PeekOutline) return
 +        view.clipToOutline = false
 +        view.outlineProvider = ViewOutlineProvider.BACKGROUND
 +    }
@@ -929,6 +1042,11 @@ index 0000000..0a996e1
 +        private val view: View,
 +        private val plan: Plan,
 +    ) : Animation() {
++        private val rect = RectF()
++
++        /** Whether a back gesture's pose has come off the view's properties (this animation draws it now). */
++        private var tookOver = false
++
 +        init {
 +            duration = plan.duration
 +            interpolator = LinearInterpolator()
@@ -942,16 +1060,39 @@ index 0000000..0a996e1
 +            interpolatedTime: Float,
 +            t: Transformation,
 +        ) {
-+            val p = plan.from + (plan.to - plan.from) * emphasized.getInterpolation(interpolatedTime)
++            val k = emphasized.getInterpolation(interpolatedTime)
++            val p = plan.from + (plan.to - plan.from) * k
 +            val geometry = plan.geometry
 +            if (plan.role == Role.PAGE) geometry.settle()
 +            when (plan.role) {
 +                Role.PAGE -> {
-+                    val scale = geometry.scale(p)
-+                    t.matrix.setScale(scale, scale)
-+                    t.matrix.postTranslate(geometry.offsetX(p), geometry.offsetY(p))
-+                    t.alpha = geometry.alpha(p)
-+                    if (p >= 1f) clearClip(view) else clip(view, geometry, p)
++                    if (!tookOver) {
++                        // In the frame being drawn: the view's own properties no longer pose it.
++                        tookOver = true
++                        clearTransform(view)
++                    }
++                    val peek = plan.peek
++                    if (peek == null) {
++                        val scale = geometry.scale(p)
++                        t.matrix.setScale(scale, scale)
++                        t.matrix.postTranslate(geometry.offsetX(p), geometry.offsetY(p))
++                        t.alpha = geometry.alpha(p)
++                        if (p >= 1f) clearClip(view) else clip(view, geometry, p)
++                    } else {
++                        // From where the gesture let go, blending into the transform's own path into the tile.
++                        val scale = lerp(peek.scale, geometry.scale(p), k)
++                        t.matrix.setScale(scale, scale)
++                        t.matrix.postTranslate(lerp(peek.offsetX, geometry.offsetX(p), k), lerp(peek.offsetY, geometry.offsetY(p), k))
++                        t.alpha = lerp(1f, geometry.alpha(p), k)
++                        geometry.clip(p, rect)
++                        val outline = zoomOutline(view)
++                        outline.rect.set(lerp(0f, rect.left, k), lerp(0f, rect.top, k), lerp(geometry.width, rect.right, k), lerp(geometry.height, rect.bottom, k))
++                        // The corners as they show on screen, blended, then back into the page's coordinates.
++                        val onScreen = lerp(peek.radius * peek.scale, geometry.radius(p) * geometry.scale(p), k)
++                        outline.radius = onScreen / scale
++                        view.invalidateOutline()
++                        view.clipToOutline = true
++                    }
 +                    plan.under?.get()?.let { if (p <= 0f) clearScrim(it) else scrim(it, p) }
 +                }
 +                Role.BELOW -> {
@@ -962,6 +1103,24 @@ index 0000000..0a996e1
 +                    }
 +                }
 +            }
++        }
++    }
++
++    private fun lerp(
++        from: Float,
++        to: Float,
++        k: Float,
++    ) = from + (to - from) * k
++
++    /** The rounded corners of a page a back gesture holds (ScreenStackPredictiveBack), in its own coordinates. */
++    class PeekOutline : ViewOutlineProvider() {
++        var radius = 0f
++
++        override fun getOutline(
++            view: View,
++            outline: Outline,
++        ) {
++            outline.setRoundRect(0, 0, view.width, view.height, radius)
 +        }
 +    }
 +

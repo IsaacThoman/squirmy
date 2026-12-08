@@ -8,7 +8,7 @@ import { randomInt } from 'node:crypto'
 import { renderSVG } from 'uqr'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { authSessions, tvPairings, users } from '../../database/schema.js'
+import { authSessions, tvPairings, users, type PairingDeviceKind, type SignInMethod } from '../../database/schema.js'
 import { requireUser } from '../../lib/auth.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors.js'
 import { hashToken, randomToken, sign } from '../../lib/crypto.js'
@@ -18,13 +18,14 @@ import { limiter } from './routes.js'
 import { createSession, toCurrentUser } from './service.js'
 
 const lifetimeMs = 10 * 60_000
+const methods = { tv: 'tv_pairing', speaker: 'speaker_pairing', watch: 'watch_pairing' } as const satisfies Record<PairingDeviceKind, SignInMethod>
 const initialInterval = 5
 const hashUserCode = (code: string) => sign('tv-pairing-code', code)
-const unavailable = () => notFound('This code has expired or was already used. Start a new pairing on the TV or speaker.', 'pairing_unavailable')
+const unavailable = () => notFound('This code has expired or was already used. Start a new pairing on the TV, speaker or Apple Watch.', 'pairing_unavailable')
 
 function interactiveSession(request: FastifyRequest) {
   const user = requireUser(request)
-  if (!request.authSessionId) throw forbidden('Sign in to Squirmy to approve a TV or speaker.', 'interactive_session_required')
+  if (!request.authSessionId) throw forbidden('Sign in to Squirmy to approve a TV, speaker or Apple Watch.', 'interactive_session_required')
   return { user, sessionId: request.authSessionId }
 }
 
@@ -116,7 +117,7 @@ export async function tvPairingRoutes(app: FastifyInstance) {
         const kind = row.deviceKind
         const { token } = await createSession(tx, {
           userId: user.id, device: { id: row.deviceId, name: row.deviceName, kind },
-          clientKind: kind, userAgent: row.userAgent ?? undefined, method: kind === 'speaker' ? 'speaker_pairing' : 'tv_pairing',
+          clientKind: kind, userAgent: row.userAgent ?? undefined, method: methods[kind],
         })
         await tx.delete(tvPairings).where(eq(tvPairings.id, row.id))
         return { status: 'approved', session: { user: await toCurrentUser(user, tx), token } }

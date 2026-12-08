@@ -586,13 +586,15 @@ export const ServerSessionCommand = z.discriminatedUnion('type', [
 ])
 export type ServerSessionCommand = z.infer<typeof ServerSessionCommand>
 
-/** Ground truth from the active device's audio engine. */
+/** Ground truth from the active engine, or a receiver preparing silently. */
 export const EngineReport = z.object({
   entryId: z.string(),
   status: z.enum(['playing', 'paused', 'buffering', 'error']),
   positionMs: z.number().nonnegative(),
   /** Sender's estimate of server time when the position was read. */
   at: z.number(),
+  /** Only present on reports from a receiver preparing this handoff. */
+  handoffId: z.string().optional(),
 })
 export type EngineReport = z.infer<typeof EngineReport>
 
@@ -749,8 +751,17 @@ export type DeviceInfo = z.infer<typeof DeviceInfo>
 export const SessionHello = z.object({
   device: ClientDevice,
   canPlay: z.boolean(),
+  /** This socket can prepare a handoff without becoming the active output. */
+  prepareHandoff: z.boolean().optional(),
   /** Whether this device was in its own session when the client last heard from the server. */
   detached: z.boolean(),
+  /**
+   * What this device's player is playing as it says hello, if anything: `positionMs` in
+   * `entryId` at `at` (estimated server time). An active device back within the grace
+   * period resumes from it when its music played on, and from where the server stopped
+   * its clock when this is absent (an app that was relaunched, or a player that stopped).
+   */
+  playing: z.object({ entryId: z.string(), positionMs: z.number().nonnegative(), at: z.number() }).optional(),
 })
 export type SessionHello = z.infer<typeof SessionHello>
 
@@ -840,12 +851,17 @@ export type JamPerson = z.infer<typeof JamPerson>
  * with the current version without applying it again. It passes `commandId` to the
  * reducer, which derives new entry ids from it.
  */
-export const CommandEnvelope = z.object({ commandId: z.string().min(1).max(64), command: SessionCommand })
+export const CommandEnvelope = z.object({
+  commandId: z.string().min(1).max(64),
+  command: SessionCommand,
+  /** For an automatic command about an engine failure. Refused if the sender or entry is no longer active. */
+  ifActiveEntryId: z.string().optional(),
+})
 export type CommandEnvelope = z.infer<typeof CommandEnvelope>
 
 /**
  * `version` is the session version that includes the command (the current version for a
- * no-op or a duplicate). The server acks before it broadcasts the resulting update, so a
+ * no-op or a duplicate). For `session:command`, the server acks before it broadcasts the resulting update, so a
  * client that receives `session:state` at version v has already received the ack of
  * every command of its own that v includes.
  */
@@ -854,6 +870,63 @@ export const CommandAck = z.union([
   z.object({ ok: z.literal(false), error: z.string() }),
 ])
 export type CommandAck = z.infer<typeof CommandAck>
+
+/**
+ * Confirmed playback transfer. A controller can request another connected device in
+ * the same session. With a current entry, the server asks one receiver socket to load
+ * it silently and waits for a report tagged with the handoff id. The active device,
+ * position clock and ordinary transport stay live during preparation.
+ *
+ * The receiver starts muted if playing, or loads paused if paused. On a matching ready
+ * report, the server transfers at the source clock's current position and broadcasts
+ * the session before acknowledging. The receiver follows that state and restores its gain.
+ * A cancel, refusal, timeout, disconnect or superseding playback change ends preparation
+ * without moving the output. Reports from a finished handoff are ignored.
+ *
+ * When the current entry moves on during preparation (the song ends on the source, or
+ * someone skips) and the new one is ready, the handoff follows it: after the state, the
+ * receiver gets another `session:handoffPrepare` with the same id for the new entry, and
+ * only a report about that entry completes the handoff. A new current entry that is not
+ * ready yet ends the handoff with `track_not_ready`.
+ *
+ * `deadlineAt` is in estimated server epoch milliseconds. The server waits at most 12
+ * seconds for the receiver to get one entry ready; each song change starts a new window,
+ * never past the requester's `deadlineAt`. A receiver without preparation support returns
+ * `receiver_unsupported`.
+ * An expired request gets `timeout`; an unready current track gets `track_not_ready`.
+ * A competing handoff gets `handoff_busy`, or `already_selected` for the active device
+ * when no handoff is pending. The requester can cancel with `session:handoffCancel`,
+ * using its request id. A failed preparation gets `receiver_failed`,
+ * `receiver_disconnected`, `receiver_timeout`, `cancelled`, `track_not_ready` or
+ * `output_changed`.
+ * With no current entry, the transfer is immediate. Ordinary `transfer` commands also
+ * select immediately.
+ */
+export const SessionHandoff = z.object({
+  deviceId: ClientDevice.shape.id,
+  deadlineAt: z.number(),
+  id: z.string().min(1).max(64).optional(),
+})
+export type SessionHandoff = z.infer<typeof SessionHandoff>
+
+export const SessionHandoffCancel = z.object({ id: z.string().min(1).max(64) })
+export type SessionHandoffCancel = z.infer<typeof SessionHandoffCancel>
+
+/**
+ * Targeted request to load the current entry silently at the source's moving position.
+ * Sent again with the same `id` when the handoff follows a song change: the receiver drops
+ * what it prepared and loads the new entry.
+ */
+export type SessionHandoffPrepare = {
+  id: string
+  entry: QueueEntry
+  positionMs: number
+  anchorAt: number
+  rate: number
+  playing: boolean
+  stalled: boolean
+  deadlineAt: number
+}
 
 /** Pushed to clients so open screens refresh without polling. */
 export const ServerEvent = z.discriminatedUnion('type', [
@@ -909,6 +982,9 @@ export interface ClientToServerEvents {
   'session:hello': (hello: SessionHello, ack: (reply: SessionHelloAck) => void) => void
   'time:sync': (clientTime: number, ack: (reply: { clientTime: number; serverTime: number }) => void) => void
   'session:command': (envelope: CommandEnvelope, ack: (reply: CommandAck) => void) => void
+  /** The server answers after preparation, following any committed state update. */
+  'session:handoff': (request: SessionHandoff, ack: (reply: CommandAck) => void) => void
+  'session:handoffCancel': (request: SessionHandoffCancel) => void
   'session:report': (report: EngineReport) => void
   /** Only from the active device. See "Signal path". */
   'session:signal': (report: SignalReport) => void
@@ -929,6 +1005,9 @@ export interface ClientToServerEvents {
  * shared session's to everyone else.
  */
 export interface ServerToClientEvents {
+  'session:handoffPrepare': (request: SessionHandoffPrepare) => void
+  /** Sent to the receiver after the state on success, or to discard its silent player on failure. */
+  'session:handoffEnd': (request: { id: string }) => void
   'session:state': (update: { version: number; state: SessionState }) => void
   'session:queue': (update: { version: number; queueVersion: number; queue: SessionQueue }) => void
   /** Instead of most `session:queue`s. See "Queue diffs". */

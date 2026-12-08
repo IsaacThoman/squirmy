@@ -10,6 +10,7 @@ How people sign in to a Squirmy server, and what an admin can do when something 
 | [Single sign-on](#single-sign-on-openid-connect) (OpenID Connect) | yes | iOS: yes; Apple TV: no | no |
 | [TV pairing](#apple-tv-pairing) | approve | iOS: approve, Apple TV: sign in | no |
 | [Speaker pairing](./speaker.md#pairing) | approve | iOS: approve | no |
+| [Apple Watch pairing](../use/watch.md#signing-in) | approve | iOS: approve | no |
 | [App password](./users.md#app-passwords) | no | no | yes |
 
 ## Sessions
@@ -30,9 +31,11 @@ Only approve a request you started. Check the code against the TV screen and rev
 
 A [Squirmy speaker](./speaker.md) pairs the same way. It shows its code in its log and on its status page, and the web app also takes it in **Settings → Security → Add a speaker**. The approval page says it is a speaker, and the speaker is listed as a Squirmy speaker, signed in by pairing.
 
+The [Apple Watch app](../use/watch.md) pairs the same way too. Its iPhone approves the code by itself when Squirmy is signed in there; otherwise the watch shows the code and a QR code for **Account → Sign in a Device…** on any iPhone or the `/pair` page in a browser.
+
 ### LAN discovery
 
-Set `SQUIRMY_LAN_DISCOVERY=true` and restart the API server to advertise its direct HTTP port as `_squirmy._tcp` over Bonjour. The default is off. Enable it only when the direct port is reachable on a trusted LAN. It is independent of `PUBLIC_URL`, so the TV can connect over the LAN while the phone opens the QR at your HTTPS address. For an HTTPS connection on the TV, enter the HTTPS address manually.
+Set `SQUIRMY_LAN_DISCOVERY=true` and restart the API server to advertise its direct HTTP port as `_squirmy._tcp` over Bonjour, which the Apple TV app and the Apple Watch app's manual sign-in list. The default is off. Enable it only when the direct port is reachable on a trusted LAN. It is independent of `PUBLIC_URL`, so the TV can connect over the LAN while the phone opens the QR at your HTTPS address. For an HTTPS connection on the TV, enter the HTTPS address manually.
 
 The TV and server need to be on a network that passes multicast DNS. A bridged Docker network usually keeps these announcements inside the container. Use a directly reachable host network where supported or enter the server address manually.
 

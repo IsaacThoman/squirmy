@@ -17,6 +17,8 @@ export function ContentScheme({ children }: { artwork: Pick<Artwork, 'thumbhash'
   return children;
 }
 
+export function prepareContentScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined): void {}
+
 const androidOnly = () => new Error('Material colour roles are for the Android files; iOS reads theme.ts.');
 
 export function useM3Scheme(): { colors: M3Colors; dark: boolean; source: SchemeSource } {
@@ -44,5 +46,20 @@ export function useShowPlayerScheme(_artwork: Pick<Artwork, 'thumbhash' | 'color
 }
 
 export function useShownPageSeed(_sheets?: boolean): string | null {
+  throw androidOnly();
+}
+
+export function ChromeScheme({ children }: { children: ReactNode }) {
+  return children;
+}
+
+/** Called from the shared browse stack: iOS's chrome is its own (glass over the page). */
+export function useChromeFront(_key: string, _shown: boolean, _visible: boolean, _onAppearStart: (listener: () => void) => () => void): void {}
+
+export function useChromePage(_key: string | null, _seed: string | null, _ground: string | null): void {
+  throw androidOnly();
+}
+
+export function useChromeColors(): M3Colors {
   throw androidOnly();
 }

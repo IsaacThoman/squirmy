@@ -6,16 +6,16 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToDataURL } from 'thumbhash';
 import { use, useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import Animated, { interpolate, useAnimatedReaction, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
-  appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
-  tileColor, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
+  appBar, artworkSeed, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
+  tileColor, useChromePage, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
 } from '../material';
-import { ScreenShownContext } from '../screenVisibility';
+import { ScreenKeyContext, ScreenShownContext } from '../screenVisibility';
 import { SystemBack } from '../systemBack';
 import { sentenceCase } from '../dialogButtons';
 import { usePlaybackActions } from '../playback';
@@ -37,6 +37,9 @@ import { OfflineMark } from './MaterialTab';
 import { CollectionCover, EmptyState, nearEnd, QueryState, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
 import { SongListPage, type SongPageRail, type SongPageSection } from './SongListPage';
+import { firstScreenRows, firstScreenSections } from './firstScreen';
+import { rowHeight } from './songListRows';
+import { useTransitionSettled } from './useSettled';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { ZoomTarget } from './ZoomLink';
@@ -99,9 +102,11 @@ export function DetailPage(props: DetailProps) {
 
 /**
  * While the page is on screen (in front of its tab's stack, in the selected tab), the sheets
- * opened from it take its cover's scheme. The navigation bar and the mini-player do not.
+ * opened from it take its cover's scheme, and the bottom chrome its scheme on the page's own
+ * `ground` (what the page shows at its foot), so the rows run into the navigation bar.
  */
-function usePageScheme(artwork: Artwork | null | undefined) {
+function usePageScheme(artwork: Artwork | null | undefined, ground: string | null) {
+  useChromePage(use(ScreenKeyContext), artworkSeed(artwork), ground);
   const screen = use(ScreenShownContext);
   const shown = useCallback(() => screen?.shown ?? true, [screen]);
   const follow = useCallback((listener: () => void) => {
@@ -145,7 +150,7 @@ function usePageMesh(artwork: Artwork | null | undefined): Mesh {
 function HeaderTitle({ title, layout }: { title: string; layout: HeaderTitleLayout }) {
   const [full, setFull] = useState(false);
   const text = <Text variant={layout.variant} accessibilityRole="header" numberOfLines={full || layout.stacked ? undefined : 3}
-    maxFontSizeMultiplier={displayFontScale}>{title}</Text>;
+    maxFontSizeMultiplier={displayFontScale} style={styles.pageTitle}>{title}</Text>;
   if (layout.stacked || layout.variant !== 'titleLargeEmphasized') return text;
   return <Pressable onPress={() => setFull(shown => !shown)} accessibilityRole="header" accessibilityLabel={title}
     accessibilityHint={full ? 'Shows the title shorter' : 'Shows the whole title'}>{text}</Pressable>;
@@ -163,11 +168,24 @@ function DetailPageContent({
   const colors = useM3Colors();
   const mesh = usePageMesh(backdrop);
   const tint = heroTint(mesh);
-  // Its sheets take the page's colours while it shows.
-  usePageScheme(backdrop);
+  // Its sheets and the bottom chrome take the page's colours while it shows.
+  usePageScheme(backdrop, hero ? tint : mesh.bottom);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
+  // The push commits the header and the rows its first screen shows; the rest of the rows and what
+  // is under them (an album's notes, its rails, Similar songs) follow once the push has landed, or
+  // as soon as the page is scrolled. Mounting them is UI-thread work the container transform's
+  // first frame would otherwise wait for (`firstScreen.ts`).
+  const [scrolled, setScrolled] = useState(false);
+  const settled = useTransitionSettled(scrolled);
+  useAnimatedReaction(() => scrollOffset.value > 0, (moved, was) => {
+    if (moved && !was) scheduleOnRN(setScrolled, true);
+  });
+  const firstRows = firstScreenRows(height, rowHeight);
+  const allSections = songs?.sections;
+  const sections = useMemo(() => allSections && (settled ? allSections : firstScreenSections(allSections, firstRows)),
+    [allSections, firstRows, settled]);
   // Where the header has gone under the bar: measured, since covers and titles vary.
   const [collapseAt, setCollapseAt] = useState(0);
   const onScroll = useAnimatedScrollHandler(event => {
@@ -289,10 +307,10 @@ function DetailPageContent({
   return <View style={[styles.page, hero && { backgroundColor: tint }]}>
     {hero ? null : <PageBackdrop mesh={mesh} />}
     {songs ? (
-      // The rows come with the header, in the push's first frame: the page grows out of its tile whole
-      // (the container transform), never as a header over an empty list that fills a moment later.
-      <SongListPage sections={songs.sections} header={listHeader} footer={songs.footer}
-        rails={songs.rails} after={songs.after} onOpen={onOpen} onEndReached={onEndReached}
+      // The first screen of rows comes with the header, in the push's first frame: the page grows out of
+      // its tile whole (the container transform), never as a header over an empty list that fills a moment later.
+      <SongListPage sections={sections!} header={listHeader} footer={settled && songs.footer}
+        rails={settled ? songs.rails : undefined} after={settled && songs.after} onOpen={onOpen} onEndReached={settled ? onEndReached : undefined}
         scrollOffset={scrollOffset} bottomInset={listBottom} inset={0} />
     ) : (
       <Animated.ScrollView onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
@@ -466,7 +484,7 @@ export function PageSection({ title, onSeeAll, children }: { title: string; onSe
 /** A list of songs under a section heading (an artist's Top Songs). */
 export function TrackSection({ title, detail, onSeeAll, children }: { title: string; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
   return <View style={styles.section}>
-    <SectionHeader title={title} overline={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
+    <SectionHeader title={title} subtitle={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
     {children}
   </View>;
 }
@@ -550,9 +568,9 @@ export function CollectionGridPage(props: CollectionGridProps) {
     : <ContentScheme artwork={props.genre}><GenreScheme artwork={props.genre} /><GridPage {...props} /></ContentScheme>;
 }
 
-/** While a genre's page is on screen, the chrome takes its cover's scheme, as a collection's page does. */
+/** While a genre's page is on screen, its sheets and the chrome take its cover's scheme, on the scheme's own surfaces (the page is drawn on them). */
 function GenreScheme({ artwork }: { artwork: Artwork | null }) {
-  usePageScheme(artwork);
+  usePageScheme(artwork, null);
   return null;
 }
 
@@ -688,6 +706,8 @@ const styles = StyleSheet.create({
   facts: { gap: 2, marginTop: 2 },
   done: { marginHorizontal: 8 },
   heroBody: { paddingHorizontal: gutter, gap: 4 },
+  // Every length of title is the page's title: extra bold, as the display roles' emphasized forms are.
+  pageTitle: { fontWeight: '800' },
   bannerTop: { position: 'absolute', top: 0, left: 0, right: 0 },
   bannerFoot: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '45%' },
   bannerTitle: { position: 'absolute', left: gutter, right: gutter, bottom: 4 },
@@ -708,7 +728,8 @@ const styles = StyleSheet.create({
   blockedButton: { alignSelf: 'flex-start', marginTop: 4 },
   gridBody: { paddingHorizontal: gutter },
   gridTitle: { justifyContent: 'flex-end', paddingBottom: 16, gap: 2 },
-  genreHero: { justifyContent: 'flex-end', padding: 20, marginTop: 8, marginBottom: 8, borderRadius: shape.extraLarge, overflow: 'hidden' },
+  // 24 dp under the card: the grid starts as a block of its own rather than crashing into it.
+  genreHero: { justifyContent: 'flex-end', padding: 20, marginTop: 8, marginBottom: 24, borderRadius: shape.extraLarge, overflow: 'hidden' },
   genreHeroCover: { position: 'absolute', transform: [{ rotate: '19deg' }] },
   gridHeading: { paddingHorizontal: 0 },
   gridHeadingAfter: { marginTop: 10 },

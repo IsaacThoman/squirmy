@@ -169,6 +169,13 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] W3. Limiter, equalizer and output device on the web
 - [x] W4. Crossfade on the web
 
+## 11. Apple Watch
+
+- [x] Device kind `watch` and Apple Watch pairing, approved from the phone or the web's `/pair`, with a watch icon on every client
+- [x] The watch app embedded in the iOS build from its XcodeGen spec, behind `SQUIRMY_IOS_WATCH` for TestFlight, with the phone's side of WatchConnectivity: one-tap sign-in with the phone's account, waking the phone's session, Download to Apple Watch and Settings → Apple Watch ([watch.md](./use/watch.md))
+- [ ] The watchOS app itself: browsing, Now Playing, Connect, standalone playback and downloads
+- [ ] First TestFlight build with the watch app
+
 ## Deferred
 
 - Purchasing through acquisition providers (priced offers, caps, budgets)

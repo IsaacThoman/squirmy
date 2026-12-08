@@ -37,7 +37,7 @@ Then pick one:
   npx expo run:ios --device --configuration Release
   ```
 
-  Expo generates the native project in `apps/mobile/ios/`. To sign with your own Apple developer team, open `ios/Squirmy.xcworkspace` and set your team and your own bundle identifier under **Signing & Capabilities**. The default bundle identifier in `app.json` is `com.isaacthoman.squirmy`. The widgets' extension and App Group are named after it; see [Building with widgets](#building-with-widgets).
+  Expo generates the native project in `apps/mobile/ios/`. To sign with your own Apple developer team, open `ios/Squirmy.xcworkspace` and set your team and your own bundle identifier under **Signing & Capabilities**. The default bundle identifier in `app.json` is `com.isaacthoman.squirmy`. The widgets' extension, the Apple Watch app and the App Group are named after it; see [Building with widgets](#building-with-widgets) and [Building the watch app yourself](./watch.md#building-it-yourself).
 
 For working on the app itself, the [README](https://github.com/IsaacThoman/squirmy#mobile-app) describes the **Squirmy Dev** development build, which installs next to the regular app and loads code from Metro.
 
@@ -132,6 +132,15 @@ SQUIRMY_IOS_CARPLAY=1 npx expo run:ios --device --configuration Release
 ```
 
 The separate Squirmy Dev app (`com.isaacthoman.music.dev`) needs its own entitled profile only if you want to run CarPlay from that build on an iPhone. During development, use Apple’s CarPlay Simulator with that iPhone, then verify in a vehicle or with an aftermarket CarPlay system. [Apple’s CarPlay Simulator guide](https://developer.apple.com/documentation/carplay/testing-your-app-in-carplay-simulator)
+
+## Apple Watch
+
+The [Apple Watch app](./watch.md) comes with this one. While a watch with Squirmy is paired:
+
+- The watch can sign in with the iPhone's account in one tap: the iPhone approves it, even when Squirmy isn't open. **Account → Sign in a Device…** approves a code the watch shows instead.
+- The ⋯ menu of an album, a playlist, a mix and Liked Songs has **Download to Apple Watch**, and **Remove from Apple Watch** once the watch keeps it.
+- **Settings → Apple Watch** says whether Squirmy is on the watch and who it is signed in as, and lists what it keeps, with each download's progress. Swipe one to remove it from the watch.
+- The watch can play on the iPhone, waking Squirmy in the background to do so.
 
 ## Playing separately on one device
 

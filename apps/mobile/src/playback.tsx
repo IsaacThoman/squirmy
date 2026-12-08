@@ -40,7 +40,7 @@ import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
-import { libraryStoreOf } from './library-store/registry';
+import { markPlayedOptimistically } from './data/played';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 import { useShownSubscription } from './screenVisibility';
@@ -150,7 +150,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
-        onInterrupted: () => send({ type: 'pause' }),
+        onInterrupted: entryId => {
+          const { session, isActiveDevice } = client.getSnapshot();
+          if (isActiveDevice && session.current?.id === entryId) send({ type: 'pause' });
+        },
         // Only the entry the call paused, and only if nothing has moved playback since.
         onResumed: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();
@@ -487,7 +490,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       holdWhilePlaying();
       setRuntime({
         client, device, loading, seeks, updateStreamQuality,
-        markPlayed: context => libraryStoreOf(queryClient)?.markPlayed?.(context),
+        markPlayed: context => markPlayedOptimistically(queryClient, context),
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -1021,6 +1024,14 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
     const at = Date.now();
     return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
   });
+  // Android: a new song's clock is read in the render that shows the song, not in the effect after
+  // it, so its progress never shows the song before's (full, at a natural end) under the new
+  // title and colour for the frames that effect takes on a busy song change.
+  const [song, setSong] = useState(() => songKey(key));
+  if (Platform.OS === 'android' && songKey(key) !== song) {
+    setSong(songKey(key));
+    setClock(() => ({ positionMs: runtime?.seeks.position() ?? 0, at: Date.now(), rate: moving ? rate : 0, durationMs }));
+  }
   useEffect(() => {
     let before: ClockReading | undefined;
     const read = (checking: boolean) => {
@@ -1041,6 +1052,9 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
   }, [active, durationMs, enabled, key, moving, rate, runtime]);
   return clock;
 }
+
+/** The song part of `clockKey`. */
+const songKey = (key: string) => key.slice(0, key.indexOf(':'));
 
 /** What moves the clock: a seek, a new song, play and pause; not every session broadcast. */
 function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {

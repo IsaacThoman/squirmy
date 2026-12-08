@@ -17,6 +17,7 @@ import { nextDownloadActivity, type DownloadActivity } from './downloadActivity'
 import { donationFor, IntentRefusal, intentText, runIntent, type IntentDeps } from './intents';
 import { widgetLink, type WidgetLink } from './links';
 import { snapshotKey, surfaceSnapshot } from './snapshot';
+import { Waiters } from '../waiters';
 
 type Native = NonNullable<typeof AppIntents>;
 
@@ -214,30 +215,4 @@ function refusal(error: unknown): string {
     if (error.status === 404 || error.status === 410) return intentText.notFound;
   }
   return intentText.unknown;
-}
-
-/** Promises that resolve once a condition read on each render holds, or after a timeout. */
-class Waiters {
-  private waiting = new Set<() => void>();
-
-  until(condition: () => boolean, timeoutMs: number): Promise<boolean> {
-    if (condition()) return Promise.resolve(true);
-    return new Promise(resolve => {
-      const check = () => {
-        if (!condition()) return;
-        clearTimeout(timer);
-        this.waiting.delete(check);
-        resolve(true);
-      };
-      const timer = setTimeout(() => {
-        this.waiting.delete(check);
-        resolve(false);
-      }, timeoutMs);
-      this.waiting.add(check);
-    });
-  }
-
-  notify(): void {
-    for (const check of [...this.waiting]) check();
-  }
 }

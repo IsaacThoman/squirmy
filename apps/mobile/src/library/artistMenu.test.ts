@@ -18,11 +18,13 @@ describe('artistMenu', () => {
     expect(run.play).toHaveBeenCalledWith(true);
     menu[3]!.onPress();
     expect(run.enqueue).toHaveBeenCalledWith('last');
+    expect(menu.filter(entry => entry.destructive).map(entry => entry.title)).toEqual(['Block artist']);
   });
 
   it('offers no playing for an artist that does not play, and only unblocking for a blocked one', () => {
     expect(artistMenu({ ...loaded, topSongs: 0 }, runners()).some(entry => entry.quick)).toBe(false);
     expect(artistMenu({ ...loaded, blocked: true, playable: false }, runners()).map(entry => entry.title)).toEqual(['Share', 'Unblock artist']);
+    expect(artistMenu({ ...loaded, blocked: true, playable: false }, runners()).some(entry => entry.destructive)).toBe(false);
   });
 
   it('has nothing offline, and before the page loads only blocking', () => {

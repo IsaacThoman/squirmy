@@ -17,10 +17,11 @@ import { Text } from './Text';
 /**
  * One entry of a menu: `icon` an SF Symbol name; `destructive` draws it in `error`. `heading`
  * starts a group: an anchored menu draws a divider and the heading (labelLarge,
- * `onSurfaceVariant`) above the entry, as Material's grouped menus do.
+ * `onSurfaceVariant`) above the entry, as Material's grouped menus do. `divider` starts a group
+ * without a heading: the divider alone.
  */
 export type MenuEntry = {
-  title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; heading?: string;
+  title: string; subtitle?: string; icon?: string; destructive?: boolean; selected?: boolean; heading?: string; divider?: boolean;
   /** In a sheet, drawn in the button row at its top (`QuickActions`) rather than as a list item. */
   quick?: boolean;
   onPress: () => void;
@@ -77,7 +78,7 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
  * fast spatial spring and fades out. For short choices tied to a control: a sort order, a
  * filter, a ⋮ button in a toolbar. Longer menus and song menus use `MenuSheet`.
  */
-export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorWidth = false, maxItems }: {
+export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorWidth = false, maxItems, surface }: {
   /** The view it opens from (a `ref` on the button's wrapping `View`, `collapsable={false}`). */
   anchor: RefObject<ViewType | null>;
   visible: boolean;
@@ -91,6 +92,8 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
    * by its field, not a wall down to the screen's edge.
    */
   maxItems?: number;
+  /** The panel's colour, `surfaceContainerLow` by default: a page's ⋮ takes its sheets' tinted surface (`sheetSurface`). */
+  surface?: string;
 }) {
   const colors = useM3Colors();
   const insets = useSafeAreaInsets();
@@ -121,10 +124,11 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
   if (!visible || !frame) return null;
   const width = matchAnchorWidth ? Math.max(112, Math.min(frame.width, window.width - gutter)) : 224;
   const below = frame.y + frame.height + 4;
-  // A titled group adds its divider and heading above its first item.
-  const headingsBefore = (index: number) => entries.slice(0, index).filter(entry => entry.heading).length;
+  // A titled group adds its divider and heading above its first item, an untitled one its divider.
+  const headingsBefore = (index: number) => entries.slice(0, index)
+    .reduce((room, entry) => room + (entry.heading ? headingHeight : entry.divider ? dividerHeight : 0), 0);
   const cap = maxItems ? maxItems * itemHeight + 8 : Infinity;
-  const estimated = Math.min(cap, entries.length * itemHeight + 8 + headingsBefore(entries.length) * headingHeight);
+  const estimated = Math.min(cap, entries.length * itemHeight + 8 + headingsBefore(entries.length));
   // Opens down when it fits, else up when it fits there; a list too long for either side (a
   // rule's fields, decades) takes the roomier one and scrolls.
   const roomBelow = window.height - insets.bottom - 8 - below;
@@ -132,14 +136,14 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
   const opensUp = estimated > roomBelow && (estimated <= roomAbove || roomAbove > roomBelow);
   const maxHeight = Math.max(itemHeight + 8, Math.min(cap, opensUp ? roomAbove : roomBelow));
   const selectedIndex = entries.findIndex(entry => entry.selected);
-  const selectedTop = selectedIndex * itemHeight + headingsBefore(selectedIndex + 1) * headingHeight;
+  const selectedTop = selectedIndex * itemHeight + headingsBefore(selectedIndex + 1);
   // Start-aligned with the anchor; end-aligned when that would run off the screen.
   const fitsStart = frame.x + width <= window.width - gutter / 2;
   const left = Math.max(gutter / 2, fitsStart ? frame.x : frame.x + frame.width - width);
   const position = opensUp ? { bottom: window.height - frame.y + 4 } : { top: below };
   return <Modal transparent visible animationType="none" onRequestClose={() => close()} statusBarTranslucent navigationBarTranslucent>
     <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Close menu" onPress={() => close()} />
-    <Animated.View style={[styles.menu, { left, width, maxHeight, backgroundColor: colors.surfaceContainerLow, transformOrigin: opensUp ? 'bottom' : 'top' }, position, panel]}>
+    <Animated.View style={[styles.menu, { left, width, maxHeight, backgroundColor: surface ?? colors.surfaceContainerLow, transformOrigin: opensUp ? 'bottom' : 'top' }, position, panel]}>
       <ScrollView bounces={false} contentContainerStyle={styles.menuItems} onContentSizeChange={(_, height) => {
         // A long list opens scrolled to the current choice.
         if (selectedIndex > 0 && height > maxHeight) list.current?.scrollTo({ y: Math.max(0, selectedTop + itemHeight / 2 - maxHeight / 2), animated: false });
@@ -154,10 +158,10 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
           <Text variant="bodyLarge" color={tone} numberOfLines={1} style={styles.itemText}>{entry.title}</Text>
           {entry.selected ? <Icon name="checkmark" size={20} color={colors.onSecondaryContainer} /> : null}
         </Pressable>;
-        if (!entry.heading) return item;
-        return <View key={`${entry.heading}${index}`}>
+        if (!entry.heading && !entry.divider) return item;
+        return <View key={`${entry.heading ?? 'group'}${index}`}>
           <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
-          <Text variant="labelLarge" color={colors.onSurfaceVariant} accessibilityRole="header" numberOfLines={1} style={styles.heading}>{entry.heading}</Text>
+          {entry.heading ? <Text variant="labelLarge" color={colors.onSurfaceVariant} accessibilityRole="header" numberOfLines={1} style={styles.heading}>{entry.heading}</Text> : null}
           {item}
         </View>;
       })}
@@ -174,6 +178,8 @@ export function MenuAnchor({ anchorRef, children }: { anchorRef: RefObject<ViewT
 const itemHeight = 44;
 /** A titled group's divider (1 + 8 margin) and heading (40). */
 const headingHeight = 49;
+/** An untitled group's divider (1 + 8 margin). */
+const dividerHeight = 9;
 
 const styles = StyleSheet.create({
   header: { paddingHorizontal: 24, paddingBottom: 12, gap: 4 },

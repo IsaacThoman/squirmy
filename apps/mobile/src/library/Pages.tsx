@@ -1,4 +1,4 @@
-import { queryKeys, type AlbumDetail, type ArtistDetail, type HistoryItem, type HomeSection, type MixSeed, type PlaybackContext, type TrackSummary, type VersionPickRequest } from '@squirmy/contracts';
+import { LIKED_SONGS_ID, queryKeys, type AlbumDetail, type ArtistDetail, type HistoryItem, type HomeSection, type MixSeed, type PlaybackContext, type TrackSummary, type VersionPickRequest } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
 import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
@@ -51,9 +51,12 @@ import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
+import { firstScreenRows } from './firstScreen';
 import { useTransitionSettled } from './useSettled';
 import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection } from './PageChrome';
 import { showAlert } from '../dialog';
+import type { WatchTarget } from '../watch/model';
+import { useWatchActions } from '../watch/useWatchActions';
 
 /** Room between an album's header and its first song. */
 const albumSongsGap = 22;
@@ -67,15 +70,9 @@ const songLimit = 5;
 /** Rows standing in for a playlist's or album's songs when its tile did not say how many. */
 const placeholderRows = 8;
 
-/** The least a page's header takes above its first song: the status bar, the buttons and a cover beside the title. */
-const shortestHeader = 260;
-
-/**
- * Song rows the first screen of a page can show under the shortest header, and one more, so the
- * rows a push draws reach past the bottom edge.
- */
+/** Placeholder rows the first screen of a page can show, so the rows a push draws reach past the bottom edge. */
 function useFirstScreenRows(): number {
-  return Math.ceil((useWindowDimensions().height - shortestHeader) / skeletonRowHeight) + 1;
+  return firstScreenRows(useWindowDimensions().height, skeletonRowHeight);
 }
 
 /** Share for an album or playlist page: a public link where the server allows it, else its name. */
@@ -151,6 +148,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     return list;
   }, [link, moreBy, onOpen, versionsShown]);
   const playable = useAnyPlayable(tracks);
+  // Kept on the watch from the server, so only once there is something on it to play.
+  const watchActions = useWatchActions(data && playable && !album.isPlaceholderData ? { kind: 'album', id: data.id, title: data.title } : null);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
@@ -201,7 +200,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
     share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title }, `${data.title} · ${data.artistCredit}`),
-  });
+  }).concat(watchActions);
   // Which format plays by default, for every song of the album. Picking one updates the album
   // page and plays (and fetches on demand) tracks in that format.
   const versionFailed = versionFailures.failures.has('version');
@@ -317,7 +316,7 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, extraMenu, busy, status, details, props }: {
+function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, details, props }: {
   item: Collection;
   title: string;
   info: string;
@@ -332,6 +331,8 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   loadingMore: boolean;
   download?: ReturnType<typeof useDownloadControl>;
   nav?: readonly (AlbumNavProps | false)[];
+  /** What the menu offers to keep on the Apple Watch, for a list the watch can download. */
+  watch?: WatchTarget;
   /** The list's own entries in its ⋯ menu, after what plays it (a mix's Refresh, Edit and Delete). */
   extraMenu?: readonly RowAction[];
   /** What the ⋯ button waits for while one of those entries runs, said in place of its label. */
@@ -344,6 +345,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
 }) {
   const actions = usePlaybackActions();
   const playable = useAnyPlayable(tracks);
+  const watchActions = useWatchActions(watch && playable ? watch : null);
   /** The whole list, loading the rest of it first when it is shown in part. */
   const withAll = (shuffle: boolean, start: number | undefined, run: (all: readonly TrackSummary[]) => void) => {
     if (playAll) playAll.run(start, shuffle, run);
@@ -362,7 +364,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
       actions.enqueue(all, placement);
       reportQueued(title, placement);
     }),
-  }), ...extraMenu ?? []];
+  }).concat(watchActions), ...extraMenu ?? []];
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
@@ -385,6 +387,8 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   </DetailPage>;
 }
 
+const likedWatch: WatchTarget = { kind: 'liked', id: LIKED_SONGS_ID, title: 'Liked Songs' };
+
 function LikedScreen(props: PageProps) {
   const liked = useLikedTracks();
   // The device's library holds every liked song: the page opens with the first of them and
@@ -404,7 +408,7 @@ function LikedScreen(props: PageProps) {
   // Kept songs stand in when the list can't load; with none, the page says why and offers to try again.
   if (!tracks || (liked.isError && !liked.data && !tracks.length)) return <PageFallback query={liked} what="your liked songs" onBack={props.onBack} />;
   // The songs kept on this device stand in whole; the server's list is whole once its last page is in.
-  return <TrackListPage item={likedCollection(props.link)} title="Liked Songs" info="Playlist" tracks={tracks} download={control}
+  return <TrackListPage item={likedCollection(props.link)} title="Liked Songs" info="Playlist" tracks={tracks} download={control} watch={likedWatch}
     complete={!liked.data || !liked.hasNextPage}
     playAll={liked.data ? playAll : undefined}
     context={{ type: 'liked', id: null, title: 'Liked Songs' }} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
@@ -446,6 +450,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   const playable = useAnyPlayable(tracks);
+  const watchActions = useWatchActions(data && loaded && playable ? { kind: 'playlist', id: data.id, title: data.name } : null);
   // The kept copy has no item ids, and edits need the server.
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const mine = Boolean(data) && data!.ownerId === viewer && Boolean(loaded) && !offline;
@@ -490,7 +495,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       edits.remove(data.id).then(onBack, () => setDeleting(false));
     } },
   ]);
-  // The ⋯ menu, as an album's: play the playlist, queue it, and for its owner rename or delete it.
+  // The ⋯ menu, as an album's: play the playlist, queue it, keep it on the Apple Watch, and for its owner rename or delete it.
   const menu = [
     ...playActions(playable, {
       play: shuffle => play(shuffle),
@@ -499,6 +504,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         reportQueued(data.name, placement);
       },
     }),
+    ...watchActions,
     ...mine ? [
       // Android's menus are sentence case; iOS's title case.
       { title: 'Rename', icon: 'pencil', onPress: rename },
@@ -754,7 +760,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
       {runsSheet.sheet}
     </>}
     extraMenu={extraMenu} busy={busy}
-    context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
+    context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false} watch={{ kind: 'mix', id: data.id, title: data.name }}
     empty={custom ? emptyCustomMix : emptyMix} props={props} />;
 }
 

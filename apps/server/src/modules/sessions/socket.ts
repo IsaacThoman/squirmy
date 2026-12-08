@@ -1,14 +1,14 @@
 import { SessionHello } from '@squirmy/contracts'
 import { tokenBucket } from '../../lib/token-bucket.js'
 import type { Realtime } from '../../realtime/index.js'
-import { applyReport, applySignal, attach, detach, emitDevices, greet, leave, noteSeen, runCommand, runJam, setRealtimeServer, sync } from './service.js'
+import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, runJam, setRealtimeServer, sync } from './service.js'
 
 /**
  * Per-socket budgets. A user's events run one at a time, so one socket flooding them
  * would hold up every device of the user. A person tapping fast stays well inside the
  * command budget; clients report every 10 seconds and on engine changes, and say hello
- * once per connection, and say what they play once or twice a track. Detaching and attaching share one budget: each writes to the
- * database and copies a whole session, and a person moves a device now and then. A sync
+ * once per connection, and say what they play once or twice a track. Handoffs, detaches and
+ * attaches share one budget because people rarely move devices. A sync
  * sends a whole session, like a hello, and is only asked for when queue operations did
  * not apply, which should be rare. Jam requests (start, join, invite and the rest) are as
  * rare as moves, and a join reaches another user's queue.
@@ -34,6 +34,7 @@ export function registerSessionSockets(realtime: Realtime): void {
     const signals = tokenBucket(budgets.signal)
     const hellos = tokenBucket(budgets.hello)
     const moves = tokenBucket(budgets.move)
+    const cancels = tokenBucket(budgets.move)
     const jams = tokenBucket(budgets.jam)
     const syncs = tokenBucket(budgets.sync)
 
@@ -54,11 +55,20 @@ export function registerSessionSockets(realtime: Realtime): void {
       noteSeen(userId, deviceId)
       void runCommand(userId, deviceId, raw, ack)
     })
+    socket.on('session:handoff', (raw, ack) => {
+      if (typeof ack !== 'function') return
+      if (!moves.take()) return ack({ ok: false, error: 'rate_limited' })
+      noteSeen(userId, deviceId)
+      void handoff(userId, deviceId, socket.id, raw, ack)
+    })
+    socket.on('session:handoffCancel', (raw) => {
+      if (cancels.take()) void cancelHandoff(userId, deviceId, socket.id, raw)
+    })
     // A dropped report costs nothing: the next one carries the same information.
     socket.on('session:report', (raw) => {
       if (!reports.take()) return
       noteSeen(userId, deviceId)
-      void applyReport(userId, deviceId, raw)
+      void applyReport(userId, deviceId, socket.id, raw)
     })
     // Sent when what the device plays changes, at most a few times a track: past the budget, dropped.
     socket.on('session:signal', (raw) => {

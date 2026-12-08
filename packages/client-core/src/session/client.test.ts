@@ -1423,6 +1423,25 @@ describe('SessionClient engine', () => {
     expect(client.getSnapshot().isActiveDevice).toBe(false)
   })
 
+  it('tells the server in its hello where its player is, when it played on through a dropped connection', async () => {
+    const { server, transport, client, settle } = await playingHere()
+    await vi.advanceTimersByTimeAsync(12_000)
+    transport.disconnect()
+    await vi.advanceTimersByTimeAsync(3000)
+    transport.connect()
+    await settle()
+    const entryId = client.getSnapshot().session.current!.id
+    expect(server.hellos.at(-1)).toMatchObject({ playing: { entryId, positionMs: 15_000, at: server.now() } })
+
+    // A device that plays nothing says nothing: the server resumes it where it stopped.
+    client.dispatch({ type: 'pause' })
+    await settle()
+    transport.disconnect()
+    transport.connect()
+    await settle()
+    expect(server.hellos.at(-1)!.playing).toBeUndefined()
+  })
+
   it('saves and restores the session with its unsent commands, paused where it was', async () => {
     const first = await playingHere(3)
     await vi.advanceTimersByTimeAsync(40_000)
@@ -1499,6 +1518,33 @@ describe('SessionClient engine', () => {
     client.forgetPlayback()
     await vi.advanceTimersByTimeAsync(0)
     expect(resolvePlayback.mock.calls.length).toBe(count + 1)
+  })
+
+  it('goes back to the song before from ⏮ within three seconds of the song heard, though the session reckons more', async () => {
+    const { client, engine } = await playingHere()
+    client.dispatch({ type: 'next' })
+    await vi.advanceTimersByTimeAsync(0)
+    // The song takes a while to start: the session's clock runs on while the engine waits.
+    engine.holdLoads = true
+    client.dispatch({ type: 'next' })
+    await vi.advanceTimersByTimeAsync(2500)
+    engine.ready()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(engine.getStatus().positionMs).toBeLessThan(3000)
+    client.dispatch({ type: 'previous' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(trackOf(client.getSnapshot().session.current)).toBe(2)
+  })
+
+  it('restarts the song from ⏮ once three seconds of it have played', async () => {
+    const { client, engine } = await playingHere()
+    client.dispatch({ type: 'next' })
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(engine.getStatus().positionMs).toBeGreaterThanOrEqual(3000)
+    client.dispatch({ type: 'previous' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(trackOf(client.getSnapshot().session.current)).toBe(2)
+    expect(client.getSnapshot().session.positionMs).toBe(0)
   })
 
   it('keeps the gain of what plays when descriptors are forgotten', async () => {
@@ -1853,7 +1899,7 @@ describe('SessionClient detaching', () => {
     expect(await player.client.detach()).toEqual({ ok: false, error: 'offline' })
     await player.settle()
     expect(player.client.getSnapshot()).toMatchObject({ detached: false, canDetach: true })
-    expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false }])
+    expect(player.server.hellos).toEqual([{ device: { id: PHONE, name: 'Phone', kind: 'ios' }, canPlay: true, detached: false, prepareHandoff: true }])
     expect(await player.client.attach()).toEqual({ ok: true })
 
     const remote = setup({ canPlay: false })

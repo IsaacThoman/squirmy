@@ -37,9 +37,10 @@ export type MiniPlayerContentProps = Appearance & {
 
 /**
  * Android's mini-player: the card floating over the navigation bar (`floatingMiniPlayer`), in the
- * playing song's scheme: cover, two lines that swipe to change the song, then the playback device,
- * the heart and a play/pause that morphs between round and square, the progress along its foot,
- * keeping time natively.
+ * bottom chrome's scheme (the page's on a collection page, the app's elsewhere; never the song's):
+ * cover, two lines that swipe to change the song, then the playback device, the heart and a
+ * play/pause that morphs between round and square, and the progress, an inset bar inside the
+ * card's foot, keeping time natively.
  * `compact` and `native` are iOS's.
  */
 export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, titles = true, swipe }: MiniPlayerContentProps) {
@@ -79,7 +80,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
           android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
           style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
-            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} />
+            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} holdPrevious />
           )}
           <View style={styles.copy}>
             {titles && <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
@@ -96,7 +97,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
             toggleLiked();
           }} color={heartColor(heart, palette, colors.onSurfaceVariant)} />}
         <View style={styles.play}>
-          <PlayPauseButton size="small" playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
+          <PlayPauseButton size="small" easeColor playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
             onPress={preview ? undefined : actions.playPause} />
         </View>
         <Progress preview={preview} />
@@ -106,12 +107,13 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
 }
 
 /**
- * How far the song has played: a line along the straight part of the card's foot, between its
- * rounded ends (as iOS's capsule has it), so the progress is part of the card rather than a bar
- * under it. It keeps time with the playback clock natively (`WavyBar`,
- * flat and without a handle), drawing again only when it has moved a pixel, so nothing here
- * re-renders as the song plays. It runs only while it can be seen: the bubble's own while Now
- * Playing is away, the preview's while it is up.
+ * How far the song has played: a bar inset inside the card's foot, its round ends clear of the
+ * card's rounded ends and its track showing the rest of the song (as iOS's capsule has it), so the
+ * progress is part of the card rather than a line along its edge. It is in the card's own scheme
+ * (`primary`, 3:1 on the card), never the song's. It keeps time with the playback clock natively
+ * (`WavyBar`, flat and without a handle), drawing again only when it has moved a pixel, so nothing
+ * here re-renders as the song plays. It runs only while it can be seen: the bubble's own while
+ * Now Playing is away, the preview's while it is up.
  */
 function Progress({ preview }: { preview: boolean }) {
   const colors = useM3Colors();
@@ -120,7 +122,7 @@ function Progress({ preview }: { preview: boolean }) {
   const clock = usePositionClock(durationMs, visible);
   if (!WavyBar) return null;
   return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={floatingMiniPlayer.progress} clock={clock} running={visible}
-    tint={colors.primary} trackTint={withAlpha(colors.onSecondaryContainer, 0.12)} />;
+    tint={colors.primary} trackTint={withAlpha(colors.onSurface, 0.14)} />;
 }
 
 const styles = StyleSheet.create({
@@ -131,5 +133,8 @@ const styles = StyleSheet.create({
   title: typeStyle('titleSmall'),
   subtitle: typeStyle('bodyMedium'),
   play: { marginLeft: 2, marginRight: 2 },
-  progress: { position: 'absolute', left: floatingMiniPlayer.radius, right: floatingMiniPlayer.radius, bottom: 0, height: floatingMiniPlayer.progress },
+  progress: {
+    position: 'absolute', left: floatingMiniPlayer.progressInset.side, right: floatingMiniPlayer.progressInset.side,
+    bottom: floatingMiniPlayer.progressInset.bottom, height: floatingMiniPlayer.progress,
+  },
 });
