@@ -7,8 +7,10 @@ import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -145,7 +147,13 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
         .add(Player.COMMAND_SET_MEDIA_ITEM)
     }
     val builder = state.buildUpon().setAvailableCommands(commands.build())
-    engine.heldMetadata?.let { builder.setPlaylist(getPlayer().currentTimeline, Tracks.EMPTY, it) }
+    val player = getPlayer()
+    val held = engine.heldMetadata
+    if (held != null) {
+      builder.setPlaylist(player.currentTimeline, Tracks.EMPTY, held)
+    } else if (KnownLengthTimeline.needed(player.currentTimeline)) {
+      builder.setPlaylist(KnownLengthTimeline(player.currentTimeline), player.currentTracks, player.mediaMetadata)
+    }
     return builder.build()
   }
 
@@ -196,5 +204,36 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
     }
     setPlayer(detached)
     return super.handleRelease()
+  }
+}
+
+/**
+ * A song streamed from a live transcode, for the media session: an ordinary song of the length
+ * its metadata gives, not a live stream. Such a stream comes with no length and carries no
+ * duration, so ExoPlayer calls it live, and Media3 then publishes no position, a speed of 0 and
+ * no seek for it: the notification and the lock screen lost their progress bar for the whole
+ * song (seen after Play now, which starts a song that was not cached ahead). ExoPlayer still
+ * plays it as it was; only what the session says about it changes. Whether it can seek stays
+ * ExoPlayer's to say: a transcode that is still arriving cannot.
+ */
+@UnstableApi
+private class KnownLengthTimeline(timeline: Timeline) : ForwardingTimeline(timeline) {
+  override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window {
+    super.getWindow(windowIndex, window, defaultPositionProjectionUs)
+    if (window.isLive) {
+      window.liveConfiguration = null
+      window.isDynamic = false
+      if (window.durationUs == C.TIME_UNSET) {
+        window.mediaItem.mediaMetadata.durationMs?.let { window.durationUs = it * 1000 }
+      }
+    }
+    return window
+  }
+
+  companion object {
+    fun needed(timeline: Timeline): Boolean {
+      val window = Timeline.Window()
+      return (0 until timeline.windowCount).any { timeline.getWindow(it, window).isLive }
+    }
   }
 }

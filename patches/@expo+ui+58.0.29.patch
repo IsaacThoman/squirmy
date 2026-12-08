@@ -1,8 +1,8 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..35011e8 100644
+index 9ca0932..f404e44 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -6,23 +6,56 @@ import android.app.Activity
+@@ -6,23 +6,57 @@ import android.app.Activity
  import android.app.Dialog
  import android.content.Context
  import android.graphics.Color
@@ -33,6 +33,7 @@ index 9ca0932..35011e8 100644
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableIntStateOf
 +import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.rememberUpdatedState
 +import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
 +import androidx.compose.runtime.setValue
@@ -59,7 +60,7 @@ index 9ca0932..35011e8 100644
  import androidx.compose.ui.window.DialogWindowProvider
  import expo.modules.kotlin.records.Field
  import expo.modules.kotlin.records.Record
-@@ -31,7 +64,9 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
+@@ -31,7 +65,9 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
  import expo.modules.kotlin.views.ComposeProps
  import expo.modules.kotlin.views.FunctionalComposableScope
  import expo.modules.kotlin.views.OptimizedComposeProps
@@ -69,7 +70,7 @@ index 9ca0932..35011e8 100644
  import kotlin.coroutines.cancellation.CancellationException
  
  @OptimizedRecord
-@@ -75,7 +110,8 @@ private fun Activity.isAcceptingText(): Boolean {
+@@ -75,7 +111,8 @@ private fun Activity.isAcceptingText(): Boolean {
   */
  @Composable
  private fun ForwardKeyEventsToActivity(activity: Activity?) {
@@ -79,7 +80,7 @@ index 9ca0932..35011e8 100644
    if (dialog == null || activity == null) {
      return
    }
-@@ -94,6 +130,250 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,6 +131,336 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -159,8 +160,81 @@ index 9ca0932..35011e8 100644
 +  }
 +}
 +
++/**
++ * A drag down made as the sheet appears dismisses it, though it began on the page. The sheet
++ * opens a moment after the tap that asked for it, and a finger that went down on the page before
++ * the sheet's window existed stays with the page's window until it lifts: a quick flick to send
++ * the sheet away went to the page and the sheet stayed. While the sheet is on its way in or
++ * open, the activity's window only sees a gesture begun before it showed (the sheet's window
++ * takes every new touch); its first clear move down dismisses the sheet, and the rest of it is
++ * cancelled on the page so the list beneath does not scroll.
++ */
++@Composable
++private fun DismissOnDragFromPage(activity: Activity?, sheetState: SheetState, dismiss: () -> Unit) {
++  val window = activity?.window ?: return
++  val slop = remember(window) { ViewConfiguration.get(window.context).scaledTouchSlop }
++  var shown by remember { mutableStateOf(false) }
++  LaunchedEffect(sheetState.targetValue) {
++    if (sheetState.targetValue != SheetValue.Hidden) shown = true
++  }
++  val leaving = rememberUpdatedState(shown && sheetState.targetValue == SheetValue.Hidden)
++  val onDismiss = rememberUpdatedState(dismiss)
++  DisposableEffect(window) {
++    val inner = window.callback
++    val watcher = object : Window.Callback by inner {
++      var active = true
++      /** A gesture begun before the sheet showed is still under way. */
++      var carried = true
++      var startX = Float.NaN
++      var startY = Float.NaN
++      var swallowing = false
++
++      override fun dispatchTouchEvent(event: MotionEvent): Boolean {
++        if (!active) return inner.dispatchTouchEvent(event)
++        if (swallowing) {
++          if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) swallowing = false
++          return true
++        }
++        when (event.actionMasked) {
++          // A touch that starts on the page now is the page's: the sheet is leaving.
++          MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> carried = false
++          MotionEvent.ACTION_MOVE -> if (carried && !leaving.value) {
++            if (startY.isNaN()) {
++              startX = event.rawX
++              startY = event.rawY
++            }
++            val dx = abs(event.rawX - startX)
++            val dy = event.rawY - startY
++            if (dx > 2 * slop && dx > dy) {
++              carried = false
++            } else if (dy > 2 * slop) {
++              carried = false
++              onDismiss.value()
++              val cancel = MotionEvent.obtain(event)
++              cancel.action = MotionEvent.ACTION_CANCEL
++              inner.dispatchTouchEvent(cancel)
++              cancel.recycle()
++              swallowing = true
++              return true
++            }
++          }
++        }
++        return inner.dispatchTouchEvent(event)
++      }
++    }
++    window.callback = watcher
++    onDispose {
++      watcher.active = false
++      if (window.callback === watcher) window.callback = inner
++    }
++  }
++}
++
 +/** How far back a drag's speed is measured when the velocity tracker gives none. */
 +private const val RECENT_MS = 200L
++
++/** A drag let go this far down dismisses the sheet: Material's `BottomSheetDefaults.PositionalThreshold`. */
++private val DISMISS_DISTANCE = 56.dp
 +
 +/** A sheet that moved this recently is still in motion under the finger: it takes no new touch. */
 +private const val SETTLED_MS = 100L
@@ -242,9 +316,12 @@ index 9ca0932..35011e8 100644
 +  dispatcher: NestedScrollDispatcher,
 +  toWindow: (Offset) -> Offset?,
 +  scrollsUp: (Offset) -> Boolean,
-+  expandsUp: () -> Boolean = { false }
++  dismiss: () -> Unit,
++  expandsUp: () -> Boolean = { false },
++  restsLowest: () -> Boolean = { true }
 +): Modifier = nestedScroll(object : NestedScrollConnection {}, dispatcher).pointerInput(Unit) {
 +  val slop = viewConfiguration.touchSlop
++  val dismissDistance = DISMISS_DISTANCE.toPx()
 +  fun drag(dy: Float) {
 +    val delta = Offset(0f, dy)
 +    val pre = dispatcher.dispatchPreScroll(delta, NestedScrollSource.UserInput)
@@ -265,6 +342,8 @@ index 9ca0932..35011e8 100644
 +      while (time - recent.first().first > RECENT_MS) recent.removeFirst()
 +    }
 +    note(down.uptimeMillis, start.y)
++    // From full height a sheet with a half-height detent settles there rather than going.
++    val releaseDismisses = restsLowest()
 +    var dragging = false
 +    while (true) {
 +      val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -294,10 +373,18 @@ index 9ca0932..35011e8 100644
 +          if (speed == 0f && abs(delta.y) >= 1f && change.uptimeMillis > first.first) {
 +            speed = (position.y - first.second) * 1000f / (change.uptimeMillis - first.first)
 +          }
-+          val velocity = Velocity(0f, speed)
-+          dispatcher.coroutineScope.launch {
-+            val pre = dispatcher.dispatchPreFling(velocity)
-+            dispatcher.dispatchPostFling(pre, velocity - pre)
++          // Let go this far down and not flung back up, the sheet goes, as Material's sheet
++          // decides by its positional threshold. Its own settle is not relied on for that: the
++          // sheet's content changing height mid-drag snaps the sheet back to its open anchor
++          // (the drag holds no lock on the sheet's state), and it then settled open again.
++          if (releaseDismisses && position.y - start.y >= dismissDistance && speed >= 0f) {
++            dismiss()
++          } else {
++            val velocity = Velocity(0f, speed)
++            dispatcher.coroutineScope.launch {
++              val pre = dispatcher.dispatchPreFling(velocity)
++              dispatcher.dispatchPostFling(pre, velocity - pre)
++            }
 +          }
 +        }
 +        break
@@ -330,7 +417,7 @@ index 9ca0932..35011e8 100644
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -177,7 +457,57 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -177,7 +544,64 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
@@ -341,14 +428,19 @@ index 9ca0932..35011e8 100644
 +    // The drag handle (48 dp) is above the content: the sheet's top is above the content's.
 +    val handle = with(LocalDensity.current) { 48.dp.toPx() }
 +    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-+    if (props.sheetGesturesEnabled && props.properties.shouldDismissOnClickOutside) DismissOnDragFromScrim(
-+      sheetTop = { coordinates?.takeIf { it.isAttached }?.localToWindow(Offset.Zero)?.y?.minus(handle) },
-+      dismiss = {
-+        scope.launch { sheetState.hide() }.invokeOnCompletion {
-+          if (!sheetState.isVisible) onDismissRequest()
-+        }
++    val dismissNow = {
++      scope.launch { sheetState.hide() }.invokeOnCompletion {
++        if (!sheetState.isVisible) onDismissRequest()
 +      }
-+    )
++      Unit
++    }
++    if (props.sheetGesturesEnabled && props.properties.shouldDismissOnClickOutside) {
++      DismissOnDragFromScrim(
++        sheetTop = { coordinates?.takeIf { it.isAttached }?.localToWindow(Offset.Zero)?.y?.minus(handle) },
++        dismiss = dismissNow
++      )
++      DismissOnDragFromPage(appContext.currentActivity, sheetState, dismissNow)
++    }
 +    val dispatcher = remember { NestedScrollDispatcher() }
 +    // When the sheet last moved. A tap just after a flick (the next ⋮ on the page, say) otherwise
 +    // lands on whichever row of the departing sheet is under it before the sheet starts to leave.
@@ -372,7 +464,9 @@ index 9ca0932..35011e8 100644
 +                val inWindow = coordinates?.takeIf { it.isAttached }?.localToWindow(point)
 +                inWindow == null || scrollsUpAt(root.rootView, inWindow.x, inWindow.y)
 +              },
-+              expandsUp = { sheetState.currentValue == SheetValue.PartiallyExpanded }
++              dismiss = dismissNow,
++              expandsUp = { sheetState.currentValue == SheetValue.PartiallyExpanded },
++              restsLowest = { props.skipPartiallyExpanded || sheetState.currentValue != SheetValue.Expanded }
 +            )
 +          } else {
 +            Modifier
@@ -390,7 +484,7 @@ index 9ca0932..35011e8 100644
  
    LaunchedEffect(Unit) {
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
-index debff9b..1420a90 100644
+index debff9b..88414e2 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
 @@ -48,6 +48,11 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -405,7 +499,7 @@ index debff9b..1420a90 100644
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.draw.alpha
  import androidx.compose.ui.draw.blur
-@@ -68,6 +73,10 @@ import androidx.compose.ui.layout.onVisibilityChanged
+@@ -68,9 +73,14 @@ import androidx.compose.ui.layout.onVisibilityChanged
  import androidx.compose.ui.layout.positionInWindow
  import androidx.compose.ui.platform.LocalDensity
  import androidx.compose.ui.semantics.Role
@@ -416,7 +510,11 @@ index debff9b..1420a90 100644
  import androidx.compose.ui.semantics.contentDescription
  import androidx.compose.ui.semantics.contentType
  import androidx.compose.ui.semantics.semantics
-@@ -748,6 +757,29 @@ object ModifierRegistry {
++import androidx.compose.ui.semantics.selected
+ import androidx.compose.ui.unit.DpOffset
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.zIndex
+@@ -748,6 +758,51 @@ object ModifierRegistry {
        }
      }
  
@@ -437,6 +535,28 @@ index debff9b..1420a90 100644
 +            focused = isFocused
 +            onClick {
 +              eventDispatcher("buttonSemantics", emptyMap())
++              true
++            }
++          }
++      }
++    }
++
++    // A choice in a radio list, as one accessibility node: a radio button named `label`, checked
++    // when `selected`, that picks as a tap does. Like `buttonSemantics`: without it the row was a
++    // nameless group with a nameless radio button and its label as separate text inside it.
++    register("radioSemantics") { map, _, appContext, eventDispatcher ->
++      val params = recordFromMap<RadioSemanticsParams>(map, appContext)
++      Modifier.composed {
++        var isFocused by remember { mutableStateOf(false) }
++        Modifier
++          .onFocusChanged { isFocused = it.isFocused }
++          .clearAndSetSemantics {
++            role = Role.RadioButton
++            contentDescription = params.label
++            selected = params.selected
++            focused = isFocused
++            onClick {
++              eventDispatcher("radioSemantics", emptyMap())
 +              true
 +            }
 +          }
@@ -478,16 +598,21 @@ index d1fe94a..840c419 100644
        // This view handles the JS side of its gestures, so the `Host` must not cancel them.
        findAncestorHostView()?.reactNativeContentHit = true
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
-index 6c36d1f..b52fc31 100644
+index 6c36d1f..f6afeae 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
-@@ -11,6 +11,11 @@ internal data class SemanticsParams(
+@@ -11,6 +11,16 @@ internal data class SemanticsParams(
    @Field val contentDescription: String? = null
  ) : Record
  
 +@OptimizedRecord
 +internal data class ButtonSemanticsParams(
 +  @Field val label: String = ""
++) : Record
++
++internal data class RadioSemanticsParams(
++  @Field val label: String = "",
++  @Field val selected: Boolean = false
 +) : Record
 +
  internal fun String?.toContentType(): ContentType? = when (this) {

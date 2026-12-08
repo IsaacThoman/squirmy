@@ -13,6 +13,8 @@ import {
 } from '../material';
 import { Icon } from '../ui';
 import { SmartPlaylistHeader } from './SmartPlaylistChrome';
+import { showAlert } from '../dialog';
+import { SystemBack } from '../systemBack';
 import { useSmartPlaylistEditor } from './smartPlaylist';
 import { conditionHints, saveBlocker, type FieldHint } from './smartPlaylistText';
 
@@ -41,8 +43,21 @@ export function SmartPlaylistForm({ playlist, onClose, onSaved }: {
   const keyboard = useKeyboardReveal();
   const { draft } = editor;
   const blocker = saveBlocker(draft, { name: editor.name, incomplete: editor.incomplete, badLimit: editor.limitInvalid });
+  // What the form held when it opened, so ✕ and back ask before throwing away changes (a
+  // full-screen dialog's close discards, as Material has it, but never silently).
+  const fields = JSON.stringify([editor.name, editor.description, editor.isPublic, draft]);
+  const [opened] = useState(fields);
+  const close = () => {
+    if (fields === opened || editor.saving) return onClose();
+    Keyboard.dismiss();
+    showAlert(playlist ? 'Discard changes?' : 'Discard smart playlist?', undefined, [
+      { text: 'Keep editing', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: onClose },
+    ]);
+  };
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    <SmartPlaylistHeader title={playlist ? 'Edit smart playlist' : 'New smart playlist'} onClose={onClose} />
+    <SystemBack enabled={fields !== opened && !editor.saving} onBack={close} />
+    <SmartPlaylistHeader title={playlist ? 'Edit smart playlist' : 'New smart playlist'} onClose={close} />
     {/* Under the header, where it is seen whichever rule is on screen: what the server refused. */}
     {editor.failure ? <View style={[styles.problem, { backgroundColor: colors.errorContainer }]} accessibilityLiveRegion="polite">
       <Icon name="exclamationmark.circle" size={20} color={colors.onErrorContainer} />
