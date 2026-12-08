@@ -12,7 +12,7 @@ import { useShowsUploads } from './uploads';
 /**
  * The account sheet on Android, after Google's account switcher: the account in use in a card
  * with its server, the other accounts saved on this phone under it to switch to in one tap, then
- * the app's own places (Settings, Sign in a TV, Downloads, Your uploads), Sign out in the error
+ * the app's own places (Settings, Downloads, Your uploads, Sign in a device), Sign out in the error
  * colour, who is listening now, and the app's version.
  */
 export function AccountSheet() {
@@ -55,7 +55,7 @@ export function AccountSheet() {
       <SheetRows>
         {/*
           Full pages take the sheet's place, as Google's account menus hand over to Settings: back
-          from them returns to the app (following the finger), not to this sheet. Sign in a TV is a
+          from them returns to the app (following the finger), not to this sheet. Sign in a device is a
           sheet of its own that takes this one's place rather than stacking on it.
         */}
         <SheetRow title="Settings" subtitle="Playback, streaming quality, scrobbling" icon="gearshape" onPress={() => router.replace('/settings')} />
@@ -63,7 +63,7 @@ export function AccountSheet() {
           onPress={() => router.replace('/downloads')} />
         {showUploads && <SheetRow title="Your uploads" subtitle="Manage the music you uploaded to this server" icon="icloud.and.arrow.up"
           onPress={() => router.replace('/your-uploads')} />}
-        <SheetRow title="Sign in a TV…" subtitle="Approve a code from your Apple TV or speaker" icon="appletv" onPress={() => router.replace('/pair')} />
+        <SheetRow title="Sign in a device…" subtitle="Approve a code from an Apple TV, Apple Watch or speaker" icon="appletv" onPress={() => router.replace('/pair')} />
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
         {materialGalleryEnabled && <SheetRow title="Material gallery" subtitle="Android components and tokens" icon="square.grid.2x2"

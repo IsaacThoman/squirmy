@@ -2,26 +2,28 @@ import type { ShareExpiry } from '@squirmy/contracts';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Modal, Pressable, ScrollView, Share, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Button, Text, shape, state, useM3Colors, withAlpha } from '../material';
+import { Button, ShownPageScheme, Text, shape, state, useM3Colors, withAlpha } from '../material';
 import { shareExpiryChoices, shareLinkFailure, shareLinkMessage } from './shareLink';
 import { closeShareLink, currentShareLink, subscribeShareLink, type ShareLinkRequest } from './shareLinkRequest';
 
 /**
  * Android's share-link dialog, mounted once beside the player: it shows whenever `shareLink`
  * asks (from a menu or a page) and sits above everything, Now Playing included, as its own
- * window. iOS asks in an alert instead (`ShareLinkDialog.ios.tsx` renders nothing).
+ * window. iOS asks in an alert instead (`ShareLinkDialog.ios.tsx` renders nothing). It takes
+ * the scheme of what it was opened from, as a sheet does: the cover-coloured page on screen, Now
+ * Playing while it is open, or the app's own.
  */
 export function ShareLinkDialogHost() {
   const request = useSyncExternalStore(subscribeShareLink, currentShareLink);
   // Keyed, so a new request starts from the default choice with no old failure.
-  return request ? <ShareLinkDialog key={request.id} request={request} /> : null;
+  return request ? <ShownPageScheme sheet><ShareLinkDialog key={request.id} request={request} /></ShownPageScheme> : null;
 }
 
 /**
  * A Material dialog: how long the link should work as a radio list (7 days to start with, the
  * web's default), then Cancel and Share. The link is made with the dialog still open, so a
- * failure is said in it, in `error`, for another try; once made, the share sheet opens with it
- * and the dialog closes. Back and the scrim dismiss it.
+ * failure is said in it, in `error`, for another try; once made, the dialog closes and the
+ * system's share sheet opens with the link, so the two never stack. Back and the scrim dismiss it.
  */
 function ShareLinkDialog({ request }: { request: ShareLinkRequest }) {
   const colors = useM3Colors();
@@ -42,8 +44,8 @@ function ShareLinkDialog({ request }: { request: ShareLinkRequest }) {
     try {
       const url = await request.create(choice);
       if (!open.current) return;
-      await Share.share({ message: url });
       dismiss();
+      void Share.share({ message: url }).catch(() => undefined);
     } catch (error) {
       if (!open.current) return;
       setFailure(shareLinkFailure(error));

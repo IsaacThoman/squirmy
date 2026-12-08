@@ -409,12 +409,15 @@ export const sheetEnd = (bottomInset: number) => bottomInset + 16;
  * `halfDetent`: a sheet taller than half the screen opens at half height, and a drag up
  * anywhere on it (the `@expo/ui` patch hands the drag to the sheet) grows it to its full
  * height, as Material's sheets with a partially expanded state do. A drag down still dismisses
- * it from either height.
+ * it from either height. `detent` moves where it rests (its height there, in dp from the screen's
+ * foot) and fades its content into its surface over the bottom `bottomFade` dp while it runs on
+ * below the screen (`halfDetent` in `songSheet.ts`); the fade goes as the sheet rises to its end.
  */
-export function BottomSheet({ children, onDismiss, halfDetent = false, sheetRef }: {
+export function BottomSheet({ children, onDismiss, halfDetent = false, detent, sheetRef }: {
   children: ReactNode;
   onDismiss: () => void;
   halfDetent?: boolean;
+  detent?: { partialHeight: number; bottomFade: number } | null;
   /** `hide()` animates it away (then call what follows yourself: it does not call `onDismiss`). */
   sheetRef?: Ref<ModalBottomSheetRef>;
 }) {
@@ -425,6 +428,7 @@ export function BottomSheet({ children, onDismiss, halfDetent = false, sheetRef 
   const { width } = useWindowDimensions();
   return <M3Host style={styles.zero}>
     <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!halfDetent}
+      partialHeight={halfDetent ? detent?.partialHeight : undefined} bottomFade={halfDetent ? detent?.bottomFade : undefined}
       containerColor={sheetSurface(colors, dark)} contentColor={colors.onSurface} showDragHandle
       scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>
       <RNHostView matchContents={{ vertical: true }}>
