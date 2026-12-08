@@ -35,11 +35,13 @@ const pressScale = { transitionProperty: 'transform', transitionDuration: 160, t
  * One of Jump back in's cards: the cover flush with the card's start (an artist's round, inset),
  * the title beside it, on `surfaceContainerHigh`. A long press shows its menu.
  */
-function QuickCardButton({ item, width, actions, onPress }: { item: Collection; width: number; actions: readonly RowAction[]; onPress?: () => void }) {
+function QuickCardButton({ item, width, actions, onPress, onTouchStart }: {
+  item: Collection; width: number; actions: readonly RowAction[]; onPress?: () => void; onTouchStart?: () => void;
+}) {
   const colors = useM3Colors();
   const menu = useMenuSheet();
   const [pressed, setPressed] = useState(false);
-  return <AnimatedPressable accessibilityRole="button" accessibilityLabel={collectionLabel(item)} onPress={onPress}
+  return <AnimatedPressable accessibilityRole="button" accessibilityLabel={collectionLabel(item)} onPress={onPress} onTouchStart={onTouchStart}
     onLongPress={actions.length ? () => menu.open(item.title, actions) : undefined}
     onPressIn={() => setPressed(true)} onPressOut={() => setPressed(false)} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}

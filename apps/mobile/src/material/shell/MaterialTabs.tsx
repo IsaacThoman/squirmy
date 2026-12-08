@@ -21,9 +21,12 @@ const [x1, y1, x2, y2] = motion.easing.emphasized;
  * fades out, and only then does the new one fade and grow in from 92 %, so two pages' large
  * titles never show over each other. The emphasized curve covers the first half of the way in
  * about the first quarter of the time, so the outgoing page goes quickly and the incoming one
- * takes the rest, as Material times it (90 ms out, 210 ms in). Between them the frame shows the
- * tabs' own `surface` (the root's fill), which is what each page is drawn on, so nothing flashes.
- * The navigator runs it on the native driver, so a busy JS thread does not stall it.
+ * takes the rest, as Material times it (90 ms out, 210 ms in). Both are drawn on the tabs' own
+ * `surface` (the root's fill). The hand-over is that steep part of the curve, about 0.07 of the
+ * way per frame, so each page keeps a little opacity just past halfway: a frame there shows both
+ * faintly (each at about a fifth) rather than only the surface, which read as a blank frame when
+ * both reached 0 together. The navigator runs it on the native driver, so a busy JS thread does not
+ * stall it.
  */
 const fadeThrough = {
   animation: 'fade' as const,
@@ -33,7 +36,7 @@ const fadeThrough = {
   },
   sceneStyleInterpolator: ({ current }: { current: { progress: Animated.Value } }) => ({
     sceneStyle: {
-      opacity: current.progress.interpolate({ inputRange: [-1, -0.48, -0.3, 0, 0.3, 0.48, 1], outputRange: [0, 0, 0.6, 1, 0.6, 0, 0] }),
+      opacity: current.progress.interpolate({ inputRange: [-1, -0.55, -0.45, -0.3, 0, 0.3, 0.45, 0.55, 1], outputRange: [0, 0, 0.35, 0.75, 1, 0.75, 0.35, 0, 0] }),
       transform: [{ scale: current.progress.interpolate({ inputRange: [-1, -0.48, 0, 0.48, 1], outputRange: [0.92, 0.92, 1, 0.92, 0.92] }) }],
     },
   }),

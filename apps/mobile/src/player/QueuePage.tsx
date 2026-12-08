@@ -373,6 +373,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
             initialNumToRender={14}
             maxToRenderPerBatch={12}
             windowSize={9}
+            // Rows above and below the screen stay attached, so their covers load as they mount (out of
+            // view) rather than once scrolled in: a clipped row's image has no size until it is attached,
+            // and the history showed its covers' colour for a few frames as it was pulled into view.
+            removeClippedSubviews={false}
             onLayout={onLayout}
             // History arriving above keeps the view where it is, while the view is on the history or Up next.
             maintainVisibleContentPosition={zone === 'queue' ? undefined : visiblePosition}
