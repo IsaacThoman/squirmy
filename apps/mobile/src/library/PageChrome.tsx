@@ -12,7 +12,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
-  appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, MaterialShape, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
+  appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
   tileColor, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
 } from '../material';
 import { ScreenShownContext } from '../screenVisibility';
@@ -25,7 +25,7 @@ import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import type { AlbumMetadataProps, DetailLine } from './AlbumMetadata';
 import { ArtistLine, HeaderBarActions, HeaderButtons } from './HeaderParts';
 import { planHeaderActions } from './headerActions';
-import { specialCovers } from './collections';
+import { SpecialCover } from './SpecialCover';
 import { CollectionGridRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { gridLayout } from './gridLayout';
@@ -40,6 +40,7 @@ import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { ZoomTarget } from './ZoomLink';
 import { useHideBottomChrome } from '../material/shell/bottomChrome';
+import { clearance } from '../tabChrome';
 
 /**
  * The collection pages on Android, in Material 3 Expressive: the page itself says what it shows
@@ -96,8 +97,8 @@ export function DetailPage(props: DetailProps) {
 }
 
 /**
- * While the page is on screen (in front of its tab's stack, in the selected tab), the navigation
- * bar, the mini-player and the sheets opened from it take its cover's scheme.
+ * While the page is on screen (in front of its tab's stack, in the selected tab), the sheets
+ * opened from it take its cover's scheme. The navigation bar and the mini-player do not.
  */
 function usePageScheme(artwork: Artwork | null | undefined) {
   const screen = use(ScreenShownContext);
@@ -164,7 +165,7 @@ function DetailPageContent({
   const colors = useM3Colors();
   const mesh = usePageMesh(backdrop);
   const tint = heroTint(mesh);
-  // The navigation bar and the mini-player take the page's colours while it shows.
+  // Its sheets take the page's colours while it shows.
   usePageScheme(backdrop);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -177,10 +178,10 @@ function DetailPageContent({
   });
   const plan = planHeaderActions(nav);
   const reordering = Boolean(plan.reorder?.selected);
-  // Reordering takes the whole screen: no navigation bar or mini-player under the list, which
-  // then runs to the bottom edge and keeps clear of the system bar itself.
+  // Reordering takes the whole screen: no navigation bar or mini-player over the list, which
+  // then keeps clear of the system bar itself.
   useHideBottomChrome(reordering);
-  const listBottom = reordering ? bottomInset + systemBottom : bottomInset;
+  const listBottom = reordering ? systemBottom + clearance : bottomInset;
   const banner = hero && Boolean(item.artwork);
   const bannerHeight = Math.round(Math.min(width * 1.05, 460));
   const coverSize = headerCoverSize(width);
@@ -292,7 +293,7 @@ function DetailPageContent({
     )}
     {reordering && plan.reorder
       ? <ReorderBar reorder={plan.reorder} title={title} />
-      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8}
+      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8} overArt={banner}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
         trailing={<><OfflineMark labelled />{barActions}</>} />}
     {viewer}
@@ -315,12 +316,12 @@ function PageBackdrop({ mesh }: { mesh: Mesh }) {
 }
 
 /**
- * An artist's page is one even tint, which the picture's foot fades into: the mesh's top, a quiet
- * surface in the picture's hue (`pageMesh` keeps it near-neutral; a photo's colours at full
- * chroma made a page one flat cyan or violet slab).
+ * An artist's page is one even tint, which the picture's foot fades into: the mesh's ground, a
+ * quiet surface in the picture's hue (a photo's colours at full chroma made a page one flat cyan or
+ * violet slab; a collection's dark mesh runs vivid, so its top is not this).
  */
 function heroTint(mesh: PageMesh): string {
-  return mesh.top;
+  return mesh.ground;
 }
 
 /**
@@ -358,14 +359,8 @@ function ReorderBar({ reorder, title }: { reorder: AlbumNavProps; title: string 
  * symbol in one of Expressive's shapes, in the page's colours, rather than a gradient tile.
  */
 function HeaderCover({ item, size, radius }: { item: Collection; size: number; radius: number }) {
-  const colors = useM3Colors();
-  const special = item.special && !item.artwork && !(item.artworks && item.artworks.length) ? specialCovers[item.special] : null;
-  if (!special) return <View style={[styles.coverShadow, { borderRadius: radius }]}><CollectionCover item={item} size={size} radius={radius} /></View>;
-  return <View style={[styles.specialCover, { width: size, height: size, borderRadius: radius, backgroundColor: colors.primaryContainer }]}>
-    <MaterialShape name="Cookie9Sided" size={size * 0.78} color={colors.primary} style={styles.specialShape}>
-      <Icon name={special.icon} size={Math.round(size * 0.3)} color={colors.onPrimary} filled />
-    </MaterialShape>
-  </View>;
+  if (item.special && !item.artwork && !(item.artworks && item.artworks.length)) return <SpecialCover special={item.special} size={size} radius={radius} />;
+  return <View style={[styles.coverShadow, { borderRadius: radius }]}><CollectionCover item={item} size={size} radius={radius} /></View>;
 }
 
 /** The lines under the facts (the format, the song count, a download's status), with their actions. */
@@ -677,8 +672,6 @@ const styles = StyleSheet.create({
   identityText: { flex: 1, gap: 4, paddingTop: 2 },
   cover: { overflow: 'hidden' },
   coverShadow: { elevation: 3, overflow: 'hidden' },
-  specialCover: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  specialShape: { alignItems: 'center', justifyContent: 'center' },
   facts: { gap: 2, marginTop: 2 },
   done: { marginHorizontal: 8 },
   heroBody: { paddingHorizontal: gutter, gap: 4 },
