@@ -89,7 +89,7 @@ export type ServerModule = {
 | Module | Owns | Milestone |
 |---|---|---|
 | `auth` | setup, login, sessions, sign-up, deleting your own account, app passwords, `request.user` | 2 |
-| `admin` | users and their approval, server settings, job stats, filesystem browser | 2 |
+| `admin` | users and their approval, server settings, job stats, filesystem browser, connect info and desktop supervisor proxy | 2 |
 | `library` | roots, scanner, watcher, probe (tags, audio hash), album grouping, local-only catalog rows | 2 |
 | `artwork` | asset store, embedded and folder art, renditions, `GET /art/:id/:size` | 2 |
 | `sync` | library snapshots, change log, deltas and track row hydration | Library sync |
@@ -125,7 +125,7 @@ Beyond those, modules call each other's exported functions directly where sharin
 
 ### Configuration
 
-Environment variables are parsed in `config.ts`; see that file for the full list. The ones a self-hoster sets: `DATABASE_URL` (required), `SQUIRMY_DATA_DIR`, `SQUIRMY_LIBRARY_PATHS` (read-only roots) and `SQUIRMY_MANAGED_LIBRARY_PATHS` (managed roots), `SQUIRMY_INBOX_PATH`, `PORT`, `PUBLIC_URL`, `TRUST_PROXY`, `SQUIRMY_ROLE`. `SQUIRMY_SECRET` is generated into the data directory on first boot when unset. Desktop supervisors also set `SQUIRMY_SUPERVISED=1` so the server watches `stdin` (`lib/supervisor.ts`) and shuts down cleanly on a `shutdown` line or pipe EOF across platforms (including Windows, which lacks POSIX `SIGTERM` for console children); see [Tray app and relay](./tray-and-relay.md).
+Environment variables are parsed in `config.ts`; see that file for the full list. The ones a self-hoster sets: `DATABASE_URL` (required), `SQUIRMY_DATA_DIR`, `SQUIRMY_LIBRARY_PATHS` (read-only roots) and `SQUIRMY_MANAGED_LIBRARY_PATHS` (managed roots), `SQUIRMY_INBOX_PATH`, `PORT`, `PUBLIC_URL`, `TRUST_PROXY`, `SQUIRMY_ROLE`. `SQUIRMY_SECRET` is generated into the data directory on first boot when unset. Desktop supervisors also set `SQUIRMY_SUPERVISED=1` so the server watches `stdin` (`lib/supervisor.ts`) and shuts down cleanly on a `shutdown` line or pipe EOF across platforms (including Windows, which lacks POSIX `SIGTERM` for console children), plus `SQUIRMY_SUPERVISOR_URL` (validated as a loopback `http://` URL) and `SQUIRMY_SUPERVISOR_TOKEN` (per-launch control token) so the admin module can proxy desktop host and relay management over loopback and `GET /setup/status` reports `supervised: true`; see [Tray app and relay](./tray-and-relay.md).
 
 Operator settings that change at runtime (provider toggles, API keys, thresholds) live in the `server_settings` table and are edited in the admin UI. Shape: `ServerSettings` in contracts. Secrets are stored encrypted under separate keys and never returned. Feature switches clients need before signing in, such as `wantlistEnabled` (default off), are also reported by `GET /setup/status`; changing one invalidates `queryKeys.setupStatus()` and what it changes for every client.
 
@@ -225,7 +225,7 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 
 | Route | Module | Notes |
 |---|---|---|
-| `GET /setup/status`, `POST /setup` | auth | create the first admin; the status carries `wantlistEnabled`, `sharingEnabled` and `fileDownloads` |
+| `GET /setup/status`, `POST /setup` | auth | create the first admin; the status carries `wantlistEnabled`, `sharingEnabled`, `fileDownloads` and `supervised` |
 | `POST /auth/login`, `/auth/logout`, `/auth/signup`, `/auth/password`; `GET /auth/me` | auth | sign-up follows `newAccounts`: `approval` makes a `pending` user, `open` a member, `off` is 403 `signup_disabled`; it invalidates `adminUsers` for admins |
 | `GET /me/deletion`, `DELETE /me` | auth | `AccountDeletion`: what deleting asks for (`password`, or `username` for an account without one; `twoFactor`) and why it can't now (`blocked`: `disabled` while `accountDeletionEnabled` is off, `last_admin`); `DELETE` checks them (`current_password_required`, `invalid_credentials`, `username_mismatch`, `code_required`, `invalid_code`, 403 `account_deletion_disabled`, 409 `last_admin`), deletes through `deleteAccount` as an admin does, closes the sockets and clears the cookie |
 | `POST /auth/tv-pairing/start`, `/auth/tv-pairing/poll` | auth | issue the QR and separate polling secret; poll for a TV device session |
@@ -234,6 +234,8 @@ All native routes are under `/api/v1`. Lists are paginated with `PageQuery` and 
 | `GET/PATCH /me/settings` | userdata | `UserSettings` includes `dolbyAtmos` (`off` by default, or `auto`). Changing `libraryIncludesServerMusic` invalidates the user's library, Home, album, artist, track, search, likes and playlist reads; changing `allowExplicit` invalidates those and `me`, and turning it on while an admin restricts the user is 403 `explicit_restricted` (see [Explicit content](#explicit-content)) |
 | `GET/POST /admin/users`, `PATCH/DELETE /admin/users/:id`, `POST /admin/users/:id/approve` | admin | `pending` users first, oldest first; approving (`ApproveUserRequest`: role, upload, fetch) invalidates the user's `me` and closes their sockets, and only approval gives a `pending` user a role (`PATCH` is 409 `pending_approval`); denying is `DELETE`, which goes through auth's `deleteAccount`; the last active admin cannot be demoted, disabled or deleted; `explicitRestricted` turns explicit content off for a user and keeps it off, and changing it invalidates that user's reads as `allowExplicit` does |
 | `GET/PATCH /admin/settings`, `GET /admin/jobs`, `GET /admin/fs` | admin | `fs` lists the non-hidden directories (and symlinks to directories) of an absolute `path`, which is resolved through symlinks; the server's home directory by default |
+| `GET /admin/connect` | admin | `ConnectInfo`: local, LAN and `PUBLIC_URL` endpoints with SVG QR codes, Bonjour status and (when supervised) desktop relay status |
+| `GET/PATCH /admin/host/*`, `POST /admin/host/*` | admin | loopback proxy to `squirmy-tray` (`409 host_not_supervised` outside desktop installs): status, config, restart, relay (`register`, `toggle`, `reconnect`, `rotate-key`), backups & restore, signed updates, logs & diagnostics, plus localhost-only native folder actions (`pick-folder`, `open-folder`, `403 local_only` remotely) |
 | `GET/POST /admin/library/roots`, `PATCH/DELETE /admin/library/roots/:id`, `POST /admin/library/roots/:id/scan`, `GET /admin/library/stats` | library | a folder that is already a root is 409 `duplicate_root` with `details.rootId`; `template` is checked with organize's `validateTemplate`; a bad one is `invalid_request` with an issue on `template` |
 | `GET /admin/library/duplicates`, `DELETE /admin/library/duplicates/:id`, `GET /admin/library/quality` | library | paginated duplicate and bitrate review; deleting a managed file requires a still-present matching copy |
 | `GET /admin/library/file-health`, `POST /admin/library/file-health/:id` | library | checked, unchecked and failed files; POST queues a re-check |

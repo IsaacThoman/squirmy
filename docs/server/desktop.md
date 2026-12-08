@@ -3,7 +3,7 @@
 Run Squirmy on macOS, Windows or Linux without Docker. The desktop app installs a native menu bar / system tray controller (`squirmy-tray`) with everything the server needs bundled alongside it:
 
 - **Node.js 24** running the compiled Squirmy API, background worker and web app
-- **PostgreSQL 17** with the `pg_trgm` extension, initialized and managed automatically on loopback (`127.0.0.1`)
+- **PostgreSQL 17** (`17.12.0` from `theseus-rs/postgresql-binaries`, bundled for all 6 platforms including native `windows-arm64`) with the `pg_trgm` extension, initialized on loopback (`127.0.0.1`) with `--locale-provider=builtin --builtin-locale=C.UTF-8` for consistent UTF-8 sorting and search across operating systems
 - **FFmpeg** (`ffmpeg` and `ffprobe`) for tag probing, loudness measurement, sonic analysis and transcoding
 - **Chromaprint (`fpcalc`)** for AcoustID audio fingerprinting
 
@@ -18,14 +18,14 @@ Download the installer for your platform from the [GitHub releases](https://gith
 Download `Squirmy-<version>-darwin-arm64.dmg` (Apple Silicon) or `Squirmy-<version>-darwin-x64.dmg` (Intel).
 
 1. Open the `.dmg` and drag **Squirmy.app** to **Applications**.
-2. Open **Squirmy** from Applications. Its icon appears in the menu bar and the first-run setup opens in your default browser.
+2. Open **Squirmy** from Applications. Its icon appears in the menu bar, embedded PostgreSQL and the server start automatically, and your browser opens straight into Squirmy.
 
 ### Windows
 
-Download `Squirmy-Setup-<version>-windows-x64.exe` (or the portable archive `Squirmy-<version>-windows-x64-portable.zip`).
+Download `Squirmy-Setup-<version>-windows-x64.exe` (or the portable archive `Squirmy-<version>-windows-x64-portable.zip`). Runtime bundles also support native `windows-arm64` via `theseus-rs/postgresql-binaries` PostgreSQL 17.12.0.
 
 1. Run the installer. It installs per-user by default (no administrator prompt required) and places Squirmy in the Start menu.
-2. Launch **Squirmy**. Its icon appears in the system tray notification area and the first-run setup opens in your default browser.
+2. Launch **Squirmy**. Its icon appears in the system tray notification area, embedded PostgreSQL and the server start automatically, and your browser opens straight into Squirmy.
 
 If you use the portable `.zip`, extract it anywhere and run `squirmy-tray.exe`. Data is still stored under `%LOCALAPPDATA%\Squirmy` unless you pass `--data-dir`.
 
@@ -65,44 +65,69 @@ systemctl --user enable --now squirmy
 loginctl enable-linger "$USER"
 ```
 
-`enable-linger` keeps the user service running after you log out and starts it on boot. Check status and print the local control panel URL with:
+`enable-linger` keeps the user service running after you log out and starts it on boot. Check status and logs with:
 
 ```sh
 systemctl --user status squirmy
 journalctl --user -u squirmy -n 50
 ```
 
-When started with `--headless`, `squirmy-tray` prints `CONTROL_URL`, `CONTROL_TOKEN` and `CONTROL_AUTH_URL` to stdout. To reach the control panel from another machine on your network, forward the loopback port over SSH (`ssh -L <port>:127.0.0.1:<port> user@host`) rather than exposing it directly.
+Once running, manage the server through Squirmy's own Admin UI on port `4747`. When started with `--headless`, `squirmy-tray` also prints `CONTROL_URL`, `CONTROL_TOKEN` and `CONTROL_AUTH_URL` to stdout for the loopback Boot & Recovery page; if the server ever fails to start, forward that loopback port over SSH (`ssh -L <port>:127.0.0.1:<port> user@host`) to view startup logs and retry rather than exposing it directly.
 
 ## First-run onboarding
 
-On first launch, `squirmy-tray` opens the local setup screen in your browser:
+Squirmy uses a single unified onboarding flow:
 
-1. **Add Music Folders.** Pick one or more folders containing your music with **Choose Folder…** (or enter a path directly). Mark each folder **Read-only** (Squirmy never writes to or renames files in it) or **Managed** (Squirmy can organize and file imports into it; see [Organizing files](./organizing.md)).
-2. **Network & Startup.**
-   - **Allow devices on your local network** binds Squirmy to `0.0.0.0` (default on) so phones, tablets and Apple TVs on your Wi-Fi can connect. Turning it off binds strictly to `127.0.0.1`.
-   - **Enable Bonjour local discovery** (default on) sets `SQUIRMY_LAN_DISCOVERY=true` so the Apple TV and iOS apps find the server automatically.
-   - **Start Squirmy at login** launches `squirmy-tray --no-open` quietly when you sign in.
-3. **Remote Access (Optional).** Turn on [Remote access relay](./relay.md) to get an `https://<slug>.<domain>` address for listening away from home without port forwarding. You can skip this and enable it later from the **Remote Access** tab.
-4. **Start Squirmy.** The tray controller initializes PostgreSQL 17, runs database migrations and starts the server. When `/ready` succeeds, click **Open Squirmy Setup** to open `http://localhost:4747` and create the first (admin) account, just as in [Quick start](./quick-start.md#_4-create-the-admin-account).
+1. Launch **Squirmy**. `squirmy-tray` automatically initializes embedded PostgreSQL 17 (with the builtin `C.UTF-8` locale), runs database migrations, and starts the Squirmy server.
+2. While starting up, your browser displays a brief boot status page served by `squirmy-tray`.
+3. As soon as `/ready` succeeds, the boot page automatically redirects straight into Squirmy's own `/setup` wizard (`http://localhost:4747/setup`) where you create the first (admin) account and add your music folders, just as in [Quick start](./quick-start.md#_4-create-the-admin-account).
+4. When you access `/setup` (or **Admin → Library**) on the host machine itself, a native **Choose folder…** picker button is available alongside the folder browser so you can pick music directories using your OS file dialog. Mark each folder **Read-only** (Squirmy never writes to or renames files in it) or **Managed** (Squirmy can organize and file imports into it; see [Organizing files](./organizing.md)).
 
-Once onboarding finishes, future launches start the server automatically without reopening setup. Launching `squirmy-tray` a second time while it is already running opens the existing instance's control panel instead of starting a duplicate.
+On subsequent launches, the server starts automatically and opens your library directly. Launching `squirmy-tray` a second time while it is already running opens the existing Squirmy instance in your browser (or the boot & recovery page if the server is stopped or starting) instead of starting a duplicate.
 
-## Local control panel
+## System tray menu
 
-Click the Squirmy icon in the menu bar or system tray and choose **Open Control Panel** to manage the server.
+Click the Squirmy icon in the menu bar or system tray to check live status (`Starting…`, `Running`, `Running (Remote)`, `Stopping…`, `Stopped` or `Error`) and run quick actions:
 
-The control panel is served by `squirmy-tray` on a random loopback port (`127.0.0.1:<port>` by default) and refuses non-loopback bind addresses and `Host` headers. Every launch generates a fresh 32-byte random secret token; opening the tokenized URL sets an `HttpOnly`, `SameSite=Strict` cookie (`squirmy_tray_token`), and state-changing API requests verify `Sec-Fetch-Site` and `Origin`.
+- **Open Squirmy** — opens the Squirmy web player in your browser.
+- **Connect & Remote Access…** — jumps straight to **Admin → Connect & Remote** (`/admin/connect`).
+- **Admin & Host Settings…** — jumps straight to **Admin → Host & runtime** (`/admin/host`).
+- **Restart Server** — restarts the Node server while keeping PostgreSQL running.
+- **Stop Server / Start Server** — stops or starts the managed server stack.
+- **Start at Login** — checkbox to launch `squirmy-tray --no-open` automatically when you sign in.
+- **Prevent Sleep** — checkbox to keep the computer awake while Squirmy is running.
+- **Open Logs Folder** — reveals the OS logs directory in your file manager.
+- **Open Data Folder** — reveals the OS data directory in your file manager.
+- **Quit Squirmy** — stops the relay, Node server and embedded PostgreSQL cleanly and exits.
 
-The dashboard has seven tabs:
+If the server is still starting or stopped when you click **Open Squirmy**, **Connect & Remote Access…**, or **Admin & Host Settings…**, the tray opens the boot & recovery page and preserves your target path so it redirects straight there once Squirmy is ready.
 
-- **Status & Overview:** start, stop and restart the server, open the Squirmy web app, check embedded Postgres and relay status, view disk usage (database, artwork & assets, transcode cache, local backups) and open the data or logs folder.
-- **Connect Devices:** shows local (`localhost`), LAN IPv4 and remote relay URLs with scannable QR codes for the iOS and Apple TV apps, plus Bonjour status.
-- **Remote Access:** enable, disable, claim a custom or random slug, inspect traffic counters, reconnect, or rotate the Ed25519 relay identity key. See [Remote access relay](./relay.md).
-- **Backup & Restore:** create, download and restore `.tar.gz` backups.
-- **Updates:** check for signed runtime updates and install them with automatic rollback.
-- **Logs & Diagnostics:** stream live logs filtered by component (`tray`, `server`, `postgres`, `relay`) and export a redacted diagnostics archive.
-- **Advanced:** edit music folders, server port, LAN binding, Bonjour discovery, Start at Login, Prevent Sleep, log level, inbox folder, custom `PUBLIC_URL`, update manifest URL and external `DATABASE_URL`. Saving server settings restarts Squirmy automatically if it is running.
+## Managing Squirmy in the Admin UI
+
+All day-2 desktop and server controls live natively inside Squirmy's Admin UI (proxied securely to `squirmy-tray` over loopback):
+
+- **Admin → Connect & Remote** (`/admin/connect`): shows local (`localhost`), LAN IPv4 and remote (`PUBLIC_URL` / relay) URLs with scannable QR codes for the iOS and Apple TV apps, Bonjour discovery status, and full [Remote access relay](./relay.md) management (claim a custom or random slug, toggle the tunnel on or off, reconnect, inspect stream and byte counters, or rotate the Ed25519 identity key).
+- **Admin → Host & runtime** (`/admin/host`): view server and embedded PostgreSQL status, inspect disk usage (database, artwork & assets, transcode cache, local backups), restart the server, toggle **Start at Login** and **Prevent Sleep**, configure server port, LAN binding (`0.0.0.0` vs `127.0.0.1`), Bonjour discovery, log level, custom `PUBLIC_URL`, external `DATABASE_URL` and update manifest URL, check for and install signed runtime updates, and open the local data or logs folder.
+- **Admin → Backups** (`/admin/backups`): create, list, download and restore `.tar.gz` backups.
+- **Admin → Logs** (`/admin/logs`): inspect recent logs filtered by component (`tray`, `server`, `postgres`, `relay`) and export a redacted diagnostics archive.
+
+Library roots and the import inbox folder are configured directly in **Admin → Library** and **Admin → Server settings**.
+
+### Localhost-only guard on native desktop actions
+
+Actions that open native OS dialogs or file-manager windows on the host computer — **Choose folder…**, **Open data folder** and **Open logs folder** — are only allowed when you access Squirmy from the host machine itself (`127.0.0.1` or `::1`). Calling them from another device on your LAN or through a relay returns `403 local_only`; remote admins can still browse server directories with Squirmy's built-in folder picker.
+
+## Boot & crash recovery page
+
+`squirmy-tray` serves a minimal loopback-only Boot & Recovery page (`127.0.0.1:<port>`). In normal use you only see it briefly while PostgreSQL and the Node server start up — it streams live state over Server-Sent Events and redirects automatically to Squirmy as soon as `/ready` succeeds (with an **Open Squirmy now** button as a fallback).
+
+If PostgreSQL or Node is stopped or fails to boot, the page stays open in recovery mode and shows:
+
+- The error banner describing why startup failed
+- **Start / Retry**, **Download Diagnostics**, **Open Logs Folder** and **Open Data Folder** buttons
+- **Recent Logs**, filterable by component (`All sources`, `Tray`, `PostgreSQL`, `Server`, `Relay`)
+
+The loopback server binds strictly to `127.0.0.1`, refuses non-loopback `Host` headers, and generates a fresh 32-byte random secret token on every launch. Opening the tokenized URL sets an `HttpOnly`, `SameSite=Strict` cookie (`squirmy_tray_token`), and browser state-changing API requests verify `Sec-Fetch-Site` and `Origin`.
 
 ## Where data lives
 
@@ -119,40 +144,40 @@ When `--data-dir` is passed, logs are stored in `<data-dir>/logs`.
 Inside the data directory:
 
 ```
-config.json           tray settings (folders, ports, relay, autostart, overrides)
+config.json           tray settings (ports, LAN binding, relay, autostart, overrides)
 pgdata/               embedded PostgreSQL 17 cluster
 pg.pass               generated password for the embedded PostgreSQL user (0600)
 server-data/          Squirmy SQUIRMY_DATA_DIR (secret.key, assets/, art/, transcodes/, previews/, staging/)
-backups/              local .tar.gz backups created from the control panel
+backups/              local .tar.gz backups created from Admin → Backups
 runtime/              downloaded runtime updates (<version>/) and active-version pointer
 relay-identity.json   Ed25519 private key (PEM, 0600) for authenticating with a relay
 squirmy-tray.lock     single-instance lock file
-control.json          active loopback control URL and token while running (0600, removed on exit)
+control.json          active loopback supervisor URL and token while running (0600, removed on exit)
 ```
 
 Your music files remain in their original folders; Squirmy never duplicates them into the data directory.
 
 ## Backup and restore
 
-In the control panel, open **Backup & Restore**:
+In Squirmy, open **Admin → Backups**:
 
-- **Create Backup Now** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder.
-- **Create & Download .tar.gz** creates the same archive and downloads it through your browser.
+- **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download.
+- Download any existing backup as a `.tar.gz` archive directly from the list.
 
 Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `server-data/secret.key` and `server-data/assets/`. Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 
-To restore, pick a `.tar.gz` archive and choose **Restore Backup**. The supervisor stops the Node server and relay while keeping embedded Postgres running, runs `pg_restore --clean --if-exists --no-owner --no-privileges`, restores `secret.key` and `assets/`, and starts the server again.
+To restore, upload a `.tar.gz` archive and confirm **Restore backup**. The supervisor stages and verifies the archive first, returns success to the UI, then stops the Node server and relay while keeping embedded Postgres running, runs `pg_restore --clean --if-exists --no-owner --no-privileges`, restores `secret.key` and `assets/`, and starts the server again automatically.
 
 ### Migrating between the desktop app and Docker
 
 Because the backup archive uses standard `pg_dump` custom format and the same `secret.key` and `assets/` layout described in [Backup, restore and moving](./backup.md), you can move in either direction:
 
-- **Desktop app to Docker:** create and download a backup `.tar.gz` from the control panel, extract it (`tar xzf squirmy-backup-*.tar.gz`), and follow [Restore, or move to another machine](./backup.md#restore-or-move-to-another-machine) using the extracted `db.dump`, `secret.key` and `assets/`. If your music folder path changes inside the container (for example `/Users/you/Music` to `/music`), update `library_roots` as described in [When a folder's path inside the container changes](./backup.md#when-a-folder-s-path-inside-the-container-changes).
-- **Docker to desktop app:** create a `pg_dump -Fc --no-owner --no-privileges` dump and copy `secret.key` and `assets/` from the Docker data volume (see [Back up](./backup.md#back-up)). Pack them into a `.tar.gz` alongside a `metadata.json` file (`{"formatVersion":1}`), restore it from **Backup & Restore**, and update `library_roots` if the music path changed.
+- **Desktop app to Docker:** create and download a backup `.tar.gz` from **Admin → Backups**, extract it (`tar xzf squirmy-backup-*.tar.gz`), and follow [Restore, or move to another machine](./backup.md#restore-or-move-to-another-machine) using the extracted `db.dump`, `secret.key` and `assets/`. If your music folder path changes inside the container (for example `/Users/you/Music` to `/music`), update `library_roots` as described in [When a folder's path inside the container changes](./backup.md#when-a-folder-s-path-inside-the-container-changes).
+- **Docker to desktop app:** create a `pg_dump -Fc --no-owner --no-privileges` dump and copy `secret.key` and `assets/` from the Docker data volume (see [Back up](./backup.md#back-up)). Pack them into a `.tar.gz` alongside a `metadata.json` file (`{"formatVersion":1}`), restore it from **Admin → Backups**, and update `library_roots` if the music path changed.
 
 ## Updates and automatic rollback
 
-In the **Updates** tab, click **Check Now** to fetch the signed update manifest (`manifest-envelope.json`, configured under **Advanced → Update Manifest URL**).
+In **Admin → Host & runtime**, check for updates to fetch the signed update manifest (`manifest-envelope.json`, configured via the **Update manifest URL** setting).
 
 Before installing anything, `squirmy-tray` verifies:
 
@@ -165,41 +190,45 @@ Verified updates extract into `<data-dir>/runtime/<version>/`, update `<data-dir
 
 All four components (`tray`, `server`, `postgres`, `relay`) stream into a 2,000-entry in-memory ring buffer and a rotating log file (`squirmy-tray.log`, rotated to `squirmy-tray.log.1` at 10 MiB).
 
-Click **Download Diagnostics** in **Logs & Diagnostics** to download a `.tar.gz` bundle containing sanitized status, configuration and recent logs. Passwords in PostgreSQL URLs, bearer tokens, API keys and secrets are redacted automatically before export.
+In **Admin → Logs** (or from the Boot & Recovery page if the server failed to start), click **Download diagnostics** to download a `.tar.gz` bundle containing sanitized status, configuration and recent logs. Passwords in PostgreSQL URLs, bearer tokens, API keys and secrets are redacted automatically before export.
 
 ## Start at Login and Prevent Sleep
 
-Both options are in **Advanced → Server & Network**:
+Both options are available directly in the system tray menu and in **Admin → Host & runtime**:
 
 - **Start at Login** runs `squirmy-tray --no-open` automatically when you sign in:
   - macOS: `~/Library/LaunchAgents/app.squirmy.tray.plist`
   - Windows: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`Squirmy`)
   - Linux: `$XDG_CONFIG_HOME/autostart/squirmy.desktop` (default `~/.config/autostart/squirmy.desktop`)
-- **Prevent Computer Sleep** keeps the machine awake while Squirmy is running so streams do not drop when the display turns off:
+- **Prevent Sleep** keeps the machine awake while Squirmy is running so streams do not drop when the display turns off:
   - macOS: `caffeinate -i -w <pid>`
   - Windows: `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`
   - Linux: `systemd-inhibit --what=idle:sleep --mode=block` (no-op if `systemd-inhibit` is not installed)
 
 When the machine wakes from sleep, `squirmy-tray` detects the wake event and triggers an immediate reconnect of the relay tunnel if remote access is enabled.
 
-## Advanced options
+## Host and runtime options
 
-Under **Advanced**:
+Under **Admin → Host & runtime** (saving settings that change server startup automatically restarts Squirmy):
 
-- **External `DATABASE_URL`:** leave blank to use the bundled PostgreSQL 17 cluster (default port `54329`, automatically incremented if busy). Set a PostgreSQL connection URI (PostgreSQL 15+ with `pg_trgm`) to skip starting embedded Postgres and connect to an external database instead.
-- **Custom `PUBLIC_URL`:** overrides the public origin passed to Squirmy (for example if you put your desktop install behind your own [reverse proxy](./reverse-proxy.md)). When blank and Relay is enabled, Squirmy uses the relay's `https://<slug>.<domain>` URL automatically.
-- **Inbox Folder Path:** sets `SQUIRMY_INBOX_PATH` for automatic folder imports (see [Adding music](./adding-music.md#the-inbox-folder)).
+- **Allow devices on local network:** binds Squirmy to `0.0.0.0` (default on) so phones, tablets and Apple TVs on your Wi-Fi can connect. Turning it off binds strictly to `127.0.0.1`.
+- **Bonjour local discovery:** (default on) sets `SQUIRMY_LAN_DISCOVERY=true` so the Apple TV and iOS apps find the server automatically.
 - **Server Port:** defaults to `4747`.
+- **External `DATABASE_URL`:** leave blank to use the bundled PostgreSQL 17.12.0 cluster (default port `54329`, automatically incremented if busy). Set a PostgreSQL connection URI (PostgreSQL 15+ with `pg_trgm`) to skip starting embedded Postgres and connect to an external database instead.
+- **Custom `PUBLIC_URL`:** overrides the public origin passed to Squirmy (for example if you put your desktop install behind your own [reverse proxy](./reverse-proxy.md)). When blank and Relay is enabled, Squirmy uses the relay's `https://<slug>.<domain>` URL automatically.
 - **Log Level:** `info`, `warn`, `error` or `debug`.
+- **Update Manifest URL:** override where signed runtime update manifests are fetched from.
+
+To configure an automatic import inbox folder, set it in **Admin → Server settings** (see [Adding music](./adding-music.md#the-inbox-folder)).
 
 ## Command-line flags
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--headless` | `false` | Run without a system tray icon (for servers, NAS, `systemd --user` and CI). Prints control URL and token to stdout. |
+| `--headless` | `false` | Run without a system tray icon (for servers, NAS, `systemd --user` and CI). Prints loopback supervisor URL and token to stdout. |
 | `--data-dir <path>` | OS default | Override the data directory (also puts logs in `<data-dir>/logs`). |
 | `--runtime-dir <path>` | `<data-dir>/runtime` | Override the directory searched first for bundled Node, PostgreSQL, FFmpeg, fpcalc and server/web files. |
-| `--control-addr <addr>` | `127.0.0.1:0` | Loopback bind address for the local control panel. Non-loopback hosts are refused. |
+| `--control-addr <addr>` | `127.0.0.1:0` | Loopback bind address for the supervisor API and Boot & Recovery page. Non-loopback hosts are refused. |
 | `--no-open` | `false` | Do not open a browser window automatically on launch. |
 | `--print-control-url` | `false` | Print `CONTROL_URL`, `CONTROL_TOKEN` and `CONTROL_AUTH_URL` to stdout even in GUI mode. |
 | `--version` | `false` | Print `squirmy-tray <version>` and exit. |

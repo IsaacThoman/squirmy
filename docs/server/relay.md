@@ -23,20 +23,20 @@ Be clear about what a relay can and cannot see:
 
 ## Enabling relay in the desktop app
 
-In the [Desktop app](./desktop.md), you can turn on remote access during first-run onboarding or at any time from **Control Panel → Remote Access**:
+In the [Desktop app](./desktop.md), open **Admin → Connect & Remote** inside Squirmy (or choose **Connect & Remote Access…** from the system tray menu):
 
 1. Enter the **Relay Server URL** (defaults to `https://relay.squirmy.app`, or enter your own self-hosted relay URL such as `https://relay.example.com`).
 2. Optionally choose an **Address Slug** (3 to 42 lowercase letters, digits or hyphens, e.g. `my-music`). Leave it blank to receive a random readable slug such as `amber-vinyl-k7m2`.
 3. If the relay requires one (`RELAY_REGISTRATION_MODE=token`), enter the **Invite / Registration Token**.
 4. Click **Claim & Connect**.
 
-The tray supervisor registers the slug with your server's Ed25519 public key, saves the resulting `PUBLIC_URL`, sets `TRUST_PROXY=loopback`, restarts Squirmy if `PUBLIC_URL` changed, and brings up the tunnel. The **Connect Devices** tab updates with your new `https://<slug>.<domain>` QR code.
+The tray supervisor registers the slug with your server's Ed25519 public key, saves the resulting `PUBLIC_URL`, sets `TRUST_PROXY=loopback`, restarts Squirmy asynchronously if `PUBLIC_URL` changed, and brings up the tunnel. **Admin → Connect & Remote** updates with your new `https://<slug>.<domain>` QR code.
 
-From the **Remote Access** tab you can also toggle the tunnel on or off without losing your claimed slug, force an immediate reconnect, view live stream and byte counters, or click **Rotate Identity Key** to generate a new Ed25519 keypair (rotating the key requires claiming a new slug).
+From **Admin → Connect & Remote** you can also toggle the tunnel on or off without losing your claimed slug, force an immediate reconnect, view live stream and byte counters, or click **Rotate identity key** to generate a new Ed25519 keypair (rotating the key requires claiming a new slug).
 
 ## Using `squirmy-relay connect` with Docker
 
-If you run Squirmy in Docker instead of the desktop app, run `squirmy-relay connect` as a sidecar container alongside your `app` service.
+If you run Squirmy in Docker instead of the desktop app, run `squirmy-relay connect` as a sidecar container alongside your `app` service. **Admin → Connect & Remote** works on Docker and standalone installs too: it shows scannable QR codes for your local (`localhost`), LAN IPv4 and `PUBLIC_URL` addresses along with Bonjour discovery status (only the built-in relay controls are specific to the desktop app).
 
 Add a `relay` service to `compose.yaml` (using the multi-arch `ghcr.io/isaacthoman/squirmy-relay` image) and set `PUBLIC_URL` and `TRUST_PROXY` on `app`:
 

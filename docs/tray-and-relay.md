@@ -22,7 +22,7 @@ apps/tray/
   internal/supervisor/  state machine orchestrating Postgres, Node server, relay, logs and disk usage
   internal/tray/        native menu bar / system tray integration
   internal/updater/     Ed25519 manifest verification, SHA-256 download, safe extraction, rollback
-  internal/webui/       loopback-only HTTP server and embedded static control UI
+  internal/webui/       loopback-only supervisor HTTP API and minimal static Boot & Recovery fallback page
 
 apps/relay/
   cmd/squirmy-relay/    CLI entry point: serve, connect, healthcheck, version
@@ -39,7 +39,7 @@ packages/relay-go/
   client.go             persistent outbound tunnel client with jittered backoff and raw TCP splice
 
 scripts/bundle-runtime/
-  versions.json         pinned versions & SHA-256 digests (Node 24, PG 17, FFmpeg 9.1, fpcalc 1.6.2)
+  versions.json         pinned versions & SHA-256 digests (Node 24.23.0, PG 17.12.0 via theseus-rs/postgresql-binaries, FFmpeg 9.1, fpcalc 1.6.2)
   bundle.mjs            assembles a self-contained runtime tree (bin/, postgres/, app/, LICENSES/)
   sign-manifest.mjs     keypair generator, manifest.json + manifest.json.sig + manifest-envelope.json signer/verifier
 
@@ -74,22 +74,30 @@ While `wantRunning` is true, `watchServerExit` monitors the server process. If t
 
 ### Embedded PostgreSQL 17 lifecycle (`internal/postgres`)
 
-When `config.DatabaseURL` is empty, `postgres.Manager` manages a bundled PostgreSQL 17 cluster in `<data-dir>/pgdata`:
+When `config.DatabaseURL` is empty, `postgres.Manager` manages a bundled PostgreSQL 17.12.0 cluster (sourced from `theseus-rs/postgresql-binaries` for all 6 runtime targets — `darwin-arm64`, `darwin-x64`, `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`) in `<data-dir>/pgdata`:
 
 1. **Credentials:** generates a 24-byte random hex password on first run and writes it atomically to `<data-dir>/pg.pass` (`0600`).
-2. **Bootstrap:** if `pgdata/PG_VERSION` is absent, runs `initdb --username=squirmy --encoding=UTF8 --locale=C --auth=scram-sha-256 --pwfile=<pg.pass> --no-instructions`. The bundled runtime keeps `initdb`, `postgres`, `pg_ctl`, `pg_isready`, `pg_dump`, `pg_restore`, `createdb`, `psql` and the `pg_trgm` and `plpgsql` extensions.
+2. **Bootstrap:** if `pgdata/PG_VERSION` is absent, runs `initdb --username=squirmy --encoding=UTF8 --auth=scram-sha-256 --pwfile=<pg.pass> --no-instructions --locale-provider=builtin --builtin-locale=C.UTF-8` (falling back to `--locale=C.UTF-8` and then `--locale=C` if needed). Using PostgreSQL 17's builtin `C.UTF-8` provider gives consistent UTF-8 tokenization and search ranking across macOS, Windows and Linux without depending on host OS locales. The bundled runtime keeps `initdb`, `postgres`, `pg_ctl`, `pg_isready`, `pg_dump`, `pg_restore`, `createdb`, `psql` and the `pg_trgm` and `plpgsql` extensions.
 3. **Configuration:** writes loopback-only `postgresql.conf` (`listen_addresses = '127.0.0.1'`, `unix_socket_directories = ''`, `max_connections = 64`, `shared_buffers = '64MB'`, `work_mem = '8MB'`, `effective_cache_size = '256MB'`, `password_encryption = 'scram-sha-256'`) and `pg_hba.conf` (`127.0.0.1/32` and `::1/128`, `scram-sha-256`).
-4. **Port selection and stale PID recovery:** probes ports starting at `pgPort` (default `54329`, trying 25 sequential ports before falling back to an ephemeral port). If a stale `postmaster.pid` exists from a prior crash and `pg_isready` returns false, removes it before starting `postgres -D <pgdata> -h 127.0.0.1 -p <port> -k ""`.
+4. **Port selection and stale PID recovery:** probes ports starting at `pgPort` (default `54329`, trying 25 sequential ports before falling back to an ephemeral port). If a stale `postmaster.pid` exists from a prior crash and `pg_isready` returns false, removes it before starting `postgres -D <pgdata> -h 127.0.0.1 -p <port>` (adding `-k ""` on Unix).
 5. **Readiness and database creation:** polls `pg_isready` up to 30 seconds, then creates the `squirmy` database if missing. All `PG*` variables from the host environment are stripped before running any Postgres binary so host settings cannot interfere.
 6. **Shutdown:** stops Node first, then runs `pg_ctl -D <pgdata> -m fast -w stop` (15-second timeout) before verifying process exit.
 
 ### Environment passed to Squirmy
 
-`buildNodeCommand` sets `NODE_ENV=production`, `SQUIRMY_SUPERVISED=1`, `SQUIRMY_ROLE=all`, `HOST` (`0.0.0.0` or `127.0.0.1`), `PORT`, `DATABASE_URL`, `SQUIRMY_DATA_DIR`, `SQUIRMY_WEB_DIST`, `FFMPEG_PATH`, `FFPROBE_PATH`, `FPCALC_PATH`, `SQUIRMY_LAN_DISCOVERY`, `LOG_LEVEL`, plus any configured `SQUIRMY_LIBRARY_PATHS`, `SQUIRMY_MANAGED_LIBRARY_PATHS`, `SQUIRMY_INBOX_PATH` and `PUBLIC_URL`. When the relay is enabled, it also sets `TRUST_PROXY=loopback` (and `PUBLIC_URL` to the relay URL unless overridden).
+`buildNodeCommand` sets `NODE_ENV=production`, `SQUIRMY_SUPERVISED=1`, `SQUIRMY_SUPERVISOR_URL`, `SQUIRMY_SUPERVISOR_TOKEN`, `SQUIRMY_ROLE=all`, `HOST` (`0.0.0.0` or `127.0.0.1`), `PORT`, `DATABASE_URL`, `SQUIRMY_DATA_DIR`, `SQUIRMY_WEB_DIST`, `FFMPEG_PATH`, `FFPROBE_PATH`, `FPCALC_PATH`, `SQUIRMY_LAN_DISCOVERY`, `LOG_LEVEL`, plus any configured `SQUIRMY_LIBRARY_PATHS`, `SQUIRMY_MANAGED_LIBRARY_PATHS`, `SQUIRMY_INBOX_PATH` and `PUBLIC_URL`. When the relay is enabled, it also sets `TRUST_PROXY=loopback` (and `PUBLIC_URL` to the relay URL unless overridden).
 
-### Local control UI security (`internal/webui`)
+### Loopback supervisor proxy and unified Admin UI
 
-The control server binds strictly to `127.0.0.1` (refusing any other host in `--control-addr`) and rejects requests whose `Host` header is not `127.0.0.1` or `localhost` on the bound port. Every launch generates a 32-byte random hex token. Authentication accepts either the `X-Tray-Token` header or the `squirmy_tray_token` `HttpOnly` `SameSite=Strict` cookie (set via `/?token=<token>`, which immediately redirects to `/` with `303 See Other`). Non-GET/HEAD/OPTIONS API calls additionally validate `Sec-Fetch-Site` (`same-origin` or `none`) and `Origin` against the loopback host.
+Day-2 desktop management lives natively inside Squirmy's Admin UI rather than in a separate tray dashboard:
+
+- **Loopback proxy (`SQUIRMY_SUPERVISOR_URL` + `SQUIRMY_SUPERVISOR_TOKEN`):** `internal/webui` binds strictly to `127.0.0.1` (refusing any non-loopback `--control-addr` or `Host` header), generates a fresh 32-byte random hex token on every launch, and passes its URL and token to Node. `apps/server/src/config.ts` validates that `SQUIRMY_SUPERVISOR_URL` is an `http://` loopback URL (`127.0.0.1`, `localhost` or `::1`), and `GET /api/v1/setup/status` reports `supervised: true` when both are set.
+- **Admin proxy routes (`apps/server/src/modules/admin/host.ts`):** all routes sit inside the admin scope (`requireAdmin`). `GET /api/v1/admin/connect` works on both supervised desktop installs and standalone/Docker installs (rendering Local, LAN and `PUBLIC_URL` SVG QR codes plus Bonjour state, and merging live relay status when supervised). `/api/v1/admin/host/*` proxies status, config, restart, relay registration/toggle/reconnect/key rotation, backups, restore, signed updates, logs, diagnostics and native folder actions over loopback with `X-Tray-Token` and matching loopback `Origin` headers (returning `409 host_not_supervised` outside `squirmy-tray`).
+- **CSRF and cookie auth (`internal/webui`):** server-to-server requests carrying the valid `X-Tray-Token` header are exempt from browser CSRF checks (`validCSRF`), while cookie-authenticated browser requests to the Boot & Recovery page (`squirmy_tray_token`, `HttpOnly`, `SameSite=Strict`, set via `/?token=<token>` with `303 See Other` preserving safe `?next=...` paths) enforce `Sec-Fetch-Site` (`same-origin` or `none`) and loopback `Origin` validation.
+- **Async restart, restore and update lifecycle:** because Admin UI actions are proxied through the Node process itself, any supervisor endpoint that stops or restarts Node (`POST /api/server/restart`, `POST /api/server/stop`, `PUT /api/config` when restart-requiring settings change, `POST /api/relay/register`, `POST /api/relay/toggle`, `POST /api/restore` and `POST /api/updates/install`) completes all validation and staging first (such as `backup.StageRestore` or `PrepareUpdateInstall`), writes HTTP `200 OK` back to Node immediately, and schedules the shutdown/restart asynchronously in a goroutine after a `150ms` delay. That lets Squirmy return a clean response to the browser before Node closes connections.
+- **Localhost-only guards (`403 local_only`):** endpoints that open native OS dialogs or file-manager windows on the host computer (`POST /api/v1/admin/host/pick-folder` and `POST /api/v1/admin/host/open-folder`) check `isLoopbackIp(request.ip)` (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) and reject remote clients with `403 local_only`.
+- **Reorganized Admin UI sections:** desktop and connection management are split across **Admin → Connect & Remote** (`/admin/connect`), **Admin → Host & runtime** (`/admin/host`), **Admin → Backups** (`/admin/backups`) and **Admin → Logs** (`/admin/logs`), with native **Choose folder…** pickers integrated into `/setup` and **Admin → Library** when accessed locally.
+- **Minimal Boot & Recovery fallback page:** `internal/webui/static/` serves only a lightweight status and crash-recovery page driven by `/api/events` (SSE). While booting, it redirects automatically to `localUrl` (preserving `?next=...` for tray menu links like `/admin/connect` and `/admin/host`) once `state === 'running'`. Only when `stopped` or in `error` does it reveal **Start / Retry**, **Download Diagnostics**, **Open Logs Folder**, **Open Data Folder** and filterable **Recent Logs**.
 
 ## Relay wire protocol
 
@@ -145,7 +153,7 @@ Each connected tunnel owns a dedicated `httputil.ReverseProxy` whose `http.Trans
   runtime-meta.json  version, target, nodeVersion, pgVersion, createdAt
 ```
 
-For portable updates, `.github/workflows/desktop.yml` packages `<runtime>/` as `squirmy-runtime-<version>-<target>.tar.gz` (dereferencing symlinks with `tar -czhf` so the updater's strict extractor only sees regular files and directories) on Unix, and `squirmy-runtime-<version>-windows-x64.zip` on Windows.
+For portable updates, `.github/workflows/desktop.yml` packages `<runtime>/` as `squirmy-runtime-<version>-<target>.tar.gz` (dereferencing symlinks with `tar -czhf` so the updater's strict extractor only sees regular files and directories) on Unix, and `squirmy-runtime-<version>-windows-<arch>.zip` on Windows.
 
 ### Signed manifest format
 
@@ -169,6 +177,7 @@ For portable updates, `.github/workflows/desktop.yml` packages `<runtime>/` as `
       },
       "darwin-amd64": { "...": "..." },
       "windows-amd64": { "...": "..." },
+      "windows-arm64": { "...": "..." },
       "linux-amd64": { "...": "..." },
       "linux-arm64": { "...": "..." }
     }
@@ -177,7 +186,7 @@ For portable updates, `.github/workflows/desktop.yml` packages `<runtime>/` as `
 }
 ```
 
-Platform keys inside `manifest-envelope.json` use Go's `GOOS-GOARCH` naming (`darwin-arm64`, `darwin-amd64`, `windows-amd64`, `linux-amd64`, `linux-arm64`).
+Platform keys inside `manifest-envelope.json` use Go's `GOOS-GOARCH` naming (`darwin-arm64`, `darwin-amd64`, `windows-amd64`, `windows-arm64`, `linux-amd64`, `linux-arm64`).
 
 ### Verification and automatic rollback (`internal/updater`)
 
