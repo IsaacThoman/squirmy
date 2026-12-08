@@ -112,6 +112,18 @@ export function withAlpha(color: string, alpha: number): string {
   return `#${hex}${Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, '0').toUpperCase()}`;
 }
 
+/**
+ * `color` as text that reads on a light page (its tone at most `lightTone`) or a dark one (at
+ * least `darkTone`), keeping its hue and chroma: a warm `primary` (mustard, lime) sits near tone
+ * 50 and reads too faintly as a line of type on a pale page.
+ */
+export function inkTone(color: string, dark: boolean, lightTone = 40, darkTone = 80): string {
+  const hct = Hct.fromInt(argbFromHex(color.slice(0, 7)));
+  const tone = dark ? Math.max(hct.tone, darkTone) : Math.min(hct.tone, lightTone);
+  if (tone === hct.tone) return color;
+  return hexFromArgb(Hct.from(hct.hue, hct.chroma, tone).toInt()).toUpperCase();
+}
+
 /** The system's palette as `getMaterialColors()` returns it (`#RRGGBBAA`), with the two roles it leaves out. */
 export function fromSystem(system: Record<string, string>, dark: boolean): M3Colors {
   const colors = {} as M3Colors;

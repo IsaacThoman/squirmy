@@ -235,11 +235,25 @@ export function meshAccents(swatches: readonly Swatch[]): Swatch[] {
  * Where a page's colours sit. The page itself (`base`, along the top and the bottom) is a
  * surface: the cover's hue, quiet, as Material keeps surfaces near-neutral. The glows are
  * where the colour is: the cover's colours at a chroma a surface never takes, lighter than
- * the page in light (they glow) and a step up from it in dark.
+ * the page in light (they glow) and a step up from it in dark. In light a glow is a pastel
+ * (chroma at most 28): a vivid cover (Concrete Gospel's lime) at full chroma behind a track
+ * list is a slab, not a glow. In dark the ground keeps some of the cover's tint all the way
+ * down rather than going flat near-black.
  */
 const meshTones = {
-  light: { top: 93, bottom: 95, glow: 83, crown: 86, baseChroma: 14, glowChroma: 54, glowFloor: 32 },
-  dark: { top: 22, bottom: 14, glow: 27, crown: 25, baseChroma: 20, glowChroma: 46, glowFloor: 26 },
+  light: { top: 93, bottom: 95, glow: 87, crown: 89, baseChroma: 14, bottomChroma: 10.5, glowChroma: 28, glowFloor: 20 },
+  dark: { top: 22, bottom: 17, glow: 27, crown: 25, baseChroma: 20, bottomChroma: 18, glowChroma: 46, glowFloor: 26 },
+} as const;
+
+/**
+ * Where the glows sit on the page (0 to 1 across and down) and how far they reach. In light
+ * they gather round the header and fade into the surface by about the third row, so the rows
+ * below sit on the quiet ground; in dark, where a glow is a deeper tone rather than a brighter
+ * one, they spread down the page.
+ */
+const meshGlows = {
+  light: { crown: [1.0, 0.16, 0.4], start: [-0.05, 0.36, 0.36], end: [1.05, 0.5, 0.36], fade: [0.42, 0.62] },
+  dark: { crown: [1.0, 0.2, 0.42], start: [-0.05, 0.5, 0.42], end: [1.05, 0.8, 0.46], fade: [2, 3] },
 } as const;
 
 /**
@@ -255,11 +269,12 @@ export function pageMesh(swatches: readonly Swatch[], fallback: Pick<Swatch, 'hu
   const accents = meshAccents(swatches);
   const first = accents[0] ?? fallback;
   const tones = dark ? meshTones.dark : meshTones.light;
+  const glows = dark ? meshGlows.dark : meshGlows.light;
   // One colour: its glows are its neighbours on the hue wheel, so the page still has depth.
   const second = accents[1] ?? { hue: (first.hue + 330) % 360, chroma: first.chroma };
   const third = accents[2] ?? (accents[1] ? first : { hue: (first.hue + 24) % 360, chroma: first.chroma });
   const top = pageColor(first, tones.top, dark, readable, 1, tones.baseChroma);
-  const bottom = pageColor(first, tones.bottom, dark, readable, 1, tones.baseChroma * 0.75);
+  const bottom = pageColor(first, tones.bottom, dark, readable, 1, tones.bottomChroma);
   // A ThumbHash greys a cover's smaller colours most (Pale Fruit's peach comes out at chroma 8):
   // a glow is at least `glowFloor`, so it shows as the colour it is on the cover.
   const vivid = (swatch: Pick<Swatch, 'hue' | 'chroma'>) => ({ hue: swatch.hue, chroma: Math.max(swatch.chroma * 2.2, tones.glowFloor) });
@@ -276,13 +291,14 @@ export function pageMesh(swatches: readonly Swatch[], fallback: Pick<Swatch, 'hu
   for (let y = 0; y < h; y++) {
     const v = y / (h - 1);
     const base = smoothstep(0.1, 1, v);
-    // The glows stay clear of the very top, so the bar's fill meets the page without an edge.
-    const below = smoothstep(0.04, 0.16, v);
+    // The glows stay clear of the very top, so the bar's fill meets the page without an edge,
+    // and (in light) fade out under the header.
+    const below = smoothstep(0.04, 0.16, v) * (1 - smoothstep(glows.fade[0], glows.fade[1], v));
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
-      const wCrown = glow(u, v, 1.0, 0.2, 0.42, 0.8) * below;
-      const wStart = glow(u, v, -0.05, 0.5, 0.42, 0.9) * below;
-      const wEnd = glow(u, v, 1.05, 0.8, 0.46, 0.8) * below;
+      const wCrown = glow(u, v, glows.crown[0], glows.crown[1], glows.crown[2], 0.8) * below;
+      const wStart = glow(u, v, glows.start[0], glows.start[1], glows.start[2], 0.9) * below;
+      const wEnd = glow(u, v, glows.end[0], glows.end[1], glows.end[2], 0.8) * below;
       const at = (y * w + x) * 4;
       for (let c = 0; c < 3; c++) {
         let value = cTop[c]! + (cBottom[c]! - cTop[c]!) * base;
