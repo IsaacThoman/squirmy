@@ -671,7 +671,7 @@ describe('sessions', () => {
       timers.fireAll()
       expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
       expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, playing: true, current: { id: 'handoff-album.1' } })
-      expect(receiver.events('session:handoffEnd')).toEqual([{ id: second.id }])
+      await eventually(() => receiver.events('session:handoffEnd'), (ends) => expect(ends).toEqual([{ id: second.id }]))
       expect(timers.pending()).toBe(0)
     })
 
@@ -694,7 +694,7 @@ describe('sessions', () => {
       timers.fireAll()
       expect(await pending).toEqual({ ok: false, error: 'receiver_timeout' })
       expect(clock.now() - requestedAt).toBeLessThanOrEqual(26_000)
-      expect(receiver.events('session:handoffEnd')).toEqual([{ id: second.id }])
+      await eventually(() => receiver.events('session:handoffEnd'), (ends) => expect(ends).toEqual([{ id: second.id }]))
       expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, playing: true, current: { id: 'handoff-album.1' } })
       expect(timers.pending()).toBe(0)
     })
@@ -714,7 +714,7 @@ describe('sessions', () => {
       expect(await source.send({ type: 'trackEnded', entryId: trial.entry.id })).toMatchObject({ ok: true })
       expect(await pending).toEqual({ ok: false, error: 'track_not_ready' })
       expect(receiver.events('session:handoffPrepare')).toHaveLength(1)
-      expect(receiver.events('session:handoffEnd')).toEqual([{ id: trial.id }])
+      await eventually(() => receiver.events('session:handoffEnd'), (ends) => expect(ends).toEqual([{ id: trial.id }]))
       expect((await getSnapshot(user.id)).state).toMatchObject({ activeDeviceId: source.deviceId, current: { id: 'fetching-album.1', state: 'preparing' } })
       expect(timers.pending()).toBe(0)
     })
@@ -1514,9 +1514,10 @@ describe('sessions', () => {
       await eventually(() => b.lastDevices()?.map((item) => item.id), (value) => expect(value).toEqual(['device-b-0052']))
       expect(await b.state(3)).toMatchObject({ stalled: true, positionMs: 5_000 })
 
+      // Its player played on through the drop, and its hello says where it is.
       clock.advance(3_000)
       const back = await open('device-a-0052')
-      const hello = await back.hello()
+      const hello = await back.hello(true, true, { entryId: readyState.current!.id, positionMs: 8_000, at: clock.now() })
       expect(hello.snapshot.state).toMatchObject({
         activeDeviceId: 'device-a-0052',
         playing: true,
