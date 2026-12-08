@@ -21,7 +21,7 @@ describe('track info', () => {
     expect(trackInfoSections({ signal: null, output: tv }).map(section => section.title)).toEqual(['Playing on']);
     expect(trackInfoNote({ signal: null, output: tv })).toBe('Living Room hasn’t said how it plays this song. It may need an update.');
     expect(trackInfoNote({ signal: null, output: { name: 'This iPhone', isThisDevice: true } })).toBe('Loading the song…');
-    expect(trackInfoNote({ signal: null, output: null })).toBe('Play the song to see how it plays.');
+    expect(trackInfoNote({ signal: null, output: null })).toBe('Playback details appear once the song plays.');
   });
 });
 
