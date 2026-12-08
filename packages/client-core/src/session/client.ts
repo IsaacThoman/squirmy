@@ -33,7 +33,7 @@ import { signalReport } from '../signal.js'
 import { clearRepeating, clearTimer, setRepeating, setTimer } from '../timers.js'
 import { followsJam, memberCommandRoute } from './jam.js'
 import { applyQueueOps } from './queue-ops.js'
-import { createInitialSession, joinSession, positionAt, reduceParsedSession, type Session, splitSession } from './reducer.js'
+import { createInitialSession, joinSession, positionAt, PREVIOUS_RESTART_MS, reduceParsedSession, type Session, splitSession } from './reducer.js'
 import { sleepFade } from './sleep.js'
 import type { SessionTransport } from './transport.js'
 
@@ -543,7 +543,7 @@ export class SessionClient {
    * Throws a ZodError when the command does not match `SessionCommand`.
    */
   dispatch(command: SessionCommand): string | null {
-    const parsed = SessionCommand.parse(command)
+    const parsed = this.previousAsHeard(SessionCommand.parse(command))
     if (parsed.type === 'setRate' && parsed.rate !== 1 && this.airPlay) return null
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
@@ -561,6 +561,24 @@ export class SessionClient {
     this.recompute(parsed.type === 'seek')
     this.flush()
     return commandId
+  }
+
+  /**
+   * Previous restarts the song once three seconds of it have played (`PREVIOUS_RESTART_MS`),
+   * and the session reckons that from its anchor, which runs ahead of what is heard while the
+   * song loads and until the engine's next report corrects it (up to a second). On the device
+   * that plays, the choice is made here from the engine's position, the one the player shows:
+   * ⏮ at 0:02 went back to the song before, not to 0:00.
+   */
+  private previousAsHeard(command: SessionCommand): SessionCommand {
+    if (command.type !== 'previous' || command.restart === false || !this.isActive()) return command
+    const status = this.player?.engine.getStatus()
+    const current = this.local.current
+    if (!status || !current || status.entryId !== current.id || status.state === 'error') return command
+    if (status.positionMs >= PREVIOUS_RESTART_MS) return command
+    // With nothing before it, the song still starts again, as the reducer has it.
+    const before = this.local.playedInCycle.some(entry => entry.state !== 'failed' && !entry.blocked)
+    return before ? { ...command, restart: false } : command
   }
 
   /**

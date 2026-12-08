@@ -51,7 +51,7 @@ import { titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
-  useArtworkScheme, useChromeColors, useM3Colors, useM3Scheme, useShowPlayerScheme, withAlpha,
+  useArtworkScheme, useChromeColors, useM3Colors, useM3Scheme, useShowPlayerScheme, useVolumeSliderColors, withAlpha,
 } from './material';
 import { BackdropContext, backdropColorAt, coverBackdrop, queueChroma, type Backdrop as BackdropColors } from './player/backdrop';
 import { SystemBack } from './systemBack';
@@ -97,6 +97,12 @@ const titleWeight = { fontWeight: '800' } as const;
  * back's peek (`backReach`) fades them most of the way.
  */
 const controlsFade = [0.8, 0.97];
+/**
+ * The heart and ⋮ beside the title stay where the page's top put them while the transport rides
+ * the panel's shrinking bottom up towards them: closing (a predictive back's peek too), they are
+ * gone before the seek bar could reach them; opening, they come in with the page settled.
+ */
+const titleActionsFade = [0.94, 0.995];
 
 type DetailPage = Exclude<PlayerPage, 'player'>;
 type Sheet = 'sleep' | 'speed' | null;
@@ -645,6 +651,11 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, on
   useEffect(measureLines, [layoutKey, measureLines]);
   // While `TitleFlight` carries the title and artist, these stay hidden: one of each shows at a time.
   const linesStyle = useAnimatedStyle(() => ({ opacity: titleFlying(motion) ? 0 : 1 }));
+  const actionsStyle = useAnimatedStyle(() => {
+    if (!motion.bubble.value) return { opacity: 1 };
+    const { lead, follow } = progress(motion);
+    return { opacity: interpolate(Math.min(lead, follow), titleActionsFade, [0, 1], clamp) };
+  });
   const lines = <Animated.View ref={linesRef} collapsable={false} style={linesStyle} onLayout={measureLines}>
     <Text variant={compact ? 'titleMediumEmphasized' : titleRole} style={compact ? undefined : titleWeight} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
     {status
@@ -663,12 +674,14 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, on
       : <View style={styles.trackCopy} accessible accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>{lines}</View>}
     {status?.action && <Button variant="text" size="s" label={status.action.label} onPress={status.action.run} />}
     {/* The heart and the menu beside the title, as iOS has them. */}
-    {!status?.action && track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
-      color={heartColor(heart, palette, colors.onSurfaceVariant)} onPress={() => {
-        (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
-        toggleLiked();
-      }} />}
-    <IconButton icon="ellipsis" accessibilityLabel="Song options" disabled={!onTrackMenu} onPress={onTrackMenu} color={colors.onSurfaceVariant} />
+    <Animated.View style={[styles.titleActions, actionsStyle]}>
+      {!status?.action && track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+        color={heartColor(heart, palette, colors.onSurfaceVariant)} onPress={() => {
+          (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
+          toggleLiked();
+        }} />}
+      <IconButton icon="ellipsis" accessibilityLabel="Song options" disabled={!onTrackMenu} onPress={onTrackMenu} color={colors.onSurfaceVariant} />
+    </Animated.View>
     <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)}
       entries={links.map(link => ({
         title: link.id === 'album' ? 'Go to album' : 'Go to artist', subtitle: link.subtitle, icon: link.icon,
@@ -1057,10 +1070,9 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
   onDevices: () => void;
 }) {
   const colors = useM3Colors();
-  // The volume is Expressive's slider at its quiet size (a 6 dp track and a short thumb), in the
-  // page's `secondary` over a faint track, so it sits under the transport and the song's progress
-  // stays the line to look at; its track takes a colour the cover's page shows.
-  const volumeColors = useMemo(() => ({ active: colors.secondary, inactive: withAlpha(colors.onSurfaceVariant, 0.2) }), [colors]);
+  // The volume is Expressive's slider in the volume colours, the page's `secondary` over a faint
+  // track, so it sits under the transport and the song's progress stays the line to look at.
+  const volumeColors = useVolumeSliderColors();
   const playing = useIsPlaying();
   const { output, volume, remote, detached } = usePlaybackOutput();
   const hostControls = useHostControls();
@@ -1114,7 +1126,7 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
           {/* This phone's volume, or another device's: the session's either way. A device that went away has none to set. */}
           {!output.reconnecting && !detailed && <View style={styles.volumeRow}>
             <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-            <Slider style={styles.volumeSlider} size="quiet" value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} colors={volumeColors} />
+            <Slider style={styles.volumeSlider} value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} colors={volumeColors} />
             <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
           </View>}
           {/* Lyrics, where it plays and the queue, as iOS lays them out: wide icon buttons (48 dp and
@@ -1205,6 +1217,7 @@ const styles = StyleSheet.create({
   metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },
   metadata: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   trackCopy: { flex: 1, minWidth: 0 },
+  titleActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   trackCopyInner: { paddingVertical: 2, paddingHorizontal: 2 },
   transportBox: { transformOrigin: 'center bottom' },
   transport: { width: '100%', maxWidth: 520, alignSelf: 'center', paddingHorizontal: edgeInset, paddingTop: 4, paddingBottom: 8, gap: 4 },

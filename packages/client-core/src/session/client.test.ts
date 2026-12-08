@@ -1520,6 +1520,33 @@ describe('SessionClient engine', () => {
     expect(resolvePlayback.mock.calls.length).toBe(count + 1)
   })
 
+  it('goes back to the song before from ⏮ within three seconds of the song heard, though the session reckons more', async () => {
+    const { client, engine } = await playingHere()
+    client.dispatch({ type: 'next' })
+    await vi.advanceTimersByTimeAsync(0)
+    // The song takes a while to start: the session's clock runs on while the engine waits.
+    engine.holdLoads = true
+    client.dispatch({ type: 'next' })
+    await vi.advanceTimersByTimeAsync(2500)
+    engine.ready()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(engine.getStatus().positionMs).toBeLessThan(3000)
+    client.dispatch({ type: 'previous' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(trackOf(client.getSnapshot().session.current)).toBe(2)
+  })
+
+  it('restarts the song from ⏮ once three seconds of it have played', async () => {
+    const { client, engine } = await playingHere()
+    client.dispatch({ type: 'next' })
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(engine.getStatus().positionMs).toBeGreaterThanOrEqual(3000)
+    client.dispatch({ type: 'previous' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(trackOf(client.getSnapshot().session.current)).toBe(2)
+    expect(client.getSnapshot().session.positionMs).toBe(0)
+  })
+
   it('keeps the gain of what plays when descriptors are forgotten', async () => {
     const { client, engine } = await playingHere()
     client.setNormalization('track')

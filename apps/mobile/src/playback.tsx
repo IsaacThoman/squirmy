@@ -1024,6 +1024,14 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
     const at = Date.now();
     return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
   });
+  // Android: a new song's clock is read in the render that shows the song, not in the effect after
+  // it, so its progress never shows the song before's (full, at a natural end) under the new
+  // title and colour for the frames that effect takes on a busy song change.
+  const [song, setSong] = useState(() => songKey(key));
+  if (Platform.OS === 'android' && songKey(key) !== song) {
+    setSong(songKey(key));
+    setClock(() => ({ positionMs: runtime?.seeks.position() ?? 0, at: Date.now(), rate: moving ? rate : 0, durationMs }));
+  }
   useEffect(() => {
     let before: ClockReading | undefined;
     const read = (checking: boolean) => {
@@ -1044,6 +1052,9 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
   }, [active, durationMs, enabled, key, moving, rate, runtime]);
   return clock;
 }
+
+/** The song part of `clockKey`. */
+const songKey = (key: string) => key.slice(0, key.indexOf(':'));
 
 /** What moves the clock: a seek, a new song, play and pause; not every session broadcast. */
 function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {

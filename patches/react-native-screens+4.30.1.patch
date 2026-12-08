@@ -1,3 +1,35 @@
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt
+index 2f2133b..a26b6d3 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/Screen.kt
+@@ -19,6 +19,8 @@ import androidx.fragment.app.Fragment
+ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+ import com.facebook.react.bridge.ReactContext
+ import com.facebook.react.uimanager.PixelUtil
++import com.facebook.react.uimanager.PointerEvents
++import com.facebook.react.uimanager.ReactPointerEventsView
+ import com.facebook.react.uimanager.ThemedReactContext
+ import com.facebook.react.uimanager.UIManagerHelper
+ import com.facebook.react.uimanager.events.EventDispatcher
+@@ -46,7 +48,17 @@ class Screen(
+     val reactContext: ThemedReactContext,
+ ) : FabricEnabledViewGroup(reactContext),
+     ScreenContentWrapper.OnLayoutCallback,
+-    FragmentProviding {
++    FragmentProviding,
++    ReactPointerEventsView {
++    /**
++     * Squirmy: a transparent modal (the host of a Compose bottom sheet, which draws in its own
++     * window) is never a touch target itself. It stays in the stack while its sheet animates
++     * away, and a tap on the page beneath then (the ⋮ that opens the next sheet) would otherwise
++     * land on it and be lost.
++     */
++    override val pointerEvents: PointerEvents
++        get() = if (stackPresentation == StackPresentation.TRANSPARENT_MODAL) PointerEvents.BOX_NONE else PointerEvents.AUTO
++
+     val fragment: Fragment?
+         get() = fragmentWrapper?.fragment
+ 
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
 index 6f935c1..b535fb9 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContainer.kt
@@ -11,6 +43,33 @@ index 6f935c1..b535fb9 100644
      }
  
      open fun onUpdate() {
+diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt
+index d972f2a..1711ce1 100644
+--- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt
++++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenContentWrapper.kt
+@@ -2,6 +2,7 @@ package com.swmansion.rnscreens
+ 
+ import android.annotation.SuppressLint
+ import com.facebook.react.bridge.ReactContext
++import com.facebook.react.uimanager.PointerEvents
+ import com.facebook.react.views.view.ReactViewGroup
+ 
+ /**
+@@ -16,6 +17,14 @@ class ScreenContentWrapper(
+ ) : ReactViewGroup(reactContext) {
+     internal var delegate: OnLayoutCallback? = null
+ 
++    // Squirmy: a transparent modal's content takes touches only where it draws something (see
++    // `Screen.pointerEvents`); the page beneath takes the rest.
++    override var pointerEvents: PointerEvents
++        get() = if ((parent as? Screen)?.stackPresentation == Screen.StackPresentation.TRANSPARENT_MODAL) PointerEvents.BOX_NONE else super.pointerEvents
++        set(value) {
++            super.pointerEvents = value
++        }
++
+     interface OnLayoutCallback {
+         fun onContentWrapperLayout(
+             changed: Boolean,
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
 index 2372cac..572f415 100644
 --- a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/ScreenStack.kt
@@ -118,10 +177,10 @@ index 10b64cf..74bc8e3 100644
      }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 new file mode 100644
-index 0000000..c71370b
+index 0000000..deb6c7a
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,478 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.Animator
@@ -213,7 +272,11 @@ index 0000000..c71370b
 +        val activity = findActivity(stack.context) ?: return
 +        if (this.activity !== activity) {
 +            callback.remove()
-+            activity.onBackPressedDispatcher.addCallback(callback)
++            // Bound to the activity's lifecycle, as React Native's own back callback is: Android
++            // adds such a callback again each time the activity starts, last, which puts it first.
++            // Added plainly, this one fell behind React Native's after the app had been in the
++            // background, and a page then took back without the gesture (no shrink, a cross-fade).
++            activity.onBackPressedDispatcher.addCallback(activity, callback)
 +            this.activity = activity
 +        }
 +        stacks.add(WeakReference(stack))
@@ -598,10 +661,10 @@ index 0000000..c71370b
 +}
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
 new file mode 100644
-index 0000000..857bbe0
+index 0000000..a39c8b7
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
-@@ -0,0 +1,513 @@
+@@ -0,0 +1,526 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.ValueAnimator
@@ -777,6 +840,15 @@ index 0000000..857bbe0
 +    private val released = WeakHashMap<Fragment, Release>()
 +
 +    /**
++     * A zoom page's key and the view its cover lands on, as last found on it. A pop that
++     * JavaScript asks for (the app bar's back arrow) reaches the stack after React has deleted the
++     * page's views, which drops their nativeIDs (view recycling) though they still draw: the pop
++     * goes back into the tile by what the page was named when it opened.
++     */
++    private val pageKeys = WeakHashMap<Screen, String>()
++    private val targets = WeakHashMap<Screen, WeakReference<View>>()
++
++    /**
 +     * A back gesture let go of `page`, `peek` being its pose, with the scrim beneath at `at`
 +     * (1 open): its pop goes on from that pose into the tile, with no frame in between.
 +     */
@@ -801,6 +873,9 @@ index 0000000..857bbe0
 +    ): Boolean {
 +        if (!animationsEnabled() || below.isTranslucent() || top.isTranslucent()) return false
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
++        // A page being pushed is named afresh (a recycled screen view may remember another).
++        pageKeys.remove(top.screen)
++        targets.remove(top.screen)
 +        val geometry = geometry(top.screen, below.screen) ?: return false
 +        plans[top.fragment] = Plan(geometry, Role.PAGE, enter = true, from = 0f, to = 1f, duration = OPEN_MS)
 +        plans[below.fragment] = Plan(geometry, Role.BELOW, enter = false, from = 0f, to = 1f, duration = OPEN_MS)
@@ -898,7 +973,8 @@ index 0000000..857bbe0
 +        val width = (if (page.width > 0) page.width else below.width).toFloat()
 +        val height = (if (page.height > 0) page.height else below.height).toFloat()
 +        if (width <= 0f || height <= 0f) return null
-+        val key = find(page) { it.startsWith(PAGE) }?.let { nativeId(it)?.removePrefix(PAGE) } ?: return null
++        val key = find(page) { it.startsWith(PAGE) }?.let { nativeId(it)?.removePrefix(PAGE) }
++            ?.also { pageKeys[page] = it } ?: pageKeys[page] ?: return null
 +        val sourceView = find(below) { it.startsWith(SOURCE) && it.endsWith("|$key") } ?: return null
 +        val radiusDp = nativeId(sourceView)!!.removePrefix(SOURCE).substringBefore('|').toFloatOrNull() ?: 0f
 +        val source = frameIn(sourceView, below) ?: return null
@@ -909,7 +985,7 @@ index 0000000..857bbe0
 +        val density = page.resources.displayMetrics.density
 +        // The target while it shows at rest on the page; scrolled away or faded, the page's top fits the source's width.
 +        val target = {
-+            find(page) { it == "$TARGET$key" }
++            (find(page) { it == "$TARGET$key" }?.also { targets[page] = WeakReference(it) } ?: targets[page]?.get())
 +                ?.takeIf { opacityIn(it, page) > 0.9f }
 +                ?.let { frameIn(it, page) }
 +                ?.takeIf { it.width() >= 1f && it.height() >= 1f && it.top >= 0f && it.bottom <= height }

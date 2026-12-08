@@ -62,4 +62,17 @@ describe('songSheet', () => {
   it('has no row when the song can do none of its four things', () => {
     expect(songSheet(actions('like', 'album', 'want')).quick).toEqual([]);
   });
+
+  it('names Play one way, and draws blocking and removing as destructive', () => {
+    const sheet = songSheet([
+      { id: 'play', title: 'Play now', icon: 'play.fill' },
+      { id: 'blockTrack', title: 'Block song', icon: 'nosign' },
+      { id: 'unblockArtist', title: 'Unblock artist', icon: 'nosign' },
+      { id: 'remove', title: 'Remove from playlist', icon: 'minus.circle', destructive: true },
+    ]);
+    const drawn = sheet.groups.flat().flatMap(row => row.kind === 'action' ? [row.action] : []);
+    expect(drawn.map(action => [action.title, Boolean(action.destructive)])).toEqual([
+      ['Play', false], ['Block song', true], ['Unblock artist', false], ['Remove from playlist', true],
+    ]);
+  });
 });

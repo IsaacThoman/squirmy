@@ -44,6 +44,7 @@ import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
+import { firstScreenRows } from './firstScreen';
 import { useTransitionSettled } from './useSettled';
 import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection } from './PageChrome';
 import { showAlert } from '../dialog';
@@ -62,15 +63,9 @@ const songLimit = 5;
 /** Rows standing in for a playlist's or album's songs when its tile did not say how many. */
 const placeholderRows = 8;
 
-/** The least a page's header takes above its first song: the status bar, the buttons and a cover beside the title. */
-const shortestHeader = 260;
-
-/**
- * Song rows the first screen of a page can show under the shortest header, and one more, so the
- * rows a push draws reach past the bottom edge.
- */
+/** Placeholder rows the first screen of a page can show, so the rows a push draws reach past the bottom edge. */
 function useFirstScreenRows(): number {
-  return Math.ceil((useWindowDimensions().height - shortestHeader) / skeletonRowHeight) + 1;
+  return firstScreenRows(useWindowDimensions().height, skeletonRowHeight);
 }
 
 /** Share for an album or playlist page: a public link where the server allows it, else its name. */

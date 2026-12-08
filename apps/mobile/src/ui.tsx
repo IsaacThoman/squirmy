@@ -91,12 +91,17 @@ export function Icon({ name, size = 22, color, style, filled }: {
 }
 
 /** Artwork from the server, its placeholder while it loads, or a note on the surface color without any. */
-export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note' }: {
+export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note', holdPrevious = false }: {
   artwork: Artwork | null | undefined;
   size: number;
   style?: ComponentProps<typeof Image>['style'];
   radius?: number;
   icon?: string;
+  /**
+   * For a cover that changes in place (the mini-player's): the cover before stays until the new
+   * one has decoded, rather than the view clearing to the blurred placeholder in between.
+   */
+  holdPrevious?: boolean;
 }) {
   const colors = useColors();
   const image = useArtworkImage(artwork, size);
@@ -114,7 +119,7 @@ export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music
     placeholderContentFit="cover"
     contentFit="cover"
     cachePolicy="memory-disk"
-    recyclingKey={artwork?.id}
+    recyclingKey={holdPrevious ? undefined : artwork?.id}
     transition={120}
     onError={() => setFailed(image.source.uri ?? null)}
     style={[frame, style]}

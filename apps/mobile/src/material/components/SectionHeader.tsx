@@ -8,13 +8,15 @@ import { Text } from './Text';
 
 /**
  * A section's heading. `rail` (the default) heads a shelf of covers or a block of a page:
- * titleLarge, emphasized, with an optional overline above it and a "See all" text button or a
+ * titleLarge, emphasized, on one line, with an optional subtitle under it (bodyLarge in
+ * `onSurfaceVariant`: whom "Because you listened to" is about) and a "See all" text button or a
  * chevron at the end. `list` is the small subheader inside a list or a settings group:
  * titleSmall in `primary`.
  */
-export const SectionHeader = memo(function SectionHeader({ title, overline, actionLabel, onAction, onPress, variant = 'rail', style }: {
+export const SectionHeader = memo(function SectionHeader({ title, subtitle, actionLabel, onAction, onPress, variant = 'rail', style }: {
   title: string;
-  overline?: string;
+  /** A line under the title: what the section is about. */
+  subtitle?: string;
   /** A text button at the end ("See all"). */
   actionLabel?: string;
   onAction?: () => void;
@@ -31,8 +33,8 @@ export const SectionHeader = memo(function SectionHeader({ title, overline, acti
   }
   return <View style={[styles.rail, style]}>
     <View style={styles.titles}>
-      {overline ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{overline}</Text> : null}
-      <Text variant="titleLargeEmphasized" accessibilityRole="header" numberOfLines={2}>{title}</Text>
+      <Text variant="titleLargeEmphasized" accessibilityRole="header" numberOfLines={subtitle ? 1 : 2}>{title}</Text>
+      {subtitle ? <Text variant="bodyLarge" color={colors.onSurfaceVariant} numberOfLines={1}>{subtitle}</Text> : null}
     </View>
     {actionLabel && onAction ? <Button variant="text" label={actionLabel} onPress={onAction} style={styles.action} /> : null}
     {!actionLabel && onPress ? <IconButton icon="chevron.right" accessibilityLabel={title} onPress={onPress} /> : null}

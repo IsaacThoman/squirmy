@@ -39,7 +39,7 @@ const listGroups: readonly (readonly TrackActionId[])[] = [
  */
 export type SongSheetRow =
   | { kind: 'action'; action: TrackAction }
-  | { kind: 'submenu'; key: string; title: string; subtitle: string; icon: string; children: TrackAction[] };
+  | { kind: 'submenu'; key: string; title: string; subtitle: string; icon: string; children: TrackAction[]; destructive?: boolean };
 
 /**
  * A song's actions laid out as its Android sheet draws them: the quick row and the grouped
@@ -50,7 +50,7 @@ export type SongSheetRow =
 export function songSheet(actions: readonly TrackAction[], { nowPlaying = false }: { nowPlaying?: boolean } = {}): {
   quick: SongQuickSlot[]; groups: SongSheetRow[][];
 } {
-  const shown = nowPlaying ? actions.filter(action => action.id !== 'resume' && action.id !== 'play') : actions;
+  const shown = (nowPlaying ? actions.filter(action => action.id !== 'resume' && action.id !== 'play') : actions).map(asDrawn);
   const quick = quickSlots.map((slot): SongQuickSlot => {
     const action = slot.ids.flatMap(id => shown.filter(entry => entry.id === id))[0];
     return action ? { id: action.id, title: action.title, icon: action.icon, action } : { id: slot.ids[0]!, title: slot.title, icon: slot.icon };
@@ -61,6 +61,20 @@ export function songSheet(actions: readonly TrackAction[], { nowPlaying = false 
     .map(ids => collapse(ids.flatMap(id => listed.filter(action => action.id === id))))
     .filter(group => group.length > 0);
   return { quick: inRow.size > 0 ? quick : [], groups };
+}
+
+/** What blocks the song or its artist: drawn as destructive (in `error`), as removing it from a playlist is. */
+const destructiveIds: ReadonlySet<TrackActionId> = new Set(['blockTrack', 'blockArtist', 'remove']);
+
+/**
+ * An action as the sheet names and draws it. Play is Play whether the song starts or resumes
+ * (the shared list says Play now for one, which the sheet read as a second action), and what
+ * blocks the song or its artist is destructive.
+ */
+function asDrawn(action: TrackAction): TrackAction {
+  if (action.id === 'play') return { ...action, title: 'Play' };
+  if (destructiveIds.has(action.id) && !action.destructive) return { ...action, destructive: true };
+  return action;
 }
 
 /** Several Go to artist (or Block artist) entries become one row with a submenu; one stays as it is. */
@@ -86,5 +100,6 @@ function collapse(actions: readonly TrackAction[]): SongSheetRow[] {
 }
 
 function submenu(key: string, title: string, children: TrackAction[], name: (child: TrackAction) => string): SongSheetRow {
-  return { kind: 'submenu', key, title, subtitle: children.map(name).join(', '), icon: children[0]!.icon, children };
+  const destructive = children.every(child => child.destructive);
+  return { kind: 'submenu', key, title, subtitle: children.map(name).join(', '), icon: children[0]!.icon, children, ...destructive ? { destructive } : null };
 }

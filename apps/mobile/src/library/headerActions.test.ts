@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AlbumNavProps } from './AlbumButtons';
-import { overflowMenu, planHeaderActions } from './headerActions';
+import type { RowAction } from './BrowseControls';
+import { anchoredMenu, overflowMenu, planHeaderActions } from './headerActions';
 
 const heart: AlbumNavProps = { icon: 'heart', label: 'Save A to library', onPress: () => undefined };
 const download: AlbumNavProps = { icon: 'arrow.down.circle', label: 'Download A', onPress: () => undefined };
@@ -43,5 +44,30 @@ describe('overflowMenu', () => {
     expect(entry!.title).toBe('Audio format');
     entry!.onPress();
     expect(openChoices).toHaveBeenCalledWith(versions);
+  });
+});
+
+describe('anchoredMenu', () => {
+  const action = (title: string, extra: Partial<RowAction> = {}): RowAction => ({ title, icon: 'circle', onPress: vi.fn(), ...extra });
+
+  it('groups a short menu: the quick actions, the rest, then the destructive end, each after a divider', () => {
+    const menu = anchoredMenu([
+      action('Play', { quick: true }), action('Shuffle', { quick: true }),
+      action('Similar songs'), action('Share'), action('Block artist', { destructive: true }),
+    ]);
+    expect(menu?.map(entry => [entry.title, Boolean(entry.divider), Boolean(entry.destructive)])).toEqual([
+      ['Play', false, false], ['Shuffle', false, false],
+      ['Similar songs', true, false], ['Share', false, false],
+      ['Block artist', true, true],
+    ]);
+  });
+
+  it('leaves a menu with more than three actions beside its quick row to a sheet', () => {
+    expect(anchoredMenu([action('Play', { quick: true }), action('A'), action('B'), action('C'), action('D')])).toBeNull();
+    expect(anchoredMenu([])).toBeNull();
+  });
+
+  it('starts with no divider when there is no quick row', () => {
+    expect(anchoredMenu([action('Share'), action('Block artist', { destructive: true })])?.map(entry => Boolean(entry.divider))).toEqual([false, true]);
   });
 });

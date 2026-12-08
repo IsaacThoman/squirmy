@@ -18,12 +18,12 @@ export type QuickAction = {
  * The few actions a sheet is mostly opened for (Play, Shuffle, Play next, Add to queue), as an
  * Expressive connected button group across its top: the buttons share the row's width 2 dp
  * apart, the group's outer corners large and its inner ones small, each a 24 dp icon over a
- * labelMedium (12 sp) label. A pressed button squares its inner corners up on the fast spring,
- * as a connected group's do. Tonal, in the secondary colours: the group is the sheet's one
- * coloured block. In light mode it takes `secondaryFixedDim` (tone 80) with `onSecondaryFixed`,
- * as `secondaryContainer` (tone 90) on the sheet's tone 96 read as disabled; dark mode keeps
- * `secondaryContainer` (tone 30), which already stands off the sheet. The rest of the sheet's
- * actions stay list items.
+ * labelMedium (12 sp) label, 56 dp tall. A pressed button squares its inner corners up on the
+ * fast spring, as a connected group's do. Tonal, `secondaryContainer` at 55 % over the sheet
+ * with `onSecondaryContainer`, light and dark: a quiet fill that stays off the sheet by its hue,
+ * where a disabled slot is the grey of `onSurface` at 10 %. The stronger tone 80 fill made the row the
+ * heaviest thing in the app (salmon tiles on a salmon sheet). The rest of the sheet's actions
+ * stay list items.
  *
  * Every label fits one line, so they all sit on one baseline: long names take their short form
  * here ("Add to queue" is Queue, the icon says the rest; the full name is the accessibility
@@ -39,10 +39,10 @@ export function QuickActions({ actions }: { actions: readonly QuickAction[] }) {
 }
 
 const QuickButton = memo(function QuickButton({ action, first, last }: { action: QuickAction; first: boolean; last: boolean }) {
-  const { colors, dark } = useM3Scheme();
+  const { colors } = useM3Scheme();
   const disabled = Boolean(action.disabled);
-  const container = disabled ? withAlpha(colors.onSurface, state.disabledContainer) : dark ? colors.secondaryContainer : colors.secondaryFixedDim;
-  const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : dark ? colors.onSecondaryContainer : colors.onSecondaryFixed;
+  const container = disabled ? withAlpha(colors.onSurface, state.disabledContainer) : withAlpha(colors.secondaryContainer, quietFill);
+  const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : colors.onSecondaryContainer;
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(fontScale, displayFontScale);
   const lines = scale > twoLineScale ? 2 : 1;
@@ -72,6 +72,8 @@ const QuickButton = memo(function QuickButton({ action, first, last }: { action:
   </Animated.View>;
 });
 
+/** How much of `secondaryContainer` the buttons take over the sheet: a tint of it, not the full tonal fill. */
+const quietFill = 0.55;
 /** Past this font scale a label may need two lines: every button then has a two-line slot. */
 const twoLineScale = 1.15;
 /** The names too long for a quarter of the row, in their short form. */
@@ -83,7 +85,7 @@ const pressedInner = shape.extraSmall;
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: 2, paddingHorizontal: gutter, paddingTop: 4, paddingBottom: 12 },
   button: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, overflow: 'hidden' },
-  content: { flexGrow: 1, minHeight: 80, alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 6, paddingTop: 14, paddingBottom: 10 },
+  content: { flexGrow: 1, minHeight: 56, alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: 6, paddingTop: 7, paddingBottom: 6 },
   slot: { alignSelf: 'stretch' },
   label: { position: 'absolute', left: 0, right: 0, top: 0, textAlign: 'center' },
 });

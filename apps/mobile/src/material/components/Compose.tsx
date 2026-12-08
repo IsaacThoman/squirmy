@@ -93,7 +93,7 @@ export function Switch({ value, onValueChange, disabled = false, accessibilityLa
  * dragged, the gap around the handle and the stop indicator at the end. `steps` adds ticks
  * with a segment haptic at each. Values report while dragging; `onSlidingComplete` at the end.
  */
-export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style, colors, size }: {
+export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style, colors }: {
   value: number;
   onValueChange?: (value: number) => void;
   onSlidingComplete?: () => void;
@@ -108,11 +108,6 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
    * (`secondaryContainer`) can sit at the page's own tone and vanish: give it one that shows.
    */
   colors?: { active?: string; inactive?: string };
-  /**
-   * `quiet`: a thin track (6 dp) and a short thumb, for a slider that sits under more
-   * important controls (Now Playing's volume under the transport). Material's 16 dp otherwise.
-   */
-  size?: 'default' | 'quiet';
 }) {
   const sliderColors = useMemo(() => colors && {
     thumbColor: colors.active, activeTrackColor: colors.active, activeTickColor: colors.inactive,
@@ -121,7 +116,6 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
   return <View style={[styles.slider, style]} accessibilityLabel={accessibilityLabel}>
     <M3Host style={styles.fill}>
       <ComposeSlider value={value} min={min} max={max} steps={steps} enabled={!disabled} colors={sliderColors}
-        {...size === 'quiet' ? quietSlider : null}
         onValueChange={next => {
           if (steps > 0) haptics.segmentTick();
           onValueChange?.(next);
@@ -131,7 +125,15 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
   </View>;
 }
 
-const quietSlider = { trackHeight: 6, thumbHeight: 24 } as const;
+/**
+ * A volume slider's colours, Now Playing's and the device picker's alike: the active track in
+ * `secondary` over a faint `onSurfaceVariant` track, so a full volume reads as a slider and not
+ * a bar in the page's loudest colour.
+ */
+export function useVolumeSliderColors(): { active: string; inactive: string } {
+  const { colors } = useM3Scheme();
+  return useMemo(() => ({ active: colors.secondary, inactive: withAlpha(colors.onSurfaceVariant, 0.2) }), [colors]);
+}
 
 /**
  * Expressive's loading indicator: a shape morphing through the `MaterialShapes` (soft burst,
@@ -206,6 +208,14 @@ const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32, font
  */
 const buttonSemantics = (label: string, onPress: () => void): ModifierConfig =>
   ({ $type: 'buttonSemantics', label, eventListener: onPress });
+
+/**
+ * A choice in a radio list as a single accessibility node: a radio button named `label`, checked
+ * when `selected`, that picks as a tap does (`radioSemantics` in the root patch to `@expo/ui`).
+ * Without it the row read as a nameless group holding a nameless radio button and its label.
+ */
+const radioSemantics = (label: string, selected: boolean, onPress: () => void): ModifierConfig =>
+  ({ $type: 'radioSemantics', label, selected, eventListener: onPress });
 
 function DialogButton({ action }: { action: DialogAction }) {
   const { colors } = useM3Scheme();
@@ -311,6 +321,8 @@ function RadioDialog<T extends string | number>({ title, options, value, onChang
             modifiers={[padding(0, 0, 0, 8)]}>{sentenceCase(text)}</ComposeText> : null}
           {options.map(option => <Row key={String(option.value)} verticalAlignment="center" horizontalArrangement={{ spacedBy: 16 }}
             modifiers={[fillMaxWidth(), defaultMinSize({ minHeight: 56 }), clip(Shapes.RoundedCorner(12)),
+              radioSemantics(option.description ? `${sentenceCase(option.label)}, ${sentenceCase(option.description)}` : sentenceCase(option.label),
+                option.value === value, () => pick(option.value)),
               selectable(option.value === value, () => pick(option.value), 'radioButton')]}>
             <RadioButton selected={option.value === value}
               colors={{ selectedColor: colors.primary, unselectedColor: colors.onSurfaceVariant }} />
@@ -393,11 +405,16 @@ export const sheetEnd = (bottomInset: number) => bottomInset + 16;
  * the user swipes back) holding React Native content. Render it while open; `onDismiss` runs
  * once it has animated away (a drag down, the scrim, back). Content is laid out at its own
  * height; a long list inside should be a `ScrollView` with a max height.
+ *
+ * `halfDetent`: a sheet taller than half the screen opens at half height, and a drag up
+ * anywhere on it (the `@expo/ui` patch hands the drag to the sheet) grows it to its full
+ * height, as Material's sheets with a partially expanded state do. A drag down still dismisses
+ * it from either height.
  */
-export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef }: {
+export function BottomSheet({ children, onDismiss, halfDetent = false, sheetRef }: {
   children: ReactNode;
   onDismiss: () => void;
-  fullHeight?: boolean;
+  halfDetent?: boolean;
   /** `hide()` animates it away (then call what follows yourself: it does not call `onDismiss`). */
   sheetRef?: Ref<ModalBottomSheetRef>;
 }) {
@@ -407,7 +424,7 @@ export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef 
   // than ending in an ellipsis.
   const { width } = useWindowDimensions();
   return <M3Host style={styles.zero}>
-    <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!fullHeight}
+    <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!halfDetent}
       containerColor={sheetSurface(colors, dark)} contentColor={colors.onSurface} showDragHandle
       scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>
       <RNHostView matchContents={{ vertical: true }}>

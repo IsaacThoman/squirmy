@@ -7,6 +7,11 @@ describe('sentenceCase', () => {
     expect(sentenceCase('Sign Out')).toBe('Sign out');
     expect(sentenceCase('Don’t Add')).toBe('Don’t add');
     expect(sentenceCase('Signing In…')).toBe('Signing in…');
+    expect(sentenceCase('Sign in a Device')).toBe('Sign in a device');
+    expect(sentenceCase('Enter Another Code')).toBe('Enter another code');
+    expect(sentenceCase('Looking Up Code…')).toBe('Looking up code…');
+    expect(sentenceCase('Approve Speaker')).toBe('Approve speaker');
+    expect(sentenceCase('Approve Apple Watch')).toBe('Approve Apple Watch');
   });
 
   it('keeps names, acronyms and the first word', () => {

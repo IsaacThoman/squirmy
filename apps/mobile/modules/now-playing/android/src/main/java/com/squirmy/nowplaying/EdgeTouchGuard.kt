@@ -20,6 +20,12 @@ import kotlin.math.abs
  * to slide. So a touch that starts in the system's back strip at either side is held back: it goes
  * to the app, from its first point, once it is plainly not back (it ends as a tap, turns into a
  * vertical scroll, or a moment passes), and never if Android takes it.
+ *
+ * A finger that rests in the strip past Android's own back timeout (250 ms) is no longer back:
+ * SystemUI gives the gesture up and leaves the touch to the app. It still started where a swipe
+ * means back, so once it is let through, the first sideways move cancels it in the app and the
+ * rest of it is dropped: it never slides a row open ("Play next" queued the song) or skips the
+ * song under it. A long press there still reaches the app, and so does a vertical scroll.
  */
 internal object EdgeTouchGuard {
   private val installed = WeakHashMap<Activity, Unit>()
@@ -40,9 +46,18 @@ private class HoldingEdgeTouches(
   private val inner: Window.Callback
 ) : Window.Callback by inner {
   private val held = mutableListOf<MotionEvent>()
+
+  /** Where a touch let through by time began: its first sideways move ends it (`dropSideways`). */
+  private var restedAt: MotionEvent? = null
+
+  /** The rest of a touch cancelled for moving sideways, which the app never sees. */
+  private var swallowing = false
   private val handler = Handler(Looper.getMainLooper())
   private val slop = ViewConfiguration.get(window.context).scaledTouchSlop
-  private val letThrough = Runnable { release() }
+  private val letThrough = Runnable {
+    restedAt = held.firstOrNull()?.let { MotionEvent.obtain(it) }
+    release()
+  }
 
   override fun dispatchTouchEvent(event: MotionEvent): Boolean {
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -52,7 +67,14 @@ private class HoldingEdgeTouches(
       handler.postDelayed(letThrough, HOLD_MS)
       return true
     }
-    if (held.isEmpty()) return inner.dispatchTouchEvent(event)
+    if (swallowing) {
+      if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) swallowing = false
+      return true
+    }
+    if (held.isEmpty()) {
+      if (restedAt != null && dropSideways(event)) return true
+      return inner.dispatchTouchEvent(event)
+    }
     when (event.actionMasked) {
       // Android took it: back.
       MotionEvent.ACTION_CANCEL -> drop()
@@ -70,6 +92,37 @@ private class HoldingEdgeTouches(
       }
     }
     return true
+  }
+
+  /**
+   * For a touch let through after resting in the strip: true when it has just moved sideways,
+   * having been cancelled in the app. Its vertical move, its end or a second finger lets it be.
+   */
+  private fun dropSideways(event: MotionEvent): Boolean {
+    val first = restedAt ?: return false
+    when (event.actionMasked) {
+      MotionEvent.ACTION_MOVE -> {
+        val dx = abs(event.rawX - first.rawX)
+        val dy = abs(event.rawY - first.rawY)
+        if (dx > slop && dx >= dy) {
+          forgetRest()
+          val cancel = MotionEvent.obtain(event)
+          cancel.action = MotionEvent.ACTION_CANCEL
+          inner.dispatchTouchEvent(cancel)
+          cancel.recycle()
+          swallowing = true
+          return true
+        }
+        if (dy > slop) forgetRest()
+      }
+      else -> forgetRest()
+    }
+    return false
+  }
+
+  private fun forgetRest() {
+    restedAt?.recycle()
+    restedAt = null
   }
 
   private fun inBackStrip(event: MotionEvent): Boolean {
@@ -97,6 +150,8 @@ private class HoldingEdgeTouches(
 
   private fun drop() {
     handler.removeCallbacks(letThrough)
+    forgetRest()
+    swallowing = false
     held.forEach { it.recycle() }
     held.clear()
   }
