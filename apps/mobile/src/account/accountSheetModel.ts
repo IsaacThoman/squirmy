@@ -44,7 +44,8 @@ export function useAccountSheet() {
       ? `You can sign back in at any time. The ${plural(downloads.count, 'song')} (${formatBytes(downloads.usedBytes)}) you downloaded stay on this ${deviceNoun()} for then; remove them in Settings, under Storage.`
       : 'You can sign back in at any time.';
     void Haptics.selectionAsync();
-    showAlert(`Sign out of ${state.server.name}?`, message, [
+    // Android's dialog headline stays one short line; the server is named in its body.
+    showAlert(...signOutText(state.server.name, message), [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign Out', style: 'destructive', onPress: leave(signOut) },
     ]);
@@ -78,4 +79,15 @@ export function useListeningNow() {
     ? activity.data?.items.filter(item => allowExplicit || !item.track.explicit)
     : null;
   return items ?? [];
+}
+
+/**
+ * Sign out's question and its explanation. iOS asks "Sign out of <server>?"; Android's dialog
+ * headline is "Sign out?" so a server's name never breaks it over two lines, and the server is
+ * named first in the body.
+ */
+export function signOutText(server: string, message: string): [string, string] {
+  return Platform.OS === 'android'
+    ? ['Sign out?', `You’ll be signed out of ${server}. ${message}`]
+    : [`Sign out of ${server}?`, message];
 }

@@ -184,6 +184,11 @@ export type { ModalBottomSheetRef };
 export type DialogAction = { label: string; onPress: () => void; destructive?: boolean };
 
 const buttonText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20, fontWeight: '500' } as const;
+/**
+ * Every dialog's headline: headlineSmall emphasized, as every other title in the app (a sheet's,
+ * a page's, Share's dialog drawn in React Native), so no dialog reads lighter than the next.
+ */
+const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32, fontWeight: '700' } as const;
 
 function DialogButton({ action }: { action: DialogAction }) {
   const { colors } = useM3Scheme();
@@ -226,7 +231,7 @@ export function Dialog({ visible, title, text, icon, confirm, dismiss, actions, 
         <ComposeText style={{ fontFamily: 'MaterialSymbolsRounded', fontSize: 24, lineHeight: 24 }}>{materialSymbol(icon)}</ComposeText>
       </AlertDialog.Icon> : null}
       <AlertDialog.Title>
-        <ComposeText style={{ fontFamily: fonts.text, fontSize: 24, lineHeight: 32, textAlign: icon ? 'center' : undefined }}>{title}</ComposeText>
+        <ComposeText style={{ ...dialogTitle, textAlign: icon ? 'center' : undefined }}>{title}</ComposeText>
       </AlertDialog.Title>
       {text ? <AlertDialog.Text>
         <ComposeText style={{ fontFamily: fonts.text, fontSize: 14, lineHeight: 20 }}>{text}</ComposeText>
@@ -267,7 +272,6 @@ type ChoiceDialogProps<T extends string | number> = {
   stops?: boolean;
 };
 
-const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32 } as const;
 const dialogText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20 } as const;
 
 function RadioDialog<T extends string | number>({ title, options, value, onChange, onDismiss, text }: ChoiceDialogProps<T>) {

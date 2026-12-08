@@ -1,4 +1,4 @@
-import { Children, useEffect, type ReactNode } from 'react';
+import { Children, useEffect, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { Icon } from '../../ui';
@@ -22,8 +22,8 @@ export type GroupOption<K extends string> = { key: K; label?: string; icon?: str
 
 type Position = 'only' | 'first' | 'middle' | 'last';
 
-function Segment<K extends string>({ option, position, selected, size, look, onPress }: {
-  option: GroupOption<K>; position: Position; selected: boolean; size: ButtonSize; look: 'connected' | 'segmented'; onPress: () => void;
+function Segment<K extends string>({ option, position, selected, size, look, fill, onPress }: {
+  option: GroupOption<K>; position: Position; selected: boolean; size: ButtonSize; look: 'connected' | 'segmented'; fill: boolean; onPress: () => void;
 }) {
   const colors = useM3Colors();
   const spec = buttonSizes[size];
@@ -74,7 +74,7 @@ function Segment<K extends string>({ option, position, selected, size, look, onP
       accessibilityRole={look === 'segmented' ? 'radio' : 'button'}
       accessibilityLabel={option.accessibilityLabel ?? option.label}
       accessibilityState={{ selected, checked: selected, disabled }}
-      style={[styles.segmentContent, { paddingHorizontal: look === 'segmented' ? 12 : spec.padding, gap: spec.gap }]}>
+      style={[styles.segmentContent, { paddingHorizontal: fill ? 4 : look === 'segmented' ? 12 : spec.padding, gap: spec.gap }]}>
       {icon ? <Icon name={icon} size={look === 'segmented' ? 18 : spec.icon} color={content} filled={selected} /> : null}
       {option.label ? <Text variant={spec.label} color={content} numberOfLines={1}>{option.label}</Text> : null}
     </Pressable>
@@ -91,13 +91,22 @@ type ChoiceProps<K extends string> = {
   options: readonly GroupOption<K>[];
   size?: ButtonSize;
   style?: StyleProp<ViewStyle>;
-  /** Stretch the options to share the group's width equally. */
+  /**
+   * Share the group's width equally, whatever each label's length, so two groups of as many
+   * options one above the other (the sleep timer's lengths) line up in columns.
+   */
   fill?: boolean;
   accessibilityLabel?: string;
 } & ({ multiple?: false; value: K | null; onChange: (value: K) => void } | { multiple: true; value: readonly K[]; onChange: (value: K[]) => void });
 
 function Choices<K extends string>(props: ChoiceProps<K> & { look: 'connected' | 'segmented' }) {
   const { options, size = 's', style, fill = false, look, accessibilityLabel } = props;
+  // Filled, each option gets an exact equal share of the measured row. Flex alone isn't enough:
+  // in a sheet, which lays its content out at most the screen's width, Yoga sizes the options by
+  // their labels first, so "5 min" came out narrower than "10 min" and the rows' columns drifted.
+  const [row, setRow] = useState(0);
+  const gap = look === 'connected' ? styles.connected.gap : 0;
+  const share = fill && row ? (row - gap * (options.length - 1)) / options.length : null;
   const isSelected = (key: K) => props.multiple ? props.value.includes(key) : props.value === key;
   const press = (key: K) => {
     haptics.segmentTick();
@@ -105,10 +114,11 @@ function Choices<K extends string>(props: ChoiceProps<K> & { look: 'connected' |
     else props.onChange(key);
   };
   return <View accessibilityRole={props.multiple ? undefined : 'radiogroup'} accessibilityLabel={accessibilityLabel}
+    onLayout={fill ? event => setRow(event.nativeEvent.layout.width) : undefined}
     style={[look === 'connected' ? styles.connected : styles.segmented, style]}>
-    {options.map((option, index) => <View key={option.key} style={fill ? styles.fillItem : undefined}>
+    {options.map((option, index) => <View key={option.key} style={fill ? (share === null ? styles.fillItem : { width: share }) : undefined}>
       <Segment option={option} position={position(index, options.length)} selected={isSelected(option.key)}
-        size={size} look={look} onPress={() => press(option.key)} />
+        size={size} look={look} fill={fill} onPress={() => press(option.key)} />
     </View>)}
   </View>;
 }
