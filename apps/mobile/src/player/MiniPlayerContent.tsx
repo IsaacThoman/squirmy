@@ -81,7 +81,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
           android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
           style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
-            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} />
+            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} holdPrevious />
           )}
           <View style={styles.copy}>
             {titles && <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
