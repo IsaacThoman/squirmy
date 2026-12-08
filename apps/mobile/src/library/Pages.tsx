@@ -250,7 +250,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       sections,
       gap: albumSongsGap,
       footer: hasFooter ? <>
-        <AlbumFooter album={data} />
+        <AlbumFooter album={data} count={tracks.length > 0 ? songCount(tracks, data.durationMs) : null} />
         {data.description ? <ExpandableText text={data.description} lines={6} /> : null}
       </> : false,
       rails,

@@ -43,6 +43,11 @@ export type SongListProps = {
    * what plays after it. Left out, it continues from `tracks`.
    */
   onContinue?: (index: number) => void;
+  /**
+   * Android: a liked song's row keeps its filled heart, an unliked one shows none (the menu
+   * likes it), for a short list among other things (Home's rails), so the rows stay light.
+   */
+  quietHearts?: boolean;
 };
 
 /** A short list of songs inside a page that scrolls. On iOS a native list (`SongList.ios.tsx`). */

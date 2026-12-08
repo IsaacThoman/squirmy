@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { artworkSeed, brandSeed, contrast, fromSystem, roles, schemeFromSeed, withAlpha } from './scheme';
+import { argbFromHex, Hct } from '@material/material-color-utilities';
+import { artworkSeed, brandSeed, contrast, fromSystem, inkTone, roles, schemeFromSeed, withAlpha } from './scheme';
 
 const seeds = [brandSeed, '#E53935', '#FDD835', '#00897B', '#1E88E5', '#000000', '#FFFFFF', '#7B5E3B'];
 
@@ -70,5 +71,19 @@ describe('withAlpha', () => {
   it('sets the alpha of a colour', () => {
     expect(withAlpha('#112233', 0.1)).toBe('#1122331A');
     expect(withAlpha('#112233FF', 1)).toBe('#112233FF');
+  });
+});
+
+describe('inkTone', () => {
+  const tone = (hex: string) => Hct.fromInt(argbFromHex(hex)).tone;
+  it('darkens a light ink for a light page and lightens a dark one for a dark page, keeping its hue', () => {
+    const mustard = '#B8A030';
+    expect(tone(inkTone(mustard, false))).toBeLessThanOrEqual(41);
+    expect(Math.abs(Hct.fromInt(argbFromHex(inkTone(mustard, false))).hue - Hct.fromInt(argbFromHex(mustard)).hue)).toBeLessThan(6);
+    expect(tone(inkTone('#5B439E', true))).toBeGreaterThanOrEqual(79);
+  });
+  it('leaves an ink that already reads alone', () => {
+    expect(inkTone('#3A2A70', false)).toBe('#3A2A70');
+    expect(inkTone('#E8DEF8', true)).toBe('#E8DEF8');
   });
 });

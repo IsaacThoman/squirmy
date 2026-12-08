@@ -3,26 +3,42 @@ import { memo, useMemo } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { displayFontScale } from '../fontScale';
-import { Text, gutter, haptics, listPressDelay, shape, state, withAlpha } from '../material';
+import { Text, gutter, haptics, listPressDelay, shape, state, tileColor, useM3Scheme, withAlpha } from '../material';
 import { useMenuSheet } from '../MenuSheet';
 import { unavailableOpacity } from '../theme';
 import type { RowAction } from './BrowseControls';
 import { carouselKeylines, carouselPlace, carouselScrollRange, type CarouselKeylines } from './carouselKeylines';
 import { useCollectionActions } from './collectionActions';
 import { collectionLabel } from './collectionLabel';
+import { mosaicCovers } from './mosaic';
 import { CollectionCover, useCollectionDim, type Collection } from './shared';
 import { ZoomLink } from './ZoomLink';
 
 /** The large item's preferred width: about half a phone's width, as Compose's multi-browse default suggests. */
 const preferredLarge = 190;
-const scrim = ['rgba(0,0,0,0)', 'rgba(0,0,0,0.62)'] as const;
+/** The scrim's stops: clear over the top of the cover, near-solid under the title. */
+const scrimStops = [0, 0.32, 0.58, 1] as const;
+
+/**
+ * The colour a mix's scrim is drawn in: the cover under its title (a mosaic's bottom-left
+ * cover) at a deep tone of its own dominant colour, as the genre tiles are, so the white title
+ * reads at 4.5:1 on any art and the scrim looks like the card's shade rather than a grey film.
+ */
+export function scrimColor(item: Pick<Collection, 'artwork' | 'artworks'>, dark: boolean): string {
+  const covers = mosaicCovers(item.artworks ?? []);
+  const under = covers.length >= 4 ? covers[2] : covers[0] ?? item.artwork;
+  return tileColor(under?.thumbhash, under?.color, dark);
+}
 
 /**
  * Made for you on Android: a Material 3 Expressive multi-browse carousel (`carouselKeylines`).
  * A large item leads, a medium and a small one peek after it, and each item's mask narrows
  * around the middle of its cover as it moves to a smaller place, on the UI thread from the
- * scroll, with nothing re-rendered. Its title sits on the cover and fades as its mask narrows,
- * so no peek shows a clipped word. A fling steps one item at a time. Long press opens its menu.
+ * scroll, with nothing re-rendered. Its title sits on the cover over a scrim in the cover's own
+ * deep colour; as the mask narrows to the medium size the title gives way to a shorter one set
+ * to the medium item's width (each fades out before the other fades in), and the small item
+ * shows art alone, so no peek shows a clipped word. A fling steps one item at a time. Long press
+ * opens its menu.
  */
 export const MixCarousel = memo(function MixCarousel({ items }: { items: readonly Collection[] }) {
   const { width } = useWindowDimensions();
@@ -45,7 +61,7 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
   item: Collection; index: number; keylines: CarouselKeylines; range: number; scrollX: SharedValue<number>; actions: readonly RowAction[];
 }) {
   const menu = useMenuSheet();
-  const { large, medium } = keylines;
+  const { large, medium, small } = keylines;
   // The mask: where the item sits on screen (riding the scroll back, since it is placed by the
   // arrangement rather than by the content), and how wide it is open.
   const maskStyle = useAnimatedStyle(() => {
@@ -58,10 +74,22 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
     const { width } = carouselPlace(keylines, index, scrollX.value, range);
     return { transform: [{ translateX: -(large - width) / 2 }] };
   });
+  // The full title shows from 80 % of the large size up; the medium item's shorter one around
+  // the medium size, gone before the full one starts and before the small size.
+  const handover = large * 0.8;
   const labelStyle = useAnimatedStyle(() => {
     const { width } = carouselPlace(keylines, index, scrollX.value, range);
-    return { opacity: interpolate(width, [medium, large], [0, 1], Extrapolation.CLAMP) };
+    return { opacity: interpolate(width, [handover, large], [0, 1], Extrapolation.CLAMP) };
   });
+  const compactStyle = useAnimatedStyle(() => {
+    const { width } = carouselPlace(keylines, index, scrollX.value, range);
+    return { opacity: interpolate(width, [(small + medium) / 2, medium, (medium + handover) / 2, handover], [0, 1, 1, 0], Extrapolation.CLAMP) };
+  });
+  const { dark } = useM3Scheme();
+  const scrim = useMemo(() => {
+    const color = scrimColor(item, dark);
+    return [withAlpha(color, 0), withAlpha(color, 0.82), withAlpha(color, 0.96), withAlpha(color, 0.97)] as const;
+  }, [item, dark]);
   const open = actions.length ? () => { haptics.longPress(); menu.open(item.title, actions); } : undefined;
   const label = collectionLabel(item);
   return <Animated.View style={[styles.mask, { height: large, borderRadius: shape.extraLarge }, maskStyle]}>
@@ -71,13 +99,17 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
           android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 1.6), foreground: true }}
           style={item.dim ? styles.dimItem : styles.item}>
           <CollectionCover item={item} size={large} radius={0} />
-          <LinearGradient pointerEvents="none" colors={scrim} style={styles.scrim} />
+          <LinearGradient pointerEvents="none" colors={scrim} locations={scrimStops} style={styles.scrim} />
           <Animated.View pointerEvents="none" style={[styles.label, labelStyle]}>
             <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2} maxFontSizeMultiplier={displayFontScale}>{item.title}</Text>
-            {item.subtitle ? <Text variant="bodySmall" color="rgba(255,255,255,0.82)" numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{item.subtitle}</Text> : null}
+            {item.subtitle ? <Text variant="bodySmall" color="rgba(255,255,255,0.86)" numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{item.subtitle}</Text> : null}
           </Animated.View>
         </Pressable>
       </ZoomLink>
+    </Animated.View>
+    {/* The medium item's title: on the mask's start edge (not the cover's), at the medium width, so it is never cut. */}
+    <Animated.View pointerEvents="none" style={[styles.compact, { width: medium - 24 }, compactStyle]}>
+      <Text variant="titleSmallEmphasized" color="#FFFFFF" numberOfLines={2} maxFontSizeMultiplier={displayFontScale}>{item.title}</Text>
     </Animated.View>
     {menu.sheet}
   </Animated.View>;
@@ -88,6 +120,7 @@ const styles = StyleSheet.create({
   item: { flex: 1 },
   // One style, not an array: the link hands its child's style to a Slot, which drops arrays.
   dimItem: { flex: 1, opacity: unavailableOpacity },
-  scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '55%' },
+  scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '72%' },
   label: { position: 'absolute', left: 16, right: 16, bottom: 14, gap: 2 },
+  compact: { position: 'absolute', left: 12, bottom: 12 },
 });

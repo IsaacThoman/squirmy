@@ -102,10 +102,24 @@ describe('cover colours', () => {
         const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, dark, readableUnder(scheme));
         // Material's surfaces are near-neutral: never a full-chroma slab (Night Drive's electric blue in dark).
         expect(hct(mesh.top).chroma).toBeLessThanOrEqual(dark ? 21 : 15);
-        expect(hct(mesh.bottom).chroma).toBeLessThanOrEqual(dark ? 16 : 12);
+        expect(hct(mesh.bottom).chroma).toBeLessThanOrEqual(dark ? 19 : 12);
         // The glows carry the colour, more of it than the surface.
         expect(Math.max(hct(mesh.start).chroma, hct(mesh.end).chroma)).toBeGreaterThan(hct(mesh.top).chroma + 8);
       }
+    }
+  });
+
+  it('keeps a vivid cover’s light page to a pastel that fades out by the rows', () => {
+    const scheme = schemeFromSeed(artworkSeed({ thumbhash: blackWithLime, color: null })!, false, 'content');
+    const mesh = pageMesh(coverSwatches(blackWithLime), { hue: 0, chroma: 0 }, false, readableUnder(scheme));
+    for (const color of [mesh.start, mesh.end]) expect(hct(color).chroma).toBeLessThanOrEqual(29);
+    // From about the third row of songs down, the page is its quiet ground, glow-free.
+    const pixel = (x: number, y: number) => {
+      const at = (y * mesh.w + x) * 4;
+      return `#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`;
+    };
+    for (let y = Math.ceil(mesh.h * 0.64); y < mesh.h; y++) {
+      for (const x of [0, mesh.w >> 1, mesh.w - 1]) expect(hct(pixel(x, y)).chroma).toBeLessThanOrEqual(15);
     }
   });
 

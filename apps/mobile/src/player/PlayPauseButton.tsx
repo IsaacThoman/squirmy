@@ -10,7 +10,8 @@ import { Icon } from '../ui';
  * the fast spatial spring (which overshoots a little). Pressing squares it further. The glyphs
  * cross-fade and turn on the effects spring. Everything moves on the UI thread.
  *
- * `size` "large" is Now Playing's (96 dp tall, in a 128 dp slot); "small" the mini-player's.
+ * `size` "large" is Now Playing's (96 dp tall, in a 128 dp slot); "small" the mini-player's (40 dp
+ * tall in its 56 dp card, touched over 48 dp).
  */
 export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', dimmed = false }: {
   playing: boolean;
@@ -56,6 +57,7 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
     <Animated.View style={[styles.container, { height: spec.height, backgroundColor: container }, shape]}>
       <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy }}
         onPress={onPress}
+        hitSlop={size === 'small' ? 4 : undefined}
         onPressIn={() => { pressed.value = withSpring(1, motion.effects.default); }}
         onPressOut={() => { pressed.value = withSpring(0, motion.effects.default); }}
         android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }}
@@ -73,7 +75,7 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
 
 const sizes = {
   large: { height: 96, wide: 128, round: 48, square: 28, pressed: 16, icon: 40 },
-  small: { height: 44, wide: 56, round: 22, square: 14, pressed: 10, icon: 24 },
+  small: { height: 40, wide: 52, round: 20, square: 12, pressed: 8, icon: 24 },
 } as const;
 
 const styles = StyleSheet.create({

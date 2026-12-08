@@ -453,6 +453,51 @@ index 54537d4..f897d80 100644
  
    private var matches: Bool {
      props.itemKey == itemKey && props.index == index && props.revision == revision
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
+@@ -133,7 +133,9 @@
+   }
+ }
+ 
+-fun resolveFontFamily(name: String?, context: Context): FontFamily? {
++// A custom family (a bundled font's XML family of weights) resolves at the weight asked for, as React Native's
++// own text does: the NORMAL typeface alone made every weight render as the family's 400.
++fun resolveFontFamily(name: String?, context: Context, weight: FontWeight? = null): FontFamily? {
+   if (name == null) {
+     return null
+   }
+@@ -144,7 +146,11 @@
+     "monospace" -> FontFamily.Monospace
+     "cursive" -> FontFamily.Cursive
+     else -> {
+-      val typeface = ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
++      val typeface = if (weight != null) {
++        ReactFontManager.getInstance().getTypeface(name, weight.weight, false, context.assets)
++      } else {
++        ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
++      }
+       FontFamily(typeface)
+     }
+   }
+@@ -270,7 +276,7 @@
+       fontSize = span.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       fontWeight = span.fontWeight?.toComposeFontWeight(),
+       fontStyle = span.fontStyle?.toComposeFontStyle(),
+-      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it) },
++      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it, span.fontWeight?.toComposeFontWeight()) },
+       textDecoration = span.textDecoration?.toComposeTextDecoration(),
+       letterSpacing = span.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       background = colorToComposeColorOrNull(span.background) ?: androidx.compose.ui.graphics.Color.Unspecified,
+@@ -300,7 +306,7 @@
+       fontSize = props.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       fontWeight = props.fontWeight?.toComposeFontWeight(),
+       fontStyle = props.fontStyle?.toComposeFontStyle(),
+-      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it) },
++      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it, props.fontWeight?.toComposeFontWeight()) },
+       textDecoration = props.textDecoration?.toComposeTextDecoration(),
+       letterSpacing = props.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       lineHeight = props.lineHeight?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
 diff --git a/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx b/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
 index af75772..ed7d9d7 100644
 --- a/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
