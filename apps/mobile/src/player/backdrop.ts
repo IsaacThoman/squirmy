@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import { argbFromHex, Hct } from '@material/material-color-utilities';
+import { argbFromHex, Hct, hexFromArgb } from '@material/material-color-utilities';
 import type { Artwork } from '@squirmy/contracts';
 import { coverPixels, coverSwatches, decodeCover, dominance, hueDistance, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
 import type { M3Colors } from '../material/scheme';
@@ -36,8 +36,14 @@ const stops = {
 
 const made = new Map<string, Backdrop>();
 
-export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undefined, colors: M3Colors, dark: boolean): Backdrop {
-  const key = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}`;
+/**
+ * The queue's backdrop in dark: the page's, at this share of its chroma. A list of covers on a
+ * jewel-toned field reads loud (brick red under a red cover); quieter, the covers carry the colour.
+ */
+export const queueChroma = 0.68;
+
+export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undefined, colors: M3Colors, dark: boolean, { chroma: share = 1 }: { chroma?: number } = {}): Backdrop {
+  const key = `${artwork?.thumbhash ?? ''}|${colors.primaryContainer}|${colors.onSurface}|${dark ? 'd' : 'l'}|${share}`;
   const cached = made.get(key);
   if (cached) return cached;
   // Without a cover, the scheme's primary family (its tertiary is another hue).
@@ -48,7 +54,7 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
   const readable = readableUnder(colors);
   const picked = sources.map((source, index) => {
     const chroma = source.chroma >= 6 ? Math.max(source.chroma * stop.lift[index]!, stop.floor[index]!) : source.chroma;
-    return pageColor({ hue: source.hue, chroma }, stop.tones[index]!, dark, readable, 1, stop.cap[index]);
+    return pageColor({ hue: source.hue, chroma: chroma * share }, stop.tones[index]!, dark, readable, 1, stop.cap[index]! * share);
   }) as Backdrop['colors'];
   const backdrop = { colors: picked, locations };
   if (made.size >= 64) made.delete(made.keys().next().value!);
@@ -100,5 +106,15 @@ function bands(thumbhash: string, dark: boolean): Swatch[] | null {
     return dark && dullWarm(own) && !dullWarm(cover) && colourful ? cover : own;
   });
 }
+/**
+ * A tonal container on the backdrop where it is `color`: the same hue a few tones lighter in
+ * dark, as a surface container sits above its surface, rather than the scheme's near-black one
+ * (which reads as a hole in a coloured page). Its text stays `onSurface`, which keeps 4.5:1 on it.
+ */
+export function tonalOn(color: string): string {
+  const hct = Hct.fromInt(argbFromHex(color.slice(0, 7)));
+  return hexFromArgb(Hct.from(hct.hue, Math.min(hct.chroma, 36), Math.min(hct.tone + 9, 40)).toInt()).toUpperCase();
+}
+
 /** The backdrop Now Playing draws, for what sits on it and must match it (the queue's pinned heading). */
 export const BackdropContext = createContext<Backdrop | null>(null);
