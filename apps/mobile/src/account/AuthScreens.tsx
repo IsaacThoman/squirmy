@@ -9,6 +9,7 @@ import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
 import { signInErrorMessage, ssoErrorMessage } from './auth';
 import { AuthField, AuthLink, AuthNote, AuthPage, AuthSection, AuthServer, AuthSubmit, type FieldHandle } from './AuthForm';
 import { useApprovalSocket } from './approval';
+import { signOutText } from './accountSheetModel';
 import { DeleteAccountScreen } from './DeleteAccountScreen';
 import { ConnectError, findServer } from './server';
 import { lastUsername, rememberUsername } from './storage';
@@ -249,7 +250,7 @@ export function PendingScreen() {
   const { server, user } = state;
   const confirmSignOut = () => {
     void Haptics.selectionAsync();
-    showAlert(`Sign out of ${server.name}?`, 'You can sign back in at any time to see whether you’re approved.', [
+    showAlert(...signOutText(server.name, 'You can sign back in at any time to see whether you’re approved.'), [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Sign Out', style: 'destructive', onPress: signOut },
     ]);
