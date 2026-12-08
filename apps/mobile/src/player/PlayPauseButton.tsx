@@ -10,8 +10,9 @@ import { Icon } from '../ui';
  * the fast spatial spring (which overshoots a little). Pressing squares it further. The glyphs
  * cross-fade and turn on the effects spring. Everything moves on the UI thread.
  *
- * `size` "large" is Now Playing's (96 dp tall, in a 128 dp slot); "small" the mini-player's (40 dp
- * tall in its 56 dp card, touched over 48 dp).
+ * `size` "large" is Now Playing's (96 dp tall, in a 128 dp slot); "medium" its compact transport's
+ * while the queue shows (56 dp, in a 72 dp slot); "small" the mini-player's (40 dp tall in its 56 dp
+ * card, touched over 48 dp).
  */
 export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', dimmed = false }: {
   playing: boolean;
@@ -19,7 +20,7 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
   busy: boolean;
   label: string;
   onPress?: () => void;
-  size?: 'large' | 'small';
+  size?: 'large' | 'medium' | 'small';
   /** Shown but not ours to press (a listening session's host plays and pauses). */
   dimmed?: boolean;
 }) {
@@ -75,6 +76,7 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
 
 const sizes = {
   large: { height: 96, wide: 128, round: 48, square: 28, pressed: 16, icon: 40 },
+  medium: { height: 56, wide: 72, round: 28, square: 16, pressed: 12, icon: 28 },
   small: { height: 40, wide: 52, round: 20, square: 12, pressed: 8, icon: 24 },
 } as const;
 

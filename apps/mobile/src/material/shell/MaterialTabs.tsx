@@ -5,10 +5,9 @@ import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Reanimated, { useAnimatedStyle, useSharedValue, withTiming, Easing as ReanimatedEasing } from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
 import Player from '../../Player';
-import { useCurrentTrack } from '../../playback';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
-import { ContentScheme, useM3Colors } from '../MaterialTheme';
+import { useM3Colors } from '../MaterialTheme';
 import { withAlpha } from '../scheme';
 import { elevation, floatingMiniPlayer, motion } from '../tokens';
 import { useBottomChromeHidden } from './bottomChrome';
@@ -64,7 +63,7 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
 const [e1, e2, e3, e4] = motion.easing.standard;
 const recolour = { duration: motion.duration.medium4, easing: ReanimatedEasing.bezier(e1, e2, e3, e4) };
 
-/** A colour that eases into a new one (the next song's), on the UI thread. */
+/** A colour that eases into a new one (a new scheme's), on the UI thread. */
 function useEasedColor(color: string) {
   const value = useSharedValue(color);
   useEffect(() => {
@@ -80,8 +79,8 @@ const fadeAlphas = [0, 0.24, 0.6, 0.88, 1] as const;
 /**
  * The bottom chrome, over the pages: the navigation bar on the app's scheme (it never takes a
  * page's or a song's colours, so it never changes colour as pages come and go), and the
- * mini-player floating `gap` above it, a card with full corners and elevation, in the playing
- * song's scheme as Now Playing (which grows out of it) is. Under the card the page fades into
+ * mini-player floating `gap` above it, a card with full corners and elevation, in the app's
+ * scheme too (Now Playing grows out of it into the song's). Under the card the page fades into
  * the bar's colour, so rows go under the chrome rather than stopping at an edge; the fade and the
  * room beside and under the card take no touches.
  */
@@ -110,18 +109,14 @@ function BottomChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps
 }
 
 /**
- * The mini-player's card, in the playing song's scheme (the app's while nothing plays): its fill
- * eases to the next song's colour on the UI thread, and the scheme changes under it without
- * remounting it, so its cover never blanks.
+ * The mini-player's card, in the app's scheme (Material You's on Android 12 and later), as the
+ * navigation bar under it is: persistent chrome never takes a song's or a page's colours, so it
+ * sits with every page. Only its progress line is the song's (`MiniPlayerContent`). Its fill
+ * eases to a new scheme (a new wallpaper) on the UI thread.
  */
 function PlayingSongCard() {
-  const artwork = useCurrentTrack()?.album?.artwork;
-  return <ContentScheme artwork={artwork}><Card /></ContentScheme>;
-}
-
-function Card() {
   const colors = useM3Colors();
-  const fill = useEasedColor(colors.secondaryContainer);
+  const fill = useEasedColor(colors.surfaceContainerHigh);
   return <Reanimated.View style={[styles.card, fill]}>
     <MiniPlayer card={floatingMiniPlayer} />
   </Reanimated.View>;
