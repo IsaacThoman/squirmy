@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
-import { useNavigationState, useRoute } from 'expo-router/react-navigation';
+import { useNavigation, useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
@@ -10,6 +10,7 @@ import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen } from './frontScreen';
+import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
@@ -65,6 +66,9 @@ export function BrowseStack() {
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }
 
+/** The native stack's transition events, which the generic navigation type leaves out. */
+type StackEvents = { addListener: (type: 'transitionStart', callback: (event: { data?: { closing?: boolean } }) => void) => () => void };
+
 /**
  * Names the screen to its queries (`useScreenQueries`) and says when it is in front, so
  * realtime changes refetch only what is on screen and the screen catches up as it comes back.
@@ -83,6 +87,13 @@ function InFront({ children }: PropsWithChildren) {
     setScreenShown(screenShown, shown);
   }, [queryClient, route.key, screenShown, shown]);
   useEffect(() => () => forgetScreen(route.key), [route.key]);
+  // Android's bottom chrome takes the scheme of the screen in front, from the moment its
+  // transition starts: a back gesture's pop reaches the state only once it has finished.
+  const navigation = useNavigation() as unknown as StackEvents;
+  const onAppearStart = useCallback((listener: () => void) => navigation.addListener('transitionStart', event => {
+    if (!event.data?.closing) listener();
+  }), [navigation]);
+  useChromeFront(route.key, shown, visible, onAppearStart);
   return <ScreenKeyContext value={route.key}><ScreenShownContext value={screenShown}>{children}</ScreenShownContext></ScreenKeyContext>;
 }
 

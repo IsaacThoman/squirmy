@@ -12,10 +12,10 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
-  appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
-  tileColor, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
+  appBar, artworkSeed, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
+  tileColor, useChromePage, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
 } from '../material';
-import { ScreenShownContext } from '../screenVisibility';
+import { ScreenKeyContext, ScreenShownContext } from '../screenVisibility';
 import { SystemBack } from '../systemBack';
 import { sentenceCase } from '../dialogButtons';
 import { usePlaybackActions } from '../playback';
@@ -99,9 +99,11 @@ export function DetailPage(props: DetailProps) {
 
 /**
  * While the page is on screen (in front of its tab's stack, in the selected tab), the sheets
- * opened from it take its cover's scheme. The navigation bar and the mini-player do not.
+ * opened from it take its cover's scheme, and the bottom chrome its scheme on the page's own
+ * `ground` (what the page shows at its foot), so the rows run into the navigation bar.
  */
-function usePageScheme(artwork: Artwork | null | undefined) {
+function usePageScheme(artwork: Artwork | null | undefined, ground: string | null) {
+  useChromePage(use(ScreenKeyContext), artworkSeed(artwork), ground);
   const screen = use(ScreenShownContext);
   const shown = useCallback(() => screen?.shown ?? true, [screen]);
   const follow = useCallback((listener: () => void) => {
@@ -163,8 +165,8 @@ function DetailPageContent({
   const colors = useM3Colors();
   const mesh = usePageMesh(backdrop);
   const tint = heroTint(mesh);
-  // Its sheets take the page's colours while it shows.
-  usePageScheme(backdrop);
+  // Its sheets and the bottom chrome take the page's colours while it shows.
+  usePageScheme(backdrop, hero ? tint : mesh.bottom);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
   const { width, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
@@ -550,9 +552,9 @@ export function CollectionGridPage(props: CollectionGridProps) {
     : <ContentScheme artwork={props.genre}><GenreScheme artwork={props.genre} /><GridPage {...props} /></ContentScheme>;
 }
 
-/** While a genre's page is on screen, the chrome takes its cover's scheme, as a collection's page does. */
+/** While a genre's page is on screen, its sheets and the chrome take its cover's scheme, on the scheme's own surfaces (the page is drawn on them). */
 function GenreScheme({ artwork }: { artwork: Artwork | null }) {
-  usePageScheme(artwork);
+  usePageScheme(artwork, null);
   return null;
 }
 

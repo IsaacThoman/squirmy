@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated';
+import { useEasedColorValue } from '../material/easedColor';
 import { motion, state, useM3Colors, withAlpha } from '../material';
 import { Icon } from '../ui';
 
@@ -14,7 +15,7 @@ import { Icon } from '../ui';
  * while the queue shows (56 dp, in a 72 dp slot); "small" the mini-player's (40 dp tall in its 56 dp
  * card, touched over 48 dp).
  */
-export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', dimmed = false }: {
+export function PlayPauseButton({ playing, busy, label, onPress, size = 'large', dimmed = false, easeColor = false }: {
   playing: boolean;
   /** The song is loading: the glyph gives way to a spinner. The button still works. */
   busy: boolean;
@@ -23,6 +24,8 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
   size?: 'large' | 'medium' | 'small';
   /** Shown but not ours to press (a listening session's host plays and pauses). */
   dimmed?: boolean;
+  /** Its fill eases into a new scheme (the mini-player's, as the bottom chrome follows the page) rather than changing at once. */
+  easeColor?: boolean;
 }) {
   const colors = useM3Colors();
   const reduceMotion = useReducedMotion();
@@ -36,11 +39,13 @@ export function PlayPauseButton({ playing, busy, label, onPress, size = 'large',
   // Filled in both sizes and both themes: the one primary action wherever it is.
   const container = colors.primary;
   const content = colors.onPrimary;
+  const eased = useEasedColorValue(container);
 
   const shape = useAnimatedStyle(() => {
     const t = on.value;
     const radius = spec.round + (spec.square - spec.round) * t;
     return {
+      ...(easeColor ? { backgroundColor: eased.get() } : null),
       width: spec.height + (spec.wide - spec.height) * t,
       borderRadius: Math.max(spec.pressed, radius - (radius - spec.pressed) * pressed.value),
     };

@@ -51,7 +51,7 @@ import { titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
-  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, withAlpha,
+  useArtworkScheme, useChromeColors, useM3Colors, useM3Scheme, useShowPlayerScheme, withAlpha,
 } from './material';
 import { BackdropContext, backdropColorAt, coverBackdrop, queueChroma, type Backdrop as BackdropColors } from './player/backdrop';
 import { SystemBack } from './systemBack';
@@ -134,6 +134,8 @@ export default function Player() {
 
 function NowPlaying() {
   const appColors = useM3Colors();
+  // The mini-player's scheme (the page's in front, or the app's): Now Playing grows out of it.
+  const chromeColors = useChromeColors();
   const router = useRouter();
   const { motion, variants, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
@@ -271,8 +273,8 @@ function NowPlaying() {
   };
 
   const pageColor = pageColors.surfaceContainer;
-  // The mini-player's card, in the app's scheme (`MaterialTabs`): the panel turns from it to the song's as it grows.
-  const bubbleColor = appColors.surfaceContainerHigh;
+  // The mini-player's card, in the chrome's scheme (`MaterialTabs`): the panel turns from it to the song's as it grows.
+  const bubbleColor = chromeColors.surfaceContainerHigh;
   // The panel's height while it grows out of the mini-player or goes back into it: from its top
   // edge down to the trailing floor, never shorter than the bubble or than the flying cover (and
   // the title and artist under it) needs.
@@ -506,7 +508,7 @@ function NowPlaying() {
           <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
         ))}
         {/* The lines turn from the mini-player's colours to the page's as they fly. */}
-        <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={appColors}
+        <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={chromeColors}
           full={fullLines} compact={compactLines} detail={detail} width={width} cover={coverPath} />
         <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize, backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}>
           {artworkImage
