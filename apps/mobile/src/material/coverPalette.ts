@@ -348,48 +348,7 @@ function fromOklab([L, A, B]: readonly [number, number, number]): [number, numbe
   }) as [number, number, number];
 }
 
-/** OKLCh hues (radians) where a dark page turns olive or khaki: a blend avoids crossing them. */
-const muddyHues = [95 * Math.PI / 180, 175 * Math.PI / 180] as const;
-
-/** How much of the way round from `from` by `delta` (radians) lies in `muddyHues`. */
-function muddyCrossing(from: number, delta: number): number {
-  let crossed = 0;
-  for (let step = 1; step <= 24; step++) {
-    let hue = (from + delta * step / 24) % (2 * Math.PI);
-    if (hue < 0) hue += 2 * Math.PI;
-    if (hue > muddyHues[0] && hue < muddyHues[1]) crossed += 1;
-  }
-  return crossed;
-}
-
-/**
- * Which way round the hue wheel (radians, signed) to go from `a` to `b`, so opposite colours meet
- * in the colours between them, never in the grey or brown a straight blend crosses: the shorter
- * way, unless it runs through olive and khaki and the longer one avoids them altogether (navy to
- * orange passes through violet and red, as a sunset and iOS's mesh do, not through teal and
- * green; copper to green has no clean way, and the long one would be a rainbow). Chosen once per
- * pair of colours: chosen per pixel, it could flip partway down the page and leave an edge.
- */
-function hueWay(a: readonly [number, number, number], b: readonly [number, number, number]): number | null {
-  const ha = Math.atan2(a[2], a[1]);
-  let dh = Math.atan2(b[2], b[1]) - ha;
-  if (dh > Math.PI) dh -= 2 * Math.PI;
-  if (dh < -Math.PI) dh += 2 * Math.PI;
-  const other = dh > 0 ? dh - 2 * Math.PI : dh + 2 * Math.PI;
-  if (muddyCrossing(ha, dh) === 0) return dh;
-  // The long way round, if it is clean and not a rainbow; otherwise straight across, a darker seam between the two.
-  return muddyCrossing(ha, other) === 0 && Math.abs(other) <= Math.PI * 1.1 ? other : null;
-}
-
-/** `t` of the way from `a` to `b` in OKLCh, `way` round the hue wheel (`hueWay`), or straight across in OKLab without one. */
-function blendLch(a: readonly [number, number, number], b: readonly [number, number, number], t: number, way: number | null): [number, number, number] {
-  if (way === null) return blendLab(a, b, t);
-  const ca = Math.hypot(a[1], a[2]), cb = Math.hypot(b[1], b[2]);
-  const c = ca + (cb - ca) * t, h = Math.atan2(a[2], a[1]) + way * t;
-  return [a[0] + (b[0] - a[0]) * t, c * Math.cos(h), c * Math.sin(h)];
-}
-
-/** `t` of the way from `a` to `b` in OKLab: for two shades of one colour. */
+/** `t` of the way from `a` to `b` in OKLab: two shades of one colour stay that colour on the way. */
 function blendLab(a: readonly [number, number, number], b: readonly [number, number, number], t: number): [number, number, number] {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
@@ -400,65 +359,68 @@ function hexOf([r, g, b]: readonly number[]): string {
 }
 
 /**
- * Dark pages carry the cover's colour across the whole page, as iOS's do, rather than a quiet
- * ground with glows (which read slate and muddy brown at dark tones): two or three of the
- * cover's own colours as bands down the page, a little aslant, at a chroma well above what the
- * ThumbHash's blur leaves them, each at a tone the page's text (4.5:1) and controls (3:1) read on.
- */
-const darkStops = { tone: 32, bottomTone: 24, lift: 2.2, floor: 38, cap: 64, crownTone: 40 } as const;
-
-/**
- * Mustard and olive turn khaki and brown at a dark page's tones, whatever their chroma: a dark
- * page takes such a colour as its warmer neighbour (amber, nearer orange) or its cooler one
- * (green), whichever it is closer to (HCT hue).
+ * Mustard, olive and lime turn khaki and brown at a dark page's tones, whatever their chroma: a
+ * dark page takes such a colour as its warmer neighbour (amber, nearer orange) or its cooler one
+ * (green), whichever it is closer to (HCT hue). Lime is Concrete Gospel's: dark, it is a green.
  */
 export function clearOfOlive(hue: number): number {
-  if (hue < 60 || hue > 105) return hue;
-  return hue < 84 ? 50 : 122;
+  if (hue < 60 || hue > 128) return hue;
+  return hue < 84 ? 50 : 138;
 }
 
+/**
+ * A dark page is one hue: the cover's dominant one, in shades. Material keeps dark surfaces at
+ * low tones with the colour carried by the accents, so the page is a deep, quiet tint of the
+ * cover (chroma `base`, at most `cap`) from `top` down to `bottom`, lit by two soft glows of the
+ * same hue a few tones up and a little more colourful: one beside the header at the end edge, one
+ * at the start edge further down, as iOS's mesh has them. Only tone and a little chroma change
+ * across the page; a cover's other colours (Pale Fruit's peach, Concrete Gospel's night, Night
+ * Drive's sun) stay in the cover, where they read as art rather than as a second page colour.
+ */
+export const darkMeshTones = {
+  top: 20, bottom: 12, crown: 28, start: 23,
+  /** The page's chroma: the cover's, lifted from the ThumbHash's blur, between `floor` and `cap`. */
+  lift: 1.3, floor: 14, cap: 22,
+  /** The glows' chroma over the page's, and their own cap. */
+  glowLift: 1.35, glowCap: 30,
+} as const;
+
+/** Where the dark page's glows sit (0 to 1 across and down) and how far they reach, and how strong they are. */
+const darkGlows = { crown: [1.0, 0.18, 0.5, 0.85], start: [0, 0.58, 0.5, 0.75] } as const;
+
 function darkMesh(swatches: readonly Swatch[], fallback: Pick<Swatch, 'hue' | 'chroma'>, readable: (color: string) => boolean): PageMesh {
-  // Any of the cover's colours that cover enough of it, whatever their hue: blended round the
-  // hue wheel, opposite colours meet in the colours between them rather than in mud.
-  const accents = accentSwatches(swatches).filter((swatch, index) => index === 0 || dominance(swatch) >= glowDominance);
-  const first = accents[0] ?? fallback;
-  // A ThumbHash greys a cover's colours (Sleep Cycles' royal blue comes out navy at chroma 27):
-  // a colour gets most of it back. One that is barely coloured (a sepia map), or a black whose
-  // tint is a few points of chroma (Concrete Gospel's night sky), stays quiet.
-  const colourful = (swatch: Pick<Swatch, 'chroma'> & { tone?: number }) => swatch.chroma >= 16 && (swatch.tone ?? 50) >= 10;
-  const vivid = (swatch: Pick<Swatch, 'hue' | 'chroma'> & { tone?: number }) => ({
-    hue: clearOfOlive(swatch.hue),
-    chroma: Math.min(darkStops.cap, colourful(swatch) ? Math.max(swatch.chroma * darkStops.lift, darkStops.floor) : swatch.chroma * 1.6),
-  });
-  const one = vivid(first);
-  // With one colour, its neighbours on the wheel shade the page, so it still has depth.
-  const second = accents[1] ? vivid(accents[1]) : { hue: (first.hue + 340) % 360, chroma: one.chroma };
-  const third = accents[2] ? vivid(accents[2]) : { hue: (first.hue + 14) % 360, chroma: one.chroma * 0.9 };
-  const top = pageColor(one, darkStops.tone, true, readable, 1, darkStops.cap);
-  const middle = pageColor(second, darkStops.tone, true, readable, 1, darkStops.cap);
-  const bottom = pageColor(third, darkStops.bottomTone, true, readable, 1, darkStops.cap);
-  const crown = pageColor(one, darkStops.crownTone, true, readable, 1, darkStops.cap);
+  const first = accentSwatches(swatches)[0] ?? fallback;
+  // A colourful cover's page takes a deep tint of it; one that is barely coloured (a sepia map) or
+  // a black whose tint is a few points of chroma stays near-neutral, as its cover is (and keeps
+  // its own hue: a near-grey is never the khaki an olive at full chroma turns).
+  const colourful = first.chroma >= 16 && ((first as Partial<Swatch>).tone ?? 50) >= 10;
+  const hue = colourful ? clearOfOlive(first.hue) : first.hue;
+  const chroma = colourful
+    ? Math.min(darkMeshTones.cap, Math.max(first.chroma * darkMeshTones.lift, darkMeshTones.floor))
+    : Math.min(darkMeshTones.cap, first.chroma * darkMeshTones.lift);
+  const glowChroma = Math.min(darkMeshTones.glowCap, chroma * darkMeshTones.glowLift);
+  const shade = (tone: number, c: number, cap: number) => pageColor({ hue, chroma: c }, tone, true, readable, 1, cap);
+  const top = shade(darkMeshTones.top, chroma, darkMeshTones.cap);
+  const bottom = shade(darkMeshTones.bottom, chroma * 0.8, darkMeshTones.cap);
+  const crown = shade(darkMeshTones.crown, glowChroma, darkMeshTones.glowCap);
+  const start = shade(darkMeshTones.start, glowChroma, darkMeshTones.glowCap);
   const ground = pageColor(first, meshTones.dark.top, true, readable, 1, meshTones.dark.baseChroma);
-  const [lTop, lMiddle, lBottom, lCrown] = [top, middle, bottom, crown].map(oklab) as [number, number, number][];
-  const down = hueWay(lTop, lMiddle), on = hueWay(lMiddle, lBottom);
+  const [lTop, lBottom, lCrown, lStart] = [top, bottom, crown, start].map(oklab) as [number, number, number][];
   const { w, h } = meshSize;
   const rgba = new Uint8Array(w * h * 4);
-  const aspect = h / w;
+  const aspect = h / w / 2.1;
+  const glow = (u: number, v: number, [cu, cv, radius, weight]: readonly number[]) =>
+    Math.exp(-((u - cu!) ** 2 + ((v - cv!) * aspect * 2.1) ** 2) / (2 * radius! ** 2)) * weight!;
   for (let y = 0; y < h; y++) {
     const v = y / (h - 1);
+    // The glows stay clear of the very top, where the app bar fills with the top colour.
+    const below = smoothstep(0.03, 0.14, v);
+    const base = blendLab(lTop, lBottom, smoothstep(0.12, 1, v));
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
-      // A light on the cover's colour beside the header, at the end edge, as iOS's mesh has: the
-      // top colour itself is lit there, so it is one colour in two shades.
-      const crownWeight = Math.exp(-((u - 1) ** 2 + ((v - 0.16) * aspect * 0.5) ** 2) / (2 * 0.42 ** 2)) * 0.7 * smoothstep(0.02, 0.12, v);
-      const lit = blendLab(lTop, lCrown, crownWeight);
-      // Aslant, lower at the start edge, so the bands read as a mesh rather than stripes; the
-      // very top stays the top colour, where the bar fills with it.
-      const t = v + (0.5 - u) * 0.16 * smoothstep(0.02, 0.2, v);
-      const color = t < 0.48
-        ? blendLch(lit, lMiddle, smoothstep(0.1, 0.48, t), down)
-        : blendLch(lMiddle, lBottom, smoothstep(0.48, 0.95, t), on);
-      // Between two readable colours a blend can come out a shade too light: darken it until the text reads.
+      let color = blendLab(base, lCrown, glow(u, v, darkGlows.crown) * below);
+      color = blendLab(color, lStart, glow(u, v, darkGlows.start) * below);
+      // Every colour on the way is readable already; a rounding step can still come out a shade light.
       let rgb = fromOklab(color);
       for (let step = 0; step < 12 && !readable(hexOf(rgb)); step++) {
         color[0] *= 0.97;
@@ -468,5 +430,5 @@ function darkMesh(swatches: readonly Swatch[], fallback: Pick<Swatch, 'hue' | 'c
       rgba[at] = rgb[0]; rgba[at + 1] = rgb[1]; rgba[at + 2] = rgb[2]; rgba[at + 3] = 255;
     }
   }
-  return { top, start: middle, end: crown, bottom, ground, w, h, rgba };
+  return { top, start, end: crown, bottom, ground, w, h, rgba };
 }
