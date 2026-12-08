@@ -3,7 +3,7 @@ import {
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useFollowPending } from '@/api/follow-pending'
 import { useUserSettings } from '@/api/queries'
@@ -23,6 +23,7 @@ import { AUDIO_BLOCKED_MESSAGE } from './engine/errors'
 import type { BrowserEngine } from './engine/types'
 import { MediaSessionAdapter, mediaArtwork, type MediaSessionTrack } from './engine/media-session'
 import { Listening, type Audible } from './listening'
+import { markPlayedOptimistically } from './played'
 import {
   JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type JamInvite, type PlayerControls, type PlayerState,
   type QueueItem,
@@ -160,6 +161,7 @@ function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSee
  */
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const api = useApi()
+  const queryClient = useQueryClient()
   const { socket } = useRealtime()
   const pageEngine = useEngine()
   const tab = use(claimTabDevice())
@@ -294,7 +296,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   })
 
   const controls = useMemo<PlayerControls>(() => {
-    const dispatch = (command: SessionCommand) => client.dispatch(command)
+    const dispatch = (command: SessionCommand) => {
+      const id = client.dispatch(command)
+      if (id && (command.type === 'playTracks' || command.type === 'continueFrom')) markPlayedOptimistically(queryClient, command.context)
+      return id
+    }
     const latest = () => client.getSnapshot()
     const shown = (entries: readonly QueueEntry[]) => entries.filter(entry => store.get(entry.trackId, entry.albumId))
     const playable = (track: TrackSummary) => navigator.onLine
@@ -510,7 +516,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, queryClient])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket!)
