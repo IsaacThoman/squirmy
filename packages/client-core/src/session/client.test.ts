@@ -1488,6 +1488,31 @@ describe('SessionClient engine', () => {
     expect(client.save().pending).toEqual([])
   })
 
+  it('comes back paused where the server stopped its clock when relaunched within the grace period', async () => {
+    const first = await playingHere(3)
+    await vi.advanceTimersByTimeAsync(10_000)
+    const saved = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
+    // Killed 5 s after its last save. As the server does in the grace period, the clock
+    // stops where the device went away, then runs on again when the device says hello.
+    await vi.advanceTimersByTimeAsync(5_000)
+    first.transport.disconnect()
+    first.client.dispose()
+    const entryId = first.server.session.current!.id
+    first.server.apply({ type: 'syncPosition', entryId, positionMs: 15_000, stalled: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    first.server.apply({ type: 'syncPosition', entryId, positionMs: 15_000, stalled: false })
+    expect(first.server.session).toMatchObject({ playing: true, activeDeviceId: PHONE })
+
+    const { server, transport, client, engine, calls, settle } = setup({ restore: saved, connect: false, server: first.server })
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ playing: false, positionMs: 15_000, activeDeviceId: PHONE })
+    expect(client.getSnapshot().session).toMatchObject({ playing: false, positionMs: 15_000 })
+    expect(engine.getStatus()).toMatchObject({ entryId, state: 'paused' })
+    expect(calls('load').every(([, load]) => (load as { autoplay: boolean }).autoplay === false)).toBe(true)
+    expect(calls('play')).toEqual([])
+  })
+
   it('drops a saved command that is no longer valid, keeping the rest', async () => {
     const { client } = setup({ connect: false })
     client.dispatch({ type: 'enqueue', tracks: seeds(1), placement: 'last' })

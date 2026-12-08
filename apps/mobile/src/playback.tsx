@@ -68,8 +68,13 @@ type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueu
 /** Two failures this close together mean the server, not the file, is the problem. */
 const errorSkipWindowMs = 8000;
 const lockScreenArtSize = 600;
-/** The session is saved this long after it last changed, and when the app leaves the screen. */
-const saveDelayMs = 5000;
+/**
+ * The session is saved at most this long after a change, and when the app leaves the screen.
+ * Measured from the first change since the last save, not the latest: the client changes
+ * every second or so while it reconnects or plays, which would put a save off for good, and a
+ * force-stop then restores whatever played minutes before.
+ */
+const saveDelayMs = 2000;
 
 const idle: SessionClientSnapshot = (() => {
   const { state, queue } = splitSession(createInitialSession());
@@ -465,11 +470,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const saveSession = sessionSaver(account, client, tracks);
       const save = () => {
         clearTimeout(saveTimer);
+        saveTimer = undefined;
         saveSession();
       };
       const stopSaving = client.subscribe(() => {
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(save, saveDelayMs);
+        saveTimer ??= setTimeout(save, saveDelayMs);
       });
       const appState = AppState.addEventListener('change', status => {
         if (status !== 'active') save();

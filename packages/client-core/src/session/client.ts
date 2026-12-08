@@ -868,7 +868,11 @@ export class SessionClient {
     // One that last changed before the save, as when this device played on offline, does not.
     const later = reply.snapshot.version > (restored?.version ?? Infinity) && reply.snapshot.state.anchorAt > (restored?.savedAt ?? Infinity)
     if (restored && (moved || later)) {
-      this.pending = this.pending.filter(pending => !restored.commands.has(pending))
+      // Still the pause, though, when the server plays on here: a relaunch within its grace
+      // period restarts the clock where the device went away, while the audio stopped with
+      // the app. Music must not start by itself on a cold launch or a sign-in.
+      const stillPlayingHere = !moved && reply.snapshot.state.playing && reply.snapshot.state.activeDeviceId === this.device.id
+      this.pending = this.pending.filter(pending => !restored.commands.has(pending) || (stillPlayingHere && pending.command.type === 'pause'))
     }
     const active = reply.snapshot.state.activeDeviceId
     if (active !== null && active !== this.device.id) {
