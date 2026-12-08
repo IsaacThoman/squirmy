@@ -135,7 +135,7 @@ describe('mergeSearch', () => {
 
     it('lists the viewer\'s playlists whose name matches', () => {
       const playlist = (n: number, name: string): PlaylistSummary => ({
-        id: uuid(n), name, description: null, ownerId: uuid(0), ownerName: 'me', isPublic: false, trackCount: 3, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
+        id: uuid(n), name, description: null, ownerId: uuid(0), ownerName: 'me', isPublic: false, trackCount: 3, durationMs: 1, artworks: [], updatedAt: '2026-01-01T00:00:00.000Z',
       })
       const catalog = results({ artists: [artist(1)], ranked: [rank('artist', 1, 0.5)] })
       const merged = mergeSearch(null, catalog, fetcher, { playlists: { query: 'road', items: [playlist(40, 'Road Trip'), playlist(41, 'Gym'), playlist(42, 'Night Road')] } })

@@ -16,7 +16,7 @@ const track = (title: string, by: string, extra: Partial<TrackSummary> = {}): Tr
 });
 const playlist = (name: string): PlaylistSummary => ({
   id: `playlist-${name}`, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [],
-  updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
+  updatedAt: '2026-01-01T00:00:00.000Z',
 });
 const library = (parts: Partial<LocalLibrary>): LocalLibrary => ({ tracks: [], albums: [], artists: [], playlists: [], ...parts });
 const everything = () => true;

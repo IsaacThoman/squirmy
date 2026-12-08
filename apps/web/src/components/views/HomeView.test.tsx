@@ -148,6 +148,7 @@ describe('Home song rows', () => {
       generatedAt: '2026-11-28T05:00:00.000Z',
       seed: null,
       liked: false,
+      custom: false,
     }
     fake.api.catalog.home.mockResolvedValue({ sections: [{ ...mostPlayed, mix: homeMix }] })
     renderWithApp(<AppRoutes />, '/home/most-played', fake.services)

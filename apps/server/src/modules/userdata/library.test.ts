@@ -215,9 +215,6 @@ describe('library saves', () => {
     const album = await createAlbum({ title: 'Pinned Album' })
     const duplicate = await createAlbum({ title: 'Merged Album' })
     const playlist = body(await call(fan, { method: 'POST', url: '/playlists', payload: { name: 'Keep Mix' } }), PlaylistSummary, 201)
-    const smart = body(await call(fan, {
-      method: 'POST', url: '/playlists', payload: { name: 'Smart Mix', rules: { source: 'library', match: 'all', conditions: [], sort: 'recentlyAdded', limit: 50 } },
-    }), PlaylistSummary, 201)
 
     // Off by default: empty read, 404 on write.
     expect(body(await call(fan, { method: 'GET', url: '/me/cache-pins' }), CachePinsResponse)).toEqual({ albumIds: [], trackIds: [], playlistIds: [] })
@@ -230,7 +227,6 @@ describe('library saves', () => {
     body(await call(fan, { method: 'PUT', url: `/me/cache-pins/album/${duplicate.albumId}` }), Ok)
     body(await call(fan, { method: 'PUT', url: `/me/cache-pins/track/${album.tracks[0]!.recordingId}` }), Ok)
     body(await call(fan, { method: 'PUT', url: `/me/cache-pins/playlist/${playlist.id}` }), Ok)
-    expect(errorCode(await call(fan, { method: 'PUT', url: `/me/cache-pins/playlist/${smart.id}` }), 400)).toBe('smart_playlist_cannot_cache_pin')
     await drainJobs()
 
     // Pinning an album or track asks the provider for missing files for a requester.

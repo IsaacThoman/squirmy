@@ -12,7 +12,7 @@ import { queryKeys, type CachePinEntityType, type CachePinsResponse } from '@squ
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { cachePins } from '../../database/schema.js'
-import { badRequest, notFound } from '../../lib/errors.js'
+import { notFound } from '../../lib/errors.js'
 import { invalidate } from '../../realtime/index.js'
 import { evictWhenOver } from '../acquisition/evict.js'
 import { getAcquisitionPolicy } from '../acquisition/policy.js'
@@ -29,11 +29,10 @@ const storedPinType: Record<CachePinEntityType, 'album' | 'recording' | 'playlis
 
 async function resolvePinTarget(userId: string, type: CachePinEntityType, id: string): Promise<string> {
   if (type !== 'playlist') return resolveEntity(type, id)
-  const [row] = await db.execute<{ id: string; smart: boolean }>(sql`
-    select p.id, (p.rules is not null) as smart from playlists p
+  const [row] = await db.execute<{ id: string }>(sql`
+    select p.id from playlists p
     where p.id = ${id} and ${playlistVisibleTo(userId, 'p')}`)
   if (!row) throw notFound('No such playlist', 'playlist_not_found')
-  if (row.smart) throw badRequest('Smart playlists cannot be pinned in the cache', 'smart_playlist_cannot_cache_pin')
   return row.id
 }
 

@@ -81,8 +81,8 @@ export async function recordOpen(shareId: string) {
 
 /**
  * The songs of a shared item now, in order, as refs for `alignedTrackSummaries`: an album's
- * track list (of the edition its creator's page lists, `shownVersion`), a playlist's current songs (the page follows the playlist, it is not a copy;
- * a smart playlist's are what its rules find for its owner), or the one track.
+ * track list (of the edition its creator's page lists, `shownVersion`), a playlist's current
+ * songs (the page follows the playlist, it is not a copy), or the one track.
  */
 export async function shareTracks(share: ShareRow): Promise<(TrackRef & { disc: number | null; position: number | null })[]> {
   if (share.kind === 'album') {

@@ -33,7 +33,7 @@ const copy = {
   adaptiveQuality: 'Lowers quality while playback keeps buffering',
   serverMusic: { label: 'Include all server music', supporting: 'Adds every album on this server to your library' },
   libraryFooter: 'Your library is what you heart and what you upload. Everything on this server is on Home either way.',
-  ratings: 'Rate songs from 1 to 5 stars, for smart playlists',
+  ratings: 'Rate songs from 1 to 5 stars in their menus',
   explicit: 'Off grays out explicit songs and plays clean versions',
   explicitRestricted: 'Turned off for your account by an admin',
   shareActivity: 'Others on this server see what you play',

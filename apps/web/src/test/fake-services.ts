@@ -4,12 +4,13 @@ import {
   DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
   type AcquireResponse, type AcquisitionPolicy, type AlbumAcquirableFormats, type AlbumPage, type AlbumSummary, type CommandEnvelope, type DeviceInfo, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PairingDeviceKind, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
+  type CreateCustomMixRequest, type CustomMixConfig, type CustomMixRunList, type MixDetail, type MixPage, type MixPreview, type MixSnapshotRequest, type MixSummary, type UpdateCustomMixRequest,
   type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
 import {
-  albumDetail, allTracks, artistDetail, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
+  albumDetail, allTracks, artistDetail, customMix, genres, home, libraryAlbums, mixDetail, libraryArtists, libraryTracks, likedTracks, lyricsFor, playlistDetail, playlistSummaries,
   searchFixtures, searchPage, similarMixDetail, wantlist,
 } from '@/fixtures/catalog'
 import { accountSecurity, appPasswords, authSessions, currentUser, historyImport, jobs, publicShare, serverSettings, shareLinks, userSettings, users } from '@/fixtures/server'
@@ -366,7 +367,6 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       playlists: vi.fn(async () => list(playlistSummaries.map(playlist => ({ ...playlist, ownerId: currentUser.id })))),
       playlist: vi.fn(async (id: string) => ({ ...found(playlistDetail(id)), ownerId: currentUser.id })),
       createPlaylist: vi.fn(async ({ name }: { name: string }): Promise<PlaylistSummary> => ({ ...playlistSummaries[0], id: '00000000-0000-4000-8400-0000000000ff', name, trackCount: 0 })),
-      previewSmartPlaylist: vi.fn(async () => ({ trackCount: 12, durationMs: 45 * 60_000 })),
       rate: vi.fn(async () => ok),
       wants: vi.fn(async () => list(wants)),
       want: vi.fn(async () => ok),
@@ -427,6 +427,20 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       trackPlayback: vi.fn(async () => ({ url: '/api/v1/share/stream?key=k', expiresAt: '2026-11-27T21:00:00.000Z', mime: 'audio/mpeg', preview: true, durationMs: 30_000 })),
     },
     radio: {
+      // The user has no custom mixes unless a test gives some.
+      mixes: vi.fn(async (): Promise<MixPage> => list<MixSummary>([])),
+      createMix: vi.fn(async (request: CreateCustomMixRequest): Promise<MixDetail> => ({
+        ...customMix, id: '00000000-0000-4000-8600-0000000000ff', name: request.name, description: request.description ?? '', config: request.config, schedule: request.schedule,
+      })),
+      previewMix: vi.fn(async (_config: CustomMixConfig, _options?: { signal?: AbortSignal }): Promise<MixPreview> => ({
+        trackCount: customMix.tracks.length, durationMs: customMix.durationMs, tracks: customMix.tracks,
+      })),
+      updateMix: vi.fn(async (id: string, request: UpdateCustomMixRequest): Promise<MixDetail> => ({ ...found(mixDetail(id)), ...request, description: request.description ?? '' } as MixDetail)),
+      deleteMix: vi.fn(async () => ok),
+      refreshMix: vi.fn(async (id: string): Promise<MixDetail> => ({ ...found(mixDetail(id)), generatedAt: new Date().toISOString(), lastRunError: null })),
+      snapshotMix: vi.fn(async (_id: string, request: MixSnapshotRequest = {}): Promise<PlaylistSummary> => ({ ...playlistSummaries[0], id: '00000000-0000-4000-8400-0000000000fe', name: request.name ?? customMix.name })),
+      mixRuns: vi.fn(async (): Promise<CustomMixRunList> => ({ items: [] })),
+      restoreMixRun: vi.fn(async (id: string): Promise<MixDetail> => found(mixDetail(id))),
       mix: vi.fn(async (id: string) => found(mixDetail(id))),
       trackMix: vi.fn(async (id: string) => found(similarMixDetail('track', id))),
       albumMix: vi.fn(async (id: string) => found(similarMixDetail('album', id))),

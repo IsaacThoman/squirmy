@@ -31,7 +31,7 @@ export function artist(name: string): SyncArtist {
 export function playlist(name: string, tracks: readonly TrackSummary[], extra: Partial<SyncPlaylist> = {}): SyncPlaylist {
   return {
     id: id(name), name: `Playlist ${name}`, description: null, ownerId: id('u1'), ownerName: 'bench', isPublic: false,
-    trackCount: tracks.length, durationMs: tracks.length * 4000, artworks: [], updatedAt: '2026-11-30T10:00:00.000Z', smart: false, rules: null,
+    trackCount: tracks.length, durationMs: tracks.length * 4000, artworks: [], updatedAt: '2026-11-30T10:00:00.000Z',
     items: tracks.map((one, index) => ({ itemId: id(`i${name}${index}`), addedAt: '2026-11-30T10:00:00.000Z', key: syncTrackKey(one) })),
     ...extra,
   };
@@ -40,7 +40,7 @@ export function playlist(name: string, tracks: readonly TrackSummary[], extra: P
 export function mix(name: string, tracks: readonly TrackSummary[], extra: Partial<SyncMix> = {}): SyncMix {
   return {
     id: id(name), name: `Mix ${name}`, description: 'Mira Vale', artworks: [], trackCount: tracks.length,
-    durationMs: tracks.length * 4000, generatedAt: '2026-11-30T10:00:00.000Z', seed: null, liked: true,
+    durationMs: tracks.length * 4000, generatedAt: '2026-11-30T10:00:00.000Z', seed: null, liked: true, custom: false,
     tracks: tracks.map(syncTrackKey),
     ...extra,
   };

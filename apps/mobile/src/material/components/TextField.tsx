@@ -35,7 +35,7 @@ const easing = Easing.bezier(...motion.easing.emphasized as unknown as [number, 
 
 /**
  * Material 3's filled text field, the app's one field style (sign-in, naming a playlist,
- * settings, the smart playlist editor), in React Native so it lays out, scrolls and autofills
+ * settings, the custom mix editor), in React Native so it lays out, scrolls and autofills
  * like any other input (Android's autofill hints come from `autoComplete`): 56 dp on
  * `surfaceContainerHighest` with 4 dp top corners and an indicator line, the label moving from
  * the field to its top on a short emphasized tween (UI thread), the indicator thickening to 2 dp

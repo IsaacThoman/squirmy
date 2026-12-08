@@ -356,6 +356,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     tapFeedback();
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
   };
+  const newMix = () => {
+    tapFeedback();
+    onOpen({ pathname: '/custom-mix' });
+  };
 
   // Where a pushed page's Back is in the tab bar's row, its search button goes there too, past the tabs.
   const searchInTabBar = onBack !== undefined && floatingNav.inTabBar;
@@ -376,7 +380,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
     {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
     {mixScope && !query && active.data && empty
-      && <EmptyState icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />}
+      && <EmptyState icon="waveform" title="No mixes yet"
+        description="Make a mix that refreshes on its own, or heart one from Home or Similar songs to keep it here."
+        action={!offline && !server ? { title: 'New mix', onPress: newMix } : undefined} />}
     {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
       && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
         description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
@@ -431,6 +437,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           <View style={styles.libraryActions}>
             {/* Where playlists are listed, beside the view (as on iOS), labelled: a FAB here covered the grid's covers and rows' buttons. */}
             {newPlaylistShown && (category === 'Library' || playlistScope) && <BrowseButton label="New playlist" title="New playlist" icon="plus" tonal onPress={newPlaylist} />}
+            {newPlaylistShown && mixScope && !empty && <BrowseButton label="New mix" title="New mix" icon="plus" tonal onPress={newMix} />}
             {/* Nothing to arrange in an empty list of mixes. */}
             {!(mixScope && empty) && viewControl}
           </View>
@@ -452,7 +459,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         <View style={styles.sortRow}>
           {sortControl}
           <View style={styles.libraryActions}>
-            {newPlaylistShown && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
+            {newPlaylistShown && (mixScope ? <BrowseButton label="New mix" icon="plus" onPress={newMix} />
+              : <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />)}
             {viewControl}
           </View>
         </View>

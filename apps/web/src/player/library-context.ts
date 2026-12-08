@@ -1,4 +1,4 @@
-import type { AlbumSummary, CachePinEntityType, LikeEntityType, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
+import type { AlbumSummary, CachePinEntityType, CreateCustomMixRequest, LikeEntityType, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { ShareTarget } from '@/components/share/ShareDialog'
 
@@ -34,9 +34,9 @@ export type LibraryActions = {
   setSaved: (target: LibraryTarget, saved: boolean) => Promise<void>
   /** As `setSaved`, for the Wantlist: shows at once, goes back and says so where it was made when refused. */
   setWanted: (target: WantTarget, wanted: boolean) => Promise<void>
-  /** The user's own playlists of songs, newest change first: the ones tracks can be added to. Smart playlists are not. */
+  /** The playlists tracks can be added to: the user's own and those they collaborate on, newest change first. */
   playlists: PlaylistSummary[]
-  /** All of the user's own playlists, smart ones too: what a search of their playlists matches. */
+  /** All of the user's own playlists: what a search of their playlists matches. */
   ownPlaylists: PlaylistSummary[]
   /**
    * Adds the songs, asking first about those the playlist has already. Resolves true once they
@@ -54,9 +54,16 @@ export type LibraryActions = {
   canDownloadFiles: boolean
   /** Downloads the original audio file of `track` to disk. */
   downloadTrackFile: (track: TrackSummary) => Promise<void>
-  /** Opens the new smart playlist dialog; the playlist opens once made. */
-  newSmartPlaylist: () => void
-  /** The user turned on star ratings (`showRatings`): songs' menus offer them, and smart playlists can use them. */
+  /**
+   * Opens the mix builder for a new custom mix; the mix opens once made. Without `initial` it
+   * starts at the templates; with it (Customize as mix), at the recipe it holds.
+   */
+  newMix: (initial?: CreateCustomMixRequest) => void
+  /** Opens the mix builder on a custom mix's recipe. A summary without its recipe is loaded first. */
+  editMix: (mix: MixSummary) => Promise<void>
+  /** Asks before deleting a custom mix; its page, if open, goes back to the Library's mixes. */
+  deleteMix: (mix: Pick<MixSummary, 'id' | 'name'>) => void
+  /** The user turned on star ratings (`showRatings`): songs' menus offer them, and custom mixes can filter by them. */
   showRatings: boolean
   /** Sets the user's 1 to 5 stars for a song, 0 to remove them. Shows at once, goes back if the server refuses. */
   setRating: (track: TrackSummary, rating: number) => Promise<void>

@@ -111,7 +111,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
-- [x] Smart playlists: rules evaluated live on the server, rule editors on the web and iOS, read-only in Subsonic and on Apple TV ([web.md](./use/web.md#smart-playlists))
+- [x] Custom mixes: multi-source recipes (Discover, Library, New releases, Trending, Listening history, Seeds, New on this server), filters and sonic bounds, repeat cooldowns, scheduled refreshes, taste exclusion, past-run restore and snapshot to playlist across web, iOS, Android and Apple TV ([web.md](./use/web.md#custom-mixes))
 - [x] Collaborative playlists with edit or add-only access, personal folders, custom artwork, file import and export, and duplicate removal ([web.md](./use/web.md#organizing-and-sharing-playlists), [ios.md](./use/ios.md#using-it), [subsonic.md](./server/subsonic.md#how-it-maps-onto-squirmy))
 - [x] Documentation site ([docs/](./index.md), built with VitePress)
 - [x] Docker health check on `/ready`, and the image reports its source version

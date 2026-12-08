@@ -14,8 +14,11 @@ import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
   isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
-  useLikedMixes, useLikedTracks, useMix, usePlaylist, usePlaylists, useSimilarMix, useWants,
+  useCustomMixes, useCustomMixMutations, useLikedMixes, useLikedTracks, useMix, useMixRefreshing, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
+import { errorMessage } from '@/api/errors'
+import { MixRunsDialog } from '@/components/views/MixRunsDialog'
+import { recipeFromMix } from '@/lib/mix-recipe'
 import { useApi } from '@/api/services'
 import { useMergedSearch, useSearchPages } from '@/api/use-search'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
@@ -24,7 +27,6 @@ import {
   CollaboratorsDialog, DedupePlaylistDialog, ExportPlaylistDialog, LibraryPlaylistFolders, MovePlaylistDialog, PlaylistCoverDialog,
 } from '@/components/layout/PlaylistTools'
 import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
-import { SmartPlaylistDialog } from '@/components/layout/SmartPlaylistDialog'
 import { CollectionSkeleton } from '@/components/music/Skeletons'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
@@ -151,30 +153,71 @@ export function SimilarMixPage({ type }: { type: MixSeed['type'] }) {
 }
 
 function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
+  return (
+    <Loaded query={query} skeleton={<CollectionSkeleton />}>
+      {mix => <MixPageView key={mix.id} mix={mix} />}
+    </Loaded>
+  )
+}
+
+/**
+ * A mix's page. One made for the user is saved with the heart, and can be made into a custom
+ * mix; a custom mix is refreshed, edited, kept as a playlist or deleted from here.
+ */
+function MixPageView({ mix }: { mix: MixDetail }) {
   const controls = usePlayerControls()
   const library = useLibrary()
   const viewer = useViewer()
+  const mixes = useCustomMixMutations()
+  const refreshing = useMixRefreshing(mix.id)
+  const [refreshFailure, setRefreshFailure] = useState<string>()
+  const [runsOpen, setRunsOpen] = useState(false)
+  const playable = mix.tracks.filter(track => isPlayable(track, viewer))
+  const toggleSaved = () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
+  // Said above the songs rather than anywhere else, until the next try.
+  const refresh = () => {
+    setRefreshFailure(undefined)
+    return mixes.refresh.mutateAsync(mix).catch((error: unknown) => {
+      setRefreshFailure(errorMessage(error))
+      throw error
+    })
+  }
+  const edit = () => library.editMix(mix)
   return (
-    <Loaded query={query} skeleton={<CollectionSkeleton />}>
-      {mix => {
-        const playable = mix.tracks.filter(track => isPlayable(track, viewer))
-        const toggleSaved = () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
-        return (
-          <MixView
-            key={mix.id}
-            mix={mix}
-            onToggleSaved={toggleSaved}
-            menu={mixMenuEntries({
-              onEnqueue: placement => controls.enqueue(playable, placement),
-              playlists: library.playlists,
-              onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
-              liked: mix.liked,
-              onToggleSaved: toggleSaved,
-            })}
-          />
-        )
-      }}
-    </Loaded>
+    <>
+      <MixView
+        mix={mix}
+        onToggleSaved={toggleSaved}
+        custom={mix.custom ? { refreshing, refreshFailure, onRefresh: () => void refresh().catch(() => {}), onEdit: () => void edit() } : undefined}
+        menu={mixMenuEntries({
+          onEnqueue: placement => controls.enqueue(playable, placement),
+          playlists: library.playlists,
+          onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
+          liked: mix.liked,
+          onToggleSaved: toggleSaved,
+          onCustomize: () => library.newMix(recipeFromMix(mix)),
+          custom: mix.custom
+            ? {
+                onRefresh: refresh,
+                onEdit: async () => {
+                  await edit()
+                  return false
+                },
+                onSnapshot: () => mixes.snapshot.mutateAsync({ mix }),
+                onRuns: () => setRunsOpen(true),
+                onDelete: () => library.deleteMix(mix),
+              }
+            : undefined,
+        })}
+      />
+      {mix.custom && (
+        <MixRunsDialog
+          mix={runsOpen ? mix : null}
+          onOpenChange={setRunsOpen}
+          onRestore={run => mixes.restore.mutateAsync({ mix, runId: run.id })}
+        />
+      )}
+    </>
   )
 }
 
@@ -206,6 +249,7 @@ export function HomeSongsPage() {
                 onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
                 liked: mix.liked,
                 onToggleSaved: toggleSaved,
+                onCustomize: () => library.newMix(recipeFromMix(mix)),
               })}
             />
           )
@@ -308,7 +352,6 @@ export function PlaylistPage() {
 
 function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; onDeleting: (deleting: boolean) => void }) {
   const api = useApi()
-  const library = useLibrary()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const user = useCurrentUser()
@@ -320,10 +363,8 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
 
   const update = useMutation({
     mutationFn: (patch: Parameters<typeof api.userdata.updatePlaylist>[1]) => api.userdata.updatePlaylist(playlist.id, patch),
-    onSuccess: (summary, patch) => {
+    onSuccess: summary => {
       queryClient.setQueryData<PlaylistDetail>(key, detail => detail && { ...detail, ...summary })
-      // New rules find other songs.
-      if (patch.rules) void queryClient.invalidateQueries({ queryKey: key })
       return queryClient.invalidateQueries({ queryKey: queryKeys.playlists(), exact: true })
     },
   })
@@ -368,13 +409,13 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
   const extraMenu: MenuEntry[] = []
   if (playlist.customCover !== undefined) {
     if (owned) {
-      if (!playlist.smart) extraMenu.push({ label: 'Collaborators…', icon: <Users />, onSelect: () => setDialog('collaborators') })
+      extraMenu.push({ label: 'Collaborators…', icon: <Users />, onSelect: () => setDialog('collaborators') })
       extraMenu.push(
         { label: 'Change cover…', icon: <Image />, onSelect: () => setDialog('cover') },
         { label: 'Move to folder…', icon: <Folder />, onSelect: () => setDialog('folder') },
       )
     }
-    if (!playlist.smart && playlist.items.length > 1 && (owned || playlist.collaboratorRole === 'edit')) {
+    if (playlist.items.length > 1 && (owned || playlist.collaboratorRole === 'edit')) {
       extraMenu.push({ label: 'Remove duplicates…', icon: <Layers />, onSelect: () => setDialog('dedupe') })
     }
     extraMenu.push({ label: 'Export playlist…', icon: <Download />, onSelect: () => setDialog('export') })
@@ -421,9 +462,7 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
       {dialog === 'folder' && <MovePlaylistDialog playlist={playlist} onClose={() => setDialog(null)} />}
       {dialog === 'dedupe' && <DedupePlaylistDialog id={playlist.id} onClose={() => setDialog(null)} />}
       {dialog === 'export' && <ExportPlaylistDialog id={playlist.id} onClose={() => setDialog(null)} />}
-      {playlist.rules
-        ? <SmartPlaylistDialog open={dialog === 'edit'} onOpenChange={open => setDialog(open ? 'edit' : null)} playlist={{ ...playlist, rules: playlist.rules }} showRatings={library.showRatings} onSubmit={request => update.mutateAsync(request)} />
-        : <PlaylistDialog open={dialog === 'edit'} onOpenChange={open => setDialog(open ? 'edit' : null)} playlist={playlist} onSubmit={request => update.mutateAsync(request)} />}
+      <PlaylistDialog open={dialog === 'edit'} onOpenChange={open => setDialog(open ? 'edit' : null)} playlist={playlist} onSubmit={request => update.mutateAsync(request)} />
       <ConfirmDialog
         open={dialog === 'delete'}
         onOpenChange={open => setDialog(open ? 'delete' : null)}
@@ -670,8 +709,21 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const songs = useLibraryList('tracks', { sort, genre }, filter === 'songs')
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
-  const mixList = useLikedMixes(filter === 'mixes' || (filter === 'all' && searchesServer(query)))
-  const savedMixes = mixList.data?.items
+  const wantsMixes = filter === 'mixes' || (filter === 'all' && searchesServer(query))
+  const likedMixList = useLikedMixes(wantsMixes)
+  const customMixList = useCustomMixes(wantsMixes)
+  // The user's own mixes first, then those saved from Home or Similar songs; a mix in both shows once.
+  const savedMixes = useMemo(() => {
+    if (!likedMixList.data || !customMixList.data) return undefined
+    const own = customMixList.data.items
+    const ids = new Set(own.map(mix => mix.id))
+    return [...own, ...likedMixList.data.items.filter(mix => !ids.has(mix.id))]
+  }, [likedMixList.data, customMixList.data])
+  const mixList = likedMixList.error ? likedMixList : customMixList
+  const retryMixes = () => {
+    if (likedMixList.error) void likedMixList.refetch()
+    if (customMixList.error) void customMixList.refetch()
+  }
   // Without the playlists, Liked Songs and the albums still show; the page says the rest failed.
   // Under All the server lists them, so only a search of All (which lists them here) needs them.
   const playlistsFailed = showsPlaylists && (filter === 'playlists' || searchesServer(query)) && !playlists && Boolean(playlistList.error)
@@ -685,7 +737,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
   const matched = searching ? found.data : undefined
   const listed = filter === 'all' ? all : filter === 'artists' ? artists : filter === 'songs' ? songs : filter === 'albums' ? albums : null
-  const mixesFailed = filter === 'mixes' && !savedMixes && Boolean(mixList.error)
+  const mixesFailed = filter === 'mixes' && !savedMixes && Boolean(likedMixList.error || customMixList.error)
   // The list's first answer failed. The page stays: the chips, and under All the playlists, are still usable.
   const listFailed = Boolean(listed?.error && !listed.data) || mixesFailed
   const albumsFailed = showsAlbums && listFailed
@@ -793,7 +845,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       songMatches={filter === 'all' ? matched?.tracks : undefined}
       playlistsFailure={playlistsFailed ? { error: playlistList.error, onRetry: () => void playlistList.refetch() } : undefined}
       listFailure={listFailed ? (mixesFailed
-        ? { error: mixList.error, retrying: mixList.isFetching, onRetry: () => void mixList.refetch() }
+        ? { error: mixList.error, retrying: likedMixList.isFetching || customMixList.isFetching, onRetry: retryMixes }
         : { error: listed!.error, retrying: listed!.isFetching, onRetry: () => void listed!.refetch() }) : undefined}
       searchFailure={searchFailed ?{ error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
@@ -810,7 +862,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       onPlayLiked={() => void playLoaded(liked, 5000, list => controls.playTracks(list, 0, likedContext, { collection: true }))}
       onPlaySong={index => void playSong(index)}
       onNewPlaylist={() => library.newPlaylist()}
-      onNewSmartPlaylist={() => library.newSmartPlaylist()}
+      onNewMix={() => library.newMix()}
       onPin={pinItem}
     />
   )
@@ -920,7 +972,7 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
       onPlayLiked={() => {}}
       onPlaySong={index => void playSong(index)}
       onNewPlaylist={() => {}}
-      onNewSmartPlaylist={() => {}}
+      onNewMix={() => {}}
     />
   )
 }

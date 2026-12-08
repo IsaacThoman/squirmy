@@ -4,15 +4,12 @@
  *
  * `playlist_items.position` is dense and 0-based. Every change to the items locks the
  * playlist row first, so concurrent adds, moves and removals serialize.
- *
- * A smart playlist has rules instead of items (`smart.ts`): its songs, counts and covers are
- * found for its owner on every read, and its items cannot be changed.
  */
 import {
   PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, queryKeys,
-  type Artwork, type CreatePlaylistRequest, type PageQuery, type PlaylistDetail, type PlaylistPage, type PlaylistSummary, type SmartPlaylistPreview,
+  type Artwork, type CreatePlaylistRequest, type PageQuery, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type MovePlaylistItemRequest, type PlaylistCollaborator, type PlaylistCollaboratorRole, type PlaylistDedupeResult,
-  type PlaylistFolder, type PlaylistPerson, type SmartPlaylistRules, type UpdatePlaylistRequest,
+  type PlaylistFolder, type PlaylistPerson, type UpdatePlaylistRequest,
 } from '@squirmy/contracts'
 import { and, eq, sql } from 'drizzle-orm'
 import { db, type Transaction } from '../../database/client.js'
@@ -28,28 +25,24 @@ import { recordCollectionAdd } from '../sessions/collection-plays.js'
 import { storeImage } from '../artwork/index.js'
 import { editionFreeKey } from '../search/keys.js'
 import { playlistVisibleTo } from './playlist-access.js'
-import { dailySeed, smartTracks, type SmartTrackRow } from './smart.js'
 
 const playlistNotFound = () => notFound('No such playlist', 'playlist_not_found')
 /** Thrown by every path that would grow a playlist past `PLAYLIST_ITEM_LIMIT`. */
 export const playlistFull = () => conflict(`A playlist holds at most ${PLAYLIST_ITEM_LIMIT.toLocaleString('en')} tracks`, 'playlist_full')
-/** Thrown by every path that would change the items of a smart playlist. */
-export const smartPlaylistItems = () => conflict('A smart playlist’s songs come from its rules', 'smart_playlist')
 
-type SummaryRow = Omit<PlaylistSummary, 'durationMs' | 'smart'> & { durationMs: number | string; rules: SmartPlaylistRules | null; cover: Artwork | null }
+type SummaryRow = Omit<PlaylistSummary, 'durationMs'> & { durationMs: number | string; cover: Artwork | null }
 
 /**
  * Summaries of playlists in input order, leaving out ids that do not exist, and those the
- * viewer cannot read when `visibleTo` is given. A smart playlist's numbers and covers come
- * from its songs, evaluated here unless `evaluated` already holds them.
+ * viewer cannot read when `visibleTo` is given.
  */
-export async function playlistSummaries(ids: readonly string[], visibleTo?: string, evaluated: ReadonlyMap<string, SmartTrackRow[]> = new Map()): Promise<PlaylistSummary[]> {
+export async function playlistSummaries(ids: readonly string[], visibleTo?: string): Promise<PlaylistSummary[]> {
   if (ids.length === 0) return []
   const role = visibleTo ? sql`(select case when c.can_edit then 'edit' else 'add' end
     from playlist_collaborators c where c.playlist_id = p.id and c.user_id = ${visibleTo})` : sql`null`
   const rows = await db.execute<SummaryRow>(sql`
     select p.id, p.name, p.description, p.owner_id as "ownerId", coalesce(u.display_name, u.username) as "ownerName",
-      p.is_public as "isPublic", ${isoTime('p.updated_at')} as "updatedAt", p.rules,
+      p.is_public as "isPublic", ${isoTime('p.updated_at')} as "updatedAt",
       stats."trackCount", stats."durationMs", covers.artworks,
       ${visibleTo ? sql`case when p.owner_id = ${visibleTo} then p.folder_id end` : sql`null`} as "folderId",
       ${role} as "collaboratorRole",
@@ -82,45 +75,15 @@ export async function playlistSummaries(ids: readonly string[], visibleTo?: stri
     ) covers
     where p.id = any(${uuidArray([...new Set(ids)])})
       ${visibleTo ? sql`and ${playlistVisibleTo(visibleTo)}` : sql``}`)
-  const summaries = await Promise.all(rows.map(async ({ rules, cover, ...row }): Promise<PlaylistSummary> => {
-    if (!rules) return { ...row, durationMs: Number(row.durationMs), artworks: cover ? [cover] : row.artworks, smart: false }
-    const tracks = evaluated.get(row.id) ?? await smartTracks(row.ownerId, rules, dailySeed(row.id))
-    const stats = await smartStats(tracks)
-    return { ...row, ...stats, artworks: cover ? [cover] : stats.artworks, smart: true }
-  }))
-  const byId = new Map(summaries.map((summary) => [summary.id, summary]))
+  const byId = new Map(rows.map(({ cover, ...row }): [string, PlaylistSummary] => [
+    row.id,
+    { ...row, durationMs: Number(row.durationMs), artworks: cover ? [cover] : row.artworks },
+  ]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
 
-/** How many songs, how long, and up to four covers of the first albums with one, in song order. */
-async function smartStats(tracks: readonly SmartTrackRow[]): Promise<Pick<PlaylistSummary, 'trackCount' | 'durationMs' | 'artworks'>> {
-  const albums = [...new Set(tracks.flatMap((track) => track.albumId ? [track.albumId] : []))].slice(0, 40)
-  const covers = albums.length === 0 ? [] : await db.execute<Artwork & { albumId: string }>(sql`
-    select al.id as "albumId", art.id, art.color, art.thumbhash
-    from albums al join assets art on art.id = al.artwork_asset_id and ${servable('art')}
-    where al.id = any(${uuidArray(albums)})`)
-  const coverOf = new Map(covers.map(({ albumId, ...cover }) => [albumId, cover]))
-  return {
-    trackCount: tracks.length,
-    durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0),
-    artworks: albums.flatMap((album) => coverOf.get(album) ?? []).slice(0, 4),
-  }
-}
-
-/** The songs of smart rules for the user, without a playlist: what the rule editor shows as it changes. */
-export async function previewSmartPlaylist(userId: string, rules: SmartPlaylistRules): Promise<SmartPlaylistPreview> {
-  const tracks = await smartTracks(userId, rules, 'preview')
-  return { trackCount: tracks.length, durationMs: tracks.reduce((sum, track) => sum + track.durationMs, 0) }
-}
-
-/**
- * The songs a playlist holds now, in order, as refs and whoever reads it: its items, or what a
- * smart playlist's rules find for its owner today. Does not check who may read it.
- */
+/** The songs a playlist holds now, in order, as refs. Does not check who may read it. */
 export async function playlistTrackRefs(id: string): Promise<{ recordingId: string; albumId: string | null }[]> {
-  const [row] = await db.select({ ownerId: playlists.ownerId, rules: playlists.rules }).from(playlists).where(eq(playlists.id, id))
-  if (!row) return []
-  if (row.rules) return (await smartTracks(row.ownerId, row.rules, dailySeed(id))).map((song) => ({ recordingId: song.id, albumId: song.albumId }))
   const items = await db.execute<{ recordingId: string; albumId: string | null }>(sql`
     select recording_id as "recordingId", album_id as "albumId" from playlist_items where playlist_id = ${id} order by position`)
   return [...items]
@@ -144,33 +107,12 @@ export async function listPlaylists(userId: string, query: PageQuery, options: {
   return toPage(playlistOrdering, rows, query.limit, await playlistSummaries(rows.slice(0, query.limit).map((row) => row.id), userId))
 }
 
-/**
- * A playlist with its items. Visible to its owner, collaborators and, when public, all users.
- * A smart playlist's items are its songs as its owner's rules find them now, summarized for
- * the reader.
- */
+/** A playlist with its items. Visible to its owner, collaborators and, when public, all users. */
 export async function getPlaylist(userId: string, id: string): Promise<PlaylistDetail> {
-  const [row] = await db.execute<{ ownerId: string; rules: SmartPlaylistRules | null; collaborative: boolean }>(sql`
-    select p.owner_id as "ownerId", p.rules,
-      exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
+  const [row] = await db.execute<{ collaborative: boolean }>(sql`
+    select exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
     from playlists p where p.id = ${id} and ${playlistVisibleTo(userId)}`)
   if (!row) throw playlistNotFound()
-  if (row.rules) {
-    const songs = await smartTracks(row.ownerId, row.rules, dailySeed(id))
-    const [[summary], tracks] = await Promise.all([
-      playlistSummaries([id], userId, new Map([[id, songs]])),
-      alignedTrackSummaries(userId, songs.map((song) => ({ id: song.id, albumId: song.albumId }))),
-    ])
-    if (!summary) throw playlistNotFound()
-    return {
-      ...summary,
-      rules: row.rules,
-      items: songs.flatMap((song, index) => {
-        const track = tracks[index]
-        return track ? [{ itemId: song.id, addedAt: song.addedAt, track }] : []
-      }),
-    }
-  }
   const [summary] = await playlistSummaries([id], userId)
   if (!summary) throw playlistNotFound()
   const items = await db.execute<{ id: string; recordingId: string; albumId: string | null; addedAt: string; addedByName: string | null }>(sql`
@@ -181,7 +123,6 @@ export async function getPlaylist(userId: string, id: string): Promise<PlaylistD
   const tracks = await alignedTrackSummaries(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })))
   return {
     ...summary,
-    rules: null,
     collaborative: row.collaborative,
     items: items.flatMap((item, index) => {
       const track = tracks[index]
@@ -219,9 +160,7 @@ async function checkAccess(
 
 async function lockItems(tx: Transaction, userId: string, id: string, access: ItemAccess = 'edit') {
   const [row] = await tx.select().from(playlists).where(eq(playlists.id, id)).for('update')
-  const playlist = await checkAccess(tx, userId, row, access)
-  if (playlist.rules) throw smartPlaylistItems()
-  return playlist
+  return checkAccess(tx, userId, row, access)
 }
 
 async function touch(tx: Transaction, id: string) {
@@ -252,7 +191,7 @@ async function invalidatePlaylist(playlist: { id: string; ownerId: string; isPub
   await invalidate(targets, [queryKeys.home()])
 }
 
-/** Creates an empty playlist owned by the user, who may own at most `PLAYLIST_LIMIT`; with `rules`, a smart one. */
+/** Creates an empty playlist owned by the user, who may own at most `PLAYLIST_LIMIT`. */
 export async function createPlaylist(
   userId: string,
   input: CreatePlaylistRequest,
@@ -270,7 +209,6 @@ export async function createPlaylist(
       name: input.name,
       description: input.description ?? null,
       isPublic: input.isPublic ?? false,
-      rules: input.rules ?? null,
     }).returning()
     if (tracks.length) await insertItems(tx, userId, row!.id, 0, tracks)
     return row!
@@ -281,7 +219,7 @@ export async function createPlaylist(
   return (await playlistSummaries([row.id], userId))[0]!
 }
 
-/** Renames, re-describes or publishes a playlist, or changes a smart playlist's rules. Owner only. */
+/** Renames, re-describes, files or publishes a playlist. Owner only. */
 export async function updatePlaylist(userId: string, id: string, input: UpdatePlaylistRequest): Promise<PlaylistSummary> {
   const { before, after: updated } = await db.transaction(async (tx) => {
     if (input.folderId) {
@@ -290,13 +228,11 @@ export async function updatePlaylist(userId: string, id: string, input: UpdatePl
       if (!folder) throw notFound('No such playlist folder', 'playlist_folder_not_found')
     }
     const before = await lockOwned(tx, userId, id)
-    if (input.rules && !before.rules) throw conflict('A playlist of songs can’t take rules; make a smart playlist instead', 'not_smart_playlist')
     const [updated] = await tx.update(playlists).set({
       folderId: input.folderId,
       name: input.name,
       description: input.description,
       isPublic: input.isPublic,
-      rules: input.rules,
       updatedAt: new Date(),
     }).where(eq(playlists.id, id)).returning()
     return { before, after: updated! }
@@ -361,8 +297,7 @@ export async function addPlaylistItems(
 }
 
 async function checkItemAccess(userId: string, id: string, access: ItemAccess) {
-  const row = await checkAccess(db, userId, (await db.select().from(playlists).where(eq(playlists.id, id)))[0], access)
-  if (row.rules) throw smartPlaylistItems()
+  await checkAccess(db, userId, (await db.select().from(playlists).where(eq(playlists.id, id)))[0], access)
 }
 
 async function insertItems(tx: Transaction, userId: string, id: string, start: number, rows: readonly { trackId: string; albumId: string | null }[]) {

@@ -64,7 +64,7 @@ export function useResultMenus() {
       const cachePinned = library.isCachePinned('playlist', playlist.id)
       return [
         { label: 'Play', icon: <Play />, disabled: playlist.trackCount === 0, onSelect: () => void playPlaylist(playlist) },
-        ...(library.cachePinsEnabled && !playlist.smart ? [cachePinEntry(cachePinned, () => library.setCachePinned({ type: 'playlist', id: playlist.id, title: playlist.name }, !cachePinned))] : []),
+        ...(library.cachePinsEnabled ? [cachePinEntry(cachePinned, () => library.setCachePinned({ type: 'playlist', id: playlist.id, title: playlist.name }, !cachePinned))] : []),
         ...(library.sharingEnabled ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) }] : []),
         { kind: 'separator' },
         { label: 'Go to playlist', icon: <ListMusic />, onSelect: () => navigate(`/playlist/${playlist.id}`) },

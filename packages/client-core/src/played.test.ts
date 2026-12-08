@@ -17,12 +17,12 @@ const artist = (id: string): ArtistSummary => ({
 
 const playlist = (id: string): PlaylistSummary => ({
   id, name: `Playlist ${id}`, description: null, ownerId: 'u1', ownerName: 'User', isPublic: false,
-  trackCount: 5, durationMs: 600_000, artworks: [], updatedAt: '2026-12-01T00:00:00.000Z', smart: false,
+  trackCount: 5, durationMs: 600_000, artworks: [], updatedAt: '2026-12-01T00:00:00.000Z',
 })
 
 const mix = (id: string): MixSummary => ({
   id, name: `Mix ${id}`, description: 'Desc', artworks: [], trackCount: 20, durationMs: 3_600_000,
-  generatedAt: '2026-12-01T00:00:00.000Z', seed: null, liked: false,
+  generatedAt: '2026-12-01T00:00:00.000Z', seed: null, liked: false, custom: false,
 })
 
 describe('playedCollection', () => {

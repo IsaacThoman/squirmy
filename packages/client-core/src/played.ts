@@ -48,7 +48,7 @@ export function playlistSummaryOf(playlist: PlaylistSummary): PlaylistSummary {
     id: playlist.id, name: playlist.name, description: playlist.description,
     ownerId: playlist.ownerId, ownerName: playlist.ownerName, isPublic: playlist.isPublic,
     trackCount: playlist.trackCount, durationMs: playlist.durationMs, artworks: playlist.artworks,
-    updatedAt: playlist.updatedAt, smart: playlist.smart,
+    updatedAt: playlist.updatedAt,
     ...playlist.folderId !== undefined ? { folderId: playlist.folderId } : {},
     ...playlist.customCover !== undefined ? { customCover: playlist.customCover } : {},
     ...playlist.collaboratorRole !== undefined ? { collaboratorRole: playlist.collaboratorRole } : {},
@@ -60,7 +60,10 @@ export function mixSummaryOf(mix: MixSummary): MixSummary {
   return {
     id: mix.id, name: mix.name, description: mix.description, artworks: mix.artworks,
     trackCount: mix.trackCount, durationMs: mix.durationMs, generatedAt: mix.generatedAt,
-    seed: mix.seed, liked: mix.liked,
+    seed: mix.seed, liked: mix.liked, custom: mix.custom,
+    ...mix.schedule !== undefined ? { schedule: mix.schedule } : {},
+    ...mix.nextRunAt !== undefined ? { nextRunAt: mix.nextRunAt } : {},
+    ...mix.lastRunError !== undefined ? { lastRunError: mix.lastRunError } : {},
   }
 }
 

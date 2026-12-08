@@ -61,5 +61,5 @@ export function albumPlaceholder(album: AlbumSummary): AlbumDetail {
 
 /** A playlist page to show while the real one loads: the summary, with no songs yet. */
 export function playlistPlaceholder(playlist: PlaylistSummary): PlaylistDetail {
-  return { ...playlist, items: [], rules: null };
+  return { ...playlist, items: [] };
 }
