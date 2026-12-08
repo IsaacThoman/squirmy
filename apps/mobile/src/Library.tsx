@@ -590,19 +590,20 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });
   runners.current = { albumPlayer, setLiked, onOpen, link, add: recents.add };
   const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
-    if (offline) return [];
     const run = () => runners.current;
-    /** The heart's entry (`libraryEntry`); nothing when the answer does not say. */
+    // Offline, as on the tiles (`collectionActions`), only what opens a page is offered.
+    const open = (href: Href): RowAction[] => [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(href) }];
+    /** The heart's entry (`libraryEntry`); nothing when the answer does not say, or offline. */
     const saveAction = (type: 'album' | 'artist', id: string, name: string, liked: boolean | undefined): RowAction[] => {
-      if (liked === undefined) return [];
+      if (liked === undefined || offline) return [];
       return [libraryEntry({ liked, failed: likeFailures.has(`${type}:${id}`) }, saved => { tapFeedback(); run().setLiked(type, id, saved, name); })];
     };
     if (item.type === 'album') {
       const { album } = item;
       // The album's own menu (`albumActions`), with the heart when the server said whether it is saved.
-      return albumActions({
-        plays: albumPresentation(album, viewer) === 'normal', offline, artists: album.artists,
-        saved: album.liked === undefined ? undefined : { liked: album.liked, failed: likeFailures.has(`album:${album.id}`) },
+      const entries = albumActions({
+        plays: !offline && albumPresentation(album, viewer) === 'normal', offline, artists: album.artists,
+        saved: album.liked === undefined || offline ? undefined : { liked: album.liked, failed: likeFailures.has(`album:${album.id}`) },
       }, {
         play: shuffle => { tapFeedback(); run().albumPlayer.play(album.id, shuffle); },
         enqueue: placement => run().albumPlayer.enqueue(album.id, album.title, placement),
@@ -611,11 +612,12 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         setSaved: saved => { tapFeedback(); run().setLiked('album', album.id, saved, album.title); },
         goToArtist: index => run().onOpen(run().link('artist', album.artists[index]!.id)),
       });
+      return entries.length ? entries : open(run().link('album', album.id));
     }
     if (item.type === 'artist') {
-      return saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
+      return offline ? open(run().link('artist', item.artist.id)) : saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
     }
-    return [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(run().link('playlist', item.playlist.id)) }];
+    return open(run().link('playlist', item.playlist.id));
   }, [likeFailures, offline, viewer]);
   const onSelect = useCallback((item: Exclude<SearchItem, { type: 'track' }>) => { tapFeedback(); runners.current.add(item); }, []);
 
@@ -650,7 +652,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         <GenreGrid columns={genreColumns} items={genreNames.map((name, index) => {
           const artwork = genreCovers[index]?.artwork;
           return {
-            id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork,
+            id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork, dim: offline,
             cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)), href: link('genre', name),
           };
         })} />
