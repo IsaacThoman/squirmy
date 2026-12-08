@@ -155,10 +155,11 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       {credit ? <Text numberOfLines={1} style={[styles.credit, { color: creditColor }]}>{credit}</Text> : null}
     </View>
     {trailing ?? <>
+      {/* A gray song's buttons fade with its text (still 3:1, and still working): a full-colour heart read as playable. */}
       {(!quietHeart || liked || heart.failed) && <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
-        color={heart.failed ? colors.error : heart.selected ? colors.primary : colors.onSurfaceVariant}
+        color={heart.failed ? colors.error : !playable ? palette.fadedCredit : heart.selected ? colors.primary : colors.onSurfaceVariant}
         onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />}
-      <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={colors.onSurfaceVariant} onPress={onMenu} />
+      <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={playable ? colors.onSurfaceVariant : palette.fadedCredit} onPress={onMenu} />
     </>}
   </Pressable>;
   return swipes ? <SwipeRow start={swipes.start} end={swipes.end} colors={colors}>{row}</SwipeRow> : row;

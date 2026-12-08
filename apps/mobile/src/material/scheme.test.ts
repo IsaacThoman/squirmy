@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { argbFromHex, Hct } from '@material/material-color-utilities';
-import { artworkSeed, brandSeed, contrast, fromSystem, inkTone, roles, schemeFromSeed, withAlpha } from './scheme';
+import { artworkSeed, brandSeed, contrast, fromSystem, inkTone, roles, schemeFromSeed, sheetChroma, sheetSurface, withAlpha } from './scheme';
 
 const seeds = [brandSeed, '#E53935', '#FDD835', '#00897B', '#1E88E5', '#000000', '#FFFFFF', '#7B5E3B'];
 
@@ -85,5 +85,22 @@ describe('inkTone', () => {
   it('leaves an ink that already reads alone', () => {
     expect(inkTone('#3A2A70', false)).toBe('#3A2A70');
     expect(inkTone('#E8DEF8', true)).toBe('#E8DEF8');
+  });
+});
+
+describe('sheetSurface', () => {
+  const hct = (hex: string) => Hct.fromInt(argbFromHex(hex));
+  it('tints every sheet the same amount, in its scheme’s hue at its low surface’s tone', () => {
+    for (const dark of [false, true]) {
+      // A vivid red cover and a pale mint one: their own neutrals carry very different chroma.
+      for (const seed of ['#C0392B', '#8FD3B0', brandSeed]) {
+        const colors = schemeFromSeed(seed, dark, seed === brandSeed ? 'tonalSpot' : 'content');
+        const surface = hct(sheetSurface(colors, dark));
+        expect(surface.tone).toBeCloseTo(hct(colors.surfaceContainerLow).tone, 0);
+        expect(surface.chroma).toBeGreaterThan((dark ? sheetChroma.dark : sheetChroma.light) - 2.5);
+        expect(surface.chroma).toBeLessThan((dark ? sheetChroma.dark : sheetChroma.light) + 0.5);
+        expect(Math.abs(surface.hue - hct(colors.primary).hue)).toBeLessThan(8);
+      }
+    }
   });
 });
