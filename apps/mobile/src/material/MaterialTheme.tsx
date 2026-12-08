@@ -173,6 +173,16 @@ function contentPair(seed: string): SchemePair {
 }
 
 /**
+ * Works out a cover's scheme ahead of the page that will take it (a finger has landed on its tile),
+ * so the page's first render finds it made: deriving the seed and both schemes of a cover not seen
+ * yet takes 10–30 ms of JavaScript on an emulator, on the way to the push's first frame.
+ */
+export function prepareContentScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined): void {
+  const seed = artworkSeed(artwork);
+  if (seed) contentPair(seed);
+}
+
+/**
  * Content-based colour: what it wraps takes a scheme grown from the cover (`SchemeContent`, which
  * keeps the cover's own colour in `primaryContainer`), as YouTube Music's and the iOS app's album
  * pages and Now Playing do. Without a usable cover it keeps the app's scheme.
