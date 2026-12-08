@@ -321,12 +321,10 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
   public var releaseCount: Int
   public var ownedReleaseCount: Int
   @Lossy public var similar: [ArtistSummary]
-  /// `POST /radio/artist/:id` starts a radio for the viewer.
-  public var radio: Bool
   public var detailPending: Bool?
 
   enum CodingKeys: String, CodingKey {
-    case id, name, image, inLibrary, blocked, disambiguation, bio, genres, liked, topTracks, sections, releaseCount, ownedReleaseCount, similar, radio, detailPending
+    case id, name, image, inLibrary, blocked, disambiguation, bio, genres, liked, topTracks, sections, releaseCount, ownedReleaseCount, similar, detailPending
   }
 
   public init(from decoder: Decoder) throws {
@@ -345,7 +343,6 @@ public struct ArtistDetail: Codable, Sendable, Hashable, Identifiable {
     releaseCount = try c.decodeIfPresent(Int.self, forKey: .releaseCount) ?? 0
     ownedReleaseCount = try c.decodeIfPresent(Int.self, forKey: .ownedReleaseCount) ?? 0
     _similar = try c.decode(Lossy<ArtistSummary>.self, forKey: .similar)
-    radio = try c.decodeIfPresent(Bool.self, forKey: .radio) ?? false
     detailPending = try c.decodeIfPresent(Bool.self, forKey: .detailPending)
   }
 

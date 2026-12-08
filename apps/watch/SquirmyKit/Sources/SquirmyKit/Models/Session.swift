@@ -26,8 +26,10 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
   public var state: QueueEntryState
   public var addedBy: String?
   public var blocked: Bool?
+  /// One of the server's suggestions (`setAutoplayQueue`): it keeps the mark as it plays, so a player says it plays from Autoplay.
+  public var autoplay: Bool?
 
-  public init(id: String, trackId: String, albumId: String? = nil, durationMs: Int, state: QueueEntryState = .ready, addedBy: String? = nil, blocked: Bool? = nil) {
+  public init(id: String, trackId: String, albumId: String? = nil, durationMs: Int, state: QueueEntryState = .ready, addedBy: String? = nil, blocked: Bool? = nil, autoplay: Bool? = nil) {
     self.id = id
     self.trackId = trackId
     self.albumId = albumId
@@ -35,6 +37,7 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
     self.state = state
     self.addedBy = addedBy
     self.blocked = blocked
+    self.autoplay = autoplay
   }
 
   // `albumId` is sent as null rather than left out, as the server sends it.
@@ -47,6 +50,7 @@ public struct QueueEntry: Codable, Sendable, Hashable, Identifiable {
     try c.encode(state, forKey: .state)
     try c.encodeIfPresent(addedBy, forKey: .addedBy)
     try c.encodeIfPresent(blocked, forKey: .blocked)
+    if autoplay == true { try c.encode(true, forKey: .autoplay) }
   }
 
   /// Neither failed nor blocked: playback may start it.
@@ -79,7 +83,7 @@ public struct QueueSeed: Codable, Sendable, Hashable {
 }
 
 public enum PlaybackContextType: String, TolerantEnum {
-  case album, playlist, artist, liked, search, radio, mix, history, other
+  case album, playlist, artist, liked, search, mix, history, other
   public static let fallback = PlaybackContextType.other
 }
 
@@ -751,6 +755,8 @@ public struct SignalReport: Codable, Sendable, Hashable {
     public var bitrate: Int?
     public var sampleRate: Int?
     public var bitDepth: Int?
+    /// Channels delivered: a transcode is stereo (mono stays mono); the file's own otherwise.
+    public var channels: Int?
     public var reason: TranscodeReason?
     public var local: Bool
 
@@ -763,6 +769,7 @@ public struct SignalReport: Codable, Sendable, Hashable {
       try c.encode(bitrate, forKey: .bitrate)
       try c.encode(sampleRate, forKey: .sampleRate)
       try c.encode(bitDepth, forKey: .bitDepth)
+      try c.encode(channels, forKey: .channels)
       try c.encode(reason, forKey: .reason)
       try c.encode(local, forKey: .local)
     }
@@ -1044,11 +1051,11 @@ public struct EntityChanges: Decodable, Sendable {
     _changes = try c.decode(Lossy<EntityChangeBox>.self, forKey: .changes)
   }
 
-  /// The hearts of albums and artists these changes set, by "type:id" (as `AppModel.likeChanges` keys them).
+  /// The hearts of albums, artists and mixes these changes set, by "type:id" (as `AppModel.likeChanges` keys them).
   public var collectionLikes: [String: Bool] {
     var likes: [String: Bool] = [:]
     for box in changes {
-      if case .patch(let entity, let id, let fields) = box.change, entity == "album" || entity == "artist", let liked = fields.liked {
+      if case .patch(let entity, let id, let fields) = box.change, ["album", "artist", "mix"].contains(entity), let liked = fields.liked {
         likes["\(entity):\(id)"] = liked
       }
     }

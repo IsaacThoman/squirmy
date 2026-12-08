@@ -29,6 +29,8 @@ Once signed in, Squirmy opens straight on what it showed last time, then refresh
 
 The ⋯ menu keeps its first screen short. Less common actions, such as **Similar songs**, **Share**, **Block song**, a **Sleep timer** or Now Playing's **Up next**, are under **More** at the bottom of a long menu. **Up next** is also the page below Now Playing: swipe up to reach it.
 
+**Similar songs** plays songs that sound like a song, an album or an artist: it is in a song's and an album's ⋯ menu, and it is a button next to **Shuffle** on an artist's page. **Save to library** in a mix's ⋯ menu keeps the mix in your Library.
+
 ## Watch faces, Smart Stack and Control Center
 
 Squirmy's complications show the song playing, with a play/pause button on the rectangular one. The Smart Stack suggests the now playing card (once) while music plays, when headphones connect and during a workout. **Play/pause** can be added to Control Center or the Action button.

@@ -82,7 +82,7 @@ struct ContentTitle: View {
 
 // MARK: Rows
 
-/// The gray of the watch's own list platters, for rows drawn outside a `List` (Home, Radio).
+/// The gray of the watch's own list platters, for rows drawn outside a `List` (Home).
 enum Platter {
   static let fill = Color(hex: 0x22_22_24)
   static let pressed = Color(hex: 0x30_30_33)
@@ -289,7 +289,7 @@ extension View {
 // MARK: Page actions
 
 /**
- * The round glass buttons at the top of a page's list: Shuffle, the heart, Download, Radio.
+ * The round glass buttons at the top of a page's list: Shuffle, the heart, Download, Similar songs.
  * One line, one thumb; each says what it does to VoiceOver.
  */
 struct PageActionButton: View {

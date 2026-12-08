@@ -22,7 +22,7 @@ enum QueueHeadings {
     let title = context.title?.trimmingCharacters(in: .whitespacesAndNewlines)
     let named = title.flatMap { $0.isEmpty ? nil : $0 }
     switch context.type {
-    case .album, .playlist, .artist, .radio, .mix, .other: return named
+    case .album, .playlist, .artist, .mix, .other: return named
     case .search: return named.map { "“\($0)”" }
     case .liked: return named ?? "Liked Songs"
     case .history: return named ?? "Recently played"

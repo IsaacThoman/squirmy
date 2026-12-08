@@ -296,7 +296,7 @@ extension Route {
   /// The root's own rows: opening one starts the stack from it.
   var isSection: Bool {
     switch self {
-    case .home, .radio, .library, .search, .downloads, .settings: true
+    case .home, .library, .search, .downloads, .settings: true
     default: false
     }
   }

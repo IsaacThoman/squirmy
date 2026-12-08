@@ -389,7 +389,7 @@ struct NowPlayingView: View {
           .foregroundStyle(.white)
           .accessibilityIdentifier("nowPlayingTitle")
         if current == nil {
-          Text("Shuffle your Liked Songs or start a station.")
+          Text("Shuffle your Liked Songs or pick something from Home.")
             .font(.footnote)
             .foregroundStyle(palette.secondary)
             .multilineTextAlignment(.center)
@@ -495,8 +495,8 @@ struct NowPlayingView: View {
   private func transport(current: QueueEntry?, playing: Bool, palette: ArtworkPalette, small: Bool) -> some ToolbarContent {
     ToolbarItemGroup(placement: .bottomBar) {
       if current == nil {
-        Button { navigator.open(.radio) } label: { Image(systemName: "dot.radiowaves.left.and.right") }
-          .accessibilityLabel("Radio")
+        Button { navigator.open(.home) } label: { Image(systemName: "house.fill") }
+          .accessibilityLabel(HomeView.title)
         Button {
           Task {
             guard let page = await app.fetch(.likedTracks(limit: 500)) else { return }

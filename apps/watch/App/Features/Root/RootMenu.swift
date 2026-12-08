@@ -1,7 +1,7 @@
 import SwiftUI
 
 /**
- * The first screen: "Squirmy" large, the sections as full-width rows (Home, Radio, Library,
+ * The first screen: "Squirmy" large, the sections as full-width rows (Home, Library,
  * Search, Downloads), what plays on another device, Settings, and the server at the foot.
  * The large title tucks under the clock as it scrolls.
  */
@@ -28,8 +28,6 @@ struct RootMenu: View {
         NavigationLink(value: Route.home) { NavigationRow(title: HomeView.title, symbol: "house.fill") }
           .accessibilityIdentifier("root-home")
           .id(Self.top)
-        NavigationLink(value: Route.radio) { NavigationRow(title: "Radio", symbol: "dot.radiowaves.left.and.right") }
-          .accessibilityIdentifier("root-radio")
         NavigationLink(value: Route.library) { NavigationRow(title: "Library", symbol: "square.stack.fill") }
           .accessibilityIdentifier("root-library")
         NavigationLink(value: Route.search(nil)) { NavigationRow(title: "Search", symbol: "magnifyingglass") }

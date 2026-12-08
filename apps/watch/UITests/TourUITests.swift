@@ -109,7 +109,7 @@ final class TourUITests: XCTestCase {
       }
     }
     if wants("screens") {
-      for route in ["home", "radio", "library", "search", "downloads", "settings", "liked", "playlists", "artists", "albums", "songs"] {
+      for route in ["home", "library", "search", "downloads", "settings", "liked", "playlists", "artists", "albums", "songs"] {
         _ = launch(route)
         pause(4)
         shot("screen-\(route)")

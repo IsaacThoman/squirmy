@@ -7,7 +7,6 @@ import Foundation
  */
 enum Route: Hashable, Sendable {
   case home
-  case radio
   case library
   case search(String?)
   case downloads
@@ -48,7 +47,6 @@ enum Route: Hashable, Sendable {
     let id = parts.count > 1 ? parts[1] : nil
     switch (name, id) {
     case ("home", _): self = .home
-    case ("radio", _): self = .radio
     case ("library", _): self = .library
     case ("search", let query): self = .search(query)
     case ("downloads", _): self = .downloads
@@ -74,7 +72,6 @@ enum Route: Hashable, Sendable {
   var url: URL {
     let path: String = switch self {
     case .home: "home"
-    case .radio: "radio"
     case .library: "library"
     case .search(let query): query.map { "search?q=\($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")" } ?? "search"
     case .downloads: "downloads"

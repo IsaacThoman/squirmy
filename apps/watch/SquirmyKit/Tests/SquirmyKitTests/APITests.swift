@@ -117,14 +117,14 @@ struct QRMatrixTests {
     func album(_ id: String, _ year: Int) -> String { #"{"id":"\#(id)","title":"\#(id)","year":\#(year),"type":"album","availability":"full","trackCount":1,"ownedTrackCount":1}"# }
     func section(_ key: String, _ albums: [String]) -> String { #"{"key":"\#(key)","title":"\#(key)","total":\#(albums.count),"items":[\#(albums.joined(separator: ","))]}"# }
     // A single and an album of the same year: the first the server lists. Appears on never counts.
-    let json = #"{"id":"a","name":"A","genres":[],"topTracks":[],"similar":[],"releaseCount":3,"ownedReleaseCount":3,"inLibrary":true,"blocked":false,"liked":false,"radio":false,"sections":["#
+    let json = #"{"id":"a","name":"A","genres":[],"topTracks":[],"similar":[],"releaseCount":3,"ownedReleaseCount":3,"inLibrary":true,"blocked":false,"liked":false,"sections":["#
       + [section("single", [album("s26", 2026)]), section("album", [album("a26", 2026), album("a20", 2020)]), section("appears_on", [album("x27", 2027)])].joined(separator: ",") + "]}"
     let artist = try JSONDecoder().decode(ArtistDetail.self, from: Data(json.utf8))
     #expect(artist.latestRelease?.id == "s26")
 
     // Without years the tie is the same: the first listed, not the last.
     func undated(_ id: String) -> String { #"{"id":"\#(id)","title":"\#(id)","type":"album","availability":"full","trackCount":1,"ownedTrackCount":1}"# }
-    let undatedJSON = #"{"id":"a","name":"A","genres":[],"topTracks":[],"similar":[],"releaseCount":3,"ownedReleaseCount":3,"inLibrary":true,"blocked":false,"liked":false,"radio":false,"sections":["#
+    let undatedJSON = #"{"id":"a","name":"A","genres":[],"topTracks":[],"similar":[],"releaseCount":3,"ownedReleaseCount":3,"inLibrary":true,"blocked":false,"liked":false,"sections":["#
       + section("album", [undated("first"), undated("second"), undated("third")]) + "]}"
     #expect(try JSONDecoder().decode(ArtistDetail.self, from: Data(undatedJSON.utf8)).latestRelease?.id == "first")
   }
@@ -154,5 +154,65 @@ struct SearchResultsTests {
     let response = try JSONDecoder().decode(SearchResponse.self, from: Data(json.utf8))
     #expect(response.catalog?.artists.map(\.id) == ["c1"])
     #expect(response.catalog?.playlists.isEmpty == true)
+  }
+}
+
+@Suite("server payloads")
+struct ServerPayloadTests {
+  private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+    try JSONDecoder().decode(type, from: Data(json.utf8))
+  }
+
+  @Test func decodesAnArtistPageWithoutARadioField() throws {
+    // `GET /artists/:id` as the server sends it now: no `radio`.
+    let json = #"{"id":"ar1","name":"Mira Vale","image":null,"inLibrary":true,"liked":true,"blocked":false,"disambiguation":null,"bio":"Folk.","genres":["folk"],"topTracks":[],"sections":[{"key":"album","title":"Albums","total":1,"items":[{"id":"al1","title":"Low Tide","year":2024,"type":"album","availability":"full","trackCount":10,"ownedTrackCount":10}]}],"releaseCount":1,"ownedReleaseCount":1,"similar":[{"id":"ar2","name":"Low Tide","image":null}]}"#
+    let artist = try decode(ArtistDetail.self, json)
+    #expect(artist.name == "Mira Vale")
+    #expect(artist.liked)
+    #expect(artist.sections.first?.items.first?.id == "al1")
+    #expect(artist.similar.map(\.id) == ["ar2"])
+  }
+
+  @Test func readsSongsRailsMadeFromAMixAndSkipsKindsItDoesNotKnow() throws {
+    let mix = #"{"id":"m1","name":"Most played","description":"Mira Vale and more","artworks":[],"trackCount":2,"durationMs":400000,"generatedAt":"2026-12-01T00:00:00.000Z","seed":null,"liked":true}"#
+    let json = #"{"sections":[{"kind":"tracks","id":"most-played","title":"Most played","tracks":[],"mix":\#(mix)},{"kind":"stations","id":"stations","title":"Stations","stations":[]},{"kind":"items","id":"jump-back-in","title":"Jump back in","items":[{"kind":"mix","mix":\#(mix)},{"kind":"radio","radio":{}}]}]}"#
+    let home = try decode(HomeResponse.self, json)
+    guard case .tracks(_, _, _, let railMix) = home.sections[0] else { Issue.record("not a songs rail"); return }
+    #expect(railMix?.id == "m1")
+    #expect(railMix?.liked == true)
+    if case .unknown = home.sections[1] {} else { Issue.record("a kind this build does not know should decode as unknown") }
+    #expect(home.sections[2].cards.map(\.id) == ["mix:m1"])
+  }
+
+  @Test func listsSavedMixesInTheLibrary() throws {
+    let json = #"{"items":[{"kind":"mix","mix":{"id":"m2","name":"Similar to Low Tide","description":"","artworks":[],"trackCount":30,"durationMs":1,"generatedAt":"2026-12-01T00:00:00.000Z","seed":{"type":"artist","id":"ar1"},"liked":true},"playedAt":null,"pinned":true},{"kind":"liked","playedAt":null,"pinned":false}],"nextCursor":null}"#
+    let page = try decode(Page<LibraryItem>.self, json)
+    #expect(page.items.map(\.id) == ["mix:m2", "liked"])
+    #expect(page.items[0].pinned)
+    #expect(page.items[0].pinTarget.kind == .mix)
+    guard case .mix(let mix, _, _) = page.items[0] else { Issue.record("not a mix"); return }
+    #expect(mix.seed?.type == "artist")
+  }
+
+  @Test func keepsTheAutoplayMarkOnAQueueEntry() throws {
+    let entry = try decode(QueueEntry.self, #"{"id":"e1","trackId":"t1","albumId":null,"durationMs":1000,"state":"ready","autoplay":true}"#)
+    #expect(entry.autoplay == true)
+    let encoded = String(decoding: try JSONEncoder().encode(entry), as: UTF8.self)
+    #expect(encoded.contains(#""autoplay":true"#))
+    let plain = String(decoding: try JSONEncoder().encode(QueueEntry(id: "e2", trackId: "t2", durationMs: 1)), as: UTF8.self)
+    #expect(!plain.contains("autoplay"))
+  }
+
+  @Test func readsMixHeartsFromChanges() throws {
+    let json = #"{"changes":[{"kind":"patch","entity":"mix","id":"m1","fields":{"liked":true}},{"kind":"updated","entity":"mix","ids":["m2"]}]}"#
+    let changes = try decode(EntityChanges.self, json)
+    #expect(changes.collectionLikes == ["mix:m1": true])
+    #expect(changes.changes.flatMap { cachePrefixes(for: $0.change) }.contains("/mixes/m2"))
+  }
+
+  @Test func readsAnUnknownContextTypeAsOther() throws {
+    // The server no longer has `radio`; a type this build does not know is `other`.
+    let context = try decode(PlaybackContext.self, #"{"type":"radio","id":"track:t1","title":"Old"}"#)
+    #expect(context.type == .other)
   }
 }

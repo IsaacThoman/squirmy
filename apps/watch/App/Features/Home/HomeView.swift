@@ -5,9 +5,9 @@ import SwiftUI
  * sections in the server's order: Jump back in first and untitled (its covers say what they
  * are, `homeSectionTitled` in client-core), then each section under its name. A feed of big
  * cards tinted by each cover, a few per section and then See all; cards shrink and fade as they
- * leave the screen. Songs sections are rows that play the section from the one tapped;
- * stations and radios start playing at a tap; everything else opens its page. Each card has
- * its "…". Offline it shows the last Home it had, what cannot play without the server greyed.
+ * leave the screen. Songs sections are rows that play the section from the one tapped (from its
+ * mix where it is one); every card opens its page and has its "…". Offline it shows the last
+ * Home it had, what cannot play without the server greyed.
  */
 struct HomeView: View {
   @Environment(AppModel.self) private var app
@@ -75,9 +75,10 @@ struct HomeSectionBlock: View {
         BrowseHeader(title: section.title)
       }
       switch section {
-      case .tracks(let id, let title, let tracks):
-        HomeSongs(tracks: tracks, shown: limit, context: PlaybackContext(type: .other, id: id, title: title))
-        if tracks.count > limit {
+      case .tracks(let id, let title, let tracks, let mix):
+        HomeSongs(tracks: tracks, shown: limit, context: HomeSection.songsContext(id: id, title: title, mix: mix))
+        // A rail that is a mix always has See all, as on the iPhone.
+        if tracks.count > limit || mix != nil {
           SeeAllLink(route: .browse(.homeSection(id)), subject: title)
         }
       default:
@@ -112,66 +113,35 @@ private struct HomeSongs: View {
   }
 }
 
-/**
- * One of Home's cards. Albums, playlists, mixes, Liked Songs and artists open their page;
- * stations and radios play at once, with a spinner on the card while the station is made.
- */
+/** One of Home's cards: albums, playlists, mixes, Liked Songs and artists open their page. */
 struct HomeCard: View {
   let item: HomeItem
   @Environment(AppModel.self) private var app
-  @State private var starting = false
 
   var body: some View {
     let unavailable = app.isOffline && !item.playsOffline(app)
-    Group {
-      if let route = item.route {
-        NavigationLink(value: route) { card }
-          .actionMenu(item.menu ?? .liked())
-          .accessibilityIdentifier("homeCard")
-      } else {
-        Button { start() } label: { card }
-          .buttonStyle(PlainRowStyle())
-          .disabled(starting || app.isOffline)
-      }
+    NavigationLink(value: item.route) {
+      TintedCard(
+        artwork: item.artwork, title: item.title, subtitle: item.cardSubtitle, download: item.download(app), circle: item.isArtist,
+        menu: item.menu, tile: item.tile
+      )
     }
+    .actionMenu(item.menu)
+    .accessibilityIdentifier("homeCard")
     // Offline, what needs the server is greyed; what was downloaded still plays.
     .saturation(unavailable ? 0 : 1)
     .opacity(unavailable ? Theme.fadedOpacity + 0.1 : 1)
-    .accessibilityHint(item.route == nil ? "Plays the station" : "")
     .accessibilityValue(unavailable ? "Needs a connection" : "")
-  }
-
-  private var card: some View {
-    TintedCard(
-      artwork: item.artwork, title: item.title, subtitle: item.cardSubtitle, download: item.download(app), circle: item.isArtist,
-      menu: item.menu, tile: item.tile
-    )
-    .overlay(alignment: .topTrailing) {
-      if item.route == nil {
-        ZStack {
-          if starting { ProgressView().controlSize(.small) } else { Image(systemName: "play.fill").font(.system(size: 11, weight: .bold)) }
-        }
-        .frame(width: 26, height: 26)
-        .glassEffect(.regular.tint(ArtworkPalette.of(item.artwork).tint.opacity(0.35)), in: Circle())
-        .padding(11)
-        .accessibilityHidden(true)
-      }
-    }
-  }
-
-  private func start() {
-    guard let seed = item.radioSeed else { return }
-    starting = true
-    Haptics.tap()
-    Task {
-      await app.startRadio(seed)
-      starting = false
-    }
   }
 }
 
 extension HomeSection {
   var isTracks: Bool { if case .tracks = self { true } else { false } }
+
+  /// What a songs rail's songs play from: its mix where it is one (Most played, Rediscover), so the play is recorded as the mix's.
+  static func songsContext(id: String, title: String, mix: MixSummary?) -> PlaybackContext {
+    mix.map(PlaybackContext.mix) ?? PlaybackContext(type: .other, id: id, title: title)
+  }
 
   /// Jump back in leads Home with no title, as on the iPhone and the web (client-core's
   /// `homeSectionTitled`); VoiceOver still hears its name from its cards' rotor heading.
@@ -179,34 +149,24 @@ extension HomeSection {
 }
 
 extension HomeItem {
-  /// The page a card opens; nil for stations and radios, which play.
-  var route: Route? {
+  /// The page a card opens.
+  var route: Route {
     switch self {
     case .album(let album): .album(album.id)
     case .artist(let artist): .artist(artist.id)
     case .playlist(let playlist): .playlist(playlist.id)
     case .liked: .likedSongs
     case .mix(let mix): .mix(mix.id)
-    case .radio, .station: nil
     }
   }
 
-  var menu: MenuSubject? {
+  var menu: MenuSubject {
     switch self {
     case .album(let album): .album(album)
     case .artist(let artist): .artist(artist)
     case .playlist(let playlist): .playlist(playlist)
     case .liked: .liked()
     case .mix(let mix): .mix(mix)
-    case .radio, .station: nil
-    }
-  }
-
-  var radioSeed: AppModel.RadioSeed? {
-    switch self {
-    case .station(let station): .preset(station.preset)
-    case .radio(let radio): radio.seed == "artist" ? .artist(radio.id) : .track(radio.id)
-    default: nil
     }
   }
 
@@ -215,20 +175,17 @@ extension HomeItem {
   /// The line under a card's title, as the iPhone app's tiles say it.
   var cardSubtitle: String? {
     switch self {
-    case .radio(let radio): radio.subtitle ?? (radio.seed == "artist" ? "Artist radio" : "Song radio")
-    case .station: "Station"
     case .mix(let mix): mix.description.isEmpty ? "Mix" : mix.description
     default: subtitle
     }
   }
 
-  /// Art other than one cover: mosaics, Liked Songs' heart, a station's cover with its radio mark.
+  /// Art other than one cover: mosaics and Liked Songs' heart.
   var tile: AnyView? {
     switch self {
     case .playlist(let playlist) where playlist.artworks.count >= 4: AnyView(MosaicCover(artworks: playlist.artworks, points: 46, cornerRadius: 7))
     case .mix(let mix): AnyView(MosaicCover(artworks: mix.artworks, points: 46, cornerRadius: 7, symbol: "sparkles"))
     case .liked: AnyView(LikedSongsTile(cornerRadius: 7))
-    case .station, .radio: AnyView(StationArt(artwork: artwork))
     default: nil
     }
   }
@@ -249,24 +206,6 @@ extension HomeItem {
   }
 }
 
-/// A station's cover with the radio mark in its corner.
-struct StationArt: View {
-  let artwork: Artwork?
-  var points: CGFloat = 46
-
-  var body: some View {
-    CoverView(artwork: artwork, points: points, cornerRadius: points * 0.15, symbol: "dot.radiowaves.left.and.right")
-      .overlay(alignment: .bottomTrailing) {
-        Image(systemName: "dot.radiowaves.left.and.right")
-          .font(.system(size: points * 0.2, weight: .bold))
-          .foregroundStyle(.white)
-          .padding(points * 0.07)
-          .background(.black.opacity(0.45), in: Circle())
-          .padding(points * 0.05)
-      }
-  }
-}
-
 /// A Home section's See All: every card, or every song with Play and Shuffle.
 struct HomeSectionView: View {
   let id: String
@@ -277,8 +216,8 @@ struct HomeSectionView: View {
     let section = home.value?.sections.first { $0.id == id }
     Group {
       switch section {
-      case .tracks(let id, let title, let tracks)?:
-        let context = PlaybackContext(type: .other, id: id, title: title)
+      case .tracks(let id, let title, let tracks, let mix)?:
+        let context = HomeSection.songsContext(id: id, title: title, mix: mix)
         List {
           ContentTitle(title)
           PlayShuffleButtons(tracks: tracks, context: context)

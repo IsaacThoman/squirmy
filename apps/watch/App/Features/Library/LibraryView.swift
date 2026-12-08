@@ -152,6 +152,7 @@ extension LibraryItem {
     case .album(let album, _, _): .album(album.id)
     case .artist(let artist, _, _): .artist(artist.id)
     case .playlist(let playlist, _, _): .playlist(playlist.id)
+    case .mix(let mix, _, _): .mix(mix.id)
     case .liked: .likedSongs
     }
   }
@@ -161,6 +162,7 @@ extension LibraryItem {
     case .album(let album, _, _): album.title
     case .artist(let artist, _, _): artist.name
     case .playlist(let playlist, _, _): playlist.name
+    case .mix(let mix, _, _): mix.name
     case .liked: "Liked Songs"
     }
   }
@@ -170,6 +172,7 @@ extension LibraryItem {
     case .album(let album, _, let pinned): .album(album, pinned: pinned)
     case .artist(let artist, _, let pinned): .artist(artist, pinned: pinned)
     case .playlist(let playlist, _, let pinned): .playlist(playlist, pinned: pinned)
+    case .mix(let mix, _, let pinned): .mix(mix, pinned: pinned)
     case .liked(_, let pinned): .liked(pinned: pinned)
     }
   }
@@ -179,6 +182,7 @@ extension LibraryItem {
     case .album(let album, _, _): .cover(album.artwork)
     case .artist(let artist, _, _): .portrait(artist.image)
     case .playlist(let playlist, _, _): .mosaic(playlist.artworks)
+    case .mix(let mix, _, _): .mosaic(mix.artworks, symbol: "sparkles")
     case .liked: .liked
     }
   }
@@ -188,6 +192,7 @@ extension LibraryItem {
     case .album(let album, _, _): "Album by \(album.artistCredit)"
     case .artist: "Artist"
     case .playlist: "Playlist"
+    case .mix: "Mix"
     case .liked: "Playlist"
     }
     return [title, kind, pinned ? "Pinned" : nil].compactMap { $0 }.joined(separator: ", ")

@@ -3,7 +3,7 @@ import SwiftUI
 /**
  * An artist, as Apple's artist page on the watch: a first page that is the artist's round
  * portrait with Play (their top songs) and the "…", then the latest release, top songs,
- * Shuffle, Radio and the heart, each kind of release, appears on, similar artists and about,
+ * Shuffle, Similar songs and the heart, each kind of release, appears on, similar artists and about,
  * each with See All.
  */
 struct ArtistView: View {
@@ -35,16 +35,13 @@ struct ArtistView: View {
   }
 
   private func canPlay(_ artist: ArtistDetail) -> Bool {
-    !artist.blocked && (artist.topTracks.contains(where: app.canPlay) || (artist.radio && !app.isOffline))
+    !artist.blocked && artist.topTracks.contains(where: app.canPlay)
   }
 
-  /// The artist's top songs; with none playable, their radio.
+  /// The artist's top songs.
   private func play(_ artist: ArtistDetail, shuffle: Bool) {
-    if artist.topTracks.contains(where: app.canPlay) {
-      app.play(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle)
-    } else if artist.radio {
-      Task { await app.startRadio(.artist(artist.id)) }
-    }
+    guard canPlay(artist) else { return }
+    app.play(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle)
   }
 }
 
@@ -54,7 +51,7 @@ private struct ArtistSections: View {
   let loader: Loader<ArtistDetail>
   let play: (Bool) -> Void
   @Environment(AppModel.self) private var app
-  @State private var startingRadio = false
+  @Environment(Navigator.self) private var navigator
   @State private var aboutExpanded = false
 
   private let topSongs = 4
@@ -131,23 +128,17 @@ private struct ArtistSections: View {
     .refreshable { await loader.load(app, .artist(artist.id), refresh: true) }
   }
 
-  /// Shuffle, Radio and the heart.
+  /// Shuffle, Similar songs (the server's mix of songs like the artist's) and the heart.
   private var actions: some View {
     HStack(spacing: 6) {
       PageActionButton(symbol: "shuffle", label: "Shuffle \(artist.name)’s top songs") { play(true) }
         .disabled(artist.blocked || !artist.topTracks.contains(where: app.canPlay))
         .accessibilityIdentifier("shuffle")
-      if artist.radio {
-        PageActionButton(symbol: "dot.radiowaves.left.and.right", label: "Start a radio for \(artist.name)", busy: startingRadio) {
-          startingRadio = true
-          Task {
-            await app.startRadio(.artist(artist.id))
-            startingRadio = false
-          }
-        }
-        .disabled(artist.blocked || app.isOffline || startingRadio)
-        .accessibilityIdentifier("radio")
+      PageActionButton(symbol: "waveform", label: "Songs similar to \(artist.name)") {
+        navigator.open(.browse(.similarSongs(.artist, artist.id)))
       }
+      .disabled(artist.blocked || app.isOffline)
+      .accessibilityIdentifier("similar")
       HeartButton(liked: app.liked(.artist, artist.id, loaded: artist.liked) ?? artist.liked, title: artist.name) { liked in
         loader.update { $0.liked = liked }
         let saved = await app.setLiked(.artist, artist.id, liked)

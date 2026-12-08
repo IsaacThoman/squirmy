@@ -157,7 +157,7 @@ extension MenuSubject {
     case .track(let track, _): track.album?.artwork
     case .album(let album, _): album.artwork
     case .playlist(let playlist, _): playlist.artworks.first
-    case .mix(let mix): mix.artworks.first
+    case .mix(let mix, _): mix.artworks.first
     case .artist(let artist, _): artist.image
     case .liked: nil
     }
@@ -170,7 +170,7 @@ extension MenuSubject {
     case .track(let track, _): (track.title, track.artistCredit, false, "music.note")
     case .album(let album, _): (album.title, album.artistCredit, false, "square.stack")
     case .playlist(let playlist, _): (playlist.name, playlist.ownerName, false, "music.note.list")
-    case .mix(let mix): (mix.name, mix.description.isEmpty ? "Mix" : mix.description, false, "sparkles")
+    case .mix(let mix, _): (mix.name, mix.description.isEmpty ? "Mix" : mix.description, false, "sparkles")
     case .artist(let artist, _): (artist.name, "Artist", true, "music.mic")
     case .liked: ("Liked Songs", "Playlist", false, "heart.fill")
     }

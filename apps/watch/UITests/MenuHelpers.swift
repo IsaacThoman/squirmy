@@ -2,8 +2,8 @@ import XCTest
 
 extension XCUIApplication {
   /**
-   * Opens the open "…" menu's More (its rare entries: Up next on Now Playing, Start radio,
-   * Similar songs, the sleep timer, Pin, Share, Block song): drags its first screen up to the
+   * Opens the open "…" menu's More (its rare entries: Up next on Now Playing, Similar songs,
+   * the sleep timer, Pin, Share, Block song): drags its first screen up to the
    * More row, which ends it, and taps it. False when the menu has no More.
    */
   @MainActor @discardableResult

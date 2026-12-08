@@ -40,7 +40,7 @@ struct QueueView: View {
         currentRow(current, playing: session.playing)
       }
       if nothing {
-        EmptyStateView(title: "Nothing up next", message: "Play an album, a playlist or a station and its songs line up here.", symbol: "list.bullet")
+        EmptyStateView(title: "Nothing up next", message: "Play an album, a playlist or a mix and its songs line up here.", symbol: "list.bullet")
           .listRowBackground(Color.clear)
       } else {
         if !queue.manual.isEmpty {

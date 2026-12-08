@@ -216,7 +216,7 @@ extension AppModel {
 
   // MARK: Library
 
-  /// Hearts or un-hearts a song, album, artist or playlist. Updates kept summaries at once.
+  /// Hearts or un-hearts a song, album, artist or mix. Updates kept summaries at once.
   @discardableResult
   func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool) async -> Bool {
     guard let api else { return false }
@@ -318,36 +318,6 @@ extension AppModel {
     guard let cache, let userId = account?.userId else { return [] }
     let page = try? await cache.fetch(.playlists(limit: 200))
     return (page?.items ?? []).filter { $0.canAdd(userId: userId) }
-  }
-
-  enum RadioSeed: Equatable {
-    case track(String)
-    case artist(String)
-    case preset(RadioPreset)
-  }
-
-  /// Starts a radio station and plays it.
-  func startRadio(_ seed: RadioSeed) async {
-    guard let api else { return }
-    do {
-      let endpoint: Endpoint<RadioResponse> = switch seed {
-      case .track(let id): .radio(track: id)
-      case .artist(let id): .radio(artist: id)
-      case .preset(let preset): .radio(preset: preset)
-      }
-      let radio = try await api.call(endpoint)
-      guard !radio.tracks.isEmpty else {
-        notice = Notice("There’s nothing to play for this station yet.", kind: .info)
-        return
-      }
-      if session?.dispatch(.playTracks(tracks: radio.tracks, startIndex: 0, seed: randomSeed(), context: radio.context, startedFrom: .collection, playHere: shouldPlayHere)) != nil {
-        Haptics.start()
-        if settings.autoOpenNowPlaying { route = .nowPlaying }
-      }
-    } catch {
-      notice = Notice(error.asAPIError.userMessage, kind: .error)
-      Haptics.failure()
-    }
   }
 
   /// A public link to a song, album or playlist, for the share sheet.
