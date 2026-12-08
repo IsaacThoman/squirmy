@@ -31,7 +31,7 @@
               {
                 "fontFamily": "GoogleSansFlex",
                 "path": "./assets/fonts/GoogleSansFlex.ttf",
-                "fontDefinitions": [{ "weight": 400 }, { "weight": 500 }, { "weight": 600 }, { "weight": 700 }]
+                "fontDefinitions": [{ "weight": 400 }, { "weight": 500 }, { "weight": 600 }, { "weight": 700 }, { "weight": 800 }]
               },
               {
                 "fontFamily": "MaterialSymbolsRounded",
