@@ -26,10 +26,10 @@ const hue = (hex: string) => {
 describe('coverBackdrop', () => {
   for (const dark of [false, true]) {
     const scheme = schemeFromSeed('#C0392B', dark, 'content');
-    it(`carries the cover's colours top to bottom, readable in ${dark ? 'dark' : 'light'}`, () => {
+    it(`keeps to one hue family top to bottom, readable in ${dark ? 'dark' : 'light'}`, () => {
+      // Red above blue: the page takes one of them all the way down, never both.
       const backdrop = coverBackdrop({ thumbhash: stripedCover() }, scheme, dark);
-      expect(hue(backdrop.colors[0])).toBe('red');
-      expect(hue(backdrop.colors[2])).toBe('blue');
+      expect(new Set(backdrop.colors.map(hue)).size).toBe(1);
       for (const color of backdrop.colors) {
         expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
@@ -43,19 +43,28 @@ describe('coverBackdrop', () => {
     });
   }
 
-  it('takes each band’s own colour, not an average of two', () => {
-    // Mint, with a peach band across the middle: averaged, the middle would be a grey-olive.
+  it('runs no band of another hue through the page, in light or dark', () => {
+    // Mint, with a peach band across the middle: the page stays mint (no pink band, no olive average).
     const w = 32, h = 32;
     const rgba = new Uint8Array(w * h * 4);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(y > 12 && y < 20 && x > 8 ? [245, 170, 150, 255] : [176, 214, 196, 255], (y * w + x) * 4);
     const thumbhash = btoa(String.fromCharCode(...rgbaToThumbHash(w, h, rgba)));
-    const light = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', false, 'content'), false);
     const tone = (hex: string) => parseInt(hex.slice(1), 16);
     const warm = (hex: string) => (tone(hex) >> 16 & 255) > (tone(hex) >> 8 & 255);
-    expect(light.colors.some(warm)).toBe(true);
-    // A dark page keeps the mint rather than turn the peach to brown.
-    const dark = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', true, 'content'), true);
-    expect(dark.colors.some(warm)).toBe(false);
+    for (const dark of [false, true]) {
+      const backdrop = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', dark, 'content'), dark);
+      expect(backdrop.colors.some(warm)).toBe(false);
+    }
+  });
+
+  it('keeps a band of the same hue family in its own shade', () => {
+    // A light green over a deep green: both greens, so the page shades from one to the other.
+    const w = 32, h = 32;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(y < 16 ? [150, 220, 150, 255] : [20, 110, 60, 255], (y * w + x) * 4);
+    const thumbhash = btoa(String.fromCharCode(...rgbaToThumbHash(w, h, rgba)));
+    const backdrop = coverBackdrop({ thumbhash }, schemeFromSeed('#3C9A5A', true, 'content'), true);
+    expect(new Set(backdrop.colors).size).toBeGreaterThan(1);
   });
 
   it('reads the colour at a height as the gradient draws it', () => {

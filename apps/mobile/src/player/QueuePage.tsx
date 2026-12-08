@@ -2,8 +2,8 @@ import { createContext, memo, use, useCallback, useContext, useEffect, useLayout
 import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent, type LayoutChangeEvent } from 'react-native';
 import { GestureDetector, useCompetingGestures, useNativeGesture, usePanGesture, type NativeGesture } from 'react-native-gesture-handler';
 import Animated, {
-  FadeIn, FadeOut, measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
-  useScrollOffset, useSharedValue, withSpring, withTiming, type SharedValue,
+  measure, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useFrameCallback, useReducedMotion,
+  useScrollOffset, useSharedValue, withSpring, withTiming, ZoomIn, ZoomOut, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -11,7 +11,7 @@ import { useTrack, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import {
-  Button, buttonColors, buttonSizes, Dialog, elevation, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, withAlpha,
+  Button, buttonColors, buttonSizes, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, useM3Scheme, withAlpha,
 } from '../material';
 import { useAddedBy, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { Cover, Icon } from '../ui';
@@ -21,7 +21,7 @@ import {
 } from './queueLayout';
 import { queuePartEntries, type QueuePart } from './queueList';
 import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
-import { BackdropContext, backdropColorAt } from './backdrop';
+import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
 export type QueueProps = {
   onTrackMenu: (trackId: string, albumId: string | null) => void;
@@ -96,10 +96,11 @@ const MotionContext = createContext<QueueMotion | null>(null);
 const HandlersContext = createContext<QueueHandlers | null>(null);
 
 /**
- * Android's queue, under Now Playing's compact header (which shows the song playing). One
- * virtualized list, as iOS lays it out: Listening history and Previous from above, out of view;
- * the page rests on the Shuffle / Repeat / Autoplay toggles at its top, then Next in queue, Next
- * from (or an empty state) and Autoplay's suggestions. A queued row reorders by a long press
+ * Android's queue, under Now Playing's compact header (which shows the song playing). The
+ * Shuffle / Repeat / Autoplay toggles are pinned at its top, then one virtualized list, as iOS
+ * lays it out: Listening history and Previous from above, out of view; the page rests on Next in
+ * queue, Next from (or an empty state) and Autoplay's suggestions, fading out at its bottom edge
+ * over the transport rather than cut by it. A queued row reorders by a long press
  * anywhere on it or by its handle, swipes end to start to leave the queue (with Undo on the
  * player) and start to end to play next. Scrolled up into the history, a button brings the page
  * back. Every item has a fixed height (`queueItemHeights`), so the list's geometry is exact.
@@ -173,9 +174,13 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const { height: screenHeight } = useWindowDimensions();
   const pageRef = useRef<ComponentRef<typeof View>>(null);
   const [pageTop, setPageTop] = useState(0);
-  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.heading / 2) / screenHeight) : colors.surface;
-  // Room under the last item for the toggles to reach the top of the page.
-  const footer = Math.max(gutter, viewport - (listEnd - homeOffset));
+  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.toggles + heights.heading / 2) / screenHeight) : colors.surface;
+  // In dark, the toggles that are off are tonal containers on the backdrop where they sit (light keeps the scheme's pale ones).
+  const { dark } = useM3Scheme();
+  const toggleOff = dark && backdrop ? tonalOn(backdropColorAt(backdrop, (pageTop + heights.toggles / 2) / screenHeight)) : undefined;
+  // Room under the last item for Up next to reach the top of the list, and at least for the last
+  // row to scroll fully clear of the fade at the list's bottom edge.
+  const footer = Math.max(gutter + listFade, viewport - (listEnd - homeOffset));
 
   useEffect(() => {
     homeValue.set(homeOffset);
@@ -299,7 +304,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });
   }, [homeValue, listRef]);
 
-  // Opened, and opened again, the page rests on the toggles at its top.
+  // Opened, and opened again, the page rests on Up next at the top of the list.
   const wasSelected = useRef(false);
   useEffect(() => {
     if (!viewport) return;
@@ -338,7 +343,6 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       case 'row': return <QueueRow item={item} rowHeight={heights.row} />;
       case 'heading': return <Heading item={item} height={heights.heading} onAction={onHeadingAction} />;
       case 'autoplay': return <AutoplayHeading on={item.on} height={heights.autoplay} />;
-      case 'toggles': return <QueueToggles height={heights.toggles} />;
       case 'empty': return <EmptyUpNext autoplay={item.autoplay} height={heights.empty} />;
     }
   }, [heights, onHeadingAction]);
@@ -352,6 +356,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
   return <View style={styles.page} ref={pageRef}>
+    <QueueToggles height={heights.toggles} offColor={toggleOff} />
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -369,22 +374,27 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
             maxToRenderPerBatch={12}
             windowSize={9}
             onLayout={onLayout}
-            // History arriving above keeps the view where it is, while the view is on the history or the toggles.
+            // History arriving above keeps the view where it is, while the view is on the history or Up next.
             maintainVisibleContentPosition={zone === 'queue' ? undefined : visiblePosition}
             contentInsetAdjustmentBehavior="never"
             showsVerticalScrollIndicator={false}
+            // Rows going under the transport fade out rather than being cut through.
+            fadingEdgeLength={{ start: 0, end: listFade }}
             ListFooterComponent={<View style={{ height: footer }} />}
           />
         </GestureDetector>
       </HandlersContext.Provider>
     </MotionContext.Provider>
-    {pin && <View style={[styles.pinned, { height: heights.heading, backgroundColor: pinColor }]}>
+    {/* Opaque, with an edge where the rows go under it, so a row half under it reads as scrolled away rather than cut. */}
+    {pin && <View style={[styles.pinned, { top: heights.toggles, height: heights.heading, backgroundColor: pinColor, borderBottomColor: colors.outlineVariant }]}>
       <HeadingContent title={pin.title} action={pin.action} onAction={onHeadingAction} />
     </View>}
-    {/* Its own slot under the list, never over a row. */}
-    {zone === 'history' && <Animated.View entering={FadeIn.duration(motion.duration.short4)} exiting={FadeOut.duration(motion.duration.short2)}
+    {/* Its own slot under the list, never over a row: a small extended FAB, raised off the page.
+        It scales in and out, as a FAB does: Android does not fade an elevated view's shadow with
+        its parent, so a fade left an empty shadowed pill over the queue for a frame or two. */}
+    {zone === 'history' && <Animated.View entering={ZoomIn.duration(motion.duration.short4)} exiting={ZoomOut.duration(motion.duration.short4)}
       style={styles.backSlot}>
-      <Button variant="tonal" icon="arrow.down" label="Back to Up next" onPress={() => scrollHome(true)} />
+      <Fab icon="arrow.down" label="Back to Up next" color="secondaryContainer" onPress={() => scrollHome(true)} />
     </Animated.View>}
     <Dialog
       visible={confirmClear}
@@ -401,31 +411,34 @@ const itemKey = (item: QueuePageItem) => item.key;
 const tick = haptics.segmentTick;
 const confirmed = haptics.confirm;
 const visiblePosition = { minIndexForVisible: 0 };
+/** How far over the list's bottom edge its rows fade out. */
+const listFade = 32;
 /** How much a held row grows as it lifts. */
 const liftScale = 1.03;
 
 /** Shuffle, Repeat and Autoplay as three equal toggle buttons that square up when on. */
-const QueueToggles = memo(function QueueToggles({ height }: { height: number }) {
+const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: number; offColor?: string }) {
   const { shuffle, repeat, autoplay } = usePlaybackModes();
   const actions = usePlaybackActions();
   const { fontScale } = useWindowDimensions();
   const button = toggleHeight(fontScale);
   return <View style={[styles.toggles, { height }]}>
-    <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button}
+    <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button} offColor={offColor}
       onPress={() => { (shuffle ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleShuffle(); }} />
     {/* Repeat one is said by its icon's 1; a third of a phone's width has no room for the words. */}
-    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
+    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button} offColor={offColor}
       onPress={() => { (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)(); actions.cycleRepeat(); }} />
-    <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button}
+    <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button} offColor={offColor}
       onPress={() => { (autoplay ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleAutoplay(); }} />
   </View>;
 });
 
-function ModeToggle({ icon, label, accessibilityLabel = label, on, height, onPress }: {
-  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; onPress: () => void;
+function ModeToggle({ icon, label, accessibilityLabel = label, on, height, offColor, onPress }: {
+  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; offColor?: string; onPress: () => void;
 }) {
   const colors = useM3Colors();
-  const tone = buttonColors(colors, 'filled', on ? 'on' : 'off');
+  const scheme = buttonColors(colors, 'filled', on ? 'on' : 'off');
+  const tone = !on && offColor ? { container: offColor, content: colors.onSurface } : scheme;
   return <Touchable
     onPress={onPress}
     contentColor={tone.content}
@@ -463,7 +476,8 @@ function HeadingContent({ title, detail, action, onAction }: {
   const colors = useM3Colors();
   return <View style={[styles.headingRow, action ? styles.headingWithAction : null]}
     accessible={!action} accessibilityRole={action ? undefined : 'header'} accessibilityLabel={action ? undefined : [title, detail].filter(Boolean).join(', ')}>
-    <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
+    {/* Material's list subheader: titleSmall in primary, a step apart from the rows under it. */}
+    <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1} style={styles.headingTitle}>{title}</Text>
     {action
       ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
         onPress={() => onAction(action)} />
@@ -476,7 +490,7 @@ const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: bool
   return <View style={[styles.heading, styles.autoplayHeading, { height }]}>
     <Icon name="infinity" size={24} color={on ? colors.primary : colors.onSurfaceVariant} filled={on} />
     <View style={styles.headingTitle}>
-      <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
+      <Text variant="titleSmall" color={colors.primary} accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
         {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
       </Text>
@@ -795,8 +809,8 @@ const styles = StyleSheet.create({
   heading: { justifyContent: 'flex-end' },
   headingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: gutter, paddingRight: gutter },
   headingWithAction: { paddingRight: 4 },
-  pinned: { position: 'absolute', top: 0, left: 0, right: 0, justifyContent: 'flex-end' },
-  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingVertical: 8 },
+  pinned: { position: 'absolute', left: 0, right: 0, justifyContent: 'flex-end', borderBottomWidth: StyleSheet.hairlineWidth },
+  backSlot: { flexDirection: 'row', justifyContent: 'center', paddingTop: 8, paddingBottom: 12 },
   coverPlaceholder: { width: coverSize, height: coverSize, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   headingTitle: { flex: 1, minWidth: 0 },
   autoplayHeading: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingTop: 12, paddingHorizontal: gutter },

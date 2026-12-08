@@ -8,7 +8,7 @@ import { Icon } from '../../ui';
 import { useM3Colors } from '../MaterialTheme';
 import { withAlpha } from '../scheme';
 import { elevation, gutter, motion, shape, state } from '../tokens';
-import { BottomSheet, type ModalBottomSheetRef } from './Compose';
+import { BottomSheet, sheetEnd, type ModalBottomSheetRef } from './Compose';
 import { ListItem } from './ListItem';
 import { QuickActions } from './QuickActions';
 import { splitQuick } from '../splitQuick';
@@ -36,6 +36,7 @@ export type MenuEntry = {
 export function MenuSheet({ title, message, entries, onClose }: { title: string; message?: string; entries: readonly MenuEntry[]; onClose: () => void }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const sheet = useRef<ModalBottomSheetRef>(null);
   const done = useRef(false);
   // The sheet animates away first; what was chosen runs once it has gone.
@@ -57,7 +58,7 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
       {message ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{message}</Text> : null}
     </View>
     {quick.length > 0 && <QuickActions actions={quick.map(entry => ({ key: entry.title, title: entry.title, icon: entry.icon ?? 'play.fill', onPress: () => choose(entry) }))} />}
-    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={styles.rows}>
+    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={[styles.rows, { paddingBottom: sheetEnd(bottom) }]}>
       {rest.map(entry => {
         const tone = entry.destructive ? colors.error : undefined;
         return <ListItem key={`${entry.title}\n${entry.subtitle ?? ''}`} headline={entry.title} supporting={entry.subtitle}
@@ -76,7 +77,7 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
  * fast spatial spring and fades out. For short choices tied to a control: a sort order, a
  * filter, a ⋮ button in a toolbar. Longer menus and song menus use `MenuSheet`.
  */
-export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorWidth = false }: {
+export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorWidth = false, maxItems }: {
   /** The view it opens from (a `ref` on the button's wrapping `View`, `collapsable={false}`). */
   anchor: RefObject<ViewType | null>;
   visible: boolean;
@@ -84,6 +85,12 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
   entries: readonly MenuEntry[];
   /** As wide as the anchor (an exposed dropdown field's menu) rather than 224 dp. */
   matchAnchorWidth?: boolean;
+  /**
+   * At most this many rows tall (a fraction shows a row half cut, so the list reads as one that
+   * scrolls), rather than all the room on that side of the anchor: a long field list stays a menu
+   * by its field, not a wall down to the screen's edge.
+   */
+  maxItems?: number;
 }) {
   const colors = useM3Colors();
   const insets = useSafeAreaInsets();
@@ -116,13 +123,14 @@ export function DropdownMenu({ anchor, visible, onDismiss, entries, matchAnchorW
   const below = frame.y + frame.height + 4;
   // A titled group adds its divider and heading above its first item.
   const headingsBefore = (index: number) => entries.slice(0, index).filter(entry => entry.heading).length;
-  const estimated = entries.length * itemHeight + 8 + headingsBefore(entries.length) * headingHeight;
+  const cap = maxItems ? maxItems * itemHeight + 8 : Infinity;
+  const estimated = Math.min(cap, entries.length * itemHeight + 8 + headingsBefore(entries.length) * headingHeight);
   // Opens down when it fits, else up when it fits there; a list too long for either side (a
   // rule's fields, decades) takes the roomier one and scrolls.
   const roomBelow = window.height - insets.bottom - 8 - below;
   const roomAbove = frame.y - 4 - insets.top - 8;
   const opensUp = estimated > roomBelow && (estimated <= roomAbove || roomAbove > roomBelow);
-  const maxHeight = Math.max(itemHeight + 8, opensUp ? roomAbove : roomBelow);
+  const maxHeight = Math.max(itemHeight + 8, Math.min(cap, opensUp ? roomAbove : roomBelow));
   const selectedIndex = entries.findIndex(entry => entry.selected);
   const selectedTop = selectedIndex * itemHeight + headingsBefore(selectedIndex + 1) * headingHeight;
   // Start-aligned with the anchor; end-aligned when that would run off the screen.

@@ -20,6 +20,7 @@ import { pressVerb, sameRow, songRowKey, songRows, useSongRowHandlers, type Song
 import type { SongListProps } from './SongList';
 import { quickActions, songSwipes } from './songListItems';
 import { continueAction, useTrackActionRunner, type TrackAction } from './trackActions';
+import { offerContinue } from './continueOffer';
 
 /**
  * Android's song row (also the web's mobile build): a Material list item drawn with plain React
@@ -47,7 +48,7 @@ const swipeThreshold = 0.28;
 export function SongListRows(props: SongListProps) {
   const handlers = useSongRowHandlers(props, usePlaybackActions());
   const { run } = useTrackActionRunner();
-  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} />);
+  return songRows({ ...props, opens: Boolean(props.onUnavailable) }).map(item => <SongRow key={item.key} item={item} handlers={handlers} run={run} noSwipes={props.noSwipes} quietHeart={props.quietHearts} />);
 }
 
 /** The rows of a long list, for a virtualized list to render. */
@@ -64,8 +65,10 @@ export function useSongListItems(props: SongListProps): SongListItems {
 type Run = ReturnType<typeof useTrackActionRunner>['run'];
 type Swipe = { action: TrackAction; tone: 'queue' | 'remove'; run: () => void };
 
-export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, trailing }: {
+export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, trailing, quietHeart }: {
   item: SongRowItem; handlers: SongRowHandlers; run: Run; noSwipes?: boolean;
+  /** The heart only on a liked song (`SongListProps.quietHearts`). */
+  quietHeart?: boolean;
   /** In place of the heart and the menu: a playlist's reorder handle while it is edited. */
   trailing?: React.ReactNode;
 }) {
@@ -87,7 +90,11 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
   const numbered = typeof number === 'number';
   const spoken = numbered ? spokenDuration(track.durationMs) : null;
   const onPlay = () => handlers.play(index);
-  const onMenu = () => handlers.menu(track, index);
+  const onMenu = () => {
+    // The song playing from another list: its sheet leads with "Continue from here".
+    offerContinue(track.id, elsewhere && playable ? () => handlers.continueFrom(index) : null);
+    handlers.menu(track, index);
+  };
   const queue = (action: TrackAction) => {
     haptics.confirm();
     run(track, action);
@@ -107,6 +114,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
   const a11yActions = [
     ...start ? [{ name: 'next', label: songSwipes.next.title }] : [],
     ...end ? [{ name: 'end', label: end.action.title }] : [],
+    ...elsewhere && playable ? [{ name: 'continue', label: continueAction.title }] : [],
     { name: 'menu', label: 'More options' },
   ];
   const leading = numbered
@@ -133,6 +141,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       const name = event.nativeEvent.actionName;
       if (name === 'next') start?.run();
       else if (name === 'end') end?.run();
+      else if (name === 'continue') handlers.continueFrom(index);
       else if (name === 'menu') onMenu();
     }}
     style={[styles.row, { minHeight: numbered && !credit ? numberedHeight : rowHeight }]}>
@@ -146,16 +155,15 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
       {credit ? <Text numberOfLines={1} style={[styles.credit, { color: creditColor }]}>{credit}</Text> : null}
     </View>
     {trailing ?? <>
-      {elsewhere && playable && <RowButton icon={continueAction.icon} label={continueAction.title} color={colors.onSurfaceVariant}
-        onPress={() => handlers.continueFrom(index)} />}
-      <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
-        color={heart.failed ? colors.error : heart.selected ? colors.primary : colors.onSurfaceVariant}
-        onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />
-      <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={colors.onSurfaceVariant} onPress={onMenu} />
+      {/* A gray song's buttons fade with its text (still 3:1, and still working): a full-colour heart read as playable. */}
+      {(!quietHeart || liked || heart.failed) && <RowButton icon={heart.icon} filled={heart.selected} label={heart.label} selected={liked}
+        color={heart.failed ? colors.error : !playable ? palette.fadedCredit : heart.selected ? colors.primary : colors.onSurfaceVariant}
+        onPress={() => run(track, liked ? quickActions.unlike : quickActions.like)} />}
+      <RowButton icon="ellipsis.vertical" label={`More options for ${track.title}`} color={playable ? colors.onSurfaceVariant : palette.fadedCredit} onPress={onMenu} />
     </>}
   </Pressable>;
   return swipes ? <SwipeRow start={swipes.start} end={swipes.end} colors={colors}>{row}</SwipeRow> : row;
-}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && a.trailing === b.trailing && sameRow(a.item, b.item));
+}, (a, b) => a.handlers === b.handlers && a.run === b.run && a.noSwipes === b.noSwipes && a.trailing === b.trailing && a.quietHeart === b.quietHeart && sameRow(a.item, b.item));
 
 /** "E", as a small filled badge beside the title. */
 function ExplicitBadge({ colors, faded }: { colors: M3Colors; faded: boolean }) {

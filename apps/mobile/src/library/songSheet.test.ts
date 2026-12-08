@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest';
+import { songSheet } from './songSheet';
+import type { TrackAction, TrackActionId } from './trackActionList';
+
+const actions = (...ids: TrackActionId[]): TrackAction[] => ids.map(id => ({ id, title: id, icon: 'circle' }));
+const rows = (sheet: ReturnType<typeof songSheet>) => sheet.groups.map(group => group.map(row => row.kind === 'action' ? row.action.id : `${row.key}…`));
+
+describe('songSheet', () => {
+  const slots = (sheet: ReturnType<typeof songSheet>) => sheet.quick.map(slot => slot.action ? slot.id : `(${slot.id})`);
+
+  it('gives a song that is not playing Play next, Add to queue, Add to playlist and Share, with Play leading the list', () => {
+    const sheet = songSheet(actions('play', 'next', 'last', 'like', 'download', 'playlist', 'similarSongs', 'share', 'album', 'artist', 'blockTrack', 'blockArtist'));
+    expect(slots(sheet)).toEqual(['next', 'last', 'playlist', 'share']);
+    expect(rows(sheet)).toEqual([['play', 'album', 'artist'], ['like', 'download', 'similarSongs'], ['blockTrack', 'blockArtist']]);
+  });
+
+  it('keeps the same four slots for the song playing, Play next disabled', () => {
+    const playing = songSheet(actions('last', 'like', 'playlist', 'similarSongs', 'share', 'album', 'artist', 'info'));
+    expect(slots(playing)).toEqual(['(next)', 'last', 'playlist', 'share']);
+    expect(playing.quick[0]).toMatchObject({ title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward' });
+    expect(rows(playing)[0]).toEqual(['info', 'album', 'artist']);
+    const paused = songSheet(actions('resume', 'last', 'like', 'playlist', 'similarSongs', 'share', 'info'));
+    expect(slots(paused)).toEqual(['(next)', 'last', 'playlist', 'share']);
+    expect(rows(paused)[0]).toEqual(['resume', 'info']);
+  });
+
+  it('leaves Play to the player in Now Playing, with the same four slots', () => {
+    const sheet = songSheet(actions('resume', 'last', 'like', 'playlist', 'similarSongs', 'share', 'info'), { nowPlaying: true });
+    expect(slots(sheet)).toEqual(['(next)', 'last', 'playlist', 'share']);
+    expect(rows(sheet).flat()).not.toContain('resume');
+  });
+
+  it('keeps a slot the song cannot use offline, disabled in its place', () => {
+    const sheet = songSheet(actions('play', 'next', 'last', 'like', 'album'));
+    expect(slots(sheet)).toEqual(['next', 'last', '(playlist)', '(share)']);
+    expect(sheet.quick[3]).toMatchObject({ title: 'Share', icon: 'square.and.arrow.up' });
+  });
+
+  it('puts Similar songs in Share’s slot where the server has public links off', () => {
+    expect(slots(songSheet(actions('play', 'next', 'last', 'playlist', 'similarSongs')))).toEqual(['next', 'last', 'playlist', 'similarSongs']);
+  });
+
+  it('keeps at most three groups, with every action placed once', () => {
+    const all: TrackActionId[] = ['continue', 'play', 'next', 'last', 'like', 'rating', 'download', 'playlist', 'want', 'similarSongs', 'share',
+      'album', 'artist', 'blockTrack', 'blockArtist', 'remove', 'credits', 'info'];
+    const sheet = songSheet(actions(...all));
+    expect(sheet.groups.length).toBeLessThanOrEqual(3);
+    expect([...sheet.quick.map(slot => slot.id), ...rows(sheet).flat()].sort()).toEqual([...all].sort());
+  });
+
+  it('folds several artists into one Go to artist and one Block artist', () => {
+    const artist = (name: string): TrackAction => ({ id: 'artist', title: `Go to ${name}`, subtitle: name, icon: 'music.mic' });
+    const block = (name: string, blocked = false): TrackAction => ({
+      id: blocked ? 'unblockArtist' : 'blockArtist', title: `${blocked ? 'Unblock' : 'Block'} ${name}`, icon: 'nosign', artistRef: { id: name, name },
+    });
+    const sheet = songSheet([...actions('next', 'last', 'playlist'), artist('Marisol Reyes'), artist('VELA'), block('Marisol Reyes'), block('VELA', true)]);
+    const [links, blocking] = sheet.groups;
+    expect(links).toEqual([{ kind: 'submenu', key: 'artist', title: 'Go to artist', subtitle: 'Marisol Reyes, VELA', icon: 'music.mic', children: [artist('Marisol Reyes'), artist('VELA')] }]);
+    expect(blocking?.[0]).toMatchObject({ kind: 'submenu', title: 'Block artist', subtitle: 'Marisol Reyes, VELA' });
+  });
+
+  it('has no row when the song can do none of its four things', () => {
+    expect(songSheet(actions('like', 'album', 'want')).quick).toEqual([]);
+  });
+});

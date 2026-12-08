@@ -1,13 +1,16 @@
+import { LinearGradient } from 'expo-linear-gradient';
 import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
 import { useEffect, useMemo } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Reanimated, { useAnimatedStyle, useSharedValue, withTiming, Easing as ReanimatedEasing } from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
 import Player from '../../Player';
+import { useCurrentTrack } from '../../playback';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
-import { ShownPageScheme, useM3Colors } from '../MaterialTheme';
-import { dockedMiniPlayer, elevation, motion } from '../tokens';
+import { ContentScheme, useM3Colors } from '../MaterialTheme';
+import { withAlpha } from '../scheme';
+import { elevation, floatingMiniPlayer, motion } from '../tokens';
 import { useBottomChromeHidden } from './bottomChrome';
 
 export type MaterialTab = { route: string; label: string; icon: string };
@@ -16,10 +19,12 @@ const [x1, y1, x2, y2] = motion.easing.emphasized;
 
 /**
  * Material's fade through between destinations, on the emphasized curve: the page being left
- * fades out, and the new one fades and grows in from 92 %. The two overlap in the middle (each
- * is opaque for its nearer quarter of the way and gone for its farther one), so no frame shows
- * neither page, only the colour behind them, as a strict fade out and then in did. The navigator
- * runs it on the native driver, so a busy JS thread does not stall it.
+ * fades out, and only then does the new one fade and grow in from 92 %, so two pages' large
+ * titles never show over each other. The emphasized curve covers the first half of the way in
+ * about the first quarter of the time, so the outgoing page goes quickly and the incoming one
+ * takes the rest, as Material times it (90 ms out, 210 ms in). Between them the frame shows the
+ * tabs' own `surface` (the root's fill), which is what each page is drawn on, so nothing flashes.
+ * The navigator runs it on the native driver, so a busy JS thread does not stall it.
  */
 const fadeThrough = {
   animation: 'fade' as const,
@@ -29,23 +34,22 @@ const fadeThrough = {
   },
   sceneStyleInterpolator: ({ current }: { current: { progress: Animated.Value } }) => ({
     sceneStyle: {
-      opacity: current.progress.interpolate({ inputRange: [-1, -0.75, -0.25, 0.25, 0.75, 1], outputRange: [0, 0, 1, 1, 0, 0] }),
-      transform: [{ scale: current.progress.interpolate({ inputRange: [-1, 0, 1], outputRange: [0.92, 1, 0.92] }) }],
+      opacity: current.progress.interpolate({ inputRange: [-1, -0.48, -0.3, 0, 0.3, 0.48, 1], outputRange: [0, 0, 0.6, 1, 0.6, 0, 0] }),
+      transform: [{ scale: current.progress.interpolate({ inputRange: [-1, -0.48, 0, 0.48, 1], outputRange: [0.92, 0.92, 1, 0.92, 0.92] }) }],
     },
   }),
 };
 
 /**
- * Android's tabs: expo-router's JS tabs with Material's navigation bar and the docked
- * mini-player above it, as one block of `surfaceContainer` under the pages. The pages end
- * where the block starts, so nothing scrolls under it (see `useTabChrome`). While a page in its
- * cover's colours is on screen, the block takes the page's scheme (`ShownPageScheme`), so the
- * page and its controls read as one.
+ * Android's tabs: expo-router's JS tabs with Material's navigation bar and a floating mini-player
+ * over the pages (see `BottomChrome`). The pages run to the bottom edge, under the chrome, and pad
+ * their last row clear of it (`useTabChrome`).
  */
 export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
-  return <View style={styles.root}>
+  const colors = useM3Colors();
+  return <View style={[styles.root, { backgroundColor: colors.surface }]}>
     <Tabs
-      tabBar={props => <MaterialTabBar {...props} tabs={tabs} />}
+      tabBar={props => <BottomChrome {...props} tabs={tabs} />}
       screenOptions={{ headerShown: false, ...fadeThrough }}>
       {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
     </Tabs>
@@ -57,14 +61,10 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   </View>;
 }
 
-function MaterialTabBar(props: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
-  return <ShownPageScheme><TabChrome {...props} /></ShownPageScheme>;
-}
-
 const [e1, e2, e3, e4] = motion.easing.standard;
 const recolour = { duration: motion.duration.medium4, easing: ReanimatedEasing.bezier(e1, e2, e3, e4) };
 
-/** A colour that eases into a new one (a page's scheme coming or going), on the UI thread. */
+/** A colour that eases into a new one (the next song's), on the UI thread. */
 function useEasedColor(color: string) {
   const value = useSharedValue(color);
   useEffect(() => {
@@ -73,18 +73,23 @@ function useEasedColor(color: string) {
   return useAnimatedStyle(() => ({ backgroundColor: value.get() }));
 }
 
+/** The page's fade into the navigation bar: eased, so it starts unseen and is solid where the bar begins. */
+const fadeStops = [0, 0.3, 0.55, 0.8, 1] as const;
+const fadeAlphas = [0, 0.24, 0.6, 0.88, 1] as const;
+
 /**
- * The bar and the mini-player in the scheme in effect (the app's, or the shown page's). The
- * mini-player is a `secondaryContainer` card lifted off the bar, so it reads as the live object
- * it is rather than a second slab of the bar's tone; in a page's scheme it is a tint of the
- * cover. The fills ease from one scheme to the next; what sits on them reads on either.
+ * The bottom chrome, over the pages: the navigation bar on the app's scheme (it never takes a
+ * page's or a song's colours, so it never changes colour as pages come and go), and the
+ * mini-player floating `gap` above it, a card with full corners and elevation, in the playing
+ * song's scheme as Now Playing (which grows out of it) is. Under the card the page fades into
+ * the bar's colour, so rows go under the chrome rather than stopping at an edge; the fade and the
+ * room beside and under the card take no touches.
  */
-function TabChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
+function BottomChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
   const hidden = useBottomChromeHidden();
   const items = useMemo<NavigationItem[]>(() => tabs.map(tab => ({ key: tab.route, label: tab.label, icon: tab.icon })), [tabs]);
-  const bar = useEasedColor(colors.surfaceContainer);
-  const card = useEasedColor(colors.secondaryContainer);
+  const fade = useMemo(() => fadeAlphas.map(alpha => withAlpha(colors.surfaceContainer, alpha)) as unknown as readonly [string, string, ...string[]], [colors.surfaceContainer]);
   const press = (name: string) => {
     const route = state.routes.find(item => item.name === name);
     if (!route) return;
@@ -95,23 +100,43 @@ function TabChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps & 
   };
   // A full-screen mode (reordering a playlist) has the screen to itself.
   if (hidden) return null;
-  return <Reanimated.View style={bar}>
-    <Reanimated.View style={[styles.mini, { shadowColor: colors.shadow }, card]}>
-      <MiniPlayer docked={dockedMiniPlayer} />
-    </Reanimated.View>
-    <NavigationBar items={items} selected={state.routes[state.index]?.name ?? ''} onSelect={press} onReselect={press} style={styles.clear} />
+  return <View pointerEvents="box-none" style={styles.chrome}>
+    <View pointerEvents="box-none" style={styles.above}>
+      <LinearGradient pointerEvents="none" colors={fade} locations={fadeStops} style={StyleSheet.absoluteFill} />
+      <PlayingSongCard />
+    </View>
+    <NavigationBar items={items} selected={state.routes[state.index]?.name ?? ''} onSelect={press} onReselect={press} />
+  </View>;
+}
+
+/**
+ * The mini-player's card, in the playing song's scheme (the app's while nothing plays): its fill
+ * eases to the next song's colour on the UI thread, and the scheme changes under it without
+ * remounting it, so its cover never blanks.
+ */
+function PlayingSongCard() {
+  const artwork = useCurrentTrack()?.album?.artwork;
+  return <ContentScheme artwork={artwork}><Card /></ContentScheme>;
+}
+
+function Card() {
+  const colors = useM3Colors();
+  const fill = useEasedColor(colors.secondaryContainer);
+  return <Reanimated.View style={[styles.card, fill]}>
+    <MiniPlayer card={floatingMiniPlayer} />
   </Reanimated.View>;
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  mini: {
-    height: dockedMiniPlayer.height,
-    marginHorizontal: dockedMiniPlayer.margin,
-    marginTop: dockedMiniPlayer.margin,
-    borderRadius: dockedMiniPlayer.radius,
+  chrome: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  above: { height: floatingMiniPlayer.fade + floatingMiniPlayer.height + floatingMiniPlayer.gap, justifyContent: 'flex-end' },
+  card: {
+    height: floatingMiniPlayer.height,
+    marginHorizontal: floatingMiniPlayer.margin,
+    marginBottom: floatingMiniPlayer.gap,
+    borderRadius: floatingMiniPlayer.radius,
+    elevation: elevation.level2,
     overflow: 'hidden',
-    elevation: elevation.level1,
   },
-  clear: { backgroundColor: 'transparent' },
 });

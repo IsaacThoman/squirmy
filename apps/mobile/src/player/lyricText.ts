@@ -5,7 +5,7 @@ import { lineSpacing } from './lyrics';
 /**
  * How Android draws a line of lyrics, shared by the plain line (`LyricButton`) and the sung one
  * (`SungLyricButton`) so a line keeps its exact wrapping when its turn comes: Material's
- * headline at bold weight, the translation or romanization a clear step down (a medium title,
+ * large headline a little larger and extra bold (as iOS's heavy lines), the translation or romanization a clear step down (a medium title,
  * in `onSurfaceVariant` where it is drawn), and the credits smaller still. Both break lines
  * balanced, and join Japanese and other unspaced phrases (`keepTogether`), so a line never
  * leaves a phrase's last character alone on the next.
@@ -13,13 +13,21 @@ import { lineSpacing } from './lyrics';
  */
 export const lyricText = StyleSheet.create({
   row: { paddingHorizontal: 24, paddingBottom: lineSpacing, maxWidth: 578 },
-  line: { ...typeScale.headlineLarge, fontWeight: '700' },
+  // About iOS's sung line (34 pt heavy): the others are drawn smaller (`followedScale`), so the
+  // sung one is the biggest and boldest thing on the page.
+  line: { ...typeScale.headlineLarge, fontSize: 34, lineHeight: 42, fontWeight: '800' },
   translation: { ...typeScale.titleMedium, marginTop: 4 },
   credits: { ...typeScale.titleSmall, paddingTop: 8 },
 });
 
 /** How both lyric texts break their lines: evenly, rather than filling each line and leaving a stub. */
 export const lyricBreakStrategy = 'balanced' as const;
+
+/**
+ * How long a press on a line waits before the page shows it pressed, as Android's lists wait,
+ * so a scroll that starts on a line does not flash it. A quicker tap still shows it, briefly.
+ */
+export const lyricPressDelay = 100;
 
 /** The words still to come in the sung line: the text's colour at this alpha, under the words sung. */
 export const comingWordAlpha = 0.45;

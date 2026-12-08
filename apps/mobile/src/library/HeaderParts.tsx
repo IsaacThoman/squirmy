@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { secondaryFontScale } from '../fontScale';
 import {
-  BottomSheet, Button, IconButton, ListItem, LoadingIndicator, QuickActions, SectionHeader, splitQuick, Text, Touchable, useM3Colors,
+  BottomSheet, Button, IconButton, inkTone, ListItem, LoadingIndicator, QuickActions, SectionHeader, sheetEnd, splitQuick, Text, Touchable, useM3Colors, useM3Scheme,
   type ModalBottomSheetRef,
 } from '../material';
 import { Icon } from '../ui';
@@ -19,16 +20,30 @@ import { CollectionCover, type Collection } from './shared';
 
 const noLinks: readonly { name: string; open: () => void }[] = [];
 
-/** The artist under a title, in `primary` and in full: a link to their page, or to a choice of the credited artists. */
-export function ArtistLine({ artist, artistLinks = noLinks }: { artist: string; artistLinks?: readonly { name: string; open: () => void }[] }) {
+/**
+ * The artist under a title, in `primary` at a deep enough tone to read as type (`inkTone`: a
+ * warm cover's mustard or lime `primary` is too faint on its pale page), at most two lines: a
+ * link to their page, or to a choice of the credited artists. `small` (beside a long title)
+ * steps it down to titleSmall, so the header stays a header.
+ */
+export function ArtistLine({ artist, artistLinks = noLinks, small = false, oneLine = false, size = null }: {
+  artist: string; artistLinks?: readonly { name: string; open: () => void }[]; small?: boolean;
+  /** Under a stacked title: one line across the full width, ending in an ellipsis if it still runs over. */
+  oneLine?: boolean;
+  /** A size in sp to shrink the line to so it fits (`headerTitle.ts`), in place of the variant's. */
+  size?: number | null;
+}) {
   const colors = useM3Colors();
+  const { dark } = useM3Scheme();
   const [choosing, setChoosing] = useState(false);
-  const text = <Text variant="titleMediumEmphasized" color={artistLinks.length ? colors.primary : colors.onSurfaceVariant}
-    maxFontSizeMultiplier={secondaryFontScale}>{artist}</Text>;
+  const ink = inkTone(colors.primary, dark);
+  const text = <Text variant={small ? 'titleSmallEmphasized' : 'titleMediumEmphasized'} color={artistLinks.length ? ink : colors.onSurfaceVariant}
+    numberOfLines={oneLine ? 1 : 2} maxFontSizeMultiplier={secondaryFontScale}
+    style={size ? { fontSize: size, lineHeight: Math.round(size * 1.5) } : undefined}>{artist}</Text>;
   if (!artistLinks.length) return text;
   return <>
     <Touchable onPress={() => (artistLinks.length === 1 ? artistLinks[0]!.open() : setChoosing(true))} accessibilityRole="link"
-      contentColor={colors.primary} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
+      contentColor={ink} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
     {choosing && <ActionSheet title={artist} actions={artistLinks.map(link => ({ title: link.name, icon: 'music.mic', onPress: link.open }))}
       onClose={() => setChoosing(false)} />}
   </>;
@@ -117,6 +132,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
 }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
   const { quick, rest } = splitQuick(actions);
   return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
@@ -129,7 +145,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
     </View>
     {quick.length > 0 && <QuickActions actions={quick.map(action => ({ key: action.title, title: action.title, icon: action.icon, onPress: () => choose(action.onPress) }))} />}
     <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
-    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={styles.sheetRows}>
+    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={[styles.sheetRows, { paddingBottom: sheetEnd(bottom) }]}>
       {rest.map((action, index) => {
         const tone = action.destructive ? colors.error : undefined;
         const before = action.destructive && index > 0 && !rest[index - 1]!.destructive;
@@ -152,13 +168,14 @@ function ChoiceSheet({ title, groups, onClose }: {
 }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
   return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.sheetTitle}>
       <Icon name="square.stack" size={24} color={colors.onSurfaceVariant} />
       <Text variant="titleMediumEmphasized" accessibilityRole="header" style={styles.flex} numberOfLines={2}>Audio format</Text>
     </View>
-    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={styles.sheetRows} accessibilityLabel={title}>
+    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={[styles.sheetRows, { paddingBottom: sheetEnd(bottom) }]} accessibilityLabel={title}>
       {groups.map((group, index) => <View key={group.heading ?? `group${index}`} style={styles.choiceGroup}>
         {group.heading ? <SectionHeader variant="list" title={group.heading} /> : null}
         {group.options.map(choice => <ListItem key={choice.id} headline={choice.title} supporting={choice.subtitle} supportingLines={2}

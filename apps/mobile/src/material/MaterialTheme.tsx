@@ -63,10 +63,11 @@ export function MaterialThemeProvider({ children }: { children: ReactNode }) {
 }
 
 /**
- * The cover-coloured page on screen, for what sits around it rather than inside it: the
- * navigation bar and the mini-player, and the sheets opened from it. Pages say when they are
- * shown (`show`); the latest one shown that has not gone wins, so a page pushed over another
- * takes over and hands back as it is popped.
+ * The cover-coloured page on screen, for what is opened from it rather than drawn inside it:
+ * its sheets. Pages say when they are shown (`show`); the latest one shown that has not gone
+ * wins, so a page pushed over another takes over and hands back as it is popped. The navigation
+ * bar never follows it (it stays in the app's scheme) and the mini-player is in the playing
+ * song's (`MaterialTabs`).
  */
 type Shown = { owner: object; seed: string; chrome: boolean };
 type PageSchemes = {
@@ -89,7 +90,7 @@ function setShown(pages: PageSchemes, owner: object, seed: string | null, chrome
 }
 
 /**
- * Makes the page around `artwork`'s cover the one the chrome follows while `shown()` says it is
+ * Makes the page around `artwork`'s cover the one its sheets follow while `shown()` says it is
  * on screen; `follow` subscribes to changes of that (a page going behind another, a tab switch).
  */
 export function useShowPageScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, shown: () => boolean, follow?: (listener: () => void) => () => void) {
@@ -110,7 +111,7 @@ export function useShowPageScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> 
 
 /**
  * Now Playing, while it is open, for the sheets opened from it (a song's details, its
- * credits): they take its cover's scheme. The navigation bar and mini-player it covers do not.
+ * credits): they take its cover's scheme.
  */
 export function useShowPlayerScheme(artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined, open: boolean) {
   const pages = use(PageSchemesContext);
@@ -144,20 +145,20 @@ export function useShownPageSeed(sheets = false): string | null {
  */
 export function ShownPageScheme({ sheet = false, children }: { sheet?: boolean; children: ReactNode }) {
   const seed = useShownPageSeed(sheet);
-  const parent = use(SchemeContext);
-  if (!seed || parent?.source === 'artwork') return children;
-  const pair = contentPair(seed);
+  const parent = use(SchemeContext) ?? fallback;
+  const pair = seed && parent.source !== 'artwork' ? contentPair(seed) : parent;
+  return <SchemeLayer pair={pair}>{children}</SchemeLayer>;
+}
+
+/**
+ * Provides `pair` to what it wraps. Always the same two providers, whether or not the scheme
+ * changes here: a wrapper that came and went with the scheme would remount everything under
+ * it, and the mini-player's cover would blank for a frame each time the bar recoloured.
+ */
+function SchemeLayer({ pair, children }: { pair: SchemePair; children: ReactNode }) {
   return <SchemeContext value={pair}>
     <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
   </SchemeContext>;
-}
-
-/** The colours `ShownPageScheme` gives what it wraps here: for what must match the tab chrome from outside it (Now Playing's bubble). */
-export function useShownPageColors(): M3Colors {
-  const seed = useShownPageSeed();
-  const parent = use(SchemeContext) ?? fallback;
-  const pair = seed && parent.source !== 'artwork' ? contentPair(seed) : parent;
-  return useAppearance() === 'dark' ? pair.dark : pair.light;
 }
 
 const contentPairs = new Map<string, SchemePair>();
@@ -178,12 +179,8 @@ function contentPair(seed: string): SchemePair {
  */
 export function ContentScheme({ artwork, children }: { artwork: Pick<Artwork, 'thumbhash' | 'color'> | null | undefined; children: ReactNode }) {
   const seed = artworkSeed(artwork);
-  const parent = use(SchemeContext);
-  const pair = seed ? contentPair(seed) : parent;
-  if (!pair || pair === parent) return children;
-  return <SchemeContext value={pair}>
-    <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
-  </SchemeContext>;
+  const parent = use(SchemeContext) ?? fallback;
+  return <SchemeLayer pair={seed ? contentPair(seed) : parent}>{children}</SchemeLayer>;
 }
 
 const fallback: SchemePair = { light: schemeFromSeed(brandSeed, false), dark: schemeFromSeed(brandSeed, true), source: 'brand' };

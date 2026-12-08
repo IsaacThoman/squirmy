@@ -121,6 +121,15 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   const list = useAnimatedRef<Animated.FlatList<SongRowItem>>();
   const { content, onContentSizeChange } = useListContentHeight();
   const editing = Boolean(songs.playlist?.editing);
+  // Going in or out of reordering the page above the rows comes or goes, so the place in the list
+  // would no longer match the bar: both start again from the top.
+  const wasEditing = useRef(editing);
+  useEffect(() => {
+    if (wasEditing.current === editing) return;
+    wasEditing.current = editing;
+    list.current?.scrollToOffset({ offset: 0, animated: false });
+    scrollOffset.value = 0;
+  }, [editing, list, scrollOffset]);
   const onScroll = useAnimatedScrollHandler(event => {
     scrollOffset.value = event.contentOffset.y;
     if (!editing && onEndReached && nearListEnd(event.contentOffset.y, event.layoutMeasurement.height, event.contentSize.height)) scheduleOnRN(onEndReached);
@@ -131,7 +140,7 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
     }
   });
   // A playlist being reordered draws every row at once, with a handle to drag and a button to
-  // remove, as the footer of this same list: the header stays put and so does the scroll position.
+  // remove, as the footer of this same list: the header stays mounted (hidden meanwhile).
   const tail = editing
     ? <><ReorderRows songs={songs} list={list} scrollOffset={scrollOffset} content={content} bottomInset={bottomInset} />{footer || null}</>
     : footer || undefined;

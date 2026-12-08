@@ -2,6 +2,7 @@ import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { createContext, useContext } from 'react';
 import { Dimensions, Platform, useWindowDimensions } from 'react-native';
 import { initialWindowMetrics, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
+import { floatingMiniPlayer, navigationBar } from './material/tokens';
 
 /** The live window insets, before the native tabs add their own safe area. */
 export const TabWindowInsets = createContext<EdgeInsets | null>(null);
@@ -25,7 +26,7 @@ export const miniPlayerMaxWidth = 600;
 const nativeBottomTabsHeight = 105;
 const nativeAccessoryHeight = 64;
 /** Room left between a page's last row and the top of the mini-player. */
-const clearance = 16;
+export const clearance = 16;
 /** The floating mini-player and the opaque tab bar of older iOS systems. */
 const fallbackInset = 155;
 
@@ -36,8 +37,10 @@ const fallbackInset = 155;
 export function useTabChrome(): { contentInset: number } {
   const insets = useSafeAreaInsets();
   const windowInsets = useContext(TabWindowInsets) ?? initialWindowMetrics?.insets ?? insets;
-  // Android's navigation bar and docked mini-player sit under the pages rather than over them.
-  if (Platform.OS === 'android') return { contentInset: clearance };
+  // Android's navigation bar and the mini-player floating over it cover the foot of the page.
+  if (Platform.OS === 'android') {
+    return { contentInset: insets.bottom + navigationBar.height + floatingMiniPlayer.gap + floatingMiniPlayer.height + clearance };
+  }
   if (!usesNativeTabs()) return { contentInset: fallbackInset };
   // A wide iPad window has top tabs and only the mini-player at the bottom. When the
   // window narrows, the top safe area drops and the tabs move below the mini-player.

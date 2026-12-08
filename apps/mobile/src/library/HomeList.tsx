@@ -7,9 +7,10 @@ import { SectionHeader, Text, gutter, listPressDelay, shape, state, useM3Colors,
 import { useMenuSheet } from '../MenuSheet';
 import { usePlaybackActions } from '../playback';
 import { unavailableOpacity } from '../theme';
-import { CollectionTile, type RowAction } from './BrowseControls';
+import { CollectionRow, CollectionTile, type RowAction } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { collectionLabel } from './collectionLabel';
+import { homeRailHeading } from './homeHeading';
 import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { MixCarousel } from './MixCarousel';
@@ -77,6 +78,20 @@ const madeForYou = 'made-for-you';
 const RailGap = () => <View style={styles.railGap} />;
 
 /**
+ * A rail with a single collection (a Wantlist of one): a list row, as a song row is placed,
+ * rather than one tile with the rest of the width empty after it.
+ */
+const SingleRow = memo(function SingleRow({ item: base }: { item: Collection }) {
+  const collectionDim = useCollectionDim();
+  const actionsFor = useCollectionActions();
+  const item = collectionDim(base);
+  return <View style={styles.single}>
+    <CollectionRow title={item.title} subtitle={item.subtitle} size={56} dim={item.dim}
+      cover={<CollectionCover item={item} size={56} radius={item.round ? 28 : shape.small} />} href={item.href} preview={item.preview} actions={actionsFor(item)} />
+  </View>;
+});
+
+/**
  * A rail of tiles that flings sideways. Every tile is the same width, so the list places them
  * without measuring, and keeps a screen's worth either side of what shows.
  */
@@ -99,7 +114,8 @@ const Rail = memo(function Rail({ items, size: baseSize }: { items: readonly Col
 
 /**
  * One section of Home: its title (titleLarge, emphasized, with See all where it leads
- * somewhere), then a rail of tiles (Made for you's a carousel) or a few songs. Drawn again only when its section changes.
+ * somewhere), then a rail of tiles (Made for you's a carousel, a single collection a row) or a
+ * few songs, whose rows show a heart only on the liked ones. Drawn again only when its section changes.
  */
 const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: { section: HomeSection } & Pick<HomeListProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
   const actions = usePlaybackActions();
@@ -110,12 +126,12 @@ const HomeRail = memo(function HomeRail({ section, link, onOpen, onTrackMenu }: 
     : { type: 'other' as const, id: section.id, title: section.title };
   const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback);
   return <View style={styles.homeSection}>
-    <SectionHeader title={section.title} actionLabel={seeAll ? 'See all' : undefined} onAction={seeAll} />
+    <SectionHeader {...homeRailHeading(section)} actionLabel={seeAll ? 'See all' : undefined} onAction={seeAll} />
     {section.kind !== 'tracks' && (section.id === madeForYou
       ? <MixCarousel items={items} />
-      : <Rail items={items} size={homeRailSize(section)} />)}
+      : items.length === 1 ? <SingleRow item={items[0]!} /> : <Rail items={items} size={homeRailSize(section)} />)}
     {section.kind === 'tracks' && <View style={styles.trackList}>
-      <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)} context={context}
+      <SongList tracks={tracks} onTrackMenu={track => onTrackMenu(track)} context={context} quietHearts
         onPlay={start => actions.playTracks(section.tracks, { start, context })}
         onContinue={start => actions.continueFrom(section.tracks, start, context)} />
     </View>}
@@ -148,6 +164,7 @@ const styles = StyleSheet.create({
   dim: { opacity: unavailableOpacity },
   homeSection: { marginTop: 24 },
   trackList: { marginHorizontal: songListInset },
+  single: { marginHorizontal: songListInset },
   railContent: { paddingHorizontal: gutter },
   railGap: { width: railGap },
   quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: quickGap, paddingHorizontal: gutter, marginTop: 4 },

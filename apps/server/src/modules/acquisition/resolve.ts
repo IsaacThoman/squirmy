@@ -23,7 +23,7 @@ import { publishChanges } from '../../realtime/index.js'
 import { albumAvailability, trackAvailability } from '../catalog/availability.js'
 import { uuidArray } from '../catalog/sql.js'
 import { ownedRecordings } from './catalog.js'
-import { busyWaitSeconds, ProviderCallError, resolveItems } from './client.js'
+import { busyWaitSeconds, ProviderCallError, resolveItems, type ProviderTrace } from './client.js'
 import { currentMisses, expireMisses, recordMisses } from './misses.js'
 import { activeProviders, noteProviderError, supportsDolbyAtmos, type ActiveProvider } from './providers.js'
 import { offerMatchesTier } from './tiers.js'
@@ -230,7 +230,7 @@ async function withRecordingResolve<T>(provider: ActiveProvider, work: () => Pro
 }
 
 /** Rechecks the database in the worker, including jobs enqueued before another batch answered. */
-async function resolveUncached(provider: ActiveProvider, targets: Map<string, string | null>, ttl: number, requestedId?: string, timeoutMs?: number) {
+async function resolveUncached(provider: ActiveProvider, targets: Map<string, string | null>, ttl: number, requestedId?: string, timeoutMs?: number, trace?: ProviderTrace) {
   const ids = [...targets.keys()]
   const [owned, misses, offers] = await Promise.all([
     ownedRecordings(ids.filter((id) => id !== requestedId)), currentMisses(ids), cachedOffers([provider.id], ids, ttl),
@@ -238,7 +238,7 @@ async function resolveUncached(provider: ActiveProvider, targets: Map<string, st
   const answered = new Set(misses.filter((miss) => miss.providerId === provider.id).map((miss) => miss.id))
   for (const row of offers) if (usableOffers(row.offers).some((offer) => !offer.spatial)) answered.add(row.recordingId)
   for (const id of ids) if (owned.has(id) || answered.has(id)) targets.delete(id)
-  return resolveRecordings(provider, targets, { timeoutMs })
+  return resolveRecordings(provider, targets, { timeoutMs, trace })
 }
 
 const searchingProviders = new Set<string>()
@@ -262,7 +262,7 @@ export async function resolveSearchRecordings(tracks: readonly RecordingTarget[]
 }
 
 /** Uses the background cache, resolving neighbouring prefetch entries in the same call. */
-export async function recordingOffers(provider: ActiveProvider, id: string, albumId: string | null, upcoming: readonly RecordingTarget[] = [], targetTier?: AudioTier | null): Promise<ProviderOffer[]> {
+export async function recordingOffers(provider: ActiveProvider, id: string, albumId: string | null, upcoming: readonly RecordingTarget[] = [], targetTier?: AudioTier | null, trace?: ProviderTrace): Promise<ProviderOffer[]> {
   const cached = await freshOffers(provider.id, id, targetTier)
   if (cached) {
     if (!targetTier && !cached.some((offer) => !offer.spatial)) {
@@ -271,13 +271,13 @@ export async function recordingOffers(provider: ActiveProvider, id: string, albu
     return cached
   }
   if (targetTier || provider.coverage === 'must_resolve') {
-    return (await resolveRecordings(provider, new Map([[id, albumId]]), { updateStereoAvailability: !targetTier })).get(id) ?? []
+    return (await resolveRecordings(provider, new Map([[id, albumId]]), { updateStereoAvailability: !targetTier, trace })).get(id) ?? []
   }
   const { answers, offers } = await withRecordingResolve(provider, async () => {
     const targets = new Map(upcoming.map((track) => [track.recordingId, track.albumId]))
     targets.set(id, albumId)
     // The current acquisition has already checked ownership. Check again only for speculative entries.
-    const answers = await resolveUncached(provider, targets, FRESH_OFFER_MS, id)
+    const answers = await resolveUncached(provider, targets, FRESH_OFFER_MS, id, undefined, trace)
     return { answers, offers: answers.get(id) ?? await freshOffers(provider.id, id) ?? [] }
   })
   await announceAvailability([...answers].filter(([recordingId, offers]) => recordingId !== id && !offers.some((offer) => !offer.spatial)).map(([recordingId]) => recordingId))
@@ -289,15 +289,15 @@ export async function recordingOffers(provider: ActiveProvider, id: string, albu
  * cache, and stereo availability when requested. Returns the usable offers by recording;
  * recordings the provider did not answer for are left out. Throws `ProviderCallError`.
  */
-export async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<string, string | null>, { timeoutMs, updateStereoAvailability = true }: {
-  timeoutMs?: number; updateStereoAvailability?: boolean
+export async function resolveRecordings(provider: ActiveProvider, targets: ReadonlyMap<string, string | null>, { timeoutMs, updateStereoAvailability = true, trace }: {
+  timeoutMs?: number; updateStereoAvailability?: boolean; trace?: ProviderTrace
 } = {}): Promise<Map<string, ProviderOffer[]>> {
   const queries = await recordingQueries(targets)
   const entries = [...queries]
   const answers = new Map<string, ProviderOffer[]>()
   for (let start = 0; start < entries.length; start += RESOLVE_BATCH) {
     const chunk = entries.slice(start, start + RESOLVE_BATCH)
-    const response = await resolveItems(provider, { items: chunk.map(([, recording], index) => ({ ref: String(index), kind: 'recording' as const, recording })) }, timeoutMs)
+    const response = await resolveItems(provider, { items: chunk.map(([, recording], index) => ({ ref: String(index), kind: 'recording' as const, recording })) }, timeoutMs, trace)
     const byRef = new Map(response.items.map((item) => [item.ref, item.offers]))
     for (const [index, [id]] of chunk.entries()) {
       const offers = byRef.get(String(index))

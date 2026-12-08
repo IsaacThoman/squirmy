@@ -1,11 +1,15 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..398317d 100644
+index 9ca0932..8b1648c 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -7,19 +7,28 @@ import android.app.Dialog
+@@ -6,20 +6,48 @@ import android.app.Activity
+ import android.app.Dialog
  import android.content.Context
  import android.graphics.Color
++import android.os.SystemClock
  import android.view.KeyEvent
++import android.view.View
++import android.view.ViewGroup
 +import android.view.WindowManager
  import android.view.inputmethod.InputMethodManager
 +import androidx.compose.foundation.gestures.awaitEachGesture
@@ -23,15 +27,41 @@ index 9ca0932..398317d 100644
  import androidx.compose.runtime.Composable
  import androidx.compose.runtime.DisposableEffect
  import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.runtime.snapshotFlow
++import androidx.compose.material3.SheetState
 +import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
++import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
++import androidx.compose.ui.input.nestedscroll.NestedScrollSource
++import androidx.compose.ui.input.nestedscroll.nestedScroll
++import androidx.compose.ui.input.pointer.util.VelocityTracker
++import androidx.compose.ui.layout.LayoutCoordinates
++import androidx.compose.ui.layout.onGloballyPositioned
++import androidx.compose.ui.unit.Velocity
  import androidx.compose.ui.graphics.Color as ComposeColor
 +import androidx.compose.ui.input.pointer.PointerEventPass
 +import androidx.compose.ui.input.pointer.pointerInput
  import androidx.compose.ui.graphics.luminance
  import androidx.compose.ui.graphics.takeOrElse
  import androidx.compose.ui.platform.LocalView
-@@ -94,6 +103,45 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -31,7 +59,9 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
+ import expo.modules.kotlin.views.ComposeProps
+ import expo.modules.kotlin.views.FunctionalComposableScope
+ import expo.modules.kotlin.views.OptimizedComposeProps
++import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
++import kotlin.math.abs
+ import kotlin.coroutines.cancellation.CancellationException
+ 
+ @OptimizedRecord
+@@ -94,6 +124,183 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -54,9 +84,15 @@ index 9ca0932..398317d 100644
 +  }
 +}
 +
++/** How far back a drag's speed is measured when the velocity tracker gives none. */
++private const val RECENT_MS = 200L
++
++/** A sheet that moved this recently is still in motion under the finger: it takes no new touch. */
++private const val SETTLED_MS = 100L
++
 +/**
 + * Drops each touch that starts while [accepts] is false, so the sheet's content takes no taps
-+ * until it has settled open. A sheet opens where the tap that opened it was, and on a slow
++ * until it has settled open, nor while it moves (dragged, flung away, settling back). A sheet opens where the tap that opened it was, and on a slow
 + * phone a second tap on the button (nothing seemed to happen) lands on the row that has just
 + * slid under the finger, choosing something the user never saw. A touch that started earlier
 + * (a drag under way) is left alone.
@@ -74,21 +110,321 @@ index 9ca0932..398317d 100644
 +  }
 +}
 +
++/** The sheets in the order they started to show: the newest is the one in front. */
++private var sheetsShown = 0
++private val newestSheet = mutableIntStateOf(0)
++
++/**
++ * A sheet that has gone (dragged, tapped or hidden away) hides its window at once, and so does
++ * one on its way out when a newer sheet starts to show. Compose keeps a hidden sheet's window
++ * until the sheet leaves composition, which waits on JavaScript (a route closing): until then its
++ * hidden anchor left the top of the sheet showing above the navigation bar, and the next sheet
++ * opened over the old one.
++ */
++@Composable
++private fun LeaveAtOnce(sheetState: SheetState) {
++  val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
++  var id by remember { mutableIntStateOf(0) }
++  LaunchedEffect(sheetState.targetValue) {
++    if (id == 0 && sheetState.targetValue != SheetValue.Hidden) {
++      id = ++sheetsShown
++      newestSheet.intValue = id
++    }
++  }
++  val leaving = id != 0 && sheetState.targetValue == SheetValue.Hidden
++  val gone = leaving && (sheetState.currentValue == SheetValue.Hidden || newestSheet.intValue != id)
++  DisposableEffect(window, gone) {
++    window.decorView.visibility = if (gone) View.INVISIBLE else View.VISIBLE
++    onDispose {}
++  }
++}
++
++/** Whether a view under `point` (in the window) can scroll its content back up, as a list scrolled down can. */
++private fun scrollsUpAt(root: View, x: Float, y: Float): Boolean {
++  if (!root.isShown) return false
++  val location = IntArray(2)
++  root.getLocationInWindow(location)
++  if (x < location[0] || y < location[1] || x >= location[0] + root.width || y >= location[1] + root.height) return false
++  if (root.canScrollVertically(-1)) return true
++  if (root !is ViewGroup) return false
++  for (index in 0 until root.childCount) {
++    if (scrollsUpAt(root.getChildAt(index), x, y)) return true
++  }
++  return false
++}
++
++/**
++ * A drag down that starts on the sheet's content moves the sheet, and a fling or a long enough
++ * drag dismisses it, as Material's sheets do from their content when it is scrolled to the top.
++ * The content is React Native's, whose views do not take part in Compose's nested scrolling, so
++ * the drag is handed to the sheet here as the nested scroll a Compose list would send it. A list
++ * under the finger that is scrolled down keeps the drag (it scrolls back first), and drags up or
++ * sideways are left to the content. Once the sheet takes the drag, the content's touch is
++ * cancelled, so a row it started on is not pressed.
++ */
++private fun Modifier.dragDownToDismiss(
++  dispatcher: NestedScrollDispatcher,
++  toWindow: (Offset) -> Offset?,
++  scrollsUp: (Offset) -> Boolean
++): Modifier = nestedScroll(object : NestedScrollConnection {}, dispatcher).pointerInput(Unit) {
++  val slop = viewConfiguration.touchSlop
++  fun drag(dy: Float) {
++    val delta = Offset(0f, dy)
++    val pre = dispatcher.dispatchPreScroll(delta, NestedScrollSource.UserInput)
++    dispatcher.dispatchPostScroll(pre, delta - pre, NestedScrollSource.UserInput)
++  }
++  awaitEachGesture {
++    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
++    if (down.isConsumed) return@awaitEachGesture
++    // The content moves with the sheet, so the finger is followed in the window's coordinates.
++    val start = toWindow(down.position) ?: return@awaitEachGesture
++    val tracker = VelocityTracker()
++    tracker.addPosition(down.uptimeMillis, start)
++    var last = start
++    // The finger's recent heights, for its speed when the tracker gives none.
++    val recent = ArrayDeque<Pair<Long, Float>>()
++    fun note(time: Long, y: Float) {
++      recent.addLast(time to y)
++      while (time - recent.first().first > RECENT_MS) recent.removeFirst()
++    }
++    note(down.uptimeMillis, start.y)
++    var dragging = false
++    while (true) {
++      val event = awaitPointerEvent(PointerEventPass.Initial)
++      val change = event.changes.firstOrNull { it.id == down.id } ?: break
++      val position = toWindow(change.position) ?: break
++      val delta = position - last
++      last = position
++      // A move that comes late (a busy frame) carries the samples since the last one.
++      change.historical.forEach { sample ->
++        toWindow(sample.position)?.let {
++          tracker.addPosition(sample.uptimeMillis, it)
++          note(sample.uptimeMillis, it.y)
++        }
++      }
++      tracker.addPosition(change.uptimeMillis, position)
++      note(change.uptimeMillis, position.y)
++      if (!change.pressed) {
++        if (dragging) {
++          change.consume()
++          // The tracker reads two samples more than 40 ms apart as a finger that had stopped,
++          // and gives no velocity, so the sheet settled back even after a quick swipe: on a busy
++          // phone a move or the lift often comes that late. A lift away from the last move shows
++          // the finger was still moving: its speed is the distance it covered in its last moments.
++          // A finger held still lifts where it stopped.
++          var speed = tracker.calculateVelocity().y
++          val first = recent.first()
++          if (speed == 0f && abs(delta.y) >= 1f && change.uptimeMillis > first.first) {
++            speed = (position.y - first.second) * 1000f / (change.uptimeMillis - first.first)
++          }
++          val velocity = Velocity(0f, speed)
++          dispatcher.coroutineScope.launch {
++            val pre = dispatcher.dispatchPreFling(velocity)
++            dispatcher.dispatchPostFling(pre, velocity - pre)
++          }
++        }
++        break
++      }
++      if (!dragging) {
++        if (change.isConsumed || event.changes.size > 1) break
++        val pending = position - start
++        if (abs(pending.x) > slop && abs(pending.x) >= abs(pending.y)) break
++        if (pending.y < -slop) break
++        if (pending.y <= slop) continue
++        if (scrollsUp(down.position)) break
++        dragging = true
++        drag(pending.y - slop)
++      } else {
++        drag(delta.y)
++      }
++      change.consume()
++    }
++  }
++}
++
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -177,7 +225,10 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -177,7 +384,46 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
 -    Children(UIComposableScope(), filter = { !isSlotView(it) })
 +    PassTouchesThroughWhileHidden(sheetState.targetValue == SheetValue.Hidden)
-+    Column(Modifier.fillMaxWidth().ignoringTouchesUntil { sheetState.currentValue != SheetValue.Hidden }) {
++    LeaveAtOnce(sheetState)
++    val root = LocalView.current
++    val dispatcher = remember { NestedScrollDispatcher() }
++    // When the sheet last moved. A tap just after a flick (the next ⋮ on the page, say) otherwise
++    // lands on whichever row of the departing sheet is under it before the sheet starts to leave.
++    val lastMoved = remember { longArrayOf(0L) }
++    LaunchedEffect(sheetState) {
++      snapshotFlow { runCatching { sheetState.requireOffset() }.getOrNull() }.collect {
++        lastMoved[0] = SystemClock.uptimeMillis()
++      }
++    }
++    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
++    val draggable = props.sheetGesturesEnabled
++    Column(
++      Modifier
++        .fillMaxWidth()
++        .onGloballyPositioned { coordinates = it }
++        .ignoringTouchesUntil {
++          sheetState.currentValue != SheetValue.Hidden &&
++            sheetState.targetValue != SheetValue.Hidden &&
++            SystemClock.uptimeMillis() - lastMoved[0] > SETTLED_MS
++        }
++        .then(
++          if (draggable) {
++            Modifier.dragDownToDismiss(
++              dispatcher,
++              toWindow = { point -> coordinates?.takeIf { it.isAttached }?.localToWindow(point) },
++              scrollsUp = { point ->
++                val inWindow = coordinates?.takeIf { it.isAttached }?.localToWindow(point)
++                inWindow == null || scrollsUpAt(root.rootView, inWindow.x, inWindow.y)
++              }
++            )
++          } else {
++            Modifier
++          }
++        )
++    ) {
 +      Children(UIComposableScope(), filter = { !isSlotView(it) })
 +    }
    }
  
    LaunchedEffect(Unit) {
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt
+index d1fe94a..840c419 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/RNHostView.kt
+@@ -515,7 +515,26 @@ private class TouchDispatchingRootViewGroup(
+     clearGestureLeftToCompose()
+   }
+ 
++  // When the gesture under way went down, for the cancel Compose makes up when it takes a gesture over.
++  private var gestureDownTime = -1L
++
+   override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
++    if (ev.actionMasked == MotionEvent.ACTION_CANCEL && gestureDownTime >= 0 && ev.downTime != gestureDownTime) {
++      // Squirmy: when Compose's own gesture is cancelled (a back swipe from the edge takes the touch,
++      // say), it cancels a hosted view with a new event whose down time is the cancel's own. React
++      // Native finds its touch by the down time and drops a cancel it has no down for, which left
++      // the press under way: the row stayed pressed and a later tap could complete it.
++      val cancel = MotionEvent.obtain(gestureDownTime, ev.eventTime, MotionEvent.ACTION_CANCEL, ev.x, ev.y, ev.metaState)
++      try {
++        return dispatchTouchEvent(cancel)
++      } finally {
++        cancel.recycle()
++      }
++    }
++    when (ev.actionMasked) {
++      MotionEvent.ACTION_DOWN -> gestureDownTime = ev.downTime
++      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> gestureDownTime = -1L
++    }
+     if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+       // This view handles the JS side of its gestures, so the `Host` must not cancel them.
+       findAncestorHostView()?.reactNativeContentHit = true
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
+index b3f5314..369cdb7 100644
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
+@@ -12,6 +12,10 @@ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableFloatStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
++import androidx.compose.foundation.layout.height
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.DpSize
++import androidx.compose.ui.unit.dp
+ import expo.modules.kotlin.records.Field
+ import expo.modules.kotlin.records.Record
+ import expo.modules.kotlin.views.ComposeProps
+@@ -77,6 +81,9 @@ data class SliderProps(
+   val steps: Int = 0,
+   val enabled: Boolean = true,
+   val colors: SliderColors = SliderColors(),
++  // Squirmy: a track and thumb smaller than Material's default (16 dp track, 44 dp thumb), in dp.
++  val trackHeight: Float? = null,
++  val thumbHeight: Float? = null,
+   val modifiers: ModifierList = emptyList()
+ ) : ComposeProps
+ 
+@@ -146,22 +153,44 @@ fun FunctionalComposableScope.SliderContent(
+       if (thumbSlotView != null) {
+         with(UIComposableScope()) { with(thumbSlotView) { Content() } }
+       } else {
+-        SliderDefaults.Thumb(
+-          interactionSource = interactionSource,
+-          colors = sliderColors,
+-          enabled = props.enabled
+-        )
++        val thumbHeight = props.thumbHeight
++        if (thumbHeight != null) {
++          SliderDefaults.Thumb(
++            interactionSource = interactionSource,
++            colors = sliderColors,
++            enabled = props.enabled,
++            thumbSize = DpSize(4.dp, thumbHeight.dp)
++          )
++        } else {
++          SliderDefaults.Thumb(
++            interactionSource = interactionSource,
++            colors = sliderColors,
++            enabled = props.enabled
++          )
++        }
+       }
+     },
+     track = { sliderState ->
+       if (trackSlotView != null) {
+         with(UIComposableScope()) { with(trackSlotView) { Content() } }
+       } else {
+-        SliderDefaults.Track(
+-          sliderState = sliderState,
+-          colors = sliderColors,
+-          enabled = props.enabled
+-        )
++        val trackHeight = props.trackHeight
++        if (trackHeight != null) {
++          SliderDefaults.Track(
++            sliderState = sliderState,
++            trackCornerSize = (trackHeight / 2).dp,
++            modifier = Modifier.height(trackHeight.dp),
++            colors = sliderColors,
++            enabled = props.enabled,
++            trackInsideCornerSize = (trackHeight / 4).dp
++          )
++        } else {
++          SliderDefaults.Track(
++            sliderState = sliderState,
++            colors = sliderColors,
++            enabled = props.enabled
++          )
++        }
+       }
+     },
+     modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+diff --git a/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts b/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts
+index 60e1171..1e7a5bf 100644
+--- a/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts
++++ b/node_modules/@expo/ui/build/jetpack-compose/Slider/index.d.ts
+@@ -67,6 +67,16 @@ export interface SliderProps {
+      * @platform android
+      */
+     colors?: SliderColors;
++    /**
++     * The track's height in dp, smaller than Material's default 16 dp for a quieter slider.
++     * @platform android
++     */
++    trackHeight?: number;
++    /**
++     * The thumb's height in dp (Material's default is 44 dp).
++     * @platform android
++     */
++    thumbHeight?: number;
+     /**
+      * Callback triggered on dragging along the slider.
+      */
 diff --git a/node_modules/@expo/ui/ios/DataListForEachView.swift b/node_modules/@expo/ui/ios/DataListForEachView.swift
 index 54537d4..f897d80 100644
 --- a/node_modules/@expo/ui/ios/DataListForEachView.swift
@@ -117,3 +453,69 @@ index 54537d4..f897d80 100644
  
    private var matches: Bool {
      props.itemKey == itemKey && props.index == index && props.revision == revision
+diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
+--- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
++++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/TextView.kt
+@@ -133,7 +133,9 @@
+   }
+ }
+ 
+-fun resolveFontFamily(name: String?, context: Context): FontFamily? {
++// A custom family (a bundled font's XML family of weights) resolves at the weight asked for, as React Native's
++// own text does: the NORMAL typeface alone made every weight render as the family's 400.
++fun resolveFontFamily(name: String?, context: Context, weight: FontWeight? = null): FontFamily? {
+   if (name == null) {
+     return null
+   }
+@@ -144,7 +146,11 @@
+     "monospace" -> FontFamily.Monospace
+     "cursive" -> FontFamily.Cursive
+     else -> {
+-      val typeface = ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
++      val typeface = if (weight != null) {
++        ReactFontManager.getInstance().getTypeface(name, weight.weight, false, context.assets)
++      } else {
++        ReactFontManager.getInstance().getTypeface(name, Typeface.NORMAL, context.assets)
++      }
+       FontFamily(typeface)
+     }
+   }
+@@ -270,7 +276,7 @@
+       fontSize = span.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       fontWeight = span.fontWeight?.toComposeFontWeight(),
+       fontStyle = span.fontStyle?.toComposeFontStyle(),
+-      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it) },
++      fontFamily = context?.let { resolveFontFamily(span.fontFamily, it, span.fontWeight?.toComposeFontWeight()) },
+       textDecoration = span.textDecoration?.toComposeTextDecoration(),
+       letterSpacing = span.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       background = colorToComposeColorOrNull(span.background) ?: androidx.compose.ui.graphics.Color.Unspecified,
+@@ -300,7 +306,7 @@
+       fontSize = props.fontSize?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       fontWeight = props.fontWeight?.toComposeFontWeight(),
+       fontStyle = props.fontStyle?.toComposeFontStyle(),
+-      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it) },
++      fontFamily = appContext.reactContext?.let { resolveFontFamily(props.fontFamily, it, props.fontWeight?.toComposeFontWeight()) },
+       textDecoration = props.textDecoration?.toComposeTextDecoration(),
+       letterSpacing = props.letterSpacing?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+       lineHeight = props.lineHeight?.sp ?: androidx.compose.ui.unit.TextUnit.Unspecified,
+diff --git a/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx b/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
+index af75772..ed7d9d7 100644
+--- a/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
++++ b/node_modules/@expo/ui/src/jetpack-compose/Slider/index.tsx
+@@ -82,6 +82,16 @@ export interface SliderProps {
+    * @platform android
+    */
+   colors?: SliderColors;
++  /**
++   * The track's height in dp, smaller than Material's default 16 dp for a quieter slider.
++   * @platform android
++   */
++  trackHeight?: number;
++  /**
++   * The thumb's height in dp (Material's default is 44 dp).
++   * @platform android
++   */
++  thumbHeight?: number;
+   /**
+    * Callback triggered on dragging along the slider.
+    */

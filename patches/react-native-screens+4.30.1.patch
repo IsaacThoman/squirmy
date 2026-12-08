@@ -118,7 +118,7 @@ index 10b64cf..74bc8e3 100644
      }
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 new file mode 100644
-index 0000000..a20bb38
+index 0000000..390e360
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackPredictiveBack.kt
 @@ -0,0 +1,461 @@
@@ -464,7 +464,7 @@ index 0000000..a20bb38
 +                            override fun onAnimationEnd(animation: Animator) {
 +                                settle = null
 +                                belowView.translationX = 0f
-+                                if (ownScrim) belowView.foreground = null
++                                if (ownScrim) belowView.foreground = null else ScreenStackZoom.clearScrimUnlessCarried(belowView)
 +                                (below.fragment as? ScreenFragment)?.let {
 +                                    it.dispatchLifecycleEvent(ScreenFragment.ScreenLifecycleEvent.DID_APPEAR, it)
 +                                }
@@ -585,10 +585,10 @@ index 0000000..a20bb38
 +}
 diff --git a/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
 new file mode 100644
-index 0000000..f5cf30a
+index 0000000..0a996e1
 --- /dev/null
 +++ b/node_modules/react-native-screens/android/src/main/java/com/swmansion/rnscreens/stack/ScreenStackZoom.kt
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,443 @@
 +package com.swmansion.rnscreens.stack
 +
 +import android.animation.ValueAnimator
@@ -607,6 +607,7 @@ index 0000000..f5cf30a
 +import com.facebook.react.R
 +import com.swmansion.rnscreens.Screen
 +import com.swmansion.rnscreens.ScreenStackFragmentWrapper
++import java.lang.ref.WeakReference
 +import java.util.WeakHashMap
 +import kotlin.math.max
 +import kotlin.math.min
@@ -718,9 +719,17 @@ index 0000000..f5cf30a
 +        val from: Float,
 +        val to: Float,
 +        val duration: Long,
++        /**
++         * The page beneath when it is on screen already (a back gesture revealed it): the fragment
++         * manager gives it no animation of its own then, so the page's carries its scrim away.
++         */
++        val under: WeakReference<View>? = null,
 +    )
 +
 +    private val plans = WeakHashMap<Fragment, Plan>()
++
++    /** A closing page's view and the page beneath whose scrim its animation carries (see `Plan.under`). */
++    private val carried = WeakHashMap<View, WeakReference<View>>()
 +
 +    /** Pages a committed back gesture let go of, with their geometry and how open they were. */
 +    private val released = WeakHashMap<Fragment, Pair<Geometry, Float>>()
@@ -759,8 +768,12 @@ index 0000000..f5cf30a
 +    ): Boolean {
 +        val gesture = released.remove(top.fragment)
 +        val planned = planPop(top, below, gesture?.second ?: 1f, gesture?.first)
-+        // Not going back into the tile after all: the page drops the gesture's pose for the stack's own pop.
-+        if (!planned && gesture != null) top.fragment.view?.let { clearPose(it) }
++        if (!planned) {
++            // Not going back into the tile after all: the page drops the gesture's pose for the
++            // stack's own pop, and the page beneath the scrim the gesture (or a key's back) put on it.
++            if (gesture != null) top.fragment.view?.let { clearPose(it) }
++            below.fragment.view?.let { clearScrim(it) }
++        }
 +        return planned
 +    }
 +
@@ -774,8 +787,15 @@ index 0000000..f5cf30a
 +        if (top.screen.stackPresentation != Screen.StackPresentation.PUSH) return false
 +        val shape = geometry ?: geometry(top.screen, below.screen) ?: return false
 +        val duration = max(120L, (CLOSE_MS * from).toLong())
-+        plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration)
-+        plans[below.fragment] = Plan(shape, Role.BELOW, enter = true, from = from, to = 0f, duration = duration)
++        val belowView = below.fragment.view
++        if (below.fragment.isAdded && belowView != null) {
++            // A back gesture (Android 16 starts one for the back key too) attached the page beneath
++            // and dimmed it; it gets no animation from this pop, so the page's own clears its scrim.
++            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration, under = WeakReference(belowView))
++        } else {
++            plans[top.fragment] = Plan(shape, Role.PAGE, enter = false, from = from, to = 0f, duration = duration)
++            plans[below.fragment] = Plan(shape, Role.BELOW, enter = true, from = from, to = 0f, duration = duration)
++        }
 +        return true
 +    }
 +
@@ -795,13 +815,27 @@ index 0000000..f5cf30a
 +        // Going back, the animation takes over from a back gesture's pose (set through the view's
 +        // properties) in the same frame.
 +        if (plan.role == Role.PAGE && !plan.enter && view.scaleX != 1f) clearPose(view)
++        plan.under?.let { carried[view] = it }
 +        return ZoomAnimation(view, plan)
 +    }
 +
 +    /** A view animation ended or was cut short: leave nothing of the zoom on the view. */
 +    fun reset(view: View) {
++        carried.remove(view)?.get()?.let { clearScrim(it) }
 +        clearClip(view)
-+        (view.foreground as? ScrimDrawable)?.let { view.foreground = null }
++        clearScrim(view)
++    }
++
++    /**
++     * A back gesture let go over `view` (the page beneath) and its pop has had time to run: if no
++     * closing page's animation carries its scrim (the stack did not pop into the tile), clear it.
++     */
++    fun clearScrimUnlessCarried(view: View) {
++        if (carried.values.none { it.get() === view }) clearScrim(view)
++    }
++
++    private fun clearScrim(view: View) {
++        if (view.foreground is ScrimDrawable) view.foreground = null
 +    }
 +
 +    /**
@@ -918,10 +952,11 @@ index 0000000..f5cf30a
 +                    t.matrix.postTranslate(geometry.offsetX(p), geometry.offsetY(p))
 +                    t.alpha = geometry.alpha(p)
 +                    if (p >= 1f) clearClip(view) else clip(view, geometry, p)
++                    plan.under?.get()?.let { if (p <= 0f) clearScrim(it) else scrim(it, p) }
 +                }
 +                Role.BELOW -> {
 +                    if (p <= 0f && plan.enter) {
-+                        (view.foreground as? ScrimDrawable)?.let { view.foreground = null }
++                        clearScrim(view)
 +                    } else {
 +                        scrim(view, p)
 +                    }

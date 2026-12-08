@@ -168,7 +168,7 @@ export function TvSettingsScreen() {
           note={normalizationNote(boosts)} onNote={setNote} onPress={() => open('normalization')} />
         {settings.normalization !== 'off' && <Row title="Target Loudness" value={optionLabel(targetOptions, normalizationTarget(settings))} chevron
           note={targetNote(boosts)} onNote={setNote} onPress={() => open('target')} />}
-        <Row title="Dolby Atmos" value={optionLabel(dolbyAtmosOptions, settings.dolbyAtmos ?? 'auto')} chevron
+        <Row title="Dolby Atmos" value={optionLabel(dolbyAtmosOptions, settings.dolbyAtmos ?? 'off')} chevron
           note={dolbyAtmosNote} onNote={setNote} onPress={() => open('dolby-atmos')} />
         <Row title="Streaming Quality" value={optionLabel(qualityOptions, settings.qualityWifi)} chevron
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />

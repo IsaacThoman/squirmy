@@ -59,6 +59,23 @@ describe('streaming cache rules', () => {
     expect(pick([], 'high', true)).toBeUndefined();
   });
 
+  it('skips codec-stale or unconfirmed copies online, but still falls back to them when asked', () => {
+    const codecs = new Set(['flac', 'opus', 'eac3']);
+    const staleAtmos = row(1, {
+      descriptor: {
+        ...row(1).descriptor,
+        profile: 'opus_mp4_192', transcoded: true, codec: 'opus', lossless: false, transcodeReason: 'codec',
+        source: { ...row(1).descriptor.source, codec: 'eac3', lossless: false, channels: 6 },
+      },
+    });
+    const unconfirmed = row(2, { checkedAt: 0 });
+    expect(pick([staleAtmos], 'original', false, codecs)).toBeUndefined();
+    expect(pick([staleAtmos], 'original', true, codecs)).toBe(staleAtmos);
+    expect(pick([staleAtmos], 'original', false, new Set(['flac', 'opus']))).toBe(staleAtmos);
+    expect(pick([unconfirmed], 'original', false, codecs)).toBeUndefined();
+    expect(pick([unconfirmed], 'original', true, codecs)).toBe(unconfirmed);
+  });
+
   it('guesses a size from the quality until the server says it', () => {
     expect(estimateBytes('high', 240_000)).toBe(7_680_000);
     expect(estimateBytes('original', 240_000)).toBeGreaterThan(estimateBytes('high', 240_000));
@@ -235,6 +252,23 @@ describe('prefetch plan', () => {
     const result = plan(input({ rows, network: 'cellular', quality: 'high' }));
     expect(result.start).toEqual([{ trackId: id(2), albumId: null, quality: 'original', check: true }]);
     expect(kept(result)).toEqual([1, 2, 3]);
+  });
+
+  it('immediately checks codec-stale or unconfirmed copies near the front without waiting a day', () => {
+    const staleAtmos = row(2, {
+      checkedAt: now,
+      descriptor: {
+        ...row(2).descriptor,
+        profile: 'opus_mp4_192', transcoded: true, codec: 'opus', lossless: false, transcodeReason: 'codec',
+        source: { ...row(2).descriptor.source, codec: 'eac3', lossless: false, channels: 6 },
+      },
+    });
+    const unconfirmed = row(3, { checkedAt: 0 });
+    const result = plan(input({ rows: [staleAtmos, unconfirmed], codecs: new Set(['flac', 'opus', 'eac3']) }));
+    expect(result.start).toEqual([
+      { trackId: id(2), albumId: null, quality: 'original', check: true },
+      { trackId: id(3), albumId: null, quality: 'original', check: true },
+    ]);
   });
 
   it('asks about a cached file for the album it was fetched for, not the album the entry is on now', () => {
