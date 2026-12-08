@@ -14,7 +14,7 @@ const album = (id: string): AlbumSummary => ({
 
 const playlist = (id: string): PlaylistSummary => ({
   id, name: `Playlist ${id}`, description: null, ownerId: 'u1', ownerName: 'User', isPublic: false,
-  trackCount: 4, durationMs: 400_000, artworks: [], updatedAt: '2026-12-01T00:00:00.000Z', smart: false,
+  trackCount: 4, durationMs: 400_000, artworks: [], updatedAt: '2026-12-01T00:00:00.000Z',
 });
 
 describe('markPlayedOptimistically (mobile)', () => {

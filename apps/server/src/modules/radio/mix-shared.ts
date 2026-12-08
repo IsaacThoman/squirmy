@@ -6,7 +6,7 @@
 import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import type { mixes, similarMixes } from '../../database/schema.js'
+import type { customMixes, mixes, similarMixes } from '../../database/schema.js'
 import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
@@ -21,9 +21,11 @@ export const MIX_LENGTH = 50
 export type MixTrack = { id: string; albumId: string | null; durationMs: number }
 export type HomeMixRow = typeof mixes.$inferSelect
 export type SimilarMixRow = typeof similarMixes.$inferSelect
-export type StoredMix = HomeMixRow | SimilarMixRow
+export type CustomMixRow = typeof customMixes.$inferSelect
+export type StoredMix = HomeMixRow | SimilarMixRow | CustomMixRow
 
 const isSimilar = (row: StoredMix): row is SimilarMixRow => 'seedType' in row
+const isCustom = (row: StoredMix): row is CustomMixRow => 'config' in row
 
 export const genreKey = (genre: string) => genre.trim().toLowerCase()
 
@@ -226,18 +228,38 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
   return rows.map((row) => {
     const artworks = [...new Set(row.tracks.flatMap((track) => (track.albumId && !blockedTracks.has(track.id) ? [track.albumId] : [])))]
       .flatMap((albumId) => coverOf.get(albumId) ?? []).slice(0, 4)
+    const fallbackDescription = artistLine(row.artistIds.filter((id) => !blockedArtists.has(id)).flatMap((id) => nameOf.get(id) ?? []))
+    if (isCustom(row)) {
+      return {
+        id: row.id,
+        name: row.name,
+        // Only what the owner wrote: clients describe a custom mix by its sources, so the artist line would only repeat the songs.
+        description: row.description?.trim() ?? '',
+        artworks,
+        trackCount: row.tracks.length,
+        durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
+        generatedAt: row.generatedAt.toISOString(),
+        seed: null,
+        liked: true,
+        custom: true,
+        schedule: row.schedule,
+        nextRunAt: row.nextRunAt ? row.nextRunAt.toISOString() : null,
+        lastRunError: row.lastRunError ?? null,
+      }
+    }
     const similar = isSimilar(row)
     const title = similar ? titles.get(row.seedId) : undefined
     return {
       id: row.id,
       name: similar ? (title ? `Similar to ${title}` : 'Similar songs') : `Mix ${row.position} · ${row.label}`,
-      description: artistLine(row.artistIds.filter((id) => !blockedArtists.has(id)).flatMap((id) => nameOf.get(id) ?? [])),
+      description: fallbackDescription,
       artworks,
       trackCount: row.tracks.length,
       durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
       generatedAt: row.generatedAt.toISOString(),
       seed: similar ? { type: row.seedType, id: row.seedId } : null,
       liked: likedIds.has(row.id),
+      custom: false,
     }
   })
 }
@@ -251,5 +273,6 @@ export async function mixDetailOf(userId: string, row: StoredMix): Promise<MixDe
     trackCount: playing.length,
     durationMs: playing.reduce((sum, track) => sum + track.durationMs, 0),
     tracks: playing,
+    ...(isCustom(row) ? { config: row.config } : {}),
   }
 }

@@ -50,6 +50,8 @@ export const sortKeys = {
  */
 export const listened = (alias: string) => sql.raw(`not ${alias}.skipped`)
 export const completedPlay = (alias: string) => sql.raw(`(${alias}.completed and not ${alias}.skipped)`)
+/** A completed play that counts toward taste, recommendations and Home mixes (ignores `exclude_from_taste`). */
+export const tastePlay = (alias: string) => sql.raw(`(${alias}.completed and not ${alias}.skipped and not ${alias}.exclude_from_taste)`)
 
 /**
  * The artist a play counts for, over a recording row (alias given): its lead artist, else

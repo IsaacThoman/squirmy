@@ -6,6 +6,7 @@ import type { AlbumSummary, ArtistSummary, Artwork, HomeItem, MixSummary, Playli
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
 import type { Page } from './links';
+import { mixSubtitle } from './customMix';
 import { similarSongsId } from './similarSongs';
 
 /** Anything the browse screens show as a tile or row: an album, artist, playlist, or one of the built-in lists. */
@@ -34,6 +35,8 @@ export type Collection = {
   pinned?: boolean;
   /** What the tile hands the page it opens, which draws its header from it at once (`handOff`). */
   preview?: PagePreview;
+  /** A mix the user made (a custom mix), which its menu can refresh, edit and delete. */
+  custom?: boolean;
 };
 
 type Link = (page: Page, id: string) => Href;
@@ -80,11 +83,11 @@ export function likedCollection(link: Link): Collection {
   return { key: likedId, kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist', href: link('playlist', likedId), special: 'liked' };
 }
 
-/** A mix made for the user (Home's Made for you): its covers as a mosaic; it opens as a page of its songs. */
+/** A mix made for the user (Home's Made for you, or one they made): its covers as a mosaic; it opens as a page of its songs. */
 export function mixCollection(mix: MixSummary, link: Link): Collection {
   return {
-    key: mix.id, kind: 'mix', title: mix.name, subtitle: mix.description, href: link('songs', `mix~${mix.id}`),
-    artworks: mix.artworks, special: 'mix',
+    key: mix.id, kind: 'mix', title: mix.name, subtitle: mixSubtitle(mix), href: link('songs', `mix~${mix.id}`),
+    artworks: mix.artworks, special: 'mix', ...mix.custom && { custom: true },
   };
 }
 

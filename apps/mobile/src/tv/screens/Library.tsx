@@ -173,7 +173,7 @@ function PlaylistsContent({ category, sort, onSort }: ContentProps) {
     empty={folder && <Empty icon="folder" title="This folder is empty" description="Move playlists into this folder on the web." />} />;
 }
 
-/** Mixes the viewer hearted to keep in their library, pins first. */
+/** Mixes in the viewer's library, pins first: the ones they made, and the ones they hearted to keep. */
 function MixesContent({ category, sort, onSort }: ContentProps) {
   const list = useAllLikedMixes();
   const library = useLibraryItems(sortOptions[defaultCategorySort('all')]);
@@ -181,7 +181,7 @@ function MixesContent({ category, sort, onSort }: ContentProps) {
   const items = useMemo(() => pinnedFirst(list.items.map(mix => ({ ...mixCollection(mix, link), pinned: pins.has(mix.id) })), pins), [list.items, pins]);
   return <Grid category={category} detail={countLabel(items.length, !list.hasNextPage, 'mix', 'mixes')}
     sort={sort} onSort={onSort} list={list} items={items}
-    empty={<Empty icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />} />;
+    empty={<Empty icon="waveform" title="No mixes yet" description="Make a mix on your phone or the web, or heart one from Home or Similar songs to keep it here." />} />;
 }
 
 function ArtistsContent({ category, sort, onSort }: ContentProps) {

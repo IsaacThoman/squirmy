@@ -41,7 +41,7 @@ const artistSummaryOf = (row: SyncArtist): ArtistSummary => ({
 });
 
 const playlistSummaryOf = (row: PlaylistHead): PlaylistSummary => {
-  const { collaborative: _collaborative, rules: _rules, ...summary } = row;
+  const { collaborative: _collaborative, ...summary } = row;
   return summary;
 };
 

@@ -11,7 +11,7 @@ import { db } from '../../database/client.js'
 import { homePicks } from '../../database/schema.js'
 import { blockedArtistIds } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
-import { completedPlay, uuidArray } from '../catalog/sql.js'
+import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { artistLine } from './mix-shared.js'
 import { isRequester, playable } from './ranking.js'
@@ -68,6 +68,7 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
   return sql`(
     exists (select 1 from mixes m where m.id = ${idExpr} and m.user_id = ${userId})
     or exists (select 1 from similar_mixes sm where sm.id = ${idExpr} and sm.user_id = ${userId})
+    or exists (select 1 from custom_mixes cm where cm.id = ${idExpr} and cm.user_id = ${userId})
     or ${idExpr} = any(${uuidArray(homeMixIds(userId))})
   )`
 }
@@ -76,7 +77,7 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
 export const homeMostPlayedQuery = (userId: string) => sql`
   select recording_id as id, (array_agg(album_id order by started_at desc))[1] as "albumId",
     max(started_at) as "lastPlayed"
-  from plays p where user_id = ${userId} and ${completedPlay('p')} and started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
+  from plays p where user_id = ${userId} and ${tastePlay('p')} and started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
   group by recording_id order by count(*) desc, max(started_at) desc limit ${HOME_MIX_LIMIT}`
 
 /** Up to four distinct covers from playable, unblocked tracks in play order. */
@@ -127,6 +128,7 @@ export function homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked, blo
     generatedAt: generatedAt.toISOString(),
     seed: null,
     liked,
+    custom: false,
   }
 }
 

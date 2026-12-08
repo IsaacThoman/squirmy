@@ -152,7 +152,10 @@ function useFixtureLibrary(): LibraryActions {
     share: () => {},
     canDownloadFiles: true,
     downloadTrackFile: async () => {},
-    newSmartPlaylist: () => {},
+    // Custom mixes need the server.
+    newMix: () => {},
+    editMix: async () => {},
+    deleteMix: () => {},
     showRatings: false,
     setRating: async () => {},
     setArtistBlocked: async () => {},

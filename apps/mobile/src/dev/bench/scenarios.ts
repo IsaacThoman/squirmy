@@ -442,7 +442,7 @@ export const scenarios: Record<string, Scenario> = {
   'sheets.downloads': ctx => sheet(ctx, '/downloads' as Href),
   'sheets.listen-together': ctx => sheet(ctx, '/listen-together' as Href),
   'sheets.your-uploads': ctx => sheet(ctx, '/your-uploads' as Href, ['uploads']),
-  'sheets.smart-playlist': ctx => sheet(ctx, '/smart-playlist' as Href),
+  'sheets.custom-mix': ctx => sheet(ctx, '/custom-mix' as Href),
 
   'idle.home': async ctx => {
     await ctx.measure('idle', () => wait(10_000), { settle: false });

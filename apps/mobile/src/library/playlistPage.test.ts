@@ -3,13 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
 
 const playlist = (parts: Partial<PlaylistDetail> = {}) => ({
-  collaborative: false, smart: false, ownerId: 'me', collaboratorRole: null, items: [], ...parts,
+  collaborative: false, ownerId: 'me', collaboratorRole: null, items: [], ...parts,
 }) as unknown as PlaylistDetail;
 
 describe('playlistInfoLabel', () => {
-  it('names a collaborative or smart playlist for what it is', () => {
+  it('names a collaborative playlist for what it is', () => {
     expect(playlistInfoLabel(playlist())).toBe('Playlist');
-    expect(playlistInfoLabel(playlist({ smart: true }))).toBe('Smart Playlist');
     expect(playlistInfoLabel(playlist({ collaborative: true }))).toBe('Collaborative Playlist');
   });
 });
@@ -24,10 +23,9 @@ describe('playlistEditsItems', () => {
     expect(playlistEditsItems(playlist({ ownerId: 'them' }), online)).toBe(false);
   });
 
-  it('edits nothing offline, from a downloaded copy, or in a smart playlist', () => {
+  it('edits nothing offline or from a downloaded copy', () => {
     expect(playlistEditsItems(playlist(), { ...online, offline: true })).toBe(false);
     expect(playlistEditsItems(playlist(), { ...online, loaded: false })).toBe(false);
-    expect(playlistEditsItems(playlist({ smart: true }), online)).toBe(false);
   });
 });
 

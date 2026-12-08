@@ -45,7 +45,7 @@ export type TitleMenuProps<T extends string> = {
 /** `quick`: one of the few actions a menu is mostly opened for (play, shuffle, queue), drawn as a button row atop Android's sheets. */
 export type RowAction = {
   title: string; icon: string; onPress: () => void; destructive?: boolean; quick?: boolean;
-  /** What a collection page offers beside its menu too, as a button under its header (Android: a smart playlist's Edit Rules). */
+  /** What a collection page offers beside its menu too, as a button under its header (Android: a custom mix's Edit mix). */
   featured?: boolean;
 };
 /**

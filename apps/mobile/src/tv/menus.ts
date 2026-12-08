@@ -31,8 +31,7 @@ export function OwnPlaylistsProvider({ children }: { children: ReactNode }) {
   const { state } = useAccount();
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const list = useAllPlaylists(viewer !== null);
-  // A smart playlist's songs come from its rules, so nothing is added to one.
-  const own = useMemo(() => list.items.filter(playlist => playlist.ownerId === viewer && !playlist.smart), [list.items, viewer]);
+  const own = useMemo(() => list.items.filter(playlist => playlist.ownerId === viewer), [list.items, viewer]);
   return createElement(OwnPlaylistsContext.Provider, { value: own.length ? own : noPlaylists }, children);
 }
 

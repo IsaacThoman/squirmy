@@ -68,7 +68,7 @@ Requests can be GET or form POST, with or without `.view`, and answers come as X
 ### How it maps onto Squirmy
 
 - **Stars are the heart.** Starring a song, album or artist in an app saves it to your Squirmy library, and the other way round: a song you heart in Squirmy is starred in the app.
-- **Ratings** (1 to 5 stars) are the same as the web app's, which shows and sets them for people who turn on **Show star ratings** (off by default, since the heart is what saves). Smart playlists can filter by them.
+- **Ratings** (1 to 5 stars) are the same as the web app's, which shows and sets them for people who turn on **Show star ratings** (off by default, since the heart is what saves). Custom mixes can filter by them.
 - **Scrobbles are plays.** A scrobble adds the play to your history at the time the app reports, and from there to ListenBrainz or Last.fm when you have connected them. A "now playing" notice shows in `getNowPlaying` until the song would have ended.
 - **Playback timelines** sent with `reportPlayback` give `getNowPlaying` a live position, state and playback rate. On stop, Squirmy records listened time using the same completion and skip thresholds as its own player. Buffering, pauses and jumps in position add no time. Use `ignoreScrobble=true` for display only. Duplicate submissions from the same app are suppressed while the timeline is active and shortly after it stops. After the expected end plus 30 minutes without an update, use `scrobble` to submit an offline play.
 - **Now playing is private by default.** You can always see your own current playback in `getNowPlaying`. To let other users on the server see it, turn on **Share what I’m listening to with other users on this server** under **Settings → Scrobbling** on the web or **Settings → Privacy** on iOS.
@@ -107,7 +107,6 @@ A cover that cannot be served right now (its download failed within the last hou
 - **Downloading a whole album or artist** with `download`. Download songs one by one, or let the app do it.
 - **Negotiated HLS and podcast episode metadata.** Transcode negotiation supports audio over HTTP.
 - **Musical key** has no field in the OpenSubsonic song schema.
-- **Smart playlists** (made in the web app) are listed with the songs their rules find for their owner, and marked `readonly`: adding, removing or renaming through an app answers error 50 and changes nothing, but the owner can delete one.
 - **Playlist limits** are the web app's: names up to 120 characters, comments up to 2,000, 10,000 songs per playlist and 1,000 playlists per person. An app that goes past one gets an error, and the songs stay as they were.
 - **Clearing the play queue** from an app keeps the current song: a Squirmy session always has something it is on.
 

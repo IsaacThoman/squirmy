@@ -17,6 +17,7 @@ import { artistIsStub, hydrateArtist } from './artist.js'
 import { fitStrayFilesNow } from './fit.js'
 import { fetchLyrics } from './lyrics.js'
 import { queueEditionCheck } from './named-editions.js'
+import { trendingChartRows } from './chart.js'
 import { artistRadioRows } from './radio.js'
 import { changed } from './rows.js'
 import { whenInvalidated } from '../../realtime/index.js'
@@ -263,6 +264,19 @@ export async function artistRadioTracks(artistId: string, options: { waitMs?: nu
     return await artistRadioRows(artistId, options)
   } catch (error) {
     warn(`Deezer radio of artist ${artistId} failed`, error)
+    return []
+  }
+}
+
+/**
+ * Deezer's trending chart recordings in chart order, globally or for a genre, as catalog rows.
+ * Empty when Deezer is off, has no matching genre, or fails; never throws.
+ */
+export async function trendingTrackRows(options: { genre?: string | null; limit?: number; waitMs?: number } = {}): Promise<string[]> {
+  try {
+    return await trendingChartRows(options)
+  } catch (error) {
+    warn('Deezer chart lookup failed', error)
     return []
   }
 }

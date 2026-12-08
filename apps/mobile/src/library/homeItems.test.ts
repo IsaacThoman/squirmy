@@ -8,7 +8,7 @@ const link = (page: Page, id: string) => `/${page}/${id}`;
 const art = { id: '00000000-0000-4000-8000-000000000001', color: null, thumbhash: null };
 const mix: MixSummary = {
   id: '00000000-0000-4000-8600-000000000001', name: 'Mix 1 · Indie Folk', description: 'Mara Quell and Willow Hart',
-  artworks: [art], trackCount: 30, durationMs: 6_000_000, generatedAt: '2026-11-28T05:00:00.000Z', seed: null, liked: false,
+  artworks: [art], trackCount: 30, durationMs: 6_000_000, generatedAt: '2026-11-28T05:00:00.000Z', seed: null, liked: false, custom: false,
 };
 
 describe('Home items as tiles', () => {
