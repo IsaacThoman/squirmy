@@ -5,7 +5,7 @@ import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
 import { BrandMark } from './BrandMark';
 import { displayFontScale } from './fontScale';
 import {
-  Button, ChoiceDialog, IconButton, ShownPageScheme, Slider, Text, TextField, gutter, list, shape, state, useM3Colors, withAlpha,
+  Button, ChoiceDialog, IconButton, ShownPageScheme, Slider, Text, TextField, gutter, list, shape, sheetSurface, state, useM3Colors, useM3Scheme, withAlpha,
 } from './material';
 import { Cover, Icon } from './ui';
 
@@ -55,7 +55,7 @@ export type SheetPickerRowProps<T extends string | number> = {
 /*
  * Android's sheets in Material 3 Expressive: the drag handle, a headlineSmall title (no close
  * button: a bottom sheet goes by its handle, its scrim and back), rows as a segmented list (16 dp outer corners, 4 dp inner, 2 dp apart) on
- * `surfaceContainer` over the sheet's `surfaceContainerLow`, the error colour for an action that
+ * `surfaceContainer` over the sheet's surface (`sheetSurface`), the error colour for an action that
  * ends something, and a filled button for the sheet's one action. The API is the iOS sheets'
  * (SheetUI.ios.tsx), so every sheet takes this look without changing.
  */
@@ -71,8 +71,8 @@ export function SheetScheme({ children }: { children: ReactNode }) {
 }
 
 function SchemeFill({ children }: { children: ReactNode }) {
-  const colors = useM3Colors();
-  return <View style={{ backgroundColor: colors.surfaceContainerLow }}>{children}</View>;
+  const { colors, dark } = useM3Scheme();
+  return <View style={{ backgroundColor: sheetSurface(colors, dark) }}>{children}</View>;
 }
 
 /**
@@ -244,9 +244,8 @@ export function SheetSlider({ label, value, onChange }: SheetSliderProps) {
 }
 
 export function SheetField({ label, value, onChange, onSubmit, autoFocus, maxLength }: SheetFieldProps) {
-  const colors = useM3Colors();
   return <TextField label={label} value={value} onChangeText={onChange} autoFocus={autoFocus} maxLength={maxLength}
-    returnKeyType="done" onSubmitEditing={onSubmit} background={colors.surfaceContainerLow} />;
+    returnKeyType="done" onSubmitEditing={onSubmit} />;
 }
 
 /** The sheet's one prominent button. */
