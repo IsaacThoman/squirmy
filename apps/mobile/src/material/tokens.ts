@@ -181,7 +181,7 @@ export const navigationBar = { height: 64, indicatorWidth: 56, indicatorHeight: 
  * its progress runs along the straight part of its foot. 56 dp, as Material's other compact rows
  * over a bar. Now Playing grows out of exactly this shape.
  */
-export const floatingMiniPlayer = { height: 56, margin: 12, gap: 8, radius: 28, coverSize: 40, coverInset: 8, coverRadius: 8, progress: 3, fade: 56 } as const;
+export const floatingMiniPlayer = { height: 56, margin: 12, gap: 8, radius: 28, coverSize: 40, coverInset: 8, coverRadius: 8, progress: 3, progressInset: { side: 20, bottom: 3 }, fade: 56 } as const;
 
 /** Top app bars: collapsed height and the flexible bars' expanded heights. */
 export const appBar = { small: 64, medium: 112, mediumWithSubtitle: 136, large: 120, largeWithSubtitle: 152, padding: 4 } as const;

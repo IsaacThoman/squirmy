@@ -2,7 +2,7 @@ import { createContext } from 'react';
 import { argbFromHex, Hct, hexFromArgb } from '@material/material-color-utilities';
 import { rgbaToDataURL } from 'thumbhash';
 import type { Artwork } from '@squirmy/contracts';
-import { coverPixels, coverSwatches, decodeCover, dominance, hueDistance, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
+import { coverPixels, coverSwatches, decodeCover, hueDistance, salience, pageColor, readableUnder, swatchesOf, type Swatch } from '../material/coverPalette';
 import type { M3Colors } from '../material/scheme';
 
 /**
@@ -59,7 +59,7 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
   // Without a cover, the scheme's primary family (its tertiary is another hue).
   const fallback = [colors.primaryContainer, colors.primaryContainer, colors.secondaryContainer, colors.surfaceContainer]
     .map(hex => Hct.fromInt(argbFromHex(hex.slice(0, 7))));
-  const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? bands(artwork.thumbhash, dark) : null) ?? fallback;
+  const sources: Pick<Swatch, 'hue' | 'chroma'>[] = (artwork?.thumbhash ? (dark ? oneColour(artwork.thumbhash) : null) ?? bands(artwork.thumbhash, dark) : null) ?? fallback;
   const stop = dark ? stops.dark : stops.light;
   const readable = readableUnder(colors);
   const picked = sources.map((source, index) => {
@@ -82,26 +82,24 @@ export function coverBackdrop(artwork: Pick<Artwork, 'thumbhash'> | null | undef
 export const glowBand = { top: 0.24, bottom: 0.64, edge: 0.1 } as const;
 
 /**
- * The glows: where on the page (0 to 1 across and down), how far they reach (in widths) and how
- * strong they are, and their colour as the gradient's own there, `tone` tones lighter (or darker)
- * and `lift` times as colourful. In dark, a halo round the artwork and two lights at the edges a
- * few tones up, and a deeper pocket lower down, as iOS's mesh lights and shades its page; in
- * light, a pale halo and deeper pastel glows.
+ * The glows: where on the page (0 to 1 across and down), how far they reach (in widths; `tall`
+ * scales the reach down the page) and how strong they are, and their colour as the gradient's own
+ * there, `tone` tones lighter (or darker) and `lift` times as colourful. In dark, one soft radial
+ * behind the artwork, wide and shallow so it has faded out well inside the band it may light: a
+ * light in the page, never a strip or a pocket. In light, a pale halo and deeper pastel glows.
  * Always the gradient's hue, so the page stays one colour in shades.
  */
-const glowSpots = {
+type GlowSpot = { u: number; v: number; radius: number; tall: number; weight: number; tone: number; lift: number };
+const glowSpots: { dark: readonly GlowSpot[]; light: readonly GlowSpot[] } = {
   dark: [
-    { u: 0.5, v: 0.34, radius: 0.5, weight: 0.8, tone: 10, lift: 1.2 },
-    { u: 1.02, v: 0.48, radius: 0.4, weight: 0.9, tone: 8, lift: 1.4 },
-    { u: -0.02, v: 0.3, radius: 0.36, weight: 0.75, tone: 6, lift: 1.35 },
-    { u: 0.12, v: 0.56, radius: 0.34, weight: 0.7, tone: -6, lift: 1 },
+    { u: 0.5, v: 0.4, radius: 0.62, tall: 0.3, weight: 0.85, tone: 8, lift: 1.25 },
   ],
   light: [
-    { u: 0.5, v: 0.36, radius: 0.55, weight: 0.65, tone: 5, lift: 0.8 },
-    { u: 1.02, v: 0.5, radius: 0.42, weight: 0.8, tone: -5, lift: 1.3 },
-    { u: -0.02, v: 0.32, radius: 0.38, weight: 0.6, tone: -3, lift: 1.2 },
+    { u: 0.5, v: 0.36, radius: 0.55, tall: 1, weight: 0.65, tone: 5, lift: 0.8 },
+    { u: 1.02, v: 0.5, radius: 0.42, tall: 1, weight: 0.8, tone: -5, lift: 1.3 },
+    { u: -0.02, v: 0.32, radius: 0.38, tall: 1, weight: 0.6, tone: -3, lift: 1.2 },
   ],
-} as const;
+};
 
 const glowSize = { w: 16, h: 24 } as const;
 
@@ -135,7 +133,7 @@ export function backdropGlows(gradient: Pick<Backdrop, 'colors' | 'locations'>, 
       let total = 0;
       const sum = [0, 0, 0];
       for (const spot of spots) {
-        const weight = Math.exp(-((u - spot.u) ** 2 + ((v - spot.v) * aspect) ** 2) / (2 * spot.radius ** 2)) * spot.weight;
+        const weight = Math.exp(-((u - spot.u) ** 2 + ((v - spot.v) * aspect / spot.tall) ** 2) / (2 * spot.radius ** 2)) * spot.weight;
         total += weight;
         for (let c = 0; c < 3; c++) sum[c]! += spot.rgb[c]! * weight;
       }
@@ -164,6 +162,17 @@ export function backdropColorAt({ colors, locations: at }: Pick<Backdrop, 'color
   return `#${value.toString(16).padStart(6, '0').toUpperCase()}`;
 }
 
+/**
+ * A dark page in one colour all the way down: the cover's own (`coverSwatches`), deepening in
+ * tone. Bands of the cover in their own chroma read as stripes across a dark page (a bright mint
+ * strip at mid-height over a deeper band behind the title), so dark keeps to one; the light
+ * page's pastel bands stay. Null for a grey cover, which keeps its bands' greys.
+ */
+function oneColour(thumbhash: string): Swatch[] | null {
+  const cover = coverSwatches(thumbhash)[0];
+  return cover && cover.chroma >= 6 ? [cover, cover, cover, cover] : null;
+}
+
 /** How far a band's hue may stray from the cover's dominant one and still be the same family. */
 const hueFamily = 35;
 
@@ -185,8 +194,8 @@ function bands(thumbhash: string, dark: boolean): Swatch[] | null {
   // A grey cover has no hue to keep to: its bands keep their own greys.
   const colourful = cover.chroma >= 6;
   return edges.slice(0, -1).map((from, band) => {
-    const own = swatchesOf(coverPixels(image, from, edges[band + 1]))[0];
-    if (!own || dominance(own) <= 0.02) return cover;
+    const own = swatchesOf(coverPixels(image, from, edges[band + 1]), image.w)[0];
+    if (!own || salience(own) <= 0.02) return cover;
     if (colourful && hueDistance(own.hue, cover.hue) > hueFamily) return cover;
     return dark && dullWarm(own) && !dullWarm(cover) && colourful ? cover : own;
   });

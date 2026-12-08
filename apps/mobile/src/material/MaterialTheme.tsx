@@ -1,9 +1,10 @@
 import { getMaterialColors, isDynamicColorAvailable } from '@expo/ui/jetpack-compose';
 import type { Artwork } from '@squirmy/contracts';
-import { createContext, use, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import { PaletteOverride, useAppearance, type Palettes } from '../theme';
 import { appPalette, artworkPalette } from './palette';
+import { chromeSurfaces } from './chromeColors';
 import { artworkSeed, brandSeed, fromSystem, schemeFromSeed, type M3Colors } from './scheme';
 
 /** Where the scheme came from: the wallpaper (Material You), Squirmy's purple, or a cover. */
@@ -49,6 +50,7 @@ function palettes(pair: SchemePair): Palettes {
 export function MaterialThemeProvider({ children }: { children: ReactNode }) {
   const [pair, setPair] = useState(systemSchemes);
   const [pages] = useState(createPageSchemes);
+  const [chrome] = useState(createChrome);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', next => {
       if (next !== 'active') return;
@@ -57,17 +59,17 @@ export function MaterialThemeProvider({ children }: { children: ReactNode }) {
     });
     return () => subscription.remove();
   }, []);
-  return <SchemeContext value={pair}><PageSchemesContext value={pages}>
+  return <SchemeContext value={pair}><PageSchemesContext value={pages}><ChromeContext value={chrome}>
     <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
-  </PageSchemesContext></SchemeContext>;
+  </ChromeContext></PageSchemesContext></SchemeContext>;
 }
 
 /**
  * The cover-coloured page on screen, for what is opened from it rather than drawn inside it:
  * its sheets. Pages say when they are shown (`show`); the latest one shown that has not gone
- * wins, so a page pushed over another takes over and hands back as it is popped. The navigation
- * bar never follows it (it stays in the app's scheme) and the mini-player is in the playing
- * song's (`MaterialTabs`).
+ * wins, so a page pushed over another takes over and hands back as it is popped. The bottom
+ * chrome follows the screen in front through its own store (`ChromeScheme`), which also hears a
+ * back gesture's commit.
  */
 type Shown = { owner: object; seed: string; chrome: boolean };
 type PageSchemes = {
@@ -159,6 +161,118 @@ function SchemeLayer({ pair, children }: { pair: SchemePair; children: ReactNode
   return <SchemeContext value={pair}>
     <PaletteOverride value={palettes(pair)}>{children}</PaletteOverride>
   </SchemeContext>;
+}
+
+/**
+ * The bottom chrome's scheme (the navigation bar, the mini-player and what Now Playing grows out
+ * of): the scheme of the browse screen in front. One scheme per screen: a collection page's
+ * chrome is in its cover's scheme, its fills the page's own ground, so the page runs into the
+ * bar without a seam; Home, Library, Search and every other screen leave it in the app's. Never
+ * the playing song's.
+ *
+ * Screens say they are in front (`useChromeFront`) as the navigation state changes (a push, a
+ * Back from the app bar, a tab switch: the same commit that starts the transition) and as a pop
+ * the system started natively begins (a back gesture's commit, which JS hears as the screen
+ * beneath starting to appear, long before the stack's state pops). Pages with colours of their
+ * own register them under their screen's key (`useChromePage`).
+ */
+type ChromePage = { seed: string | null; ground: string | null };
+type Chrome = { front: string | null; readonly pages: Map<string, ChromePage>; readonly listeners: Set<() => void> };
+
+function createChrome(): Chrome {
+  return { front: null, pages: new Map(), listeners: new Set() };
+}
+
+const ChromeContext = createContext<Chrome | null>(null);
+
+function chromeChanged(chrome: Chrome) {
+  for (const listener of [...chrome.listeners]) listener();
+}
+
+/**
+ * The browse screen `key` is in front while `shown` holds (its tab selected, the top of its
+ * stack), and from the moment `onAppearStart` says it has begun to appear again in the selected
+ * tab (`visible`): a back gesture's commit.
+ */
+export function useChromeFront(key: string, shown: boolean, visible: boolean, onAppearStart: (listener: () => void) => () => void): void {
+  const chrome = use(ChromeContext);
+  const inTab = useRef(visible);
+  useLayoutEffect(() => {
+    inTab.current = visible;
+    if (!chrome || !shown || chrome.front === key) return;
+    chrome.front = key;
+    chromeChanged(chrome);
+  }, [chrome, key, shown, visible]);
+  useEffect(() => {
+    if (!chrome) return;
+    return onAppearStart(() => {
+      if (!inTab.current || chrome.front === key) return;
+      chrome.front = key;
+      chromeChanged(chrome);
+    });
+  }, [chrome, key, onAppearStart]);
+}
+
+/** The colours of the page on the browse screen `key` for the chrome while it is in front: its scheme's seed, and its ground. */
+export function useChromePage(key: string | null, seed: string | null, ground: string | null): void {
+  const chrome = use(ChromeContext);
+  useLayoutEffect(() => {
+    if (!chrome || key === null) return;
+    const now = chrome.pages.get(key);
+    if (now?.seed === seed && now.ground === ground) return;
+    chrome.pages.set(key, { seed, ground });
+    if (chrome.front === key) chromeChanged(chrome);
+  }, [chrome, ground, key, seed]);
+  useEffect(() => () => {
+    if (!chrome || key === null) return;
+    chrome.pages.delete(key);
+    if (chrome.front === key) chromeChanged(chrome);
+  }, [chrome, key]);
+}
+
+const noChrome = () => () => undefined;
+
+function useChromePageInFront(): ChromePage | null {
+  const chrome = use(ChromeContext);
+  return useSyncExternalStore(
+    chrome ? listener => { chrome.listeners.add(listener); return () => { chrome.listeners.delete(listener); }; } : noChrome,
+    () => (chrome?.front != null ? chrome.pages.get(chrome.front) ?? null : null),
+  );
+}
+
+const chromePairs = new Map<string, SchemePair>();
+/** `parent`, or the page's content scheme, with its chrome surfaces on the page's ground in the current appearance. */
+function chromePair(parent: SchemePair, page: ChromePage | null, dark: boolean): SchemePair {
+  if (!page || (!page.seed && !page.ground)) return parent;
+  const base = page.seed ? contentPair(page.seed) : parent;
+  if (!page.ground) return base;
+  const key = `${page.seed ?? `app:${parent.light.primary}|${parent.dark.primary}`}|${page.ground}|${dark ? 'd' : 'l'}`;
+  let pair = chromePairs.get(key);
+  if (!pair) {
+    const colors = dark ? base.dark : base.light;
+    const tinted = { ...colors, ...chromeSurfaces(page.ground, colors, dark) };
+    pair = { ...base, light: dark ? base.light : tinted, dark: dark ? tinted : base.dark };
+    if (chromePairs.size >= 48) chromePairs.delete(chromePairs.keys().next().value!);
+    chromePairs.set(key, pair);
+  }
+  return pair;
+}
+
+/** The bottom chrome's scheme (see `useChromeFront`), around the navigation bar and the mini-player. */
+export function ChromeScheme({ children }: { children: ReactNode }) {
+  const page = useChromePageInFront();
+  const parent = use(SchemeContext) ?? fallback;
+  const dark = useAppearance() === 'dark';
+  return <SchemeLayer pair={chromePair(parent, page, dark)}>{children}</SchemeLayer>;
+}
+
+/** The bottom chrome's colours, for Now Playing growing out of the mini-player. */
+export function useChromeColors(): M3Colors {
+  const page = useChromePageInFront();
+  const parent = use(SchemeContext) ?? fallback;
+  const dark = useAppearance() === 'dark';
+  const pair = chromePair(parent, page, dark);
+  return dark ? pair.dark : pair.light;
 }
 
 const contentPairs = new Map<string, SchemePair>();
