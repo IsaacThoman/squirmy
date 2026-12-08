@@ -10,14 +10,14 @@ const queue = (parts: Partial<QueuePageInput['queue']> = {}): QueuePageInput['qu
 const kinds = (input: QueuePageInput) => queuePageItems(input).items.map(item => item.kind === 'row' ? `${item.part}:${item.entry.id}` : item.key);
 
 describe('queuePageItems', () => {
-  it('lays out history above the toggles, and what plays next below them', () => {
+  it('lays out history above where the page rests, and what plays next below it', () => {
     const input: QueuePageInput = {
       queue: queue({ history: [entry('h1')], manual: [entry('m1'), entry('m2')], queue: [entry('q1')], autoplayQueue: [entry('a1')] }),
       autoplay: true,
       context: null,
     };
     expect(kinds(input)).toEqual([
-      'heading:history', 'history:h1', 'toggles', 'heading:manual', 'manual:m1', 'manual:m2', 'heading:upNext', 'upNext:q1', 'autoplay', 'autoplay:a1',
+      'heading:history', 'history:h1', 'heading:manual', 'manual:m1', 'manual:m2', 'heading:upNext', 'upNext:q1', 'autoplay', 'autoplay:a1',
     ]);
     expect(queuePageItems(input).home).toBe(2);
   });
@@ -25,22 +25,24 @@ describe('queuePageItems', () => {
   it('shows what was played in this cycle under Previous, out of the history', () => {
     const played = entry('p1');
     const { items } = queuePageItems({ queue: queue({ history: [entry('h1'), played], playedInCycle: [played] }), autoplay: false, context: null });
-    expect(items.map(item => item.key)).toEqual(['heading:history', 'h:h1', 'heading:previous', 'p:p1', 'toggles', 'empty', 'autoplay']);
+    expect(items.map(item => item.key)).toEqual(['heading:history', 'h:h1', 'heading:previous', 'p:p1', 'empty', 'autoplay']);
   });
 
-  it('rests on the toggles at the top when there is no history', () => {
+  it('rests at the top when there is no history, the toggles pinned over the list rather than in it', () => {
     expect(queuePageItems({ queue: queue(), autoplay: false, context: null }).home).toBe(0);
+    const { items } = queuePageItems({ queue: queue({ history: [entry('h1')], queue: [entry('q1')] }), autoplay: true, context: null });
+    expect(items.some(item => (item.kind as string) === 'toggles')).toBe(false);
   });
 
   it('shows the empty state only when nothing is queued, and the suggestions only with Autoplay on', () => {
-    expect(kinds({ queue: queue({ autoplayQueue: [entry('a1')] }), autoplay: false, context: null })).toEqual(['toggles', 'empty', 'autoplay']);
-    expect(kinds({ queue: queue({ manual: [entry('m1')] }), autoplay: true, context: null })).toEqual(['toggles', 'heading:manual', 'manual:m1', 'autoplay']);
+    expect(kinds({ queue: queue({ autoplayQueue: [entry('a1')] }), autoplay: false, context: null })).toEqual(['empty', 'autoplay']);
+    expect(kinds({ queue: queue({ manual: [entry('m1')] }), autoplay: true, context: null })).toEqual(['heading:manual', 'manual:m1', 'autoplay']);
   });
 
   it('counts the songs of each list and numbers its rows', () => {
     const { items } = queuePageItems({ queue: queue({ queue: [entry('q1'), entry('q2')] }), autoplay: false, context: null });
-    expect(items[1]).toMatchObject({ kind: 'heading', title: 'Next up', detail: '2 songs' });
-    expect(items[3]).toMatchObject({ kind: 'row', index: 1, total: 2 });
+    expect(items[0]).toMatchObject({ kind: 'heading', title: 'Next up', detail: '2 songs' });
+    expect(items[2]).toMatchObject({ kind: 'row', index: 1, total: 2 });
   });
 });
 
@@ -50,7 +52,7 @@ describe('queueItemOffsets', () => {
     const { items } = queuePageItems({ queue: queue({ history: [entry('h1')], queue: [entry('q1')] }), autoplay: false, context: null });
     const offsets = queueItemOffsets(items, heights);
     expect(offsets[2]).toBe(heights.heading + heights.row);
-    expect(offsets[items.length]).toBe(2 * heights.heading + 2 * heights.row + heights.toggles + heights.autoplay);
+    expect(offsets[items.length]).toBe(2 * heights.heading + 2 * heights.row + heights.autoplay);
     expect(heights.row).toBe(64);
     expect(queueItemHeights(2).row).toBeGreaterThan(64);
   });
