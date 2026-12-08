@@ -3,9 +3,10 @@ import { PairingUserCode, type PairingDeviceKind } from '@squirmy/contracts';
 import { useMutation } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Keyboard } from 'react-native';
+import { Keyboard, Platform } from 'react-native';
 import { SheetAction, SheetField, SheetFrame, SheetInfo, SheetNote } from '../SheetUI';
 import { closeSheet } from '../closeSheet';
+import { sentenceCase } from '../dialogButtons';
 import { useAccount } from './AccountProvider';
 
 export function PairTvSheet() {
@@ -16,7 +17,7 @@ export function PairTvSheet() {
   const onClose = () => closeSheet(router);
   const sameServer = typeof server === 'string' && new URL(state.server.url).origin === server;
   if (code && !sameServer) {
-    return <SheetFrame title="Sign in a Device" onClose={onClose}>
+    return <SheetFrame title={sheetTitle} onClose={onClose}>
       <SheetNote error>This link is for a different server. Switch to an account on that server or approve in your browser.</SheetNote>
     </SheetFrame>;
   }
@@ -50,16 +51,16 @@ function PairingForm({ initialCode, account, onClose }: { initialCode?: string; 
   const code = lookup.variables ?? '';
   const words = pairingWords[preview?.deviceKind ?? 'tv'];
   return (
-    <SheetFrame title="Sign in a Device" onClose={onClose}>
+    <SheetFrame title={sheetTitle} onClose={onClose}>
       {approve.isSuccess ? <>
         <SheetNote>{words.done}</SheetNote>
         <SheetAction title="Done" onPress={onClose} />
       </> : preview ? <>
         <SheetInfo title={`Sign in ${preview.deviceName}?`} subtitle={`IP address ${preview.ipAddress}`} icon={words.icon} />
         <SheetNote>{`Approve only if your ${words.noun} shows ${code.slice(0, 4)}-${code.slice(4)}. It will sign in as ${account}.`}</SheetNote>
-        <SheetAction title={approve.isPending ? 'Approving…' : `Approve ${words.Noun}`} disabled={approve.isPending}
+        <SheetAction title={approve.isPending ? 'Approving…' : label(`Approve ${words.Noun}`)} disabled={approve.isPending}
           onPress={() => approve.mutate({ id: preview.id, code })} />
-        <SheetAction title="Enter Another Code" disabled={approve.isPending} onPress={() => {
+        <SheetAction title={label('Enter Another Code')} disabled={approve.isPending} onPress={() => {
           approve.reset();
           lookup.reset();
           setInput('');
@@ -67,13 +68,17 @@ function PairingForm({ initialCode, account, onClose }: { initialCode?: string; 
       </> : <>
         <SheetNote>Enter the code your Apple TV or Apple Watch shows, or the one in your Squirmy speaker’s log or status page.</SheetNote>
         <SheetField label="Code" value={input} maxLength={9} onChange={value => { setInput(value.toUpperCase()); setInvalid(false); lookup.reset(); }} onSubmit={submit} />
-        <SheetAction title={lookup.isPending ? 'Looking Up Code…' : 'Continue'} disabled={!input.trim() || lookup.isPending} onPress={submit} />
+        <SheetAction title={lookup.isPending ? label('Looking Up Code…') : 'Continue'} disabled={!input.trim() || lookup.isPending} onPress={submit} />
       </>}
       {invalid && <SheetNote error>Enter the eight characters the device shows.</SheetNote>}
       {error && <SheetNote error>{error instanceof ApiError && error.status > 0 ? error.message : 'Couldn’t reach the server. Try again.'}</SheetNote>}
     </SheetFrame>
   );
 }
+
+/** iOS's labels are Apple's title case; Android's Material ones are sentence case ("Sign in a device"). */
+const label = (text: string) => Platform.OS === 'ios' ? text : sentenceCase(text);
+const sheetTitle = label('Sign in a Device');
 
 /** How the approval names the device asking to sign in: an Apple TV, a Squirmy speaker or an Apple Watch. */
 const pairingWords: Record<PairingDeviceKind, { noun: string; Noun: string; icon: string; done: string }> = {

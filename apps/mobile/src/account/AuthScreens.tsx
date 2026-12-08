@@ -2,7 +2,7 @@ import { ApiError } from '@squirmy/client-core';
 import { useMutation } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import { PasskeyError, supportsPasskeys } from '../../modules/passkeys';
 import { displayAddress, isExposedHttp } from './address';
 import { SsoError, unsavedSignIn, useAccount } from './AccountProvider';
@@ -16,6 +16,12 @@ import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
+
+/**
+ * iOS puts the cursor in the first field to fill. Android leaves the keyboard down until a field
+ * is tapped: signing out lands on this page, and a keyboard that rose by itself covered it.
+ */
+const focusesFirstField = Platform.OS === 'ios';
 
 const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
 const savedNote = `Accounts on this ${deviceNoun()}. One that’s still signed in opens at once.`;
@@ -213,9 +219,9 @@ export function SignInScreen() {
     <AuthSection footer={error ?? warning ?? (registering ? 'Usernames are letters, numbers, dots, dashes and underscores. Passwords are at least 8 characters.' : null)}
       tone={error ? 'error' : 'note'}>
       <AuthField ref={usernameField} kind="username" placeholder="Username" value={username} onChange={setUsername}
-        autoFocus={!remembered || registering} onSubmit={() => passwordField.current?.focus()} />
+        autoFocus={focusesFirstField && (!remembered || registering)} onSubmit={() => passwordField.current?.focus()} />
       <AuthField ref={passwordField} kind={registering ? 'newPassword' : 'password'} placeholder="Password" value={password}
-        onChange={setPassword} onSubmit={submit} autoFocus={!registering && Boolean(remembered)} />
+        onChange={setPassword} onSubmit={submit} autoFocus={focusesFirstField && !registering && Boolean(remembered)} />
     </AuthSection>
     <AuthSubmit title={registering ? 'Create Account' : 'Sign In'} busyTitle={registering ? 'Creating Account…' : 'Signing In…'}
       busy={attempt.isPending} disabled={!ready || sso.isPending || passkey.isPending} onPress={submit} />
