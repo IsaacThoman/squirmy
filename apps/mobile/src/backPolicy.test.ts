@@ -12,7 +12,7 @@ describe('appTakesBack', () => {
     expect(appTakesBack(navigation(true, true))).toBe(true);
   });
 
-  it('leaves back to Android at the root, for its back-to-home preview', () => {
+  it('has nothing to go back to at the root (the app goes to the background)', () => {
     expect(appTakesBack(navigation(true, false))).toBe(false);
   });
 });
