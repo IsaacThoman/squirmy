@@ -209,6 +209,14 @@ const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32, font
 const buttonSemantics = (label: string, onPress: () => void): ModifierConfig =>
   ({ $type: 'buttonSemantics', label, eventListener: onPress });
 
+/**
+ * A choice in a radio list as a single accessibility node: a radio button named `label`, checked
+ * when `selected`, that picks as a tap does (`radioSemantics` in the root patch to `@expo/ui`).
+ * Without it the row read as a nameless group holding a nameless radio button and its label.
+ */
+const radioSemantics = (label: string, selected: boolean, onPress: () => void): ModifierConfig =>
+  ({ $type: 'radioSemantics', label, selected, eventListener: onPress });
+
 function DialogButton({ action }: { action: DialogAction }) {
   const { colors } = useM3Scheme();
   return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}
@@ -313,6 +321,8 @@ function RadioDialog<T extends string | number>({ title, options, value, onChang
             modifiers={[padding(0, 0, 0, 8)]}>{sentenceCase(text)}</ComposeText> : null}
           {options.map(option => <Row key={String(option.value)} verticalAlignment="center" horizontalArrangement={{ spacedBy: 16 }}
             modifiers={[fillMaxWidth(), defaultMinSize({ minHeight: 56 }), clip(Shapes.RoundedCorner(12)),
+              radioSemantics(option.description ? `${sentenceCase(option.label)}, ${sentenceCase(option.description)}` : sentenceCase(option.label),
+                option.value === value, () => pick(option.value)),
               selectable(option.value === value, () => pick(option.value), 'radioButton')]}>
             <RadioButton selected={option.value === value}
               colors={{ selectedColor: colors.primary, unselectedColor: colors.onSurfaceVariant }} />

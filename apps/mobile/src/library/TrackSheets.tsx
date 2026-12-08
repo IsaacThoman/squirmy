@@ -5,7 +5,7 @@ import { useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
-import { closeSheet } from '../closeSheet';
+import { closeSheet, useCloseOwnSheet } from '../closeSheet';
 import { awaitsTrackList } from '../data/albums';
 import { usePlaylistActions, useTrack } from '../data/library';
 import { useAlbum, useAllPlaylists, useArtist, useTrackFile, useTrackSonic, useTrackVersions } from '../data/queries';
@@ -76,7 +76,8 @@ type SheetControl = {
 };
 
 function useSheetControl(): SheetControl {
-  const router = useRouter();
+  // Closes this sheet's own route: another sheet may be over it by the time it has animated away.
+  const close = useCloseOwnSheet();
   const ref = useRef<ModalBottomSheetRef>(null);
   const open = useRef(true);
   const [gone, setGone] = useState(false);
@@ -94,9 +95,9 @@ function useSheetControl(): SheetControl {
       if (!open.current) return;
       open.current = false;
       setGone(true);
-      closeSheet(router);
+      close();
     },
-    leave: (then = () => closeSheet(router)) => {
+    leave: (then = close) => {
       if (!open.current) return;
       open.current = false;
       const done = () => {
