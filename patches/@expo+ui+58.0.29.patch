@@ -1,8 +1,8 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..f404e44 100644
+index 9ca0932..ea06808 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -6,23 +6,57 @@ import android.app.Activity
+@@ -6,23 +6,63 @@ import android.app.Activity
  import android.app.Dialog
  import android.content.Context
  import android.graphics.Color
@@ -15,6 +15,12 @@ index 9ca0932..f404e44 100644
 +import android.view.Window
 +import android.view.WindowManager
  import android.view.inputmethod.InputMethodManager
++import androidx.activity.ComponentDialog
++import androidx.activity.OnBackPressedCallback
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.isImeVisible
++import androidx.compose.runtime.SideEffect
 +import androidx.compose.foundation.gestures.awaitEachGesture
 +import androidx.compose.foundation.gestures.awaitFirstDown
 +import androidx.compose.foundation.layout.Column
@@ -60,7 +66,7 @@ index 9ca0932..f404e44 100644
  import androidx.compose.ui.window.DialogWindowProvider
  import expo.modules.kotlin.records.Field
  import expo.modules.kotlin.records.Record
-@@ -31,7 +65,9 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
+@@ -31,7 +71,9 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
  import expo.modules.kotlin.views.ComposeProps
  import expo.modules.kotlin.views.FunctionalComposableScope
  import expo.modules.kotlin.views.OptimizedComposeProps
@@ -70,7 +76,7 @@ index 9ca0932..f404e44 100644
  import kotlin.coroutines.cancellation.CancellationException
  
  @OptimizedRecord
-@@ -75,7 +111,8 @@ private fun Activity.isAcceptingText(): Boolean {
+@@ -75,7 +117,8 @@ private fun Activity.isAcceptingText(): Boolean {
   */
  @Composable
  private fun ForwardKeyEventsToActivity(activity: Activity?) {
@@ -80,10 +86,60 @@ index 9ca0932..f404e44 100644
    if (dialog == null || activity == null) {
      return
    }
-@@ -94,6 +131,336 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,6 +137,386 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
++/**
++ * Back on a sheet, ahead of the sheet's own handler (added after it, this one goes first while
++ * it is enabled):
++ * - While the keyboard is up for a field in the sheet, Back hides it and nothing else, as
++ *   everywhere on Android. The sheet's own Back is registered with its dialog window, which
++ *   Android asks ahead of the keyboard, so one Back hid the keyboard and closed the sheet (and
++ *   whatever flow it was in, such as Add to playlist's new playlist).
++ * - On a sheet dragged (or opened) to full height, Back closes it. Material's own Back only took
++ *   it down to half height, which read as Back not working, and the next tap above it (on the
++ *   same ⋮, say) went to the scrim and closed it instead of doing what it was for.
++ */
++@OptIn(ExperimentalLayoutApi::class)
++@Composable
++private fun SheetBack(sheetState: SheetState, closesOnBack: Boolean, dismiss: () -> Unit) {
++  val view = LocalView.current
++  val window = (view.parent as? DialogWindowProvider)?.window ?: return
++  val dialog = (window.callback as? ComponentDialog ?: (window.callback as? WatchingTouches)?.dialog as? ComponentDialog) ?: return
++  val imeShown = WindowInsets.isImeVisible
++  val expanded = closesOnBack && sheetState.currentValue == SheetValue.Expanded && sheetState.hasPartiallyExpandedState
++  val keyboard = rememberUpdatedState(imeShown)
++  val close = rememberUpdatedState(dismiss)
++  val callback = remember(dialog) {
++    object : OnBackPressedCallback(false) {
++      override fun handleOnBackPressed() {
++        if (!keyboard.value) {
++          close.value()
++          return
++        }
++        val focused = view.rootView.findFocus()
++        val inputMethodManager = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
++        inputMethodManager?.hideSoftInputFromWindow((focused ?: view).windowToken, 0)
++        focused?.clearFocus()
++      }
++    }
++  }
++  val enabled = imeShown || expanded
++  SideEffect {
++    // The newest enabled callback is the one asked. Material adds its own once the dialog has
++    // started, after this one, so this one goes back on top each time it takes over.
++    if (enabled && !callback.isEnabled) {
++      callback.remove()
++      dialog.onBackPressedDispatcher.addCallback(callback)
++    }
++    callback.isEnabled = enabled
++  }
++  DisposableEffect(dialog, callback) {
++    onDispose { callback.remove() }
++  }
++}
++
 +/**
 + * A sheet on its way out (dragged or tapped away, or hidden by JS) and a hidden one whose
 + * composable has yet to leave lets touches through its window to the screen beneath: a tap there
@@ -417,7 +473,7 @@ index 9ca0932..f404e44 100644
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -177,7 +544,64 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -177,7 +600,65 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
@@ -434,6 +490,7 @@ index 9ca0932..f404e44 100644
 +      }
 +      Unit
 +    }
++    SheetBack(sheetState, props.properties.shouldDismissOnBackPress, dismissNow)
 +    if (props.sheetGesturesEnabled && props.properties.shouldDismissOnClickOutside) {
 +      DismissOnDragFromScrim(
 +        sheetTop = { coordinates?.takeIf { it.isAttached }?.localToWindow(Offset.Zero)?.y?.minus(handle) },
