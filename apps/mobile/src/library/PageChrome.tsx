@@ -6,7 +6,7 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToDataURL } from 'thumbhash';
 import { use, useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import Animated, { interpolate, useAnimatedReaction, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
@@ -37,6 +37,9 @@ import { OfflineMark } from './MaterialTab';
 import { CollectionCover, EmptyState, nearEnd, QueryState, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
 import { SongListPage, type SongPageRail, type SongPageSection } from './SongListPage';
+import { firstScreenRows, firstScreenSections } from './firstScreen';
+import { rowHeight } from './songListRows';
+import { useTransitionSettled } from './useSettled';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { ZoomTarget } from './ZoomLink';
@@ -166,8 +169,21 @@ function DetailPageContent({
   // Its sheets take the page's colours while it shows.
   usePageScheme(backdrop);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
+  // The push commits the header and the rows its first screen shows; the rest of the rows and what
+  // is under them (an album's notes, its rails, Similar songs) follow once the push has landed, or
+  // as soon as the page is scrolled. Mounting them is UI-thread work the container transform's
+  // first frame would otherwise wait for (`firstScreen.ts`).
+  const [scrolled, setScrolled] = useState(false);
+  const settled = useTransitionSettled(scrolled);
+  useAnimatedReaction(() => scrollOffset.value > 0, (moved, was) => {
+    if (moved && !was) scheduleOnRN(setScrolled, true);
+  });
+  const firstRows = firstScreenRows(height, rowHeight);
+  const allSections = songs?.sections;
+  const sections = useMemo(() => allSections && (settled ? allSections : firstScreenSections(allSections, firstRows)),
+    [allSections, firstRows, settled]);
   // Where the header has gone under the bar: measured, since covers and titles vary.
   const [collapseAt, setCollapseAt] = useState(0);
   const onScroll = useAnimatedScrollHandler(event => {
@@ -289,10 +305,10 @@ function DetailPageContent({
   return <View style={[styles.page, hero && { backgroundColor: tint }]}>
     {hero ? null : <PageBackdrop mesh={mesh} />}
     {songs ? (
-      // The rows come with the header, in the push's first frame: the page grows out of its tile whole
-      // (the container transform), never as a header over an empty list that fills a moment later.
-      <SongListPage sections={songs.sections} header={listHeader} footer={songs.footer}
-        rails={songs.rails} after={songs.after} onOpen={onOpen} onEndReached={onEndReached}
+      // The first screen of rows comes with the header, in the push's first frame: the page grows out of
+      // its tile whole (the container transform), never as a header over an empty list that fills a moment later.
+      <SongListPage sections={sections!} header={listHeader} footer={settled && songs.footer}
+        rails={settled ? songs.rails : undefined} after={settled && songs.after} onOpen={onOpen} onEndReached={settled ? onEndReached : undefined}
         scrollOffset={scrollOffset} bottomInset={listBottom} inset={0} />
     ) : (
       <Animated.ScrollView onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
