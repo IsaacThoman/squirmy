@@ -85,16 +85,16 @@ export function queueItemHeights(fontScale: number): QueueItemHeights {
     heading: 8 + Math.max(40, line(24) + 8),
     // titleMedium over a bodyMedium note.
     autoplay: 12 + Math.max(48, line(24) + line(20) + 8),
-    // Three 40 dp toggle buttons with labelLarge (20), 8 dp above and below (pinned over the list).
-    toggles: 16 + toggleHeight(fontScale),
+    // The extra small toggle group (32 dp, labelLarge), 4 dp above and 8 below (pinned over the list).
+    toggles: 12 + toggleHeight(fontScale),
     // A 56 dp icon, titleMedium and three lines of bodyMedium.
     empty: 24 + 56 + 12 + line(24) + 4 + line(60) + 24,
   };
 }
 
-/** A toggle button's height: 40 dp, or its label's line and 8 dp either side at large text. */
+/** A toggle button's height: 32 dp (extra small), or its label's line and 6 dp either side at large text. */
 export function toggleHeight(fontScale: number): number {
-  return Math.max(40, Math.ceil(20 * fontScale) + 16);
+  return Math.max(32, Math.ceil(20 * fontScale) + 12);
 }
 
 export function queueItemHeight(item: QueuePageItem, heights: QueueItemHeights): number {

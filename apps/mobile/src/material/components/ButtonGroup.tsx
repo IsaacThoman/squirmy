@@ -22,8 +22,9 @@ export type GroupOption<K extends string> = { key: K; label?: string; icon?: str
 
 type Position = 'only' | 'first' | 'middle' | 'last';
 
-function Segment<K extends string>({ option, position, selected, size, look, fill, onPress }: {
-  option: GroupOption<K>; position: Position; selected: boolean; size: ButtonSize; look: 'connected' | 'segmented'; fill: boolean; onPress: () => void;
+function Segment<K extends string>({ option, position, selected, size, look, fill, toggle, offColors, onPress }: {
+  option: GroupOption<K>; position: Position; selected: boolean; size: ButtonSize; look: 'connected' | 'segmented'; fill: boolean;
+  toggle: boolean; offColors?: OffColors; onPress: () => void;
 }) {
   const colors = useM3Colors();
   const spec = buttonSizes[size];
@@ -47,10 +48,10 @@ function Segment<K extends string>({ option, position, selected, size, look, fil
   const disabled = option.disabled ?? false;
   const container = look === 'segmented'
     ? (selected ? colors.secondaryContainer : undefined)
-    : (selected ? colors.primary : colors.surfaceContainer);
+    : (selected ? colors.primary : offColors?.container ?? colors.surfaceContainer);
   const content0 = look === 'segmented'
     ? (selected ? colors.onSecondaryContainer : colors.onSurface)
-    : (selected ? colors.onPrimary : colors.onSurfaceVariant);
+    : (selected ? colors.onPrimary : offColors?.content ?? colors.onSurfaceVariant);
   const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : content0;
   const icon = look === 'segmented' && selected ? 'checkmark' : option.icon;
   return <Animated.View style={[
@@ -71,9 +72,11 @@ function Segment<K extends string>({ option, position, selected, size, look, fil
       }}
       onPress={onPress}
       android_ripple={{ color: withAlpha(content0, state.pressed * 1.6), foreground: true }}
-      accessibilityRole={look === 'segmented' ? 'radio' : 'button'}
+      accessibilityRole={look === 'segmented' ? 'radio' : toggle ? 'togglebutton' : 'button'}
       accessibilityLabel={option.accessibilityLabel ?? option.label}
       accessibilityState={{ selected, checked: selected, disabled }}
+      // A button under 48 dp tall (extra small) still takes touches over 48.
+      hitSlop={spec.height < 48 ? { top: (48 - spec.height) / 2, bottom: (48 - spec.height) / 2 } : undefined}
       style={[styles.segmentContent, { paddingHorizontal: fill ? 4 : look === 'segmented' ? 12 : spec.padding, gap: spec.gap }]}>
       {icon ? <Icon name={icon} size={look === 'segmented' ? 18 : spec.icon} color={content} filled={selected} /> : null}
       {option.label ? <Text variant={spec.label} color={content} numberOfLines={1}>{option.label}</Text> : null}
@@ -87,8 +90,12 @@ function position(index: number, count: number): Position {
   return index === count - 1 ? 'last' : 'middle';
 }
 
+/** The unselected buttons' container and content, where the default `surfaceContainer` would read as a hole (a coloured page in dark). */
+type OffColors = { container: string; content: string };
+
 type ChoiceProps<K extends string> = {
   options: readonly GroupOption<K>[];
+  offColors?: OffColors;
   size?: ButtonSize;
   style?: StyleProp<ViewStyle>;
   /**
@@ -100,7 +107,7 @@ type ChoiceProps<K extends string> = {
 } & ({ multiple?: false; value: K | null; onChange: (value: K) => void } | { multiple: true; value: readonly K[]; onChange: (value: K[]) => void });
 
 function Choices<K extends string>(props: ChoiceProps<K> & { look: 'connected' | 'segmented' }) {
-  const { options, size = 's', style, fill = false, look, accessibilityLabel } = props;
+  const { options, size = 's', style, fill = false, look, accessibilityLabel, offColors } = props;
   // Filled, each option gets an exact equal share of the measured row. Flex alone isn't enough:
   // in a sheet, which lays its content out at most the screen's width, Yoga sizes the options by
   // their labels first, so "5 min" came out narrower than "10 min" and the rows' columns drifted.
@@ -118,7 +125,7 @@ function Choices<K extends string>(props: ChoiceProps<K> & { look: 'connected' |
     style={[look === 'connected' ? styles.connected : styles.segmented, style]}>
     {options.map((option, index) => <View key={option.key} style={fill ? (share === null ? styles.fillItem : { width: share }) : undefined}>
       <Segment option={option} position={position(index, options.length)} selected={isSelected(option.key)}
-        size={size} look={look} fill={fill} onPress={() => press(option.key)} />
+        size={size} look={look} fill={fill} toggle={Boolean(props.multiple)} offColors={offColors} onPress={() => press(option.key)} />
     </View>)}
   </View>;
 }
@@ -126,7 +133,8 @@ function Choices<K extends string>(props: ChoiceProps<K> & { look: 'connected' |
 /**
  * Expressive's connected button group: a single or multiple choice of a few options (a view's
  * Songs, Albums and Artists; Shuffle and Repeat), 2 dp apart. The selected option fills and its
- * inner corners round off on a bouncy spring. Prefer it to `SegmentedButtons`.
+ * inner corners round off on a bouncy spring. Prefer it to `SegmentedButtons`. With `multiple`,
+ * its buttons are toggle buttons, each on or off on its own.
  */
 export function ConnectedButtonGroup<K extends string>(props: ChoiceProps<K>) {
   return <Choices {...props} look="connected" />;
