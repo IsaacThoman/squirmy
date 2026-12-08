@@ -50,7 +50,7 @@ import { skipCommits } from './player/skipSwipe';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
-  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, useShownPageColors, withAlpha,
+  useArtworkScheme, useM3Colors, useM3Scheme, useShowPlayerScheme, withAlpha,
 } from './material';
 import { BackdropContext, backdropColorAt, coverBackdrop, type Backdrop as BackdropColors } from './player/backdrop';
 import { SystemBack } from './systemBack';
@@ -133,7 +133,6 @@ export default function Player() {
 
 function NowPlaying() {
   const appColors = useM3Colors();
-  const chromeColors = useShownPageColors();
   const router = useRouter();
   const { motion, variants, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
@@ -268,8 +267,8 @@ function NowPlaying() {
   };
 
   const pageColor = pageColors.surfaceContainer;
-  // The mini-player's card, in the colours of the page it sits under (`MaterialTabs`).
-  const bubbleColor = chromeColors.secondaryContainer;
+  // The mini-player's card, in the playing song's scheme as the page is (`MaterialTabs`).
+  const bubbleColor = pageColors.secondaryContainer;
   // The panel's height while it grows out of the mini-player or goes back into it: from its top
   // edge down to the trailing floor, never shorter than the bubble or than the flying cover (and
   // the title and artist under it) needs.
@@ -442,7 +441,7 @@ function NowPlaying() {
       <ArtworkPrefetch size={artSize} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Animated.View ref={pageRef} style={[styles.page, { width, height }, pageStyle]}>
-          {/* Everything on the page takes the cover's scheme; the mini-player growing out of it keeps the app's. */}
+          {/* Everything on the page takes the cover's scheme, as the mini-player it grows out of does. */}
           <ContentScheme artwork={artwork}><BackdropContext value={backdrop}>
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
               <Backdrop backdrop={backdrop} />
@@ -497,11 +496,14 @@ function NowPlaying() {
             {sheet === 'speed' && <PlaybackSpeedSheet onClose={() => setSheet(null)} />}
           </BackdropContext></ContentScheme>
         </Animated.View>
-        {/* The mini-player as it grows, in the mini-player's (the app's) colours. */}
-        {variants.map(variant => (
-          <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
-        ))}
-        <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={appColors}
+        {/* The mini-player as it grows, in its own colours: the song's, as the page's. */}
+        <ContentScheme artwork={artwork}>
+          {variants.map(variant => (
+            <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+          ))}
+        </ContentScheme>
+        {/* The mini-player is in the song's scheme too, so the lines keep their colours as they fly. */}
+        <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={pageColors}
           full={fullLines} compact={compactLines} detail={detail} width={width} cover={coverPath} />
         <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize, backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}>
           {artworkImage

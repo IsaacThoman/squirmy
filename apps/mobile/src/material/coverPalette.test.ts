@@ -2,7 +2,7 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { contrast } from './contrast';
-import { coverSwatches, meshAccents, pageMesh, readableUnder, seedColor, tileColor } from './coverPalette';
+import { clearOfOlive, coverSwatches, meshAccents, pageMesh, readableUnder, seedColor, tileColor } from './coverPalette';
 import { artworkSeed, schemeFromSeed } from './scheme';
 
 type Paint = (x: number, y: number) => [number, number, number];
@@ -95,18 +95,44 @@ describe('cover colours', () => {
     for (const dark of [false, true]) expect(hct(schemeFromSeed(seed, dark, 'content').primary).chroma).toBeGreaterThan(30);
   });
 
-  it('keeps the page a quiet surface and lets the cover’s colours glow on it', () => {
+  it('keeps a light page a quiet surface and lets the cover’s colours glow on it', () => {
     for (const thumbhash of [nightSky, paleFruit, sepia]) {
-      for (const dark of [false, true]) {
-        const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, dark, 'content');
-        const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, dark, readableUnder(scheme));
-        // Material's surfaces are near-neutral: never a full-chroma slab (Night Drive's electric blue in dark).
-        expect(hct(mesh.top).chroma).toBeLessThanOrEqual(dark ? 21 : 15);
-        expect(hct(mesh.bottom).chroma).toBeLessThanOrEqual(dark ? 19 : 12);
-        // The glows carry the colour, more of it than the surface.
-        expect(Math.max(hct(mesh.start).chroma, hct(mesh.end).chroma)).toBeGreaterThan(hct(mesh.top).chroma + 8);
-      }
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, false, 'content');
+      const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, false, readableUnder(scheme));
+      // Material's light surfaces are near-neutral: never a full-chroma slab.
+      expect(hct(mesh.top).chroma).toBeLessThanOrEqual(15);
+      expect(hct(mesh.bottom).chroma).toBeLessThanOrEqual(12);
+      // The glows carry the colour, more of it than the surface.
+      expect(Math.max(hct(mesh.start).chroma, hct(mesh.end).chroma)).toBeGreaterThan(hct(mesh.top).chroma + 8);
     }
+  });
+
+  it('carries a colourful cover’s colours across a dark page, every pixel readable', () => {
+    for (const thumbhash of [nightSky, paleFruit, blackWithLime, sepia]) {
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
+      const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
+      for (let at = 0; at < mesh.rgba.length; at += 4) {
+        const color = `#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`;
+        expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(scheme.primary, color)).toBeGreaterThanOrEqual(3);
+      }
+      // An artist's page keeps the quiet ground.
+      expect(hct(mesh.ground).chroma).toBeLessThanOrEqual(21);
+    }
+    // Night Drive's navy sky is a deep, vivid blue in dark, not slate.
+    const night = pageMesh(coverSwatches(nightSky), { hue: 0, chroma: 0 }, true, readableUnder(schemeFromSeed(artworkSeed({ thumbhash: nightSky, color: null })!, true, 'content')));
+    expect(hct(night.top).chroma).toBeGreaterThan(36);
+    // A sepia cover stays a quiet page: its colour is barely there to begin with.
+    const old = pageMesh(coverSwatches(sepia), { hue: 0, chroma: 0 }, true, readableUnder(schemeFromSeed(artworkSeed({ thumbhash: sepia, color: null })!, true, 'content')));
+    expect(hct(old.top).chroma).toBeLessThan(30);
+  });
+
+  it('turns mustard and olive to amber or green on a dark page', () => {
+    expect(clearOfOlive(71)).toBe(50);
+    expect(clearOfOlive(97)).toBe(122);
+    expect(clearOfOlive(30)).toBe(30);
+    expect(clearOfOlive(140)).toBe(140);
   });
 
   it('keeps a vivid cover’s light page to a pastel that fades out by the rows', () => {
