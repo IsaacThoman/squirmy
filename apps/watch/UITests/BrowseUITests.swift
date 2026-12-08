@@ -144,8 +144,14 @@ final class BrowseUITests: XCTestCase {
     let similar = app.buttons["similar"]
     XCTAssertTrue(find(app, similar, turns: 12), "no Similar songs on the artist's page")
     similar.tap()
+    XCTAssertTrue(waitUntil(30) { !similar.exists || !similar.isHittable }, "Similar songs did not open the mix")
+    // The hook opens the mix on its songs too: the crown turns back up to its cover page.
     let title = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Similar to'")).firstMatch
-    XCTAssertTrue(title.waitForExistence(timeout: 30), "the artist's mix did not open")
+    for _ in 0..<8 where !title.exists {
+      XCUIDevice.shared.rotateDigitalCrown(delta: -1)
+      RunLoop.current.run(until: Date().addingTimeInterval(1))
+    }
+    XCTAssertTrue(title.waitForExistence(timeout: 10), "the artist's mix is not Similar to …")
     XCTAssertTrue(app.buttons["playAlbum"].waitForExistence(timeout: 10), "the mix has nothing to play")
   }
 
