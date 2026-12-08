@@ -8,7 +8,11 @@ import { gutter, motion, shape, state, type as typeScale } from '../tokens';
 import { Icon } from '../../ui';
 import { Text } from './Text';
 
-export type QuickAction = { key: string; title: string; icon: string; onPress: () => void; accessibilityLabel?: string };
+export type QuickAction = {
+  key: string; title: string; icon: string; onPress: () => void; accessibilityLabel?: string;
+  /** Kept in its slot but unavailable (the song playing can't be played next): Material's disabled button. */
+  disabled?: boolean;
+};
 
 /**
  * The few actions a sheet is mostly opened for (Play, Shuffle, Play next, Add to queue), as an
@@ -36,8 +40,9 @@ export function QuickActions({ actions }: { actions: readonly QuickAction[] }) {
 
 const QuickButton = memo(function QuickButton({ action, first, last }: { action: QuickAction; first: boolean; last: boolean }) {
   const { colors, dark } = useM3Scheme();
-  const container = dark ? colors.secondaryContainer : colors.secondaryFixedDim;
-  const content = dark ? colors.onSecondaryContainer : colors.onSecondaryFixed;
+  const disabled = Boolean(action.disabled);
+  const container = disabled ? withAlpha(colors.onSurface, state.disabledContainer) : dark ? colors.secondaryContainer : colors.secondaryFixedDim;
+  const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : dark ? colors.onSecondaryContainer : colors.onSecondaryFixed;
   const { fontScale } = useWindowDimensions();
   const scale = Math.min(fontScale, displayFontScale);
   const lines = scale > twoLineScale ? 2 : 1;
@@ -54,8 +59,8 @@ const QuickButton = memo(function QuickButton({ action, first, last }: { action:
     endCorner.value = withSpring(pressed && !last ? pressedInner : end, motion.spatial.fast);
   };
   return <Animated.View style={[styles.button, { backgroundColor: container }, corners]}>
-    <Pressable onPress={action.onPress} onPressIn={() => press(true)} onPressOut={() => press(false)}
-      accessibilityRole="button" accessibilityLabel={action.accessibilityLabel ?? action.title}
+    <Pressable onPress={action.onPress} onPressIn={() => press(true)} onPressOut={() => press(false)} disabled={disabled}
+      accessibilityRole="button" accessibilityLabel={action.accessibilityLabel ?? action.title} accessibilityState={{ disabled }}
       android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }} style={styles.content}>
       <Icon name={action.icon} size={24} color={content} />
       <View style={[styles.slot, { height: Math.ceil(lines * typeScale.labelMedium.lineHeight * scale) }]}>
