@@ -11,7 +11,7 @@ import { useTrack, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import {
-  Button, buttonColors, buttonSizes, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, withAlpha,
+  Button, buttonColors, buttonSizes, Dialog, elevation, Fab, gutter, haptics, IconButton, motion, shape, state, Text, Touchable, useM3Colors, useM3Scheme, withAlpha,
 } from '../material';
 import { useAddedBy, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
 import { Cover, Icon } from '../ui';
@@ -21,7 +21,7 @@ import {
 } from './queueLayout';
 import { queuePartEntries, type QueuePart } from './queueList';
 import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
-import { BackdropContext, backdropColorAt } from './backdrop';
+import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
 export type QueueProps = {
   onTrackMenu: (trackId: string, albumId: string | null) => void;
@@ -175,6 +175,9 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const pageRef = useRef<ComponentRef<typeof View>>(null);
   const [pageTop, setPageTop] = useState(0);
   const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.toggles + heights.heading / 2) / screenHeight) : colors.surface;
+  // In dark, the toggles that are off are tonal containers on the backdrop where they sit (light keeps the scheme's pale ones).
+  const { dark } = useM3Scheme();
+  const toggleOff = dark && backdrop ? tonalOn(backdropColorAt(backdrop, (pageTop + heights.toggles / 2) / screenHeight)) : undefined;
   // Room under the last item for Up next to reach the top of the list, and at least for the last
   // row to scroll fully clear of the fade at the list's bottom edge.
   const footer = Math.max(gutter + listFade, viewport - (listEnd - homeOffset));
@@ -353,7 +356,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
   return <View style={styles.page} ref={pageRef}>
-    <QueueToggles height={heights.toggles} />
+    <QueueToggles height={heights.toggles} offColor={toggleOff} />
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -414,27 +417,28 @@ const listFade = 32;
 const liftScale = 1.03;
 
 /** Shuffle, Repeat and Autoplay as three equal toggle buttons that square up when on. */
-const QueueToggles = memo(function QueueToggles({ height }: { height: number }) {
+const QueueToggles = memo(function QueueToggles({ height, offColor }: { height: number; offColor?: string }) {
   const { shuffle, repeat, autoplay } = usePlaybackModes();
   const actions = usePlaybackActions();
   const { fontScale } = useWindowDimensions();
   const button = toggleHeight(fontScale);
   return <View style={[styles.toggles, { height }]}>
-    <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button}
+    <ModeToggle icon="shuffle" label="Shuffle" on={shuffle} height={button} offColor={offColor}
       onPress={() => { (shuffle ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleShuffle(); }} />
     {/* Repeat one is said by its icon's 1; a third of a phone's width has no room for the words. */}
-    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button}
+    <ModeToggle icon={repeat === 'one' ? 'repeat.1' : 'repeat'} label="Repeat" accessibilityLabel={repeat === 'one' ? 'Repeat one' : 'Repeat'} on={repeat !== 'off'} height={button} offColor={offColor}
       onPress={() => { (repeat === 'one' ? haptics.toggleOff : haptics.toggleOn)(); actions.cycleRepeat(); }} />
-    <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button}
+    <ModeToggle icon="infinity" label="Autoplay" on={autoplay} height={button} offColor={offColor}
       onPress={() => { (autoplay ? haptics.toggleOff : haptics.toggleOn)(); actions.toggleAutoplay(); }} />
   </View>;
 });
 
-function ModeToggle({ icon, label, accessibilityLabel = label, on, height, onPress }: {
-  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; onPress: () => void;
+function ModeToggle({ icon, label, accessibilityLabel = label, on, height, offColor, onPress }: {
+  icon: string; label: string; accessibilityLabel?: string; on: boolean; height: number; offColor?: string; onPress: () => void;
 }) {
   const colors = useM3Colors();
-  const tone = buttonColors(colors, 'filled', on ? 'on' : 'off');
+  const scheme = buttonColors(colors, 'filled', on ? 'on' : 'off');
+  const tone = !on && offColor ? { container: offColor, content: colors.onSurface } : scheme;
   return <Touchable
     onPress={onPress}
     contentColor={tone.content}
