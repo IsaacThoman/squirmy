@@ -186,6 +186,8 @@ struct ItemContent: Decodable, Equatable {
   var menuLabel: String?
   /** VoiceOver's custom actions; each is chosen as a menu entry of that id. */
   var actions: [AccessibilityActionSpec]?
+  /** A queue row a swipe to the left takes out of the queue (`QueueRowCell.removeAction`). */
+  var removable: Bool?
 
   // nowPlaying
   /** In place of `detail`: what playback has to say, in the accent colour. */
@@ -268,6 +270,8 @@ struct ListTheme: Decodable, Equatable {
   var fadedOpacity = 0.42
   var stroke = "#FFFFFF22"
   var nowPlaying = "#CBC1FF"
+  /** A liked heart: the app's accent, kept purple over a cover's backdrop, where `accent` turns white or black. */
+  var liked: String?
 
   init() {}
 
@@ -287,10 +291,11 @@ struct ListTheme: Decodable, Equatable {
     fadedOpacity = try container.decodeIfPresent(Double.self, forKey: .fadedOpacity) ?? fallback.fadedOpacity
     stroke = try container.decodeIfPresent(String.self, forKey: .stroke) ?? fallback.stroke
     nowPlaying = try container.decodeIfPresent(String.self, forKey: .nowPlaying) ?? fallback.nowPlaying
+    liked = try container.decodeIfPresent(String.self, forKey: .liked)
   }
 
   private enum CodingKeys: String, CodingKey {
-    case text, muted, quiet, accent, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying
+    case text, muted, quiet, accent, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying, liked
   }
 }
 
@@ -309,6 +314,7 @@ struct ListColors {
   let fadedOpacity: CGFloat
   let stroke: UIColor
   let nowPlaying: UIColor
+  let liked: UIColor
 
   init(_ theme: ListTheme) {
     text = UIColor(hex: theme.text)
@@ -324,6 +330,7 @@ struct ListColors {
     fadedOpacity = CGFloat(theme.fadedOpacity)
     stroke = UIColor(hex: theme.stroke)
     nowPlaying = UIColor(hex: theme.nowPlaying)
+    liked = theme.liked.map { UIColor(hex: $0) } ?? accent
   }
 
   func title(_ tone: String?) -> UIColor {
@@ -338,11 +345,13 @@ struct ListColors {
     tone == "faded" ? fadedCredit : muted
   }
 
-  func heart(_ tone: String?) -> UIColor {
+  /** A heart's colour: `liked` (saved, in the liked colour), `accent`, `danger` (a failure), or `off`. */
+  func heart(_ tone: String?, off: UIColor) -> UIColor {
     switch tone {
+    case "liked": return liked
     case "accent": return accent
     case "danger": return danger
-    default: return text
+    default: return off
     }
   }
 }

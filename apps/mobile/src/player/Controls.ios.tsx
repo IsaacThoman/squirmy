@@ -1,4 +1,4 @@
-import { Button, Capsule, Divider, Host, Image, Menu, Rectangle, Text, VStack } from '@expo/ui/swift-ui';
+import { Button, Capsule, Divider, Host, Image, Menu, Rectangle, Section, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, animation, Animation, blur, dynamicTypeSize, font, foregroundStyle, frame,
   lineLimit, menuIndicator, menuOrder, minimumScaleFactor, opacity, padding,
@@ -6,13 +6,15 @@ import {
 import type { ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
-import { useRunTrackAction } from '../library/trackActions';
+import { useRunTrackAction, useTrackActions } from '../library/trackActions';
 import { usePlaybackActions, usePlaybackSpeed, useSleepTimer } from '../playback';
-import { IconButton, Symbol, TrackMenu, hitShape, plainButton } from '../native/Controls';
+import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
+import { playerMenuSections, type PlayerMenuItem } from './playerMenu';
+import { titleCase } from '../dialogButtons';
 import type { DeviceButtonProps, LyricButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps } from './Controls';
 import { useColors } from '../theme';
 import { PLAYBACK_SPEEDS } from './speed';
-import { lineSpacing, writtenBy } from './lyrics';
+import { lineSpacing, lyricSpans, writtenBy } from './lyrics';
 
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
 // the song playing rides with the page, its insets pushed their symbols out of the 44 pt frame
@@ -37,44 +39,89 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
   </Host>;
 }
 
+/**
+ * Now Playing's ⋯: a system menu in fixed order (it never turns upside down when it opens upward)
+ * and in groups, as Apple's menus are: playing the song, then the player's own Playback Speed and
+ * Sleep Timer, so both are in reach without scrolling, then the library, sharing, where the song
+ * leads, and last, in red, blocking. The entries stay mounted with the player (it is mounted while
+ * collapsed), so neither opening nor settling open renders them.
+ */
 export function TrackMenuButton({ track }: TrackMenuButtonProps) {
   const colors = useColors();
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <TrackMenu track={track} label="Song options" color={colors.text}><PlaybackSpeedMenu /><SleepTimerMenu /></TrackMenu>
+    <Menu label={<Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
+      modifiers={[plainButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('More options')]}>
+      {track ? <PlayerMenuEntries track={track} /> : null}
+    </Menu>
   </Host>;
 }
 
-function PlaybackSpeedMenu() {
-  const { available, rate, setRate } = usePlaybackSpeed();
-  if (!available) return null;
+function PlayerMenuEntries({ track }: { track: NonNullable<TrackMenuButtonProps['track']> }) {
+  const actions = useTrackActions(track);
+  const run = useRunTrackAction(false);
+  const sections = playerMenuSections(actions);
+  const [play, ...rest] = sections[0]?.group === 'play' ? sections : [null, ...sections];
   return <>
-    <Divider />
-    <Menu label={`Playback speed, ${rate}×`}>
-      {PLAYBACK_SPEEDS.map(value => <Button key={value} label={`${value}×`}
-        systemImage={value === rate ? 'checkmark' : undefined} onPress={() => setRate(value)} />)}
-    </Menu>
+    {play && <Section>{play.items.map(item => <MenuItem key={item.key} item={item} onRun={run} />)}</Section>}
+    <PlaybackOptions />
+    {rest.map(section => section && <Section key={section.group}>
+      {section.items.map(item => <MenuItem key={item.key} item={item} onRun={run} />)}
+    </Section>)}
   </>;
 }
 
-/**
- * Sleep timer, at the end of Now Playing's ellipsis menu as in Apple Music: the lengths and the
- * ends to stop at, a check mark on the one set, and Turn off timer while one is. The timer is
- * the session's, so it stops whichever device plays. Absent when the server does not take one.
- */
-function SleepTimerMenu() {
+function MenuItem({ item, onRun }: { item: PlayerMenuItem; onRun: (action: PlayerMenuItem['action']) => void }) {
+  const icon = (item.checked ? 'checkmark' : item.icon) as SymbolName | undefined;
+  if (item.children) {
+    return <Menu label={item.title} systemImage={icon}>
+      {item.children.map(child => <MenuItem key={child.key} item={child} onRun={onRun} />)}
+    </Menu>;
+  }
+  const role = item.destructive ? 'destructive' : undefined;
+  if (item.subtitle && icon) {
+    return <Button role={role} onPress={() => onRun(item.action)}>
+      <Text>{item.title}</Text>
+      <Text>{item.subtitle}</Text>
+      <Image systemName={icon} />
+    </Button>;
+  }
+  if (item.subtitle) {
+    return <Button role={role} onPress={() => onRun(item.action)}>
+      <Text>{item.title}</Text>
+      <Text>{item.subtitle}</Text>
+    </Button>;
+  }
+  return <Button role={role} label={item.title} systemImage={icon} onPress={() => onRun(item.action)} />;
+}
+
+/** Playback Speed and Sleep Timer, a group of their own under the play entries. */
+function PlaybackOptions() {
+  const speed = usePlaybackSpeed();
   const sleep = useSleepTimer();
   const actions = usePlaybackActions();
-  if (!sleep.canSet) return null;
-  return <>
-    <Divider />
-    <Menu label={sleep.label ? `Sleep timer, ${sleep.label}` : 'Sleep timer'} systemImage="moon.zzz"
+  if (!speed.available && !sleep.canSet) return null;
+  return <Section>
+    {/* The setting's value under its name, as a system menu's subtitle, so neither wraps. */}
+    {speed.available && <Menu label={<>
+      <Text>Playback Speed</Text>
+      <Text>{`${speed.rate}×`}</Text>
+      <Image systemName="gauge.with.dots.needle.67percent" />
+    </>}>
+      {PLAYBACK_SPEEDS.map(value => <Button key={value} label={`${value}×`}
+        systemImage={value === speed.rate ? 'checkmark' : undefined} onPress={() => speed.setRate(value)} />)}
+    </Menu>}
+    {sleep.canSet && <Menu label={sleep.label ? <>
+      <Text>Sleep Timer</Text>
+      <Text>{sleep.label}</Text>
+      <Image systemName="moon.zzz" />
+    </> : 'Sleep Timer'} systemImage={sleep.label ? undefined : 'moon.zzz'}
       modifiers={sleep.spoken ? [accessibilityLabel(sleep.spoken)] : []}>
-      {sleep.choices.map(choice => <Button key={choice.id} label={choice.label}
+      {sleep.choices.map(choice => <Button key={choice.id} label={titleCase(choice.label)}
         systemImage={choice.id === sleep.chosen ? 'checkmark' : undefined} onPress={() => actions.setSleepTimer(choice.request)} />)}
       {sleep.timer && <Divider />}
-      {sleep.timer && <Button label="Turn off timer" systemImage="moon.zzz" onPress={() => actions.setSleepTimer(null)} />}
-    </Menu>
-  </>;
+      {sleep.timer && <Button label="Turn Off Timer" systemImage="moon.zzz" onPress={() => actions.setSleepTimer(null)} />}
+    </Menu>}
+  </Section>;
 }
 
 /**
@@ -112,14 +159,21 @@ export function DeviceButton({ icon, name, highlighted, onPress }: DeviceButtonP
       {/* The footer is a fixed 56 pt tall, so the label stops growing before it overflows it. */}
       <VStack spacing={5} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape, dynamicTypeSize({ max: 'xxxLarge' })]}>
         <Symbol name={icon} size={21} color={color} />
-        {/* Shrinks a little rather than cut "Only on this device" short at the largest sizes. */}
-        <Text modifiers={[foregroundStyle(color), font({ textStyle: 'caption2', weight: 'semibold' }), lineLimit(1),
-          minimumScaleFactor(0.8)]}>{name}</Text>
+        {/* Named only when the sound goes somewhere other than this phone, as in Apple Music. Shrinks a
+            little rather than cut "Only on this device" short at the largest sizes. */}
+        {highlighted && <Text modifiers={[foregroundStyle(color), font({ textStyle: 'caption2', weight: 'semibold' }), lineLimit(1),
+          minimumScaleFactor(0.8)]}>{name}</Text>}
       </VStack>
     </Button>
   </Host>;
 }
 
+/**
+ * One line of lyrics: the line in large bold type, and under it, apart and quieter, its
+ * romanization and translation when they are shown. The line is always one text of runs
+ * (`lyricSpans`), lit word by word while it is sung, so it wraps the same before, while and after
+ * it is sung and is never drawn twice; the runs under it never change its length.
+ */
 export function LyricButton({ line, active, onPress, opacity: shown, blur: blurred = 0, words, sung = 0, translation }: LyricButtonProps) {
   const colors = useColors();
   // Given a look, the line is drawn in the text color and dimmed by opacity, so a line coming
@@ -128,25 +182,32 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
     blur(blurred), opacity(shown),
     animation(Animation.easeInOut({ duration: 0.42 }), shown * 100 + blurred),
   ];
-  const spelled = active && words?.length;
-  // The sung line's words are one SwiftUI text of a span each, so the line wraps exactly as it
-  // did before it was sung; a word lights as it starts, eased by SwiftUI.
-  const spans = spelled ? words.map((word, index) => <Text key={index}
-    modifiers={[foregroundStyle(index < sung ? colors.text : comingColor(colors.text))]}>{word.text}</Text>) : [];
-  const second = translation ? [<Text key="translation" modifiers={[font({ textStyle: 'title3', weight: 'semibold' }),
-    foregroundStyle(colors.muted)]}>{`\n${translation}`}</Text>] : [];
-  const text = <Text modifiers={[
+  const spelled = Boolean(active && words?.length);
+  const spans = lyricSpans(line, words, spelled ? sung : null);
+  // Only the words take a tap, so a tap beside or between lines can bring the controls back without seeking.
+  const layout = [hitShape, frame({ maxWidth: Infinity, alignment: 'leading' as const }), padding({ bottom: lineSpacing }), ...look];
+  // A line timed word by word is always runs, sung or not, so its text never turns from a plain
+  // string into runs (which printed it twice); one without word times is never anything but its string.
+  const runs = words?.length ? spans.map((span, index) => <Text key={index}
+    modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>) : line;
+  const lineLook = [
     foregroundStyle(active || shown !== undefined ? colors.text : colors.quiet), font({ textStyle: 'largeTitle', weight: 'bold' }),
-    // Only the words take a tap, so a tap beside or between lines can bring the controls back without seeking.
-    hitShape, frame({ maxWidth: Infinity, alignment: 'leading' }), padding({ bottom: lineSpacing }), ...look,
     ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), sung)] : []),
-  ]}>{spans.length || second.length ? [...(spans.length ? spans : [<Text key="line">{line}</Text>]), ...second] : line}</Text>;
+  ];
+  // A line without a translation or romanization is the one text (as many views as before);
+  // with them, they stack under it apart.
+  const body = translation
+    ? <VStack alignment="leading" spacing={6} modifiers={layout}>
+      <Text modifiers={lineLook}>{runs}</Text>
+      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(colors.muted)]}>{translation}</Text>
+    </VStack>
+    : <Text modifiers={[...lineLook, ...layout]}>{runs}</Text>;
   return <View style={styles.lyricRow}>
     <Host ignoreSafeArea="container" matchContents={{ vertical: true }}>
       {onPress ? <Button onPress={onPress} modifiers={[
         plainButton, accessibilityHint('Seek to this line'),
         ...(active ? [accessibilityAddTraits(['isSelected'])] : []),
-      ]}>{text}</Button> : text}
+      ]}>{body}</Button> : body}
     </Host>
   </View>;
 }
