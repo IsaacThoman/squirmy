@@ -168,10 +168,23 @@ async function refusalCause(code: string): Promise<EntryFailure> {
   return 'error'
 }
 
+// The job can finish and release its database key while a second HTTP request is still
+// checking coverage. Share admission for identical callers but keep each waiter's own deadline.
+const admissions = new Map<string, ReturnType<typeof requestTrack>>()
+
+function admitPlayback(userId: string, id: string, albumId: string | null) {
+  const key = `${userId}:${id}:${albumId ?? ''}`
+  const pending = admissions.get(key)
+  if (pending) return pending
+  const admission = requestTrack(userId, id, albumId, 'play').finally(() => admissions.delete(key))
+  admissions.set(key, admission)
+  return admission
+}
+
 /** Start or join a playback fetch. Only the HTTP wait is bounded, the durable job continues. */
 export async function acquireAndWait(userId: string, id: string, timeoutMs: number, disconnect: AbortSignal, albumId: string | null = null): Promise<WaitResult> {
   try {
-    return await waitForRecording(id, timeoutMs, disconnect, () => requestTrack(userId, id, albumId, 'play'))
+    return await waitForRecording(id, timeoutMs, disconnect, () => admitPlayback(userId, id, albumId))
   } catch (error) {
     if (!(error instanceof AppError)) throw error
     if (error.code === 'already_available') return 'ready'

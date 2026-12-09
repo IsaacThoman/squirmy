@@ -9,7 +9,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot, createUser } from '../../test/factories.js'
 import { acquireAndWait } from './coverage.js'
 import { acquisitionModule } from './index.js'
-import { finishJob } from './jobs.js'
+import * as acquisition from './jobs.js'
 import { announceOutcome, startOutcomes, stopOutcomes } from './outcomes.js'
 import { createProvider } from './providers.js'
 
@@ -35,13 +35,14 @@ describe('waiting for a Subsonic acquisition', () => {
     return (await createAlbum({ tracks: [{ title: 'Waiting song' }] })).tracks[0]!.recordingId
   }
 
-  const wait = (id: string, controller = new AbortController()) => acquireAndWait(userId, id, 10_000, controller.signal)
+  const waitMs = 10_000
+  const wait = (id: string, controller = new AbortController()) => acquireAndWait(userId, id, waitMs, controller.signal)
   const jobsFor = (id: string) => db.select().from(acquisitionJobs).where(eq(acquisitionJobs.recordingId, id))
   async function jobFor(id: string) {
     const rows = await vi.waitUntil(async () => {
-      const found = await jobsFor(id)
-      return found.length ? found : undefined
-    })
+      const active = (await jobsFor(id)).filter(row => row.completedAt === null)
+      return active.length ? active : undefined
+    }, { timeout: waitMs })
     expect(rows).toHaveLength(1)
     return rows[0]!
   }
@@ -61,9 +62,39 @@ describe('waiting for a Subsonic acquisition', () => {
     const first = wait(id)
     const second = wait(id)
     const job = await jobFor(id)
-    await finishJob(job.id, { status: 'failed', cause, missed: cause === 'unavailable' ? [id] : [] })
+    await acquisition.finishJob(job.id, { status: 'failed', cause, missed: cause === 'unavailable' ? [id] : [] })
     expect(await Promise.all([first, second])).toEqual(Array(2).fill(cause === 'outage' ? 'error' : cause))
     expect(await jobsFor(id)).toHaveLength(1)
+  })
+
+  it('shares an admission still in progress and lets a later request retry a failed job', async () => {
+    const id = await recording()
+    const requestTrack = acquisition.requestTrack
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const admission = vi.spyOn(acquisition, 'requestTrack').mockImplementation(async (...args) => {
+      const job = await requestTrack(...args)
+      await gate
+      return job
+    })
+    try {
+      const first = wait(id)
+      const job = await jobFor(id)
+      const second = wait(id)
+      await acquisition.finishJob(job.id, { status: 'failed', cause: 'error' })
+      release()
+      expect(await Promise.all([first, second])).toEqual(['error', 'error'])
+      expect(admission).toHaveBeenCalledTimes(1)
+
+      const retry = wait(id)
+      const retryJob = await jobFor(id)
+      expect(retryJob.id).not.toBe(job.id)
+      await acquisition.finishJob(retryJob.id, { status: 'failed', cause: 'error' })
+      expect(await retry).toBe('error')
+    } finally {
+      release()
+      admission.mockRestore()
+    }
   })
 
   it('keeps a retry waiting after stale outcomes and lets it finish after its peer disconnects', async () => {
@@ -77,7 +108,7 @@ describe('waiting for a Subsonic acquisition', () => {
     controller.abort()
     expect(await first).toBe('aborted')
     await createFile({ rootId, recordingId: id })
-    await finishJob(job.id, { status: 'completed', ready: [id] })
+    await acquisition.finishJob(job.id, { status: 'completed', ready: [id] })
     expect(await second).toBe('ready')
   })
 

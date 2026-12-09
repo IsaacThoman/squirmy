@@ -1919,7 +1919,7 @@ describe('sessions', () => {
     a.socket.emit('session:signal', { ...report, delivery: { ...report.delivery, profile: 'nonsense' } } as unknown as SignalReport)
     a.socket.emit('session:signal', report)
     await eventually(() => b.events('session:signal'), (events) => expect(events).toEqual([{ ...report, deviceId: 'device-a-0017' }]))
-    expect(a.events('session:signal')).toHaveLength(1)
+    await eventually(() => a.events('session:signal'), (events) => expect(events).toHaveLength(1))
 
     const c = await open('device-c-0017')
     const reply = await c.hello(false)

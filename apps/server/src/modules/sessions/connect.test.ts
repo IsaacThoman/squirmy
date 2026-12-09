@@ -241,6 +241,7 @@ describe('sessions end to end', () => {
   it('plays an album on one device while another follows and controls it', async () => {
     const a = await device('device-a-e2e1')
     const b = await device('device-b-e2e1')
+    a.engine.holdLoads = true
     a.client.dispatch(playAlbum())
     await settled()
     const first = current(a)!
@@ -248,6 +249,12 @@ describe('sessions end to end', () => {
     expect(b.client.getSnapshot()).toMatchObject({ isActiveDevice: false, session: { activeDeviceId: 'device-a-e2e1', playing: true } })
     // Device lists reach the user's sockets separately from session updates, so `settled` does not cover them.
     await eventually(() => expect(b.client.getSnapshot().devices.find((item) => item.isActive)?.id).toBe('device-a-e2e1'))
+    // The follower gets the buffering and playing reports on its own socket. Advance the
+    // shared clock only after it has seen both, even when the engine loads immediately.
+    await eventually(() => expect(b.client.getSnapshot().session.stalled).toBe(true))
+    a.engine.holdLoads = false
+    a.engine.ready()
+    await eventually(() => expect(b.client.getSnapshot().session.stalled).toBe(false))
     await eventually(() => expect(engineState(a)).toEqual({ entryId: first.id, state: 'playing', positionMs: 0 }))
     expect(engineState(b).state).toBe('idle')
 
