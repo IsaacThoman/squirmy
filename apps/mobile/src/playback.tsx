@@ -1211,9 +1211,11 @@ export type SleepTimerState = {
 
 /**
  * The session's sleep timer as the player shows it, read again every second while one is set
- * and the app is on screen. Only the component calling this re-renders as it counts down.
+ * and the app is on screen. Only the component calling this re-renders as it counts down. With
+ * `ticking` false it doesn't count down (its time left is as of the last render) and reads the
+ * time afresh when it is true again: for what nobody can see meanwhile.
  */
-export function useSleepTimer(): SleepTimerState {
+export function useSleepTimer(ticking = true): SleepTimerState {
   const runtime = useContext(RuntimeContext);
   const timer = useSessionValue(({ session }) => session.sleepTimer);
   const canSet = useSessionValue(snapshot => snapshot.canSetSleepTimer);
@@ -1221,12 +1223,12 @@ export function useSleepTimer(): SleepTimerState {
   const active = useAppActive();
   const [now, setNow] = useState(() => runtime?.client.serverNow() ?? Date.now());
   useEffect(() => {
-    if (!timer || !active) return;
+    if (!timer || !active || !ticking) return;
     const read = () => setNow(runtime?.client.serverNow() ?? Date.now());
     read();
     const interval = setInterval(read, 1000);
     return () => clearInterval(interval);
-  }, [active, runtime, timer]);
+  }, [active, runtime, ticking, timer]);
   const choices = useMemo(() => sleepTimerChoices(context), [context]);
   const snapshot = runtime?.client.getSnapshot() ?? idle;
   const view = { ...snapshot.session, manual: snapshot.queue.manual, queue: snapshot.queue.queue };

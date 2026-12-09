@@ -1,10 +1,12 @@
 import type { TrackSummary } from '@squirmy/contracts';
+import { useMemo } from 'react';
 import { titleCase } from '../dialogButtons';
 import { useRunTrackAction, useTrackActions } from '../library/trackActions';
 import { runTrackEntry } from '../native/menuEntries';
 import { usePlaybackActions, usePlaybackSpeed, useSleepTimer } from '../playback';
 import { nowPlayingMenuEntries } from './playerMenu';
 import { PLAYBACK_SPEEDS } from './speed';
+import { usePlayerShown } from './visibility';
 
 /**
  * Now Playing's ⋯ as menu entries and what choosing one does: the song's actions
@@ -15,23 +17,24 @@ export function useNowPlayingMenu(track: TrackSummary | null | undefined) {
   const actions = useTrackActions(track ?? undefined);
   const runAction = useRunTrackAction(false);
   const speed = usePlaybackSpeed();
-  const sleep = useSleepTimer();
+  // The timer's time left counts down only while Now Playing is open: collapsed, its menus can't
+  // open, and two of them (the full and the compact header's) stay mounted.
+  const sleep = useSleepTimer(usePlayerShown());
   const playback = usePlaybackActions();
-  const playerEntries = [
+  const entries = useMemo(() => nowPlayingMenuEntries(actions, [
     ...speed.available ? [{
       id: 'speed:menu', title: 'Playback Speed', ...speed.rate !== 1 ? { subtitle: `${speed.rate}×` } : {}, icon: 'gauge.with.dots.needle.67percent',
-      children: PLAYBACK_SPEEDS.map(value => ({ id: `speed:${value}`, title: `${value}×`, ...value === speed.rate ? { icon: 'checkmark' } : {} })),
+      children: PLAYBACK_SPEEDS.map(value => ({ id: `speed:${value}`, title: `${value}×`, ...value === speed.rate ? { checked: true } : {} })),
     }] : [],
     ...sleep.canSet ? [{
       id: 'sleep:menu', title: 'Sleep Timer', ...sleep.label ? { subtitle: sleep.label } : {}, icon: 'moon.zzz',
       ...sleep.spoken ? { label: sleep.spoken } : {},
       children: [
-        ...sleep.choices.map(choice => ({ id: `sleep:${choice.id}`, title: titleCase(choice.label), ...choice.id === sleep.chosen ? { icon: 'checkmark' } : {} })),
+        ...sleep.choices.map(choice => ({ id: `sleep:${choice.id}`, title: titleCase(choice.label), ...choice.id === sleep.chosen ? { checked: true } : {} })),
         ...sleep.timer ? [{ id: 'sleep:off-section', title: '', inline: true, children: [{ id: 'sleep:off', title: 'Turn Off Timer', icon: 'moon.zzz' }] }] : [],
       ],
     }] : [],
-  ];
-  const entries = nowPlayingMenuEntries(actions, playerEntries);
+  ]), [actions, sleep.canSet, sleep.choices, sleep.chosen, sleep.label, sleep.spoken, sleep.timer, speed.available, speed.rate]);
   const select = (id: string) => {
     if (id.startsWith('speed:')) return speed.setRate(Number(id.slice(6)));
     if (id === 'sleep:off') return playback.setSleepTimer(null);

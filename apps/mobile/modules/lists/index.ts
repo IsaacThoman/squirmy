@@ -248,6 +248,8 @@ export type NativeListProps = ViewProps & {
   editing?: boolean;
   /** Now Playing covers the list: the playing bars hold still. */
   covered?: boolean;
+  /** The list is on screen (default true): false while its page is faded out or Now Playing is collapsed, where it stays mounted, unseen. */
+  onScreen?: boolean;
   /** False for a short list inside a page that scrolls. */
   scrollEnabled?: boolean;
   /** As tall as its rows: the list sets its own height (a short list inside a page that scrolls). */

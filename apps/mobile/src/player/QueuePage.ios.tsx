@@ -28,6 +28,7 @@ import { tabletArtworkLimit } from './layout';
 import { listHeart } from './liked';
 import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
+import { usePlayerTransition } from './transition';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
 import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
@@ -274,8 +275,14 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   // sizes larger, as the player's own type is there, and read from as far away.
   const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying ? 2 : 0;
 
-  // The song playing's artwork is the player's own while it flies to or from the list.
-  const artworkProps = useAnimatedProps(() => ({ nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true }));
+  // The song playing's artwork is the player's own while it flies to or from the list. The list is
+  // on screen while its page is the one shown and Now Playing is open: set on the animation's own
+  // thread, so opening and closing re-render nothing here.
+  const { motion } = usePlayerTransition();
+  const listProps = useAnimatedProps(() => ({
+    nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true,
+    onScreen: selected && motion.active.value,
+  }), [selected]);
 
   if (!AnimatedList) return null;
   return <View style={styles.page}>
@@ -283,7 +290,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
         their text there. A mask on the list's content, not a scroll edge effect (those stay off). */}
     <MaskedView style={styles.page} maskElement={bottomFade}>
       <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest} textStep={paneTextStep}
-        animatedProps={artworkProps}
+        animatedProps={listProps}
         onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
     </MaskedView>
     {requests.map(request => {

@@ -263,6 +263,17 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
+  /**
+   * The list is on screen: false while its page is faded out or Now Playing is collapsed, where
+   * the list stays in the window, unseen. The song playing hosts its glass only once it is shown.
+   */
+  var onScreen = true {
+    didSet {
+      guard onScreen != oldValue else { return }
+      for case let cell as NowPlayingCell in collectionView.visibleCells { cell.listOnScreen = onScreen }
+    }
+  }
+
   var nowPlayingArtworkShown = true {
     didSet {
       guard nowPlayingArtworkShown != oldValue else { return }
@@ -361,6 +372,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       cell.delegate = self
       cell.configure(id: id, content: self.store?.items[id], colors: self.colors, category: self.category)
       cell.artworkHidden = !self.nowPlayingArtworkShown
+      cell.listOnScreen = self.onScreen
     }
     let songRow = UICollectionView.CellRegistration<SongRowCell, String> { [weak self] cell, _, id in
       guard let self else { return }
@@ -1234,7 +1246,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     } else if let now = cell as? NowPlayingCell {
       if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
       now.artworkHidden = !nowPlayingArtworkShown
+      now.listOnScreen = onScreen
+      now.waitForGlass()
     }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    (cell as? NowPlayingCell)?.stopWaitingForGlass()
   }
 
   func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,

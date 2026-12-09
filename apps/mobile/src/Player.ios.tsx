@@ -1,9 +1,8 @@
 import { BlurView } from 'expo-blur';
-import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion,
@@ -24,6 +23,7 @@ import {
   usePlaybackSignal, usePosition, usePositionClock, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
+import { useCanPlay } from './downloads/DownloadsProvider';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
@@ -32,6 +32,7 @@ import { playbackStatus, useStatusLines } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
 import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
+import { coversScreen } from './player/covers';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
@@ -752,6 +753,23 @@ function Overlay({ children }: PropsWithChildren) {
     return () => back.remove();
   }, [close, expanded, sheetOpen]);
 
+  // The stage is dark in either appearance, so the clock and battery are drawn light while it covers
+  // the screen, and go back to the screen's own as soon as it starts to close or a finger drags it,
+  // as the screen under it shows from then. Pushed onto React Native's stack of status bar styles
+  // rather than rendered, so opening and closing mount nothing.
+  const lightBar = useRef<ReturnType<typeof StatusBar.pushStackEntry> | null>(null);
+  const setLightBar = useCallback((on: boolean) => {
+    if (on && !lightBar.current) lightBar.current = StatusBar.pushStackEntry({ barStyle: 'light-content', animated: true });
+    if (!on && lightBar.current) {
+      StatusBar.popStackEntry(lightBar.current);
+      lightBar.current = null;
+    }
+  }, []);
+  useEffect(() => () => setLightBar(false), [setLightBar]);
+  useAnimatedReaction(() => coversScreen(motion), (now, before) => {
+    if (now !== before) scheduleOnRN(setLightBar, now);
+  });
+
   const style = useAnimatedStyle(() => ({
     // Collapsed, the overlay draws exactly what the mini-player does. Linger a few frames so the
     // bubble is never empty while its own content comes back.
@@ -762,8 +780,6 @@ function Overlay({ children }: PropsWithChildren) {
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, style]} aria-modal={expanded} aria-hidden={!expanded}>
-      {/* The stage is dark in either appearance, so the clock and battery are drawn light over it. */}
-      {expanded && <StatusBar style="light" />}
       {children}
     </Animated.View>
   );
@@ -845,6 +861,10 @@ function Scrubber({ large }: { large: boolean }) {
   const shown = clockPosition(clock, clock.at);
   const elapsed = formatDuration(shown);
   const scrubbing = useSharedValue(0);
+  // The pill between the times stays clear of them: room for "-12:34" (or "-1:23:45") at the times' size on each side.
+  const timeSize = (large ? styles.largeTime.fontSize : styles.time.fontSize) * Math.min(fontScale, secondaryFontScale);
+  const timeRoom = Math.ceil(timeSize * (duration >= 3_600_000 ? 4.4 : 3.5)) + 6;
+  const timeCenter = [styles.timeCenter, { left: timeRoom, right: timeRoom }];
   const [active, setActive] = useState(false);
 
   useEffect(() => {
@@ -892,12 +912,12 @@ function Scrubber({ large }: { large: boolean }) {
           <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.nativeTimes}
             fontSize={(large ? styles.largeTime.fontSize : styles.time.fontSize) * Math.min(fontScale, secondaryFontScale)} color={colors.quiet}
             activeColor={colors.text} />
-          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+          <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
         </View>
       ) : (
         <View style={styles.timeRow}>
           <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
-          <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
+          <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
           <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
             {formatRemaining(shown, duration)}
           </Animated.Text>
@@ -917,11 +937,16 @@ const StreamFormat = memo(function StreamFormat() {
   const styles = useStyles();
   const signal = usePlaybackSignal();
   const { aside } = useStatusLines();
+  // Said when playback paused on a song that isn't on the phone, the aside stays until playback
+  // resumes: it shows only while it is still true, not over another song or once back online.
+  const playable = useCanPlay(useCurrentTrack());
   const format = useMemo(() => streamFormat(signal), [signal]);
-  if (aside) {
+  if (aside && !playable) {
     return <View accessible accessibilityLabel={aside.message} style={styles.asidePill}>
       <Icon name="wifi.slash" size={10} color={styles.asideLabel.color} />
-      <Text maxFontSizeMultiplier={secondaryFontScale} numberOfLines={1} style={styles.asideLabel}>{offlineAside}</Text>
+      {/* At the largest sizes it shrinks a little to fit between the times, then is cut short. */}
+      <Text maxFontSizeMultiplier={secondaryFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}
+        style={styles.asideLabel}>{offlineAside}</Text>
     </View>;
   }
   return <FormatPill format={format} onPress={() => router.push('/track-info')} />;
@@ -1067,8 +1092,11 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
   timeEnd: { transformOrigin: 'right top' },
   // As the format pill (`FormatPill`): the text's colour, translucent, with a symbol.
-  asidePill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 9, backgroundColor: `${colors.text}${formatPillAlpha.fill}` },
-  asideLabel: { color: `${colors.text}${formatPillAlpha.label}`, fontSize: 11, lineHeight: 14, fontWeight: '600' },
+  asidePill: {
+    flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 9,
+    backgroundColor: `${colors.text}${formatPillAlpha.fill}`,
+  },
+  asideLabel: { flexShrink: 1, color: `${colors.text}${formatPillAlpha.label}`, fontSize: 11, lineHeight: 14, fontWeight: '600' },
   // The format pill, a little taller than the times, centred on their line.
   timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },

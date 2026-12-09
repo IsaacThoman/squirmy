@@ -91,6 +91,10 @@ public final class ListsModule: Module {
         view.editing = editing
       }
 
+      Prop("onScreen") { (view: ListView, shown: Bool?) in
+        view.onScreen = shown ?? true
+      }
+
       Prop("covered") { (view: ListView, covered: Bool) in
         view.covered = covered
       }

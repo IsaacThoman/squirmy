@@ -22,8 +22,6 @@ import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
 import { usePlayerShown } from './visibility';
 import { withBreaks } from './lyricBreaks';
-import { lyricText } from './lyricText';
-import { displayFontScale } from '../fontScale';
 import { LyricBreaks } from '../../modules/now-playing';
 
 /** The lines' margins: the leading one on the header's artwork, a narrower trailing one, so a line runs nearly the page's width. */
@@ -87,18 +85,17 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // at a phrase's end (`LyricBreaks`), rather than leave a character or two alone on the second.
   const [pageWidth, setPageWidth] = useState(0);
   const lineWidth = Math.min(lineMax, pageWidth - leading - trailing);
-  // The lines' type as drawn (`lyricText.line`, at the reader's text size up to its cap).
-  const lineSize = lyricText.line.fontSize * Math.min(fontScale, displayFontScale);
   const lines = useMemo(() => {
     const breaker = LyricBreaks;
     if (!breaker || lineWidth <= 0) return given;
     return given.map(line => {
-      const breaks = breaker.balanced(line.text, lineWidth, lineSize);
+      // Measured in the lines' type as `LyricButton` draws it, at the reader's text size.
+      const breaks = breaker.balanced(line.text, lineWidth, fontScale);
       if (!breaks.length) return line;
       const set = withBreaks(line.text, line.words, breaks);
       return { ...line, text: set.text, ...set.words ? { words: set.words as typeof line.words } : {} };
     });
-  }, [given, lineWidth, lineSize]);
+  }, [given, lineWidth, fontScale]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [ownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
@@ -281,10 +278,12 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     if (index === watchedRef.current && (before?.top !== box.top || before.height !== box.height)) setPlaced(count => count + 1);
   }, []);
 
-  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
+  // The page's width is known before lyrics arrive, so their first frame is already set at its breaks.
+  const measurePage = (event: LayoutChangeEvent) => setPageWidth(event.nativeEvent.layout.width);
+  if (!lines.length) return <View style={styles.page} onLayout={measurePage}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
 
   return (
-    <View style={styles.page} onLayout={event => setPageWidth(event.nativeEvent.layout.width)}
+    <View style={styles.page} onLayout={measurePage}
       // A tap anywhere on the lyrics, a line included, brings the transport back and the page to the sung line.
       onTouchStart={() => { dragged.current = false; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>

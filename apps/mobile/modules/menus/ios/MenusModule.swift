@@ -120,7 +120,7 @@ struct MenuEntries: View {
     let entries = self.entries ?? json.flatMap { try? JSONDecoder().decode([MenuEntry].self, from: Data($0.utf8)) } ?? []
     ForEach(entries, id: \.id) { entry in
       if let children = entry.children, entry.inline == true {
-        if entry.row == true, rowGroups {
+        if entry.row == true, rowGroups, !largeText {
           row(children)
         } else if entry.title.isEmpty {
           Section { MenuEntries(entries: children, select: select) }
@@ -135,6 +135,21 @@ struct MenuEntries: View {
         button(entry)
       }
     }
+  }
+
+  /**
+   * At the accessibility text sizes a row of buttons is a section of full-width labelled rows, as
+   * UIKit's menus draw their small and medium elements there: the symbols alone are no larger, and
+   * their names would not fit across. The menu scrolls when they are more than the screen holds.
+   * Read from the app's setting rather than the environment, which a menu's button may cap (Now
+   * Playing's ⋯ is held at the default size, as the system's circular buttons are).
+   */
+  private var largeText: Bool {
+    #if os(iOS)
+    return UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+    #else
+    return false
+    #endif
   }
 
   /** Whether a section can draw as a row of buttons: the compact control group exists on iOS only, so the TV lists them. */
@@ -158,11 +173,14 @@ struct MenuEntries: View {
   @ViewBuilder
   private func checked(_ entry: MenuEntry) -> some View {
     let on = Binding(get: { true }, set: { _ in select(entry.id) })
-    if let icon = entry.icon {
-      Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
-    } else {
-      Toggle(entry.title, isOn: on)
+    Group {
+      if let icon = entry.icon {
+        Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
+      } else {
+        Toggle(entry.title, isOn: on)
+      }
     }
+    .spokenLabel(entry.label)
   }
 
   // As Expo UI's `Menu` and `Button` draw a labelled entry: a title, a subtitle under it, and a symbol.
@@ -179,9 +197,9 @@ struct MenuEntries: View {
         }
         .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
       } else if let icon = entry.icon {
-        SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }
+        SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }.spokenLabel(entry.label)
       } else {
-        SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }
+        SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }.spokenLabel(entry.label)
       }
     }
   }
@@ -197,9 +215,17 @@ struct MenuEntries: View {
       }
       .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
     } else if let icon = entry.icon {
-      SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }
+      SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }.spokenLabel(entry.label)
     } else {
-      SwiftUI.Button(entry.title, role: role) { select(entry.id) }
+      SwiftUI.Button(entry.title, role: role) { select(entry.id) }.spokenLabel(entry.label)
     }
+  }
+}
+
+private extension View {
+  /** What VoiceOver reads for an entry, when it says more than the title (`MenuEntry.label`); the title otherwise. */
+  @ViewBuilder
+  func spokenLabel(_ label: String?) -> some View {
+    if let label { accessibilityLabel(label) } else { self }
   }
 }

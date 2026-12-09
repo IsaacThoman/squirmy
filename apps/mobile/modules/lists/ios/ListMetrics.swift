@@ -31,11 +31,14 @@ enum ListMetrics {
     .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
   ]
 
-  /** `category` `steps` sizes larger, no larger than the largest standard size unless it already was. */
+  /**
+   * `category` `steps` sizes larger, no larger than the largest standard size unless it already was
+   * (smaller for negative `steps`, no smaller than the smallest).
+   */
   static func stepped(_ category: UIContentSizeCategory, by steps: Int) -> UIContentSizeCategory {
     guard steps != 0, let at = categories.firstIndex(of: category) else { return category }
     let ceiling = category.isAccessibilityCategory ? categories.count - 1 : categories.firstIndex(of: .extraExtraExtraLarge)!
-    return categories[min(max(at, ceiling), at + steps)]
+    return categories[max(0, min(max(at, ceiling), at + steps))]
   }
 
   /** A text style's font, as SwiftUI's `.font(.system(style))`, no larger than `limit`. */

@@ -48,4 +48,20 @@ describe('withBreaks', () => {
   it('drops the space at a break in Korean', () => {
     expect(withBreaks('파란 등대 돌아라', undefined, [6]).text).toBe('파란 등대\n돌아라');
   });
+
+  it('sets a break once, however it is given or wherever the words fall', () => {
+    expect(withBreaks('まだ帰らないひとのため', undefined, [6, 6]).text).toBe('まだ帰らない\nひとのため');
+    // An empty timed word at the break doesn't take a second one.
+    const empty = withBreaks('あいうえお', [{ text: 'あいう' }, { text: '' }, { text: 'えお' }], [3]);
+    expect(empty.text).toBe('あいう\nえお');
+    expect(empty.words!.map(word => word.text)).toEqual(['あいう', '', '\nえお']);
+    // Spaces either side of a break that run across words leave both, and the words still spell the line.
+    const spaced = withBreaks('파란 등대  돌아라', [{ text: '파란 ' }, { text: '등대 ' }, { text: ' 돌아라' }], [7]);
+    expect(spaced.text).toBe('파란 등대\n돌아라');
+    expect(spaced.words!.map(word => word.text).join('')).toBe(spaced.text);
+    // A pair of UTF-16 units before the break is kept whole.
+    expect(withBreaks('🌙まだ帰らないひとのため', undefined, [8]).text).toBe('🌙まだ帰らない\nひとのため');
+    expect(withBreaks('あ', undefined, [0, 1])).toEqual({ text: 'あ', words: undefined });
+    expect(withBreaks('', undefined, [0])).toEqual({ text: '', words: undefined });
+  });
 });

@@ -127,6 +127,36 @@ describe('nowPlayingMenuSections', () => {
     // Two symbols are no row: they join the list.
     expect(failed.map(section => section.group)).toEqual(['list']);
   });
+  it('keeps unblocking last, with Block, though it is not red', () => {
+    const blocked = (ids: TrackActionId[]) => nowPlayingMenuSections([
+      ...playing.filter(entry => entry.id !== 'blockTrack' && entry.id !== 'blockArtist'),
+      ...ids.map(id => action(id, id.startsWith('un') ? `Unblock ${id.endsWith('Track') ? 'song' : 'artist'}` : `Block ${id.endsWith('Track') ? 'song' : 'artist'}`)),
+    ]);
+    const lastOf = (sections: ReturnType<typeof nowPlayingMenuSections>) => sections.at(-1)!;
+    const both = blocked(['unblockTrack', 'unblockArtist']);
+    expect(both.find(section => section.group === 'list')!.items.map(item => item.action.id)).not.toContain('unblockTrack');
+    expect(lastOf(both)).toMatchObject({ group: 'destructive' });
+    expect(lastOf(both).items).toHaveLength(1);
+    expect(lastOf(both).items[0]).toMatchObject({ title: 'Unblock', icon: 'checkmark.circle' });
+    expect(lastOf(both).items[0]!.destructive).toBeUndefined();
+    expect(lastOf(both).items[0]!.children!.map(child => child.key)).toEqual(['unblockTrack', 'unblockArtist']);
+    // One blocked and one not: still one submenu, red, as it can block.
+    const mixed = blocked(['unblockTrack', 'blockArtist']);
+    expect(lastOf(mixed).items).toHaveLength(1);
+    expect(lastOf(mixed).items[0]).toMatchObject({ title: 'Block', destructive: true });
+    expect(lastOf(mixed).items[0]!.children!.map(child => child.key)).toEqual(['unblockTrack', 'blockArtist']);
+    // A lone unblock stays flat, at the end.
+    const lone = blocked(['unblockArtist']);
+    expect(lastOf(lone).items.map(item => item.key)).toEqual(['unblockArtist']);
+    expect(nowPlayingMenuEntries(lone.flatMap(section => section.items.map(item => item.action))).at(-1)!.children!.map(child => child.id))
+      .toEqual(['unblockArtist']);
+  });
+
+  it('leaves out what Now Playing\'s own controls do', () => {
+    const keys = nowPlayingMenuSections([...playing, action('play', 'Play'), action('resume', 'Resume')]).flatMap(section => section.items.map(item => item.key));
+    expect(keys).not.toContain('play');
+    expect(keys).not.toContain('resume');
+  });
 });
 
 describe('nowPlayingMenuEntries', () => {

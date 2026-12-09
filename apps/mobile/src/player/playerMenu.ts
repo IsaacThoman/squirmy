@@ -60,7 +60,8 @@ export function playerMenuSections(actions: readonly TrackAction[]): PlayerMenuS
 }
 
 type ListEntry = {
-  id: string; title: string; subtitle?: string; icon?: string; destructive?: boolean; inline?: boolean; row?: boolean; compact?: boolean; label?: string;
+  id: string; title: string; subtitle?: string; icon?: string; destructive?: boolean; checked?: boolean; inline?: boolean; row?: boolean; compact?: boolean;
+  label?: string;
   children?: readonly ListEntry[];
 };
 
@@ -68,7 +69,8 @@ function listEntry(item: PlayerMenuItem): ListEntry {
   return {
     id: item.key, title: item.title,
     ...item.subtitle ? { subtitle: item.subtitle } : {},
-    ...item.checked ? { icon: 'checkmark' } : item.icon ? { icon: item.icon } : {},
+    // A choice that is on is `checked`, which the menus draw with their own checkmark and VoiceOver reads as selected.
+    ...item.checked ? { checked: true } : item.icon ? { icon: item.icon } : {},
     ...item.destructive ? { destructive: true } : {},
     ...item.children ? { children: item.children.map(listEntry) } : {},
   };
@@ -139,12 +141,14 @@ export function nowPlayingMenuSections(actions: readonly TrackAction[]): NowPlay
   const artists = made.filter(entry => entry.action.id === 'artist').length;
   const fitsRow = (entry: PlayerMenuItem) => paletteOrder.includes(entry.action.id) && Boolean(entry.icon) && entry.icon !== failure
     && (!entry.children || entry.action.id === 'share');
-  const palette = made.filter(entry => !entry.destructive && fitsRow(entry))
+  // Last: what is red, and unblocking, which isn't red but sits with Block (`docs/ios-design.md`, Menus).
+  const isLast = (entry: PlayerMenuItem) => Boolean(entry.destructive) || blockIds.has(entry.action.id);
+  const palette = made.filter(entry => !isLast(entry) && fitsRow(entry))
     .sort((a, b) => paletteOrder.indexOf(a.action.id) - paletteOrder.indexOf(b.action.id)).slice(0, paletteMax);
-  const list = made.filter(entry => !entry.destructive && !palette.includes(entry))
+  const list = made.filter(entry => !isLast(entry) && !palette.includes(entry))
     .sort((a, b) => rank(a.action.id) - rank(b.action.id))
     .map(({ subtitle, ...entry }) => (entry.action.id === 'artist' && artists > 1 && subtitle ? { ...entry, subtitle } : entry) as PlayerMenuItem);
-  const last = blockMenu(made.filter(entry => entry.destructive));
+  const last = blockMenu(made.filter(isLast));
   const sections: NowPlayingMenuSection[] = [
     // One or two symbols alone read as a broken row; they go with the list's labelled rows instead.
     ...palette.length >= 3 ? [{ group: 'palette' as const, items: palette, row: true }] : [],

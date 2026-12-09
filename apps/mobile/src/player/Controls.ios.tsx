@@ -3,7 +3,7 @@ import {
   accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, animation, Animation, blur, buttonBorderShape, buttonStyle,
   dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, opacity, padding,
 } from '@expo/ui/swift-ui/modifiers';
-import { memo, type ComponentProps } from 'react';
+import { memo, useMemo, type ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction } from '../library/trackActions';
@@ -67,16 +67,19 @@ export function TrackMenuButton({ track, glass = false }: TrackMenuButtonProps) 
   return <TrackMenu track={track} glass={glass && isLiquidGlassAvailable()} />;
 }
 
+const noEntries: [] = [];
+
 // Memoized on the song: the player renders its title row twice (full and compact) and re-renders on every page switch.
 const TrackMenu = memo(function TrackMenu({ track, glass }: Pick<TrackMenuButtonProps, 'track'> & { glass: boolean }) {
   const colors = useColors();
   const { entries, select } = useNowPlayingMenu(track);
+  // The same modifiers from render to render, so a new menu (a speed or timer changed) is the one prop that changes.
+  const modifiers = useMemo(() => [...glass ? glassCircle : [plainButton], menuIndicator('hidden'), accessibilityLabel('More options')], [glass]);
   const label = glass
     ? <Image systemName="ellipsis" size={glassSymbol} color={colors.text} modifiers={[glassFrame, hitShape]} />
     : <Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />;
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <ActionMenu trigger="tap" entries={track ? entries : []} onSelect={select} anchor={label}
-      modifiers={[...glass ? glassCircle : [plainButton], menuIndicator('hidden'), accessibilityLabel('More options')]} />
+    <ActionMenu trigger="tap" entries={track ? entries : noEntries} onSelect={select} anchor={label} modifiers={modifiers} />
   </Host>;
 });
 

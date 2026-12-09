@@ -37,34 +37,37 @@ export function keepWordsTogether(words: readonly string[]): string[] {
 
 /**
  * A line set at the breaks the iPhone chose for it (`LyricBreaks.balanced`, UTF-16 offsets): a
- * line break at each, in the line and, for a line timed word by word, in the word it falls in or
- * before, so the line wraps the same before, while and after it is sung. Words that don't spell
- * out the line exactly keep the system's breaks, as does a line without breaks.
+ * line break at each, without the spaces either side of it, in the line and, for a line timed word
+ * by word, in the word it falls in or starts, so the line wraps the same before, while and after
+ * it is sung, and its words still spell it. Words that don't spell out the line exactly keep the
+ * system's breaks, as does a line without breaks.
  */
 export function withBreaks<W extends { text: string }>(text: string, words: readonly W[] | undefined, breaks: readonly number[]):
   { text: string; words: readonly W[] | undefined } {
-  const valid = breaks.filter(at => at > 0 && at < text.length).sort((a, b) => a - b);
-  if (!valid.length || (words?.length && words.map(word => word.text).join('') !== text)) return { text, words };
-  const split = (value: string, at: readonly number[]) => {
+  const valid = new Set(breaks.filter(at => at > 0 && at < text.length));
+  if (!valid.size || (words?.length && words.map(word => word.text).join('') !== text)) return { text, words };
+  const dropped = new Set<number>();
+  for (const at of valid) {
+    for (let index = at - 1; index >= 0 && /\s/.test(text[index]!); index--) dropped.add(index);
+    for (let index = at; index < text.length && /\s/.test(text[index]!); index++) dropped.add(index);
+  }
+  // The text from `from` to `to`, a break before each offset that has one. An empty word holds no
+  // offset, so a break is set once, in the word that starts there or runs over it.
+  const set = (from: number, to: number) => {
     let out = '';
-    let from = 0;
-    for (const offset of at) {
-      out += `${value.slice(from, offset).trimEnd()}\n`;
-      from = offset;
+    for (let index = from; index < to; index++) {
+      if (valid.has(index)) out += '\n';
+      if (!dropped.has(index)) out += text[index];
     }
-    return out + value.slice(from).trimStart();
+    return out;
   };
-  if (!words?.length) return { text: split(text, valid), words };
+  if (!words?.length) return { text: set(0, text.length), words };
   let start = 0;
   const broken = words.map(word => {
-    const inside = valid.filter(at => at > start && at < start + word.text.length).map(at => at - start);
-    // A break where the word starts goes before it.
-    const before = valid.includes(start) && start > 0;
+    const from = start;
     start += word.text.length;
-    const set = split(word.text, inside);
-    return before || inside.length ? { ...word, text: before ? `\n${set.trimStart()}` : set } : word;
+    const made = set(from, start);
+    return made === word.text ? word : { ...word, text: made };
   });
-  // The words' ends before a break lose their trailing space, as the line's do.
-  const fixed = broken.map((word, index) => (broken[index + 1]?.text.startsWith('\n') ? { ...word, text: word.text.trimEnd() } : word));
-  return { text: split(text, valid), words: fixed };
+  return { text: set(0, text.length), words: broken };
 }

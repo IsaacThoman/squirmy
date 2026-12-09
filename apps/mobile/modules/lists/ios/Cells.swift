@@ -449,11 +449,24 @@ final class NowPlayingCell: UICollectionViewCell {
   /**
    * The glass behind the heart and the ⋯: SwiftUI's, which draws in the list where UIKit's
    * `UIGlassEffect` draws nothing (as for the queue's toggles). Hosted once the row is settled on
-   * screen, as making a host while the queue opens costs frames; the glass then fades in.
+   * screen, as making a host while the queue opens costs frames; the glass then fades in. Each is
+   * a hosting configuration's view, which a cell can hold as any view: no view controller to keep
+   * alive beside it or to add to the screen's.
    */
   private var glassCircles: [UIView] = []
   private lazy var glassWaiter = SettledWaiter(view: self) { [weak self] in
     if #available(iOS 26.0, *) { self?.makeGlass() }
+  }
+  /**
+   * The list is on screen (`ListView.onScreen`): its page is the one shown and Now Playing is open.
+   * Until then the row doesn't wait for the glass, which it could only do by checking a few times a
+   * second for as long as the page stays hidden.
+   */
+  var listOnScreen = true {
+    didSet {
+      guard listOnScreen != oldValue else { return }
+      if listOnScreen { waitForGlass() } else { glassWaiter.stop() }
+    }
   }
 
   var artworkHidden = false {
@@ -489,22 +502,33 @@ final class NowPlayingCell: UICollectionViewCell {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if #available(iOS 26.0, *), glassCircles.isEmpty { glassWaiter.check() }
+    if window == nil { glassWaiter.stop() } else { waitForGlass() }
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    glassWaiter.stop()
+  }
+
+  /** Waits for the row to settle on screen to host its glass, if it has none yet and the list is shown. */
+  func waitForGlass() {
+    if #available(iOS 26.0, *), glassCircles.isEmpty, listOnScreen, window != nil { glassWaiter.check() }
+  }
+
+  /** The row is off the list's screen (scrolled away, or put back for reuse): it waits again when shown. */
+  func stopWaitingForGlass() {
+    glassWaiter.stop()
   }
 
   @available(iOS 26.0, *)
   private func makeGlass() {
     guard glassCircles.isEmpty else { return }
     glassCircles = [heartButton, menuButton].map { button in
-      // Kept for as long as the row: released, its view would go on drawing but never update.
-      let controller = UIHostingController(rootView: GlassCircle())
-      controller.safeAreaRegions = []
-      let view = controller.view!
+      let view = UIHostingConfiguration { GlassCircle() }.margins(.all, 0).makeContentView()
       view.backgroundColor = .clear
       view.isUserInteractionEnabled = false
       view.accessibilityElementsHidden = true
       view.alpha = 0
-      objc_setAssociatedObject(view, &glassHostKey, controller, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
       contentView.insertSubview(view, belowSubview: button)
       return view
     }
@@ -630,8 +654,6 @@ final class NowPlayingCell: UICollectionViewCell {
   }
 }
 
-private var glassHostKey: UInt8 = 0
-
 /** A 38 pt circle of Liquid Glass in a 44 pt square, as Now Playing's heart and ⋯ sit in. */
 @available(iOS 26.0, *)
 struct GlassCircle: View {
@@ -716,6 +738,8 @@ final class HeadingView: UICollectionReusableView {
   private let actionButton = UIButton(type: .system)
   private let edge = UIView()
   private(set) var content: ItemContent?
+  /** The text size the heading is set in: the list's, which may be stepped above the reader's (`ListView.textStep`). */
+  private var category = UIContentSizeCategory.large
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -741,6 +765,7 @@ final class HeadingView: UICollectionReusableView {
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     itemId = id
     self.content = content
+    self.category = category
     titleLabel.font = ListMetrics.font(.headline, category, limit: ListMetrics.headingLimit)
     titleLabel.textColor = colors.text
     edge.backgroundColor = colors.stroke
@@ -771,7 +796,6 @@ final class HeadingView: UICollectionReusableView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let category = traitCollection.preferredContentSizeCategory
     var trailing = bounds.width
     if !actionButton.isHidden, let action = content?.action {
       let width = ListMetrics.actionWidth(action, category: category)

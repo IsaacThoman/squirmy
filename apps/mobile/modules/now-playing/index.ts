@@ -248,11 +248,11 @@ export const DarkStage: ComponentType<ViewProps> | null = (globalThis as ExpoGlo
 type LyricBreaksModule = {
   /**
    * Where a lyric line of Japanese, Chinese or Korean should break to set as two lines of about
-   * the same length, each ending where a phrase may, measured in the lyrics' type (the system
-   * font, heavy, `size` points) for a line `width` points wide: UTF-16 offsets, empty for a line
-   * that fits on one, has no such text, or is too long for two.
+   * the same length, each ending where a phrase may, measured in the lyrics' type (Large Title,
+   * bold, at the reader's text size: `fontScale` is React Native's) for a line `width` points wide:
+   * UTF-16 offsets, empty for a line that fits on one, has no such text, or is too long for two.
    */
-  balanced(text: string, width: number, size: number): number[];
+  balanced(text: string, width: number, fontScale: number): number[];
 };
 
 /** iOS only; `null` elsewhere, the TV included, and in builds without it. */

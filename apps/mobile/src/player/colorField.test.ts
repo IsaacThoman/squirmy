@@ -42,8 +42,9 @@ describe('Now Playing colour field', () => {
       for (const color of [...fieldColors(covers, increaseContrast), ...covers.map(cover => fieldColor(cover, increaseContrast))]) {
         const under = hexLuminance(color);
         expect(contrast(1, under)).toBeGreaterThanOrEqual(8);
-        // `artworkText.dark.muted` is white at 75%.
-        const muted = 0.75 + 0.25 * under;
+        // `artworkText.dark.muted` is white at 75%, composited over the field in sRGB, as it is drawn.
+        const value = parseInt(color.slice(1), 16);
+        const muted = hexLuminance(hex(...[value >> 16 & 255, value >> 8 & 255, value & 255].map(c => Math.round(0.75 * 255 + 0.25 * c)) as [number, number, number]));
         expect(contrast(muted, under)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(hexLuminance(liked(increaseContrast)), under)).toBeGreaterThanOrEqual(7);
       }
