@@ -4,7 +4,7 @@ import {
   type PlaylistSummary, type TrackSummary, type User, type WantItem,
 } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
 import { applyChanges, queryMayContainEntities } from '@/realtime/apply-changes'
 import { failedStep } from '@/api/errors'
@@ -13,6 +13,7 @@ import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlayli
 import { useApi } from '@/api/services'
 import { setupStatusKey, useCachePinsEnabled, useCurrentUser, useFileDownloads, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
 import type { RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
+import { LazyDialog } from '@/components/layout/LazyDialog'
 import type { ShareTarget } from '@/components/share/ShareDialog'
 import type { MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
 import { ConfirmDialog } from '@/components/ui/dialog'
@@ -25,14 +26,6 @@ const AlreadyInPlaylistDialog = lazy(() => import('@/components/layout/AlreadyIn
 const PlaylistDialog = lazy(() => import('@/components/layout/PlaylistDialog').then(module => ({ default: module.PlaylistDialog })))
 const ShareDialog = lazy(() => import('@/components/share/ShareDialog').then(module => ({ default: module.ShareDialog })))
 const MixBuilderDialog = lazy(() => import('@/components/layout/MixBuilderDialog').then(module => ({ default: module.MixBuilderDialog })))
-
-/** Keeps a lazy dialog mounted after its first open so its close transition animates cleanly. */
-function LazyMount({ active, children }: { active: boolean; children: ReactNode }) {
-  const [mounted, setMounted] = useState(active)
-  if (active && !mounted) setMounted(true)
-  if (!mounted) return null
-  return <Suspense fallback={null}>{children}</Suspense>
-}
 
 /** Sets fields of one entity in every cached answer that can hold it. */
 function patchCache(client: QueryClient, entity: ChangedEntity, id: string, patch: Record<string, unknown>) {
@@ -373,7 +366,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         {/* The heart that was refused says so beside itself; this tells screen readers which item it was. */}
         <p role="status" className="sr-only">{announced}</p>
       </LibraryFailuresContext>
-      <LazyMount active={repeatedAdd !== null}>
+      <LazyDialog open={repeatedAdd !== null} onClose={() => setRepeatedAdd(null)} title="Add to playlist">
         <AlreadyInPlaylistDialog
           add={repeatedAdd}
           onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
@@ -384,16 +377,16 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
           }}
         />
-      </LazyMount>
-      <LazyMount active={draft !== null}>
+      </LazyDialog>
+      <LazyDialog open={draft !== null} onClose={() => setDraft(null)} title="New playlist">
         <PlaylistDialog
           open={draft !== null}
           onOpenChange={open => { if (!open) setDraft(null) }}
           description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
           onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
         />
-      </LazyMount>
-      <LazyMount active={sharing !== null}>
+      </LazyDialog>
+      <LazyDialog open={sharing !== null} onClose={() => setSharing(null)} title="Share">
         <ShareDialog
           target={sharing}
           onOpenChange={open => { if (!open) setSharing(null) }}
@@ -404,8 +397,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
             return link
           }}
         />
-      </LazyMount>
-      <LazyMount active={mixDraft !== null}>
+      </LazyDialog>
+      <LazyDialog open={mixDraft !== null} onClose={() => setMixDraft(null)} title={mixDraft?.kind === 'edit' ? 'Edit mix' : 'New mix'}>
         <MixBuilderDialog
           target={mixDraft}
           onOpenChange={open => { if (!open) setMixDraft(null) }}
@@ -416,7 +409,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
           }}
           onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
         />
-      </LazyMount>
+      </LazyDialog>
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={open => { if (!open) setDeleting(null) }}

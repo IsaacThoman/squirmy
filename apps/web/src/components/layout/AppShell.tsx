@@ -2,6 +2,7 @@ import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { PanelLeftOpen } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { createPortal } from 'react-dom'
 import { Outlet, useLocation } from 'react-router'
 import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
 import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
@@ -19,7 +20,8 @@ import { useLibrary } from '@/player/library-context'
 import { hostControls, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { BackBreadcrumb } from './BackBreadcrumb'
-import { ErrorBoundary } from './ErrorBoundary'
+import { ErrorBoundary, ErrorMessage } from './ErrorBoundary'
+import { LazyDialog } from './LazyDialog'
 import { PageBackdropContext, type BackdropClaim } from './page-backdrop'
 import { ScrollContainerContext } from './scroll-context'
 import { useScrollMemory } from './scroll-memory'
@@ -32,13 +34,6 @@ import {
 
 const PopOutPlayer = lazy(() => import('@/components/player/PopOutPlayer').then(module => ({ default: module.PopOutPlayer })))
 const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(module => ({ default: module.ShortcutsDialog })))
-
-function ShortcutsDialogMount({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [mounted, setMounted] = useState(open)
-  if (open && !mounted) setMounted(true)
-  if (!mounted) return null
-  return <Suspense fallback={null}><ShortcutsDialog open={open} onOpenChange={onOpenChange} /></Suspense>
-}
 
 /** `lastFm`: what Last.fm answered, while the dialog it opened stays open. */
 export type SettingsDialogState = { open: boolean; section: SettingsSection; lastFm?: string; sso?: string; onOpenChange: (open: boolean) => void; onSectionChange: (section: SettingsSection) => void }
@@ -473,14 +468,27 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
           <ShellNotices />
         </div>
         <ShellShortcuts commands={commands} onSearch={openSearch} />
-        <ShortcutsDialogMount open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-        {popOut.popped && <Suspense fallback={null}><PopOutPlayer target={popOut.popped} /></Suspense>}
+        <LazyDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard shortcuts">
+          <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        </LazyDialog>
+        {popOut.popped && <PopOutMount target={popOut.popped} />}
         {renderSearch({ open: searchOpen, onOpenChange: onSearchOpenChange, commands })}
         {renderSettings({ open: settings.open, section: settings.section, lastFm: settings.lastFm, sso: settings.sso, onOpenChange: onSettingsOpenChange, onSectionChange: onSettingsSectionChange })}
       </ListenTogetherProvider>
     </SettingsDialogContext>
   )
 })
+
+function PopOutMount({ target }: { target: Window }) {
+  return (
+    <ErrorBoundary resetKey={target} fallback={({ error, retry }) => createPortal(
+      <ErrorMessage error={error} onRetry={retry} className="px-3 py-6" headingLevel={1} />,
+      target.document.body,
+    )}>
+      <Suspense fallback={null}><PopOutPlayer target={target} /></Suspense>
+    </ErrorBoundary>
+  )
+}
 
 /** The heart for the track playing now. */
 function useCurrentLike() {

@@ -17,6 +17,7 @@ import { useLogout } from '@/auth/actions'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
 import { AppShell, type SearchDialogState, type SettingsDialogState } from '@/components/layout/AppShell'
 import { ErrorBoundary, ErrorMessage } from '@/components/layout/ErrorBoundary'
+import { LazyDialog } from '@/components/layout/LazyDialog'
 import { usePaletteCommands } from '@/components/layout/palette-commands'
 import { SearchDialog, type SearchChoice, type SearchDestination } from '@/components/layout/SearchDialog'
 import { isSettingsSection, useSettingsDialog } from '@/components/settings/settings-dialog'
@@ -89,8 +90,12 @@ export function ShellPage() {
       renderSearch={renderSearch}
       renderSettings={renderSettings}
     />
-    {playlistDialog === 'folder' && <Suspense fallback={null}><NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} /></Suspense>}
-    {playlistDialog === 'import' && <Suspense fallback={null}><ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} /></Suspense>}
+    <LazyDialog open={playlistDialog === 'folder'} onClose={() => setPlaylistDialog(null)} title="New playlist folder">
+      {playlistDialog === 'folder' && <NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} />}
+    </LazyDialog>
+    <LazyDialog open={playlistDialog === 'import'} onClose={() => setPlaylistDialog(null)} title="Import playlist">
+      {playlistDialog === 'import' && <ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} />}
+    </LazyDialog>
     </>
   )
 }

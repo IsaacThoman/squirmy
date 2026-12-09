@@ -21,13 +21,8 @@ import './index.css'
 
 startAppearance()
 startDensity()
-// Defer SW registration until after initial load settles so shell precaching does not compete with critical assets.
-const startWorker = () => {
-  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => void registerServiceWorker(), { timeout: 5000 })
-  else setTimeout(() => void registerServiceWorker(), 1000)
-}
-if (document.readyState === 'complete') startWorker()
-else window.addEventListener('load', startWorker, { once: true })
+// Start precaching as soon as the entry module runs, even before the first tab is controlled.
+void registerServiceWorker()
 // The player waits for this tab's device; asked now, it is usually settled before the first
 // render, which then does not stop at the splash screen.
 void claimTabDevice()

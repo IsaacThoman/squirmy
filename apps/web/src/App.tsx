@@ -5,13 +5,14 @@ import { SplashView } from '@/components/auth/AuthShell'
 import { Page, PageTitle } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
+import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { HomePage, LibraryRedirect, NotFoundPage } from '@/pages/home'
 import {
   AlbumPage, ArtistPage, ArtistReleasesPage, CollectionPage, GenrePage, HomeSongsPage, LibraryPage, LikedPage, MixPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
 } from '@/pages/music'
 import { SettingsRoute, ShellPage } from '@/pages/shell'
 
-// Sign-in, setup, pairing, jam and offline downloads pages are separate downloads so the first Home paint stays small.
+// Sign-in, setup, pairing and jam pages are separate downloads so the first Home paint stays small.
 const account = <K extends keyof typeof import('@/pages/account')>(name: K) => lazy(() => import('@/pages/account').then(module => ({ default: module[name] })))
 const LoginPage = account('LoginPage')
 const PendingPage = account('PendingPage')
@@ -19,7 +20,6 @@ const SetupPage = account('SetupPage')
 const SignupPage = account('SignupPage')
 const PairPage = lazy(() => import('@/pages/pair').then(module => ({ default: module.PairPage })))
 const JoinJamPage = lazy(() => import('@/pages/jam').then(module => ({ default: module.JoinJamPage })))
-const DownloadsPanel = lazy(() => import('@/offline/DownloadsPanel').then(module => ({ default: module.DownloadsPanel })))
 
 // Admin, import and developer pages are separate downloads; most visits never open them.
 const admin = (name: keyof typeof import('@/pages/admin')) => lazy(() => import('@/pages/admin').then(module => ({ default: module[name] })))
@@ -68,9 +68,7 @@ function DownloadsPage() {
   return (
     <Page className="max-w-3xl space-y-4 pt-14 md:pt-8">
       <PageTitle>Downloads</PageTitle>
-      <Suspense fallback={<div className="flex justify-center pt-12"><Spinner /></div>}>
-        <DownloadsPanel />
-      </Suspense>
+      <DownloadsPanel />
     </Page>
   )
 }
