@@ -137,7 +137,8 @@ function Routes() {
         <Stack.Screen name="settings" options={tall} />
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
-        <Stack.Screen name="name-playlist" options={trackSheet} />
+        {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}
+        <Stack.Screen name="name-playlist" options={composeSheetHost} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
         <Stack.Screen name="custom-mix" options={mixSheet} />
         <Stack.Screen name="delete-account" options={tall} />
