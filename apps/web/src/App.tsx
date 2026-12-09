@@ -1,17 +1,25 @@
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
 import { AdminOnly, Bootstrap, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
+import { SplashView } from '@/components/auth/AuthShell'
 import { Page, PageTitle } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
-import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
-import { LoginPage, PendingPage, SetupPage, SignupPage } from '@/pages/account'
+import { HomePage, LibraryRedirect, NotFoundPage } from '@/pages/home'
 import {
-  AlbumPage, ArtistPage, ArtistReleasesPage, CollectionPage, GenrePage, HomePage, HomeSongsPage, LibraryPage, LibraryRedirect, LikedPage, MixPage, NotFoundPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
+  AlbumPage, ArtistPage, ArtistReleasesPage, CollectionPage, GenrePage, HomeSongsPage, LibraryPage, LikedPage, MixPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
 } from '@/pages/music'
-import { PairPage } from '@/pages/pair'
-import { JoinJamPage } from '@/pages/jam'
 import { SettingsRoute, ShellPage } from '@/pages/shell'
+
+// Sign-in, setup, pairing, jam and offline downloads pages are separate downloads so the first Home paint stays small.
+const account = <K extends keyof typeof import('@/pages/account')>(name: K) => lazy(() => import('@/pages/account').then(module => ({ default: module[name] })))
+const LoginPage = account('LoginPage')
+const PendingPage = account('PendingPage')
+const SetupPage = account('SetupPage')
+const SignupPage = account('SignupPage')
+const PairPage = lazy(() => import('@/pages/pair').then(module => ({ default: module.PairPage })))
+const JoinJamPage = lazy(() => import('@/pages/jam').then(module => ({ default: module.JoinJamPage })))
+const DownloadsPanel = lazy(() => import('@/offline/DownloadsPanel').then(module => ({ default: module.DownloadsPanel })))
 
 // Admin, import and developer pages are separate downloads; most visits never open them.
 const admin = (name: keyof typeof import('@/pages/admin')) => lazy(() => import('@/pages/admin').then(module => ({ default: module[name] })))
@@ -46,6 +54,10 @@ function Loading({ children }: { children: ReactNode }) {
   return <Suspense fallback={<Page className="flex justify-center pt-24"><Spinner /></Page>}>{children}</Suspense>
 }
 
+function FullScreenLoading({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<SplashView />}>{children}</Suspense>
+}
+
 function HomeRoute() {
   const offline = useOffline()
   const downloads = useOfflineDownloads()
@@ -56,7 +68,9 @@ function DownloadsPage() {
   return (
     <Page className="max-w-3xl space-y-4 pt-14 md:pt-8">
       <PageTitle>Downloads</PageTitle>
-      <DownloadsPanel />
+      <Suspense fallback={<div className="flex justify-center pt-12"><Spinner /></div>}>
+        <DownloadsPanel />
+      </Suspense>
     </Page>
   )
 }
@@ -67,16 +81,16 @@ export function AppRoutes() {
       {/* For anyone with the link: no session, no setup check, nothing of the signed-in app. */}
       <Route path="/s/:token" element={<Loading><SharePage /></Loading>} />
       <Route element={<Bootstrap />}>
-        <Route path="/setup" element={<SetupPage step="account" />} />
-        <Route path="/setup/library" element={<SetupPage step="library" />} />
-        <Route path="/setup/done" element={<SetupPage step="done" />} />
+        <Route path="/setup" element={<FullScreenLoading><SetupPage step="account" /></FullScreenLoading>} />
+        <Route path="/setup/library" element={<FullScreenLoading><SetupPage step="library" /></FullScreenLoading>} />
+        <Route path="/setup/done" element={<FullScreenLoading><SetupPage step="done" /></FullScreenLoading>} />
         <Route element={<RequireSetup />}>
           <Route element={<SignedOutOnly />}>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/signup" element={<SignupPage />} />
+            <Route path="/login" element={<FullScreenLoading><LoginPage /></FullScreenLoading>} />
+            <Route path="/signup" element={<FullScreenLoading><SignupPage /></FullScreenLoading>} />
           </Route>
-          <Route path="/pair" element={<PairPage />} />
-          <Route element={<SignedInOnly pending={<PendingPage />} />}>
+          <Route path="/pair" element={<FullScreenLoading><PairPage /></FullScreenLoading>} />
+          <Route element={<SignedInOnly pending={<FullScreenLoading><PendingPage /></FullScreenLoading>} />}>
             <Route element={<ShellPage />}>
               <Route index element={<HomeRoute />} />
               <Route path="downloads" element={<DownloadsPage />} />
@@ -96,7 +110,7 @@ export function AppRoutes() {
               <Route path="artist/:id" element={<ArtistPage />} />
               <Route path="artist/:id/releases/:section" element={<ArtistReleasesPage />} />
               <Route path="playlist/:id" element={<PlaylistPage />} />
-              <Route path="jam/:id" element={<JoinJamPage />} />
+              <Route path="jam/:id" element={<Loading><JoinJamPage /></Loading>} />
               <Route path="mix/:id" element={<MixPage />} />
               <Route path="similar/track/:id" element={<SimilarMixPage type="track" />} />
               <Route path="similar/album/:id" element={<SimilarMixPage type="album" />} />

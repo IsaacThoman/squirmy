@@ -15,7 +15,6 @@ import { useApi } from '@/api/services'
 import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
-import { ImportPlaylistDialog, NewPlaylistFolderDialog } from '@/components/layout/PlaylistTools'
 import { AppShell, type SearchDialogState, type SettingsDialogState } from '@/components/layout/AppShell'
 import { ErrorBoundary, ErrorMessage } from '@/components/layout/ErrorBoundary'
 import { usePaletteCommands } from '@/components/layout/palette-commands'
@@ -31,9 +30,11 @@ import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
 
-// Settings are a separate download; most visits never open them, so it waits until the page is idle.
+// Settings and playlist tools are separate downloads; settings waits until the page is idle.
 const loadSettings = () => import('@/pages/settings')
 const SettingsDialogHost = lazy(() => loadSettings().then(module => ({ default: module.SettingsDialogHost })))
+const NewPlaylistFolderDialog = lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module.NewPlaylistFolderDialog })))
+const ImportPlaylistDialog = lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module.ImportPlaylistDialog })))
 
 const likedLabel = (count: number, more: boolean) => (more ? `${count.toLocaleString()}+` : plural(count, 'song'))
 const noPlaylists: PlaylistSummary[] = []
@@ -88,8 +89,8 @@ export function ShellPage() {
       renderSearch={renderSearch}
       renderSettings={renderSettings}
     />
-    {playlistDialog === 'folder' && <NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} />}
-    {playlistDialog === 'import' && <ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} />}
+    {playlistDialog === 'folder' && <Suspense fallback={null}><NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} /></Suspense>}
+    {playlistDialog === 'import' && <Suspense fallback={null}><ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} /></Suspense>}
     </>
   )
 }

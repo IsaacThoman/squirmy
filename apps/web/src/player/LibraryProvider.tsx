@@ -4,7 +4,7 @@ import {
   type PlaylistSummary, type TrackSummary, type User, type WantItem,
 } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
 import { applyChanges } from '@/realtime/apply-changes'
 import { failedStep } from '@/api/errors'
@@ -12,14 +12,27 @@ import { patchEntity } from '@/api/patch'
 import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { setupStatusKey, useCachePinsEnabled, useCurrentUser, useFileDownloads, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
-import { AlreadyInPlaylistDialog, type RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
-import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
-import { ShareDialog, type ShareTarget } from '@/components/share/ShareDialog'
-import { MixBuilderDialog, type MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
+import type { RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
+import type { ShareTarget } from '@/components/share/ShareDialog'
+import type { MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
 import { LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
+
+// Rarely opened modal dialogs: loaded on first open and kept mounted so closing animations stay intact.
+const AlreadyInPlaylistDialog = lazy(() => import('@/components/layout/AlreadyInPlaylistDialog').then(module => ({ default: module.AlreadyInPlaylistDialog })))
+const PlaylistDialog = lazy(() => import('@/components/layout/PlaylistDialog').then(module => ({ default: module.PlaylistDialog })))
+const ShareDialog = lazy(() => import('@/components/share/ShareDialog').then(module => ({ default: module.ShareDialog })))
+const MixBuilderDialog = lazy(() => import('@/components/layout/MixBuilderDialog').then(module => ({ default: module.MixBuilderDialog })))
+
+/** Keeps a lazy dialog mounted after its first open so its close transition animates cleanly. */
+function LazyMount({ active, children }: { active: boolean; children: ReactNode }) {
+  const [mounted, setMounted] = useState(active)
+  if (active && !mounted) setMounted(true)
+  if (!mounted) return null
+  return <Suspense fallback={null}>{children}</Suspense>
+}
 
 /** Sets fields of one entity in every cached answer that shows it. */
 function patchCache(client: QueryClient, id: string, patch: Record<string, unknown>) {
@@ -337,42 +350,50 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         {/* The heart that was refused says so beside itself; this tells screen readers which item it was. */}
         <p role="status" className="sr-only">{announced}</p>
       </LibraryFailuresContext>
-      <AlreadyInPlaylistDialog
-        add={repeatedAdd}
-        onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
-        onAddAnyway={() => addTo({ playlist: repeatedAdd!.playlist, tracks: repeatedAdd!.tracks })}
-        onSkip={async () => {
-          const fresh = repeatedAdd!.tracks.filter(track => !repeatedAdd!.repeated.includes(track))
-          // The server leaves out anything added meanwhile, too.
-          if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
-        }}
-      />
-      <PlaylistDialog
-        open={draft !== null}
-        onOpenChange={open => { if (!open) setDraft(null) }}
-        description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
-        onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
-      />
-      <ShareDialog
-        target={sharing}
-        onOpenChange={open => { if (!open) setSharing(null) }}
-        onCreate={async request => {
-          const link = await api.share.create(request)
-          // The server tells this user's other screens; this one need not wait for it.
-          void queryClient.invalidateQueries({ queryKey: queryKeys.shares() })
-          return link
-        }}
-      />
-      <MixBuilderDialog
-        target={mixDraft}
-        onOpenChange={open => { if (!open) setMixDraft(null) }}
-        showRatings={showRatings}
-        onCreate={async request => {
-          const mix = await mixes.create.mutateAsync(request)
-          void navigate(`/mix/${mix.id}`)
-        }}
-        onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
-      />
+      <LazyMount active={repeatedAdd !== null}>
+        <AlreadyInPlaylistDialog
+          add={repeatedAdd}
+          onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
+          onAddAnyway={() => addTo({ playlist: repeatedAdd!.playlist, tracks: repeatedAdd!.tracks })}
+          onSkip={async () => {
+            const fresh = repeatedAdd!.tracks.filter(track => !repeatedAdd!.repeated.includes(track))
+            // The server leaves out anything added meanwhile, too.
+            if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
+          }}
+        />
+      </LazyMount>
+      <LazyMount active={draft !== null}>
+        <PlaylistDialog
+          open={draft !== null}
+          onOpenChange={open => { if (!open) setDraft(null) }}
+          description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
+          onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
+        />
+      </LazyMount>
+      <LazyMount active={sharing !== null}>
+        <ShareDialog
+          target={sharing}
+          onOpenChange={open => { if (!open) setSharing(null) }}
+          onCreate={async request => {
+            const link = await api.share.create(request)
+            // The server tells this user's other screens; this one need not wait for it.
+            void queryClient.invalidateQueries({ queryKey: queryKeys.shares() })
+            return link
+          }}
+        />
+      </LazyMount>
+      <LazyMount active={mixDraft !== null}>
+        <MixBuilderDialog
+          target={mixDraft}
+          onOpenChange={open => { if (!open) setMixDraft(null) }}
+          showRatings={showRatings}
+          onCreate={async request => {
+            const mix = await mixes.create.mutateAsync(request)
+            void navigate(`/mix/${mix.id}`)
+          }}
+          onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
+        />
+      </LazyMount>
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={open => { if (!open) setDeleting(null) }}

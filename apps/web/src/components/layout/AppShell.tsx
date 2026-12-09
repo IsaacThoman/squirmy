@@ -1,14 +1,13 @@
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { PanelLeftOpen } from 'lucide-react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { Outlet, useLocation } from 'react-router'
 import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
 import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
 import { ListenTogetherProvider } from '@/components/player/ListenTogether'
 import { MiniPlayer, PlayerBar } from '@/components/player/PlayerBar'
 import { canPopOut, usePopOut } from '@/components/player/pop-out'
-import { PopOutPlayer } from '@/components/player/PopOutPlayer'
 import { toggleMute } from '@/components/player/mute'
 import { QueuePanel } from '@/components/player/Queue'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
@@ -25,12 +24,21 @@ import { PageBackdropContext, type BackdropClaim } from './page-backdrop'
 import { ScrollContainerContext } from './scroll-context'
 import { useScrollMemory } from './scroll-memory'
 import { ShellNotices } from './ShellNotices'
-import { ShortcutsDialog } from './ShortcutsDialog'
 import { Sidebar, type SidebarFolders } from './Sidebar'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import {
   applySidebarWidth, clampSidebarWidth, MOBILE_QUERY, readSidebarCollapsed, readSidebarWidth, SIDEBAR_MIN_WIDTH, sidebarMaxWidth, writeSidebarCollapsed, writeSidebarWidth,
 } from './sidebar-state'
+
+const PopOutPlayer = lazy(() => import('@/components/player/PopOutPlayer').then(module => ({ default: module.PopOutPlayer })))
+const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(module => ({ default: module.ShortcutsDialog })))
+
+function ShortcutsDialogMount({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const [mounted, setMounted] = useState(open)
+  if (open && !mounted) setMounted(true)
+  if (!mounted) return null
+  return <Suspense fallback={null}><ShortcutsDialog open={open} onOpenChange={onOpenChange} /></Suspense>
+}
 
 /** `lastFm`: what Last.fm answered, while the dialog it opened stays open. */
 export type SettingsDialogState = { open: boolean; section: SettingsSection; lastFm?: string; sso?: string; onOpenChange: (open: boolean) => void; onSectionChange: (section: SettingsSection) => void }
@@ -463,8 +471,8 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
           <ShellNotices />
         </div>
         <ShellShortcuts commands={commands} onSearch={openSearch} />
-        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-        {popOut.popped && <PopOutPlayer target={popOut.popped} />}
+        <ShortcutsDialogMount open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        {popOut.popped && <Suspense fallback={null}><PopOutPlayer target={popOut.popped} /></Suspense>}
         {renderSearch({ open: searchOpen, onOpenChange: onSearchOpenChange, commands })}
         {renderSettings({ open: settings.open, section: settings.section, lastFm: settings.lastFm, sso: settings.sso, onOpenChange: onSettingsOpenChange, onSectionChange: onSettingsSectionChange })}
       </ListenTogetherProvider>

@@ -22,7 +22,7 @@ import { LoadError, QueryState } from '@/components/ui/query-state'
 import { canUploadMusic } from '@/lib/catalog'
 import { byPath, droppedFiles, pickedFiles, Upload, type PickedFile } from '@/lib/upload'
 import { useServerEvent } from '@/realtime/realtime-context'
-import { NotFoundPage } from './music'
+import { NotFoundPage } from './home'
 
 const optionsKey = [...importsKey, 'options'] as const
 const listKey = [...importsKey, 'list'] as const

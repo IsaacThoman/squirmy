@@ -306,7 +306,7 @@ export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: Pl
       download={{ kind: 'playlist', summary: playlist }}
       drag={{ kind: 'playlist', id: playlist.id, title: playlist.name }}
       subtitle={<PlaylistKind playlist={playlist} />}
-      art={<PlaylistCover artworks={playlist.artworks} className={className} />}
+      art={<PlaylistCover artworks={playlist.artworks} size={96} className={className} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
       pin={pin}
     />
@@ -366,7 +366,7 @@ export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary;
       to={`/mix/${mix.id}`}
       title={mix.name}
       subtitle={subtitle}
-      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} className={className} />}
+      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} size={96} className={className} />}
       onPlay={mix.trackCount ? onPlay : undefined}
       menu={menu}
       pin={pin}
