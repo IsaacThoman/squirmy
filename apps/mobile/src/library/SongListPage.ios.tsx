@@ -11,6 +11,7 @@ import { useCollectionActions } from './collectionActions';
 import { gutter, railTileSize, useCollectionDim } from './shared';
 import type { SongListPageProps, SongPageRail } from './SongListPage';
 import { useSongListView } from './useSongListView';
+import { useContentWidth } from './contentWidth';
 
 export { shortListSeparatorEnd } from './songListItems';
 export type { SongListPageProps, SongPageRail, SongPageSection } from './SongListPage';
@@ -37,7 +38,8 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
   const markOf = useCollectionMarks();
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
 
   const dimmedRails = useMemo(() => rails?.map(rail => ({
     ...rail,

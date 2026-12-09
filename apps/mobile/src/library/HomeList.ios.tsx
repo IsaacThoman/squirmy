@@ -13,11 +13,13 @@ import { usePlaybackActions } from '../playback';
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
+import { useContentWidth } from './contentWidth';
 import { headingTitle } from './headingTitle';
 import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
+import { readableTrailing } from './regularLayout';
 import { gutter, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
@@ -46,7 +48,8 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const collectionDim = useCollectionDim();
   const markOf = useCollectionMarks();
   const actions = usePlaybackActions();
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
 
   // Each songs section's first few, played with the rest of the section.
@@ -82,15 +85,22 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
       // The server's titles are sentence case; iOS labels its headers in title case.
       const title = headingTitle(section.title);
+      // A list of songs' title ends where its rows do, so See All stays over them in a wide window.
+      const titleEnd = section.kind === 'tracks' ? readableTrailing(width, songListInset, songListInset) + gutter - songListInset : gutter;
       parts.push(titleSection(`title:${section.id}`, {
         title, top: sectionTop,
         ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
-      }, gutter));
+      }, gutter, titleEnd));
       const songs = rows.ids.get(section.id);
       if (section.kind === 'tracks') {
-        // As a short list's (`SongList`): its separators stop short of the row's end.
+        // As a short list's (`SongList`): its separators stop short of the row's end. In a wide
+        // window the rows stop at a readable width rather than cross it.
         if (songs?.length) {
-          parts.push({ sections: [{ id: `section:${section.id}`, kind: 'song', items: songs, inset: songListInset, separatorTrailing: shortListSeparatorEnd }], items: {} });
+          const trailing = readableTrailing(width, songListInset, songListInset);
+          parts.push({ sections: [{
+            id: `section:${section.id}`, kind: 'song', items: songs, inset: songListInset, separatorTrailing: shortListSeparatorEnd,
+            ...trailing !== songListInset ? { insetTrailing: trailing } : {},
+          }], items: {} });
         }
         continue;
       }

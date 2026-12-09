@@ -44,7 +44,7 @@ import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
 import { selectionFeedback } from './player/design';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
-import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, type Rhythm } from './player/layout';
+import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide, type Rhythm } from './player/layout';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock, type Clock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
@@ -156,7 +156,13 @@ function NowPlaying() {
   const smallScreen = height < 750;
   const deckHeight = availableHeight || height - (tablet ? 245 : 360);
   const artworkRoom = metadataHeight + rhythm.artworkGap;
-  const artSize = tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
+  // In a landscape window the song playing shows as Apple Music's does there: the artwork in the
+  // leading half, the title and the controls centred in the trailing half. Lyrics and the queue
+  // take that half instead, the controls going back under the artwork beside them.
+  const sideBySide = docked && tabletSideBySide(contentWidth, height);
+  // The artwork and the controls' column together, from under the grabber to the foot.
+  const stageHeight = deckHeight + (transportHeight || 240);
+  const artSize = sideBySide ? sideBySideArtworkSize(contentWidth, stageHeight) : tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
     Math.max(1, Math.min(contentWidth - 48, 440, Math.max(96, deckHeight - artworkRoom)));
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
   // The side pane starts where the artwork's column does, so its lyrics can hold the sung line level with the cover.
@@ -291,8 +297,10 @@ function NowPlaying() {
     'worklet';
     const fraction = docked ? pane : 0;
     const size = artSize + (artSizeBesidePane - artSize) * fraction;
-    const artX = (contentWidth - paneWidth * fraction - size) / 2;
-    const artY = tablet ? Math.max(0, (deckHeight - size - artworkRoom) / 2) : 0;
+    // Side by side, the artwork is centred in the leading half and on the stage's height.
+    const side = sideBySide ? 1 - fraction : 0;
+    const artX = (contentWidth - paneWidth * fraction - size) / 2 * (1 - side) + (contentWidth / 2 - size) / 2 * side;
+    const artY = tablet ? Math.max(0, (deckHeight - size - artworkRoom) / 2) * (1 - side) + Math.max(0, (stageHeight - size) / 2) * side : 0;
     return {
       x: insets.left + artX + (artworkInset - artX) * d + drag * (1 - d),
       y: top + headerHeight + artY + (compactArtworkTop - artY) * d + shift,
@@ -401,13 +409,28 @@ function NowPlaying() {
     opacity: withTiming(controlsHidden ? 0 : 1, chromeMotion),
     transform: [{ translateY: withTiming(controlsHidden ? 18 : 0, chromeMotion) }],
   }));
+  // Side by side: where the title's top goes, the title and the transport centred as one block on the stage.
+  const sideControlsTop = () => {
+    'worklet';
+    return Math.max(0, (stageHeight - artworkRoom - (transportHeight || 240)) / 2);
+  };
   // On iPad the artwork, the title and the transport stay together, centred as one block: the transport
   // rises by half the room the artwork leaves, as the artwork and title sit that far down from the top.
   // In the compact Queue and Lyrics views the content uses that room, so the transport stays below it.
   const transportLiftStyle = useAnimatedStyle(() => {
     const size = artSize + (artSizeBesidePane - artSize) * (docked ? paneProgress.value : 0);
     const lift = tablet ? Math.max(0, deckHeight - size - artworkRoom) / 2 : 0;
-    return { transform: [{ translateY: -lift * (1 - detail.value) }] };
+    // Side by side, it goes under the title, centred with it in the trailing half. The style always
+    // writes both moves: one left out would stay on the native view when the window turns.
+    const side = sideBySide ? 1 - paneProgress.value : 0;
+    const under = sideControlsTop() + artworkRoom - deckHeight;
+    return { transform: [{ translateX: contentWidth / 4 * side }, { translateY: (-lift * (1 - side) + under * side) * (1 - detail.value) }] };
+  });
+  // The title's block side by side: it rides up beside the artwork, over the transport.
+  const sideMetadataStyle = useAnimatedStyle(() => {
+    const side = sideBySide ? 1 - paneProgress.value : 0;
+    const stacked = Math.max(0, (deckHeight - artSize - artworkRoom) / 2) + artSize + rhythm.artworkGap;
+    return { transform: [{ translateX: contentWidth / 4 * side }, { translateY: (sideControlsTop() - stacked) * side }] };
   });
   const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
 
@@ -496,10 +519,11 @@ function NowPlaying() {
                       importantForAccessibility={artworkPage ? 'auto' : 'no-hide-descendants'}>
                       <Animated.View style={artworkSlotStyle} />
                       <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(360, artSize) } : { height: metadataHeight }, artworkDetailsStyle]}>
-                        <View style={[styles.metadata, tablet && styles.tabletMetadata]}
+                        {/* Its own view for the side-by-side move: the slot's transform follows a swipe to skip. */}
+                        <Animated.View style={[styles.metadata, tablet && styles.tabletMetadata, tablet && sideMetadataStyle]}
                           onLayout={tablet ? event => setTabletMetadataHeight(event.nativeEvent.layout.height) : undefined}>
                           {trackDetails(false)}
-                        </View>
+                        </Animated.View>
                       </Animated.View>
                     </View>
                   </GestureDetector>

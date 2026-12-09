@@ -10,8 +10,10 @@ import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useB
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
+import { useContentWidth } from './contentWidth';
 import type { LibraryGroup, LibraryListProps } from './LibraryList';
 import { useNativeSongRows } from './nativeSongRows';
+import { readableTrailing } from './regularLayout';
 import { gutter, songListInset } from './shared';
 import { songSwipes } from './songListItems';
 
@@ -39,6 +41,7 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
   const source = useArtworkSources();
   const actionsFor = useCollectionActions();
   const markOf = useCollectionMarks();
+  const width = useContentWidth();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
   const hasSongs = songs.tracks.length > 0;
   // Collections come first, so the songs' end loads the next page only where there are only songs (the Songs category).
@@ -50,9 +53,9 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
   const collections = useMemo(() => groups.map(group => {
     const section = mode === 'grid'
       ? gridSection(`grid:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item) })), { columns, size: tileSize, inset: gutter })
-      : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) })), { size: rowCover, inset: gutter });
+      : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) })), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
     return { group, section };
-  }), [columns, groups, markOf, mode, source, tileSize]);
+  }), [columns, groups, markOf, mode, source, tileSize, width]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -70,8 +73,9 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
     ]);
     const sections: ListSection[] = [
       ...built.sections,
-      // Song rows start where song lists do and end on the gutter, among rows that stand on it.
-      ...songRows?.length ? [{ id: songSection, kind: 'song' as const, items: songRows, inset: songListInset, insetTrailing: gutter }] : [],
+      // Song rows start where song lists do and end on the gutter, among rows that stand on it,
+      // or at a readable width in a wide window.
+      ...songRows?.length ? [{ id: songSection, kind: 'song' as const, items: songRows, inset: songListInset, insetTrailing: readableTrailing(width, gutter, gutter) }] : [],
       { id: ids.footer, kind: 'tiles', items: [], slot: 'footer' },
     ];
     return {

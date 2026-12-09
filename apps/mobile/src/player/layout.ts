@@ -46,10 +46,28 @@ export function tabletPaneWidth(width: number, height: number, fontScale: number
   return Math.min(680, width - playerMinimum, Math.max(paneMinimum, Math.round(width * 0.46)));
 }
 
-/** The largest the iPad's artwork grows: it fills its column, as in Apple Music, up to about a 13-inch iPad's width. */
+/** The largest artwork image the iPad fetches, in points: its largest cover with room to spare. */
 export const tabletArtworkLimit = 1000;
+/**
+ * The largest the iPad's artwork gets on screen. The title and the controls are as wide as the
+ * cover, so a 13-inch iPad's portrait window doesn't get a scrubber 900 points long under it.
+ */
+export const tabletArtworkMax = 640;
 
 /** The iPad's artwork: as wide as its column allows, and short enough to leave the title room under it. */
 export function tabletArtworkSize(width: number, deckHeight: number, metadata: number): number {
-  return Math.max(1, Math.min(tabletArtworkLimit, width - 48, deckHeight - metadata));
+  return Math.max(1, Math.min(tabletArtworkMax, width - 48, deckHeight - metadata));
+}
+
+/**
+ * Whether Now Playing puts the artwork and the controls side by side, as Apple Music does in a
+ * landscape iPad window: a window clearly wider than tall, with room for two columns.
+ */
+export function tabletSideBySide(width: number, height: number): boolean {
+  return width >= 900 && width >= height * 1.2;
+}
+
+/** The artwork beside the controls: centred in the leading half, as tall as the stage allows. */
+export function sideBySideArtworkSize(width: number, stageHeight: number): number {
+  return Math.max(1, Math.min(tabletArtworkMax, Math.floor(width / 2) - 72, stageHeight - 48));
 }
