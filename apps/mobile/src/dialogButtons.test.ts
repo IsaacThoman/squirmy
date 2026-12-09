@@ -45,6 +45,7 @@ describe('titleCase', () => {
     expect(titleCase('Add to playlist')).toBe('Add to Playlist');
     expect(titleCase('Play separately on this iPhone')).toBe('Play Separately on This iPhone');
     expect(titleCase('Start listening together')).toBe('Start Listening Together');
+    expect(titleCase('Remove from queue')).toBe('Remove from Queue');
   });
 
   it('keeps a short word first or last, and capitals already there', () => {

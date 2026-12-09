@@ -548,7 +548,7 @@ final class SongRowCell: UICollectionViewListCell {
     if let heart = song?.heart {
       heartButton.isHidden = false
       // A song that cannot play is dimmed whole, its buttons with its text; a liked one keeps its colour, faded.
-      let tone = heart.tone == nil ? colors.muted : colors.heart(heart.tone)
+      let tone = colors.heart(heart.tone, off: colors.muted)
       heartButton.set(symbol: heart.icon, points: 18, color: unavailable ? tone.withAlphaComponent(colors.fadedOpacity) : tone,
                       scale: scale, size: CGSize(width: SongRowLayout.heartWidth, height: SongRowLayout.buttonHeight))
       heartButton.accessibilityLabel = heart.label

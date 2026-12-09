@@ -188,6 +188,8 @@ struct ItemContent: Decodable, Equatable {
   var menuLabel: String?
   /** VoiceOver's custom actions; each is chosen as a menu entry of that id. */
   var actions: [AccessibilityActionSpec]?
+  /** A queue row a swipe to the left takes out of the queue (`QueueRowCell.removeAction`). */
+  var removable: Bool?
 
   // nowPlaying
   /** In place of `detail`: what playback has to say, in the accent colour. */
@@ -261,8 +263,6 @@ struct ListTheme: Decodable, Equatable {
   var muted = "#FFFFFFBF"
   var quiet = "#FFFFFF94"
   var accent = "#FFFFFF"
-  /** A liked heart: the accent, kept purple where `accent` is a cover's white or black. The accent when left out. */
-  var liked: String?
   var onAccent = "#000000"
   var danger = "#FF8F87"
   var chip = "#FFFFFF29"
@@ -272,6 +272,8 @@ struct ListTheme: Decodable, Equatable {
   var fadedOpacity = 0.42
   var stroke = "#FFFFFF22"
   var nowPlaying = "#CBC1FF"
+  /** A liked heart: the app's accent, kept purple over a cover's backdrop, where `accent` turns white or black. */
+  var liked: String?
 
   init() {}
 
@@ -282,7 +284,6 @@ struct ListTheme: Decodable, Equatable {
     muted = try container.decodeIfPresent(String.self, forKey: .muted) ?? fallback.muted
     quiet = try container.decodeIfPresent(String.self, forKey: .quiet) ?? fallback.quiet
     accent = try container.decodeIfPresent(String.self, forKey: .accent) ?? fallback.accent
-    liked = try container.decodeIfPresent(String.self, forKey: .liked)
     onAccent = try container.decodeIfPresent(String.self, forKey: .onAccent) ?? fallback.onAccent
     danger = try container.decodeIfPresent(String.self, forKey: .danger) ?? fallback.danger
     chip = try container.decodeIfPresent(String.self, forKey: .chip) ?? fallback.chip
@@ -292,10 +293,11 @@ struct ListTheme: Decodable, Equatable {
     fadedOpacity = try container.decodeIfPresent(Double.self, forKey: .fadedOpacity) ?? fallback.fadedOpacity
     stroke = try container.decodeIfPresent(String.self, forKey: .stroke) ?? fallback.stroke
     nowPlaying = try container.decodeIfPresent(String.self, forKey: .nowPlaying) ?? fallback.nowPlaying
+    liked = try container.decodeIfPresent(String.self, forKey: .liked)
   }
 
   private enum CodingKeys: String, CodingKey {
-    case text, muted, quiet, accent, liked, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying
+    case text, muted, quiet, accent, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying, liked
   }
 }
 
@@ -305,7 +307,6 @@ struct ListColors {
   let muted: UIColor
   let quiet: UIColor
   let accent: UIColor
-  let liked: UIColor
   let onAccent: UIColor
   let danger: UIColor
   let chip: UIColor
@@ -315,13 +316,13 @@ struct ListColors {
   let fadedOpacity: CGFloat
   let stroke: UIColor
   let nowPlaying: UIColor
+  let liked: UIColor
 
   init(_ theme: ListTheme) {
     text = UIColor(hex: theme.text)
     muted = UIColor(hex: theme.muted)
     quiet = UIColor(hex: theme.quiet)
     accent = UIColor(hex: theme.accent)
-    liked = UIColor(hex: theme.liked ?? theme.accent)
     onAccent = UIColor(hex: theme.onAccent)
     danger = UIColor(hex: theme.danger)
     chip = UIColor(hex: theme.chip)
@@ -331,6 +332,7 @@ struct ListColors {
     fadedOpacity = CGFloat(theme.fadedOpacity)
     stroke = UIColor(hex: theme.stroke)
     nowPlaying = UIColor(hex: theme.nowPlaying)
+    liked = theme.liked.map { UIColor(hex: $0) } ?? accent
   }
 
   func title(_ tone: String?) -> UIColor {
@@ -345,12 +347,13 @@ struct ListColors {
     tone == "faded" ? fadedCredit : muted
   }
 
-  /** A heart's colour: a liked one (`accent` tone) is `liked`, purple on any backdrop. */
-  func heart(_ tone: String?) -> UIColor {
+  /** A heart's colour: `liked` (saved, in the liked colour), `accent`, `danger` (a failure), or `off`. */
+  func heart(_ tone: String?, off: UIColor) -> UIColor {
     switch tone {
-    case "accent": return liked
+    case "liked": return liked
+    case "accent": return accent
     case "danger": return danger
-    default: return text
+    default: return off
     }
   }
 }

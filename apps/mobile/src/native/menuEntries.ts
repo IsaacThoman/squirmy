@@ -79,7 +79,7 @@ export function menuSections<T extends MenuEntry>(entries: readonly T[], groupOf
   }));
 }
 
-const trackGroups: Record<TrackActionId, MenuGroup> = {
+export const trackGroups: Record<TrackActionId, MenuGroup> = {
   continue: 'play', play: 'play', resume: 'play', next: 'play', last: 'play',
   like: 'library', unlike: 'library', rating: 'library', rate: 'library', download: 'library', retryDownload: 'library',
   removeDownload: 'library', playlist: 'library', want: 'library', unwant: 'library',
@@ -93,7 +93,7 @@ const trackGroups: Record<TrackActionId, MenuGroup> = {
  * How iOS names a song's actions, title case as the system's menus are (`menuTitle`), with one
  * symbol each: Block song and Block artist no longer share ⊘, nor Rating and the wantlist ☆.
  */
-const trackSymbols: Partial<Record<TrackActionId, string>> = {
+export const trackSymbols: Partial<Record<TrackActionId, string>> = {
   blockArtist: 'person.slash', unblockArtist: 'person', unblockTrack: 'checkmark.circle',
   want: 'bookmark', unwant: 'bookmark.slash',
 };
