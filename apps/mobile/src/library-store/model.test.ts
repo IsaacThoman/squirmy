@@ -233,5 +233,46 @@ describe('LibraryIndex', () => {
     const mixes = index.mixSummaries()!;
     expect(mixes.map(item => item.id)).toEqual([m1.id, m2.id]);
     expect(index.mixSummaries()).toBe(mixes);
+    // Unrelated library play updates keep the same mixSummaries identity when mix order is unchanged.
+    index.markPlayed({ type: 'playlist', id: plNew.id, title: 'pl2' }, '2026-12-02T00:00:00.000Z');
+    expect(index.mixSummaries()).toBe(mixes);
+  });
+
+  it('bounds detail page composition cache while preserving stable list identities', () => {
+    const index = new LibraryIndex();
+    const tracks = Array.from({ length: 80 }, (_, i) => track(`t${i}`, `al${i}`));
+    const albums = tracks.map((t, i) => album(`al${i}`, [t]));
+    index.addSnapshotPage(page({
+      library: library(albums.map(a => a.id)),
+      albums,
+      tracks,
+    }));
+    index.loaded = true;
+    const first = index.album(id('al0'))!;
+    expect(index.album(id('al0'))).toBe(first);
+    for (let i = 1; i < 80; i++) expect(index.album(id(`al${i}`))).toBeDefined();
+    // Evicted after exceeding the 64-entry detail LRU, recomposing cleanly on demand.
+    const recomposed = index.album(id('al0'))!;
+    expect(recomposed).toEqual(first);
+    expect(recomposed).not.toBe(first);
+  });
+
+  it.each(['album', 'playlist', 'mix', 'artistSummary'] as const)('promotes a %s fast-path hit before eviction', getter => {
+    const index = new LibraryIndex();
+    const fillers = Array.from({ length: 64 }, (_, i) => artist(`fill${i}`));
+    const song = track('t1', 'hot');
+    index.addSnapshotPage(page({
+      albums: [album('hot', [song])], playlists: [playlist('hot', [song])], mixes: [mix('hot', [song])],
+      artists: [artist('hot'), ...fillers], tracks: [song],
+    }));
+    index.loaded = true;
+    const hot = index[getter](id('hot'));
+    expect(hot).toBeDefined();
+    const oldest = index.artistSummary(fillers[0]!.id);
+    for (const artist of fillers.slice(1, -1)) index.artistSummary(artist.id);
+    expect(index[getter](id('hot'))).toBe(hot);
+    index.artistSummary(fillers.at(-1)!.id);
+    expect(index[getter](id('hot'))).toBe(hot);
+    expect(index.artistSummary(fillers[0]!.id)).not.toBe(oldest);
   });
 });

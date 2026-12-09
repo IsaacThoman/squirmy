@@ -26,13 +26,17 @@ function Accessory() {
 }
 
 export default function TabLayout() {
+  if (MaterialTabs) return <MaterialTabs tabs={tabs} />;
+  if (!usesNativeTabs()) return <FallbackTabs />;
+  return <NativeTabLayout />;
+}
+
+function NativeTabLayout() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const minimizes = useTabBarMinimizes();
   // Hidden while a playlist is reordered (src/tabBarHidden.ts).
   const hidden = useTabBarHidden();
-  if (MaterialTabs) return <MaterialTabs tabs={tabs} />;
-  if (!usesNativeTabs()) return <FallbackTabs />;
 
   return (
     <TabWindowInsets.Provider value={insets}>

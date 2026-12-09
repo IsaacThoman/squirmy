@@ -96,6 +96,7 @@ export function useScreenQueries(...queryKeys: readonly (readonly unknown[])[]):
   const screen = use(ScreenKeyContext);
   const hashes = queryKeys.map(queryKey => hashKey(queryKey)).join('\n');
   useEffect(() => {
+    if (!hashes) return;
     const releases = hashes.split('\n').map(hash => ownQuery(hash, screen));
     return () => releases.forEach(release => release());
   }, [hashes, screen]);

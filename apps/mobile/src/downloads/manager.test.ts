@@ -1021,4 +1021,32 @@ describe('DownloadManager lyrics', () => {
     expect(manager.lyrics(id(1))).toEqual(lyricsFor(id(1)));
     expect(manager.lyrics(id(2))).toBeUndefined();
   });
+
+  it('notifies only the downloading track on progress ticks, and subscribeFiles only when files change', async () => {
+    const { manager, files, settle } = await setup();
+    addSongs(manager, [track(1), track(2)]);
+    await settle();
+    const track1 = vi.fn();
+    const track2 = vi.fn();
+    const other = vi.fn();
+    const onFiles = vi.fn();
+    const stops = [
+      manager.subscribeTrack(id(1), track1),
+      manager.subscribeTrack(id(2), track2),
+      manager.subscribeTrack(id(99), other),
+      manager.subscribeFiles(onFiles),
+    ];
+    files.transfers[0]!.progress(500, 1000);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(track1).toHaveBeenCalledTimes(1);
+    expect(track2).not.toHaveBeenCalled();
+    expect(other).not.toHaveBeenCalled();
+    expect(onFiles).not.toHaveBeenCalled();
+
+    files.transfers[0]!.complete();
+    await settle();
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(track1.mock.calls.length).toBeGreaterThanOrEqual(2);
+    stops.forEach(stop => stop());
+  });
 });

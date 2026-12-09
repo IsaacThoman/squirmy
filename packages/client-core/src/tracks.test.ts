@@ -124,6 +124,23 @@ describe('TrackStore', () => {
     expect(failing).toHaveBeenCalledTimes(2)
   })
 
+  it('unlinks a missing key when its refresh fails and keeps other album variants indexed', async () => {
+    const api = fakeApi(() => [])
+    const store = new TrackStore(api)
+    store.prime([summary(1, uuid(9))])
+    store.get(uuid(1))
+    await vi.runAllTimersAsync()
+    expect(store['byTrack'].get(uuid(1))?.size).toBe(2)
+
+    api.mockRejectedValueOnce(new Error('offline'))
+    store.refresh(uuid(1))
+    await vi.runAllTimersAsync()
+    expect(store['byTrack'].get(uuid(1))).toEqual(new Set([`${uuid(1)}:${uuid(9)}`]))
+    store.refreshTrack(uuid(1))
+    await vi.runAllTimersAsync()
+    expect(api).toHaveBeenLastCalledWith({ tracks: [{ id: uuid(1), albumId: uuid(9) }] })
+  })
+
   it('files a summary answered under a merged id under the id it asked for', async () => {
     // The server follows the merge from 3 to 7 and says which requested id each summary is for.
     const api = vi.fn(async () => ({ tracks: [summary(7), summary(2)], requestedIds: [uuid(3), uuid(2)] }))
@@ -203,5 +220,36 @@ describe('TrackStore', () => {
     await vi.runAllTimersAsync()
     expect(api).toHaveBeenCalledOnce()
     expect(api.mock.calls[0]![0].tracks).toEqual([{ id: uuid(1), albumId: null }, { id: uuid(1), albumId: uuid(8) }])
+  })
+
+  it('does not notify when priming identical track objects and patches tracks via nested album/artist ids', () => {
+    const store = new TrackStore(fakeApi())
+    const track = { ...summary(1, uuid(90)), artists: [{ id: uuid(50), name: 'Artist' }] }
+    store.prime([track])
+    const listener = vi.fn()
+    store.subscribe(listener)
+    store.prime([track])
+    expect(listener).not.toHaveBeenCalled()
+
+    store.patch(new Map([[uuid(90), { title: 'Renamed Album' }], [uuid(50), { name: 'Renamed Artist' }]]))
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(store.peek(uuid(1), uuid(90))?.album?.title).toBe('Renamed Album')
+    expect(store.peek(uuid(1), uuid(90))?.artists[0]?.name).toBe('Renamed Artist')
+  })
+
+  it('patches and reindexes credit artists and works across album variants', () => {
+    const store = new TrackStore(fakeApi())
+    const credits: TrackSummary['credits'] = [{ role: 'composer', artist: { id: uuid(50), name: 'Composer' } }]
+    const works = [{ id: uuid(60), mbid: null, title: 'Work' }]
+    store.prime([{ ...summary(1), credits, works }, { ...summary(1, uuid(90)), credits, works }])
+    store.patch(new Map([[uuid(50), { name: 'Renamed Composer' }], [uuid(60), { title: 'Renamed Work' }]]))
+    for (const albumId of [null, uuid(90)]) {
+      expect(store.peek(uuid(1), albumId)?.credits?.[0]?.artist.name).toBe('Renamed Composer')
+      expect(store.peek(uuid(1), albumId)?.works?.[0]?.title).toBe('Renamed Work')
+    }
+    store.patch(new Map([[uuid(1), { works: [{ id: uuid(61), mbid: null, title: 'New Work' }] }]]))
+    expect(store['byEntity'].has(uuid(60))).toBe(false)
+    store.patch(new Map([[uuid(61), { title: 'Updated Work' }]]))
+    expect(store.peek(uuid(1))?.works?.[0]?.title).toBe('Updated Work')
   })
 })

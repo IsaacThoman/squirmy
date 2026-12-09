@@ -1,4 +1,4 @@
-import { planChanges, RealtimeBatch, type ChangePlan } from '@squirmy/client-core';
+import { RealtimeBatch, type ChangePlan } from '@squirmy/client-core';
 import type { SquirmySocket } from '@squirmy/client-core/socket';
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
@@ -9,7 +9,7 @@ import { io } from 'socket.io-client';
 import { useAccount } from '../account/AccountProvider';
 import { socketAddress } from '../account/address';
 import { getCarPlayState, subscribeCarPlay } from '../carplay/bridge';
-import { applyChanges } from './changes';
+import { EntityChangeBatch, type EntityChangeInfo } from './changes';
 import { Echoes } from './echoes';
 import { socketTransports } from './nativeSocket';
 import { BackgroundPresence } from './presence';
@@ -28,7 +28,7 @@ type Keys = readonly (readonly unknown[])[];
 type MessageInfo = { own: boolean; seq?: string };
 type InvalidateListener = (keys: Keys, info: MessageInfo) => void;
 /** Called after the cache took the changes in, with what they set. */
-type ChangesListener = (plan: ChangePlan, info: MessageInfo) => void;
+type ChangesListener = (plan: ChangePlan, info: EntityChangeInfo) => void;
 
 type Realtime = {
   /** The signed-in user's socket, shared with the session client. Null while signed out. */
@@ -131,6 +131,11 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
       changes.changed(keys.get('others') ?? []);
     }, batchMs);
+    // Split `changes` packets arrive in bursts during scans and deliveries; gather them over
+    // `batchMs` so each burst does one cache pass and one library-store catch-up check.
+    const entities = new EntityChangeBatch(queryClient, keys => changes.changed(keys), (plan, info) => {
+      for (const listener of [...changeListeners]) listener(plan, info);
+    }, batchMs);
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
     let lastHeard = Date.now();
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -173,8 +178,8 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     next.on('connect', () => {
       heard();
       if (link.everConnected) {
-        batch.clear();
-        changes.clear();
+        entities.run();
+        batch.run();
         const store = libraryStoreOf(queryClient);
         void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined);
       }
@@ -203,12 +208,10 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       batch.invalidate(keys, own ? 'own' : 'others');
       for (const listener of [...listeners]) listener(keys, { own, seq });
     });
-    next.on('changes', ({ changes, seq }: { changes: EntityChange[]; seq?: string }) => {
+    next.on('changes', ({ changes: incoming, seq }: { changes: EntityChange[]; seq?: string }) => {
       // A like or save made here comes back as a patch of that item.
-      const own = echoes.isOwn(changes.flatMap(change => change.kind === 'patch' ? [[change.entity, change.id]] : []));
-      const plan = planChanges(changes);
-      applyChanges(queryClient, plan, { own });
-      for (const listener of [...changeListeners]) listener(plan, { own, seq });
+      const own = echoes.isOwn(incoming.flatMap(change => change.kind === 'patch' ? [[change.entity, change.id]] : []));
+      entities.add({ changes: incoming, own, seq });
     });
     next.io.on('ping', heard);
 
@@ -264,7 +267,8 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       setOffline(false);
       answers();
       batch.clear();
-      changes.clear();
+      entities.clear();
+      changes.dispose();
       stopCarPlay();
       parking.dispose();
       presence.current = null;

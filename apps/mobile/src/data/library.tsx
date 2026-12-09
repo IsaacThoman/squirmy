@@ -214,10 +214,9 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   // What the server announces reaches the queue rows, Now Playing and the lock screen too.
   // A heart from another device is the server's latest word on the item:
   // what this device remembered gives way to it, unless a change made here is still on its way.
-  useEffect(() => onChanges((plan, { own }) => {
+  useEffect(() => onChanges((plan, { remoteLikes }) => {
     tracks.patch(plan.patches);
-    if (own) return;
-    const drop = remembersToDrop(plan.fields, key => Boolean(queue?.pending.some(like => `${like.type}:${like.id}` === key)));
+    const drop = remembersToDrop(remoteLikes, key => Boolean(queue?.pending.some(like => `${like.type}:${like.id}` === key)));
     for (const key of drop) remember(key as LikeKey, undefined);
   }), [onChanges, queue, remember, tracks]);
 

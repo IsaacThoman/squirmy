@@ -79,4 +79,23 @@ describe('the iPhone palette', () => {
     expect(alpha(palettesFor(false, false).dark.floating)).toBeLessThan(255);
     expect(palettesFor(true, true)).toBe(palettesFor(true, true));
   });
+
+  it('skips accessibility store subscriptions on Android and tvOS', async () => {
+    for (const platform of [{ OS: 'android', isTV: false }, { OS: 'ios', isTV: true }]) {
+      vi.resetModules();
+      vi.doMock('react-native', () => ({
+        Platform: platform,
+        useColorScheme: () => 'dark',
+        AccessibilityInfo: {
+          isDarkerSystemColorsEnabled: () => Promise.resolve(true),
+          isReduceTransparencyEnabled: () => Promise.resolve(true),
+          addEventListener,
+        },
+      }));
+      const { useAccessibilityLook } = await import('./theme');
+      // Calling without a React dispatcher succeeds only when no hook / store subscription is registered.
+      expect(useAccessibilityLook()).toEqual({ contrast: false, reduceTransparency: false });
+      expect(addEventListener).not.toHaveBeenCalled();
+    }
+  });
 });

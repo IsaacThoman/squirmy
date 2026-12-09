@@ -16,7 +16,7 @@ export type SaveLimits = {
  */
 export const saveLimits: SaveLimits = { maxQueryLength: 512 * 1024 };
 
-/** The lists to save, one line of JSON per query, and each detail page's JSON by its query hash. */
+/** Stable list JSON (stamped by `encodeSaved`) and each detail page's JSON by query hash. */
 export type SavedQueries = { lists: string[]; pages: { hash: string; json: string; updatedAt: number }[] };
 
 /** Turns a query's data into JSON. `dataSerialiser` makes one that remembers what it did. */
@@ -51,7 +51,7 @@ const dataMark = '\u0000squirmy-data\u0000';
 const dataMarkJson = JSON.stringify(dataMark);
 
 /** One saved query: its key and state as JSON, with its data from `serialise`. */
-function queryJson(query: DehydratedQuery, serialise: DataSerialiser): string | undefined {
+function queryJson(query: Omit<DehydratedQuery, 'dehydratedAt'>, serialise: DataSerialiser): string | undefined {
   const { data, ...state } = query.state;
   if (data === undefined) return JSON.stringify(query);
   const dataJson = serialise(data);
@@ -71,22 +71,31 @@ export function serialiseQueries(state: DehydratedState, limits: SaveLimits = sa
   const lists: string[] = [];
   const pages: SavedQueries['pages'] = [];
   for (const query of state.queries) {
-    const json = queryJson(query, serialise);
-    if (json === undefined || json.length > limits.maxQueryLength) continue;
-    if (isDetailKey(query.queryKey)) pages.push({ hash: query.queryHash, json, updatedAt: query.state.dataUpdatedAt });
-    else lists.push(json);
+    if (isDetailKey(query.queryKey)) {
+      const json = queryJson(query, serialise);
+      if (json !== undefined && json.length <= limits.maxQueryLength) pages.push({ hash: query.queryHash, json, updatedAt: query.state.dataUpdatedAt });
+    } else {
+      const { dehydratedAt, ...stable } = query;
+      const json = queryJson(stable, serialise);
+      // Count the timestamp field that will be added when it is written.
+      const overhead = dehydrationField(dehydratedAt).length;
+      if (json !== undefined && json.length + overhead <= limits.maxQueryLength) lists.push(json);
+    }
   }
   return { lists, pages };
 }
 
 type Header = { buster: string; timestamp: number };
 
+const dehydrationField = (timestamp: number) => `"dehydratedAt":${timestamp},`;
+
 /**
  * A header line, then one query per line. `JSON.stringify` escapes line breaks inside
  * strings, so a line break only ever ends a query.
  */
 export function encodeSaved(header: Header, queries: readonly string[]): string {
-  return [JSON.stringify(header), ...queries].join('\n');
+  const field = dehydrationField(header.timestamp);
+  return [JSON.stringify(header), ...queries.map(query => `{${field}${query.slice(1)}`)].join('\n');
 }
 
 /**
