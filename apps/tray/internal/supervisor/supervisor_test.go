@@ -3,6 +3,7 @@ package supervisor
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -240,4 +241,79 @@ func TestRedactSecrets(t *testing.T) {
 	if !strings.Contains(out, "postgres://squirmy:[REDACTED]@127.0.0.1:54329/squirmy") {
 		t.Fatalf("unexpected redacted DSN output: %q", out)
 	}
+}
+
+func newIdleSupervisor(t *testing.T, cfg config.Config) *Supervisor {
+	t.Helper()
+	paths, err := config.ResolvePaths(t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("ResolvePaths: %v", err)
+	}
+	sup, err := New(Options{
+		Paths:         paths,
+		AppVersion:    "1.2.3",
+		InitialConfig: cfg,
+		SkipAutoStart: true,
+		SkipSleepSync: true,
+	})
+	if err != nil {
+		t.Fatalf("supervisor.New: %v", err)
+	}
+	t.Cleanup(func() { sup.Close(context.Background()) })
+	return sup
+}
+
+func TestServerStaysOnLoopbackUntilSetupFinishes(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.BindLAN = true
+	cfg.LANDiscovery = true
+	sup := newIdleSupervisor(t, cfg)
+
+	tmp := t.TempDir()
+	bundle := runtime.Bundle{Node: filepath.Join(tmp, "node"), ServerMain: filepath.Join(tmp, "main.js")}
+	for _, f := range []string{bundle.Node, bundle.ServerMain} {
+		if err := os.WriteFile(f, []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envOf := func() map[string]string {
+		cmd, err := sup.buildNodeCommand(cfg, bundle, "postgres://127.0.0.1:1/squirmy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, kv := range cmd.Env {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				out[k] = v
+			}
+		}
+		return out
+	}
+
+	env := envOf()
+	if env["HOST"] != "127.0.0.1" || env["SQUIRMY_LAN_DISCOVERY"] != "false" {
+		t.Fatalf("before setup: HOST=%q discovery=%q; want loopback and no discovery", env["HOST"], env["SQUIRMY_LAN_DISCOVERY"])
+	}
+	if err := os.WriteFile(sup.setupMarkerPath(), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env = envOf()
+	if env["HOST"] != "0.0.0.0" || env["SQUIRMY_LAN_DISCOVERY"] != "true" {
+		t.Fatalf("after setup: HOST=%q discovery=%q; want the network and discovery", env["HOST"], env["SQUIRMY_LAN_DISCOVERY"])
+	}
+}
+
+func TestOnlyOneRestoreAtATime(t *testing.T) {
+	sup := newIdleSupervisor(t, config.DefaultConfig())
+	if err := sup.BeginRestore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.BeginRestore(); !errors.Is(err, ErrRestoreInProgress) {
+		t.Fatalf("second BeginRestore = %v, want ErrRestoreInProgress", err)
+	}
+	sup.EndRestore()
+	if err := sup.BeginRestore(); err != nil {
+		t.Fatalf("BeginRestore after EndRestore = %v", err)
+	}
+	sup.EndRestore()
 }

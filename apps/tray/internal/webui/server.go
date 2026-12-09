@@ -713,6 +713,17 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		writeMethodNotAllowed(w)
 		return
 	}
+	if err := s.sup.BeginRestore(); err != nil {
+		writeJSONError(w, http.StatusConflict, "restore_in_progress", err.Error())
+		return
+	}
+	started := false
+	defer func() {
+		if !started {
+			s.sup.EndRestore()
+		}
+	}()
+
 	var src io.Reader
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
@@ -736,6 +747,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "restore_failed", err.Error())
 		return
 	}
+	started = true
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"metadata": meta,
@@ -744,7 +756,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		s.sup.Logs().Append("tray", "starting backup restore")
-		if err := backup.ApplyStagedRestore(context.Background(), stageDir, s.sup.BackupOptions()); err != nil {
+		if err := s.sup.RunRestore(context.Background(), stageDir); err != nil {
 			s.sup.Logs().Append("tray", fmt.Sprintf("backup restore failed: %v", err))
 		} else {
 			s.sup.Logs().Append("tray", "backup restore completed successfully")

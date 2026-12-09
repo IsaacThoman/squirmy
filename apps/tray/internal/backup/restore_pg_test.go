@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +77,44 @@ func TestRestoreReplacesDatabaseAtomically(t *testing.T) {
 	}
 	if got := run(dsn, "SELECT string_agg(body, ',') FROM public.notes"); got != "before" {
 		t.Fatalf("a failed restore changed the database: notes = %q", got)
+	}
+
+	// A restore whose files cannot be written leaves the database alone too: the key
+	// and artwork are staged before the database is touched.
+	if goruntime.GOOS == "windows" || os.Geteuid() == 0 {
+		return
+	}
+	run(dsn, "INSERT INTO public.notes VALUES ('current')")
+	stage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "secret.key"), []byte("archived-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(dumpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "db.dump"), src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "secret.key"), []byte("current-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(data, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(data, 0o700) })
+	err = ApplyStagedRestore(ctx, stage, Options{ServerDataDir: data, PGRestorePath: pgRestore, DatabaseURL: dsn})
+	if err == nil {
+		t.Fatal("restore into an unwritable data folder succeeded")
+	}
+	if got := run(dsn, "SELECT string_agg(body, ',' ORDER BY body) FROM public.notes"); got != "before,current" {
+		t.Fatalf("a restore that could not write its files changed the database: notes = %q", got)
+	}
+	if key, _ := os.ReadFile(filepath.Join(data, "secret.key")); string(key) != "current-key" {
+		t.Fatalf("secret.key = %q, want the current key", key)
 	}
 }

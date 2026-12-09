@@ -123,6 +123,8 @@ type Supervisor struct {
 	diskCachedAt   time.Time
 	controlURL     string
 	controlToken   string
+	restoring      bool
+	setupWatchGen  uint64
 }
 
 // New constructs a Supervisor and prepares its log store, Postgres manager, and relay identity.
@@ -408,7 +410,18 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 	s.logs.Append("tray", fmt.Sprintf("Squirmy is running at http://localhost:%d", cfg.ServerPort))
 
 	// Check setup status in background so UI knows whether first-admin setup is pending.
-	go s.refreshSetupStatus(cfg.ServerPort)
+	// Until the first admin exists the server listens on loopback only (see lanAllowed),
+	// so the status is polled until setup finishes and the server is then reopened to the
+	// network.
+	if s.lanAllowed() {
+		go s.refreshSetupStatus(cfg.ServerPort)
+	} else {
+		s.mu.Lock()
+		s.setupWatchGen++
+		gen := s.setupWatchGen
+		s.mu.Unlock()
+		go s.watchSetup(cfg.ServerPort, gen)
+	}
 
 	if cfg.Relay.Enabled && cfg.Relay.Slug != "" {
 		if err := s.startRelayLocked(cfg); err != nil {
@@ -423,14 +436,6 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	return s.stopLocked(ctx, true)
-}
-
-// StopServerOnly stops the relay and Node server while keeping embedded Postgres running
-// (used during backup restore so pg_restore can connect).
-func (s *Supervisor) StopServerOnly(ctx context.Context) error {
-	s.opMu.Lock()
-	defer s.opMu.Unlock()
-	return s.stopLocked(ctx, false)
 }
 
 func (s *Supervisor) stopLocked(ctx context.Context, stopPG bool) error {
@@ -552,8 +557,12 @@ func (s *Supervisor) buildNodeCommand(cfg config.Config, bundle runtime.Bundle, 
 	cmd := exec.Command(bundle.Node, bundle.ServerMain)
 	cmd.Dir = filepath.Dir(bundle.ServerMain)
 
+	// A fresh install has no admin yet, and whoever finishes setup first becomes the
+	// admin. Keeping the server off the network until then means that is someone at
+	// this computer.
+	lanOK := s.lanAllowed()
 	host := "127.0.0.1"
-	if cfg.BindLAN {
+	if cfg.BindLAN && lanOK {
 		host = "0.0.0.0"
 	}
 
@@ -565,7 +574,7 @@ func (s *Supervisor) buildNodeCommand(cfg config.Config, bundle runtime.Bundle, 
 	env = setEnv(env, "PORT", strconv.Itoa(cfg.ServerPort))
 	env = setEnv(env, "DATABASE_URL", dsn)
 	env = setEnv(env, "SQUIRMY_DATA_DIR", s.paths.ServerData)
-	env = setEnv(env, "SQUIRMY_LAN_DISCOVERY", strconv.FormatBool(cfg.LANDiscovery))
+	env = setEnv(env, "SQUIRMY_LAN_DISCOVERY", strconv.FormatBool(cfg.LANDiscovery && lanOK))
 	env = setEnv(env, "LOG_LEVEL", cfg.LogLevel)
 
 	if bundle.WebDist != "" {
@@ -741,30 +750,71 @@ func (s *Supervisor) watchServerExit(ctx context.Context, p *proc.Process) {
 	}
 }
 
-func (s *Supervisor) refreshSetupStatus(port int) {
+// refreshSetupStatus asks the server whether first-admin setup is pending. ok is false
+// when the server could not be asked.
+func (s *Supervisor) refreshSetupStatus(port int) (needed, ok bool) {
 	url := fmt.Sprintf("http://127.0.0.1:%d/api/v1/setup/status", port)
 	resp, err := s.httpClient.Get(url)
 	if err != nil {
-		return
+		return false, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return
+		return false, false
 	}
 	var payload struct {
 		SetupRequired bool `json:"setupRequired"`
 		NeedsSetup    bool `json:"needsSetup"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return
+		return false, false
 	}
-	needed := payload.SetupRequired || payload.NeedsSetup
+	needed = payload.SetupRequired || payload.NeedsSetup
 	s.mu.Lock()
 	if s.setupRequired != needed {
 		s.setupRequired = needed
 		s.broadcastLocked()
 	}
 	s.mu.Unlock()
+	return needed, true
+}
+
+func (s *Supervisor) setupMarkerPath() string {
+	return filepath.Join(s.paths.DataDir, "setup-complete")
+}
+
+// lanAllowed reports whether first-admin setup has been seen to finish on this install.
+func (s *Supervisor) lanAllowed() bool {
+	_, err := os.Stat(s.setupMarkerPath())
+	return err == nil
+}
+
+// watchSetup polls the setup status until the first admin exists, records that, and
+// restarts the server so it binds to the network if the owner asked for that. It stops
+// when a newer start replaces it or the server is stopped.
+func (s *Supervisor) watchSetup(port int, gen uint64) {
+	for {
+		needed, ok := s.refreshSetupStatus(port)
+		s.mu.Lock()
+		current := s.setupWatchGen == gen && s.wantRunning
+		cfg := s.cfg
+		s.mu.Unlock()
+		if !current {
+			return
+		}
+		if ok && !needed {
+			if err := config.WriteFileAtomic(s.setupMarkerPath(), []byte("1\n"), 0o600); err != nil {
+				s.logs.Append("tray", fmt.Sprintf("could not record finished setup: %v", err))
+				return
+			}
+			if cfg.BindLAN || cfg.LANDiscovery {
+				s.logs.Append("tray", "setup finished; restarting so Squirmy is reachable on your network")
+				go func() { _ = s.Restart(context.Background()) }()
+			}
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 // startRelayLocked creates and starts the outbound relay client.
@@ -1029,9 +1079,47 @@ func (s *Supervisor) BackupOptions() backup.Options {
 		PGDumpPath:    bundle.PGDump,
 		PGRestorePath: bundle.PGRestore,
 		DatabaseURL:   dsn,
-		StopServer:    s.StopServerOnly,
-		StartServer:   s.Start,
 	}
+}
+
+// ErrRestoreInProgress is returned when a restore is asked for while another is running.
+var ErrRestoreInProgress = errors.New("a backup restore is already running; wait for it to finish")
+
+// BeginRestore reserves the single restore slot. Follow it with RunRestore, or with
+// EndRestore if the restore does not go ahead.
+func (s *Supervisor) BeginRestore() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.restoring {
+		return ErrRestoreInProgress
+	}
+	s.restoring = true
+	return nil
+}
+
+// EndRestore releases the slot BeginRestore reserved.
+func (s *Supervisor) EndRestore() {
+	s.mu.Lock()
+	s.restoring = false
+	s.mu.Unlock()
+}
+
+// RunRestore applies a staged archive and releases the restore slot. It holds the
+// lifecycle lock from stopping the server until it is running again, so a start,
+// restart, config change or update waits for the restore instead of running inside it.
+func (s *Supervisor) RunRestore(ctx context.Context, stageDir string) error {
+	defer s.EndRestore()
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	opts := s.BackupOptions()
+	opts.StopServer = func(ctx context.Context) error { return s.stopLocked(ctx, false) }
+	opts.StartServer = s.startLocked
+	err := backup.ApplyStagedRestore(ctx, stageDir, opts)
+	if errors.Is(err, backup.ErrLeftStopped) {
+		s.setState(StateError, err.Error())
+	}
+	return err
 }
 
 // CheckUpdates queries and verifies the signed update manifest.

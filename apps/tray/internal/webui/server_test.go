@@ -437,7 +437,24 @@ func TestPatchConfigPartialUpdateAndAsyncRestart(t *testing.T) {
 		t.Fatal("expected async restart to run after 150ms delay")
 	}
 
-	// POST /api/restore rejects invalid archive synchronously with 400.
+	// A restore while another is running is refused with 409.
+	if err := sup.BeginRestore(); err != nil {
+		t.Fatal(err)
+	}
+	req, _ = http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/restore", strings.NewReader("not-a-gzip"))
+	req.Header.Set("X-Tray-Token", srv.Token())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST concurrent /api/restore: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("concurrent /api/restore = %d, want 409", resp.StatusCode)
+	}
+	sup.EndRestore()
+
+	// POST /api/restore rejects invalid archive synchronously with 400, and frees the
+	// restore slot so the valid archive below is accepted.
 	req, _ = http.NewRequest(http.MethodPost, srv.BaseURL()+"/api/restore", strings.NewReader("not-a-gzip"))
 	req.Header.Set("X-Tray-Token", srv.Token())
 	resp, err = http.DefaultClient.Do(req)

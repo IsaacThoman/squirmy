@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -14,9 +15,9 @@ import (
 	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/proc"
 )
 
@@ -66,13 +67,11 @@ func Create(ctx context.Context, opts Options) (Entry, Metadata, error) {
 		return Entry{}, Metadata{}, fmt.Errorf("create backups dir: %w", err)
 	}
 
-	name := fmt.Sprintf("squirmy-backup-%s.tar.gz", time.Now().UTC().Format("20060102-150405"))
-	destPath := filepath.Join(opts.BackupsDir, name)
-	tmpPath := destPath + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(opts.BackupsDir, ".squirmy-backup-*.tmp")
 	if err != nil {
 		return Entry{}, Metadata{}, fmt.Errorf("create temp backup file: %w", err)
 	}
+	tmpPath := f.Name()
 
 	meta, writeErr := WriteArchive(ctx, f, opts)
 	closeErr := f.Close()
@@ -84,7 +83,8 @@ func Create(ctx context.Context, opts Options) (Entry, Metadata, error) {
 		_ = os.Remove(tmpPath)
 		return Entry{}, Metadata{}, closeErr
 	}
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	name, destPath, err := claimBackupName(opts.BackupsDir, tmpPath, time.Now().UTC())
+	if err != nil {
 		_ = os.Remove(tmpPath)
 		return Entry{}, Metadata{}, err
 	}
@@ -99,6 +99,35 @@ func Create(ctx context.Context, opts Options) (Entry, Metadata, error) {
 		Size:      st.Size(),
 		CreatedAt: meta.CreatedAt,
 	}, meta, nil
+}
+
+// nameMu makes picking a free backup name and renaming onto it one step. Only one tray
+// runs per data folder, so a lock within the process is enough.
+var nameMu sync.Mutex
+
+// claimBackupName moves tmpPath to squirmy-backup-<timestamp>.tar.gz, adding -2, -3 and
+// so on when a backup from the same second already has that name.
+func claimBackupName(dir, tmpPath string, now time.Time) (string, string, error) {
+	nameMu.Lock()
+	defer nameMu.Unlock()
+	base := "squirmy-backup-" + now.Format("20060102-150405")
+	for i := 1; i < 1000; i++ {
+		name := base + ".tar.gz"
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d.tar.gz", base, i)
+		}
+		dest := filepath.Join(dir, name)
+		if _, err := os.Lstat(dest); err == nil {
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", "", err
+		}
+		if err := os.Rename(tmpPath, dest); err != nil {
+			return "", "", err
+		}
+		return name, dest, nil
+	}
+	return "", "", errors.New("too many backups with the same timestamp")
 }
 
 // WriteArchive streams a backup .tar.gz archive into w.
@@ -241,8 +270,18 @@ func StageRestore(r io.Reader) (string, Metadata, error) {
 	return tmpDir, meta, nil
 }
 
+// ErrLeftStopped marks a restore whose database was replaced but whose files could not
+// be switched over. The server is left stopped rather than started on a database that
+// does not match its key and artwork.
+var ErrLeftStopped = errors.New("squirmy was left stopped")
+
 // ApplyStagedRestore stops the server, restores the database, secret.key, and assets from
 // stageDir, restarts the server, and cleans up stageDir.
+//
+// The key and artwork are copied into a folder beside the live ones and checked before the
+// database is touched, and the old ones are only moved aside once the database restore has
+// committed. A failure before that point leaves everything as it was and starts the server
+// again on it.
 func ApplyStagedRestore(ctx context.Context, stageDir string, opts Options) error {
 	defer os.RemoveAll(stageDir)
 
@@ -252,40 +291,9 @@ func ApplyStagedRestore(ctx context.Context, stageDir string, opts Options) erro
 		}
 	}
 
-	var restoreErr error
-	dumpPath := filepath.Join(stageDir, "db.dump")
-	if _, err := os.Stat(dumpPath); err == nil {
-		if opts.RestoreDB != nil {
-			restoreErr = opts.RestoreDB(ctx, dumpPath)
-		} else if opts.DatabaseURL != "" {
-			if opts.PGRestorePath == "" {
-				restoreErr = errors.New("pg_restore binary not found")
-			} else {
-				restoreErr = runPGRestore(ctx, opts.PGRestorePath, opts.DatabaseURL, dumpPath)
-			}
-		}
-	}
-
-	if restoreErr == nil && opts.ServerDataDir != "" {
-		if err := os.MkdirAll(opts.ServerDataDir, 0o700); err != nil {
-			restoreErr = err
-		}
-	}
-
-	if restoreErr == nil && opts.ServerDataDir != "" {
-		secretSrc := filepath.Join(stageDir, "secret.key")
-		if data, err := os.ReadFile(secretSrc); err == nil {
-			restoreErr = config.WriteFileAtomic(filepath.Join(opts.ServerDataDir, "secret.key"), data, 0o600)
-		}
-	}
-
-	if restoreErr == nil && opts.ServerDataDir != "" {
-		assetsSrc := filepath.Join(stageDir, "assets")
-		if st, err := os.Stat(assetsSrc); err == nil && st.IsDir() {
-			assetsDst := filepath.Join(opts.ServerDataDir, "assets")
-			_ = os.RemoveAll(assetsDst)
-			restoreErr = copyDir(assetsSrc, assetsDst)
-		}
+	restoreErr := applyStaged(ctx, stageDir, opts)
+	if errors.Is(restoreErr, ErrLeftStopped) {
+		return restoreErr
 	}
 
 	if opts.StartServer != nil {
@@ -295,6 +303,120 @@ func ApplyStagedRestore(ctx context.Context, stageDir string, opts Options) erro
 	}
 
 	return restoreErr
+}
+
+// restoredFiles are the parts of the data folder a backup replaces.
+var restoredFiles = []string{"secret.key", "assets"}
+
+func applyStaged(ctx context.Context, stageDir string, opts Options) error {
+	// Stage the files on the data folder's own filesystem so the switch is a rename.
+	var next, prev string
+	if opts.ServerDataDir != "" {
+		if err := os.MkdirAll(opts.ServerDataDir, 0o700); err != nil {
+			return err
+		}
+		work, err := os.MkdirTemp(opts.ServerDataDir, ".restore-")
+		if err != nil {
+			return fmt.Errorf("prepare restored files: %w", err)
+		}
+		defer os.RemoveAll(work)
+		next = filepath.Join(work, "next")
+		prev = filepath.Join(work, "previous")
+		if err := stageFiles(stageDir, next); err != nil {
+			return fmt.Errorf("prepare restored files: %w", err)
+		}
+	}
+
+	dumpPath := filepath.Join(stageDir, "db.dump")
+	if _, err := os.Stat(dumpPath); err == nil {
+		var dbErr error
+		if opts.RestoreDB != nil {
+			dbErr = opts.RestoreDB(ctx, dumpPath)
+		} else if opts.DatabaseURL != "" {
+			if opts.PGRestorePath == "" {
+				dbErr = errors.New("pg_restore binary not found")
+			} else {
+				dbErr = runPGRestore(ctx, opts.PGRestorePath, opts.DatabaseURL, dumpPath)
+			}
+		}
+		if dbErr != nil {
+			return dbErr
+		}
+	}
+
+	if next == "" {
+		return nil
+	}
+	if err := switchFiles(opts.ServerDataDir, next, prev); err != nil {
+		// Keep both generations where the owner can find them.
+		kept := filepath.Join(opts.ServerDataDir, fmt.Sprintf("restore-failed-%s", time.Now().UTC().Format("20060102-150405")))
+		_ = os.Rename(filepath.Dir(next), kept)
+		return fmt.Errorf("the database was restored but its key and artwork could not be put in place (%v); %w; the restored and previous files are in %s", err, ErrLeftStopped, kept)
+	}
+	return nil
+}
+
+// stageFiles copies the archive's secret.key and assets into dir and checks the copies.
+func stageFiles(stageDir, dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if data, err := os.ReadFile(filepath.Join(stageDir, "secret.key")); err == nil {
+		dst := filepath.Join(dir, "secret.key")
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return err
+		}
+		written, err := os.ReadFile(dst)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(written, data) {
+			return errors.New("secret.key did not read back as written")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if st, err := os.Stat(filepath.Join(stageDir, "assets")); err == nil && st.IsDir() {
+		if err := copyDir(filepath.Join(stageDir, "assets"), filepath.Join(dir, "assets")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// switchFiles moves each live file the archive replaces into prev and the staged one into
+// place. On failure it puts back what it already moved.
+func switchFiles(dataDir, next, prev string) error {
+	if err := os.MkdirAll(prev, 0o700); err != nil {
+		return err
+	}
+	type move struct{ from, to string }
+	var done []move
+	undo := func() {
+		for i := len(done) - 1; i >= 0; i-- {
+			_ = os.Rename(done[i].to, done[i].from)
+		}
+	}
+	for _, name := range restoredFiles {
+		staged := filepath.Join(next, name)
+		if _, err := os.Lstat(staged); err != nil {
+			continue // not in the archive: keep the current one
+		}
+		live := filepath.Join(dataDir, name)
+		if _, err := os.Lstat(live); err == nil {
+			if err := os.Rename(live, filepath.Join(prev, name)); err != nil {
+				undo()
+				return err
+			}
+			done = append(done, move{live, filepath.Join(prev, name)})
+		}
+		if err := os.Rename(staged, live); err != nil {
+			undo()
+			return err
+		}
+		done = append(done, move{staged, live})
+	}
+	return nil
 }
 
 // Restore extracts a validated backup archive, stops the server, restores the database,
