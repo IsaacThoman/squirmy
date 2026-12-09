@@ -107,12 +107,12 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
           <Text>Explicit Content</Text>
         </Toggle>
       </Section>
-      <Section title="Privacy" footer={<Footer>Others on this server see what you’re playing, here and in Subsonic apps.</Footer>}>
+      <Section title="Privacy" footer={<Footer>Others on this server see what you’re playing, here and in other music apps connected to it.</Footer>}>
         <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={toggle}>
           <Text>Listening Activity</Text>
         </Toggle>
         <Toggle isOn={settings.shareNowPlaying ?? false} onIsOnChange={screen.setShareNowPlaying} modifiers={toggle}>
-          <Text>Now Playing in Subsonic Apps</Text>
+          <Text>Now Playing in Other Apps</Text>
         </Toggle>
         {screen.errors.privacy && <ServiceError message={screen.errors.privacy} />}
       </Section>

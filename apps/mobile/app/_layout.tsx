@@ -105,12 +105,14 @@ function Routes() {
   const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
   // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a full-height sheet.
   const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
-  // The mix editor still draws its own sheet header and background on iOS.
-  const mixSheet = Platform.OS === 'android' ? pageOptions : { ...legacySheet, sheetAllowedDetents: [0.92] };
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
   }, [restoring]);
+  // iPhone and iPad: alerts, confirmations and text fields take the accent, not system blue.
+  useEffect(() => {
+    if (Platform.OS === 'ios' && !Platform.isTV) (require('../modules/menus') as typeof import('../modules/menus')).setWindowTint(colors.accent);
+  }, [colors.accent]);
 
   if (restoring) return null;
   return <>
@@ -140,7 +142,8 @@ function Routes() {
         {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}
         <Stack.Screen name="name-playlist" options={composeSheetHost} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
-        <Stack.Screen name="custom-mix" options={mixSheet} />
+        {/* A long form, so the page sheet; a swipe down with changes still asks first (usePreventRemove). */}
+        <Stack.Screen name="custom-mix" options={tall} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />

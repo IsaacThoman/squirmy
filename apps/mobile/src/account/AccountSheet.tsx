@@ -9,7 +9,7 @@ import { plainButton } from '../native/Controls';
 import { SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
 import { useColors } from '../theme';
-import { displayAddress, serverVersion } from './address';
+import { displayAddress, serverHost, serverVersion, shownServerVersion } from './address';
 import { unsavedSignIn } from './AccountProvider';
 import { AccountPagesSheet } from './AccountPages';
 import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
@@ -43,7 +43,7 @@ export function AccountSheet() {
             <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1)]}>{server.name}</Text>
             {/* On one line, shrunk then shortened in the middle: wrapped, SwiftUI hyphenates a host name. */}
             <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1), minimumScaleFactor(0.7),
-              truncationMode('middle')]}>{displayAddress(server.url)}</Text>
+              truncationMode('middle')]}>{Platform.isTV ? displayAddress(server.url) : serverHost(server.url)}</Text>
           </VStack>
           <Spacer minLength={0} />
         </HStack>
@@ -66,7 +66,7 @@ export function AccountSheet() {
       </Section>
       <Section><SignOutRow prompt={sheet.signOutPrompt()} /></Section>
       {!Platform.isTV && <ListeningNow />}
-      <SheetNote mark>{`${appLine()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
+      <SheetNote mark>{`${appLine()}\nServer ${(Platform.isTV ? serverVersion : shownServerVersion)(server.version).toLowerCase()}`}</SheetNote>
     </SheetPage>
   </AccountPagesSheet>;
 }

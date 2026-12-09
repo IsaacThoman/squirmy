@@ -59,7 +59,11 @@ enum ListMenus {
                           children: elements(children, select: select))
         if #available(iOS 15.0, *), let subtitle = entry.subtitle { menu.subtitle = subtitle }
         if let label = entry.label { menu.accessibilityLabel = label }
-        if #available(iOS 16.0, *), entry.row == true { menu.preferredElementSize = entry.compact == true ? .small : .medium }
+        // A row of symbols, except at the accessibility text sizes: there every entry is a row with
+        // its name, as symbols alone say nothing and the menu scrolls anyway.
+        if #available(iOS 16.0, *), entry.row == true, !UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory {
+          menu.preferredElementSize = entry.compact == true ? .small : .medium
+        }
         return menu
       }
       let action = UIAction(title: entry.title, image: image,

@@ -7,7 +7,9 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { MIX_SOURCE_KINDS, sourcePercentages, type MixTemplateId } from '@squirmy/client-core';
 import { CUSTOM_MIX_NAME_MAX_LENGTH, type MixDetail, type MixSource } from '@squirmy/contracts';
-import { useState, type ComponentProps } from 'react';
+import { usePreventRemove } from 'expo-router/react-navigation';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { showAlert } from '../dialog';
 import { useGenres } from '../data/queries';
 import { Symbol, TrackCover, hitShape, plainButton } from '../native/Controls';
 import { SheetLink, SheetPage, SheetStack, useSheetNavigation } from '../SheetStack';
@@ -41,7 +43,25 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
   // Each pick starts the editor's fields over with its name.
   const [round, setRound] = useState(0);
   const [picked, setPicked] = useState(!fromStart);
-  const editor = useCustomMixEditor({ mix, template, onSaved, preview: picked, titleNames: true });
+  // Back on the starting points, the changes are left behind: picking one starts over, and closing loses nothing.
+  const [atStart, setAtStart] = useState(fromStart);
+  // Once saved, the sheet closes without asking (`allowClose`, set below).
+  const allowClose = useRef<() => void>(() => undefined);
+  const editor = useCustomMixEditor({
+    mix, template, preview: picked, titleNames: true,
+    onSaved: (made, created) => {
+      allowClose.current();
+      onSaved(made, created);
+    },
+  });
+  // A swipe down or ✕ with changes made asks first, as Apple's editors do: Discard Changes or keep
+  // editing. The system holds the sheet up while it asks (react-native-screens' preventNativeDismiss).
+  allowClose.current = usePreventRemove(editor.changed && !atStart, ({ repeat }) => {
+    showAlert('Discard Changes?', undefined, [
+      { text: 'Discard Changes', style: 'destructive', onPress: repeat },
+      { text: 'Keep Editing', style: 'cancel' },
+    ], { sheet: true });
+  });
   const save = <SheetAction title={mix ? 'Save' : 'Create'} confirms disabled={editor.saving || Boolean(editor.blocker)} onPress={() => void editor.save()} />;
   // Pushed from the starting points it has the system back button; opened on its own, the close button.
   const edit = <SheetPage key={round} title={mix ? 'Edit Mix' : 'New Mix'} onClose={fromStart ? undefined : onClose}>
@@ -52,7 +72,7 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
     : page === 'more' ? <SheetPage title="More Options">{save}<MorePage editor={editor} /></SheetPage> : null);
   return <SheetStack pages={pages}>
     {fromStart ? <SheetPage title="New Mix" onClose={onClose}>
-      <StartPage onPick={id => {
+      <StartPage onShown={setAtStart} onPick={id => {
         editor.applyTemplate(id);
         setRound(count => count + 1);
         setPicked(true);
@@ -62,9 +82,11 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
 }
 
 /** The starting points, as a plain list: a symbol, the name and one line each, From Scratch on its own at the end. */
-function StartPage({ onPick }: { onPick: (id: MixTemplateId) => void }) {
+function StartPage({ onPick, onShown }: { onPick: (id: MixTemplateId) => void; onShown: (shown: boolean) => void }) {
   const colors = useColors();
-  const { push } = useSheetNavigation();
+  const { path, push } = useSheetNavigation();
+  const shown = path.length === 0;
+  useEffect(() => onShown(shown), [onShown, shown]);
   const pick = (id: MixTemplateId) => {
     onPick(id);
     push('edit');

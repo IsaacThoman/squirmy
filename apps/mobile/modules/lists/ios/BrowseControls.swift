@@ -317,7 +317,7 @@ struct SearchFieldView: ExpoSwiftUI.View {
 
 // MARK: Genre grid
 
-/** A genre's card: one of its covers filling the card, on the cover's own colour, and its name. */
+/** A genre's card: one of its covers, and its name on a band of the cover's colour. */
 struct GenreCardRecord: Record, Identifiable {
   @Field var id: String = ""
   @Field var title: String = ""
@@ -366,28 +366,27 @@ struct GenreGridView: ExpoSwiftUI.View {
   private func card(_ item: GenreCardRecord) -> some View {
     let width = CGFloat(item.width)
     let radius = CGFloat(props.radius)
-    // As Apple Music's categories: the artwork is the card, its name in bold white at the bottom
-    // edge, over a short shade that keeps it legible on any cover. At least a 16:10 card, taller
-    // when a large text size wraps the name.
+    // The art on top and, under it, a band of the art's own colour (`artTone`) reserved for the
+    // name, in bold white: the name never sits on the picture, so it reads on any cover, pale
+    // or busy, and nothing of the picture's own lettering runs into it. A large text size
+    // wraps the name and the band grows; the art keeps its height.
     return SwiftUI.Button(action: { props.onPress(["id": item.id]) }) {
-      Text(item.title)
-        .font(.system(.headline, design: .default).weight(.bold))
-        .foregroundStyle(.white)
-        .multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(EdgeInsets(top: 24, leading: 12, bottom: 10, trailing: 12))
-        .frame(width: width, alignment: .leading)
-        .background(alignment: .bottom) {
-          LinearGradient(colors: [.black.opacity(0), .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
-        }
-        .frame(minHeight: (width * 10 / 16).rounded(), alignment: .bottom)
-        .background {
-          GenreCover(cover: item.cover, radius: 0, surface: UIColor(item.color), quiet: UIColor(props.quietColor))
-        }
-        .background(item.color)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .opacity(item.dim ? 0.5 : 1)
-        .hitShape()
+      VStack(spacing: 0) {
+        GenreCover(cover: item.cover, radius: 0, surface: UIColor(item.color), quiet: UIColor(props.quietColor))
+          .frame(width: width, height: (width * 0.42).rounded())
+          .clipped()
+        Text(item.title)
+          .font(.system(.headline, design: .default).weight(.bold))
+          .foregroundStyle(.white)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(EdgeInsets(top: 10, leading: 12, bottom: 11, trailing: 12))
+          .frame(width: width, alignment: .leading)
+      }
+      .background(item.color)
+      .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+      .opacity(item.dim ? 0.5 : 1)
+      .hitShape()
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Browse \(item.title)")

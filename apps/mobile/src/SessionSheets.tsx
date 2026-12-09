@@ -444,7 +444,7 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
   const rows = (items: readonly PlaylistSummary[]) => items.map(playlist => (
     <SheetRow key={playlist.id} title={playlist.name} icon="music.note.list" busy={adding === playlist.id}
       // iOS: the playlist's cover, as the Library shows it, where Android has the symbol.
-      cover={ios ? { node: <CollectionCover item={{ artworks: playlist.artworks, special: 'playlist' }} size={playlistCover} radius={radii.rowCover} />, size: playlistCover } : undefined}
+      cover={ios ? { node: <CollectionCover item={{ artworks: playlist.artworks, special: 'playlist', title: playlist.name }} size={playlistCover} radius={radii.rowCover} />, size: playlistCover } : undefined}
       selected={ios ? chosen.includes(playlist.id) : undefined}
       subtitle={plural(playlist.trackCount, 'song')} onPress={() => ios ? choose(playlist) : add(playlist)} />
   ));

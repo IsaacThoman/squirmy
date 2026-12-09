@@ -9,7 +9,7 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
-import { Keyboard, KeyboardAvoidingView, PlatformColor, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, PlatformColor, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { BrandMark } from '../BrandMark';
 import { isAccessibilitySize } from '../fontScale';
 import { Symbol } from '../native/Controls';
@@ -180,7 +180,7 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
         {/* On one line, shrunk to fit: wrapped, SwiftUI hyphenates it ("death-grips.org"), which misnames the host. */}
         <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), lineLimit(1), minimumScaleFactor(0.5),
           truncationMode('middle')]}>{displayAddress(server.url)}</Text>
-        <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted)]}>{serverVersion(server.version)}</Text>
+        {Platform.isTV && <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted)]}>{serverVersion(server.version)}</Text>}
       </VStack>
       <Button label="Change Server" onPress={onChange} modifiers={[tint(colors.accent)]} />
     </Section>;
@@ -193,7 +193,8 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
         <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), lineLimit(1), truncationMode('middle')]}>
           {displayAddress(server.url)}
         </Text>
-        <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), lineLimit(1)]}>{serverVersion(server.version)}</Text>
+        {/* The TV says which version it found; a phone signing in needs only the server's name and address. */}
+        {Platform.isTV && <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), lineLimit(1)]}>{serverVersion(server.version)}</Text>}
       </VStack>
       <Spacer minLength={8} />
       <Button label="Change" onPress={onChange} modifiers={[buttonStyle('borderless'), tint(colors.accent), accessibilityLabel('Change server')]} />
