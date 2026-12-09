@@ -8,7 +8,8 @@ import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
-import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
+import { ActionMenu } from '../native/ActionMenu';
+import { rowMenuEntries } from '../native/menuEntries';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
   BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
@@ -122,11 +123,6 @@ function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; si
   </RNHostView>;
 }
 
-/** A collection's actions as `ActionMenu` entries; titles name them, as they are unique in a menu. */
-function menuEntries(actions: readonly RowAction[]): MenuEntry[] {
-  return actions.map(action => ({ id: action.title, title: action.title, icon: action.icon, destructive: action.destructive }));
-}
-
 function runAction(actions: readonly RowAction[], title: string) {
   actions.find(action => action.title === title)?.onPress();
 }
@@ -171,7 +167,7 @@ function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
 function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?: boolean; dim?: boolean; lines: number }) {
   const colors = useColors();
   const text = <Text modifiers={[footnote, foregroundStyle(dim ? colors.fadedCredit : colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
-  return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.accent} />{text}</HStack> : text;
+  return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.muted} />{text}</HStack> : text;
 }
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
@@ -190,7 +186,7 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
   </Button>;
   // A long press shows what can be done with it, as on a song row, rather than opening it.
   return actions?.length
-    ? <ActionMenu trigger="longPress" entries={menuEntries(actions)} onSelect={title => runAction(actions, title)} anchor={button} />
+    ? <ActionMenu trigger="longPress" entries={rowMenuEntries(actions)} onSelect={title => runAction(actions, title)} anchor={button} />
     : button;
 }
 
@@ -202,7 +198,7 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
 
 function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useColors();
-  const menu = actions?.length ? menuEntries(actions) : null;
+  const menu = actions?.length ? rowMenuEntries(actions) : null;
   const select = (title: string) => actions && runAction(actions, title);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned }))]} onPress={() => { onSelect?.(); onPress?.(); }}>
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>

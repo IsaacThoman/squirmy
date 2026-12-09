@@ -10,13 +10,20 @@ public final class MenusModule: Module {
   }
 }
 
-/** One entry of a menu: a button, or a submenu when it has `children`. */
+/**
+ * One entry of a menu: a button, a submenu when it has `children`, or with `inline` a section
+ * of the menu (its entries set apart by dividers). `checked` marks a submenu's current choice.
+ */
 struct MenuEntry: Decodable {
   let id: String
   let title: String
   let icon: String?
   let destructive: Bool?
+  let checked: Bool?
   let children: [MenuEntry]?
+  let inline: Bool?
+  /** With `inline`: its entries in a row across the menu, as a `ControlGroup` draws them. */
+  let row: Bool?
 }
 
 final class ActionMenuProps: UIBaseViewProps {
@@ -53,10 +60,12 @@ struct ActionMenuView: ExpoSwiftUI.View {
     if let first = children.first {
       let view: any View = first.childView
       let anchor = props.tapOnly ? AnyView(AnyView(view).buttonStyle(TapOnlyButtonStyle())) : AnyView(view)
+      // In the order given wherever the menu opens: SwiftUI otherwise turns a menu that opens
+      // upwards upside down, so Block came first (`docs/ios-design.md`, Menus).
       if props.trigger == "longPress" {
-        anchor.contextMenu { content(children) }
+        anchor.contextMenu { content(children) }.menuOrder(.fixed)
       } else if #available(iOS 14.0, tvOS 17.0, *) {
-        SwiftUI.Menu { content(children) } label: { anchor }
+        SwiftUI.Menu { content(children) } label: { anchor }.menuOrder(.fixed)
       } else {
         anchor
       }
@@ -104,11 +113,32 @@ struct MenuEntries: View {
   var body: some View {
     let entries = self.entries ?? json.flatMap { try? JSONDecoder().decode([MenuEntry].self, from: Data($0.utf8)) } ?? []
     ForEach(entries, id: \.id) { entry in
-      if let children = entry.children {
+      if let children = entry.children, entry.inline == true {
+        if entry.row == true, #available(iOS 16.4, tvOS 17.0, *) {
+          Section { ControlGroup { MenuEntries(entries: children, select: select) }.controlGroupStyle(.compactMenu) }
+        } else if entry.title.isEmpty {
+          Section { MenuEntries(entries: children, select: select) }
+        } else {
+          Section(entry.title) { MenuEntries(entries: children, select: select) }
+        }
+      } else if let children = entry.children {
         submenu(entry, children)
+      } else if entry.checked == true {
+        checked(entry)
       } else {
         button(entry)
       }
+    }
+  }
+
+  /** The current choice of a submenu: a toggle that is on, as a picker in a menu draws its checkmark. */
+  @ViewBuilder
+  private func checked(_ entry: MenuEntry) -> some View {
+    let on = Binding(get: { true }, set: { _ in select(entry.id) })
+    if let icon = entry.icon {
+      Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
+    } else {
+      Toggle(entry.title, isOn: on)
     }
   }
 
