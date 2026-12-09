@@ -49,6 +49,8 @@ export type RowAction = {
   title: string; icon: string; onPress: () => void; destructive?: boolean; quick?: boolean;
   /** What a collection page offers beside its menu too, as a button under its header (Android: a custom mix's Edit mix). */
   featured?: boolean;
+  /** iOS: a submenu of these in place of `onPress` (Share's link lifetimes, `useShareChoices`). */
+  children?: readonly RowAction[];
 };
 /**
  * A collection that opens `href` when pressed. On iOS the page zooms out of its cover. `dim`

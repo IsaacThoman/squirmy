@@ -137,15 +137,14 @@ final class CoverImageView: UIView {
 
 /**
  * A collection's cover, as `CollectionCover` draws it (`src/library/shared.tsx`): its artwork; a
- * playlist's first four covers as a mosaic; a built-in list's gradient with two rings and its
- * symbol; or the placeholder. A station's carries its mark in the corner. Grayed covers fade.
+ * playlist's first four covers as a mosaic; Liked Songs' flat tone (a one-colour gradient) and
+ * its symbol; or the placeholder. A station's carries its mark in the corner. Grayed covers fade.
  */
 final class CollectionCoverView: UIView {
   private let single = CoverImageView()
   private var tiles: [CoverImageView] = []
-  /** A built-in list's gradient, clipped to its corners; its rings are drawn above it rather than in it, so it clips nothing but itself. */
+  /** A built-in list's fill, clipped to its corners. */
   private let gradient = CAGradientLayer()
-  private let rings = [CALayer(), CALayer()]
   private let symbolView = UIImageView()
   private let mark = UIView()
   private let markIcon = UIImageView()
@@ -171,11 +170,6 @@ final class CollectionCoverView: UIView {
     gradient.endPoint = CGPoint(x: 0.95, y: 0.95)
     gradient.masksToBounds = true
     layer.addSublayer(gradient)
-    for ring in rings {
-      ring.borderColor = UIColor(hex: "#FFF8FF50").cgColor
-      ring.borderWidth = 1 / UIScreen.main.scale
-      layer.addSublayer(ring)
-    }
     symbolView.contentMode = .scaleAspectFit
     addSubview(symbolView)
     mark.backgroundColor = UIColor(white: 0, alpha: 0.6)
@@ -226,7 +220,6 @@ final class CollectionCoverView: UIView {
       }
     }
     gradient.isHidden = !isGradient
-    rings.forEach { $0.isHidden = !isGradient }
     symbolView.isHidden = !isGradient
     if isGradient {
       CATransaction.begin()
@@ -259,10 +252,6 @@ final class CollectionCoverView: UIView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     gradient.frame = bounds
-    for (ring, scale) in zip(rings, [0.75, 0.57] as [CGFloat]) {
-      ring.frame = centredSquare(bounds.width * scale, in: bounds)
-      ring.cornerRadius = ring.frame.width / 2
-    }
     CATransaction.commit()
     symbolView.frame = centredSquare(max(18, bounds.width * 0.28), in: bounds)
     mark.frame = CGRect(x: 8, y: 8, width: 27, height: 27)

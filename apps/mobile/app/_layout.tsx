@@ -137,7 +137,8 @@ function Routes() {
         <Stack.Screen name="settings" options={tall} />
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
-        <Stack.Screen name="name-playlist" options={trackSheet} />
+        {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}
+        <Stack.Screen name="name-playlist" options={composeSheetHost} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
         <Stack.Screen name="custom-mix" options={mixSheet} />
         <Stack.Screen name="delete-account" options={tall} />
@@ -186,10 +187,11 @@ const iosSheetOptions = {
 
 /**
  * Account, Settings and the other long forms: the system's page sheet, full height on iPhone
- * and a centred form on iPad, as Apple's account and settings sheets are.
+ * and centred on iPad, as Apple's account and settings sheets are. Not react-native-screens'
+ * form sheet on iPad: it leaves its content its own height, so a form's end drew past the sheet.
  */
 const iosFullSheetOptions = {
-  presentation: Platform.OS === 'ios' && Platform.isPad ? 'formSheet' as const : 'modal' as const,
+  presentation: 'modal' as const,
   contentStyle: { backgroundColor: 'transparent' },
 };
 

@@ -101,6 +101,8 @@ describe('nowPlayingMenuSections', () => {
       ['play', ['Add to Queue', 'Similar Songs', 'Share'], true],
       ['destructive', ['Block'], false],
     ]);
+    // Share keeps its row as a submenu of how long the link works.
+    expect(sections[2]!.items.at(-1)!.children!.length).toBeGreaterThan(1);
     const block = sections.at(-1)!.items[0]!;
     expect(block).toMatchObject({ destructive: true, icon: 'nosign' });
     expect(block.children!.map(child => child.key)).toEqual(['blockTrack', 'blockArtist']);

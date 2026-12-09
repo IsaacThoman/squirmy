@@ -29,7 +29,7 @@ import { useWatchSnapshot } from '../watch/store';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
-  dolbyAtmosOptions, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityNote, dolbyAtmosOptions, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityOptions, scrobbleDetail, scrobbleFooter, targetNote, targetOptions, useSettingsScreen,
 } from './settings';
 
@@ -65,11 +65,10 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
 
   return <SheetPage title="Settings" onClose={onClose}>
     {settings ? <>
-      <Section title="Playback" footer={<Footer>{`Automatic plays Dolby Atmos where this ${device} supports it.`}</Footer>}>
+      {/* Each footer sits under the one setting it explains, so a setting with one is last in its section or alone. */}
+      <Section title="Playback">
         <SheetLink page="settings/normalization" title="Volume Normalization"
           value={normalizationOptions.find(option => option.value === settings.normalization)?.label} />
-        <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions}
-          onChange={dolbyAtmos => update({ dolbyAtmos })} />
         {/* The device's own, so they change at once and need no account settings. */}
         {equalizerAvailable && <SheetLink page="settings/equalizer" title="Equalizer"
           value={equalizerOptions.find(option => option.value === equalizer.preset)?.label} />}
@@ -78,21 +77,27 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
         {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
         <SheetPickerRow label="Queue Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
       </Section>
+      <Section footer={<Footer>{`When set to Automatic, albums play in Dolby Atmos where this ${device} supports it.`}</Footer>}>
+        <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions}
+          onChange={dolbyAtmos => update({ dolbyAtmos })} />
+      </Section>
       <Section title="Streaming Quality" footer={<Footer>Original plays each file as it is; High and Data Saver use less data.</Footer>}>
         <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
         <SheetPickerRow label="Cellular" value={settings.qualityCellular} options={qualityOptions}
           onChange={qualityCellular => update({ qualityCellular })} />
+      </Section>
+      <Section footer={<Footer>{adaptiveQualityNote}</Footer>}>
         <Toggle isOn={settings.adaptiveQuality} onIsOnChange={adaptiveQuality => update({ adaptiveQuality })} modifiers={toggle}>
           <Text>Adaptive Quality</Text>
         </Toggle>
         {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
       </Section>
       <Section title="Library" footer={<Footer>All Server Music adds every album on this server, not only what you heart and upload.</Footer>}>
-        <Toggle isOn={settings.libraryIncludesServerMusic} onIsOnChange={screen.setLibraryIncludesServerMusic} modifiers={toggle}>
-          <Text>All Server Music</Text>
-        </Toggle>
         <Toggle isOn={settings.showRatings ?? false} onIsOnChange={screen.setShowRatings} modifiers={toggle}>
           <Text>Star Ratings</Text>
+        </Toggle>
+        <Toggle isOn={settings.libraryIncludesServerMusic} onIsOnChange={screen.setLibraryIncludesServerMusic} modifiers={toggle}>
+          <Text>All Server Music</Text>
         </Toggle>
         {screen.errors.library && <ServiceError message={screen.errors.library} />}
       </Section>

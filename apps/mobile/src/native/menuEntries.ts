@@ -1,3 +1,4 @@
+import { shareExpiryChoices, sheetChoice } from '../library/shareChoices';
 import { trackActionKey, type TrackAction, type TrackActionId } from '../library/trackActionList';
 
 /**
@@ -91,11 +92,25 @@ export const trackGroups: Record<TrackActionId, MenuGroup> = {
 /**
  * How iOS names a song's actions, title case as the system's menus are (`menuTitle`), with one
  * symbol each: Block song and Block artist no longer share ⊘, nor Rating and the wantlist ☆.
+ * The library entry is Apple Music's ＋ and ⊖ (Add to Library) rather than a second heart: the
+ * heart is the row's and Now Playing's button, and a heart in the menu too read as another action.
  */
 export const trackSymbols: Partial<Record<TrackActionId, string>> = {
+  like: 'plus', unlike: 'minus.circle',
   blockArtist: 'person.slash', unblockArtist: 'person', unblockTrack: 'checkmark.circle',
   want: 'bookmark', unwant: 'bookmark.slash',
 };
+
+/**
+ * iOS's Share as a submenu of how long the link works (For 1 Day … Until I Revoke It): the
+ * choice is made in the menu, and the system's share sheet follows with the link, where an alert
+ * used to ask first. Each choice is the share action with its `expiresIn`.
+ */
+export function withShareChoices(actions: readonly TrackAction[]): TrackAction[] {
+  return actions.map(action => (action.id === 'share' && !action.children
+    ? { ...action, children: shareExpiryChoices.map(choice => ({ id: 'share' as const, title: sheetChoice(choice), icon: '', expiresIn: choice.expiresIn })) }
+    : action));
+}
 
 /**
  * A track's actions as `ActionMenu` entries in sections (`menuSections`), each named by its
@@ -105,22 +120,25 @@ export const trackSymbols: Partial<Record<TrackActionId, string>> = {
 export function trackMenuEntries(actions: readonly TrackAction[]): MenuEntry[] {
   // Share goes with what keeps the song, not in a section of its own: one divider less, so the
   // menu fits. Only here; the player's menus (`playerMenu.ts`) keep `trackGroups` as they are.
-  return menuSections(blockSubmenu(actions.map(trackEntry)), entry => (entry.action === 'share' ? 'library' : trackGroups[entry.action]))
+  return menuSections(blockSubmenu(withShareChoices(actions).map(trackEntry)), entry => (entry.action === 'share' ? 'library' : trackGroups[entry.action]))
     .map(compactLibrary).map(plain);
 }
 
 /**
  * What keeps a song (Save, Download, Add to Playlist, Share) as a row of symbols under the row of
  * what plays, as Apple's menus put a few common actions: a song's menu then fits on an iPhone
- * without scrolling, which a list of every entry did not. A submenu among them (Rating) or a failure keeps the list.
+ * without scrolling, which a list of every entry did not. Share's link choices open from its
+ * symbol; any other submenu among them (Rating) or a failure keeps the list.
  */
 function compactLibrary(section: MenuEntry): MenuEntry {
   const items = section.children;
   // A failure says what went wrong in words ("Couldn’t save to library. Try again"), which a symbol alone would hide.
   if (section.id !== 'section:library' || !items || items.length < 3 || items.length > 4
-    || !items.every(item => item.icon && !item.children && item.icon !== 'exclamationmark.circle')) return section;
+    || !items.every(item => item.icon && (!item.children || item.icon === shareSymbol) && item.icon !== failureSymbol)) return section;
   return { ...section, row: true, compact: true };
 }
+
+const failureSymbol = 'exclamationmark.circle';
 
 const blockActions = new Set<TrackActionId>(['blockTrack', 'blockArtist', 'unblockTrack', 'unblockArtist']);
 
@@ -141,11 +159,15 @@ function blockSubmenu(entries: readonly TrackEntry[]): TrackEntry[] {
   return entries.flatMap((entry): TrackEntry[] => (entry === blocks[0] ? [menu] : blocks.includes(entry) ? [] : [entry]));
 }
 
+const shareSymbol = 'square.and.arrow.up';
+
 function trackEntry(action: TrackAction): MenuEntry & { action: TrackActionId } {
-  const rate = action.id === 'rate';
+  // A rating's stars and a link's lifetimes are choices of their submenu, without a symbol each.
+  const bare = action.id === 'rate' || action.expiresIn !== undefined;
   return {
     action: action.id, id: trackActionKey(action), title: menuTitle(action.title),
-    ...rate ? {} : { icon: trackSymbols[action.id] ?? action.icon },
+    // A failure keeps its ⚠︎ (`compactLibrary`).
+    ...bare ? {} : { icon: action.icon === failureSymbol ? action.icon : trackSymbols[action.id] ?? action.icon },
     ...action.destructive || action.id === 'blockTrack' || action.id === 'blockArtist' ? { destructive: true } : {},
     ...action.checked ? { checked: true } : {},
     ...action.children ? { children: action.children.map(child => plain(trackEntry(child))) } : {},
@@ -154,12 +176,12 @@ function trackEntry(action: TrackAction): MenuEntry & { action: TrackActionId } 
 
 /** Runs the action of an `ActionMenu` entry made by `trackMenuEntries`. */
 export function runTrackEntry(actions: readonly TrackAction[], id: string, onRun: (action: TrackAction) => void) {
-  const action = findEntry(actions, id, trackActionKey);
+  const action = findEntry(withShareChoices(actions), id, trackActionKey);
   if (action) onRun(action);
 }
 
-/** A collection's action (`RowAction`), as far as its menu is concerned. */
-type RowEntry = { title: string; icon?: string; destructive?: boolean };
+/** A collection's action (`RowAction`), as far as its menu is concerned; `children` make it a submenu (Share's link choices). */
+type RowEntry = { title: string; icon?: string; destructive?: boolean; children?: readonly RowEntry[] };
 
 /** Where a collection's action goes, by its symbol: the actions share one vocabulary of symbols. */
 const rowGroups: Record<string, MenuGroup> = {
@@ -174,8 +196,11 @@ const rowGroups: Record<string, MenuGroup> = {
   'nosign': 'destructive', 'trash': 'destructive', 'minus.circle': 'destructive',
 };
 
-/** The symbols iOS swaps in for a collection's actions, so related entries don't repeat one (the wantlist's ☆). */
-const rowSymbols: Record<string, string> = { 'star': 'bookmark', 'star.slash': 'bookmark.slash' };
+/**
+ * The symbols iOS swaps in for a collection's actions, so related entries don't repeat one (the
+ * wantlist's ☆), and the library entry is not the like heart (`trackSymbols`).
+ */
+const rowSymbols: Record<string, string> = { 'star': 'bookmark', 'star.slash': 'bookmark.slash', 'heart': 'plus', 'heart.slash': 'minus.circle' };
 
 /**
  * A collection's actions (an album, playlist, artist or mix: its page's ⋯, its tile's and its
@@ -183,11 +208,22 @@ const rowSymbols: Record<string, string> = { 'star': 'bookmark', 'star.slash': '
  * a menu; the title shown is the title-case one. Block artist is red, as a song's is.
  */
 export function rowMenuEntries(actions: readonly RowEntry[]): MenuEntry[] {
-  return menuSections(actions.map(action => ({
-    group: (action.icon && rowGroups[action.icon]) || 'goTo', id: action.title, title: menuTitle(action.title),
+  return menuSections(actions.map(action => ({ ...rowEntry(action), group: (action.icon && rowGroups[action.icon]) || 'goTo' })),
+    entry => entry.group).map(plain);
+}
+
+function rowEntry(action: RowEntry): MenuEntry {
+  return {
+    id: action.title, title: menuTitle(action.title),
     ...action.icon ? { icon: rowSymbols[action.icon] ?? action.icon } : {},
     ...action.destructive || action.title.startsWith('Block ') ? { destructive: true } : {},
-  })), entry => entry.group).map(plain);
+    ...action.children ? { children: action.children.map(rowEntry) } : {},
+  };
+}
+
+/** The action of a `rowMenuEntries` entry, named by its title, in a submenu too. */
+export function findRowAction<T extends { title: string; children?: readonly T[] }>(actions: readonly T[], id: string): T | undefined {
+  return findEntry(actions, id, action => action.title);
 }
 
 /**

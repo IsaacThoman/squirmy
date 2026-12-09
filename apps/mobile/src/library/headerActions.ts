@@ -50,6 +50,8 @@ export function overflowMenu(menu: readonly RowAction[], moved: readonly AlbumNa
     title: movedTitle(button),
     icon: button.role === 'reorder' ? 'arrow.up.arrow.down' : button.role === 'share' ? 'square.and.arrow.up' : 'square.stack',
     onPress: button.choices ? () => openChoices(button) : button.onPress ?? noop,
+    // iOS's Share, a submenu of how long its link works.
+    ...button.role === 'share' && button.menu ? { children: button.menu } : {},
   }));
   const end = menu.findIndex(action => action.destructive);
   const at = end < 0 ? menu.length : end;

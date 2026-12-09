@@ -41,7 +41,7 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
   // Each pick starts the editor's fields over with its name.
   const [round, setRound] = useState(0);
   const [picked, setPicked] = useState(!fromStart);
-  const editor = useCustomMixEditor({ mix, template, onSaved, preview: picked });
+  const editor = useCustomMixEditor({ mix, template, onSaved, preview: picked, titleNames: true });
   const save = <SheetAction title={mix ? 'Save' : 'Create'} confirms disabled={editor.saving || Boolean(editor.blocker)} onPress={() => void editor.save()} />;
   // Pushed from the starting points it has the system back button; opened on its own, the close button.
   const edit = <SheetPage key={round} title={mix ? 'Edit Mix' : 'New Mix'} onClose={fromStart ? undefined : onClose}>

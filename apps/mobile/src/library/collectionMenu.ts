@@ -1,7 +1,7 @@
 import { albumPresentation, type Viewer } from '@squirmy/client-core';
 import { LIKED_SONGS_ID, type LibraryPinKind } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
-import { albumActions } from './albumActions';
+import { albumActions, playActions } from './albumActions';
 import { mixActions, type MixMenuRunners } from './mixActions';
 import type { RowAction } from './BrowseControls';
 import type { Collection } from './shared';
@@ -17,6 +17,17 @@ export type CollectionRunners = {
   pin: (item: Collection, pinned: boolean) => void;
   /** A mix's tile plays it and offers its own entries (`mixActions`); without these it only opens. */
   mix?: { play: (item: Collection, shuffle: boolean) => void; actions: (item: Collection) => MixMenuRunners };
+  /**
+   * iOS: a tile's menu is its page's ⋯, never a lone Open (a tap opens it already). `play` and
+   * `enqueue` load and play the songs of any collection (a playlist, Liked Songs, Recently
+   * Played, an artist's top songs, a mix); `share` is the tile's Share entry, or null where it has
+   * none (Liked Songs, a mix, offline).
+   */
+  full?: {
+    play: (item: Collection, shuffle: boolean) => void;
+    enqueue: (item: Collection, placement: 'next' | 'last') => void;
+    share: (item: Collection) => RowAction | null;
+  };
 };
 
 /** An album tile on an artist's page: its menu goes to the album's other artists only. */
@@ -36,9 +47,11 @@ export function pinTarget(item: Collection): [LibraryPinKind, string] | null {
 
 /**
  * The menu of a tile: an album has its page's menu (`albumActions`) but for saving, as its
- * row in Search does; anything else opens. Saving and downloading stay on the pages, which
- * show their state. In the Library, where it is known whether an item is
- * pinned, Pin or Unpin ends the menu. Offline only what opens a page is offered.
+ * row in Search does; anything else opens (Android, the TV). On iOS (`full`) every kind has its
+ * page's: Play, Shuffle, Play Next, Add to Queue, then Similar Songs and Share where it has
+ * them, and a mix its own entries. Saving and downloading stay on the pages, which show their
+ * state. In the Library, where it is known whether an item is pinned, Pin or Unpin ends the
+ * menu. Offline only what opens a page is offered, which on iOS is no menu at all.
  */
 export function collectionActions(item: Collection, context: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
   const actions = ownActions(item, context, run);
@@ -49,7 +62,9 @@ export function collectionActions(item: Collection, context: { offline: boolean;
     : { title: 'Pin to top', icon: 'pin', onPress: () => run.pin(item, true) }];
 }
 
-function ownActions(item: Collection, { offline, viewer }: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
+function ownActions(item: Collection, context: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
+  if (run.full) return fullActions(item, context, run, run.full);
+  const { offline, viewer } = context;
   const open = { title: 'Open', icon: 'music.note.list', onPress: () => run.open(item.href) };
   if (item.kind === 'album') {
     const { similarSongsHref } = item;
@@ -77,4 +92,30 @@ function ownActions(item: Collection, { offline, viewer }: { offline: boolean; v
     return [open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];
   }
   return [open];
+}
+
+/** iOS: a tile's menu as its page's ⋯ (`CollectionRunners.full`). */
+function fullActions(item: Collection, { offline, viewer }: { offline: boolean; viewer: Viewer | null | undefined },
+  run: CollectionRunners, full: NonNullable<CollectionRunners['full']>): RowAction[] {
+  if (offline) return [];
+  const share = full.share(item);
+  const plays = (shuffle: boolean) => full.play(item, shuffle);
+  const queues = (placement: 'next' | 'last') => full.enqueue(item, placement);
+  if (item.kind === 'album') {
+    const { similarSongsHref } = item;
+    const plays = !item.dim && albumPresentation({ availability: item.availability ?? 'full', artists: item.artists }, viewer) === 'normal';
+    const artists = item.artists ?? [];
+    return [...albumActions({ plays, offline, artists, named: item.otherArtists }, {
+      play: shuffle => run.playAlbum(item.key, shuffle),
+      enqueue: placement => run.enqueueAlbum(item, placement),
+      openSimilar: similarSongsHref ? () => run.open(similarSongsHref) : undefined,
+      addToPlaylist: () => run.addAlbumToPlaylist(item.key),
+      goToArtist: index => run.open(artists[index]!.href),
+    }), ...share ? [share] : []];
+  }
+  if (item.dim) return [];
+  const similar: RowAction[] = item.kind === 'artist' && item.similarSongsHref
+    ? [{ title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }] : [];
+  const own = item.kind === 'mix' && run.mix ? mixActions(item, { offline, titleCase: true }, run.mix.actions(item)) : [];
+  return [...playActions(true, { play: plays, enqueue: queues }), ...similar, ...share ? [share] : [], ...own];
 }

@@ -2,9 +2,9 @@ import {
   Button, HStack, Menu, ProgressView, RNHostView, Section, Slider, Spacer, Text, TextField, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityHint, accessibilityLabel, buttonStyle, disabled as disabledModifier, font, foregroundStyle, frame, lineLimit,
+  accessibilityAddTraits, accessibilityHint, accessibilityLabel, autocorrectionDisabled, buttonStyle, disabled as disabledModifier, font, foregroundStyle, frame, lineLimit,
   listRowBackground, listRowInsets, menuIndicator, minimumScaleFactor, multilineTextAlignment, onSubmit as onSubmitModifier,
-  submitLabel, tint, truncationMode,
+  keyboardType, submitLabel, textInputAutocapitalization, tint, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { useContext, useEffect, useRef, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
@@ -38,9 +38,11 @@ export function SheetFrame({ title, onClose, children }: SheetFrameProps) {
   return <SheetStack><SheetPage title={title} onClose={onClose}>{children}</SheetPage></SheetStack>;
 }
 
-/** A section of rows; `title` is its header, in the title case of iOS list headers. */
-export function SheetRows({ title, children }: SheetRowsProps) {
-  return <Section title={title && titleCase(title)}>{children}</Section>;
+/** A section of rows; `title` is its header, in the title case of iOS list headers, `footer` the sentence under it. */
+export function SheetRows({ title, footer, children }: SheetRowsProps) {
+  const colors = useColors();
+  return <Section title={title && titleCase(title)}
+    footer={footer ? <Text modifiers={[foregroundStyle(colors.muted)]}>{footer}</Text> : undefined}>{children}</Section>;
 }
 
 /** Rows that scroll inside a sheet: the form scrolls already, so they are a section of it. */
@@ -48,14 +50,15 @@ export function SheetScroll({ children }: SheetScrollProps) {
   return <Section>{children}</Section>;
 }
 
-export function SheetRow({ title, subtitle, hint, icon, selected, destructive, busy, onPress }: SheetRowProps) {
+export function SheetRow({ title, subtitle, hint, icon, cover, selected, destructive, busy, onPress }: SheetRowProps) {
   const colors = useColors();
   return <Button onPress={onPress} modifiers={[
     plainButton, accessibilityLabel(subtitle ? `${title}, ${subtitle}` : title),
     ...(hint ? [accessibilityHint(hint)] : []),
     ...(selected ? [accessibilityAddTraits(['isSelected'])] : []),
   ]}>
-    <SheetRowLabel title={title} subtitle={subtitle} icon={icon} destructive={destructive}
+    <SheetRowLabel title={title} subtitle={subtitle} icon={cover ? undefined : icon} destructive={destructive}
+      cover={cover && <RNHostView matchContents><View style={{ width: cover.size, height: cover.size }}>{cover.node}</View></RNHostView>}
       trailing={busy ? <ProgressView /> : selected ? <Symbol name="checkmark" size={16} color={colors.accent} /> : null} />
   </Button>;
 }
@@ -196,11 +199,12 @@ export function SheetSystemVolume({ label }: { label: string }) {
 }
 
 /** A text field in a section of its own, with its label as the placeholder. */
-export function SheetField({ label, value, onChange, onSubmit, autoFocus, maxLength }: SheetFieldProps) {
+export function SheetField({ label, value, onChange, onSubmit, autoFocus, maxLength, url }: SheetFieldProps) {
   const text = useNativeState(value);
   return <Section>
     <TextField text={text} onTextChange={onChange} placeholder={label} autoFocus={autoFocus} maxLength={maxLength}
-      modifiers={[accessibilityLabel(label), submitLabel('done'), onSubmitModifier(onSubmit)]} />
+      modifiers={[accessibilityLabel(label), submitLabel('done'), onSubmitModifier(onSubmit),
+        ...url ? [keyboardType('url'), textInputAutocapitalization('never'), autocorrectionDisabled()] : []]} />
   </Section>;
 }
 
