@@ -1,7 +1,10 @@
-import { createContext, createElement, useContext, type ReactNode } from 'react';
-import { Platform, useColorScheme } from 'react-native';
+import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react';
+import { AccessibilityInfo, Platform, useColorScheme } from 'react-native';
 import { artworkText } from '@squirmy/client-core';
 import { fadedArtOpacity, fadedText } from './faded';
+
+/** The iPhone and iPad app, not the TV's: only it follows the accent rule and Increase Contrast below. */
+const phone = Platform.OS === 'ios' && !Platform.isTV;
 
 const base = {
   dark: {
@@ -11,9 +14,11 @@ const base = {
     text: '#F5F2FF',
     muted: '#A9A2B4',
     quiet: '#938B9F',
-    accent: '#CBC1FF',
+    // A purple white text reads on (3.6:1, enough for a button's bold label), and 5.9:1 on black
+    // as a link or a switch: the pale lavender with dark text read as a disabled button.
+    accent: phone ? '#8B74F2' : '#CBC1FF',
     danger: '#FF8F87',
-    onAccent: '#19142B',
+    onAccent: phone ? '#FFFFFF' : '#19142B',
     stroke: '#FFFFFF22',
     // The unfilled part of a slider: at least 3:1 against Now Playing's backdrop and the sheets, so the control shows before any of it is filled.
     sliderTrack: '#7A7484',
@@ -75,6 +80,79 @@ export type PaletteKey = 'dark' | 'light' | 'darkArtwork' | 'lightArtwork';
 export type Palettes = Record<PaletteKey, Palette>;
 
 /**
+ * The palettes under Increase Contrast (iOS's Darker System Colors): secondary text and the
+ * text of gray songs close to the primary, separators and fills about twice as strong, and the
+ * accent a step further from the background. Over a cover the backdrop is held darker (or
+ * lighter) instead (`backdropImage`), and its text is full white (or black).
+ */
+const contrast = {
+  dark: {
+    muted: '#D2CCDC', quiet: '#C3BCCE', stroke: '#FFFFFF52', sliderTrack: '#A39DAD', overlay: '#FFFFFF1F', chip: '#FFFFFF3D',
+    grabber: '#FFFFFFA6', accent: '#A291FF', selection: '#A291FF33', nowPlaying: '#D9D1FF', fadedTitle: '#FFFFFFB3', fadedCredit: '#FFFFFFA3',
+  },
+  light: {
+    muted: '#433C4F', quiet: '#4A4256', stroke: '#30213B4D', sliderTrack: '#5F5869', overlay: '#30213B1A', chip: '#30213B2E',
+    grabber: '#30213BA6', accent: '#46308A', selection: '#46308A26', nowPlaying: '#46308A', fadedTitle: '#000000A3', fadedCredit: '#00000099',
+  },
+  darkArtwork: { muted: '#FFFFFFE0', quiet: '#FFFFFFC2', stroke: '#FFFFFF4D', sliderTrack: '#FFFFFF80', chip: '#FFFFFF47', fadedTitle: '#FFFFFFB8', fadedCredit: '#FFFFFFB0' },
+  lightArtwork: { muted: '#000000D1', quiet: '#000000B3', stroke: '#00000038', sliderTrack: '#00000070', chip: '#00000033', fadedTitle: '#000000A8', fadedCredit: '#000000A3' },
+} satisfies Record<PaletteKey, Partial<Palette>>;
+
+/**
+ * Under Reduce Transparency, what floats over the page (the floating player and nav of older
+ * systems) is opaque. The system's own glass (the tab bar, the mini-player) handles it itself.
+ */
+const solid = { dark: { floating: '#282333' }, light: { floating: '#F8F6FB' } } as const;
+
+const variants = new Map<string, Palettes>();
+
+/** The palettes for the settings in effect: `palettes`, with Increase Contrast's and Reduce Transparency's changes. */
+export function palettesFor(high: boolean, opaque: boolean): Palettes {
+  if (!high && !opaque) return palettes;
+  const key = `${high}:${opaque}`;
+  let made = variants.get(key);
+  if (!made) {
+    const keys = Object.keys(palettes) as PaletteKey[];
+    made = Object.fromEntries(keys.map(name => [name, {
+      ...palettes[name],
+      ...high ? contrast[name] : {},
+      ...opaque ? solid[name.startsWith('dark') ? 'dark' : 'light'] : {},
+    }])) as Palettes;
+    variants.set(key, made);
+  }
+  return made;
+}
+
+type Accessibility = { contrast: boolean; reduceTransparency: boolean };
+let accessibility: Accessibility = { contrast: false, reduceTransparency: false };
+const accessibilityListeners = new Set<() => void>();
+
+function setAccessibility(next: Partial<Accessibility>) {
+  accessibility = { ...accessibility, ...next };
+  for (const listener of accessibilityListeners) listener();
+}
+
+if (phone) {
+  void AccessibilityInfo.isDarkerSystemColorsEnabled().then(on => setAccessibility({ contrast: on }), () => undefined);
+  void AccessibilityInfo.isReduceTransparencyEnabled().then(on => setAccessibility({ reduceTransparency: on }), () => undefined);
+  AccessibilityInfo.addEventListener('darkerSystemColorsChanged', on => setAccessibility({ contrast: on }));
+  AccessibilityInfo.addEventListener('reduceTransparencyChanged', on => setAccessibility({ reduceTransparency: on }));
+}
+
+function subscribeAccessibility(listener: () => void) {
+  accessibilityListeners.add(listener);
+  return () => { accessibilityListeners.delete(listener); };
+}
+
+/**
+ * Increase Contrast and Reduce Transparency, as iOS has them set (both off elsewhere). `useColors`
+ * already follows them; a native view that draws on its own (the lists' cells, a blur) reads them here.
+ */
+export function useAccessibilityLook(): Accessibility {
+  return useSyncExternalStore(subscribeAccessibility, () => accessibility);
+}
+
+/**
  * Android's Material palettes (`MaterialThemeProvider`, src/material): the wallpaper's scheme, or the
  * brand's, or a cover's, in the keys below. iOS never provides one and keeps the palettes above.
  */
@@ -104,7 +182,8 @@ function usePaletteKey(): PaletteKey {
 }
 
 export function useColors(): Palette {
-  return (useContext(PaletteOverride) ?? palettes)[usePaletteKey()];
+  const { contrast: high, reduceTransparency } = useAccessibilityLook();
+  return (useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency))[usePaletteKey()];
 }
 
 export function createThemedStyles<T>(create: (colors: Palette) => T) {
@@ -112,16 +191,18 @@ export function createThemedStyles<T>(create: (colors: Palette) => T) {
     light: create(from.light), dark: create(from.dark), lightArtwork: create(from.lightArtwork), darkArtwork: create(from.darkArtwork),
   });
   const styles = make(palettes);
-  // Android's palettes change with the wallpaper and over a cover; each set is styled once.
-  const overridden = new WeakMap<Palettes, Record<PaletteKey, T>>();
+  // Android's palettes change with the wallpaper and over a cover, and iOS's with Increase
+  // Contrast and Reduce Transparency; each set is styled once.
+  const styled = new WeakMap<Palettes, Record<PaletteKey, T>>([[palettes, styles]]);
   return function useStyles() {
     const override = useContext(PaletteOverride);
+    const { contrast: high, reduceTransparency } = useAccessibilityLook();
     const key = usePaletteKey();
-    if (!override) return styles[key];
-    let made = overridden.get(override);
+    const from = override ?? palettesFor(high, reduceTransparency);
+    let made = styled.get(from);
     if (!made) {
-      made = make(override);
-      overridden.set(override, made);
+      made = make(from);
+      styled.set(from, made);
     }
     return made[key];
   };

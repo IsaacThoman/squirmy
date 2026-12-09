@@ -1,6 +1,6 @@
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
-import { backdropImage, gradientThumbhash } from './backdrop';
+import { backdropImage, contrastBackdropColor, gradientThumbhash } from './backdrop';
 import { contrastRatio } from './faded';
 
 // The backdrop's colours and their contrast are client-core's (`backdrop.test.ts` there).
@@ -29,6 +29,23 @@ describe('backdropImage', () => {
 
   it('gives null for a hash that does not decode', () => {
     expect(backdropImage('', 'dark')).toBeNull();
+  });
+
+  it('holds the backdrop further from its text under Increase Contrast', () => {
+    const thumbhash = hash();
+    const plain = backdropImage(thumbhash, 'dark')!;
+    const held = backdropImage(thumbhash, 'dark', true)!;
+    expect(held).not.toBe(plain);
+    expect(contrastRatio('#FFFFFF', held.bottom)).toBeGreaterThan(contrastRatio('#FFFFFF', plain.bottom));
+    const light = backdropImage(thumbhash, 'light')!;
+    expect(contrastRatio('#000000', backdropImage(thumbhash, 'light', true)!.top)).toBeGreaterThan(contrastRatio('#000000', light.top));
+  });
+});
+
+describe('contrastBackdropColor', () => {
+  it('darkens a dark backdrop\'s colour and lightens a light one\'s', () => {
+    expect(contrastRatio('#FFFFFF', contrastBackdropColor('#3a2f5c', 'dark'))).toBeGreaterThan(contrastRatio('#FFFFFF', '#3a2f5c'));
+    expect(contrastRatio('#000000', contrastBackdropColor('#b9aee0', 'light'))).toBeGreaterThan(contrastRatio('#000000', '#b9aee0'));
   });
 });
 
