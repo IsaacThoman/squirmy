@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { Dimensions, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring, type SharedValue } from 'react-native-reanimated';
@@ -192,28 +192,21 @@ function RowButton({ icon, label, color, filled, selected, onPress }: {
 /**
  * A row that swipes sideways, Gmail's way: the row follows the finger over a coloured track
  * showing what letting go will do, which turns solid with a tick of haptics once past the
- * threshold; letting go there runs it and the row springs home. The track views and their
- * animated styles mount only while the row is actively swiping, keeping scrolled lists light.
+ * threshold; letting go there runs it and the row springs home. The track stays mounted so
+ * it can follow the row from the first frame, even while the JS thread is busy.
  */
 function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: Swipe | null; colors: M3Colors; children: React.ReactNode }) {
-  const [swiping, setSwiping] = useState(false);
   const x = useSharedValue(0);
   const armed = useSharedValue(0);
   const threshold = useSharedValue(Dimensions.get('window').width * swipeThreshold);
   const runStart = () => start?.run();
   const runEnd = () => end?.run();
-  const activateSwipe = () => {
-    threshold.set(Dimensions.get('window').width * swipeThreshold);
-    setSwiping(true);
-  };
-  const deactivateSwipe = () => setSwiping(false);
+  const measureThreshold = () => threshold.set(Dimensions.get('window').width * swipeThreshold);
   const pan = usePanGesture({
     activeOffsetX: [-14, 14],
     failOffsetY: [-10, 10],
-    // Mount the swipe track on touch-down for just this row so it is already present on the
-    // first horizontal frame (no flash), while all other rows in the list stay free of it.
     onBegin: () => {
-      scheduleOnRN(activateSwipe);
+      scheduleOnRN(measureThreshold);
     },
     onUpdate: event => {
       const next = event.translationX;
@@ -228,26 +221,20 @@ function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: 
       const fired = !event.canceled && Math.abs(x.value) > threshold.value;
       if (fired) scheduleOnRN(x.value > 0 ? runStart : runEnd);
       armed.value = 0;
-      x.value = withSpring(0, motion.spatial.default, finished => {
-        if (finished) scheduleOnRN(deactivateSwipe);
-      });
-    },
-    onFinalize: () => {
-      if (x.value === 0) scheduleOnRN(deactivateSwipe);
+      x.value = withSpring(0, motion.spatial.default);
     },
   });
   // The row is see-through over its page (a cover's colours); while it moves it is solid, over the track.
   const surface = colors.surfaceContainerLow;
   const moving = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }], backgroundColor: x.value === 0 ? 'transparent' : surface }));
   return <View style={styles.swipe}>
-    {swiping && <SwipeTracks start={start} end={end} x={x} threshold={threshold} colors={colors} />}
+    <SwipeTracks start={start} end={end} x={x} threshold={threshold} colors={colors} />
     <GestureDetector gesture={pan} touchAction="pan-y">
       <Animated.View style={moving}>{children}</Animated.View>
     </GestureDetector>
   </View>;
 }
 
-/** Mounted only while a row is swiped sideways, avoiding 8 animated views and 6 worklets per idle row. */
 function SwipeTracks({ start, end, x, threshold, colors }: {
   start: Swipe | null; end: Swipe | null; x: SharedValue<number>; threshold: SharedValue<number>; colors: M3Colors;
 }) {
