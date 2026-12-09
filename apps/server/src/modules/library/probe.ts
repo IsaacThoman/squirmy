@@ -7,6 +7,7 @@ import { libraryRoots, mediaFiles, type FileTags } from '../../database/schema.j
 import { enqueue } from '../../jobs/index.js'
 import { runFfprobe } from '../../lib/ffmpeg.js'
 import { pickEmbeddedPicture, storeEmbeddedPicture, type EmbeddedPicture } from '../artwork/index.js'
+import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import { groupKeyFor } from './grouping.js'
 import { reportProbeProgress } from './progress.js'
 import { fromFfprobe, normalizeTags, rawTags, readGains, technicalFromFormat, type Gains, type Technical } from './tags.js'
@@ -114,6 +115,7 @@ async function probe({ fileId }: ProbeJob, edit?: { tx: Transaction; rematch: bo
     probeError: null,
     updatedAt: new Date(),
   }).where(eq(mediaFiles.id, fileId))
+  if (!edit && !file.cached) invalidateLibraryMedianGain()
 
   for (const key of new Set([groupKey, file.groupKey])) {
     if (key) await enqueue('library.ingest', { rootId: file.rootId, groupKey: key }, { singletonKey: key, tx: edit?.tx })

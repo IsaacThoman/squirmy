@@ -9,6 +9,7 @@ import { enqueueMany } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate, publish } from '../../realtime/index.js'
+import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
 import { ANALYZE_PRIORITY, TAG_VERSION } from './probe.js'
 import { invalidateSoon, publishProbeProgress, warn } from './progress.js'
@@ -106,6 +107,7 @@ class ScanWriter {
         // never cache: whatever it holds, the server must not delete.
         ...(this.managed && entry.relPath.startsWith(`${FETCHED_FOLDER}/`) ? { source: FETCHED_SOURCE } : {}),
       }))).onConflictDoNothing({ target: [mediaFiles.rootId, mediaFiles.relPath] }).returning({ id: mediaFiles.id })
+      if (inserted.length > 0) invalidateLibraryMedianGain()
       this.stats.filesAdded += inserted.length
       probe.push(...inserted.map((row) => row.id))
     }
@@ -116,11 +118,13 @@ class ScanWriter {
           priming_frames = null, padding_frames = null, updated_at = now()
         from jsonb_to_recordset(${JSON.stringify(this.changed)}::jsonb) as v(id uuid, size bigint, mtime timestamptz)
         where f.id = v.id`)
+      invalidateLibraryMedianGain()
       this.stats.filesChanged += this.changed.length
       probe.push(...this.changed.map((row) => row.id))
     }
     if (this.returned.length > 0) {
       await db.update(mediaFiles).set({ missingSince: null, updatedAt: new Date() }).where(inArray(mediaFiles.id, this.returned))
+      invalidateLibraryMedianGain()
       this.filesReturned += this.returned.length
     }
     if (this.missing.length > 0) {
@@ -136,6 +140,7 @@ class ScanWriter {
         from jsonb_to_recordset(${JSON.stringify(gone)}::jsonb) as v(id uuid, "relPath" text)
         where f.id = v.id and f.rel_path = v."relPath" and f.missing_since is null
         returning f.id`)
+      if (marked.length > 0) invalidateLibraryMedianGain()
       this.stats.filesMissing += marked.length
     }
     await enqueueMany('library.probe', probe.map((fileId) => ({ data: { fileId }, singletonKey: fileId })))

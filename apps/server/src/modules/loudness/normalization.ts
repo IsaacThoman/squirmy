@@ -21,10 +21,10 @@ const gainFor = (lufs: number) => round(REFERENCE_LUFS - lufs)
 const linearPeak = (db: number) => round(10 ** (db / 20), 6)
 const round = (value: number, digits = 2) => Number(value.toFixed(digits))
 
-/** How long a cached library median gain stays fresh before recomputing. */
-const MEDIAN_CACHE_TTL_MS = 5 * 60_000
+/** Bounds staleness when a separate worker process changes the library. */
+const MEDIAN_CACHE_TTL_MS = 30_000
 
-type MedianCache = { key: string; value: number | null; expiresAt: number }
+type MedianCache = { key: string; value: number; expiresAt: number }
 let medianCache: MedianCache | null = null
 let medianPending: { key: string; promise: Promise<number | null> } | null = null
 let medianCacheInTests = false
@@ -61,7 +61,7 @@ async function libraryMedianGain(executor: Executor): Promise<number | null> {
   if (medianPending && medianPending.key === key) return medianPending.promise
   const promise = queryLibraryMedianGain(executor).then((value) => {
     if (medianPending?.promise === promise) {
-      medianCache = { key, value, expiresAt: Date.now() + MEDIAN_CACHE_TTL_MS }
+      medianCache = value === null ? null : { key, value, expiresAt: Date.now() + MEDIAN_CACHE_TTL_MS }
       medianPending = null
     }
     return value

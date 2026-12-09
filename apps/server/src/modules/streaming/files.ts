@@ -7,6 +7,7 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { fileMoves, libraryRoots, mediaFiles, organizeBatches } from '../../database/schema.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
+import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import type { MediaFile } from './profiles.js'
 
 /** A response ready to send: status, headers and a body (null for HEAD, 416 and similar). */
@@ -61,8 +62,10 @@ export async function libraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>): 
  * Only while its row still has the path that was tried: a row that moved on was not missing.
  */
 export async function markMissing(fileId: string, relPath: string) {
-  await db.update(mediaFiles).set({ missingSince: new Date(), updatedAt: new Date() })
+  const [marked] = await db.update(mediaFiles).set({ missingSince: new Date(), updatedAt: new Date() })
     .where(and(eq(mediaFiles.id, fileId), eq(mediaFiles.relPath, relPath), isNull(mediaFiles.missingSince)))
+    .returning({ cached: mediaFiles.cached })
+  if (marked && !marked.cached) invalidateLibraryMedianGain()
 }
 
 /**
