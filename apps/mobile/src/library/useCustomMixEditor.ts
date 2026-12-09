@@ -112,6 +112,8 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
       try {
         const request = toRequest(draft);
         const saved = mix ? await actions.update(mix.id, request) : await actions.create(request);
+        // Saved, nothing is lost by closing.
+        setChanged(false);
         onSaved(saved, !mix);
       } catch (error) {
         setFailure(loadFailure(error).description);

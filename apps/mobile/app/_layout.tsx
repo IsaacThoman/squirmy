@@ -105,8 +105,6 @@ function Routes() {
   const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
   // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a full-height sheet.
   const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
-  // The mix editor: a full-height system sheet on iOS (its form is long), the system's own bar inside.
-  const mixSheet = Platform.OS === 'android' ? pageOptions : { ...iosSheetOptions, sheetAllowedDetents: [1] };
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
@@ -144,7 +142,8 @@ function Routes() {
         {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}
         <Stack.Screen name="name-playlist" options={composeSheetHost} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
-        <Stack.Screen name="custom-mix" options={mixSheet} />
+        {/* A long form, so the page sheet; a swipe down with changes still asks first (usePreventRemove). */}
+        <Stack.Screen name="custom-mix" options={tall} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
