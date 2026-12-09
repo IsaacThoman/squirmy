@@ -491,3 +491,33 @@ func TestPatchConfigPartialUpdateAndAsyncRestart(t *testing.T) {
 		t.Fatal("expected async backup restore to run after 150ms delay")
 	}
 }
+
+func TestLogsRedactedAndRelayNeedsURL(t *testing.T) {
+	srv, sup := newTestServer(t)
+	do := func(method, path string, body io.Reader) *http.Response {
+		req, _ := http.NewRequest(method, srv.BaseURL()+path, body)
+		req.Header.Set("X-Tray-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		return resp
+	}
+
+	sup.Logs().Append("server", "connecting to postgres://squirmy:hunter2@127.0.0.1:5432/squirmy")
+	resp := do(http.MethodGet, "/api/logs?source=server", nil)
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), "hunter2") || !strings.Contains(string(raw), "[REDACTED]") {
+		t.Fatalf("GET /api/logs = %d %s, want the password redacted", resp.StatusCode, raw)
+	}
+
+	resp = do(http.MethodPost, "/api/relay/register", strings.NewReader(`{"slug":"my-tunes"}`))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("register without a relay URL = %d, want 400", resp.StatusCode)
+	}
+	if sup.Config().Relay.URL != "" || sup.Config().Relay.Enabled {
+		t.Fatalf("relay config changed without a relay URL: %+v", sup.Config().Relay)
+	}
+}

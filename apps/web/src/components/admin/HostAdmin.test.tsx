@@ -28,20 +28,20 @@ describe('ConnectAdmin', () => {
     api.admin.connect.mockResolvedValue({
       endpoints: [
         { kind: 'local', label: 'This computer', description: 'Local loopback', url: 'http://localhost:4000', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
-        { kind: 'public', label: 'Remote access', description: 'Reachable anywhere', url: 'https://studio.squirmy.app', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
+        { kind: 'public', label: 'Remote access', description: 'Reachable anywhere', url: 'https://studio.relay.example.com', qrSvg: 'data:image/svg+xml;base64,PHN2Zy8+' },
       ],
       bonjourEnabled: false,
       supervised: true,
       relayEnabled: true,
-      relayUrl: 'https://relay.squirmy.app',
+      relayUrl: 'https://relay.example.com',
       relaySlug: 'studio',
-      relayPublicUrl: 'https://studio.squirmy.app',
+      relayPublicUrl: 'https://studio.relay.example.com',
       relayFingerprint: 'SHA256:abc123fingerprint',
       relayStatus: {
         state: 'connected',
         slug: 'studio',
-        publicUrl: 'https://studio.squirmy.app',
-        relayUrl: 'https://relay.squirmy.app',
+        publicUrl: 'https://studio.relay.example.com',
+        relayUrl: 'https://relay.example.com',
         activeConns: 2,
         bytesIn: 2048,
         bytesOut: 4096,
@@ -52,9 +52,9 @@ describe('ConnectAdmin', () => {
 
     expect(await screen.findByText('Bonjour off')).toBeInTheDocument()
     expect(screen.getByText('Connected')).toBeInTheDocument()
-    expect(screen.getByDisplayValue('https://studio.squirmy.app')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('https://studio.relay.example.com')).toBeInTheDocument()
     expect(screen.getByText('SHA256:abc123fingerprint')).toBeInTheDocument()
-    expect(screen.getByText(/wildcard TLS/i)).toBeInTheDocument()
+    expect(screen.getByText(/can read everything that passes through it/i)).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: 'Reconnect now' }))
     expect(api.admin.hostRelayReconnect).toHaveBeenCalledTimes(1)
@@ -62,12 +62,20 @@ describe('ConnectAdmin', () => {
     await userEvent.click(screen.getByRole('switch', { name: 'Enable remote access' }))
     expect(api.admin.hostRelayToggle).toHaveBeenCalledWith({ enabled: false })
 
+    // There is no default relay: an empty address is refused before anything is sent.
+    const urlInput = screen.getByLabelText('Relay Server URL')
+    await userEvent.clear(urlInput)
+    await userEvent.click(screen.getByRole('button', { name: 'Claim & connect' }))
+    expect(await screen.findByText(/relay server you run or trust/)).toBeInTheDocument()
+    expect(api.admin.hostRelayRegister).not.toHaveBeenCalled()
+    await userEvent.type(urlInput, 'https://relay.example.com')
+
     const slugInput = screen.getByLabelText('Address Slug')
     await userEvent.clear(slugInput)
     await userEvent.type(slugInput, 'my-library')
     await userEvent.click(screen.getByRole('button', { name: 'Claim & connect' }))
     expect(api.admin.hostRelayRegister).toHaveBeenCalledWith({
-      relayUrl: 'https://relay.squirmy.app',
+      relayUrl: 'https://relay.example.com',
       slug: 'my-library',
       token: undefined,
     })
@@ -141,7 +149,7 @@ describe('HostAdmin', () => {
       localUrl: 'http://localhost:4000',
       lanUrls: ['http://192.168.1.42:4000'],
       relayEnabled: true,
-      relayStatus: { state: 'connected', publicUrl: 'https://studio.squirmy.app', activeConns: 1, bytesIn: 100, bytesOut: 200 },
+      relayStatus: { state: 'connected', publicUrl: 'https://studio.relay.example.com', activeConns: 1, bytesIn: 100, bytesOut: 200 },
       startAtLogin: true,
       preventSleep: true,
       diskUsage: { databaseBytes: 1024, assetsBytes: 2048, transcodesBytes: 4096, backupsBytes: 8192, totalBytes: 15360 },

@@ -570,6 +570,10 @@ func (s *Server) handleRelayRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
+	if strings.TrimSpace(req.RelayURL) == "" {
+		writeJSONError(w, http.StatusBadRequest, "relay_url_required", "Enter the address of a relay server you run or trust")
+		return
+	}
 	resp, needsRestart, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.Slug, req.Token)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, "relay_register_failed", err.Error())
@@ -796,9 +800,13 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 			limit = v
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": s.sup.Logs().List(source, limit),
-	})
+	// The Admin → Logs page is reachable by any admin, including through the relay,
+	// so lines leave the machine with the same redaction as a diagnostics bundle.
+	items := s.sup.Logs().List(source, limit)
+	for i := range items {
+		items[i].Message = supervisor.Redact(items[i].Message)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {

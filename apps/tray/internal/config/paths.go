@@ -63,7 +63,7 @@ func ResolvePaths(dataDirOverride, runtimeDirOverride string) (Paths, error) {
 		BackupsDir:   filepath.Join(dataDir, "backups"),
 		RuntimeDir:   runtimeDir,
 		LockFile:     filepath.Join(dataDir, "squirmy-tray.lock"),
-		RelayKeyFile: filepath.Join(dataDir, "relay-identity.json"),
+		RelayKeyFile: filepath.Join(dataDir, "relay-identity.pem"),
 		ControlInfo:  filepath.Join(dataDir, "control.json"),
 	}, nil
 }

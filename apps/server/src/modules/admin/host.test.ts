@@ -121,7 +121,7 @@ describe('admin host supervisor proxy', () => {
         { interface: 'en0', ip: '192.168.1.42', preferred: true },
         { interface: 'en1', ip: '10.0.0.12', preferred: false },
       ],
-      publicUrl: mockRelayEnabled ? 'https://demo.squirmy.app' : '',
+      publicUrl: mockRelayEnabled ? 'https://demo.relay.example.com' : '',
       bindLan: true,
       lanDiscovery: true,
       postgresRunning: true,
@@ -131,8 +131,8 @@ describe('admin host supervisor proxy', () => {
       relayStatus: {
         state: mockRelayEnabled ? 'connected' : 'disconnected',
         slug: 'demo',
-        publicUrl: 'https://demo.squirmy.app',
-        relayUrl: 'https://relay.squirmy.app',
+        publicUrl: 'https://demo.relay.example.com',
+        relayUrl: 'https://relay.example.com',
         connectedAt: mockRelayEnabled ? '2026-12-08T01:00:00Z' : '0001-01-01T00:00:00Z',
         activeConns: mockRelayEnabled ? 2 : 0,
         bytesIn: 4096,
@@ -171,9 +171,9 @@ describe('admin host supervisor proxy', () => {
       logLevel: 'info',
       relay: {
         enabled: true,
-        url: 'https://relay.squirmy.app',
+        url: 'https://relay.example.com',
         slug: 'demo',
-        publicUrl: 'https://demo.squirmy.app',
+        publicUrl: 'https://demo.relay.example.com',
       },
     }
   }
@@ -222,7 +222,7 @@ describe('admin host supervisor proxy', () => {
         const reqJson = JSON.parse(body.toString('utf8')) as { slug?: string }
         const slug = reqJson.slug || 'claimed-slug'
         writeJson(res, 200, {
-          registration: { slug, publicUrl: `https://${slug}.squirmy.app`, baseDomain: 'squirmy.app' },
+          registration: { slug, publicUrl: `https://${slug}.relay.example.com`, baseDomain: 'relay.example.com' },
           status: makeMockSnapshot(),
         })
         return
@@ -440,7 +440,7 @@ describe('admin host supervisor proxy', () => {
       expect(connect.supervised).toBe(true)
       expect(connect.relayEnabled).toBe(true)
       expect(connect.relaySlug).toBe('demo')
-      expect(connect.relayPublicUrl).toBe('https://demo.squirmy.app')
+      expect(connect.relayPublicUrl).toBe('https://demo.relay.example.com')
       expect(connect.relayFingerprint).toBe('sha256:initial-fp')
       expect(connect.relayStatus?.state).toBe('connected')
       expect(connect.endpoints.map((e) => e.kind)).toEqual(['local', 'lan', 'public'])
@@ -486,13 +486,13 @@ describe('admin host supervisor proxy', () => {
       const regRes = await app.inject({
         method: 'POST',
         url: `${API_PREFIX}/admin/host/relay/register`,
-        payload: { relayUrl: 'https://relay.squirmy.app', slug: 'my-tunes' },
+        payload: { relayUrl: 'https://relay.example.com', slug: 'my-tunes' },
       })
       expect(regRes.statusCode).toBe(200)
       expect(HostRelayRegisterResponse.parse(regRes.json())).toEqual({
         slug: 'my-tunes',
-        publicUrl: 'https://my-tunes.squirmy.app',
-        baseDomain: 'squirmy.app',
+        publicUrl: 'https://my-tunes.relay.example.com',
+        baseDomain: 'relay.example.com',
       })
 
       const toggleOff = await app.inject({

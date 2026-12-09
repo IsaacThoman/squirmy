@@ -19,7 +19,6 @@ import { cardClass, InlineNote, Panel, SettingRow } from './Panel'
 
 const connectKey = [...queryKeys.admin(), 'connect'] as const
 const hostStatusKey = [...queryKeys.admin(), 'host', 'status'] as const
-const DEFAULT_RELAY_URL = 'https://relay.squirmy.app'
 
 const endpointIcons = {
   local: Laptop,
@@ -266,7 +265,7 @@ function RelayControls({ connect, onRefresh }: { connect: ConnectInfo; onRefresh
 
       <ClaimRelayForm
         key={`${connect.relayUrl ?? ''}|${connect.relaySlug ?? ''}`}
-        initialUrl={connect.relayUrl ?? DEFAULT_RELAY_URL}
+        initialUrl={connect.relayUrl ?? ''}
         initialSlug={connect.relaySlug ?? ''}
         onSuccess={onRefresh}
       />
@@ -291,7 +290,7 @@ function RelayControls({ connect, onRefresh }: { connect: ConnectInfo; onRefresh
           <InlineNote
             note={{
               tone: 'info',
-              text: 'The relay terminates wildcard TLS for your public hostname so browsers and mobile apps receive valid HTTPS certificates automatically. For full end-to-end control, run your own squirmy-relay instance and enter its URL above.',
+              text: 'The relay holds the HTTPS certificate for your public address, so it can read everything that passes through it, including sign-ins. Use a relay you run yourself or one whose operator you trust.',
             }}
           />
         </div>
@@ -314,7 +313,7 @@ function RelayControls({ connect, onRefresh }: { connect: ConnectInfo; onRefresh
 
 function ClaimRelayForm({ initialUrl, initialSlug, onSuccess }: { initialUrl: string; initialSlug: string; onSuccess: () => Promise<unknown> }) {
   const api = useApi()
-  const [relayUrl, setRelayUrl] = useState(initialUrl || DEFAULT_RELAY_URL)
+  const [relayUrl, setRelayUrl] = useState(initialUrl)
   const [slug, setSlug] = useState(initialSlug)
   const [token, setToken] = useState('')
   const [error, setError] = useState<string>()
@@ -322,7 +321,7 @@ function ClaimRelayForm({ initialUrl, initialSlug, onSuccess }: { initialUrl: st
 
   const register = useMutation({
     mutationFn: () => api.admin.hostRelayRegister({
-      relayUrl: relayUrl.trim() || undefined,
+      relayUrl: relayUrl.trim(),
       slug: slug.trim() || undefined,
       token: token.trim() || undefined,
     }),
@@ -340,6 +339,10 @@ function ClaimRelayForm({ initialUrl, initialSlug, onSuccess }: { initialUrl: st
     event.preventDefault()
     setError(undefined)
     setClaimed(undefined)
+    if (!relayUrl.trim()) {
+      setError('Enter the address of a relay server you run or trust.')
+      return
+    }
     register.mutate()
   }
 
@@ -350,13 +353,13 @@ function ClaimRelayForm({ initialUrl, initialSlug, onSuccess }: { initialUrl: st
     >
       <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Relay Server URL" htmlFor="relay-server-url" hint="Defaults to https://relay.squirmy.app or your own self-hosted relay.">
+          <Field label="Relay Server URL" htmlFor="relay-server-url" hint="A relay you run, or one run by someone you trust: the relay can read the traffic it carries.">
             <Input
               id="relay-server-url"
               type="url"
               value={relayUrl}
               onChange={event => setRelayUrl(event.target.value)}
-              placeholder={DEFAULT_RELAY_URL}
+              placeholder="https://relay.example.com"
               className="font-mono md:text-xs"
             />
           </Field>

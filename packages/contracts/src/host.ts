@@ -105,13 +105,13 @@ export const UpdateHostConfigRequest = z.object({
   preventSleep: z.boolean(),
   databaseUrl: z.string(),
   publicUrl: z.string(),
-  updateManifest: z.string(),
-  logLevel: z.string(),
+  logLevel: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']),
 }).partial()
 export type UpdateHostConfigRequest = z.infer<typeof UpdateHostConfigRequest>
 
 export const HostRelayRegisterRequest = z.object({
-  relayUrl: z.string().url().optional(),
+  /** There is no default relay: the operator of a relay can read the traffic it carries. */
+  relayUrl: z.string().url(),
   slug: z.string().optional(),
   token: z.string().optional(),
 })

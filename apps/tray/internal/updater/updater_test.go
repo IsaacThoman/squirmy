@@ -225,3 +225,59 @@ func TestInstallAndRollbackOnFailedHealthcheck(t *testing.T) {
 		t.Fatalf("extracted file mismatch: data=%q err=%v", string(data), err)
 	}
 }
+
+func TestPlaceholderKeyRefusesUpdates(t *testing.T) {
+	served := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served = true
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	u := New(srv.URL+"/manifest.json", t.TempDir(), "1.0.0", nil)
+	if _, err := u.Check(context.Background()); !errors.Is(err, ErrNoSigningKey) {
+		t.Fatalf("Check with the placeholder key: err = %v, want ErrNoSigningKey", err)
+	}
+	if served {
+		t.Fatal("a build without a signing key should not fetch the manifest")
+	}
+	if _, err := VerifyManifest([]byte(`{}`), make(ed25519.PublicKey, ed25519.PublicKeySize)); !errors.Is(err, ErrNoSigningKey) {
+		t.Fatalf("VerifyManifest with an all-zero key: err = %v, want ErrNoSigningKey", err)
+	}
+}
+
+func TestOlderSignedManifestIsNotAnUpdate(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	manifest, err := SignManifest(Manifest{
+		Version:   "1.4.0",
+		Platforms: map[string]PlatformAsset{"test-arch": {URL: "https://example.test/b.tar.gz", SHA256: strings.Repeat("a", 64)}},
+	}, priv)
+	if err != nil {
+		t.Fatalf("SignManifest: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(manifest)
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		current string
+		want    bool
+	}{
+		{"1.5.0", false},
+		{"1.4.0", false},
+		{"1.4.0-beta.1", true},
+		{"1.3.9", true},
+		{"dev", true},
+	} {
+		u := New(srv.URL, t.TempDir(), tc.current, pub)
+		u.PlatformKey = "test-arch"
+		res, err := u.Check(context.Background())
+		if err != nil {
+			t.Fatalf("Check from %s: %v", tc.current, err)
+		}
+		if res.UpdateAvailable != tc.want {
+			t.Errorf("1.4.0 offered over %s = %v, want %v", tc.current, res.UpdateAvailable, tc.want)
+		}
+	}
+}

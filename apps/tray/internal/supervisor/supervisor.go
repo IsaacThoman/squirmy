@@ -841,7 +841,7 @@ func (s *Supervisor) stopRelay(ctx context.Context) {
 func (s *Supervisor) RegisterRelay(ctx context.Context, relayURL, slug, token string) (*relay.RegisterResponse, bool, error) {
 	relayURL = strings.TrimSpace(relayURL)
 	if relayURL == "" {
-		relayURL = config.DefaultRelayURL
+		return nil, false, errors.New("enter the address of a relay server you run or trust")
 	}
 	slug = strings.TrimSpace(strings.ToLower(slug))
 	if slug == "" {

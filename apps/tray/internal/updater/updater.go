@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,18 @@ import (
 // DefaultPublicKeyBase64 is the placeholder Ed25519 release signing public key.
 // Release builds override this at link time via -ldflags "-X .../updater.DefaultPublicKeyBase64=...".
 var DefaultPublicKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+// ErrNoSigningKey is returned by builds that were not given a release signing key.
+var ErrNoSigningKey = errors.New("this build has no update signing key; install updates from a release build")
+
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
 
 // SignedEnvelope binds the exact raw JSON manifest bytes to a detached Ed25519 signature.
 type SignedEnvelope struct {
@@ -78,7 +91,9 @@ type Updater struct {
 // New creates an Updater with sensible defaults.
 func New(manifestURL, runtimeDir, currentVersion string, pubKey ed25519.PublicKey) *Updater {
 	if len(pubKey) == 0 {
-		if decoded, err := base64.StdEncoding.DecodeString(DefaultPublicKeyBase64); err == nil && len(decoded) == ed25519.PublicKeySize {
+		// The all-zero placeholder is a small-order point that signatures can be forged
+		// against, so a build without a real release key gets no key and refuses updates.
+		if decoded, err := base64.StdEncoding.DecodeString(DefaultPublicKeyBase64); err == nil && len(decoded) == ed25519.PublicKeySize && !allZero(decoded) {
 			pubKey = ed25519.PublicKey(decoded)
 		}
 	}
@@ -112,8 +127,8 @@ func SignManifest(manifest Manifest, privKey ed25519.PrivateKey) ([]byte, error)
 
 // VerifyManifest validates the Ed25519 signature over the exact payload bytes before unmarshaling.
 func VerifyManifest(raw []byte, pubKey ed25519.PublicKey) (*Manifest, error) {
-	if len(pubKey) != ed25519.PublicKeySize {
-		return nil, errors.New("invalid Ed25519 public key")
+	if len(pubKey) != ed25519.PublicKeySize || allZero(pubKey) {
+		return nil, ErrNoSigningKey
 	}
 	var env SignedEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -147,6 +162,9 @@ func (u *Updater) Check(ctx context.Context) (*CheckResult, error) {
 	if strings.TrimSpace(u.ManifestURL) == "" {
 		return nil, errors.New("update manifest URL is not configured")
 	}
+	if len(u.PublicKey) != ed25519.PublicKeySize || allZero(u.PublicKey) {
+		return nil, ErrNoSigningKey
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.ManifestURL, nil)
 	if err != nil {
 		return nil, err
@@ -178,7 +196,12 @@ func (u *Updater) Check(ctx context.Context) (*CheckResult, error) {
 		platform = goruntime.GOOS + "-" + goruntime.GOARCH
 	}
 	_, hasAsset := m.Platforms[platform]
+	// An old signed manifest is still validly signed, so a release only counts as an
+	// update when it is newer; that stops a replayed manifest from downgrading the app.
 	updateAvail := m.Version != "" && m.Version != u.CurrentVersion && hasAsset
+	if cmp, ok := compareVersions(m.Version, u.CurrentVersion); ok {
+		updateAvail = updateAvail && cmp > 0
+	}
 
 	return &CheckResult{
 		CurrentVersion:  u.CurrentVersion,
@@ -320,6 +343,56 @@ func (u *Updater) downloadAndHash(ctx context.Context, rawURL string) (string, s
 		return "", "", err
 	}
 	return tmpPath, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// compareVersions compares two MAJOR.MINOR.PATCH versions (an optional leading "v",
+// and a "-prerelease" suffix that sorts before its release). ok is false when either
+// version is not in that form, such as a development build's "dev".
+func compareVersions(a, b string) (int, bool) {
+	pa, prea, okA := parseVersion(a)
+	pb, preb, okB := parseVersion(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := range pa {
+		if pa[i] != pb[i] {
+			if pa[i] > pb[i] {
+				return 1, true
+			}
+			return -1, true
+		}
+	}
+	switch {
+	case prea == preb:
+		return 0, true
+	case prea == "":
+		return 1, true
+	case preb == "":
+		return -1, true
+	case prea > preb:
+		return 1, true
+	default:
+		return -1, true
+	}
+}
+
+func parseVersion(v string) ([3]int, string, bool) {
+	var out [3]int
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	core, pre, _ := strings.Cut(v, "-")
+	core, _, _ = strings.Cut(core, "+")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return out, "", false
+	}
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return out, "", false
+		}
+		out[i] = n
+	}
+	return out, pre, true
 }
 
 func validateVersionName(v string) error {

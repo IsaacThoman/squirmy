@@ -10,10 +10,9 @@ import (
 )
 
 const (
-	DefaultServerPort   = 4747
-	DefaultPGPort       = 54329
-	DefaultRelayURL     = "https://relay.squirmy.app"
-	DefaultUpdateURL    = "https://github.com/IsaacThoman/squirmy/releases/latest/download/manifest-envelope.json"
+	DefaultServerPort = 4747
+	DefaultPGPort     = 54329
+	DefaultUpdateURL  = "https://github.com/IsaacThoman/squirmy/releases/latest/download/manifest-envelope.json"
 )
 
 // MusicFolder represents a configured library root.
@@ -62,10 +61,9 @@ func DefaultConfig() Config {
 		PGPort:         DefaultPGPort,
 		UpdateManifest: DefaultUpdateURL,
 		LogLevel:       "info",
-		Relay: RelayConfig{
-			Enabled: false,
-			URL:     DefaultRelayURL,
-		},
+		// There is no default relay: whoever runs a relay can read the traffic it
+		// carries, so the owner has to name one they run or trust.
+		Relay: RelayConfig{},
 	}
 }
 
@@ -76,9 +74,6 @@ func (c *Config) Normalize() {
 	}
 	if c.PGPort < 1 || c.PGPort > 65535 {
 		c.PGPort = DefaultPGPort
-	}
-	if strings.TrimSpace(c.Relay.URL) == "" {
-		c.Relay.URL = DefaultRelayURL
 	}
 	if strings.TrimSpace(c.UpdateManifest) == "" {
 		c.UpdateManifest = DefaultUpdateURL

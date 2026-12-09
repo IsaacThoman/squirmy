@@ -90,7 +90,7 @@ On subsequent launches, the server starts automatically and opens your library d
 Click the Squirmy icon in the menu bar or system tray to check live status (`Starting…`, `Running`, `Running (Remote)`, `Stopping…`, `Stopped` or `Error`) and run quick actions:
 
 - **Open Squirmy** — opens the Squirmy web player in your browser.
-- **Connect & Remote Access…** — jumps straight to **Admin → Connect & Remote** (`/admin/connect`).
+- **Connect & Remote Access…** — jumps straight to **Admin → Connect & remote** (`/admin/connect`).
 - **Admin & Host Settings…** — jumps straight to **Admin → Host & runtime** (`/admin/host`).
 - **Restart Server** — restarts the Node server while keeping PostgreSQL running.
 - **Stop Server / Start Server** — stops or starts the managed server stack.
@@ -106,7 +106,7 @@ If the server is still starting or stopped when you click **Open Squirmy**, **Co
 
 All day-2 desktop and server controls live natively inside Squirmy's Admin UI (proxied securely to `squirmy-tray` over loopback):
 
-- **Admin → Connect & Remote** (`/admin/connect`): shows local (`localhost`), LAN IPv4 and remote (`PUBLIC_URL` / relay) URLs with scannable QR codes for the iOS and Apple TV apps, Bonjour discovery status, and full [Remote access relay](./relay.md) management (claim a custom or random slug, toggle the tunnel on or off, reconnect, inspect stream and byte counters, or rotate the Ed25519 identity key).
+- **Admin → Connect & remote** (`/admin/connect`): shows local (`localhost`), LAN IPv4 and remote (`PUBLIC_URL` / relay) URLs with scannable QR codes for the iOS and Apple TV apps, Bonjour discovery status, and full [Remote access relay](./relay.md) management (claim a custom or random slug, toggle the tunnel on or off, reconnect, inspect stream and byte counters, or rotate the Ed25519 identity key).
 - **Admin → Host & runtime** (`/admin/host`): view server and embedded PostgreSQL status, inspect disk usage (database, artwork & assets, transcode cache, local backups), restart the server, toggle **Start at Login** and **Prevent Sleep**, configure server port, LAN binding (`0.0.0.0` vs `127.0.0.1`), Bonjour discovery, log level, custom `PUBLIC_URL`, external `DATABASE_URL` and update manifest URL, check for and install signed runtime updates, and open the local data or logs folder.
 - **Admin → Backups** (`/admin/backups`): create, list, download and restore `.tar.gz` backups.
 - **Admin → Logs** (`/admin/logs`): inspect recent logs filtered by component (`tray`, `server`, `postgres`, `relay`) and export a redacted diagnostics archive.
@@ -150,7 +150,7 @@ pg.pass               generated password for the embedded PostgreSQL user (0600)
 server-data/          Squirmy SQUIRMY_DATA_DIR (secret.key, assets/, art/, transcodes/, previews/, staging/)
 backups/              local .tar.gz backups created from Admin → Backups
 runtime/              downloaded runtime updates (<version>/) and active-version pointer
-relay-identity.json   Ed25519 private key (PEM, 0600) for authenticating with a relay
+relay-identity.pem   Ed25519 private key (PEM, 0600) for authenticating with a relay
 squirmy-tray.lock     single-instance lock file
 control.json          active loopback supervisor URL and token while running (0600, removed on exit)
 ```
