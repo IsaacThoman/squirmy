@@ -38,26 +38,35 @@ export function useAccountSheet() {
     closeSheet(router);
     setTimeout(perform, dismissMs);
   };
-  const confirmSignOut = () => {
-    if (state.status !== 'signedIn') return;
+  /** Sign out's question, its explanation and the signing out, for a dialog that asks them. */
+  const signOutPrompt = () => {
+    if (state.status !== 'signedIn') return null;
     // Downloads belong to this account on this server and wait for its next sign-in; Storage removes them.
     const message = kept && downloads
       ? `You can sign back in at any time. The ${plural(downloads.count, 'song')} (${formatBytes(downloads.usedBytes)}) you downloaded stay on this ${deviceNoun()} for then; remove them in Settings, under Storage.`
       : 'You can sign back in at any time.';
-    void Haptics.selectionAsync();
     // Android's dialog headline stays one short line; the server is named in its body.
-    showAlert(...signOutText(state.server.name, message), [
+    const [title, body] = signOutText(state.server.name, message);
+    return { title, message: body, signOut: leave(signOut) };
+  };
+  const confirmSignOut = () => {
+    const prompt = signOutPrompt();
+    if (!prompt) return;
+    void Haptics.selectionAsync();
+    showAlert(prompt.title, prompt.message, [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign Out', style: 'destructive', onPress: leave(signOut) },
+      { text: 'Sign Out', style: 'destructive', onPress: prompt.signOut },
     ]);
   };
   return {
     router, state, unsaved, others, kept,
     keptLine: downloads ? `${plural(downloads.count, 'song')} · ${formatBytes(downloads.usedBytes)}` : '',
+    keptSongs: downloads?.count ? plural(downloads.count, 'song') : undefined,
     close: () => closeSheet(router),
     switchTo: (key: string) => leave(() => void switchTo(key)),
     addAccount: leave(addAccount),
     confirmSignOut,
+    signOutPrompt,
   };
 }
 
