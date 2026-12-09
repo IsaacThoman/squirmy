@@ -32,6 +32,8 @@ In the [Desktop app](./desktop.md), open **Admin → Connect & remote** inside S
 
 The tray supervisor registers the slug with your server's Ed25519 public key, saves the resulting `PUBLIC_URL`, sets `TRUST_PROXY=loopback`, restarts Squirmy asynchronously if `PUBLIC_URL` changed, and brings up the tunnel. **Admin → Connect & remote** updates with your new `https://<slug>.<domain>` QR code.
 
+The tray reports credentials rejected by the relay as `400` and relay connection failures as `502`.
+
 From **Admin → Connect & remote** you can also toggle the tunnel on or off without losing your claimed slug, force an immediate reconnect, view live stream and byte counters, or click **Rotate identity key** to generate a new Ed25519 keypair (rotating the key requires claiming a new slug).
 
 ## Using `squirmy-relay connect` with Docker

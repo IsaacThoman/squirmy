@@ -10,6 +10,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +22,104 @@ import (
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/supervisor"
 )
+
+func TestRelayRegistrationStatus(t *testing.T) {
+	srv, _ := newTestServer(t)
+	for _, tc := range []struct{ upstream, want int }{
+		{http.StatusUnauthorized, http.StatusBadRequest},
+		{http.StatusForbidden, http.StatusBadRequest},
+		{http.StatusServiceUnavailable, http.StatusBadGateway},
+		{0, http.StatusBadGateway},
+	} {
+		relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.upstream)
+		}))
+		t.Cleanup(relay.Close)
+		if tc.upstream == 0 {
+			relay.Close()
+		}
+		for _, path := range []string{"/api/relay/register", "/api/onboard"} {
+			body, err := json.Marshal(map[string]any{
+				"relayUrl": relay.URL, "relayEnabled": true, "slug": "test-relay", "token": "wrong",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.BaseURL()+path, bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Tray-Token", srv.token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Errorf("%s upstream status %d returned %d, want %d", path, tc.upstream, resp.StatusCode, tc.want)
+			}
+		}
+		relay.Close()
+	}
+}
+
+func TestSavedBackupOperationsRefuseSymlinks(t *testing.T) {
+	srv, sup := newTestServer(t)
+	dir := sup.Paths().BackupsDir
+	target := filepath.Join(t.TempDir(), "outside.tar.gz")
+	if err := os.WriteFile(target, []byte("outside data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.tar.gz")
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		t.Fatal(err)
+	}
+	const saved = "saved.tar.gz"
+	if err := os.WriteFile(filepath.Join(dir, saved), []byte("saved data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path string, want int) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.BaseURL()+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Tray-Token", srv.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want {
+			t.Fatalf("%s %s returned %d (%s), want %d: %v", method, path, resp.StatusCode, body, want, err)
+		}
+		return body
+	}
+
+	body := call(http.MethodGet, "/api/backups", http.StatusOK)
+	var list struct{ Items []backup.Entry }
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 1 || list.Items[0].Name != saved {
+		t.Fatalf("listed backups = %s, want only %s: %v", body, saved, err)
+	}
+	call(http.MethodGet, "/api/backups/link.tar.gz", http.StatusNotFound)
+	call(http.MethodDelete, "/api/backups/link.tar.gz", http.StatusNotFound)
+	if _, err := os.Readlink(link); err != nil {
+		t.Fatalf("symlink was changed: %v", err)
+	}
+	if content, err := os.ReadFile(target); err != nil || string(content) != "outside data" {
+		t.Fatalf("outside file was changed: %q, %v", content, err)
+	}
+
+	if got := call(http.MethodGet, "/api/backups/"+saved, http.StatusOK); string(got) != "saved data" {
+		t.Errorf("downloaded %q, want saved data", got)
+	}
+	call(http.MethodDelete, "/api/backups/"+saved, http.StatusNoContent)
+	call(http.MethodGet, "/api/backups/"+saved, http.StatusNotFound)
+}
 
 func newTestServer(t *testing.T) (*Server, *supervisor.Supervisor) {
 	t.Helper()

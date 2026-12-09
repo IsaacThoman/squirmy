@@ -70,7 +70,7 @@ Windows has no POSIX `SIGTERM` for console children. Rather than relying on cons
 
 ### Crash recovery
 
-While `wantRunning` is true, `watchServerExit` monitors the server process. If the server stayed healthy for more than 60 seconds, the crash counter resets to zero. Otherwise it restarts with exponential backoff (`1s`, `2s`, `4s`, `8s`, `16s`, capped at `30s`) up to 5 consecutive attempts before transitioning to `error`.
+After the server is ready, the supervisor watches the server process and embedded PostgreSQL, if used. Either process exiting triggers shutdown of the server and relay as needed, followed by a restart with exponential backoff (`1s`, `2s`, `4s`, `8s`, `16s`). A run that stays healthy for at least 60 seconds clears the crash count. After five automatic restarts, another crash transitions to `error`.
 
 ### Embedded PostgreSQL 17 lifecycle (`internal/postgres`)
 
@@ -78,7 +78,7 @@ When `config.DatabaseURL` is empty, `postgres.Manager` manages a bundled Postgre
 
 1. **Credentials:** generates a 24-byte random hex password on first run and writes it atomically to `<data-dir>/pg.pass` (`0600`).
 2. **Bootstrap:** if `pgdata/PG_VERSION` is absent and `pgdata` is empty or missing (a non-empty folder is refused, never removed), runs `initdb --username=squirmy --encoding=UTF8 --auth=scram-sha-256 --pwfile=<pg.pass> --no-instructions --locale-provider=builtin --builtin-locale=C.UTF-8` (falling back to `--locale=C.UTF-8` and then `--locale=C` if needed). Each attempt runs in its own new sibling folder, and only a finished cluster is renamed into place. The tray never removes `postmaster.pid`: if its PID is still alive, startup stops with an error. Using PostgreSQL 17's builtin `C.UTF-8` provider gives consistent UTF-8 tokenization and search ranking across macOS, Windows and Linux without depending on host OS locales. The bundled runtime keeps `initdb`, `postgres`, `pg_ctl`, `pg_isready`, `pg_dump`, `pg_restore`, `createdb`, `psql` and the `pg_trgm` and `plpgsql` extensions.
-3. **Configuration:** writes loopback-only `postgresql.conf` (`listen_addresses = '127.0.0.1'`, `unix_socket_directories = ''`, `max_connections = 64`, `shared_buffers = '64MB'`, `work_mem = '8MB'`, `effective_cache_size = '256MB'`, `password_encryption = 'scram-sha-256'`) and `pg_hba.conf` (`127.0.0.1/32` and `::1/128`, `scram-sha-256`).
+3. **Configuration:** writes loopback-only `postgresql.conf` (`listen_addresses = '127.0.0.1'`, `unix_socket_directories = ''`, `max_connections = 64`, `shared_buffers = '64MB'`, `work_mem = '8MB'`, `effective_cache_size = '256MB'`, `password_encryption = 'scram-sha-256'`) and `pg_hba.conf` (`127.0.0.1/32` and `::1/128`, `scram-sha-256`). The tray sets `jit = off`, so the runtime excludes the LLVM and JIT libraries.
 4. **Port selection and stale PID recovery:** probes ports starting at `pgPort` (default `54329`, trying 25 sequential ports before falling back to an ephemeral port). If a stale `postmaster.pid` exists from a prior crash and `pg_isready` returns false, removes it before starting `postgres -D <pgdata> -h 127.0.0.1 -p <port>` (adding `-k ""` on Unix).
 5. **Readiness and database creation:** polls `pg_isready` up to 30 seconds, then creates the `squirmy` database if missing. All `PG*` variables from the host environment are stripped before running any Postgres binary so host settings cannot interfere.
 6. **Shutdown:** stops Node first, then runs `pg_ctl -D <pgdata> -m fast -w stop` (15-second timeout) before verifying process exit.
@@ -193,8 +193,8 @@ Platform keys inside `manifest-envelope.json` use Go's `GOOS-GOARCH` naming (`da
 1. `VerifyManifest` decodes the envelope, verifies the Ed25519 signature over the raw `json.RawMessage` bytes of `payload` against `DefaultPublicKeyBase64` (injected at build time via `-ldflags`), and only then parses `Manifest`.
 2. `Install` streams the platform archive to a temporary file while computing its SHA-256 digest and rejects any mismatch.
 3. Extraction (`extractTarGzSafe` / `extractZipSafe`) into a temporary staging directory under `<data-dir>/runtime/.staging-*` rejects path traversal (`..`, absolute paths, escapes outside destination) and any non-regular/non-directory tar entry (such as symlinks or device nodes).
-4. The staged directory is atomically renamed to `<data-dir>/runtime/<version>`, `<data-dir>/runtime/active-version` is updated, and `supervisor.SwitchRuntimeVersion` restarts Node against the new runtime and waits up to 45 seconds for `GET /ready` to return `200 OK`.
-5. If `/ready` fails or times out, `Install` rewrites `active-version` back to the previous version and restarts the previous runtime automatically.
+4. The staged directory is atomically renamed to `<data-dir>/runtime/<version>`, `<data-dir>/runtime/active-version` is updated, and `supervisor.SwitchRuntimeVersion` restarts Node against the new runtime. The supervisor checks `/ready` for database access and `/health` for the Squirmy service identifier.
+5. If startup or the readiness probes fail, `Install` rewrites `active-version` back to the previous version and restarts the previous runtime automatically.
 
 ### CI workflows and signing secrets
 

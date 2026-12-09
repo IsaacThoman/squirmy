@@ -21,7 +21,7 @@ const createNoWindow = 0x08000000
 type Process struct {
 	cmd    *exec.Cmd
 	job    windows.Handle
-	doneCh chan error
+	doneCh chan struct{}
 	mu     sync.Mutex
 	err    error
 }
@@ -58,7 +58,7 @@ func startManaged(cmd *exec.Cmd) (*Process, error) {
 	p := &Process{
 		cmd:    cmd,
 		job:    job,
-		doneCh: make(chan error, 1),
+		doneCh: make(chan struct{}),
 	}
 	go func() {
 		err := cmd.Wait()
@@ -70,7 +70,6 @@ func startManaged(cmd *exec.Cmd) (*Process, error) {
 		if j != 0 {
 			_ = windows.CloseHandle(j)
 		}
-		p.doneCh <- err
 		close(p.doneCh)
 	}()
 	return p, nil
@@ -105,11 +104,6 @@ func (p *Process) Wait() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.err
-}
-
-// Done returns a channel closed when the process exits.
-func (p *Process) Done() <-chan error {
-	return p.doneCh
 }
 
 // PID returns the child process ID.
