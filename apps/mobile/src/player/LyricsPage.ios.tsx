@@ -1,7 +1,7 @@
 import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import type { LyricWord } from '@squirmy/contracts';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { AccessibilityInfo, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
   withTiming, type SharedValue,
@@ -11,7 +11,8 @@ import { useTrackLyrics } from './useTrackLyrics';
 import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
-import { useAccessibilityLook, useColors } from '../theme';
+import { AlbumNavButton } from '../library/AlbumButtons';
+import { useAccessibilityLook } from '../theme';
 import { selectionFeedback } from './design';
 import {
   blurReachFor, chromeDeadline, initialChrome, lineLook, lineSpacing, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, shouldAnimateLyricMove,
@@ -57,7 +58,6 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * after the scroll rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
 export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle }: LyricsProps) {
-  const colors = useColors();
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -129,8 +129,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const wave: Wave = { shift: useSharedValue(0), clock: useSharedValue(waveDuration) };
   const lineBoxes = useRef<LineBox[]>([]);
   const [viewport, setViewport] = useState(0);
-  // Where the lines' scroll view starts on the page: below the translation toggles, when there are any.
-  const [scrollTop, setScrollTop] = useState(0);
   // Every line that fits on the page is blurred, however tall the page is.
   const reach = blurReachFor(viewport);
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
@@ -139,7 +137,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // The sung line's top sits this far down the page: enough for the line before it to show above.
   const anchor = Math.round(Math.min(40 + 26 * fontScale, viewport * 0.3 || Infinity));
   // Beside the cover, the sung line is centred on the cover's middle instead. Plain lyrics start at the top either way.
-  const middle = timed && coverMiddle !== undefined ? coverMiddle - scrollTop : undefined;
+  const middle = timed && coverMiddle !== undefined ? coverMiddle : undefined;
   // The room above the first line: as far down as a sung line's top may sit.
   const lead = Math.round(Math.max(anchor, middle ?? 0));
 
@@ -223,10 +221,13 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   };
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
+  // Tapping a line goes there and, as Apple Music does, brings the controls back and follows the
+  // line again. The line is a SwiftUI button, whose taps the page's touch handlers never see.
   const seek = useCallback((startMs: number) => {
     selectionFeedback();
     actionsRef.current.seek(startMs);
-  }, []);
+    dispatch({ type: 'tap' });
+  }, [dispatch]);
   const watched = Math.max(0, sung);
   const watchedRef = useRef(watched);
   watchedRef.current = watched;
@@ -245,20 +246,20 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
       // A tap anywhere on the lyrics, a line included, brings the transport back and the page to the sung line.
       onTouchStart={() => { dragged.current = false; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>
+      {/* One translate button, as Apple Music has, only when there is something to show: a system
+          menu of the line's romanization and translation, each on or off, over the lines' corner. */}
       {alternates.length > 0 && <View style={styles.alternates}>
-        {alternates.map(({ field, label }) => <Pressable key={field} accessibilityRole="togglebutton"
-          accessibilityState={{ checked: shownAlternates[field] }}
-          onPress={() => { selectionFeedback(); setShownAlternates(current => ({ ...current, [field]: !current[field] })); }}
-          style={[styles.alternate, shownAlternates[field] && { backgroundColor: colors.overlay }]}>
-          <Text style={{ color: shownAlternates[field] ? colors.text : colors.muted, fontWeight: '600' }}>{label}</Text>
-        </Pressable>)}
+        <AlbumNavButton icon="translate" label="Translation and romanization"
+          choices={[{ options: alternates.map(({ field, label }) => ({
+            id: field, title: label, checked: shownAlternates[field],
+            onPress: () => setShownAlternates(current => ({ ...current, [field]: !current[field] })),
+          })) }]} />
       </View>}
       <Animated.ScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="never"
         onLayout={(event) => {
-          const { y, height } = event.nativeEvent.layout;
-          setScrollTop(y);
+          const { height } = event.nativeEvent.layout;
           setViewport(height);
           scrollable.value = contentHeight.current - height;
         }}
@@ -364,7 +365,7 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingHorizontal: 25, marginBottom: 4 },
-  alternate: { justifyContent: 'center', borderRadius: 20, minHeight: 44, paddingHorizontal: 12 },
+  // Its right edge on the header's above, the ⋯'s (`artworkInset`); the first line starts below it.
+  alternates: { position: 'absolute', top: 0, right: 24, zIndex: 1 },
   content: { paddingHorizontal: 25 },
 });
