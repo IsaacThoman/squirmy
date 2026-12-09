@@ -61,6 +61,13 @@ Fixed colours outside the palette are for content, not chrome: genre and collect
 - **Sheets.** System sheets with detents and the inline navigation title. A sheet sets no background or corner radius: at a partial height it is inset glass, concentric with the screen; at full height it is opaque. ✕ (or Cancel) closes it, a prominent ✓ confirms where there is something to confirm. Content is inset-grouped. One level of sheet: push inside a sheet rather than stacking a second one.
 - **Alerts.** System alerts and confirmation dialogs (`showAlert`, `src/dialog`), anchored to the button that asked when there is one.
 
+## Browse
+
+- **Home.** "Home" in the large title's 34-point bold, the offline mark beside it with its word ("Offline") where there is room, the account button last. Jump Back In, untitled, is two rows of small covers with one line of title each (`compact` tiles, `src/library/recentGrid.ts`); the rails below share one tile size. Server section titles show in title case (`headingTitle`, `src/library/headingTitle.ts`, which leaves names as written), with a muted "See All".
+- **Library.** The title is a menu of categories, each with its symbol. Pins are a section of their own, "Pinned", over the rest, which the sort and view head; Mixes lists the day's "Made for You" over "Your Mixes", and says "No Mixes" only when there are neither. The view menu offers the grids and the list with their symbols, the one in use checked. From the largest standard text size (xxxLarge) the grid has two columns so titles wrap (`wrapGridScale`); at the accessibility sizes the collections are rows.
+- **Search results.** Everything found is a "Top Result", then a section of each kind (Songs, Artists, Albums, Playlists) in the order of its best match, each with a "See All" that turns on that kind's scope (`resultGroups`, `src/library/searchGroups.ts`). The last results stay, faded, while new ones load, also across a scope change from Everything; the spinner shows only when a search takes a moment and there is nothing to keep.
+- **Native browse cells** (`modules/lists/ios/BrowseCells.swift`): section titles in Title 2 bold, captions and row text in the system text styles, scaled with Dynamic Type; titles truncate at their end, never their middle, and wrap onto a third line from xxxLarge. Separators are the palette's `stroke`, so Increase Contrast strengthens them.
+
 ## Menus
 
 System menus and context menus, opened from the button or row they belong to, so they grow out of it. Short lists of choices are menus, not pages of rows.
