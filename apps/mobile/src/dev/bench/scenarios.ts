@@ -60,11 +60,17 @@ async function typeMeasured(ctx: Ctx, text: string) {
   ctx.notes.keyLatencyMs = perKey;
 }
 
-/** The centre of the search field on screen (a SwiftUI text field). */
-async function searchField(ctx: Ctx) {
+/**
+ * Puts the keyboard in Search's field: a tap on the app's own field (a SwiftUI text field), or,
+ * with the system's search bar in the navigation bar (`SystemSearchBar`, which draws no view of
+ * its own to tap), its focus.
+ */
+async function focusSearch(ctx: Ctx) {
   const [field] = await ctx.find.findComponent('SearchField');
-  if (!field) throw new Error('No search field on screen');
-  return { x: field.rect.x + field.rect.width / 2, y: field.rect.y + field.rect.height / 2 };
+  if (field) return ctx.tap({ x: field.rect.x + field.rect.width / 2, y: field.rect.y + field.rect.height / 2 });
+  const input = (await ctx.find.componentProps('SystemSearchBar', { offscreen: true }).catch((): Record<string, unknown> => ({}))).inputRef as { current?: { focus(): void } | null } | undefined;
+  if (!input?.current) throw new Error('No search field on screen');
+  input.current.focus();
 }
 
 async function openPlayer(ctx: Ctx, name = 'open') {
@@ -350,7 +356,7 @@ export const scenarios: Record<string, Scenario> = {
   'search.type': async ctx => {
     ctx.tab('search');
     await ctx.idle();
-    await ctx.tap(await searchField(ctx));
+    await focusSearch(ctx);
     await ctx.idle();
     await typeMeasured(ctx, 'silver harbo');
   },
@@ -358,7 +364,7 @@ export const scenarios: Record<string, Scenario> = {
   'search.results.fling': async ctx => {
     ctx.tab('search');
     await ctx.idle();
-    await ctx.tap(await searchField(ctx));
+    await focusSearch(ctx);
     await ctx.gesture({ kind: 'type', text: 'love', perCharSeconds: 0.05 });
     await ctx.idle(600);
     // XCUITest types as a hardware keyboard, and about 2.5 s after the last key UIKit switches back

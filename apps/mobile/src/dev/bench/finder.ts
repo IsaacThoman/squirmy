@@ -175,8 +175,19 @@ export async function findComponent(name: string): Promise<{ fiber: Fiber; rect:
   return found;
 }
 
-/** The props of the first component named `name` on screen. */
-export async function componentProps(name: string): Promise<Record<string, unknown>> {
+/**
+ * The props of the first component named `name` on screen, or with `offscreen` the first mounted
+ * one: a component that draws no view of its own (one that only sets the navigation bar) has no frame.
+ */
+export async function componentProps(name: string, { offscreen = false } = {}): Promise<Record<string, unknown>> {
+  if (offscreen) {
+    for (const root of roots()) {
+      for (const fiber of walk(root)) {
+        if (fiber.tag !== HostComponent && fiber.tag !== HostText && componentName(fiber) === name) return props(fiber);
+      }
+    }
+    throw new Error(`No ${name} mounted`);
+  }
   const [hit] = await findComponent(name);
   if (!hit) throw new Error(`No ${name} on screen`);
   return props(hit.fiber);
