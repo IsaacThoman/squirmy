@@ -25,9 +25,8 @@ import kotlin.math.sin
 @UnstableApi
 internal class AndroidAudioEngine private constructor(private val context: Context) {
   companion object {
-    /** Covers are kept at 600 px; anything far larger is not one, and is left out of the metadata. */
-    private const val MAX_KEPT_ARTWORK_BYTES = 2L * 1024 * 1024
     private var instance: AndroidAudioEngine? = null
+    fun existing(): AndroidAudioEngine? = instance
     fun get(context: Context): AndroidAudioEngine =
       instance ?: AndroidAudioEngine(context.applicationContext).also { instance = it }
   }
@@ -68,6 +67,31 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       field = value
       if (value == null) serviceRequested = false
     }
+
+  val recent = RecentSession(context)
+  var activityResume: Map<String, String>? = null
+  var resuming = false
+  var sessionAttached = false
+    private set
+
+  fun attachSession(account: String) {
+    recent.select(account)
+    sessionAttached = true
+    ensureService()
+    service?.refreshPlayer()
+  }
+
+  fun detachSession() {
+    sessionAttached = false
+    service?.refreshPlayer()
+  }
+
+  fun forgetSession() {
+    activityResume = null
+    recent.select(null)
+    detachSession()
+    service?.stopSelf()
+  }
 
   var favorite: Favorite? = null
     private set
@@ -155,6 +179,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun load(item: AudioItem) {
+    if (item.autoplay) resuming = false
     cancelOverlap()
     player.stop()
     gains.clear()
@@ -193,6 +218,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   }
 
   fun play() {
+    resuming = false
     if (current == null && !held) return
     ensureService()
     if (player.playbackState == Player.STATE_IDLE) player.prepare()
@@ -311,13 +337,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     val builder = MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist).setAlbumTitle(item.album)
       .setDurationMs(item.durationMs.toLong().takeIf { it > 0 })
       .setIsBrowsable(false).setIsPlayable(true)
-    val artwork = item.artworkUrl?.let(Uri::parse)
-    // A cover kept on the phone (downloads, the streaming cache) is a file only this app may read.
-    // Given as a URI, System UI tried to open it for the media controls and was refused (EACCES);
-    // its bytes travel with the metadata instead, and the session draws the cover from them.
-    val kept = artwork?.takeIf { it.scheme == "file" }?.path?.let(::keptArtwork)
-    if (kept != null) builder.setArtworkData(kept, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-    else if (artwork?.scheme != "file") builder.setArtworkUri(artwork)
+    attachArtwork(builder, item.artworkUrl?.let(Uri::parse))
     val metadata = builder.build()
     if (playing != null) {
       playing.mediaItem = playing.mediaItem.buildUpon().setMediaMetadata(metadata).build()
@@ -328,13 +348,6 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
       service?.refreshPlayer()
     }
     service?.refreshLibrary()
-  }
-
-  /** A kept cover's bytes: small (600 px), read at once. Null when it is missing or unexpectedly large. */
-  private fun keptArtwork(path: String): ByteArray? = try {
-    java.io.File(path).takeIf { it.isFile && it.length() in 1..MAX_KEPT_ARTWORK_BYTES }?.readBytes()
-  } catch (_: java.io.IOException) {
-    null
   }
 
   fun setFavorite(entryId: String, available: Boolean, active: Boolean, label: String) {
@@ -352,7 +365,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     service?.refreshLibrary()
   }
 
-  fun shownEntryId(): String? = current?.item?.entryId ?: heldEntryId
+  fun shownEntryId(): String? = current?.item?.entryId ?: heldEntryId ?: recent.entryId.takeIf { sessionAttached || resuming }
 
   fun browseItems(): List<MediaItem> {
     val playing = current ?: return emptyList()
@@ -438,6 +451,9 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   private fun updateStatus(force: Boolean = false) {
     val state = status()
+    current?.item?.entryId?.takeIf { player.currentMediaItem?.mediaId == it }?.let {
+      recent.position(it, player.currentPosition)
+    }
     if (force || state["entryId"] != lastStatus?.get("entryId") || state["state"] != lastStatus?.get("state") ||
       state["playing"] != lastStatus?.get("playing")) {
       emit("status", state)
@@ -457,7 +473,12 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private val tick = Runnable {
     tickScheduled = false
     if (current != null && player.playWhenReady && player.playbackState != Player.STATE_ENDED &&
-      player.playerError == null) advanceOverlap()
+      player.playerError == null) {
+      advanceOverlap()
+      val id = current?.item?.entryId
+      if (id != null && player.currentMediaItem?.mediaId == id &&
+        kotlin.math.abs(player.currentPosition - recent.positionMs) >= 5000) recent.position(id, player.currentPosition)
+    }
     scheduleTick()
   }
 

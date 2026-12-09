@@ -457,8 +457,8 @@ function NowPlaying() {
   };
   const openTrackMenu = (id: string, albumId?: string | null) => pushSheet(router, { pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
   // The song playing's menu, without Play: the player's own button plays it.
-  const trackMenu = track
-    ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying' } })
+  const trackMenu = track && currentId
+    ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying', entryId: currentId } })
     : undefined;
 
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}

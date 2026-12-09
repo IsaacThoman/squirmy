@@ -40,6 +40,13 @@ module.exports = config => withAndroidManifest(withInfoPlist(config, mod => {
     }],
   });
 
+  const receiver = 'androidx.media3.session.MediaButtonReceiver';
+  app.receiver = (app.receiver ?? []).filter(entry => entry.$['android:name'] !== receiver);
+  app.receiver.push({
+    $: { 'android:name': receiver, 'android:exported': 'true' },
+    'intent-filter': [{ action: [{ $: { 'android:name': 'android.intent.action.MEDIA_BUTTON' } }] }],
+  });
+
   app['meta-data'] = (app['meta-data'] ?? []).filter(entry => entry.$['android:name'] !== carMetadata);
   app['meta-data'].push({
     $: { 'android:name': carMetadata, 'android:resource': '@xml/squirmy_automotive_app_desc' },

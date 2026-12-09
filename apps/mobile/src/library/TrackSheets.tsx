@@ -1,7 +1,7 @@
 import { fileSection, plural } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, type ErrorBoundaryProps } from 'expo-router';
+import { useLocalSearchParams, useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Dimensions, FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
@@ -17,7 +17,7 @@ import {
   BottomSheet, Button, CircularProgress, ShownPageScheme, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape, sheetEnd,
   Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
-import { usePlaybackState } from '../playback';
+import { usePlaybackState, useSessionSelection } from '../playback';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../player/trackInfo';
 import { logRenderError } from '../ScreenError';
 import { Cover, Icon } from '../ui';
@@ -27,7 +27,7 @@ import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction } from './trackActions';
-import { halfDetent as restingDetent, songSheet, type SongSheetRow } from './songSheet';
+import { halfDetent as restingDetent, leftSheetEntry, songSheet, type SongSheetRow } from './songSheet';
 import { takeContinueOffer } from './continueOffer';
 import { useVersionPick } from './useVersionPick';
 
@@ -171,6 +171,9 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   nowPlaying?: boolean;
 }) {
   const control = useSheetControl();
+  const { entryId } = useLocalSearchParams<{ entryId?: string }>();
+  const changed = useSessionSelection(({ session }) => nowPlaying && leftSheetEntry(entryId, session.current?.id), Object.is);
+  useEffect(() => { if (changed) control.leave(); }, [changed, control]);
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
