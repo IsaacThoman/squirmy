@@ -1,6 +1,6 @@
 import { searchItemKey, tooShortToSearch, type RecentSearch, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { SearchFacets, TrackSummary } from '@squirmy/contracts'
-import { MoreHorizontal, Play, RotateCw, Search, X } from 'lucide-react'
+import { Play, RotateCw, Search, X } from 'lucide-react'
 import { useContext, useEffect, useId, useMemo, useRef, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
@@ -14,12 +14,13 @@ import { SearchItemArt, SearchRowBody } from '@/components/music/SearchRow'
 import { SelectionContext } from '@/components/music/selection'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { trackMenuEntries } from '@/components/music/track-menu'
+import { useTrackRowMenu } from '@/components/music/TrackRowMenu'
 import { usePickedTracks, useTrackSelection } from '@/components/music/track-selection'
 import { commandKey } from '@/components/music/use-list-selection'
 import { Button } from '@/components/ui/button'
 import { EmptyState, Skeleton, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
-import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import type { MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { Select } from '@/components/ui/select'
 import { SearchField } from '@/components/ui/search-field'
@@ -369,6 +370,7 @@ function ResultRow({ item, stale, onChoose, trackMenu, resultMenu, onLike, songI
   const viewer = useViewer()
   const controls = usePlayerControls()
   const detailId = useId()
+  const { rowProps, trigger, renderMenu } = useTrackRowMenu()
   const { title, detail } = searchItemText(item)
   const snippet = item.type === 'track' ? item.matchDetail : undefined
   const track = item.type === 'track' ? item.track : null
@@ -385,7 +387,7 @@ function ResultRow({ item, stale, onChoose, trackMenu, resultMenu, onLike, songI
   const picked = usePickedTracks()
   // How many songs are picked, while this one is: its menu then says and acts on all of them.
   const pickedCount = useSyncExternalStore(rowSelection?.selection.subscribe ?? noSubscribe, () => (track && rowSelection?.selection.has(track.id) ? rowSelection.selection.size : 0))
-  const menu = track ? (pickedCount > 1 && picked ? picked.menu() : trackMenu!(track)) : resultMenu(item as Exclude<SearchItem, { type: 'track' }>)
+  const menu = () => (track ? (pickedCount > 1 && picked ? picked.menu() : trackMenu!(track)) : resultMenu(item as Exclude<SearchItem, { type: 'track' }>))
 
   const overlay = 'absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
   // A plain click goes through `onChoose`, which records the result as recently viewed and
@@ -426,41 +428,38 @@ function ResultRow({ item, stale, onChoose, trackMenu, resultMenu, onLike, songI
       )
 
   return (
-    <ContextMenu entries={menu}>
-      <li
-        // A song that does not play still opens its album, and its heart and menu work. Its control's name says "Not available".
-        title={unavailable ? unavailableText : undefined}
-        // Its own size container: the duration shows when the row, not the window, has room for it.
-        data-selected={pickedCount > 0 || undefined}
-        className={cn('group/row @container relative', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
-      >
-        <div className="relative size-10 shrink-0">
-          <SearchItemArt item={item} dimmed={dimmed} className="size-10" />
-          {track && !unavailable && (
-            // Over a song's cover: the playing marker, the buffering spinner, or a play button on hover.
-            // The markers are decoration, but music on its way is said, as a track row's spinner is.
-            <div aria-hidden={!loading || undefined} className={cn('absolute inset-0 flex items-center justify-center rounded-cover-sm text-white transition-colors', current ? 'bg-black/50' : 'opacity-0 group-hover/row:bg-black/50 group-hover/row:opacity-100')}>
-              {loading ? <Spinner label="Loading" className="size-4 text-white" />
-                : current ? (playing ? <Equalizer playing className="text-white" /> : <Play className="size-3.5" fill="currentColor" />)
-                  : <Play className="size-3.5" fill="currentColor" />}
-            </div>
-          )}
-        </div>
-        <SearchRowBody art={null} title={title} detail={detail} snippet={snippet} detailId={detailId} dimmed={dimmed} current={current} explicit={track?.explicit ?? false} note={unavailable ? unavailableText : pickedCount > 0 ? 'Selected' : undefined} />
-        {primary}
-        {/* A finger gets 44 px for the heart and the menu, with no gap between them. */}
-        <div className="relative z-10 flex shrink-0 items-center gap-1 pointer-coarse:gap-0">
-          {track && onLike && (
-            <SaveHeart id={track.id} liked={track.liked} onToggle={onLike} title={title} tooltip={false} size="sm" className={cn('pointer-coarse:size-11', !track.liked && revealed)} />
-          )}
-          {track && <span className={cn('hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular @md:block', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>}
-          <DropdownMenu
-            entries={menu}
-            trigger={<IconButton label={`More options for ${title}`} tooltip={false} size="sm" className={cn('pointer-coarse:size-11', revealed)}><MoreHorizontal /></IconButton>}
-          />
-        </div>
-      </li>
-    </ContextMenu>
+    <li
+      {...rowProps}
+      // A song that does not play still opens its album, and its heart and menu work. Its control's name says "Not available".
+      title={unavailable ? unavailableText : undefined}
+      // Its own size container: the duration shows when the row, not the window, has room for it.
+      data-selected={pickedCount > 0 || undefined}
+      className={cn('group/row @container relative', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
+    >
+      <div className="relative size-10 shrink-0">
+        <SearchItemArt item={item} dimmed={dimmed} className="size-10" />
+        {track && !unavailable && (
+          // Over a song's cover: the playing marker, the buffering spinner, or a play button on hover.
+          // The markers are decoration, but music on its way is said, as a track row's spinner is.
+          <div aria-hidden={!loading || undefined} className={cn('absolute inset-0 flex items-center justify-center rounded-cover-sm text-white transition-colors', current ? 'bg-black/50' : 'opacity-0 group-hover/row:bg-black/50 group-hover/row:opacity-100')}>
+            {loading ? <Spinner label="Loading" className="size-4 text-white" />
+              : current ? (playing ? <Equalizer playing className="text-white" /> : <Play className="size-3.5" fill="currentColor" />)
+                : <Play className="size-3.5" fill="currentColor" />}
+          </div>
+        )}
+      </div>
+      <SearchRowBody art={null} title={title} detail={detail} snippet={snippet} detailId={detailId} dimmed={dimmed} current={current} explicit={track?.explicit ?? false} note={unavailable ? unavailableText : pickedCount > 0 ? 'Selected' : undefined} />
+      {primary}
+      {/* A finger gets 44 px for the heart and the menu, with no gap between them. */}
+      <div className="relative z-10 flex shrink-0 items-center gap-1 pointer-coarse:gap-0">
+        {track && onLike && (
+          <SaveHeart id={track.id} liked={track.liked} onToggle={onLike} title={title} tooltip={false} size="sm" className={cn('pointer-coarse:size-11', !track.liked && revealed)} />
+        )}
+        {track && <span className={cn('hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular @md:block', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>}
+        {trigger(title, cn('pointer-coarse:size-11', revealed))}
+        {renderMenu(menu)}
+      </div>
+    </li>
   )
 }
 

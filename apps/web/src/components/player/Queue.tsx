@@ -7,11 +7,11 @@ import { SaveHeart } from '@/components/music/LibrarySave'
 import { SelectionContext, useSelected, useSelectionSize, type Selection } from '@/components/music/selection'
 import { SelectionBar, type BarAction } from '@/components/music/SelectionBar'
 import { songsLabel } from '@/components/music/track-menu'
-import { useTrackRowMenu } from '@/components/music/TrackRowMenu'
+import { useTrackRowMenu, type AnchoredMenuState } from '@/components/music/TrackRowMenu'
 import { commandKey, focusRow, useListSelection } from '@/components/music/use-list-selection'
 import { useVirtualRows } from '@/components/music/use-virtual-rows'
 import { ConfirmDialog } from '@/components/ui/dialog'
-import type { MenuEntry } from '@/components/ui/menu'
+import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -351,6 +351,19 @@ type QueueRowProps = {
 /** A row's own buttons beyond the heart wait for its hover where a pointer hovers, and stay while their menu is open. */
 const revealed = 'opacity-0 focus-visible:opacity-100 data-[state=open]:opacity-100 group-hover/queue:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100'
 
+function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavigate, menu }: {
+  menuProps: AnchoredMenuState
+  track: QueueItem['track']
+  unavailable: boolean
+  queued?: { entryId: string; index: number; count: number }
+  joins?: string
+  onNavigate?: () => void
+  menu?: () => MenuEntry[] | null
+}) {
+  const songMenu = useSongMenuEntries({ track, unavailable, queued, joins, onNavigate })
+  return <AnchoredMenu {...menuProps} entries={menu?.() ?? songMenu()} />
+}
+
 /**
  * A song in the queue. Songs still being fetched look like any other: only the current one,
  * while its music is on its way, shows the spinner. One that could not be had is gray, says
@@ -363,7 +376,7 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
   const rights = useJamRights()
   const addedBy = jam ? addedByName({ jam }, entry) : null
   // Built and mounted when it opens, from its button or a right-click, as a track list row's.
-  const { rowProps, trigger, renderMenu } = useTrackRowMenu({ longPress })
+  const { rowProps, trigger, menuProps } = useTrackRowMenu({ longPress })
   const viewer = useViewer()
   // An explicit song queued before explicit content was turned off, or a blocked song (or one by a blocked artist), is gray too: the server refuses it.
   const blocked = Boolean(entry.blocked) || isTrackBlocked(track, viewer)
@@ -373,7 +386,6 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
   const loading = current && (waiting || entry.state === 'preparing')
   // Picking a song to play is the host's, in someone's jam.
   const onPlay = failed || !rights.transport ? undefined : play
-  const songMenu = useSongMenuEntries({ track, unavailable: failed, queued: queued && { entryId: entry.id, ...queued }, joins: joins ? entry.id : undefined, onNavigate })
   const body = (
     <>
       {/* Faded rows (history, autoplay) fade their artwork only: their words stay readable. */}
@@ -414,7 +426,17 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
         className={cn('pointer-coarse:size-11', !track.liked && 'md:pointer-fine:opacity-0 md:pointer-fine:group-hover/queue:opacity-100 md:pointer-fine:group-focus-within/queue:opacity-100')}
       />
       {trigger(track.title, current ? 'pointer-coarse:size-11' : revealed)}
-      {renderMenu(() => menu?.() ?? songMenu())}
+      {menuProps && (
+        <QueueRowMenuHost
+          menuProps={menuProps}
+          track={track}
+          unavailable={failed}
+          queued={queued && { entryId: entry.id, ...queued }}
+          joins={joins ? entry.id : undefined}
+          onNavigate={onNavigate}
+          menu={menu}
+        />
+      )}
       {children}
     </div>
   )

@@ -1,25 +1,29 @@
 import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
 import { CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
+import { useCallback } from 'react'
 import { Link } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { usePrefetch } from '@/api/prefetch'
 import { searchesServer } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
-import { AlbumCard, AlbumRow, ArtistCard, CollectionRow, LikedCard, MixCard, MixRow, Monogram, PlaylistCard, PlaylistRow, type CardPin } from '@/components/music/Cards'
+import { AlbumCard, AlbumRow, ArtistCard, CollectionRow, LikedCard, MixCard, MixRow, Monogram, PlaylistCard, PlaylistRow, type CardMenu, type CardPin } from '@/components/music/Cards'
 import { LikedCover } from '@/components/music/CollectionArt'
 import { Cover } from '@/components/music/Cover'
 import { GridSkeleton, TrackRowsSkeleton } from '@/components/music/Skeletons'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { TrackList, VirtualTrackList } from '@/components/music/TrackList'
+import { appendMenuEntries, type AnchoredMenuState } from '@/components/music/TrackRowMenu'
 import { VirtualGrid } from '@/components/music/VirtualGrid'
 import { Button } from '@/components/ui/button'
 import { EmptyState, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
+import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { SearchField } from '@/components/ui/search-field'
 import { LoadError } from '@/components/ui/query-state'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { pillClass } from '@/components/ui/tabs'
 import { canFetch } from '@/lib/catalog'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
@@ -265,6 +269,25 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
   const wants = useAlbumWants()
   const list = layout === 'list'
   const label = filter === 'all' ? 'Library' : filterLabels[filter]
+  const playAlbum = useEventCallback(onPlayAlbum)
+  const playPlaylist = useEventCallback(onPlayPlaylist)
+  const playMix = useEventCallback((mix: MixSummary) => onPlayMix?.(mix))
+  const playLiked = useEventCallback(onPlayLiked)
+  const pinItem = useEventCallback((item: LibraryItem, pinned: boolean) => onPin!(item, pinned))
+  const hasPlayMix = Boolean(onPlayMix)
+  const hasPin = Boolean(onPin)
+  const albumWants = useEventCallback(wants)
+  const renderItem = useCallback((item: LibraryItem) => {
+    const pin = hasPin ? itemPin(item, pinItem) : undefined
+    if (list) return <ItemRow item={item} pin={pin} likedCount={likedCount} onPlayAlbum={playAlbum} onPlayPlaylist={playPlaylist} onPlayMix={hasPlayMix ? playMix : undefined} onPlayLiked={playLiked} />
+    switch (item.kind) {
+      case 'liked': return <LikedCard count={likedCount} onPlay={playLiked} pin={pin} />
+      case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => playPlaylist(item.playlist)} pin={pin} />
+      case 'mix': return <LibraryMixCard mix={item.mix} onPlay={hasPlayMix ? () => playMix(item.mix) : undefined} pin={pin} />
+      case 'album': return <AlbumCard album={item.album} onPlay={() => playAlbum(item.album)} pin={pin} {...albumWants(item.album)} />
+      case 'artist': return <ArtistCard artist={item.artist} pin={pin} />
+    }
+  }, [list, likedCount, hasPin, hasPlayMix, playAlbum, playPlaylist, playMix, playLiked, pinItem, albumWants])
   return (
     <div className={cn(list && '-mx-2')}>
       <VirtualGrid
@@ -273,17 +296,7 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
         items={items}
         getKey={itemKey}
         onEndReached={onEndReached}
-        renderItem={item => {
-          const pin = itemPin(item, onPin)
-          if (list) return <ItemRow item={item} pin={pin} likedCount={likedCount} onPlayAlbum={onPlayAlbum} onPlayPlaylist={onPlayPlaylist} onPlayMix={onPlayMix} onPlayLiked={onPlayLiked} />
-          switch (item.kind) {
-            case 'liked': return <LikedCard count={likedCount} onPlay={onPlayLiked} pin={pin} />
-            case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} pin={pin} />
-            case 'mix': return <LibraryMixCard mix={item.mix} onPlay={onPlayMix ? () => onPlayMix(item.mix) : undefined} pin={pin} />
-            case 'album': return <AlbumCard album={item.album} onPlay={() => onPlayAlbum(item.album)} pin={pin} {...wants(item.album)} />
-            case 'artist': return <ArtistCard artist={item.artist} pin={pin} />
-          }
-        }}
+        renderItem={renderItem}
       />
     </div>
   )
@@ -291,12 +304,22 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
 
 const rowArt = 'size-11 rounded-md'
 
+function MixAnchoredMenu({ mix, append, menuProps }: { mix: MixSummary; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
+  const menu = useMixMenu(mix)
+  const entries = 'entries' in menu ? menu.entries : []
+  return <AnchoredMenu {...menuProps} entries={appendMenuEntries(entries, append)} />
+}
+
+const lazyMixMenu = (mix: MixSummary): CardMenu => ({
+  render: (menuProps, append) => <MixAnchoredMenu mix={mix} append={append} menuProps={menuProps} />,
+})
+
 function LibraryMixCard({ mix, onPlay, pin }: { mix: MixSummary; onPlay?: () => void; pin?: CardPin }) {
-  return <MixCard mix={mix} onPlay={onPlay} menu={useMixMenu(mix)} pin={pin} />
+  return <MixCard mix={mix} onPlay={onPlay} menu={lazyMixMenu(mix)} pin={pin} />
 }
 
 function LibraryMixRow({ mix, onPlay, className, pin }: { mix: MixSummary; onPlay?: () => void; className?: string; pin?: CardPin }) {
-  return <MixRow mix={mix} onPlay={onPlay} menu={useMixMenu(mix)} className={className} pin={pin} />
+  return <MixRow mix={mix} onPlay={onPlay} menu={lazyMixMenu(mix)} className={className} pin={pin} />
 }
 
 /** A row of the list layout, with the same play button (and, for albums, menu) as its card. */

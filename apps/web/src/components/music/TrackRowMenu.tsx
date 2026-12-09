@@ -11,11 +11,22 @@ type Opening = {
   opener: HTMLElement | null
 }
 
+/** Props passed to `AnchoredMenu` once a lazy menu opens. */
+export type AnchoredMenuState = {
+  id: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  anchor: { getBoundingClientRect: () => DOMRect }
+  context: boolean
+  keyboard: boolean
+  onCloseAutoFocus: (event: Event) => void
+}
+
 /**
  * The button and row remain focusable and draggable while their menu is dormant. `longPress:
  * false` leaves a long press to the row (the queue's, where it picks the song up).
  */
-export function useTrackRowMenu({ longPress = true }: { longPress?: boolean } = {}) {
+export function useTrackRowMenu({ longPress = true, enabled = true }: { longPress?: boolean; enabled?: boolean } = {}) {
   const id = useId()
   const button = useRef<HTMLButtonElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -26,11 +37,12 @@ export function useTrackRowMenu({ longPress = true }: { longPress?: boolean } = 
 
   const showButtonMenu = (keyboard: boolean) => {
     const anchor = button.current
-    if (!anchor) return
+    if (!enabled || !anchor) return
     setOpening({ anchor, context: false, keyboard, opener: anchor })
     setOpen(true)
   }
   const showContextMenu = (x: number, y: number, keyboard = false) => {
+    if (!enabled) return
     const opener = document.activeElement
     setOpening({
       anchor: { getBoundingClientRect: () => new DOMRect(x, y, 0, 0) },
@@ -44,7 +56,7 @@ export function useTrackRowMenu({ longPress = true }: { longPress?: boolean } = 
     if (next) showButtonMenu(false)
     else setOpen(false)
   })
-  const rowProps = {
+  const rowProps = enabled ? {
     'data-state': open && opening?.context ? 'open' : undefined,
     onContextMenu: (event: MouseEvent<HTMLElement>) => {
       // A control inside the row that took the press (a song being dragged in the queue) keeps it.
@@ -71,7 +83,7 @@ export function useTrackRowMenu({ longPress = true }: { longPress?: boolean } = 
     onPointerUp: clearPress,
     onPointerMove: clearPress,
     onPointerCancel: clearPress,
-  }
+  } : {}
 
   const trigger = (title: string, className: string) => (
     <IconButton
@@ -106,22 +118,29 @@ export function useTrackRowMenu({ longPress = true }: { longPress?: boolean } = 
       <MoreHorizontal />
     </IconButton>
   )
-  const renderMenu = (entries: () => MenuEntry[]) => opening && (
-    <AnchoredMenu
-      id={id}
-      entries={entries()}
-      open={open}
-      onOpenChange={setOpen}
-      anchor={opening.anchor}
-      context={opening.context}
-      keyboard={opening.keyboard}
-      onCloseAutoFocus={event => {
-        event.preventDefault()
-        opening.opener?.focus({ preventScroll: true })
-        setOpening(null)
-      }}
-    />
-  )
 
-  return { rowProps, trigger, renderMenu, present: opening !== null }
+  const menuProps: AnchoredMenuState | null = opening && {
+    id,
+    open,
+    onOpenChange: setOpen,
+    anchor: opening.anchor,
+    context: opening.context,
+    keyboard: opening.keyboard,
+    onCloseAutoFocus: event => {
+      event.preventDefault()
+      opening.opener?.focus({ preventScroll: true })
+      setOpening(null)
+    },
+  }
+
+  const renderMenu = (entries: () => MenuEntry[]) => menuProps && <AnchoredMenu {...menuProps} entries={entries()} />
+
+  return { rowProps, trigger, renderMenu, menuProps, present: opening !== null }
+}
+
+/** Joins a menu's own entries with trailing entries (such as Pin/Unpin), separated when both exist. */
+export function appendMenuEntries(entries: MenuEntry[], append: MenuEntry[]): MenuEntry[] {
+  if (!append.length) return entries
+  if (!entries.length) return append
+  return [...entries, { kind: 'separator' as const }, ...append]
 }

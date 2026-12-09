@@ -4,13 +4,15 @@ import { FolderPlus, Search } from 'lucide-react'
 import { useMemo } from 'react'
 import { Link } from 'react-router'
 import { Page, PageHeader } from '@/components/layout/Page'
-import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard } from '@/components/music/Cards'
+import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard, type CardMenu } from '@/components/music/Cards'
 import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { TrackList } from '@/components/music/TrackList'
+import { appendMenuEntries, type AnchoredMenuState } from '@/components/music/TrackRowMenu'
 import { RailSkeleton } from '@/components/music/Skeletons'
 import { Button } from '@/components/ui/button'
 import { ProgressBar } from '@/components/ui/feedback'
+import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { plural } from '@/lib/format'
 import { usePlayerControls } from '@/player/player-context'
 import { useMixMenu } from '@/player/use-mix-menu'
@@ -117,8 +119,17 @@ function ItemCard({ item, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked }:
   }
 }
 
+function HomeMixAnchoredMenu({ mix, append, menuProps }: { mix: MixSummary; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
+  const menu = useMixMenu(mix)
+  const entries = 'entries' in menu ? menu.entries : []
+  return <AnchoredMenu {...menuProps} entries={appendMenuEntries(entries, append)} />
+}
+
 function HomeMixCard({ mix, onPlay }: { mix: MixSummary; onPlay: () => void }) {
-  return <MixCard mix={mix} onPlay={onPlay} menu={useMixMenu(mix)} />
+  const menu: CardMenu = {
+    render: (menuProps, append) => <HomeMixAnchoredMenu mix={mix} append={append} menuProps={menuProps} />,
+  }
+  return <MixCard mix={mix} onPlay={onPlay} menu={menu} />
 }
 
 /** Songs a Home song row shows before See all, as on the phone. */

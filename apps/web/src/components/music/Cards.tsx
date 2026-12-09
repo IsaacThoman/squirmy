@@ -2,12 +2,11 @@ import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import type { DownloadTarget } from '@/lib/offline-downloads'
 import { mixRefreshPhrase } from '@squirmy/client-core'
 import type { AlbumSummary, ArtistSummary, MixSummary, PlaylistSummary } from '@squirmy/contracts'
-import { BookmarkCheck, BookmarkPlus, MoreHorizontal, Pin, PinOff, Play } from 'lucide-react'
+import { BookmarkCheck, BookmarkPlus, Pin, PinOff, Play } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { usePrefetch, type PrefetchHandlers } from '@/api/prefetch'
-import { IconButton } from '@/components/ui/icon-button'
-import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { Tooltip } from '@/components/ui/tooltip'
 import { albumPresentation, ARTIST_BLOCKED_LABEL, artistBlocked, canFetch, isArtistBlocked, releaseSubtitle, UNAVAILABLE_LABEL } from '@/lib/catalog'
 import { cn } from '@/lib/utils'
@@ -20,6 +19,7 @@ import { useResultMenus } from './result-menus'
 import { LikedCover, MixCover, PlaylistCover } from './CollectionArt'
 import { mixSlot } from './mix-menu'
 import { Cover } from './Cover'
+import { appendMenuEntries, useTrackRowMenu, type AnchoredMenuState } from './TrackRowMenu'
 
 type CardProps = {
   to: string
@@ -46,8 +46,10 @@ type CardProps = {
   drag?: CollectionDrag
 }
 
-/** What a card's or row's menu offers. `onOpenChange` lets it load what the entries need. */
-export type CardMenu = { entries: MenuEntry[]; onOpenChange?: (open: boolean) => void }
+/** What a card's or row's menu offers. `render` mounts its hooks only once the menu opens. */
+export type CardMenu =
+  | { entries: MenuEntry[]; onOpenChange?: (open: boolean) => void }
+  | { render: (menuProps: AnchoredMenuState, append: MenuEntry[]) => ReactNode }
 
 /**
  * Pinning to the top of the Library's All, where the card is listed there: a pin by the
@@ -55,13 +57,12 @@ export type CardMenu = { entries: MenuEntry[]; onOpenChange?: (open: boolean) =>
  */
 export type CardPin = { pinned: boolean; onToggle: () => void | Promise<unknown> }
 
-/** The menu with the pin's entry added, or the pin's entry alone. */
-function withPin(menu: CardMenu | undefined, pin: CardPin | undefined): CardMenu | undefined {
-  if (!pin) return menu
-  const entry: MenuEntry = pin.pinned
+/** The pin entry appended to a card's menu, if any. */
+function pinEntry(pin: CardPin | undefined): MenuEntry[] {
+  if (!pin) return []
+  return [pin.pinned
     ? { label: 'Unpin', icon: <PinOff />, onSelect: pin.onToggle }
-    : { label: 'Pin to top', icon: <Pin />, onSelect: pin.onToggle }
-  return { entries: [...(menu ? [...menu.entries, { kind: 'separator' as const }] : []), entry], onOpenChange: menu?.onOpenChange }
+    : { label: 'Pin to top', icon: <Pin />, onSelect: pin.onToggle }]
 }
 
 /** The mark of a pinned card or row, before its subtitle. */
@@ -91,16 +92,6 @@ function PlayButton({ title, onPlay, className }: { title: string; onPlay: () =>
   )
 }
 
-function MoreButton({ title, menu, className }: { title: string; menu: CardMenu; className?: string }) {
-  return (
-    <DropdownMenu
-      entries={menu.entries}
-      onOpenChange={menu.onOpenChange}
-      trigger={<IconButton label={`More options for ${title}`} tooltip={false} className={cn('relative z-10', menuRevealed, className)}><MoreHorizontal /></IconButton>}
-    />
-  )
-}
-
 /**
  * What an unavailable card or row says, as a track row does: the gray alone is a color cue, so the
  * subtitle leads with the words, and the link's name carries them for screen readers.
@@ -110,52 +101,89 @@ function UnavailableNote({ label = UNAVAILABLE_LABEL }: { label?: string }) {
 }
 const unavailableName = (label = UNAVAILABLE_LABEL) => <span className="sr-only"> ({label})</span>
 
-/** Right-clicking anywhere on the card opens its menu, as on a track row. */
-function WithMenu({ menu, children }: { menu?: CardMenu; children: ReactNode }) {
-  return menu ? <ContextMenu entries={menu.entries} onOpenChange={menu.onOpenChange}>{children}</ContextMenu> : children
+function renderCardMenu(menu: CardMenu | undefined, pin: CardPin | undefined, menuProps: AnchoredMenuState | null): ReactNode {
+  if (!menuProps) return null
+  const append = pinEntry(pin)
+  if (!menu) return <AnchoredMenu {...menuProps} entries={append} />
+  if ('render' in menu) return menu.render(menuProps, append)
+  return (
+    <AnchoredMenu
+      {...menuProps}
+      onOpenChange={next => {
+        menuProps.onOpenChange(next)
+        menu.onOpenChange?.(next)
+      }}
+      entries={appendMenuEntries(menu.entries, append)}
+    />
+  )
+}
+
+function AlbumAnchoredMenu({ album, onPlay, append, menuProps }: { album: AlbumSummary; onPlay?: () => void; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
+  const { entries, onOpenChange } = useAlbumMenu(album, onPlay, menuProps.open)
+  return (
+    <AnchoredMenu
+      {...menuProps}
+      onOpenChange={next => {
+        menuProps.onOpenChange(next)
+        onOpenChange(next)
+      }}
+      entries={appendMenuEntries(entries, append)}
+    />
+  )
+}
+
+function ArtistAnchoredMenu({ artist, append, menuProps }: { artist: ArtistSummary; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
+  const menus = useResultMenus()
+  return <AnchoredMenu {...menuProps} entries={appendMenuEntries(menus({ type: 'artist', artist }), append)} />
+}
+
+function PlaylistAnchoredMenu({ playlist, onPlay, append, menuProps }: { playlist: PlaylistSummary; onPlay?: () => void; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
+  const { entries } = usePlaylistMenu(playlist, onPlay)
+  return <AnchoredMenu {...menuProps} entries={appendMenuEntries(entries, append)} />
 }
 
 /** Artwork, a title and a subtitle, linking to a page. The whole card is the link. */
 function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, round, prefetch, menu: own, contextOnly = false, pin, drag, download }: CardProps) {
-  const menu = withPin(own, pin)
+  const hasMenu = Boolean(own || pin)
+  const { rowProps, trigger, menuProps } = useTrackRowMenu({ enabled: hasMenu })
   const unavailableLabel = typeof unavailable === 'string' ? unavailable : UNAVAILABLE_LABEL
   return (
-    <WithMenu menu={menu}>
-      <div
-        // The card is a link, which the browser lets be dragged; this adds what the app's drop targets read.
-        onDragStart={drag && (event => startCollectionDrag(event, drag))}
-        onDragEnd={drag && endTrackDrag}
-        className={cn('group/card relative flex min-w-0 flex-col', round && 'items-center text-center')}
-      >
-        <div className="relative w-full">
-          {art}
-          <div aria-hidden className={cn('pointer-events-none absolute inset-0 transition-colors duration-150 group-hover/card:bg-black/10', round ? 'rounded-full' : 'rounded-cover')} />
-          {onPlay && <PlayButton title={title} onPlay={onPlay} />}
-          {want && !onPlay && <WantButton title={title} want={want} />}
-        </div>
-        <div className="mt-2 flex w-full min-w-0 items-center gap-1">
-          <Link
-            to={to}
-            title={title}
-            {...prefetch}
-            className={cn(
-              'min-w-0 flex-1 truncate text-sm font-medium outline-none after:absolute after:-inset-1 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring',
-              dimmed && 'text-muted-foreground',
-            )}
-          >
-            {title}
-            {Boolean(unavailable) && unavailableName(unavailableLabel)}
-          </Link>
-          {download && <DownloadedBadge target={download} />}
-          {menu && (!contextOnly || pin) && <MoreButton title={title} menu={menu} className="-my-1 -mr-1 size-6 [&_svg]:size-4" />}
-        </div>
-        {/*
-          * Words, not a target: a press on them belongs to the card's link (its pseudo-element
-          * covers the card). Faded, the line is a layer of its own and would take the press.
-          */}
-        <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
+    <div
+      {...rowProps}
+      // The card is a link, which the browser lets be dragged; this adds what the app's drop targets read.
+      onDragStart={drag && (event => startCollectionDrag(event, drag))}
+      onDragEnd={drag && endTrackDrag}
+      className={cn('group/card relative flex min-w-0 flex-col', round && 'items-center text-center')}
+    >
+      <div className="relative w-full">
+        {art}
+        <div aria-hidden className={cn('pointer-events-none absolute inset-0 transition-colors duration-150 group-hover/card:bg-black/10', round ? 'rounded-full' : 'rounded-cover')} />
+        {onPlay && <PlayButton title={title} onPlay={onPlay} />}
+        {want && !onPlay && <WantButton title={title} want={want} />}
       </div>
-    </WithMenu>
+      <div className="mt-2 flex w-full min-w-0 items-center gap-1">
+        <Link
+          to={to}
+          title={title}
+          {...prefetch}
+          className={cn(
+            'min-w-0 flex-1 truncate text-sm font-medium outline-none after:absolute after:-inset-1 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring',
+            dimmed && 'text-muted-foreground',
+          )}
+        >
+          {title}
+          {Boolean(unavailable) && unavailableName(unavailableLabel)}
+        </Link>
+        {download && <DownloadedBadge target={download} />}
+        {hasMenu && (!contextOnly || pin) && trigger(title, cn('relative z-10 -my-1 -mr-1 size-6 [&_svg]:size-4', menuRevealed))}
+      </div>
+      {/*
+        * Words, not a target: a press on them belongs to the card's link (its pseudo-element
+        * covers the card). Faded, the line is a layer of its own and would take the press.
+        */}
+      <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
+      {renderCardMenu(own, pin, menuProps)}
+    </div>
   )
 }
 
@@ -207,7 +235,9 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
   const blockedReason = forceDimmed ?? (artistBlocked(album, viewer) ? ARTIST_BLOCKED_LABEL : undefined)
   const dimmed = Boolean(blockedReason) || albumPresentation(album, viewer) === 'dimmed'
   const prefetch = usePrefetch({ kind: 'album', id: album.id })
-  const menu = useAlbumMenu(album, dimmed ? undefined : onPlay)
+  const menu: CardMenu = {
+    render: (menuProps, append) => <AlbumAnchoredMenu album={album} onPlay={dimmed ? undefined : onPlay} append={append} menuProps={menuProps} />,
+  }
   return (
     <Card
       to={`/album/${album.id}`}
@@ -232,10 +262,12 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
 export function ArtistCard({ artist, pin }: { artist: ArtistSummary; pin?: CardPin }) {
   const prefetch = usePrefetch({ kind: 'artist', id: artist.id })
   const viewer = useViewer()
-  const menus = useResultMenus()
   const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   // A requester plays any artist; for others, one with nothing in their library has little that plays.
   const dimmed = blocked || (!artist.inLibrary && !canFetch(viewer))
+  const menu: CardMenu = {
+    render: (menuProps, append) => <ArtistAnchoredMenu artist={artist} append={append} menuProps={menuProps} />,
+  }
   return (
     <Card
       to={`/artist/${artist.id}`}
@@ -245,7 +277,7 @@ export function ArtistCard({ artist, pin }: { artist: ArtistSummary; pin?: CardP
       round
       dimmed={dimmed}
       pin={pin}
-      menu={{ entries: menus({ type: 'artist', artist }) }}
+      menu={menu}
       contextOnly
       art={artist.image ? <Cover artwork={artist.image} round dimmed={dimmed} /> : <Monogram name={artist.name} className={cn(dimmed && 'opacity-55')} />}
     />
@@ -282,7 +314,9 @@ export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: Pl
 }
 
 export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSummary; onPlay?: () => void; pin?: CardPin }) {
-  const menu = usePlaylistMenu(playlist, onPlay)
+  const menu: CardMenu = {
+    render: (menuProps, append) => <PlaylistAnchoredMenu playlist={playlist} onPlay={onPlay} append={append} menuProps={menuProps} />,
+  }
   return (
     <Card
       to={`/playlist/${playlist.id}`}
@@ -369,32 +403,32 @@ type CollectionRowProps = {
  * keeps the card's controls: the play button over the artwork, and its menu.
  */
 export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, prefetch, drag, onPlay, menu: own, pin, download }: CollectionRowProps) {
-  const menu = withPin(own, pin)
+  const hasMenu = Boolean(own || pin)
+  const { rowProps, trigger, menuProps } = useTrackRowMenu({ enabled: hasMenu })
   const unavailableLabel = typeof unavailable === 'string' ? unavailable : UNAVAILABLE_LABEL
   return (
-    <WithMenu menu={menu}>
-      <div className="group/card relative flex h-14 items-center gap-3 rounded-md px-2 transition-colors hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 data-[state=open]:bg-accent/60">
-        <div className="relative size-11 shrink-0">
-          {art}
-          {onPlay && <PlayButton title={title} onPlay={onPlay} className="inset-0 m-auto size-8 shadow-md" />}
-        </div>
-        <Link
-          to={to}
-          title={title}
-          {...prefetch}
-          draggable={Boolean(drag)}
-          onDragStart={drag && (event => startCollectionDrag(event, drag))}
-          onDragEnd={drag && endTrackDrag}
-          className="min-w-0 flex-1 outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
-        >
-          <div dir="auto" className={cn('truncate text-sm font-medium', dimmed && 'text-muted-foreground')}>{title}{Boolean(unavailable) && unavailableName(unavailableLabel)}</div>
-          {/* Words, not a target, as on a card: a press on them belongs to the row's link. */}
-          <div className={cn('pointer-events-none truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
-        </Link>
-        {download && <DownloadedBadge target={download} />}
-        {menu && <MoreButton title={title} menu={menu} className="size-8 [&_svg]:size-4" />}
+    <div {...rowProps} className="group/card relative flex h-14 items-center gap-3 rounded-md px-2 transition-colors hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 data-[state=open]:bg-accent/60">
+      <div className="relative size-11 shrink-0">
+        {art}
+        {onPlay && <PlayButton title={title} onPlay={onPlay} className="inset-0 m-auto size-8 shadow-md" />}
       </div>
-    </WithMenu>
+      <Link
+        to={to}
+        title={title}
+        {...prefetch}
+        draggable={Boolean(drag)}
+        onDragStart={drag && (event => startCollectionDrag(event, drag))}
+        onDragEnd={drag && endTrackDrag}
+        className="min-w-0 flex-1 outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
+      >
+        <div dir="auto" className={cn('truncate text-sm font-medium', dimmed && 'text-muted-foreground')}>{title}{Boolean(unavailable) && unavailableName(unavailableLabel)}</div>
+        {/* Words, not a target, as on a card: a press on them belongs to the row's link. */}
+        <div className={cn('pointer-events-none truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
+      </Link>
+      {download && <DownloadedBadge target={download} />}
+      {hasMenu && trigger(title, cn('relative z-10 size-8 [&_svg]:size-4', menuRevealed))}
+      {renderCardMenu(own, pin, menuProps)}
+    </div>
   )
 }
 
@@ -404,7 +438,9 @@ export function AlbumRow({ album, onPlay, className, pin }: { album: AlbumSummar
   const prefetch = usePrefetch({ kind: 'album', id: album.id })
   const blockedReason = artistBlocked(album, viewer) ? ARTIST_BLOCKED_LABEL : undefined
   const dimmed = Boolean(blockedReason) || albumPresentation(album, viewer) === 'dimmed'
-  const menu = useAlbumMenu(album, dimmed ? undefined : onPlay)
+  const menu: CardMenu = {
+    render: (menuProps, append) => <AlbumAnchoredMenu album={album} onPlay={dimmed ? undefined : onPlay} append={append} menuProps={menuProps} />,
+  }
   const subtitle = ['Album', album.artistCredit, album.year].filter(Boolean).join(' · ')
   return (
     <CollectionRow

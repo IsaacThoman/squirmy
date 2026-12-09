@@ -9,7 +9,7 @@ import { useNavigate } from 'react-router'
 import { useScrollContainer } from '@/components/layout/scroll-context'
 import { ExplicitBadge, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
-import { type MenuEntry } from '@/components/ui/menu'
+import { AnchoredMenu, type MenuEntry } from '@/components/ui/menu'
 import { isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { dragBadge, draggedTracks, endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { TRACK_ROW_HEIGHT, useDensity } from '@/lib/density'
@@ -25,7 +25,7 @@ import { PrefetchLink } from './PrefetchLink'
 import { onControl, SelectionContext, useSelected } from './selection'
 import { songsLabel, trackMenuEntries } from './track-menu'
 import { usePickedTracks, useTrackSelection, type TrackBatch } from './track-selection'
-import { useTrackRowMenu } from './TrackRowMenu'
+import { useTrackRowMenu, type AnchoredMenuState } from './TrackRowMenu'
 import { useVirtualRows } from './use-virtual-rows'
 import { useEndReached } from './use-end-reached'
 
@@ -203,13 +203,46 @@ type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'isCachePinned' |
   onMenuRow?: (index: number | undefined) => void
 }
 
+type TrackRowMenuHostProps = {
+  menuProps: AnchoredMenuState
+  track: TrackSummary
+  index: number
+  selected: boolean
+  picked: ReturnType<typeof usePickedTracks>
+  unavailable: boolean
+  forceUnavailable?: string
+  wanted?: boolean
+  cachePinned?: boolean
+  playlists?: PlaylistChoice[]
+  ratings?: boolean
+  act: (action: TrackAction) => void | Promise<unknown>
+  canShare?: boolean
+  canDownloadFile?: boolean
+  extraMenu?: MenuEntry[]
+  reorder?: Reorder
+  onAlbumPage: boolean
+  rights: ReturnType<typeof useJamRights>
+  continueHere?: () => void
+}
+
+/** Mounted only while a track row's menu is open, so closed rows subscribe to nothing menu-only. */
+function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailable, forceUnavailable, wanted, cachePinned, playlists, ratings, act, canShare, canDownloadFile, extraMenu, reorder, onAlbumPage, rights, continueHere }: TrackRowMenuHostProps) {
+  const navigate = useNavigate()
+  const viewer = useViewer()
+  const offline = useOffline()
+  const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], !forceUnavailable && track.availability === 'server' && isPlayable(track, viewer))
+  const entries = selected && picked?.several()
+    ? picked.menu()
+    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage, rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere })
+  return <AnchoredMenu {...menuProps} entries={entries} />
+}
+
 /**
  * One song. A song that plays looks the same wherever its file is (on the server, or fetched
  * as it plays); one that does not is gray and says "Not available".
  */
 export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
-  const navigate = useNavigate()
-  const { rowProps, trigger, renderMenu, present } = useTrackRowMenu()
+  const { rowProps, trigger, menuProps, present } = useTrackRowMenu()
   useLayoutEffect(() => {
     if (!present || !onMenuRow) return
     onMenuRow(index)
@@ -224,8 +257,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // Only this row's part of the session: it renders again when it becomes or stops being the current track, or that track plays, pauses or waits.
   const playback = useTrackPlayback(track.id)
   const { liked } = track
-  const offline = useOffline()
-  const download = useDownloadMenu({ kind: 'track', summary: track }, () => [track], !forceUnavailable && track.availability === 'server' && isPlayable(track, viewer))
   const unavailable = Boolean(forceUnavailable) || playback === 'failed' || !isPlayable(track, viewer)
   // A song that failed to play says so; one gray for being explicit or blocked says that.
   const unavailableText = forceUnavailable ?? (playback === 'failed' ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer))
@@ -249,11 +280,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     if (pointer.current !== 'touch') return rowSelection?.onRowClick(index, event)
     if (!unavailable) play()
   }
-
-  // Album rows are on that album's page already. One of several picked rows opens their menu.
-  const menu = () => (selected && picked?.several()
-    ? picked.menu()
-    : trackMenuEntries(track, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare, canDownloadFile, offline, extraMenu: [...download, ...(extraMenu ?? [])], reorder: reorder && { index, count: reorder.count }, onAlbumPage: variant === 'album', rights, blockedArtistIds: viewer?.blockedArtistIds, continueHere }))
 
   const onDragOver = (event: DragEvent) => {
     const drag = draggedTracks(event)
@@ -329,7 +355,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     <li
       {...rowProps}
       onKeyDown={event => {
-        rowProps.onKeyDown(event)
+        rowProps.onKeyDown?.(event)
         rowSelection?.onRowKeyDown(index, event)
       }}
       data-slot="track-row"
@@ -345,7 +371,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       onDoubleClick={event => { if (!unavailable && event.currentTarget.contains(event.target as Node)) play() }}
       onPointerDown={event => {
         pointer.current = event.pointerType
-        rowProps.onPointerDown(event)
+        rowProps.onPointerDown?.(event)
       }}
       onClick={onRowClick}
       draggable
@@ -420,7 +446,29 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
           {onAction && <SaveHeart id={track.id} liked={liked} onToggle={() => act('like')} title={track.title} tooltip={false} size="sm" className={cn(rowAction, !liked && revealed)} />}
           <span className={cn('hidden min-w-10 shrink-0 whitespace-nowrap text-right text-xs tabular @xs:block', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>{track.durationMs ? formatDuration(track.durationMs) : '–'}</span>
           {trigger(track.title, cn(rowAction, revealed))}
-          {renderMenu(menu)}
+          {menuProps && (
+            <TrackRowMenuHost
+              menuProps={menuProps}
+              track={track}
+              index={index}
+              selected={selected}
+              picked={picked}
+              unavailable={unavailable}
+              forceUnavailable={forceUnavailable}
+              wanted={wanted}
+              cachePinned={cachePinned}
+              playlists={playlists}
+              ratings={ratings}
+              act={act}
+              canShare={canShare}
+              canDownloadFile={canDownloadFile}
+              extraMenu={extraMenu}
+              reorder={reorder}
+              onAlbumPage={variant === 'album'}
+              rights={rights}
+              continueHere={continueHere}
+            />
+          )}
         </div>
       </div>
     </li>

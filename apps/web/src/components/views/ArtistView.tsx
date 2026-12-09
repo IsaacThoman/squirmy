@@ -1,6 +1,6 @@
 import type { AlbumSummary, ArtistDetail, ArtistSectionKey, ArtistSummary } from '@squirmy/contracts'
 import { AudioWaveform, Ban, ChevronLeft, Disc3, ExternalLink, MoreHorizontal } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
@@ -19,6 +19,7 @@ import { DropdownMenu } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistReleaseCounts, artistReleasesPath, artistSectionTitle, canFetch, isArtistBlocked, isPlayable } from '@/lib/catalog'
 import { plural } from '@/lib/format'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
@@ -239,6 +240,8 @@ type ArtistReleasesViewProps = {
   onPlayAlbum: (album: AlbumSummary) => void
 }
 
+const albumKey = (album: AlbumSummary) => album.id
+
 /** Every release of one section of an artist page, a page at a time as it scrolls. */
 export function ArtistReleasesView({ artist, artistId, section, total, albums, onEndReached, moreFailure, onPlayAlbum }: ArtistReleasesViewProps) {
   const library = useLibrary()
@@ -246,6 +249,17 @@ export function ArtistReleasesView({ artist, artistId, section, total, albums, o
   const wants = useAlbumWants()
   const blocked = Boolean(artist?.blocked) || isArtistBlocked(artistId, viewer)
   const title = artistSectionTitle(section)
+  const playAlbum = useEventCallback(onPlayAlbum)
+  const albumWants = useEventCallback(wants)
+  const renderAlbum = useCallback((album: AlbumSummary) => (
+    <AlbumCard
+      album={album}
+      subtitle={section === 'appears_on' ? 'artist-year' : 'year'}
+      onPlay={blocked ? undefined : () => playAlbum(album)}
+      forceDimmed={blocked ? ARTIST_BLOCKED_LABEL : undefined}
+      {...albumWants(album)}
+    />
+  ), [section, blocked, playAlbum, albumWants])
   return (
     <>
       <PageHeader title={artist ? `${artist.name} · ${title}` : title}>
@@ -266,17 +280,9 @@ export function ArtistReleasesView({ artist, artistId, section, total, albums, o
               <VirtualGrid
                 label={title}
                 items={albums}
-                getKey={album => album.id}
+                getKey={albumKey}
                 onEndReached={onEndReached}
-                renderItem={album => (
-                  <AlbumCard
-                    album={album}
-                    subtitle={section === 'appears_on' ? 'artist-year' : 'year'}
-                    onPlay={blocked ? undefined : () => onPlayAlbum(album)}
-                    forceDimmed={blocked ? ARTIST_BLOCKED_LABEL : undefined}
-                    {...wants(album)}
-                  />
-                )}
+                renderItem={renderAlbum}
               />
             )
             : <EmptyState icon={<Disc3 />} title="Nothing here yet" />}
