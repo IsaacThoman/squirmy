@@ -339,6 +339,7 @@ export const artists = pgTable('artists', {
   // Prefix search (modules/search): byte order, so a range scan finds every name starting with the query.
   index('artists_name_key_prefix').on(sql`${t.nameKey} collate "C"`),
   index('artists_name_sort').on(sql`regexp_replace(${t.nameKey}, '^(the|a|an) ', '')`, t.id),
+  index('artists_merged_into').on(t.mergedIntoId).where(sql`${t.mergedIntoId} is not null`),
 ])
 
 /**
@@ -428,6 +429,9 @@ export const albums = pgTable('albums', {
     t.id,
   ),
   index('albums_year_sort').on(sql`coalesce(${t.year}, 0) desc`, sql`regexp_replace(${t.titleKey}, '^(the|a|an) ', '')`, t.id),
+  index('albums_merged_into').on(t.mergedIntoId).where(sql`${t.mergedIntoId} is not null`),
+  // Home's new-release feed (modules/enrichment/releases.ts): recent dated albums, newest first.
+  index('albums_new_releases').on(t.releaseDate.desc().nullsFirst(), t.id).where(sql`${t.mergedIntoId} is null and length(${t.releaseDate}) >= 7`),
 ])
 
 export const albumArtists = pgTable('album_artists', {
@@ -511,6 +515,7 @@ export const recordings = pgTable('recordings', {
     sql`regexp_replace(${t.titleKey}, '^(the|a|an) ', '')`,
     t.id,
   ),
+  index('recordings_merged_into').on(t.mergedIntoId).where(sql`${t.mergedIntoId} is not null`),
 ])
 
 export const recordingArtists = pgTable('recording_artists', {
@@ -969,7 +974,8 @@ export const likes = pgTable('likes', {
 }, (t) => [
   primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
   // Newest first with the id as tie-break: the keyset order of the library lists and Liked Songs.
-  index('likes_user_recent').on(t.userId, t.entityType, t.createdAt.desc(), t.entityId.desc()),
+  // NULLS FIRST matches plain `ORDER BY ... DESC` in Postgres.
+  index('likes_user_recent').on(t.userId, t.entityType, t.createdAt.desc().nullsFirst(), t.entityId.desc().nullsFirst()),
   // Who keeps an entity, whatever the user: merges and cache pinning look rows up this way.
   index('likes_entity').on(t.entityType, t.entityId),
 ])
@@ -981,7 +987,10 @@ export const ratings = pgTable('ratings', {
   entityId: uuid('entity_id').notNull(),
   rating: smallint('rating').notNull(),
   updatedAt: updatedAt(),
-}, (t) => [primaryKey({ columns: [t.userId, t.entityType, t.entityId] })])
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
+  index('ratings_entity').on(t.entityType, t.entityId),
+])
 
 export const playlistFolders = pgTable('playlist_folders', {
   id: id(),
@@ -1017,7 +1026,11 @@ export const playlistItems = pgTable('playlist_items', {
   albumId: uuid('album_id').references(() => albums.id, { onDelete: 'set null' }),
   addedBy: uuid('added_by').references(() => users.id, { onDelete: 'set null' }),
   addedAt: at('added_at').notNull().defaultNow(),
-}, (t) => [index('playlist_items_order').on(t.playlistId, t.position)])
+}, (t) => [
+  index('playlist_items_order').on(t.playlistId, t.position),
+  index('playlist_items_recording').on(t.recordingId),
+  index('playlist_items_album').on(t.albumId).where(sql`${t.albumId} is not null`),
+])
 
 /**
  * Public links to an album, playlist or track (the `share` module). Only the token's SHA-256 is
@@ -1069,8 +1082,10 @@ export const plays = pgTable('plays', {
 }, (t) => [
   index('plays_user_recent').on(t.userId, t.startedAt, t.id),
   index('plays_recording').on(t.recordingId),
-  // Most played and the daily picks read months of a user's completed plays: from the index alone.
-  index('plays_user_completed').on(t.userId, t.startedAt, t.recordingId, t.albumId).where(sql`completed and not skipped`),
+  index('plays_album').on(t.albumId).where(sql`${t.albumId} is not null`),
+  index('plays_user_album').on(t.userId, t.albumId, t.startedAt).where(sql`not skipped and ${t.albumId} is not null`),
+  // Most played and the daily picks read months of a user's completed taste plays: from the index alone.
+  index('plays_user_completed').on(t.userId, t.startedAt, t.recordingId, t.albumId).where(sql`completed and not skipped and not exclude_from_taste`),
 ])
 
 export const historyImports = pgTable('history_imports', {
@@ -1171,7 +1186,7 @@ export const customMixes = pgTable('custom_mixes', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (t) => [
-  index('custom_mixes_user').on(t.userId, t.createdAt.desc(), t.id.desc()),
+  index('custom_mixes_user').on(t.userId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
   index('custom_mixes_next_run').on(t.nextRunAt).where(sql`${t.nextRunAt} is not null`),
 ])
 
@@ -1186,7 +1201,7 @@ export const customMixRuns = pgTable('custom_mix_runs', {
   tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
   createdAt: createdAt(),
 }, (t) => [
-  index('custom_mix_runs_mix_recent').on(t.mixId, t.createdAt.desc(), t.id.desc()),
+  index('custom_mix_runs_mix_recent').on(t.mixId, t.createdAt.desc().nullsFirst(), t.id.desc().nullsFirst()),
 ])
 
 /**
@@ -1223,8 +1238,8 @@ export const collectionPlays = pgTable('collection_plays', {
   playedAt: at('played_at').notNull().defaultNow(),
 }, (t) => [
   primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
-  // Most recent first: the keyset order of the Library's played items.
-  index('collection_plays_user_recent').on(t.userId, t.playedAt.desc(), t.entityId.desc()),
+  // Most recent first: the keyset order of the Library's played items and Jump back in.
+  index('collection_plays_user_recent').on(t.userId, t.playedAt.desc().nullsFirst(), t.entityId.desc().nullsFirst()),
   // Merges repoint rows by entity.
   index('collection_plays_entity').on(t.entityType, t.entityId),
 ])
@@ -1304,7 +1319,10 @@ export const wants = pgTable('wants', {
   entityId: uuid('entity_id').notNull(),
   createdAt: createdAt(),
   fulfilledAt: at('fulfilled_at'),
-}, (t) => [primaryKey({ columns: [t.userId, t.entityType, t.entityId] })])
+}, (t) => [
+  primaryKey({ columns: [t.userId, t.entityType, t.entityId] }),
+  index('wants_entity').on(t.entityType, t.entityId),
+])
 
 /** Artists a user has blocked: their songs show grayed out, refuse to play, and are skipped. */
 export const blockedArtists = pgTable('blocked_artists', {
