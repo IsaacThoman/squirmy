@@ -286,25 +286,109 @@ async function itemsQuery(userId: string, query: LibraryItemsQuery, pinCount: nu
     order by ${orderBy(merged)} limit ${query.limit + 1}`
 }
 
-/** The Library's All orders without hydrating their items. */
+/**
+ * The Library's All orders without hydrating their items.
+ *
+ * Computes membership and sort keys once in a single query and sorts the materialized
+ * item set five ways, avoiding five separate passes over `media_files` and `albums`.
+ */
 export async function libraryItemOrders(userId: string) {
-  const [pinned, list, played] = await Promise.all([
-    pins(userId, undefined),
+  const [countsRow, list] = await Promise.all([
+    db.execute<{ counts: boolean }>(sql`select ${collectionCounts(userId)} as counts`),
     collections(userId),
-    db.execute<{ id: string; at: string }>(sql`
-      select p.entity_id as id, ${isoTime('p.played_at')} as at from collection_plays p
-      where p.user_id = ${userId} and ${listsEntry('p', userId)}
-      order by p.entity_id`),
   ])
-  const order = {} as Record<LibraryItemsSort, string[]>
-  for (const sort of LibraryItemsSort.options) {
-    const rows = await db.execute<{ id: string }>(await itemsQuery(userId, { sort, limit: 2 ** 31 - 1 }, pinned.length, list))
-    order[sort] = rows.map((row) => row.id)
-  }
+  const counts = Boolean(countsRow[0]?.counts)
+  const collectionRows = sql.join(list.map((item) =>
+    sql`(${item.kind}::text, ${item.id}::uuid, ${sortKey(item.title)}::text, ${sortKey(item.creator)}::text, ${item.at ?? '-infinity'}::timestamptz)`), sql`, `)
+  const colAlbumsCte = counts
+    ? sql`col_albums as materialized (
+        select distinct on (f.album_id) f.album_id as id, f.added_at as at
+        from media_files f
+        where f.album_id is not null and ${collectionFile('f')}
+        order by f.album_id desc, f.added_at desc
+      ),`
+    : sql``
+  const memberAlbumsBody = counts
+    ? sql`select id, at from col_albums
+        union all
+        select s.entity_id as id, s.created_at as at from likes s
+        where s.user_id = ${userId} and s.entity_type = 'album'`
+    : sql`select s.entity_id as id, s.created_at as at from likes s
+        where s.user_id = ${userId} and s.entity_type = 'album'`
+  const memberArtistsBody = counts
+    ? sql`select aa.artist_id as id, max(ca.at) as at
+        from col_albums ca join album_artists aa on aa.album_id = ca.id
+        group by aa.artist_id
+        union all
+        select s.entity_id as id, s.created_at as at from likes s
+        where s.user_id = ${userId} and s.entity_type = 'artist'`
+    : sql`select s.entity_id as id, s.created_at as at from likes s
+        where s.user_id = ${userId} and s.entity_type = 'artist'`
+  const [row] = await db.execute<{
+    played: string[]
+    recent: string[]
+    title: string[]
+    artist: string[]
+    year: string[]
+    playedAt: Record<string, string>
+    pins: string[]
+  }>(sql`
+    with
+      ${colAlbumsCte}
+      member_albums as (
+        select id, max(at) as at from (${memberAlbumsBody}) m group by id
+      ),
+      member_artists as (
+        select id, max(at) as at from (${memberArtistsBody}) m group by id
+      ),
+      items as materialized (
+        select 'album'::text as kind, a.id, m.at as recent_at,
+          ${sortKeys.title('a')} as k_title, ${sortKeys.credit('a')} as k_artist,
+          ${sortKeys.title('a')} as k_artist_sub, coalesce(a.year, 0) as k_year
+        from member_albums m join albums a on a.id = m.id
+        union all
+        select 'artist'::text, ar.id, m.at,
+          ${sortKeys.name('ar')}, ${sortKeys.name('ar')}, ''::text, 0
+        from member_artists m join artists ar on ar.id = m.id
+        union all
+        select v.kind, v.id, v.at, v.title, v.creator, v.title, 0
+        from (values ${collectionRows}) v(kind, id, title, creator, at)
+      ),
+      unpinned as materialized (
+        select i.id,
+          coalesce(p.played_at, '-infinity'::timestamptz) as played_at,
+          case when p.played_at is not null then '-infinity'::timestamptz else i.recent_at end as played_recent_at,
+          i.recent_at, i.k_title, i.k_artist, i.k_artist_sub, i.k_year
+        from items i
+        left join collection_plays p on p.user_id = ${userId} and p.entity_type = i.kind and p.entity_id = i.id
+        left join library_pins pin on pin.user_id = ${userId} and pin.entity_type = i.kind and pin.entity_id = i.id
+        where pin.entity_id is null
+      )
+    select
+      array(select id from unpinned order by played_at desc, played_recent_at desc, id desc) as played,
+      array(select id from unpinned order by recent_at desc, id desc) as recent,
+      array(select id from unpinned order by k_title asc, id asc) as title,
+      array(select id from unpinned order by k_artist asc, k_artist_sub asc, id asc) as artist,
+      array(select id from unpinned order by k_year desc, k_title asc, id asc) as year,
+      coalesce((
+        select json_object_agg(i.id, ${isoTime('p.played_at')} order by i.id)
+        from items i join collection_plays p on p.user_id = ${userId} and p.entity_type = i.kind and p.entity_id = i.id
+      ), '{}'::json) as "playedAt",
+      array(
+        select pin.entity_id from library_pins pin
+        where pin.user_id = ${userId} and exists (select 1 from items i where i.kind = pin.entity_type and i.id = pin.entity_id)
+        order by pin.pinned_at desc, pin.entity_id desc
+      ) as pins`)
   return {
-    pins: pinned.filter((pin) => pin.shows).map((pin) => pin.id),
-    order,
-    playedAt: Object.fromEntries(played.map(({ id, at }) => [id, at])),
+    pins: row!.pins,
+    order: {
+      played: row!.played,
+      recent: row!.recent,
+      title: row!.title,
+      artist: row!.artist,
+      year: row!.year,
+    },
+    playedAt: row!.playedAt,
   }
 }
 
