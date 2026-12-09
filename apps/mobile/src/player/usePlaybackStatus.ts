@@ -9,3 +9,13 @@ export const playbackStatus = new PlaybackStatusStore(announce);
 export function usePlaybackStatus(): PlaybackStatus | null {
   return useSyncExternalStore(playbackStatus.subscribe, playbackStatus.current);
 }
+
+/**
+ * The status, split as the iPhone shows it: `line`, news that takes the artist's line for a while,
+ * and `aside`, what is true of the song playing (it can't play offline), which leaves the artist
+ * in place and goes in a small note of its own.
+ */
+export function useStatusLines(): { line: PlaybackStatus | null; aside: PlaybackStatus | null } {
+  const status = usePlaybackStatus();
+  return status?.aside ? { line: null, aside: status } : { line: status, aside: null };
+}

@@ -21,6 +21,14 @@ import {
 import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
 import { usePlayerShown } from './visibility';
+import { withBreaks } from './lyricBreaks';
+import { LyricBreaks } from '../../modules/now-playing';
+
+/** The lines' margins: the leading one on the header's artwork, a narrower trailing one, so a line runs nearly the page's width. */
+const leading = 24;
+const trailing = 16;
+/** The widest a line runs, the readable width on an iPad's pane. */
+const lineMax = 530;
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
@@ -72,7 +80,22 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const playing = useIsPlaying();
   const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
-  const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
+  const { lines: given, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
+  // Japanese, Chinese and Korean lines that need two lines are set as two of about the same length
+  // at a phrase's end (`LyricBreaks`), rather than leave a character or two alone on the second.
+  const [pageWidth, setPageWidth] = useState(0);
+  const lineWidth = Math.min(lineMax, pageWidth - leading - trailing);
+  const lines = useMemo(() => {
+    const breaker = LyricBreaks;
+    if (!breaker || lineWidth <= 0) return given;
+    return given.map(line => {
+      // Measured in the lines' type as `LyricButton` draws it, at the reader's text size.
+      const breaks = breaker.balanced(line.text, lineWidth, fontScale);
+      if (!breaks.length) return line;
+      const set = withBreaks(line.text, line.words, breaks);
+      return { ...line, text: set.text, ...set.words ? { words: set.words as typeof line.words } : {} };
+    });
+  }, [given, lineWidth, fontScale]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [ownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
@@ -255,10 +278,12 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     if (index === watchedRef.current && (before?.top !== box.top || before.height !== box.height)) setPlaced(count => count + 1);
   }, []);
 
-  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
+  // The page's width is known before lyrics arrive, so their first frame is already set at its breaks.
+  const measurePage = (event: LayoutChangeEvent) => setPageWidth(event.nativeEvent.layout.width);
+  if (!lines.length) return <View style={styles.page} onLayout={measurePage}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
 
   return (
-    <View style={styles.page}
+    <View style={styles.page} onLayout={measurePage}
       // A tap anywhere on the lyrics, a line included, brings the transport back and the page to the sung line.
       onTouchStart={() => { dragged.current = false; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>
@@ -397,5 +422,5 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   // Its right edge on the header's above, the ⋯'s (`artworkInset`); the first line starts below it.
   alternates: { position: 'absolute', top: 0, right: 24, zIndex: 1 },
-  content: { paddingHorizontal: 25 },
+  content: { paddingLeft: leading, paddingRight: trailing },
 });
