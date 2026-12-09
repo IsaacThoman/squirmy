@@ -15,6 +15,7 @@ import { socketTransports } from './nativeSocket';
 import { BackgroundPresence } from './presence';
 import { offlineAt, type SocketLink } from './reachability';
 import { libraryStoreOf } from '../library-store/registry';
+import { seqAfter } from '../library-store/store';
 import { refreshAfterReconnect } from './reconnect';
 import { ChangeRefetch } from './refetchThrottle';
 import { isShownQuery } from '../screenVisibility';
@@ -131,6 +132,42 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
       changes.changed(keys.get('others') ?? []);
     }, batchMs);
+    // Split `changes` packets arrive in bursts during scans and deliveries; gather them over
+    // `batchMs` so each burst does one cache pass and one library-store catch-up check.
+    let pendingOwnChanges: EntityChange[] = [];
+    let pendingOtherChanges: EntityChange[] = [];
+    let pendingOwnSeq: string | undefined;
+    let pendingOtherSeq: string | undefined;
+    let changesTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearPendingChanges = () => {
+      clearTimeout(changesTimer);
+      changesTimer = undefined;
+      pendingOwnChanges = [];
+      pendingOtherChanges = [];
+      pendingOwnSeq = undefined;
+      pendingOtherSeq = undefined;
+    };
+    const flushChanges = () => {
+      changesTimer = undefined;
+      const ownList = pendingOwnChanges;
+      const otherList = pendingOtherChanges;
+      const ownSeq = pendingOwnSeq;
+      const otherSeq = pendingOtherSeq;
+      pendingOwnChanges = [];
+      pendingOtherChanges = [];
+      pendingOwnSeq = undefined;
+      pendingOtherSeq = undefined;
+      if (ownList.length) {
+        const plan = planChanges(ownList);
+        applyChanges(queryClient, plan, { own: true });
+        for (const listener of [...changeListeners]) listener(plan, { own: true, seq: ownSeq });
+      }
+      if (otherList.length) {
+        const plan = planChanges(otherList);
+        applyChanges(queryClient, plan, { own: false, refetch: keys => changes.changed(keys) });
+        for (const listener of [...changeListeners]) listener(plan, { own: false, seq: otherSeq });
+      }
+    };
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
     let lastHeard = Date.now();
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -174,6 +211,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       heard();
       if (link.everConnected) {
         batch.clear();
+        clearPendingChanges();
         changes.clear();
         const store = libraryStoreOf(queryClient);
         void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined);
@@ -203,12 +241,17 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       batch.invalidate(keys, own ? 'own' : 'others');
       for (const listener of [...listeners]) listener(keys, { own, seq });
     });
-    next.on('changes', ({ changes, seq }: { changes: EntityChange[]; seq?: string }) => {
+    next.on('changes', ({ changes: incoming, seq }: { changes: EntityChange[]; seq?: string }) => {
       // A like or save made here comes back as a patch of that item.
-      const own = echoes.isOwn(changes.flatMap(change => change.kind === 'patch' ? [[change.entity, change.id]] : []));
-      const plan = planChanges(changes);
-      applyChanges(queryClient, plan, { own });
-      for (const listener of [...changeListeners]) listener(plan, { own, seq });
+      const own = echoes.isOwn(incoming.flatMap(change => change.kind === 'patch' ? [[change.entity, change.id]] : []));
+      if (own) {
+        pendingOwnChanges.push(...incoming);
+        if (seq !== undefined && (pendingOwnSeq === undefined || seqAfter(seq, pendingOwnSeq))) pendingOwnSeq = seq;
+      } else {
+        pendingOtherChanges.push(...incoming);
+        if (seq !== undefined && (pendingOtherSeq === undefined || seqAfter(seq, pendingOtherSeq))) pendingOtherSeq = seq;
+      }
+      changesTimer ??= setTimeout(flushChanges, batchMs);
     });
     next.io.on('ping', heard);
 
@@ -264,6 +307,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       setOffline(false);
       answers();
       batch.clear();
+      clearPendingChanges();
       changes.clear();
       stopCarPlay();
       parking.dispose();
