@@ -33,8 +33,10 @@ export default function TabLayout() {
 
   return (
     <TabWindowInsets.Provider value={insets}>
-      {/* As Apple Music's: the bar shrinks as a page scrolls down, and the mini-player moves in beside it. */}
-      <NativeTabs tintColor={colors.accent} labelStyle={{ color: colors.muted }} minimizeBehavior={minimizeBehavior(minimizes)}>
+      {/* As Apple Music's: the bar shrinks as a page scrolls down, and the mini-player moves in beside it.
+          On iPad the tabs at the top turn into a sidebar, as Apple Music's do (the phone is portrait only). */}
+      <NativeTabs tintColor={colors.accent} labelStyle={{ color: colors.muted }} minimizeBehavior={minimizeBehavior(minimizes)}
+        sidebarAdaptable={Platform.OS === 'ios' && Platform.isPad}>
         <NativeTabs.BottomAccessory><Accessory /></NativeTabs.BottomAccessory>
         <NativeTabs.Trigger name="(home)" disableAutomaticContentInsets>
           <NativeTabs.Trigger.Icon sf={{ default: 'music.note.house', selected: 'music.note.house.fill' }} />
