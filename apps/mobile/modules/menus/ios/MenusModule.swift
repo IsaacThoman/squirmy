@@ -7,6 +7,43 @@ public final class MenusModule: Module {
     Name("SquirmyMenus")
 
     ExpoUIView(ActionMenuView.self)
+
+    /** iPhone and iPad: the share sheet for a link, showing `title` and the artwork at `image` (`ShareLinkItem`). */
+    AsyncFunction("shareLink") { (url: String, title: String, image: String?, promise: Promise) in
+      #if os(iOS)
+      guard let link = URL(string: url) else {
+        promise.reject("ERR_SHARE_URL", "Not a link: \(url)")
+        return
+      }
+      DispatchQueue.main.async {
+        ShareLinkItem.share(url: link, title: title, image: image.flatMap(URL.init(string:))) { shared in promise.resolve(shared) }
+      }
+      #else
+      promise.resolve(false)
+      #endif
+    }
+
+    /**
+     * The app's tint, on every window: what UIKit draws in it without a colour of its own takes
+     * the accent rather than system blue (an alert's and a confirmation's buttons, a text field's
+     * cursor and selection, the share sheet's). `#RRGGBB`; JavaScript sets it again as the
+     * appearance or Increase Contrast changes the accent.
+     */
+    Function("setWindowTint") { (hex: String) in
+      guard let color = Self.color(hex) else { return }
+      DispatchQueue.main.async {
+        for scene in UIApplication.shared.connectedScenes {
+          guard let scene = scene as? UIWindowScene else { continue }
+          for window in scene.windows { window.tintColor = color }
+        }
+      }
+    }
+  }
+
+  private static func color(_ hex: String) -> UIColor? {
+    let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+    guard digits.count == 6, let value = UInt32(digits, radix: 16) else { return nil }
+    return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255, blue: CGFloat(value & 0xFF) / 255, alpha: 1)
   }
 }
 
@@ -133,10 +170,16 @@ struct MenuEntries: View {
     }
   }
 
-  /** Whether a section can draw as a row of buttons: the compact control group exists on iOS only, so the TV lists them. */
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  /**
+   * Whether a section can draw as a row of buttons: the compact control group exists on iOS only,
+   * so the TV lists them. At the accessibility text sizes every entry is a row with its name, as
+   * symbols alone say nothing there and the menu scrolls anyway.
+   */
   private var rowGroups: Bool {
     #if os(iOS)
-    if #available(iOS 16.4, *) { return true }
+    if #available(iOS 16.4, *) { return !typeSize.isAccessibilitySize }
     #endif
     return false
   }

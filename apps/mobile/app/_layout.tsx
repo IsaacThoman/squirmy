@@ -105,12 +105,16 @@ function Routes() {
   const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
   // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a full-height sheet.
   const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
-  // The mix editor still draws its own sheet header and background on iOS.
-  const mixSheet = Platform.OS === 'android' ? pageOptions : { ...legacySheet, sheetAllowedDetents: [0.92] };
+  // The mix editor: a full-height system sheet on iOS (its form is long), the system's own bar inside.
+  const mixSheet = Platform.OS === 'android' ? pageOptions : { ...iosSheetOptions, sheetAllowedDetents: [1] };
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
   }, [restoring]);
+  // iPhone and iPad: alerts, confirmations and text fields take the accent, not system blue.
+  useEffect(() => {
+    if (Platform.OS === 'ios' && !Platform.isTV) (require('../modules/menus') as typeof import('../modules/menus')).setWindowTint(colors.accent);
+  }, [colors.accent]);
 
   if (restoring) return null;
   return <>
