@@ -112,12 +112,17 @@ func main() {
 	})
 
 	sup.Logs().Append("tray", fmt.Sprintf("squirmy-tray %s listening on %s", Version, uiServer.BaseURL()))
-	if headless || printControlURL {
+	// The token is only printed when asked for: --headless runs under systemd, whose
+	// journal other users and log collectors can read. It is always in the 0600
+	// control file.
+	if printControlURL {
 		fmt.Printf("CONTROL_URL=%s\nCONTROL_TOKEN=%s\nCONTROL_AUTH_URL=%s\n",
 			uiServer.BaseURL(),
 			uiServer.Token(),
 			uiServer.AuthURL(""),
 		)
+	} else if headless {
+		fmt.Printf("CONTROL_URL=%s\nCONTROL_INFO=%s\n", uiServer.BaseURL(), paths.ControlInfo)
 	}
 
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
