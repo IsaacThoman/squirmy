@@ -13,7 +13,8 @@ export type FieldKind = 'url' | 'username' | 'password' | 'newPassword' | 'code'
 export type FieldHandle = { focus: () => void; clear: () => void };
 
 /** Every page before the app opens under the mascot. `destructive` (deleting the account) shows a warning instead, on Android. */
-export type AuthPageProps = { title: string; message: string; destructive?: boolean; children: ReactNode };
+/** `onCancel`: iOS puts Cancel in the navigation bar, as when adding an account. Android's page has none. */
+export type AuthPageProps = { title: string; message: string; destructive?: boolean; onCancel?: () => void; children: ReactNode };
 export type AuthSectionProps = { footer?: string | null; tone?: 'error' | 'note'; children: ReactNode };
 export type AuthFieldProps = {
   kind: FieldKind;

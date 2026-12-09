@@ -110,6 +110,8 @@ type AccountContextValue = {
   deleteAccount: (request: DeleteAccountRequest, removeFiles?: () => void) => Promise<void>;
   /** Goes to Connect, to sign in to another server or as someone else. The account in use stays signed in. */
   addAccount: () => void;
+  /** While adding an account, goes back to the one that was in use; null when there is none to go back to. */
+  cancelAdd: (() => void) | null;
   /** Opens a saved account: at once while it is signed in, otherwise at its sign-in. */
   switchTo: (key: string) => Promise<void>;
   /**
@@ -149,6 +151,12 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const current = hasSession(state) ? accountKey(state.server.url, state.user.id) : null;
   const currentRef = useRef(current);
   currentRef.current = current;
+  /** The account Add Account left, until another is open. */
+  const [addingFrom, setAddingFrom] = useState<string | null>(null);
+  useEffect(() => {
+    if (current) setAddingFrom(null);
+  }, [current]);
+  const returnTo = addingFrom && !current && accounts.some(account => account.key === addingFrom) ? addingFrom : null;
   const buster = state.status === 'signedIn' ? current : null;
   const saver = useRef<CacheSaver | null>(null);
   /** A switch under way: a second tap meanwhile would read two accounts' libraries into one cache. */
@@ -222,6 +230,19 @@ export function AccountProvider({ children }: PropsWithChildren) {
       queryClient.clear();
       pagesRead.current = null;
       if (server) await restoreCache(queryClient, accountKey(server.url, user.id));
+    };
+    const switchTo = async (key: string) => {
+      const account = store.account(key);
+      if (!account || key === current || switching.current) return;
+      switching.current = true;
+      const next = store.token(key);
+      if (current) release();
+      // Every screen and the player close first, so nothing asks either server meanwhile.
+      dispatch({ type: 'switching' });
+      if (next) await restoreCache(queryClient, key);
+      else rememberUsername(account.server.url, account.user.username);
+      switching.current = false;
+      dispatch({ type: 'restored', server: account.server, token: next, user: next ? account.user : null });
     };
     return {
       state,
@@ -303,22 +324,12 @@ export function AccountProvider({ children }: PropsWithChildren) {
         dispatch({ type: 'deleted' });
       },
       addAccount: () => {
+        setAddingFrom(current);
         if (current) release();
         dispatch({ type: 'switchServer' });
       },
-      switchTo: async key => {
-        const account = store.account(key);
-        if (!account || key === current || switching.current) return;
-        switching.current = true;
-        const next = store.token(key);
-        if (current) release();
-        // Every screen and the player close first, so nothing asks either server meanwhile.
-        dispatch({ type: 'switching' });
-        if (next) await restoreCache(queryClient, key);
-        else rememberUsername(account.server.url, account.user.username);
-        switching.current = false;
-        dispatch({ type: 'restored', server: account.server, token: next, user: next ? account.user : null });
-      },
+      cancelAdd: returnTo ? () => void switchTo(returnTo) : null,
+      switchTo,
       forget: key => {
         const account = store.account(key);
         if (!account || key === current) return;
@@ -330,7 +341,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         removeAccountItems(key);
       },
     };
-  }, [accounts, api, current, queryClient, reach, server, state, store, token, unsaved]);
+  }, [accounts, api, current, queryClient, reach, returnTo, server, state, store, token, unsaved]);
 
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }

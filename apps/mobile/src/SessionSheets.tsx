@@ -33,6 +33,11 @@ import { useVersionPick } from './library/useVersionPick';
 import { useColors } from './theme';
 import { deviceNoun } from './thisDevice';
 import { showAlert } from './dialog';
+import { titleCase } from './dialogButtons';
+
+const ios = Platform.OS === 'ios';
+/** iOS labels are Apple's title case; Android's Material ones keep the sentence case they are written in. */
+const label = (text: string) => ios ? titleCase(text) : text;
 
 /** Up to this many playlists the sheet fits them all; beyond, they scroll under a search field. */
 const fittingPlaylists = 8;
@@ -40,7 +45,7 @@ const playlistListHeight = 392;
 
 function Sheet({ title, children }: { title: string; children?: ReactNode }) {
   const router = useRouter();
-  return <SheetFrame title={title} onClose={() => closeSheet(router)}>{children}</SheetFrame>;
+  return <SheetFrame title={label(title)} onClose={() => closeSheet(router)}>{children}</SheetFrame>;
 }
 
 export function DeviceSheet() {
@@ -74,10 +79,10 @@ export function DeviceSheet() {
       <Sheet title="Playback device">
         <SheetInfo icon={DETACHED_SYMBOL} {...detachedHeader(track, session.playing)} />
         <SheetRows>
-          <SheetRow title="Rejoin your other devices" icon="arrow.uturn.backward"
+          <SheetRow title={label('Rejoin your other devices')} icon="arrow.uturn.backward"
             subtitle="This device’s queue is cleared." busy={moving === 'attach'}
             onPress={() => move(() => actions.attach(), 'attach')} />
-          {hasQueueToBring(session, queue) && <SheetRow title="Bring this queue with me" icon="arrow.triangle.merge"
+          {hasQueueToBring(session, queue) && <SheetRow title={label('Bring this queue with me')} icon="arrow.triangle.merge"
             subtitle="Your other devices switch to what’s playing here" busy={moving === 'bring'}
             onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
         </SheetRows>
@@ -98,7 +103,9 @@ export function DeviceSheet() {
         subtitle={session.activeDeviceId ? whereItPlays({ ...output, name: outputPhrase }, session.playing ? 'Playing' : 'Paused') : undefined} />
       <SheetRows>
         {devices.map(device => (
-          <SheetRow key={device.id} title={device.name} icon={device.icon} subtitle={device.subtitle}
+          <SheetRow key={device.id} title={device.name} icon={device.icon}
+            // iOS names this device "This iPhone" and marks the one playing; the rest of its line repeats them.
+            subtitle={ios && device.isThisDevice && !device.reconnecting ? undefined : device.subtitle}
             selected={device.active}
             color={device.active ? colors.accent : colors.text}
             onPress={() => {
@@ -114,8 +121,9 @@ export function DeviceSheet() {
         : <SheetSlider label={`Volume on ${outputPhrase}`} value={shownVolume} onChange={setVolume} />)}
       {output.isThisDevice && !output.reconnecting && <RouteRow />}
       {canJam && <SheetRows>
-        <SheetRow title={jam ? 'Listening together' : 'Listen together'} icon="person.2.fill"
-          subtitle={jam ? `${jam.members.length} ${jam.members.length === 1 ? 'person' : 'people'}${jam.role === 'host' ? ' · You’re hosting' : ''}` : 'Invite people on this server to listen with you'}
+        <SheetRow title={label(jam ? 'Listening together' : 'Listen together')} icon="person.2.fill"
+          subtitle={jam ? `${jam.members.length} ${jam.members.length === 1 ? 'person' : 'people'}${jam.role === 'host' ? ' · You’re hosting' : ''}` : undefined}
+          hint={jam ? undefined : 'Invite people on this server to listen with you'}
           color={jam ? colors.accent : colors.text}
           // Android's bottom sheets don't stack: Listen together takes this sheet's place, with a back arrow to it.
           onPress={() => Platform.OS === 'android'
@@ -123,7 +131,7 @@ export function DeviceSheet() {
             : router.push('/listen-together')} />
       </SheetRows>}
       {canDetach && <SheetRows>
-        <SheetRow title={`Play separately on this ${deviceNoun()}`} icon={DETACHED_SYMBOL} subtitle="Your other devices keep their own queue."
+        <SheetRow title={label(`Play separately on this ${deviceNoun()}`)} icon={DETACHED_SYMBOL} hint="Your other devices keep their own queue."
           busy={moving === 'detach'} onPress={() => move(() => actions.detach(), 'detach')} />
       </SheetRows>}
       {failure && <SheetNote error>{failure}</SheetNote>}
@@ -141,13 +149,14 @@ function RouteRow() {
   const route = useAudioRoute();
   if (OutputSwitcher?.isAvailable()) {
     return <SheetRows>
-      <SheetRow title="Bluetooth and other outputs" icon="airplay.audio" subtitle={`Choose where this ${deviceNoun()}’s sound plays`}
+      <SheetRow title={label('Bluetooth and other outputs')} icon="airplay.audio" hint={`Choose where this ${deviceNoun()}’s sound plays`}
         onPress={() => { void OutputSwitcher?.show(); }} />
     </SheetRows>;
   }
   if (!NowPlaying) return null;
   return <SheetRows>
-    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : `Choose where this ${deviceNoun()}’s sound plays`}
+    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : undefined}
+      hint={`Choose where this ${deviceNoun()}’s sound plays`}
       onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />
   </SheetRows>;
 }
@@ -155,9 +164,11 @@ function RouteRow() {
 /** Devices playing their own queue: not transfer targets, listed so "why didn't the kitchen change?" has an answer. */
 function SeparateDevices({ devices }: { devices: readonly DeviceInfo[] }) {
   if (!devices.length) return null;
+  const rows = devices.map(device => <SeparateDevice key={device.id} device={device} />);
+  if (ios) return <SheetRows title="Playing Separately">{rows}</SheetRows>;
   return <>
     <SheetNote>Playing separately</SheetNote>
-    {devices.map(device => <SeparateDevice key={device.id} device={device} />)}
+    {rows}
   </>;
 }
 
@@ -181,7 +192,8 @@ export function TrackActionSheet({ id, albumId, playlistId, itemId }: { id: stri
       <SheetRows>
         {/* A submenu's entries are rows of their own here, named with it ("Rating: 4 stars"). */}
         {actions.flatMap(action => action.children?.map(child => ({ ...child, title: `Rating: ${child.title}` })) ?? [action]).map(action =>
-          <SheetRow key={trackActionKey(action)} title={action.title} icon={action.icon} selected={action.checked} onPress={() => {
+          <SheetRow key={trackActionKey(action)} title={action.title} icon={action.icon} selected={action.checked}
+            destructive={ios ? action.destructive : undefined} onPress={() => {
             void Haptics.selectionAsync();
             run(action);
           }} />)}
@@ -365,9 +377,65 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       mode: 'create', name: album?.title ?? track?.title ?? '', trackId: trackId ?? '', albumId: albumId ?? '',
     } });
   };
+  // iOS picks playlists first, then adds to each with the sheet's ✓, as Apple Music does.
+  const [chosen, setChosen] = useState<readonly string[]>([]);
+  const choose = (playlist: PlaylistSummary) => {
+    if (sending.current) return;
+    void Haptics.selectionAsync();
+    setChosen(current => current.includes(playlist.id) ? current.filter(id => id !== playlist.id) : [...current, playlist.id]);
+  };
+  // What to add to a playlist that already has some of the songs, asked as `ask` does; null adds nothing.
+  const answer = (playlist: PlaylistSummary, all: readonly Track[], repeated: readonly Track[]) =>
+    new Promise<{ tracks: readonly Track[]; anyway: boolean } | null>(resolve => {
+      const prompt = repeatedAddPrompt(playlist.name, all, repeated);
+      if (!prompt) return resolve({ tracks: all, anyway: false });
+      const there = new Set(repeated.map(song => song.id));
+      showAlert(prompt.title, prompt.message, [
+        { text: 'Don’t Add', style: 'cancel', onPress: () => resolve(null) },
+        ...prompt.skip ? [{ text: prompt.skip, onPress: () => resolve({ tracks: all.filter(song => !there.has(song.id)), anyway: false }) }] : [],
+        { text: 'Add Anyway', onPress: () => resolve({ tracks: all, anyway: true }) },
+      ]);
+    });
+  // One playlist after another; each one done leaves the selection, so trying again after a
+  // refusal adds only to the rest. The sheet closes once all have the songs.
+  const addChosen = async () => {
+    if (!songs?.length || sending.current || !chosen.length) return;
+    void Haptics.selectionAsync();
+    sending.current = true;
+    setFailed(null);
+    for (const id of chosen) {
+      const playlist = owned.find(item => item.id === id);
+      if (!playlist) continue;
+      setAdding(playlist.id);
+      const known = songs.length === 1 ? playlists.has(playlist.id, songs[0]!.id) : undefined;
+      const repeated = known !== undefined ? known ? songs : [] : await playlists.repeated(playlist.id, songs);
+      if (!open.current) return;
+      const choice = await answer(playlist, songs, repeated);
+      if (!open.current) return;
+      if (choice?.tracks.length) {
+        try {
+          await playlists.add(playlist, choice.tracks, { anyway: choice.anyway });
+        } catch {
+          sending.current = false;
+          if (!open.current) return;
+          setAdding(null);
+          const message = playlistAddFailure(playlist.name);
+          setFailed(message);
+          announce(message);
+          return;
+        }
+        if (!open.current) return;
+      }
+      setChosen(current => current.filter(item => item !== playlist.id));
+    }
+    sending.current = false;
+    setAdding(null);
+    if (open.current) closeSheet(router);
+  };
   const rows = (items: readonly PlaylistSummary[]) => items.map(playlist => (
     <SheetRow key={playlist.id} title={playlist.name} icon="music.note.list" busy={adding === playlist.id}
-      subtitle={plural(playlist.trackCount, 'song')} onPress={() => add(playlist)} />
+      selected={ios ? chosen.includes(playlist.id) : undefined}
+      subtitle={plural(playlist.trackCount, 'song')} onPress={() => ios ? choose(playlist) : add(playlist)} />
   ));
   const many = owned.length > fittingPlaylists;
   return (
@@ -381,10 +449,12 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       {album && songs?.length === 0 && <SheetNote>The server doesn’t know this album’s songs yet.</SheetNote>}
       {many && <SheetField label="Find a playlist" value={query} onChange={setQuery} onSubmit={() => undefined} />}
       <SheetRows>
-        <SheetRow title="New playlist" icon="plus" onPress={create} />
+        <SheetRow title={label('New playlist')} icon="plus" onPress={create} />
         {!many && rows(owned)}
       </SheetRows>
       {many && <SheetScroll height={playlistListHeight}>{rows(owned.filter(playlist => matches(query, playlist.name)))}</SheetScroll>}
+      {ios && <SheetAction title={chosen.length > 1 ? `Add to ${chosen.length} Playlists` : 'Add'} confirms
+        disabled={!chosen.length || !songs?.length || adding !== null} onPress={() => void addChosen()} />}
     </Sheet>
   );
 }
@@ -446,10 +516,10 @@ export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
     <Sheet title={mode === 'rename' ? 'Rename playlist' : 'New playlist'}>
       <SheetField label="Playlist name" value={value} onChange={setValue} onSubmit={save} autoFocus maxLength={PLAYLIST_NAME_MAX_LENGTH} />
       {failed && <SheetNote error>{failed}</SheetNote>}
-      <SheetAction title={mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create'} disabled={!ready} onPress={save} />
+      <SheetAction title={label(mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create')} disabled={!ready} confirms onPress={save} />
       {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
       {mode === 'create' && !withSongs && <SheetRows>
-        <SheetRow title="New Mix" subtitle="Songs picked for you, refreshed on a schedule" icon="waveform"
+        <SheetRow title="New Mix" hint="Songs picked for you, refreshed on a schedule" icon="waveform"
           onPress={() => router.replace('/custom-mix')} />
       </SheetRows>}
     </Sheet>
