@@ -4,7 +4,7 @@ Squirmy for Android connects to the same server and playback session as the web 
 
 ## Finding and playing music
 
-**Home** shows your mixes and recent listening. **Library** holds your saved music and playlists. **Search** looks through the server and its catalog. Tap a song to play it. Tap the mini-player to open Now Playing for the queue, lyrics and playback controls. You can also pause, seek or skip from Android’s media notification or lock screen.
+**Home** shows your mixes and recent listening. **Library** holds your saved music and playlists. It remembers the category you selected the next time you open the app. **Search** looks through the server and its catalog. Tap a song to play it. Tap the mini-player to open Now Playing for the queue, lyrics and playback controls. You can also pause, seek or skip from Android’s media notification or lock screen. After a phone restart, Android can offer the last song in its media controls. Tap **Play** on the card to resume from the saved position.
 
 Use **Playback device** to move the session to another device or control the one already playing. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
 
