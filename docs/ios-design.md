@@ -76,6 +76,7 @@ System menus and context menus, opened from the button or row they belong to, so
 - **Never reversed.** Every menu keeps its order when it opens upwards from the bottom of the screen (`menuOrder(.fixed)`, `preferredMenuElementOrder = .fixed`).
 - **One symbol per entry**, never two entries with the same one: Block Song is ⊘, Block Artist `person.slash`; the wantlist is a bookmark, not the rating's star. A submenu's current choice is checked, without a symbol each (a rating's stars).
 - **No scrolling** for a normal song menu: what doesn't fit belongs in the page or a sheet.
+- **Now Playing's ⋯ leads with the song**, since its play actions are already on screen: go to (album, artist, Credits, Track Info; no album or artist name under them, as they are on screen), then rows of three across, each a symbol over its name (Save, Download, Add to Playlist; Add to Queue, Similar Songs, Share), Speed and Sleep Timer side by side, then Block as one red submenu (`nowPlayingMenuSections`, `src/player/playerMenu.ts`). It fits an iPhone 17 Pro without scrolling.
 
 Build menus from data: `trackMenuEntries` for a song's actions and `rowMenuEntries` for a collection's (`src/native/menuEntries.ts`) make the sections, titles and symbols. `ActionMenu` (`src/native/ActionMenu.tsx`) draws them in SwiftUI, the native lists in UIKit (`ListMenus`, `modules/lists`), a page's ⋯ in Expo UI (`AlbumNavButton`). An entry's id is its shared action's, so the TV and Android, which build their own menus from the same actions, never change with iOS's.
 
@@ -107,6 +108,7 @@ Layout follows the window's width, never the device: an iPad in a narrow Split V
 
 - Presentations grow from their source: pages from a tile with the zoom transition, menus and sheets from their button, Now Playing from the mini-player.
 - Every animation can be interrupted and follows the finger. Reduce Motion swaps movement for a cross-fade.
+- Now Playing's backdrop drifts slowly: four soft fields of the cover's colours, moved by Core Animation on the render server, so it costs the app nothing while idle (`ColorField`, `modules/now-playing`). It holds still under Reduce Motion and while Now Playing is closed, and is one flat colour under Reduce Transparency. Paused artwork shrinks with a spring.
 - Haptics only where Apple's apps use them: selection changes, a toggle, a snap into place, a completed drag.
 
 ## Accessibility
