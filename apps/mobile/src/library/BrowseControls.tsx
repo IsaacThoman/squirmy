@@ -107,6 +107,18 @@ export function BrowseButton({ label, icon, title, tonal, onPress }: BrowseButto
   return <IconButton icon={icon ?? 'ellipsis'} accessibilityLabel={label} onPress={onPress} />;
 }
 
+/** iOS: a tab's buttons in its top bar, as one glass group. Android's tabs have their app bar's actions instead. */
+export type BarButtonsProps = { buttons: readonly { icon: string; label: string; onPress: () => void }[] };
+export function BarButtons(_props: BarButtonsProps) {
+  return null;
+}
+
+/** iOS: the account button, the signed-in person's initial. Android's account button is in its app bar. */
+export type AccountButtonProps = { name: string; onPress: () => void };
+export function AccountButton(_props: AccountButtonProps) {
+  return null;
+}
+
 /** A control that opens an anchored menu of `entries` (`DropdownMenu`). */
 function useDropdown() {
   const anchor = useRef<ComponentRef<typeof View>>(null);

@@ -12,6 +12,7 @@ import { gutter, railTileSize, useCollectionDim } from './shared';
 import type { SongListPageProps, SongPageRail } from './SongListPage';
 import { useSongListView } from './useSongListView';
 import { useContentWidth } from './contentWidth';
+import { TopBarSlots } from './topBar';
 
 export { shortListSeparatorEnd } from './songListItems';
 export type { SongListPageProps, SongPageRail, SongPageSection } from './SongListPage';
@@ -94,7 +95,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
         && <Slot key={section.id} name={`heading:${section.id}`} style={styles.slot}>{section.heading}</Slot>)}
       {footer ? <Slot name="footer" style={styles.slot}>{footer}</Slot> : null}
       {after ? <Slot name="after" style={styles.slot}>{after}</Slot> : null}
-      {edge ? <Slot name="edge" overlay reveal={edge.reveal} pointerEvents="none" style={styles.slot}>{edge.element}</Slot> : null}
+      {edge ? <TopBarSlots bar={edge} /> : null}
     </NativeList>
     {view.menus}
   </View>;

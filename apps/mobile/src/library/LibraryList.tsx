@@ -7,6 +7,7 @@ import { CollectionGridRow, CollectionRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { libraryRows, reuseRows, type LibraryRow } from './libraryRows';
 import type { SongListProps } from './SongList';
+import type { ListTopBar } from './topBar';
 import { useSongListItems } from './songListRows';
 import { CollectionCover, songRowLead, type Collection } from './shared';
 import { SectionHeader } from '../material';
@@ -37,6 +38,8 @@ export type LibraryListProps = {
   onOpen: (href: Href) => void;
   /** Android: where the list is scrolled, for the top app bar over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
+  /** iOS: the page's top bar (`topBar.tsx`), in place of the status bar's edge. */
+  bar?: ListTopBar;
   /**
    * iOS: `items` in sections, each under its title when it has one (Pinned, Made for You), in
    * place of one run of them; and `controls` (the sort and view), drawn before the section

@@ -4,7 +4,7 @@ import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text as RNText, useWindowDimensions, View } from 'react-native';
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
@@ -12,7 +12,7 @@ import { ActionMenu } from '../native/ActionMenu';
 import { rowMenuEntries } from '../native/menuEntries';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
-  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
+  AccountButtonProps, BarButtonsProps, BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
@@ -20,6 +20,7 @@ import { type LibraryViewOption } from './gridLayout';
 import { headingTitle } from './headingTitle';
 import { tileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
+import { NavGroup } from './NavGroup';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
 const footnote = font({ textStyle: 'footnote' });
@@ -70,6 +71,29 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
     {BrowseButtonView && <BrowseButtonView label={label} icon={icon} title={title} glass={Boolean(glass) && isLiquidGlassAvailable()}
       textColor={colors.text} accentColor={colors.accent} onPress={onPress} />}
   </Host>;
+}
+
+/**
+ * A tab's buttons in its top bar: plain symbols on one glass capsule, as a navigation bar groups
+ * neighbouring items (`NavGroup`).
+ */
+export function BarButtons({ buttons }: BarButtonsProps) {
+  return <NavGroup buttons={buttons} />;
+}
+
+/**
+ * The account button: the signed-in person's initial on a plain circle, with no glass of its
+ * own, as Apple's apps show the account in their top bar.
+ */
+export function AccountButton({ name, onPress }: AccountButtonProps) {
+  const colors = useColors();
+  const letter = [...name.trim()][0]?.toLocaleUpperCase() ?? '?';
+  return <Pressable accessibilityRole="button" accessibilityLabel="Account" hitSlop={4} onPress={onPress}
+    style={({ pressed }) => [styles.account, pressed && styles.accountPressed]}>
+    <View style={[styles.monogram, { backgroundColor: colors.muted }]}>
+      <RNText maxFontSizeMultiplier={1} style={styles.monogramText}>{letter}</RNText>
+    </View>
+  </Pressable>;
 }
 
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
@@ -249,4 +273,9 @@ const styles = StyleSheet.create({
   search: { height: 46 },
   title: { flex: 1 },
   gridRow: { marginBottom: 19 },
+  // 44 points to touch, the circle 36 across, as an avatar in a navigation bar.
+  account: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  accountPressed: { opacity: 0.6 },
+  monogram: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  monogramText: { color: '#FFFFFF', fontSize: 17, fontWeight: '600' },
 });
