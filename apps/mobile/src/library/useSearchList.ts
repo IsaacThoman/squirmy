@@ -40,7 +40,8 @@ export type SearchList = {
 export function useSearchList(text: string, filter: SearchFilter, { acrossScopes = false }: {
   /**
    * iOS: on a change from everything to one kind, everything's results of that kind stand in,
-   * faded, until the kind's own arrive, so the results never clear to a spinner.
+   * faded, until the kind's own arrive, and the last results stand in under any new search, not
+   * only one typed on from them, so the results never clear to a spinner (Apple Music's do not).
    */
   acrossScopes?: boolean;
 } = {}): SearchList {
@@ -111,8 +112,8 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
     };
   }, [term, filter, all, paged, pageTerm, pages, answered, search, response, pending, catalogFailed]);
 
-  // The last results shown stand in, faded, while the next ones are on their way: only for the
-  // same filter and the same search typed on or deleted back, never under an unrelated one.
+  // The last results shown stand in, faded, while the next ones are on their way: for the same
+  // filter and the same search typed on or deleted back (any search on iOS, `acrossScopes`).
   // Kept by what it lists, not by identity: the query results it is built from are new objects
   // on most renders, and storing each would render again without end.
   const [shown, setShown] = useState<{ term: string; filter: SearchFilter; signature: string; list: SearchList } | null>(null);
@@ -124,7 +125,7 @@ export function useSearchList(text: string, filter: SearchFilter, { acrossScopes
   }
   if (!term) return { items: null, stale: false, pending: false, failed: false, catalogFailed: false, refetch: async () => {} };
   if (current) return current;
-  if (shown?.list.items && shown.filter === filter && continuesQuery(term, shown.term)) {
+  if (shown?.list.items && shown.filter === filter && (acrossScopes || continuesQuery(term, shown.term))) {
     return { ...shown.list, stale: true, pending: true, loadMore: undefined, moreFailed: false };
   }
   const ofKind = acrossScopes && shown?.list.items && shown.filter === 'all' && continuesQuery(term, shown.term)

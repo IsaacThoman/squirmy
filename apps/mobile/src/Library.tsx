@@ -2,7 +2,7 @@ import { albumPresentation, canFetch, searchContext, searchFilters, type SearchF
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
-import { StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { Platform, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
@@ -12,7 +12,7 @@ import {
 import { useLibraryActions, useLikeFailures } from './data/library';
 import { useViewer } from './downloads/DownloadsProvider';
 import {
-  BrowseButton, GenreGrid, LibrarySort, LibraryViewMenu, SearchField, TitleMenu,
+  AccountButton, BarButtons, BrowseButton, GenreGrid, LibrarySort, LibraryViewMenu, SearchField, TitleMenu,
   type RowAction, type SearchHandle,
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
@@ -21,6 +21,7 @@ import {
 } from './library/MaterialTab';
 import { LibraryList, type LibraryGroup, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
+import { playableFirst } from './native/browseList';
 import { SystemSearchBar, UnderSearchBar } from './library/SystemSearchBar';
 import { emptyServer } from './library/libraryEmpty';
 import { shownMatches } from './library/librarySearch';
@@ -55,6 +56,8 @@ import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
 import { navButtonHeight, useFloatingNav } from './tabChrome';
+import { listTopBar, type ListTopBar } from './library/topBar';
+import { bandReveal, barRowHeight, pushedBarHeight, rootBarHeight, titleReveal } from './library/topBarLayout';
 
 
 export type BrowseProps = {
@@ -128,20 +131,61 @@ const tabTitleWidth = 190;
  * title has there. Elsewhere, and where the title would not fit before the tabs, the row is `gap`
  * under the safe area. `top` is the safe area's, which the status bar's edge covers.
  */
-function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: number } {
+function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: number; barRow?: boolean } {
   const nav = useFloatingNav(gap);
   const { fontScale } = useWindowDimensions();
   const room = nav.side - gutter;
   if (!nav.inTabBar || room < tabTitleWidth * Math.min(fontScale, displayFontScale)) {
+    // iOS: a navigation bar's large-title layout. The buttons are in a bar row under the status
+    // bar (`BarRow`), where they stay as the page scrolls, and the large title is under that row.
+    if (iosTopBar) return { top: nav.contentTop, rowTop: nav.contentTop + barRowHeight + 2, barRow: true };
     return { top: nav.contentTop, rowTop: nav.contentTop + gap };
   }
   // The row is a little taller than the tabs, and centred on them.
   return { top: nav.contentTop, rowTop: nav.top - (titleRowHeight - navButtonHeight) / 2, titleRoom: room };
 }
 
-/** A tab's title, then the offline mark and the buttons. With `titleRoom` (`useTitleRow`) the tabs are between them. */
-function TitleRow({ title, titleRoom, offlineLabel, style, children }: PropsWithChildren<{ title: ReactNode; titleRoom?: number; offlineLabel?: boolean; style?: ViewStyle }>) {
+/**
+ * iOS: a tab's own page's top bar (`topBar.tsx`), which comes in as its large title, at `rowTop`,
+ * goes under it, and shows the title inline. Where the title shares the iPad's tab row
+ * (`titleRoom`), the bar covers that row and has no title of its own: the tabs are in its middle.
+ */
+function rootTopBar(title: string, { top, rowTop, titleRoom }: Pick<ReturnType<typeof useTitleRow>, 'top' | 'rowTop' | 'titleRoom'>, trailing: number): ListTopBar | undefined {
+  if (!iosTopBar) return undefined;
+  // The title is in the bar's own row there, so the band comes in only once the title has gone up past the screen's top.
+  if (titleRoom !== undefined) return listTopBar({ height: top, band: bandReveal(0, top, rowTop + titleRowHeight) });
+  const height = rootBarHeight(top);
+  // The large title's text starts and ends a little inside its row.
+  const titleBottom = rowTop + titleRowHeight - 4;
+  const band = bandReveal(rowTop + 4, height);
+  return listTopBar({ height, band, title: { title, rowTop: top, leading: 0, trailing, at: titleReveal(titleBottom, height, band) } });
+}
+
+/** iOS's top bar (`topBar.tsx`): not Android's app bar, and not the TV, which has no status bar or touch. */
+const iosTopBar = !materialTabs && Platform.OS === 'ios' && !Platform.isTV;
+
+/**
+ * iOS: a tab's top-bar row, under the status bar: the offline mark and the page's buttons at its
+ * trailing end, over the page. `onWidth` hears how wide they are, which the inline title keeps clear of.
+ */
+function BarRow({ top, onWidth, children }: PropsWithChildren<{ top: number; onWidth?: (width: number) => void }>) {
   const styles = useStyles();
+  return <View pointerEvents="box-none" style={[styles.barRow, { top }]}>
+    <View pointerEvents="box-none" style={styles.barEnd} onLayout={onWidth && (event => onWidth(Math.ceil(event.nativeEvent.layout.width)))}>
+      <OfflineBadge />
+      {children}
+    </View>
+  </View>;
+}
+
+/** A tab's title, then the offline mark and the buttons. With `titleRoom` (`useTitleRow`) the tabs are between them. */
+function TitleRow({ title, titleRoom, offlineLabel, barRow, style, children }: PropsWithChildren<{
+  title: ReactNode; titleRoom?: number; offlineLabel?: boolean; style?: ViewStyle;
+  /** The offline mark and the buttons are in the top bar's row (`BarRow`) instead: the title alone. */
+  barRow?: boolean;
+}>) {
+  const styles = useStyles();
+  if (barRow) return <View style={[styles.pageHeader, style]}><View style={[styles.titleSlot, styles.flex]}>{title}</View></View>;
   // In the tab bar's row a title that wraps, such as a long folder name, grows downward and leaves the buttons beside the tabs.
   return <View style={[styles.pageHeader, titleRoom !== undefined && styles.tabRowHeader, style]}>
     <View style={[styles.titleSlot, titleRoom === undefined ? styles.flex : { width: titleRoom }]}>{title}</View>
@@ -161,7 +205,9 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   latest.current = { onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu };
   const onOpen = useCallback((href: Href) => latest.current.onOpen(href), []);
   const onTrackMenu = useCallback<BrowseProps['onTrackMenu']>((track, playlist) => latest.current.onTrackMenu(track, playlist), []);
-  const { top, rowTop, titleRoom } = useTitleRow(12);
+  const { top, rowTop, titleRoom, barRow } = useTitleRow(12);
+  const [barEnd, setBarEnd] = useState(0);
+  const bar = useMemo(() => rootTopBar('Home', { top, rowTop, titleRoom }, barEnd), [barEnd, rowTop, titleRoom, top]);
   const { fontScale } = useWindowDimensions();
   const { state } = useAccount();
   const home = useHome();
@@ -177,6 +223,8 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   useTabRetap(() => list.current?.scrollToTop(true));
   // Android: Material's large top app bar, which follows the list's scroll on the UI thread.
   const scrollY = useTabScroll();
+  const accountButton = onOpenAccount && state.status === 'signedIn'
+    && <AccountButton name={state.user.displayName ?? state.user.username} onPress={() => { tapFeedback(); onOpenAccount(); }} />;
   const states = <>
     {!home.data && <QueryState query={home} what="your music" />}
     {home.data && !sections.length && <EmptyState icon={empty.icon} title={empty.title} description={empty.description}
@@ -185,19 +233,20 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
 
   return <View style={styles.page}>
     <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} scrollY={scrollY}
-      top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : rowTop - top} bottomInset={bottomInset} header={materialTabs ? <>
+      top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : rowTop - top} bottomInset={bottomInset} bar={bar} header={materialTabs ? <>
       <TabTitle title="Listen now" inline endRoom={tabBarEnd(0, Boolean(onOpenAccount))} />
       {states}
     </> : <>
       {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
       {/* Home's short title leaves room to say Offline in words, not only its symbol. */}
-      <TitleRow titleRoom={titleRoom} offlineLabel={titleRoom === undefined && !isAccessibilitySize(fontScale)} style={styles.homeHeader}
+      <TitleRow titleRoom={titleRoom} barRow={barRow} offlineLabel={titleRoom === undefined && !isAccessibilitySize(fontScale)} style={styles.homeHeader}
         title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
           style={[styles.pageTitle, styles.flex]}>Home</Text>}>
-        {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
+        {!barRow && accountButton}
       </TitleRow>
       {states}
     </>} />
+    {barRow && <BarRow top={top} onWidth={setBarEnd}>{accountButton}</BarRow>}
     {materialTabs && <TabAppBar title="Listen now" scrollY={scrollY} account={onOpenAccount} />}
   </View>;
 }
@@ -212,6 +261,29 @@ const categoryIcons: Record<LibraryCategory, string> = {
   Library: 'music.note.house', Playlists: 'music.note.list', Mixes: 'waveform', Albums: 'square.stack', Artists: 'music.mic', Songs: 'music.note',
 };
 const categoryIcon = (category: LibraryCategory) => categoryIcons[category];
+/**
+ * iOS: the Library's title and buttons where its page draws them, shown in place of the page
+ * until the tab is first chosen (`BrowseIndex`), so its first frame is the page's top rather than
+ * a bare one. The page itself draws only once chosen: at launch it would cost Home's first frames.
+ */
+export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpenDownloads'>) {
+  const styles = useStyles();
+  const titleRow = useTitleRow(12);
+  const buttons = [
+    ...onOpenDownloads ? [{ icon: 'arrow.down', label: 'Downloads', onPress: onOpenDownloads }] : [],
+    { icon: 'magnifyingglass', label: 'Search library', onPress: () => undefined },
+  ];
+  return <View style={styles.page}>
+    <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>
+      <TitleRow titleRoom={titleRow.titleRoom} barRow={titleRow.barRow} style={styles.libraryHeader}
+        title={<TitleMenu title="Library" hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value="Library" onChange={() => undefined} />}>
+        {!titleRow.barRow && <BarButtons buttons={buttons} />}
+      </TitleRow>
+    </View>
+    {titleRow.barRow && <BarRow top={titleRow.top}><BarButtons buttons={buttons} /></BarRow>}
+  </View>;
+}
+
 /** Android's filter chips: every category but Library, which is none of them chosen. */
 const libraryChips: readonly ChipGroup<LibraryCategory>[] = [{ options: libraryCategories.filter(category => category !== 'Library') }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
@@ -238,6 +310,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const { contentTop: top } = floatingNav;
   const contentGap = 12;
   const titleRow = useTitleRow(contentGap);
+  // How wide the top bar row's offline mark and buttons are (`BarRow`).
+  const [barEnd, setBarEnd] = useState(0);
   const { fontScale } = useWindowDimensions();
   // Beside the iPad's sidebar, the room it leaves.
   const width = useContentWidth();
@@ -319,7 +393,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     [libraryCollection, libraryItems.items, server, serverAlbums.items, serverCollection]);
   // Nothing typed keeps everything: no need to compare each name with it.
   const filtering = Boolean(query.trim());
-  const items = useMemo(() => {
+  const listed = useMemo(() => {
     const found = (item: Collection) => !filtering || matches(query, item.title, item.subtitle);
     if (showSongs) return [];
     if (playlistScope) {
@@ -349,6 +423,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     ].filter(categoryMatches).map(collectionDim);
   }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, likedMixes.data, likedMixes.items,
     matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs]);
+  // iOS: offline, what plays comes before what can't (Android's order stays).
+  const items = useMemo(() => offline && !materialTabs ? playableFirst(listed) : listed, [listed, offline]);
   const tracks = useMemo(() => {
     if (searching) return category === 'Library' || showSongs ? matched?.tracks ?? [] : [];
     if (!showSongs) return [];
@@ -388,6 +464,17 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
   // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
   const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
+  // A pushed page's bar reaches under its back button, as a collection page's does.
+  const pushedBarTop = floatingNav.top;
+  const pushedInTabBar = floatingNav.inTabBar;
+  const bar = useMemo(() => {
+    if (!onBack) return rootTopBar(title, { top: titleRow.top, rowTop: titleRow.rowTop, titleRoom: titleRow.titleRoom }, barEnd);
+    if (materialTabs || Platform.isTV) return undefined;
+    const height = pushedBarHeight(pushedBarTop);
+    const band = bandReveal(contentTop, height);
+    return listTopBar({ height, band, title: pushedInTabBar ? undefined
+      : { title, rowTop: pushedBarTop, leading: navButtonHeight, trailing: 0, at: titleReveal(contentTop + titleRowHeight - 4, height, band) } });
+  }, [barEnd, contentTop, onBack, pushedBarTop, pushedInTabBar, title, titleRow.rowTop, titleRow.titleRoom, titleRow.top]);
 
   const newPlaylist = () => {
     tapFeedback();
@@ -411,6 +498,13 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       setShowSearch(!showSearch);
     },
   };
+
+  // iOS: Downloads and the search, plain symbols on one glass, in the top bar's row on a tab's own page.
+  const inBarRow = !onBack && Boolean(titleRow.barRow);
+  const barButtons = [
+    ...onOpenDownloads && !server ? [{ icon: 'arrow.down', label: 'Downloads', onPress: () => { tapFeedback(); onOpenDownloads(); } }] : [],
+    ...!searchInTabBar ? [searchButton] : [],
+  ];
 
   // What says why there is nothing to show, or that it is loading.
   const states = <>
@@ -473,7 +567,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} groups={groups} songs={songList} showSongHeading={!showSongs}
       controls={sortBelowPins ? sortRow : undefined} controlsBefore="rest"
       columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
-      top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset} onOpen={onOpen}
+      top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset} onOpen={onOpen} bar={bar}
       header={materialTabs ? <>
         {/* The title and chips reach the screen's edges; the list pads its rows. */}
         <View style={styles.bleed}>
@@ -497,7 +591,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>
         {states}
       </> : <>
-        <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} style={styles.libraryHeader} title={server
+        <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} barRow={inBarRow} style={styles.libraryHeader} title={server
           ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
           : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value={category} onChange={next => {
             tapFeedback();
@@ -505,8 +599,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
             setFolderId(null);
             scrollToTop();
           }} />}>
-          {onOpenDownloads && !server && <BrowseButton glass icon="arrow.down.circle" label="Downloads" onPress={() => { tapFeedback(); onOpenDownloads(); }} />}
-          {!searchInTabBar && <BrowseButton glass {...searchButton} />}
+          {!inBarRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
         </TitleRow>
         {folderRows}
         {!sortBelowPins && sortRow}
@@ -520,6 +613,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
+    {inBarRow && <BarRow top={top} onWidth={setBarEnd}><BarButtons buttons={barButtons} /></BarRow>}
     {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
       {searchInTabBar && <View style={styles.navEnd}><AlbumNavButton {...searchButton} /></View>}
@@ -554,6 +648,18 @@ function RetryNote({ message, retrying, onRetry }: { message: string; retrying: 
     <Text style={styles.retryNoteText}>{message}</Text>
     {retrying ? <BusyIndicator style={styles.retryBusy} color={colors.muted} accessibilityLabel="Trying again" />
       : <BrowseButton label="Try again" title={materialTabs ? 'Try again' : 'Try Again'} onPress={() => { tapFeedback(); onRetry(); }} />}
+  </View>;
+}
+
+/**
+ * iOS: Search's scope over its results, as a section's title, with the way back to every kind
+ * (`onClear`; not where the empty state under it offers the same).
+ */
+function ScopeHeading({ title, onClear }: { title: string; onClear?: () => void }) {
+  const styles = useStyles();
+  return <View style={styles.scopeHeading}>
+    <Text accessibilityRole="header" style={[styles.scopeTitle, styles.flex]}>{title}</Text>
+    {onClear && <BrowseButton label="Search everything" title="All Results" onPress={onClear} />}
   </View>;
 }
 
@@ -707,10 +813,13 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const noticeText = searchNoticeText(notice, { term, filter, device: deviceNoun() });
   const end = active ? searchEnd(list) : null;
   const header = listActive ? <>
+    {/* iOS: the kind the search is narrowed to, named over its results (the bar's filter button only fills). */}
+    {!materialTabs && filter !== 'all' && <ScopeHeading title={searchMenuLabel(filter)}
+      onClear={notice === 'noResults' ? undefined : () => { tapFeedback(); setFilter('all'); }} />}
     {noticeText && !loading ? <EmptyState icon={noticeText.icon} title={materialTabs ? noticeText.title : iosNoticeTitles[notice!] ?? noticeText.title} description={noticeText.description}
       action={noticeText.retry ? { title: materialTabs ? 'Try again' : 'Try Again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } }
-        // Android: nothing of this kind, so a button searches every kind for the same words.
-        : materialTabs && notice === 'noResults' && filter !== 'all' ? { title: 'Search everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
+        // Nothing of this kind, so a button searches every kind for the same words.
+        : notice === 'noResults' && filter !== 'all' ? { title: materialTabs ? 'Search everything' : 'Search Everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
       : loading || notice === 'searching' ? <View style={styles.searching}>
         {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" /> : <Delayed><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></Delayed>}
       </View>
@@ -768,6 +877,12 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
   flex: { flex: 1 },
   homeHeader: { marginBottom: 19 },
+  // A navigation bar's row of buttons: 44 high under the status bar, the buttons at its trailing end.
+  barRow: {
+    position: 'absolute', left: 0, right: 0, zIndex: 2, height: barRowHeight, paddingHorizontal: gutter,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end',
+  },
+  barEnd: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   // iOS's large title: 34 points, bold, as the navigation bar's and the Library's title menu.
   pageTitle: { color: colors.text, fontSize: 34, fontWeight: '700' },
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight, gap: 12 },
@@ -777,6 +892,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
   navEnd: { marginLeft: 'auto' },
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
+  // Where the list puts its header (`LibraryList`'s slot): the gutter on each side.
+  placeholderHeader: { paddingHorizontal: gutter },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },
   sortRow: { flexDirection: 'row', alignItems: 'center', minHeight: 43, marginBottom: 4 },
@@ -787,6 +904,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryNoteText: { color: colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 18 },
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
+  // As a section title in the native list (`BrowseMetrics.sectionFont`, Title 2), and Recently Viewed's heading.
+  scopeHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 44, marginTop: 6 },
+  scopeTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
   // Android's (`materialTabs`).

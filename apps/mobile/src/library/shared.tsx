@@ -129,16 +129,26 @@ export function collectionDim(item: Collection, { viewer, offline, kept }: {
       : item.kind === 'playlist' ? !kept.playlists.has(item.key) : item.kind === 'mix';
 }
 
-/** `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set. */
+/**
+ * `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set.
+ * iOS: one dimmed only because it is not on the device says so in place of its subtitle, its
+ * title as legible as the rest (`offlineStatus`).
+ */
 export function useCollectionDim() {
   const { offline } = useRealtime();
   const kept = useKeptCollections();
   const viewer = useViewer();
   return useCallback((item: Collection): Collection => {
     const dim = collectionDim(item, { viewer, offline, kept });
+    if (dim && offline && iosStatus && !item.dim && !collectionDim(item, { viewer, offline: false, kept })) {
+      return { ...item, dim, subtitle: offlineStatus };
+    }
     return dim === Boolean(item.dim) ? item : { ...item, dim };
   }, [kept, offline, viewer]);
 }
+const iosStatus = Platform.OS === 'ios' && !Platform.isTV;
+/** What a collection that can't play offline says under its title (iOS), short enough for a grid's tiles: the offline mark says why. */
+export const offlineStatus = 'Unavailable';
 
 /**
  * Says the server cannot be reached, beside a page's title or back button. `iconOnly` leaves the

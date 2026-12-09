@@ -369,22 +369,35 @@ export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
   }, [id, manager, version]);
 }
 
-/** The albums, artists and playlists that have something downloaded: what stays lit offline. */
+/**
+ * The albums, artists and playlists that have something on the device, downloaded or in the
+ * streaming cache: what stays lit offline, since some of it plays.
+ */
 export function useKeptCollections() {
   const manager = useDownloadManager();
   const version = useFilesVersion(manager);
+  const cache = useStreamingCache();
+  // Followed only offline, where nothing else is kept: online the cache fills as songs play, and
+  // following it then would redraw every list for nothing (`collectionDim` lights all online).
+  const { offline } = useContext(DownloadsContext);
+  const followCache = useCallback((listener: () => void) => offline && cache ? cache.subscribe(listener) : noUnsubscribe, [cache, offline]);
+  const cacheVersion = useSyncExternalStore(useShownSubscription(followCache), () => offline ? cache?.getFilesVersion() ?? 0 : 0);
   return useMemo(() => {
+    if (!offline) return { albums: noIds, artists: noIds, playlists: noIds };
     const albums = new Set<string>();
     const artists = new Set<string>();
-    for (const track of manager?.tracks() ?? []) {
-      if (!manager?.isDownloaded(track.id)) continue;
+    const keep = (track: TrackSummary) => {
       if (track.album) albums.add(track.album.id);
       for (const artist of track.artists) artists.add(artist.id);
-    }
+    };
+    for (const track of manager?.tracks() ?? []) if (manager?.isDownloaded(track.id)) keep(track);
+    for (const track of cache?.tracks() ?? []) if (cache?.has(track.id)) keep(track);
     const playlists = new Set((manager?.summary().collections ?? []).filter(row => row.kind === 'playlist').map(row => row.id.slice('playlist:'.length)));
     return { albums, artists, playlists };
-  }, [manager, version]);
+  }, [cache, cacheVersion, manager, offline, version]);
 }
+const noIds: ReadonlySet<string> = new Set();
+const noUnsubscribe = () => undefined;
 
 /** Liked Songs as last downloaded. */
 export function useDownloadedLikes(): TrackSummary[] | null {

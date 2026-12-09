@@ -4,7 +4,7 @@ import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text as RNText, useWindowDimensions, View } from 'react-native';
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
@@ -12,7 +12,7 @@ import { ActionMenu } from '../native/ActionMenu';
 import { findRowAction, rowMenuEntries } from '../native/menuEntries';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
-  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
+  AccountButtonProps, BarButtonsProps, BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
@@ -20,6 +20,7 @@ import { type LibraryViewOption } from './gridLayout';
 import { headingTitle } from './headingTitle';
 import { tileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
+import { NavGroup } from './NavGroup';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
 const footnote = font({ textStyle: 'footnote' });
@@ -72,6 +73,29 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
   </Host>;
 }
 
+/**
+ * A tab's buttons in its top bar: plain symbols on one glass capsule, as a navigation bar groups
+ * neighbouring items (`NavGroup`).
+ */
+export function BarButtons({ buttons }: BarButtonsProps) {
+  return <NavGroup buttons={buttons} />;
+}
+
+/**
+ * The account button: the signed-in person's initial on a plain circle, with no glass of its
+ * own, as Apple's apps show the account in their top bar.
+ */
+export function AccountButton({ name, onPress }: AccountButtonProps) {
+  const colors = useColors();
+  const letter = [...name.trim()][0]?.toLocaleUpperCase() ?? '?';
+  return <Pressable accessibilityRole="button" accessibilityLabel="Account" hitSlop={4} onPress={onPress}
+    style={({ pressed }) => [styles.account, pressed && styles.accountPressed]}>
+    <View style={[styles.monogram, { backgroundColor: colors.muted }]}>
+      <RNText maxFontSizeMultiplier={1} style={styles.monogramText}>{letter}</RNText>
+    </View>
+  </Pressable>;
+}
+
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
   // Title case, as the system's menus are ("Recently Played").
@@ -122,8 +146,8 @@ export function TitleMenu<T extends string>({ title, hint, sections, value, onCh
 
 /**
  * A React Native cover inside SwiftUI. With `zoom`, the linked page grows out of it. A `dim`
- * cover fades, as a gray song's does; the text beside it takes `fadedTitle` and `fadedCredit`
- * instead, which stay readable (3:1).
+ * cover fades; the title and subtitle beside it keep their colours, so what can't play now is
+ * still read at a glance (as the native list's tiles do).
  */
 function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; size: number; zoom?: boolean; dim?: boolean }) {
   const frame = { width: size, height: size, opacity: dim ? unavailableOpacity : 1 };
@@ -173,22 +197,21 @@ function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
 }
 
 /** A collection's subtitle; a pinned one's starts with a pin. */
-function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?: boolean; dim?: boolean; lines: number }) {
+function Subtitle({ subtitle, pinned, lines }: { subtitle: string; pinned?: boolean; lines: number }) {
   const colors = useColors();
-  const text = <Text modifiers={[footnote, foregroundStyle(dim ? colors.fadedCredit : colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
+  const text = <Text modifiers={[footnote, foregroundStyle(colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
   return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.muted} />{text}</HStack> : text;
 }
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
-  const colors = useColors();
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={titleSpacing}>
         {/* Cut at the end, as Apple's titles are, once it has wrapped as far as it may (`tileLines`). */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
+        <Text modifiers={[labelFont, lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} lines={lines.subtitle} />
       </VStack>
     </VStack>
   </Button>;
@@ -212,8 +235,8 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom dim={dim} />
       <VStack alignment="leading" spacing={3}>
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(2), truncationMode('tail')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
+        <Text modifiers={[labelFont, lineLimit(2), truncationMode('tail')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} lines={1} />
       </VStack>
       <Spacer minLength={4} />
       {!menu && <Symbol name="chevron.right" size={12} color={colors.muted} />}
@@ -249,4 +272,9 @@ const styles = StyleSheet.create({
   search: { height: 46 },
   title: { flex: 1 },
   gridRow: { marginBottom: 19 },
+  // 44 points to touch, the circle 36 across, as an avatar in a navigation bar.
+  account: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  accountPressed: { opacity: 0.6 },
+  monogram: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  monogramText: { color: '#FFFFFF', fontSize: 17, fontWeight: '600' },
 });

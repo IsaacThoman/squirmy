@@ -10,7 +10,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useHideTabBarWhile } from '../tabBarHidden';
@@ -855,7 +855,9 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
   ], [items, picks]);
   // Android: its cover, the first album's, which Search's card showed (cached there) and the page is coloured from. iOS's page is plain.
   const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
-  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined}
+  // iOS: as many tiles stand in as the genre has albums, from Search's list of genres.
+  const expected = useGenres().data?.find(genre => genre.name === id)?.albumCount;
+  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined} expected={expected}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} loading={onIos && albums.isPending}
     footer={!albums.data ? <QueryState query={albums} what={id} />
       : !albums.items.length && !picks.length && <PageEmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;
