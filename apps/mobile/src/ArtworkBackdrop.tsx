@@ -3,9 +3,9 @@ import { Image } from 'expo-image';
 import { memo, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { backdropColor } from '@squirmy/client-core';
-import { backdropImage } from './backdrop';
+import { backdropImage, contrastBackdropColor } from './backdrop';
 import { fallbackTint } from './data/color';
-import { useAppearance } from './theme';
+import { useAccessibilityLook, useAppearance } from './theme';
 
 /** The cover's colours fade from one cover's to the next's over this long, as Now Playing moves on. */
 const fadeMs = 600;
@@ -16,13 +16,16 @@ const fadeMs = 600;
  */
 export function useBackdrop(artwork: Artwork | null | undefined) {
   const appearance = useAppearance();
+  // Increase Contrast holds the backdrop further from its text (`contrastHold`).
+  const { contrast } = useAccessibilityLook();
   const tint = artwork?.color ?? fallbackTint;
   const thumbhash = artwork?.thumbhash;
   return useMemo(() => {
-    const color = backdropColor(tint, appearance);
-    const image = thumbhash ? backdropImage(thumbhash, appearance) : null;
+    const flat = backdropColor(tint, appearance);
+    const color = contrast ? contrastBackdropColor(flat, appearance) : flat;
+    const image = thumbhash ? backdropImage(thumbhash, appearance, contrast) : null;
     return { color, uri: image?.uri ?? null, top: image?.top ?? color };
-  }, [appearance, thumbhash, tint]);
+  }, [appearance, contrast, thumbhash, tint]);
 }
 
 /**

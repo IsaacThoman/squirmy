@@ -51,7 +51,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
     for (const rail of dimmedRails) {
       parts.push(titleSection(`title:${rail.id}`, {
         title: rail.title, top: railSectionTop,
-        ...rail.onSeeAll ? { action: { title: 'See all', label: `See all ${rail.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
+        ...rail.onSeeAll ? { action: { title: 'See All', label: `See all ${rail.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
       }, gutter));
       const tiles = rail.items.map(item => collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
       parts.push(railSection(`rail:${rail.id}`, tiles, size));

@@ -460,6 +460,7 @@ final class NowPlayingCell: UICollectionViewCell {
     linksButton.showsMenuAsPrimaryAction = true
     linksButton.preferredMenuElementOrder = .fixed
     menuButton.showsMenuAsPrimaryAction = true
+    menuButton.preferredMenuElementOrder = .fixed
     heartButton.addAction(UIAction { [weak self] _ in
       guard let self else { return }
       self.delegate?.cellDidHeart(self.itemId)

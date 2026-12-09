@@ -1,11 +1,13 @@
 import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
 import type { AlbumSummary, Artwork } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
+  FlatList, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { gradientThumbhash } from '../backdrop';
+import { showAlert } from '../dialog';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
 import { specialCovers as gradients, type Collection } from './collections';
@@ -131,19 +133,33 @@ export function useCollectionDim() {
 
 /**
  * Says the server cannot be reached, beside a page's title or back button. `iconOnly` leaves the
- * word to VoiceOver, where a large title and its buttons need the room.
+ * word to VoiceOver, where a large title and its buttons need the room. On the iPhone and iPad a
+ * tap says what that means and leads to the downloads, which still play.
  */
 export function OfflineBadge({ iconOnly, style }: { iconOnly?: boolean; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const styles = useStyles();
   const { offline } = useRealtime();
+  const router = useRouter();
   if (!offline) return null;
-  return <View style={[styles.offline, iconOnly && styles.offlineIconOnly, style]} accessible accessibilityRole="text"
-    accessibilityLabel="Offline. Only downloaded and cached music plays.">
+  const content = <>
     <Icon name="wifi.slash" size={iconOnly ? 16 : 13} color={colors.muted} />
     {!iconOnly && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.offlineText}>Offline</Text>}
-  </View>;
+  </>;
+  if (Platform.OS !== 'ios' || Platform.isTV) {
+    return <View style={[styles.offline, iconOnly && styles.offlineIconOnly, style]} accessible accessibilityRole="text"
+      accessibilityLabel="Offline. Only downloaded and cached music plays.">{content}</View>;
+  }
+  return <Pressable style={({ pressed }) => [styles.offline, iconOnly && styles.offlineIconOnly, style, pressed && { opacity: 0.55 }]}
+    hitSlop={10} accessibilityRole="button" accessibilityLabel="Offline" accessibilityHint="Says what plays while offline"
+    onPress={() => showAlert('You’re Offline', offlineMessage, [
+      { text: 'Downloads', onPress: () => router.push('/downloads') },
+      { text: 'OK', style: 'cancel' },
+    ])}>{content}</Pressable>;
 }
+
+/** What the offline mark explains when tapped. */
+export const offlineMessage = 'Downloaded and cached music still plays. Squirmy reconnects on its own once it can reach your server.';
 
 const railKey = (item: Collection) => item.key;
 function RailGap() {
@@ -193,7 +209,7 @@ export function SectionTitle({ title, detail, onPress, style }: { title: string;
   return <View style={[styles.sectionTitle, !onPress && styles.sectionTitleText, style]}>
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.sectionText}>{title}</Text>
     {detail && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.sectionDetail}>{detail}</Text>}
-    {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title="See all" icon="chevron.right" onPress={onPress} />}
+    {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title={Platform.OS === 'ios' && !Platform.isTV ? 'See All' : 'See all'} icon="chevron.right" onPress={onPress} />}
   </View>;
 }
 

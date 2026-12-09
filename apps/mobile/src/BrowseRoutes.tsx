@@ -8,6 +8,7 @@ import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
+import { searchHeaderOptions } from './library/SystemSearchBar';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen } from './frontScreen';
 import { useChromeFront } from './material/MaterialTheme';
@@ -51,8 +52,11 @@ export function BrowseStack() {
   // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
   const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
-  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
+  // Search's root has the system's navigation bar and search field on iOS (`SystemSearchBar`).
+  const searchRoot = Platform.OS === 'ios' && !Platform.isTV && route.name === '(search)';
+  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string; name?: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
+    ...searchRoot && screen.name === 'index' ? searchHeaderOptions(colors.text) : {},
     contentStyle: { backgroundColor: colors.background },
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
     scrollEdgeEffects: noScrollEdgeEffects,
@@ -61,7 +65,7 @@ export function BrowseStack() {
       freezeOnBlur: true,
       shouldFreeze: mounted && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
     },
-  }), [colors.background, front, mounted, visible]);
+  }), [colors.background, colors.text, front, mounted, searchRoot, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }

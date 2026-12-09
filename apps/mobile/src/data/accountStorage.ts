@@ -6,6 +6,7 @@ import Storage from 'expo-sqlite/kv-store';
 type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLimit' | 'playbackEngine' | 'equalizer' | 'crossfade' | 'smartTransitions'
   | 'queueHeaders'
   | 'libraryView'
+  | 'tabBarMinimizes'
   | 'tvNowPlayingView'
   | 'tvIdleReturn'
   | 'dolbyAtmosCache'

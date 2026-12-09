@@ -117,9 +117,13 @@ struct MenuEntry: Decodable {
   let subtitle: String?
   let icon: String?
   let destructive: Bool?
+  /** The current choice of a submenu, shown with a checkmark. */
+  let checked: Bool?
   /** A submenu; with `inline`, its entries in a section of their own (SwiftUI's `Divider`). */
   let children: [MenuEntry]?
   let inline: Bool?
+  /** With `inline`: its entries in a row across the menu (`preferredElementSize = .medium`). */
+  let row: Bool?
   /** What VoiceOver reads for a submenu, when its title is not enough. */
   let label: String?
 }

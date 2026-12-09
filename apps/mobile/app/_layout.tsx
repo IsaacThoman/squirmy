@@ -97,12 +97,16 @@ function Routes() {
   const restoring = state.status === 'restoring';
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
-  const sheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  const legacySheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  // iOS sheets (src/SheetStack.tsx) are the system's: half height or full, glass until full.
+  const sheet = Platform.OS === 'ios' ? iosSheetOptions : legacySheet;
   // The song sheets draw a Compose bottom sheet on Android (src/library/TrackSheets.tsx), which
   // opens in its own window: above Now Playing, with its drag, scrim and predictive back.
   const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
-  // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a tall sheet.
-  const tall = Platform.OS === 'android' ? pageOptions : { ...sheet, sheetAllowedDetents: [0.92] };
+  // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a full-height sheet.
+  const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
+  // The mix editor still draws its own sheet header and background on iOS.
+  const mixSheet = Platform.OS === 'android' ? pageOptions : { ...legacySheet, sheetAllowedDetents: [0.92] };
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
@@ -128,14 +132,14 @@ function Routes() {
         <Stack.Screen name="track-info" options={trackSheet} />
         <Stack.Screen name="track-credits" options={trackSheet} />
         <Stack.Screen name="add-to-playlist" options={trackSheet} />
-        <Stack.Screen name="account" options={sheet} />
+        <Stack.Screen name="account" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="pair" options={sheet} />
         <Stack.Screen name="settings" options={tall} />
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
         <Stack.Screen name="name-playlist" options={trackSheet} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
-        <Stack.Screen name="custom-mix" options={tall} />
+        <Stack.Screen name="custom-mix" options={mixSheet} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
@@ -168,6 +172,26 @@ const sheetOptions = {
   sheetGrabberVisible: true,
   sheetCornerRadius: 34,
 } as const;
+
+/**
+ * iOS sheets set no background or corner radius, so the system draws them: glass at half
+ * height, opaque at full. Their content is a SwiftUI navigation stack (src/SheetStack.tsx).
+ */
+const iosSheetOptions = {
+  presentation: 'formSheet' as const,
+  sheetAllowedDetents: [0.5, 1],
+  sheetGrabberVisible: true,
+  contentStyle: { backgroundColor: 'transparent' },
+};
+
+/**
+ * Account, Settings and the other long forms: the system's page sheet, full height on iPhone
+ * and a centred form on iPad, as Apple's account and settings sheets are.
+ */
+const iosFullSheetOptions = {
+  presentation: Platform.OS === 'ios' && Platform.isPad ? 'formSheet' as const : 'modal' as const,
+  contentStyle: { backgroundColor: 'transparent' },
+};
 
 /**
  * A route whose screen only hosts a sheet in its own window: it shows nothing itself and leaves
