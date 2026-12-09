@@ -6,7 +6,7 @@ import Testing
 private enum FixtureError: Error { case timedOut }
 
 @MainActor
-private func waitUntil(_ condition: () async -> Bool) async throws {
+func waitUntil(_ condition: () async -> Bool) async throws {
   let deadline = ContinuousClock.now + .seconds(4)
   while !(await condition()) {
     if ContinuousClock.now >= deadline { throw FixtureError.timedOut }

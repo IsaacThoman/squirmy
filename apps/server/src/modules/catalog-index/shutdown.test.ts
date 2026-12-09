@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getConfig } from '../../config.js'
@@ -15,7 +16,7 @@ import { importJob, type ImportJob } from './routes.js'
 const entry = fileURLToPath(new URL('../../index.ts', import.meta.url))
 
 /** A worker process of the real server, as a deploy runs it. */
-function startWorker(): ChildProcess {
+async function startWorker(children: ChildProcess[]): Promise<ChildProcess> {
   const config = getConfig()
   const env = {
     PATH: process.env.PATH,
@@ -26,7 +27,14 @@ function startWorker(): ChildProcess {
     SQUIRMY_ROLE: 'worker',
     LOG_LEVEL: 'silent',
   }
-  return spawn(process.execPath, ['--import', 'tsx', entry], { env, stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, ['--import', 'tsx', entry], { env, stdio: ['ignore', 'pipe', 'inherit'] })
+  children.push(child)
+  // Cold TypeScript imports and migrations can outlast the download on a busy machine.
+  // Wait for startup (including its shutdown handlers) before timing the import.
+  for await (const line of createInterface({ input: child.stdout })) {
+    if (line.endsWith(' running as worker')) return child
+  }
+  throw new Error('The catalog worker exited during startup')
 }
 
 function exited(child: ChildProcess) {
@@ -55,7 +63,7 @@ describe('an import across a restart of the server', () => {
   useTestDatabase()
   const children: ChildProcess[] = []
   afterAll(async () => {
-    for (const child of children) if (child.exitCode === null) child.kill('SIGKILL')
+    for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     await stopJobs()
   })
 
@@ -88,8 +96,7 @@ describe('an import across a restart of the server', () => {
       await startJobs({ work: false })
       await enqueue<ImportJob>(importJob, { source, recordingsPerArtist: null }, { singletonKey: 'catalog-index', priority: -10 })
 
-      const first = startWorker()
-      children.push(first)
+      const first = await startWorker(children)
       await until(async () => {
         const [row] = await getSql()<{ bytes: number }[]>`select bytes_read::int as bytes from catalog_index_imports where state = 'running'`
         return row && row.bytes > 0 ? row : undefined
@@ -108,8 +115,7 @@ describe('an import across a restart of the server', () => {
       expect(resume?.key).toBe(`catalog-index:resume:${stopped!.id}:0`)
 
       open()
-      const second = startWorker()
-      children.push(second)
+      const second = await startWorker(children)
       const done = await until(async () => {
         const row = await importRow()
         return row?.state === 'active' || row?.state === 'failed' ? row : undefined
@@ -123,7 +129,8 @@ describe('an import across a restart of the server', () => {
         from catalog_index`
       expect(counts).toEqual({ recordings: catalog.recordings.length, albums: 11, artists: 9 })
       expect(await stagingTables()).toEqual([])
-      expect(await readdir(downloads)).toEqual([])
+      // Publishing the index commits before the worker removes its downloaded dump.
+      await until(async () => (await readdir(downloads)).length === 0 ? true : undefined, 'the resumed worker to remove the dump')
 
       second.kill('SIGTERM')
       expect(await exited(second)).toBe(0)
