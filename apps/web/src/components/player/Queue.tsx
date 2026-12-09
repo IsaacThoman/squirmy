@@ -52,6 +52,37 @@ type QueueContentProps = {
 /** The lists whose headings the bar above the queue takes over once they scroll away. */
 type QueueSection = 'history' | 'previous' | 'manual' | 'next' | 'autoplay'
 
+/** Only the slice of `PlayerState` rendered by `QueueContent`, so volume drags and status notices do not re-render a large queue. */
+function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boolean {
+  if (
+    prev.modes !== next.modes
+    || prev.shown !== next.shown
+    || prev.onClose !== next.onClose
+    || prev.onNavigate !== next.onNavigate
+    || prev.className !== next.className
+    || prev.player.controls !== next.player.controls
+  ) return false
+  const a = prev.player.state
+  const b = next.player.state
+  return (
+    a === b || (
+      a.current === b.current
+      && a.playing === b.playing
+      && a.waiting === b.waiting
+      && a.outage === b.outage
+      && a.shuffle === b.shuffle
+      && a.repeat === b.repeat
+      && a.autoplay === b.autoplay
+      && a.context === b.context
+      && a.manual === b.manual
+      && a.queue === b.queue
+      && a.history === b.history
+      && a.previous === b.previous
+      && a.autoplayQueue === b.autoplayQueue
+    )
+  )
+}
+
 
 /**
  * The whole queue, laid out as the iOS app's: the history at the top, oldest first, then
@@ -214,7 +245,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
       </ScrollArea>
     </div>
   )
-})
+}, sameQueueProps)
 
 /**
  * Which list the queue is scrolled into: the one whose heading has scrolled up out of view while

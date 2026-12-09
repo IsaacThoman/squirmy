@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -234,6 +235,36 @@ describe('QueueContent', () => {
     } finally {
       Element.prototype.getBoundingClientRect = real
     }
+  })
+
+  it('skips re-rendering when unrelated player state like volume changes', () => {
+    let titleReads = 0
+    const current = {
+      ...items[0],
+      track: {
+        ...items[0].track,
+        get title() {
+          titleReads += 1
+          return items[0].track.title
+        },
+      },
+    }
+    const baseState = queueState({ current, queue: items.slice(1) })
+    const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
+    let setState!: (next: PlayerState) => void
+    function Harness() {
+      const [state, update] = useState(baseState)
+      setState = update
+      return <QueueContent player={{ state, controls }} />
+    }
+    renderWithApp(<Harness />)
+    const afterMount = titleReads
+    expect(afterMount).toBeGreaterThan(0)
+    act(() => setState({ ...baseState, volume: 0.4, status: { message: 'Volume changed', tone: 'info', key: 'notice' } }))
+    expect(titleReads).toBe(afterMount)
+    act(() => setState({ ...baseState, shuffle: true }))
+    expect(titleReads).toBeGreaterThan(afterMount)
+    expect(screen.getByRole('button', { name: 'Shuffle' })).toHaveAttribute('aria-pressed', 'true')
   })
 })
 

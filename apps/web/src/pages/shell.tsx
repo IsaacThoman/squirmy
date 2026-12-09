@@ -57,6 +57,11 @@ export function ShellPage() {
     void playLoaded(liked, 5000, tracks => controls.playTracks(tracks, 0, { type: 'liked', id: null, title: 'Liked Songs' }, { collection: true }))
   })
   const onLogout = useEventCallback(logout)
+  const openFolderDialog = useEventCallback(() => setPlaylistDialog('folder'))
+  const openImportDialog = useEventCallback(() => setPlaylistDialog('import'))
+  const folderProps = useMemo(() => (
+    folders ? { items: folders, onMove: moveFolder, onCreate: openFolderDialog, onImport: openImportDialog } : undefined
+  ), [folders, moveFolder, openFolderDialog, openImportDialog])
 
   useEffect(() => {
     // The first ⌘, then opens at once; without it a slow connection shows nothing until the download ends.
@@ -76,7 +81,7 @@ export function ShellPage() {
       user={user}
       onLogout={onLogout}
       playlists={playlists}
-      folders={folders && { items: folders, onMove: moveFolder, onCreate: () => setPlaylistDialog('folder'), onImport: () => setPlaylistDialog('import') }}
+      folders={folderProps}
       likedCount={liked.data ? likedLabel(itemsOf(liked.data).length, liked.hasNextPage) : ''}
       onPlayPlaylist={onPlayPlaylist}
       onPlayLiked={onPlayLiked}
