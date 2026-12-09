@@ -60,62 +60,96 @@ export function oneEditApart(a: string, b: string): boolean {
 const editionSuffix = /\s*[([](?:feat\.?|ft\.?|featuring)\s[^)\]]*[)\]]\s*$|\s*[([][^)\]]*\b(?:deluxe|expanded|remaster(?:ed)?|anniversary|bonus|special edition|explicit)\b[^)\]]*[)\]]\s*$/i;
 
 /** A key a name is matched by, with the variants every query compares, worked out once. */
-type Form = { key: string; bare: string; compactKey: string };
+type Form = { key: string; bare: string; compactKey: string; length: number };
 
-const form = (key: string): Form => ({ key, bare: withoutArticle(key), compactKey: compact(key) });
+const form = (key: string): Form => ({ key, bare: withoutArticle(key), compactKey: compact(key), length: [...key].length });
 
 /** The keys a name is matched by: as written, and without a trailing edition or guest credit. */
-function forms(name: string): Form[] {
+function forms(name: string, cache?: Map<string, Form[]>): Form[] {
+  if (cache) {
+    const held = cache.get(name);
+    if (held) return held;
+  }
   const key = searchKey(name);
   const base = name.replace(editionSuffix, '');
-  if (base === name) return key ? [form(key)] : [];
-  return [...new Set([key, searchKey(base)].filter(Boolean))].map(form);
+  let result: Form[];
+  if (base === name) {
+    result = key ? [form(key)] : [];
+  } else {
+    const baseKey = searchKey(base);
+    if (!key) result = baseKey ? [form(baseKey)] : [];
+    else if (!baseKey || baseKey === key) result = [form(key)];
+    else result = [form(key), form(baseKey)];
+  }
+  cache?.set(name, result);
+  return result;
 }
 
 /** The distinct forms of all of `names`. */
-function allForms(names: readonly string[]): Form[] {
+function allForms(names: readonly string[], cache?: Map<string, Form[]>): Form[] {
+  if (names.length === 1) return forms(names[0]!, cache);
   const seen = new Map<string, Form>();
-  for (const name of names) for (const each of forms(name)) if (!seen.has(each.key)) seen.set(each.key, each);
+  for (const name of names) for (const each of forms(name, cache)) if (!seen.has(each.key)) seen.set(each.key, each);
   return [...seen.values()];
 }
 
-type SearchTerm = { key: string; bare: string; compactKey: string; length: number };
+type SearchTerm = { key: string; bare: string; compactKey: string; length: number; keySpace: string; bareSpace: string; spaceKey: string };
 
 function searchTerm(query: string): SearchTerm {
   const key = searchKey(query);
-  return { key, bare: withoutArticle(key), compactKey: compact(key), length: [...key].length };
+  const bare = withoutArticle(key);
+  return { key, bare, compactKey: compact(key), length: [...key].length, keySpace: `${key} `, bareSpace: `${bare} `, spaceKey: ` ${key}` };
 }
 
-function nameRelevance({ key: query, bare: bareQuery, compactKey, length }: SearchTerm, { key: form, bare, compactKey: compactForm }: Form): number {
+function nameRelevance({ key: query, bare: bareQuery, compactKey, length, keySpace, bareSpace, spaceKey }: SearchTerm, { key: form, bare, compactKey: compactForm }: Form): number {
   if (form === query) return relevance.exact;
   if (bare === bareQuery) return relevance.article;
   if (compactForm === compactKey) return relevance.compact;
-  if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.wordPrefix;
+  if (form.startsWith(keySpace) || bare.startsWith(bareSpace)) return relevance.wordPrefix;
   if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.prefix;
-  if (` ${form}`.includes(` ${query}`)) return relevance.word;
+  if (form.includes(spaceKey)) return relevance.word;
   if (length >= minTypoLength && (oneEditApart(form, query) || oneEditApart(bare, bareQuery))) return relevance.typo;
   return 0;
 }
 
-function artistRelevance({ key: query, bare: bareQuery }: SearchTerm, { key: form, bare }: Form): number {
+function artistRelevance({ key: query, bare: bareQuery, keySpace, bareSpace }: SearchTerm, { key: form, bare }: Form): number {
   if (form === query) return relevance.artistExact;
   if (bare === bareQuery) return relevance.artistExact;
-  if (form.startsWith(`${query} `) || bare.startsWith(`${bareQuery} `)) return relevance.artistPrefix;
+  if (form.startsWith(keySpace) || bare.startsWith(bareSpace)) return relevance.artistPrefix;
   if (form.startsWith(query) || bare.startsWith(bareQuery)) return relevance.artistPartial;
   return 0;
 }
 
-/** "artist title" and "title artist", for a query that names both. */
-function pairRelevance({ key: query, bare, length }: SearchTerm, title: string, artist: string): number {
+/** Whether `first + ' ' + second` matches `term` without allocating joined strings when it doesn't. */
+function onePairRelevance({ key: query, bare, length }: SearchTerm, first: Form, second: Form): number {
+  const a = first.key;
+  const b = second.key;
+  const aLen = a.length;
+  const bLen = b.length;
+  const pairLen = aLen + 1 + bLen;
+  if (query.length === pairLen && query.charCodeAt(aLen) === 32 && query.startsWith(a) && query.endsWith(b)) {
+    return relevance.exact;
+  }
   let best = 0;
-  for (const pair of [`${artist} ${title}`, `${title} ${artist}`]) {
-    if (pair === query) return relevance.exact;
-    if (withoutArticle(pair) === bare) best = Math.max(best, relevance.article);
-    // Only a query that goes past the first part is about the pair, not the artist or title alone.
-    const first = pair.startsWith(artist) ? artist : title;
-    if (pair.startsWith(query) && length > [...first].length + 1) best = Math.max(best, relevance.pairPrefix);
+  // withoutArticle(a + ' ' + b): if `a` is an article, stripping it leaves `b`; otherwise `first.bare + ' ' + b`.
+  if ((a === 'the' || a === 'a' || a === 'an') ? bare === b
+    : bare.length === first.bare.length + 1 + bLen && bare.charCodeAt(first.bare.length) === 32 && bare.startsWith(first.bare) && bare.endsWith(b)) {
+    best = relevance.article;
+  }
+  // Only a query that goes past the first part is about the pair, not the artist or title alone.
+  if (best < relevance.pairPrefix && length > first.length + 1 && query.length <= pairLen
+    && query.charCodeAt(aLen) === 32 && query.startsWith(a) && b.startsWith(query.slice(aLen + 1))) {
+    best = relevance.pairPrefix;
   }
   return best;
+}
+
+/** "artist title" and "title artist", for a query that names both. */
+function pairRelevance(term: SearchTerm, title: Form, artist: Form): number {
+  const first = onePairRelevance(term, artist, title);
+  if (first === relevance.exact) return relevance.exact;
+  const second = onePairRelevance(term, title, artist);
+  return second > first ? second : first;
 }
 
 /** How well a name, and for an album or song its artists, match `query`: 0 when nothing does. */
@@ -130,7 +164,7 @@ function match(term: SearchTerm, titles: readonly Form[], artists: readonly Form
   if (artists) {
     for (const artist of artists) {
       best = Math.max(best, artistRelevance(term, artist));
-      for (const title of titles) best = Math.max(best, pairRelevance(term, title.key, artist.key));
+      for (const title of titles) best = Math.max(best, pairRelevance(term, title, artist));
     }
   }
   return best;
@@ -159,11 +193,13 @@ type Entry = { item: SearchItem; key: string; titles: readonly Form[]; artists: 
 export type LocalIndex = readonly Entry[];
 
 export function localIndex(library: LocalLibrary): LocalIndex {
+  // Many songs and albums share the same artist names: cache each name's normalized forms once per build.
+  const formCache = new Map<string, Form[]>();
   return [
-    ...library.artists.map((artist): Entry => ({ item: { type: 'artist', artist }, key: `artist:${artist.id}`, titles: forms(artist.name), artists: null, liked: artist.liked })),
-    ...library.albums.map((album): Entry => ({ item: { type: 'album', album }, key: `album:${album.id}`, titles: forms(album.title), artists: allForms(creditNames(album)), liked: album.liked })),
-    ...library.playlists.map((playlist): Entry => ({ item: { type: 'playlist', playlist }, key: `playlist:${playlist.id}`, titles: forms(playlist.name), artists: null, liked: false })),
-    ...library.tracks.map((track): Entry => ({ item: { type: 'track', track }, key: `track:${track.id}`, titles: forms(track.title), artists: allForms(creditNames(track)), liked: track.liked })),
+    ...library.artists.map((artist): Entry => ({ item: { type: 'artist', artist }, key: `artist:${artist.id}`, titles: forms(artist.name, formCache), artists: null, liked: artist.liked })),
+    ...library.albums.map((album): Entry => ({ item: { type: 'album', album }, key: `album:${album.id}`, titles: forms(album.title, formCache), artists: allForms(creditNames(album), formCache), liked: album.liked })),
+    ...library.playlists.map((playlist): Entry => ({ item: { type: 'playlist', playlist }, key: `playlist:${playlist.id}`, titles: forms(playlist.name, formCache), artists: null, liked: false })),
+    ...library.tracks.map((track): Entry => ({ item: { type: 'track', track }, key: `track:${track.id}`, titles: forms(track.title, formCache), artists: allForms(creditNames(track), formCache), liked: track.liked })),
   ];
 }
 

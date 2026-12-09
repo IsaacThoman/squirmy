@@ -138,6 +138,9 @@ export class DownloadManager {
   private readonly artFetches = new Map<string, Promise<string | null>>();
   private readonly listeners = new Set<() => void>();
   private readonly fileListeners = new Set<() => void>();
+  /** Per-track listeners for `useTrackDownload`: 4 Hz progress ticks notify only the downloading track(s). */
+  private readonly trackListeners = new Map<string, Set<() => void>>();
+  private readonly dirtyProgress = new Set<string>();
   private readonly trackCache = new Map<string, { row: DownloadRow | undefined; progress: number | undefined; wait: WaitReason | null; value: TrackDownload | undefined }>();
   /**
    * Each collection's sums as of `stateVersion`, with the songs it was downloading then: while
@@ -267,6 +270,20 @@ export class DownloadManager {
   onFilesChanged(listener: () => void): () => void {
     this.fileListeners.add(listener);
     return () => this.fileListeners.delete(listener);
+  }
+
+  /** Stable `useSyncExternalStore` subscribe for file arrival/removal (skips 4 Hz progress ticks). */
+  subscribeFiles = (listener: () => void): (() => void) => this.onFilesChanged(listener);
+
+  /** Subscribes to changes of one track's download state or progress. */
+  subscribeTrack(trackId: string, listener: () => void): () => void {
+    let set = this.trackListeners.get(trackId);
+    if (!set) this.trackListeners.set(trackId, set = new Set());
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.trackListeners.delete(trackId);
+    };
   }
 
   /** Bumped on every change, progress included. */
@@ -669,6 +686,21 @@ export class DownloadManager {
     if (!progressOnly) this.stateVersion += 1;
     this.version += 1;
     for (const listener of [...this.listeners]) listener();
+    if (progressOnly) {
+      if (this.dirtyProgress.size) {
+        const ids = [...this.dirtyProgress];
+        this.dirtyProgress.clear();
+        for (const id of ids) {
+          const set = this.trackListeners.get(id);
+          if (set) for (const listener of [...set]) listener();
+        }
+      }
+    } else {
+      this.dirtyProgress.clear();
+      for (const set of [...this.trackListeners.values()]) {
+        for (const listener of [...set]) listener();
+      }
+    }
   }
 
   private filesChanged(): void {
@@ -913,6 +945,7 @@ export class DownloadManager {
 
   private setProgress(trackId: string, value: number): void {
     this.progress.set(trackId, value);
+    this.dirtyProgress.add(trackId);
     this.progressTimer ??= setTimeout(() => {
       this.progressTimer = undefined;
       this.changed(true);

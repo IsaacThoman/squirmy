@@ -239,12 +239,16 @@ function useVersion(manager: DownloadManager | null): number {
 
 /** Re-renders when a download arrives or is removed. */
 function useFilesVersion(manager: DownloadManager | null): number {
-  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), manager?.getFilesVersion ?? noVersion);
+  return useSyncExternalStore(useShownSubscription(manager?.subscribeFiles ?? noSubscription), manager?.getFilesVersion ?? noVersion);
 }
 
 export function useTrackDownload(trackId: string | undefined): TrackDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => trackId ? manager?.track(trackId) : undefined);
+  const subscribe = useCallback(
+    (listener: () => void) => (manager && trackId ? manager.subscribeTrack(trackId, listener) : noUnsubscribe),
+    [manager, trackId],
+  );
+  return useSyncExternalStore(useShownSubscription(subscribe), () => trackId ? manager?.track(trackId) : undefined);
 }
 
 export function useCollectionDownload(id: string): CollectionDownload | undefined {
@@ -329,21 +333,29 @@ export function useAvailabilityFlags(): { offline: boolean; viewer: Viewer | nul
 export function useAnyPlayable(tracks: readonly PlayableTrack[]): boolean {
   const { manager, offline, viewer } = useContext(DownloadsContext);
   const cache = useStreamingCache();
+  // Online, if any track is already playable from the server, downloads/cache cannot make it false.
+  const onlinePlayable = useMemo(
+    () => !offline && tracks.some(track => canPlay(track, { offline: false, onDevice: noOnDevice, viewer })),
+    [offline, tracks, viewer],
+  );
   const subscribe = useCallback((listener: () => void) => {
-    const stops = [manager?.subscribe(listener), cache?.subscribe(listener)];
+    if (onlinePlayable) return noUnsubscribe;
+    const stops = [manager?.subscribeFiles(listener), cache?.subscribe(listener)];
     return () => stops.forEach(stop => stop?.());
-  }, [cache, manager]);
+  }, [cache, manager, onlinePlayable]);
   const onDevice = (trackId: string) => (manager?.isDownloaded(trackId) ?? false) || (cache?.has(trackId) ?? false);
-  return useSyncExternalStore(useShownSubscription(subscribe), () => tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
+  return useSyncExternalStore(useShownSubscription(subscribe), () => onlinePlayable || tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
 }
 
 /** Whether one track can be played now; re-renders only when the answer changes. */
 export function useCanPlay(track: (Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null }) | undefined): boolean {
   const { manager, offline, viewer } = useContext(DownloadsContext);
   const subject = track ?? noTrack;
-  const cached = useCached(track?.id);
-  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription),
-    () => canPlay(subject, { offline, viewer, onDevice: trackId => cached || (manager?.isDownloaded(trackId) ?? false) }));
+  const onlinePlayable = !offline && canPlay(subject, { offline: false, viewer, onDevice: noOnDevice });
+  const cached = useCached(onlinePlayable ? undefined : track?.id);
+  const subscribe = useShownSubscription(onlinePlayable || !manager ? noSubscription : manager.subscribeFiles);
+  return useSyncExternalStore(subscribe,
+    () => onlinePlayable || canPlay(subject, { offline, viewer, onDevice: trackId => cached || (manager?.isDownloaded(trackId) ?? false) }));
 }
 
 /** An album's page as last downloaded, for opening it with no connection. */
@@ -375,11 +387,11 @@ export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
  */
 export function useKeptCollections() {
   const manager = useDownloadManager();
-  const version = useFilesVersion(manager);
   const cache = useStreamingCache();
-  // Followed only offline, where nothing else is kept: online the cache fills as songs play, and
-  // following it then would redraw every list for nothing (`collectionDim` lights all online).
+  // Followed only offline, where nothing else is kept: online downloads and the cache fill as
+  // songs arrive, and following them then would redraw every list for nothing (`collectionDim` lights all online).
   const { offline } = useContext(DownloadsContext);
+  const version = useFilesVersion(offline ? manager : null);
   const followCache = useCallback((listener: () => void) => offline && cache ? cache.subscribe(listener) : noUnsubscribe, [cache, offline]);
   const cacheVersion = useSyncExternalStore(useShownSubscription(followCache), () => offline ? cache?.getFilesVersion() ?? 0 : 0);
   return useMemo(() => {
@@ -398,6 +410,7 @@ export function useKeptCollections() {
 }
 const noIds: ReadonlySet<string> = new Set();
 const noUnsubscribe = () => undefined;
+const noOnDevice = () => false;
 
 /** Liked Songs as last downloaded. */
 export function useDownloadedLikes(): TrackSummary[] | null {
