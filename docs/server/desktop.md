@@ -72,7 +72,7 @@ systemctl --user status squirmy
 journalctl --user -u squirmy -n 50
 ```
 
-Once running, manage the server through Squirmy's own Admin UI on port `4747`. When started with `--headless`, `squirmy-tray` also prints `CONTROL_URL`, `CONTROL_TOKEN` and `CONTROL_AUTH_URL` to stdout for the loopback Boot & Recovery page; if the server ever fails to start, forward that loopback port over SSH (`ssh -L <port>:127.0.0.1:<port> user@host`) to view startup logs and retry rather than exposing it directly.
+Once running, manage the server through Squirmy's own Admin UI on port `4747`. When started with `--headless`, `squirmy-tray` prints `CONTROL_URL` (the loopback Boot & Recovery page) and `CONTROL_INFO`, the path of `control.json`. To open that page, add `?token=<token>` using the token from that file, which only your user can read. The token is not printed, so it never lands in the journal. If the server ever fails to start, forward that loopback port over SSH (`ssh -L <port>:127.0.0.1:<port> user@host`) to view startup logs and retry rather than exposing it directly.
 
 ## First-run onboarding
 
@@ -80,7 +80,7 @@ Squirmy uses a single unified onboarding flow:
 
 1. Launch **Squirmy**. `squirmy-tray` automatically initializes embedded PostgreSQL 17 (with the builtin `C.UTF-8` locale), runs database migrations, and starts the Squirmy server.
 2. While starting up, your browser displays a brief boot status page served by `squirmy-tray`.
-3. As soon as `/ready` succeeds, the boot page automatically redirects straight into Squirmy's own `/setup` wizard (`http://localhost:4747/setup`) where you create the first (admin) account and add your music folders, just as in [Quick start](./quick-start.md#_4-create-the-admin-account).
+3. As soon as `/ready` succeeds, the boot page automatically redirects straight into Squirmy's own `/setup` wizard (`http://localhost:4747/setup`) where you create the first (admin) account and add your music folders, just as in [Quick start](./quick-start.md#_4-create-the-admin-account). Until that account exists, Squirmy listens only on this computer, with no LAN access or Bonjour, so nobody else on your network can create the admin account first. Once setup is finished it restarts once and becomes reachable on your network, if **Allow devices on local network** is on.
 4. When you access `/setup` (or **Admin → Library**) on the host machine itself, a native **Choose folder…** picker button is available alongside the folder browser so you can pick music directories using your OS file dialog. Mark each folder **Read-only** (Squirmy never writes to or renames files in it) or **Managed** (Squirmy can organize and file imports into it; see [Organizing files](./organizing.md)).
 
 On subsequent launches, the server starts automatically and opens your library directly. Launching `squirmy-tray` a second time while it is already running opens the existing Squirmy instance in your browser (or the boot & recovery page if the server is stopped or starting) instead of starting a duplicate.
@@ -115,7 +115,7 @@ Library roots and the import inbox folder are configured directly in **Admin →
 
 ### Localhost-only guard on native desktop actions
 
-Actions that open native OS dialogs or file-manager windows on the host computer — **Choose folder…**, **Open data folder** and **Open logs folder** — are only allowed when you access Squirmy from the host machine itself (`127.0.0.1` or `::1`). Calling them from another device on your LAN or through a relay returns `403 local_only`; remote admins can still browse server directories with Squirmy's built-in folder picker.
+Actions that open native OS dialogs or file-manager windows on the host computer (**Choose folder…**, **Open data folder** and **Open logs folder**) and **Restore backup** are only allowed when you access Squirmy from the host machine itself (`127.0.0.1` or `::1`). Calling them from another device on your LAN or through a relay returns `403 local_only`; remote admins can still browse server directories with Squirmy's built-in folder picker.
 
 ## Boot & crash recovery page
 
@@ -150,23 +150,34 @@ pg.pass               generated password for the embedded PostgreSQL user (0600)
 server-data/          Squirmy SQUIRMY_DATA_DIR (secret.key, assets/, art/, transcodes/, previews/, staging/)
 backups/              local .tar.gz backups created from Admin → Backups
 runtime/              downloaded runtime updates (<version>/) and active-version pointer
-relay-identity.pem   Ed25519 private key (PEM, 0600) for authenticating with a relay
+relay-identity.pem    Ed25519 private key (PEM, 0600) for authenticating with a relay
 squirmy-tray.lock     single-instance lock file
+setup-complete        written once the first admin exists; until then the server stays on loopback
 control.json          active loopback supervisor URL and token while running (0600, removed on exit)
 ```
 
 Your music files remain in their original folders; Squirmy never duplicates them into the data directory.
 
+Squirmy never deletes or reinitializes `pgdata/`. If the folder holds files but no PostgreSQL cluster, or another PostgreSQL process still holds its `postmaster.pid` lock, Squirmy does not start, and **Logs** says why. Quit the other PostgreSQL, or move the folder's contents somewhere else, then start Squirmy again.
+
 ## Backup and restore
 
 In Squirmy, open **Admin → Backups**:
 
-- **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download.
+- **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download. A second backup within the same second gets a `-2` suffix.
 - Download any existing backup as a `.tar.gz` archive directly from the list.
 
 Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 
-To restore, upload a `.tar.gz` archive and confirm **Restore backup**. The supervisor stages and verifies the archive first, returns success to the UI, then stops the Node server and relay while keeping embedded Postgres running. It drops every schema in the database and replays the dump in a single transaction, so a restore either completes or leaves the database exactly as it was; only after the database is restored does it replace `secret.key` and `assets/`. Squirmy then starts again, applies any migrations newer than the backup, and **Admin → Logs** (Tray) says whether the restore completed.
+To restore, open **Admin → Backups** on the computer running Squirmy, upload a `.tar.gz` archive and confirm **Restore backup**. Restoring runs the archive's database commands with full rights over the embedded database, so it is not offered to other devices or through the relay. Only one restore runs at a time, and a start, restart or update asked for meanwhile waits until it finishes.
+
+The supervisor checks the archive and returns success to the UI. It then stops the Node server and relay, keeping embedded Postgres running, and restores in this order:
+
+1. It copies the archive's `secret.key` and `assets/` next to the current ones and checks the copies. If that fails, nothing has changed and Squirmy starts again as it was.
+2. It drops every schema in the database and replays the dump in a single transaction, so the database restore either completes or leaves the database exactly as it was.
+3. Only then does it swap the new `secret.key` and `assets/` in for the old ones.
+
+If that last swap fails, Squirmy stays stopped rather than run a restored database with the old key. Both sets of files are kept in a `restore-failed-<time>` folder in the server's data folder. Otherwise Squirmy starts again and applies any migrations newer than the backup. **Admin → Logs** (Tray) says whether the restore completed.
 
 ### Migrating between the desktop app and Docker
 
@@ -227,12 +238,12 @@ To configure an automatic import inbox folder, set it in **Admin → Server sett
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--headless` | `false` | Run without a system tray icon (for servers, NAS, `systemd --user` and CI). Prints loopback supervisor URL and token to stdout. |
+| `--headless` | `false` | Run without a system tray icon (for servers, NAS, `systemd --user` and CI). Prints the loopback supervisor URL and the path of `control.json`, which holds its token. |
 | `--data-dir <path>` | OS default | Override the data directory (also puts logs in `<data-dir>/logs`). |
 | `--runtime-dir <path>` | `<data-dir>/runtime` | Override the directory searched first for bundled Node, PostgreSQL, FFmpeg, fpcalc and server/web files. |
 | `--control-addr <addr>` | `127.0.0.1:0` | Loopback bind address for the supervisor API and Boot & Recovery page. Non-loopback hosts are refused. |
 | `--no-open` | `false` | Do not open a browser window automatically on launch. |
-| `--print-control-url` | `false` | Print `CONTROL_URL`, `CONTROL_TOKEN` and `CONTROL_AUTH_URL` to stdout even in GUI mode. |
+| `--print-control-url` | `false` | Print `CONTROL_URL`, `CONTROL_TOKEN` and `CONTROL_AUTH_URL` to stdout. Don't use it under a service manager that logs stdout. |
 | `--version` | `false` | Print `squirmy-tray <version>` and exit. |
 
 ## Next steps

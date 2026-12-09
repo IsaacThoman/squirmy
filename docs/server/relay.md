@@ -25,7 +25,7 @@ Be clear about what a relay can and cannot see:
 
 In the [Desktop app](./desktop.md), open **Admin → Connect & remote** inside Squirmy (or choose **Connect & Remote Access…** from the system tray menu):
 
-1. Enter the **Relay Server URL** (for example `https://relay.example.com`). There is no default relay.
+1. Enter the **Relay Server URL** (for example `https://relay.example.com`). There is no default relay. The address must start with `https://` unless the relay runs on the same computer.
 2. Optionally choose an **Address Slug** (3 to 42 lowercase letters, digits or hyphens, e.g. `my-music`). Leave it blank to receive a random readable slug such as `amber-vinyl-k7m2`.
 3. If the relay requires one (`RELAY_REGISTRATION_MODE=token`), enter the **Invite / Registration Token**.
 4. Click **Claim & Connect**.
@@ -59,23 +59,27 @@ services:
     environment:
       RELAY_URL: https://relay.example.com
       RELAY_TARGET: http://app:4747
-      RELAY_STATE_DIR: /state
+      RELAY_STATE_DIR: /data
       RELAY_SLUG: my-music
       RELAY_TOKEN: ${RELAY_TOKEN:-}
+    # The image's built-in check probes the relay server, which `connect` does not run.
+    healthcheck:
+      disable: true
     volumes:
-      - squirmy_relay_state:/state
+      # /data is the folder the image prepares for its non-root user.
+      - squirmy_relay_state:/data
 
 volumes:
   squirmy_relay_state:
 ```
 
-On first start, `squirmy-relay connect` generates `/state/relay.key` (Ed25519 private key, `0600`), registers the slug, saves `/state/slug.json`, and logs the assigned `publicUrl`. Keep the `squirmy_relay_state` volume persistent so the sidecar keeps the same key and slug across restarts. If you run `squirmy-relay connect` directly on the same host (not in a separate container), set `RELAY_TARGET=http://127.0.0.1:4747` and `TRUST_PROXY=loopback`.
+On first start, `squirmy-relay connect` generates `/data/relay.key` (Ed25519 private key, `0600`), registers the slug, saves `/data/slug.json`, and logs the assigned `publicUrl`. Keep the `squirmy_relay_state` volume persistent so the sidecar keeps the same key and slug across restarts. If you run `squirmy-relay connect` directly on the same host (not in a separate container), set `RELAY_TARGET=http://127.0.0.1:4747` and `TRUST_PROXY=loopback`.
 
 ### `squirmy-relay connect` flags and environment variables
 
 | Flag | Environment variable | Default | Description |
 |---|---|---|---|
-| `--relay` | `RELAY_URL` | none, required | Relay server base URL, e.g. `https://relay.example.com`. |
+| `--relay` | `RELAY_URL` | none, required | Relay server base URL, e.g. `https://relay.example.com`. Plain `http://` is refused unless the relay is on the same machine (`localhost` or a loopback address). |
 | `--target` | `RELAY_TARGET` | `http://127.0.0.1:4747` | Local Squirmy server URL (`http://` or `https://`). |
 | `--state` | `RELAY_STATE_DIR` | `./relay-state` | Directory storing `relay.key` and `slug.json`. |
 | `--slug` | `RELAY_SLUG` | unset (random) | Preferred subdomain slug (3–42 lowercase alphanumeric or hyphens). |
@@ -189,7 +193,7 @@ Every setting can be passed as an environment variable or a CLI flag (flags over
 | `--max-streams-per-tunnel` | `RELAY_MAX_STREAMS_PER_TUNNEL` | `64` | Maximum concurrent HTTP/WebSocket streams per connected tunnel. Excess requests return `503` with `Retry-After: 1`. |
 | `--max-bytes-per-second` | `RELAY_MAX_BYTES_PER_SECOND` | `0` (unlimited) | Per-tunnel bandwidth cap in bytes per second. |
 | `--register-rate-per-hour` | `RELAY_REGISTER_RATE_PER_HOUR` | `10` | Per-IP sliding-window limit on `POST /v1/register` requests per hour. |
-| `--idle-ttl-days` | `RELAY_IDLE_TTL_DAYS` | `0` (disabled) | In `open` mode, hourly reaper reclaims offline slugs whose `lastSeenAt` is older than this many days. |
+| `--idle-ttl-days` | `RELAY_IDLE_TTL_DAYS` | `0` (disabled) | In `open` mode, an hourly sweep expires offline slugs whose `lastSeenAt` is older than this many days. An expired slug stops routing and no longer counts toward `RELAY_MAX_TUNNELS`, but the name stays bound to its key: only the same server can register it again, because the old server's apps still send their sign-in tokens to that address. |
 | `--max-tunnels` | `RELAY_MAX_TUNNELS` | `0` (unlimited) | Global cap on registered slugs. New registrations receive `503 relay_full` once reached. |
 
 ### 5. Operational and public-relay settings
@@ -218,7 +222,7 @@ When `RELAY_ADMIN_TOKEN` is set, the control host exposes management endpoints a
 | `GET /v1/admin/metrics` | Returns global counts: `activeTunnels`, `registeredSlugs`, `bannedSlugs`, `activeStreams`, `totalBytesIn`, `totalBytesOut` and `uptimeSeconds`. |
 | `POST /v1/admin/tunnels/:slug/ban` | Bans a slug (optional JSON body `{"reason":"..."}`) and disconnects any active session immediately. |
 | `DELETE /v1/admin/tunnels/:slug/ban` | Unbans a previously banned slug. |
-| `DELETE /v1/admin/tunnels/:slug` | Deletes a slug from `registry.db` and disconnects any active session. |
+| `DELETE /v1/admin/tunnels/:slug` | Deletes a slug from `registry.db` and disconnects any active session. The name becomes free for any key, so apps that still use the old address would send their sign-in tokens to whoever claims it next. To stop a slug for good, ban it instead. |
 
 Example:
 

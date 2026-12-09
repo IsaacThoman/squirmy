@@ -97,6 +97,28 @@ function run(cmd, args, options = {}) {
   return result
 }
 
+/**
+ * Runs npm through its JavaScript entry point with this Node. On Windows npm is a
+ * .cmd script, which spawn cannot start without a shell.
+ */
+function npmCli() {
+  const candidates = [
+    process.env.npm_execpath,
+    path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ]
+  return candidates.find(c => c && /\.c?js$/.test(c) && existsSync(c)) ?? null
+}
+
+function runNpm(args, options = {}) {
+  const cli = npmCli()
+  if (cli) return run(process.execPath, [cli, ...args], options)
+  if (process.platform === 'win32') {
+    throw new Error('Could not find npm-cli.js next to this Node; run the bundler with a Node that includes npm.')
+  }
+  return run('npm', args, options)
+}
+
 function which(name) {
   const cmd = process.platform === 'win32' ? 'where' : 'which'
   const res = spawnSync(cmd, [name], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })
@@ -585,9 +607,9 @@ function pruneArgon2Prebuilds(appDir, targetInfo) {
 function stageApp({ target, targetInfo, outDir, skipBuild }) {
   if (!skipBuild) {
     console.log('Building workspace packages, server, and web app...')
-    run('npm', ['run', 'build:packages'])
-    run('npm', ['run', 'build', '-w', '@squirmy/server'])
-    run('npm', ['run', 'build', '-w', '@squirmy/web'])
+    runNpm(['run', 'build:packages'])
+    runNpm(['run', 'build', '-w', '@squirmy/server'])
+    runNpm(['run', 'build', '-w', '@squirmy/web'])
   }
 
   const requiredOutputs = [
@@ -639,8 +661,7 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
   npmArgs.push('-w', '@squirmy/server')
 
   console.log(`Installing production server dependencies for ${target}...`)
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  run(npmCmd, npmArgs, { cwd: appDir })
+  runNpm(npmArgs, { cwd: appDir })
 
   // If building natively and argon2 lacks a matching prebuild, compile it explicitly.
   const hasArgon2Prebuild = targetInfo.argon2Prebuilds.some((dir) =>
@@ -648,7 +669,7 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
   )
   if (!hasArgon2Prebuild && hostTarget() === target) {
     console.log('Rebuilding argon2 native addon for host target...')
-    run(npmCmd, ['rebuild', 'argon2'], { cwd: appDir })
+    runNpm(['rebuild', 'argon2'], { cwd: appDir })
   }
   pruneArgon2Prebuilds(appDir, targetInfo)
 
