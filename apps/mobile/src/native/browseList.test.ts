@@ -61,6 +61,11 @@ describe('sections', () => {
     expect(grid.items['grid:2']).toEqual({ kind: 'tiles', browse: { tiles: [tiles[4]], size: 120 } });
   });
 
+  it('marks a grid of small tiles, each with one line of title', () => {
+    const grid = gridSection('recent', tiles, { columns: 3, size: 108, inset: 22, compact: true, top: 4 });
+    expect(grid.items['recent:0']).toEqual({ kind: 'tiles', browse: { tiles: tiles.slice(0, 3), size: 108, compact: true, top: 4 } });
+  });
+
   it('names rows by their collection and keeps the first of two with one key', () => {
     const rows = rowsSection('rows', [...tiles, tiles[0]!], { size: 50, inset: 22 });
     expect(rows.sections[0]!.items).toEqual(['rows:a', 'rows:b', 'rows:c', 'rows:d', 'rows:e']);

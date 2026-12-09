@@ -18,9 +18,12 @@ enum BrowseMetrics {
   static let pinSize: CGFloat = 10
   static let pinGap: CGFloat = 4
 
-  /** At accessibility text sizes tiles and rows give their titles more lines (`isAccessibilitySize`). */
+  /**
+   * From the largest of the standard text sizes (XXXL) on, tiles and rows give their titles more
+   * lines: a title wraps before it is cut, as Dynamic Type asks.
+   */
   static func large(_ category: UIContentSizeCategory) -> Bool {
-    category.isAccessibilityCategory
+    category >= .extraExtraExtraLarge
   }
 
   static func titleFont(_ category: UIContentSizeCategory) -> UIFont {
@@ -93,13 +96,6 @@ enum BrowseMetrics {
     return textHeight(text, font: font, width: width, lines: lines, spacing: lineSpacing(.footnote, category, font: font))
   }
 
-  /** A row's separator, as SwiftUI's `Divider` draws it (lighter than UIKit's own separator colour in light mode, stronger in dark). */
-  static let separator = UIColor { traits in
-    traits.userInterfaceStyle == .dark
-      ? UIColor(red: 84 / 255, green: 84 / 255, blue: 88 / 255, alpha: 0.774)
-      : UIColor(red: 60 / 255, green: 60 / 255, blue: 67 / 255, alpha: 0.24)
-  }
-
   /** The pin's width with the gap after it, before a pinned collection's subtitle. */
   static func pinWidth(_ pinned: Bool?) -> CGFloat {
     pinned == true ? pinSize + pinGap : 0
@@ -107,43 +103,30 @@ enum BrowseMetrics {
 
   // MARK: Tiles (`TileButton`)
 
-  /** As `tileLines` (`library/tileLines.ts`): two lines of title and one of subtitle, one more of each at accessibility sizes. */
+  /** Two lines of title and one of subtitle, one more of each from XXXL on. */
   static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
   static func subtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
+  /** A small tile's (`compact`): one line of title, two at the accessibility sizes, and no subtitle. */
+  static func compactTitleLines(_ category: UIContentSizeCategory) -> Int { category.isAccessibilityCategory ? 2 : 1 }
 
   /** A tile's titles under its cover. */
-  static func tileTextHeight(_ tile: TileSpec, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
+  static func tileTextHeight(_ tile: TileSpec, width: CGFloat, compact: Bool = false, category: UIContentSizeCategory) -> CGFloat {
+    if compact { return titleHeight(tile.title, mark: tile.mark != nil, width: width, lines: compactTitleLines(category), category: category) }
     let title = titleHeight(tile.title, mark: tile.mark != nil, width: width, lines: titleLines(category), category: category)
     let subtitle = subtitleHeight(tile.subtitle, width: width - pinWidth(tile.pinned), lines: subtitleLines(category), category: category)
     return title + titleSpacing + subtitle
   }
 
-  static func tileHeight(_ tile: TileSpec, size: CGFloat, category: UIContentSizeCategory) -> CGFloat {
-    size + tileSpacing + tileTextHeight(tile, width: size, category: category)
+  static func tileHeight(_ tile: TileSpec, size: CGFloat, compact: Bool = false, category: UIContentSizeCategory) -> CGFloat {
+    size + tileSpacing + tileTextHeight(tile, width: size, compact: compact, category: category)
   }
 
-  /** A pill (`TileView` in a row of pills): its height at the default text size, the room around it, its corners and the cover's inset when round. */
-  static let pillHeight: CGFloat = 56
-  static let pillGap: CGFloat = 8
-  static let pillRadius: CGFloat = 6
-  static let pillInset: CGFloat = 6
-  static let pillTextGap: CGFloat = 10
-
-  static func pillTitleFont(_ category: UIContentSizeCategory) -> UIFont {
-    ListMetrics.font(.footnote, category, weight: .semibold)
-  }
-
-  /** A pill's height: room for two lines of its title, and never less than `pillHeight`. */
-  static func pillTileHeight(_ category: UIContentSizeCategory) -> CGFloat {
-    pixels(max(pillHeight, ceil(pillTitleFont(category).lineHeight * 2) + pillInset * 2))
-  }
-
-  /** A row of a grid: its tallest tile, then the gap under it. */
+  /** A row of a grid: the room above it (a first row with no title over it), its tallest tile, then the gap under it. */
   static func gridRowHeight(_ content: BrowseContent, category: UIContentSizeCategory) -> CGFloat {
-    if content.pill == true { return CGFloat(content.top ?? 0) + pillTileHeight(category) + pillGap }
     let size = CGFloat(content.size ?? 0)
-    let tallest = (content.tiles ?? []).map { tileHeight($0, size: size, category: category) }.max() ?? size
-    return tallest + gridRowGap
+    let compact = content.compact == true
+    let tallest = (content.tiles ?? []).map { tileHeight($0, size: size, compact: compact, category: category) }.max() ?? size
+    return CGFloat(content.top ?? 0) + tallest + gridRowGap
   }
 
   /**
@@ -182,39 +165,48 @@ enum BrowseMetrics {
     return max(0, width - size - rowSpacing - rowSpacing - 4 - trailing)
   }
 
+  /** A row's lines: two of title and one of subtitle, one more of each from XXXL on. */
+  static func rowTitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
+  static func rowSubtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
+
   static func rowHeight(_ row: TileSpec, size: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
     let textWidth = rowTextWidth(row, size: size, width: width)
-    let title = titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: 2, category: category)
-    let subtitle = subtitleHeight(row.subtitle, width: textWidth - pinWidth(row.pinned), lines: 1, category: category)
+    let title = titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: rowTitleLines(category), category: category)
+    let subtitle = subtitleHeight(row.subtitle, width: textWidth - pinWidth(row.pinned), lines: rowSubtitleLines(category), category: category)
     // The ⋯ beside the button is 44 tall; the button is its content padded 7 above and below.
     return pixels(max(max(size, title + rowTitleSpacing + subtitle) + rowPadding * 2, row.menu == true ? 44 : 0)) + hairline
   }
 
   // MARK: Section titles (`SectionTitle`)
 
-  static let sectionGap: CGFloat = 13
-  /** A section's title, in points as React Native sizes it (bold 22, no more than 1.3 times as large). */
+  static let sectionGap: CGFloat = 10
+  /**
+   * A section's title: the system's Title 2, bold, as Apple Music's section headers are. It grows
+   * with the text size to the first accessibility size, past which a header would take the screen.
+   */
   static func sectionFont(_ category: UIContentSizeCategory) -> UIFont {
-    ListMetrics.pointFont(22, category, maxScale: 1.3, weight: .bold)
+    ListMetrics.font(.title2, category, limit: .accessibilityMedium, weight: .bold)
   }
 
   static func sectionDetailFont(_ category: UIContentSizeCategory) -> UIFont {
-    ListMetrics.pointFont(12, category, maxScale: 1.6, weight: .semibold)
+    ListMetrics.font(.caption1, category, limit: .accessibilityMedium, weight: .semibold)
   }
 
-  static let sectionKern: CGFloat = -0.65
+  /** "See All": the subheadline, in the secondary colour, as Apple Music's. */
+  static func actionFont(_ category: UIContentSizeCategory) -> UIFont {
+    ListMetrics.font(.subheadline, category, limit: .accessibilityMedium)
+  }
 
-  /** "See all ›": a semibold label and its chevron, 6 apart, at least 44 tall. */
+  static let sectionKern: CGFloat = 0
+
+  /** "See All ›": its label and chevron, 6 apart, at least 44 tall. */
   static func actionWidth(_ action: BrowseActionSpec, category: UIContentSizeCategory) -> CGFloat {
-    let text = ceil((action.title as NSString).size(withAttributes: [.font: titleFont(category)]).width)
-    let icon = action.icon.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))?.size.width } ?? 0
+    let text = ceil((action.title as NSString).size(withAttributes: [.font: actionFont(category)]).width)
+    let icon = action.icon.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(font: actionFont(category), scale: .small))?.size.width } ?? 0
     return max(44, text + (icon > 0 ? 6 + icon : 0))
   }
 
-  /**
-   * A section's title as React Native's `Text` set it (`SectionTitle`): bold, kerned, wrapping
-   * at the width as TextKit does, with no line-break strategy.
-   */
+  /** A section's title: bold, wrapping at the width as TextKit does, with no line-break strategy. */
   static func sectionTitle(_ text: String, color: UIColor, category: UIContentSizeCategory) -> NSAttributedString {
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byWordWrapping
@@ -271,9 +263,9 @@ enum BrowseMetrics {
 
   // MARK: Notes (what in a song a search matched)
 
-  /** React Native's 13 pt, scaled with the text size as far as it goes. */
+  /** The footnote style, scaled with the text size as far as it goes. */
   static func noteFont(_ category: UIContentSizeCategory) -> UIFont {
-    ListMetrics.pointFont(13, category, maxScale: 10)
+    ListMetrics.font(.footnote, category)
   }
 
   static let noteGap: CGFloat = 8

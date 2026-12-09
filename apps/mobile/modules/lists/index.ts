@@ -154,10 +154,10 @@ export type BrowseContent = {
   title?: string;
   detail?: string;
   action?: { title: string; label: string; icon?: string };
-  /** Room above a section's title, or above a row of pills (the first of a grid with no title). */
+  /** Room above a section's title, or above a grid's first row when it has no title. */
   top?: number;
-  /** A grid's row of pills: each tile its cover at the start and its title beside it (Home's Jump back in). */
-  pill?: boolean;
+  /** A grid's row of small tiles: each its cover and one line of title, no subtitle (Home's recently played). */
+  compact?: boolean;
 };
 
 /** What a row or heading shows. Each kind reads its own fields. */
