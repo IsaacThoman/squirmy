@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { rgbaToThumbHash } from 'thumbhash';
-import { fieldBands, fieldColor, fieldImage, fieldPixels, hexChroma, hexLuminance } from './colorField';
+import { fieldBands, fieldColor, fieldImage, fieldPixels, fieldSpots, hexChroma, hexLuminance, spotsOf } from './colorField';
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios', isTV: false },
@@ -86,5 +86,73 @@ describe('Now Playing colour field', () => {
     const thumbhash = btoa(String.fromCharCode(...bytes));
     expect(fieldImage(thumbhash, 'dark', false)).toMatch(/^data:image\/png;base64,/);
     expect(fieldImage('AAA=', 'dark', false)).toBeNull();
+  });
+
+  describe('spots', () => {
+    /** A 2×2 cover, one colour a quarter, as the spots read it. */
+    const quarters = (colors: readonly [string, string, string, string]) => pixelsOf(colors);
+    /** Half of one colour over another, blended in sRGB as Core Animation composites the spots. */
+    const mix = (a: string, b: string) => {
+      const [x, y] = [a, b].map(color => parseInt(color.slice(1), 16));
+      return hex(...[16, 8, 0].map(shift => Math.round(((x! >> shift & 255) + (y! >> shift & 255)) / 2)) as [number, number, number]);
+    };
+
+    for (const increaseContrast of [false, true]) {
+      it(`keeps the text's contrast over every spot, the base, and where they overlap, ${increaseContrast ? 'with' : 'without'} Increase Contrast`, () => {
+        for (const appearance of ['dark', 'light'] as const) {
+          const band = fieldBands[appearance][increaseContrast ? 'contrast' : 'normal'];
+          for (let start = 0; start < covers.length; start++) {
+            const four = [0, 1, 2, 3].map(step => covers[(start + step) % covers.length]!) as [string, string, string, string];
+            const { base, spots } = spotsOf(2, 2, quarters(four), band);
+            const all = [base, ...spots, ...spots.map(spot => mix(base, spot)), ...spots.flatMap(a => spots.map(b => mix(a, b)))];
+            for (const color of all) {
+              const under = hexLuminance(color);
+              if (appearance === 'dark') {
+                expect(contrast(1, under)).toBeGreaterThanOrEqual(8);
+                expect(contrast(hexLuminance(liked('dark', increaseContrast)), under)).toBeGreaterThanOrEqual(7);
+              } else {
+                expect(contrast(0, under)).toBeGreaterThanOrEqual(8);
+                expect(contrast(hexLuminance(liked('light', increaseContrast)), under)).toBeGreaterThanOrEqual(4.5);
+              }
+              expect(hexChroma(color)).toBeLessThanOrEqual(band.spotChroma + 0.006);
+            }
+          }
+        }
+      });
+    }
+
+    it('moves in light and shade even on a cover of one colour, brightest where the cover is brightest', () => {
+      const band = fieldBands.dark.normal;
+      const flat = spotsOf(2, 2, quarters(['#7A3B12', '#7A3B12', '#7A3B12', '#7A3B12']), band).spots.map(hexLuminance);
+      expect(new Set(flat.map(value => value.toFixed(4))).size).toBe(4);
+      const lit = spotsOf(2, 2, quarters(['#202020', '#F0F0F0', '#606060', '#A0A0A0']), band).spots.map(hexLuminance);
+      expect(Math.max(...lit)).toBe(lit[1]);
+      expect(Math.min(...lit)).toBe(lit[0]);
+    });
+
+    it('keeps each quarter\'s hue where it sits on the cover', () => {
+      const { spots } = spotsOf(2, 2, quarters(['#14246B', '#7A3B12', '#14246B', '#7A3B12']), fieldBands.dark.normal);
+      const [blue, warm] = spots.map(color => parseInt(color.slice(1), 16));
+      expect(blue! & 255).toBeGreaterThan(blue! >> 16 & 255);
+      expect(warm! >> 16 & 255).toBeGreaterThan(warm! & 255);
+    });
+
+    it('gives a small vivid part of the cover a spot of its own, at its corner', () => {
+      // A purple cover with one orange pixel at the bottom right: quarter means would lose it.
+      const colors = Array.from({ length: 16 }, (_, index) => index === 15 ? '#F07A1E' : '#4A1450');
+      const { spots } = spotsOf(4, 4, pixelsOf(colors), fieldBands.dark.normal);
+      const [r, , b] = [1, 3, 5].map(at => parseInt(spots[3].slice(at, at + 2), 16));
+      expect(r!).toBeGreaterThan(b! * 1.5);
+      for (const spot of spots.slice(0, 3)) expect(parseInt(spot.slice(5, 7), 16)).toBeGreaterThan(parseInt(spot.slice(3, 5), 16));
+    });
+
+    it('reads them from a cover\'s ThumbHash, and nothing from a hash that does not decode', () => {
+      const size = 8;
+      const rgba = new Uint8Array(size * size * 4);
+      for (let at = 0; at < rgba.length; at += 4) rgba.set([20, 36, 107, 255], at);
+      const thumbhash = btoa(String.fromCharCode(...rgbaToThumbHash(size, size, rgba)));
+      expect(fieldSpots(thumbhash, 'light', false)?.spots).toHaveLength(4);
+      expect(fieldSpots('AAA=', 'light', false)).toBeNull();
+    });
   });
 });

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Platform, StyleSheet, View } from 'react-native';
+import MaskedViewClass from '@react-native-masked-view/masked-view';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from 'react';
+import { Alert, Platform, StyleSheet, View, type ViewProps } from 'react-native';
 import Animated, { useAnimatedProps } from 'react-native-reanimated';
 import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -26,7 +28,7 @@ import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { listHeart } from './liked';
 import { titleCase } from '../dialogButtons';
-import { playerMenuEntries } from './playerMenu';
+import { nowPlayingMenuEntries, playerMenuEntries } from './playerMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
 import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
@@ -275,9 +277,13 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
 
   if (!AnimatedList) return null;
   return <View style={styles.page}>
-    <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest}
-      animatedProps={artworkProps}
-      onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
+    {/* The rows fade out over the last few points above the transport, rather than be cut through
+        their text there. A mask on the list's content, not a scroll edge effect (those stay off). */}
+    <MaskedView style={styles.page} maskElement={bottomFade}>
+      <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest}
+        animatedProps={artworkProps}
+        onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
+    </MaskedView>
     {requests.map(request => {
       if (request.item === 'now') return <NowPlayingMenu key={request.request} request={request} onAnswer={answer} />;
       const entry = queueItemEntry(request.item);
@@ -400,9 +406,8 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
 }
 
 /**
- * The song playing's menus: its ⋯ (the song's actions, then the playback speed and the sleep
- * timer, each set apart as Now Playing's menu has them), or the title's links to its album and
- * artists.
+ * The song playing's menus: its ⋯ (Now Playing's own, `nowPlayingMenuEntries`, with the playback
+ * speed and the sleep timer), or the title's links to its album and artists.
  */
 function NowPlayingMenu({ request, onAnswer }: { request: MenuRequest; onAnswer: Answer }) {
   const track = useCurrentTrack();
@@ -434,7 +439,7 @@ function NowPlayingMenu({ request, onAnswer }: { request: MenuRequest; onAnswer:
         ],
       }] : [],
     ];
-    const entries = playerMenuEntries(actions, { afterPlay: playerEntries });
+    const entries = nowPlayingMenuEntries(actions, playerEntries);
     onAnswer(request, entries, id => {
       if (id.startsWith('speed:')) return speed.setRate(Number(id.slice(6)));
       if (id === 'sleep:off') return playback.setSleepTimer(null);
@@ -450,6 +455,19 @@ function NowPlayingMenu({ request, onAnswer }: { request: MenuRequest; onAnswer:
   return null;
 }
 
+/** How far the rows fade out above the transport. */
+const fadeHeight = 28;
+
+/** The package's own types predate this React Native's (they extend `NativeMethods`); its props are these. */
+const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
+
 const styles = StyleSheet.create({
   page: { flex: 1 },
+  solid: { flex: 1, backgroundColor: '#000' },
+  fade: { height: fadeHeight },
 });
+
+const bottomFade = <View style={styles.page}>
+  <View style={styles.solid} />
+  <LinearGradient colors={['#000000', '#00000000']} style={styles.fade} />
+</View>;

@@ -87,7 +87,7 @@ export function queuePartEntries(queue: QueueListInput['queue'], part: QueuePart
 /**
  * The queue as a native list, laid out and scrolled as Apple Music's queue: the history and
  * Previous from above, out of view, then the song playing (where the list rests), the row of
- * toggles, Next in queue (while there is any), Next from and the Autoplay suggestions. The
+ * toggles, Next in queue and Next from (each while it has songs) and the Autoplay suggestions. The
  * heading of the part in view pins to the top, under the toggles once the song playing has
  * scrolled away; Next in queue's and Next from's fade as the next heading pushes them off.
  * Each list reorders within itself.
@@ -143,12 +143,14 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     });
   }
 
-  const upNextDetail = queue.queue.length ? songCount(queue.queue.length) : queue.manual.length ? null : 'Songs you queue appear here.';
-  items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), ...upNextDetail ? { detail: upNextDetail } : {} };
-  sections.push({
-    id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
-    inset: queueInset, reorder: queue.queue.length > 1, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
-  });
+  // Next from only while the context has songs left: a heading over nothing reads as songs to come.
+  if (queue.queue.length) {
+    items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), detail: songCount(queue.queue.length) };
+    sections.push({
+      id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
+      inset: queueInset, reorder: queue.queue.length > 1, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
+    });
+  }
 
   const suggestions = modes.autoplay ? queue.autoplayQueue : [];
   items[queueIds.autoplay] = {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TrackAction, TrackActionId } from '../library/trackActionList';
-import { playerMenuEntries, playerMenuSections } from './playerMenu';
+import { nowPlayingMenuEntries, nowPlayingMenuSections, playerMenuEntries, playerMenuSections } from './playerMenu';
 
 const action = (id: TrackActionId, title: string, extra: Partial<TrackAction> = {}): TrackAction => ({ id, title, icon: 'circle', ...extra });
 
@@ -74,5 +74,64 @@ describe('playerMenuEntries', () => {
   it('leads with the player\'s own entries when nothing plays the song', () => {
     const entries = playerMenuEntries([action('album', 'Go to album')], { afterPlay: [{ id: 'sleep:menu', title: 'Sleep Timer' }] });
     expect(entries.map(entry => entry.id)).toEqual(['section:playback', 'section:goTo']);
+  });
+});
+
+// The song playing, as `trackActions` lists it: no Play or Play Next, its links and Track Info.
+const playing: TrackAction[] = [
+  action('last', 'Add to queue'),
+  action('like', 'Save to library', { icon: 'heart' }),
+  action('download', 'Download'),
+  action('playlist', 'Add to playlist'),
+  action('similarSongs', 'Similar songs'),
+  action('share', 'Share'),
+  action('album', 'Go to album', { subtitle: 'Harbor Lights' }),
+  action('artist', 'Go to artist', { subtitle: 'Pale Fruit' }),
+  action('blockTrack', 'Block song'),
+  action('blockArtist', 'Block artist'),
+  action('info', 'Track info'),
+];
+
+describe('nowPlayingMenuSections', () => {
+  it('leads with where the song goes, then rows of what keeps it and what plays or shares it, and Block as one red submenu', () => {
+    const sections = nowPlayingMenuSections(playing);
+    expect(sections.map(section => [section.group, section.items.map(item => item.title), Boolean(section.row)])).toEqual([
+      ['goTo', ['Go to Album', 'Go to Artist', 'Track Info'], false],
+      ['library', ['Save to Library', 'Download', 'Add to Playlist'], true],
+      ['play', ['Add to Queue', 'Similar Songs', 'Share'], true],
+      ['destructive', ['Block'], false],
+    ]);
+    // Share keeps its row as a submenu of how long the link works.
+    expect(sections[2]!.items.at(-1)!.children!.length).toBeGreaterThan(1);
+    const block = sections.at(-1)!.items[0]!;
+    expect(block).toMatchObject({ destructive: true, icon: 'nosign' });
+    expect(block.children!.map(child => child.key)).toEqual(['blockTrack', 'blockArtist']);
+    expect(nowPlayingMenuSections([...playing].reverse()).map(section => section.group)).toEqual(sections.map(section => section.group));
+  });
+
+  it('names the album and artist only when the song has more than one artist, as the screen already shows them', () => {
+    const goTo = (list: TrackAction[]) => nowPlayingMenuSections(list)[0]!.items.map(item => item.subtitle);
+    expect(goTo(playing)).toEqual([undefined, undefined, undefined]);
+    expect(goTo([...playing, action('artist', 'Go to artist', { subtitle: 'VELA' })])).toEqual([undefined, 'Pale Fruit', 'VELA', undefined]);
+  });
+
+  it('lists what keeps the song instead of a row when one is a submenu or a failure, and keeps a lone block entry flat', () => {
+    const rated = nowPlayingMenuSections([...playing.filter(entry => entry.id !== 'blockArtist'),
+      action('rating', 'Rating', { children: [action('rate', 'One star')] })]);
+    expect(rated.find(section => section.group === 'library')!.row).toBeUndefined();
+    expect(rated.at(-1)!.items.map(item => item.key)).toEqual(['blockTrack']);
+    const failed = nowPlayingMenuSections([action('like', 'Couldn’t save', { icon: 'exclamationmark.circle' }), action('download', 'Download')]);
+    expect(failed[0]!.row).toBeUndefined();
+  });
+});
+
+describe('nowPlayingMenuEntries', () => {
+  it('puts the player\'s Playback Speed and Sleep Timer before the red entries, and its rows as rows', () => {
+    const entries = nowPlayingMenuEntries(playing, [{ id: 'speed:menu', title: 'Playback Speed' }, { id: 'sleep:menu', title: 'Sleep Timer' }]);
+    expect(entries.map(entry => entry.id)).toEqual(['section:goTo', 'section:library', 'section:play', 'section:playback', 'section:destructive']);
+    expect(entries[1]).toMatchObject({ row: true });
+    expect(entries[2]).toMatchObject({ row: true });
+    expect(nowPlayingMenuEntries([action('album', 'Go to album')], [{ id: 'sleep:menu', title: 'Sleep Timer' }]).map(entry => entry.id))
+      .toEqual(['section:goTo', 'section:playback']);
   });
 });

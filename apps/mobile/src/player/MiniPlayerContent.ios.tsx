@@ -74,7 +74,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
               {cover}
               {/* The compact bubble, inline with the shrunken tab bar, is shorter still and keeps the smaller limit. */}
               <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
-                twoLines={twoLines} statusShown={status !== null || loading === 'slow'}
+                twoLines={twoLines} statusShown={status !== null || loading === 'slow'} onlyInView
                 maxFontSizeMultiplier={twoLines || compact ? twoLineLimit : oneLineLimit}
                 titleStyle={[styles.title, { color: colors.text }]}
                 subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
