@@ -11,7 +11,7 @@ import { useTrackLyrics } from './useTrackLyrics';
 import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
-import { useColors } from '../theme';
+import { useAccessibilityLook, useColors } from '../theme';
 import { selectionFeedback } from './design';
 import {
   blurReachFor, chromeDeadline, initialChrome, lineLook, lineSpacing, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, shouldAnimateLyricMove,
@@ -20,7 +20,6 @@ import {
 import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
 import { usePlayerShown } from './visibility';
-import { useIncreaseContrast } from './contrast';
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
@@ -28,10 +27,9 @@ const waveReach = 0.6;
 const hideFadeMs = 250;
 
 
-type AccessibilitySetting = 'reduceMotionChanged' | 'reduceTransparencyChanged' | 'screenReaderChanged';
+type AccessibilitySetting = 'reduceMotionChanged' | 'screenReaderChanged';
 const settingQuery = {
   reduceMotionChanged: () => AccessibilityInfo.isReduceMotionEnabled(),
-  reduceTransparencyChanged: () => AccessibilityInfo.isReduceTransparencyEnabled(),
   screenReaderChanged: () => AccessibilityInfo.isScreenReaderEnabled(),
 } satisfies Record<AccessibilitySetting, () => Promise<boolean>>;
 
@@ -74,11 +72,10 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
-  const reduceTransparency = useAccessibilitySetting('reduceTransparencyChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
+  const { contrast, reduceTransparency } = useAccessibilityLook();
   // Blur is motion and transparency both; VoiceOver's users may still read the screen, so it goes too.
   const blurs = !reduceMotion && !reduceTransparency && !screenReader;
-  const contrast = useIncreaseContrast();
   const timed = synced && lines.length > 0;
 
   // Plain lyrics have no sung line to keep up with, so the transport stays for them, and while

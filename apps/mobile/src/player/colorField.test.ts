@@ -1,7 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { rgbaToThumbHash } from 'thumbhash';
 import { fieldBands, fieldColor, fieldImage, fieldPixels, hexChroma, hexLuminance } from './colorField';
-import { likedColors } from './liked';
+
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios', isTV: false },
+  useColorScheme: () => 'dark',
+  AccessibilityInfo: {},
+}));
+
+const { palettesFor } = await import('../theme');
+/** The liked heart over Now Playing: the artwork palettes' `liked`, with Increase Contrast's step. */
+const liked = (appearance: 'dark' | 'light', increaseContrast: boolean) => palettesFor(increaseContrast, false)[`${appearance}Artwork`].liked;
 
 const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 const hex = (r: number, g: number, b: number) => `#${[r, g, b].map(c => c.toString(16).padStart(2, '0')).join('')}`;
@@ -36,7 +45,7 @@ describe('Now Playing colour field', () => {
         // `artworkText.dark.muted` is white at 75%.
         const muted = 0.75 + 0.25 * under;
         expect(contrast(muted, under)).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(hexLuminance(likedColors.dark.normal), under)).toBeGreaterThanOrEqual(7);
+        expect(contrast(hexLuminance(liked('dark', increaseContrast)), under)).toBeGreaterThanOrEqual(7);
       }
     });
 
@@ -44,7 +53,7 @@ describe('Now Playing colour field', () => {
       for (const color of [...fieldColors(covers, 'light', increaseContrast), ...covers.map(cover => fieldColor(cover, 'light', increaseContrast))]) {
         const under = hexLuminance(color);
         expect(contrast(0, under)).toBeGreaterThanOrEqual(8);
-        expect(contrast(hexLuminance(likedColors.light.normal), under)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(hexLuminance(liked('light', increaseContrast)), under)).toBeGreaterThanOrEqual(4.5);
       }
     });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { likedColor, likedColors, listHeart } from './liked';
+import { listHeart } from './liked';
 
 describe('listHeart', () => {
   it('fills a liked song\'s heart in the liked purple and outlines the rest', () => {
@@ -11,13 +11,5 @@ describe('listHeart', () => {
 
   it('shows a save that failed in red', () => {
     expect(listHeart(false, 'Glass Orchard', false)).toMatchObject({ tone: 'danger' });
-  });
-});
-
-describe('likedColor', () => {
-  it('steps further from the backdrop with Increase Contrast', () => {
-    expect(likedColor('dark')).toBe(likedColors.dark.normal);
-    expect(likedColor('dark', true)).toBe(likedColors.dark.contrast);
-    expect(likedColor('light', true)).toBe(likedColors.light.contrast);
   });
 });

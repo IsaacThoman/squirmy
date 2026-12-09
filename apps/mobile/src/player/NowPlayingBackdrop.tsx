@@ -4,8 +4,7 @@ import { memo, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { fallbackTint } from '../data/color';
-import { useAppearance } from '../theme';
-import { useIncreaseContrast, useReduceTransparency } from './contrast';
+import { useAccessibilityLook, useAppearance } from '../theme';
 import { fieldColor, fieldImage } from './colorField';
 
 /** One cover's field fades into the next's over this long, as Now Playing moves on. */
@@ -18,8 +17,7 @@ const fadeMs = 600;
  */
 export const NowPlayingBackdrop = memo(function NowPlayingBackdrop({ artwork }: { artwork: Artwork | null | undefined }) {
   const appearance = useAppearance();
-  const contrast = useIncreaseContrast();
-  const reduceTransparency = useReduceTransparency();
+  const { contrast, reduceTransparency } = useAccessibilityLook();
   const reduceMotion = useReducedMotion();
   const tint = artwork?.color ?? fallbackTint;
   const thumbhash = artwork?.thumbhash;

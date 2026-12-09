@@ -25,7 +25,6 @@ import { unavailableOpacity, useColors } from '../theme';
 import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { listHeart } from './liked';
-import { useLikedColor } from './contrast';
 import { titleCase } from '../dialogButtons';
 import { playerMenuEntries } from './playerMenu';
 import { STILL_LOADING_LABEL } from './loading';
@@ -82,7 +81,6 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const { runQueued, run } = useQueueHandlers();
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
-  const liked = useLikedColor();
   const [ranges, setRanges] = useState<Ranges | null>(null);
   const [requests, setRequests] = useState<MenuRequest[]>([]);
   const [homeRequest, setHomeRequest] = useState(0);
@@ -269,8 +267,8 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const theme = useMemo(() => JSON.stringify({
     text: colors.text, muted: colors.muted, quiet: colors.quiet, accent: colors.accent, onAccent: colors.onAccent, danger: colors.danger,
     chip: colors.chip, surface: colors.surface, fadedTitle: colors.fadedTitle, fadedCredit: colors.fadedCredit, fadedOpacity: unavailableOpacity,
-    stroke: colors.stroke, liked,
-  }), [colors, liked]);
+    stroke: colors.stroke, liked: colors.liked,
+  }), [colors]);
 
   // The song playing's artwork is the player's own while it flies to or from the list.
   const artworkProps = useAnimatedProps(() => ({ nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true }));

@@ -26,7 +26,6 @@ import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
-import { useLikedColor } from './player/contrast';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
@@ -181,7 +180,6 @@ function NowPlaying() {
   const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
-  const liked = useLikedColor();
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
   // The artist stays while a song is slow to start: the play button's spinner says it is loading.
   const subtitle = track?.artistCredit ?? (slowLoading ? STILL_LOADING_LABEL : '');
@@ -453,7 +451,7 @@ function NowPlaying() {
         selected={heart.selected}
         onPress={toggleLiked}
         // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
-        color={heart.selected && !heart.failed ? liked : heartColor(heart, colors, colors.text)}
+        color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
       />}
       {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
