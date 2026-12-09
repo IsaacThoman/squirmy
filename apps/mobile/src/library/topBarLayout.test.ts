@@ -32,11 +32,20 @@ describe('bandReveal', () => {
 });
 
 describe('titleReveal', () => {
-  it('fades the title in as the page’s own title goes under the bar', () => {
+  it('fades the title in as the top of the page’s own title reaches the bar', () => {
     const band = bandReveal(130, 112);
-    const [from, to] = titleReveal(260, 112, band);
-    expect(to).toBe(260 - 112 + barFade / 2);
+    const [from, to] = titleReveal(220, 112, band);
+    expect(to).toBe(220 - 112 + barFade / 2);
     expect(to - from).toBe(barFade);
+  });
+
+  it('brings the title in with the bar when the title is what the bar first meets', () => {
+    // An artist's banner: the name at its foot is the first thing to reach the bar.
+    const nameTop = 380;
+    const band = bandReveal(0, 112, nameTop - 112);
+    const [from, to] = titleReveal(nameTop, 112, band);
+    expect(to - band[1]).toBeLessThanOrEqual(barFade / 2);
+    expect(from - band[0]).toBeLessThanOrEqual(barFade / 2);
   });
 
   it('never shows the title before the bar', () => {

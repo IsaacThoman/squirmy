@@ -40,14 +40,8 @@ export type LibraryListProps = {
   scrollY?: SharedValue<number>;
   /** iOS: the page's top bar (`topBar.tsx`), in place of the status bar's edge. */
   bar?: ListTopBar;
-  /**
-   * iOS: `items` in sections, each under its title when it has one (Pinned, Made for You), in
-   * place of one run of them; and `controls` (the sort and view), drawn before the section
-   * `controlsBefore` names, so they sit over the collections they sort.
-   */
+  /** iOS: `items` in sections, each under its title when it has one (Pinned, Made for You), in place of one run of them. */
   groups?: readonly LibraryGroup[];
-  controls?: ReactElement;
-  controlsBefore?: string;
 };
 
 /** iOS: a section of the Library's collections, under its title when it has one. */

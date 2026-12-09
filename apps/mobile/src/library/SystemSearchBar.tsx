@@ -1,6 +1,6 @@
 import { Stack } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { useImperativeHandle, useRef, type PropsWithChildren, type Ref } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type PropsWithChildren, type Ref } from 'react';
 import { View } from 'react-native';
 import type { SearchBarCommands } from 'react-native-screens';
 import type { SearchHandle } from './BrowseControls';
@@ -31,11 +31,13 @@ export type SearchScope<T extends string> = { title?: string; options: readonly 
  * system's own glass field, with its Cancel button, Dynamic Type and keyboard, and sits where
  * the search tab (`role="search"`) expects it. What Search looks in is a menu on the bar's
  * filter button, as Mail and Files filter, since seven choices are too many for a scope bar on
- * a phone: its symbol fills while a choice other than everything narrows the results.
+ * a phone: the button shows selected while a choice other than everything narrows the results.
  */
-export function SystemSearchBar<T extends string>({ placeholder, onChangeText, inputRef, scopes, scope, all, label, onScope, color }: {
+export function SystemSearchBar<T extends string>({ placeholder, onChangeText, onFocusChange, inputRef, scopes, scope, all, label, onScope, color, accent }: {
   placeholder: string;
   onChangeText: (text: string) => void;
+  /** The field took or lost the keyboard. */
+  onFocusChange?: (focused: boolean) => void;
   inputRef?: Ref<SearchHandle>;
   scopes: readonly SearchScope<T>[];
   scope: T;
@@ -44,6 +46,8 @@ export function SystemSearchBar<T extends string>({ placeholder, onChangeText, i
   onScope: (scope: T) => void;
   /** The text colour: the bar's buttons and the field's cursor stay monochrome. */
   color: string;
+  /** The filter button's tint while a choice narrows the results: the accent marks a selection. */
+  accent: string;
 }) {
   const bar = useRef<SearchBarCommands>(null);
   useImperativeHandle(inputRef, () => ({
@@ -51,16 +55,27 @@ export function SystemSearchBar<T extends string>({ placeholder, onChangeText, i
     blur: () => bar.current?.blur(),
     setText: (text: string) => bar.current?.setText(text),
   }), []);
+  // The same options and handlers while the colour holds: new ones set the bar again on every keystroke.
+  const options = useMemo(() => ({ headerShown: true, title: 'Search', headerLargeTitle: true, headerShadowVisible: false, headerTintColor: color }), [color]);
+  const handlers = useRef({ onChangeText, onFocusChange });
+  useLayoutEffect(() => {
+    handlers.current = { onChangeText, onFocusChange };
+  });
+  const changeText = useCallback((event: { nativeEvent: { text: string } }) => handlers.current.onChangeText(event.nativeEvent.text), []);
+  const cancel = useCallback(() => handlers.current.onChangeText(''), []);
+  const focus = useCallback(() => handlers.current.onFocusChange?.(true), []);
+  const blur = useCallback(() => handlers.current.onFocusChange?.(false), []);
   const choose = (next: T) => {
     tapFeedback();
     onScope(next);
   };
   return <>
-    <Stack.Screen options={{ headerShown: true, title: 'Search', headerLargeTitle: true, headerShadowVisible: false, headerTintColor: color }} />
+    <Stack.Screen options={options} />
     <Stack.SearchBar ref={bar} placeholder={placeholder} placement="stacked" hideWhenScrolling={false} hideNavigationBar={false} obscureBackground={false}
-      autoCapitalize="none" tintColor={color} onChangeText={event => onChangeText(event.nativeEvent.text)} onCancelButtonPress={() => onChangeText('')} />
+      autoCapitalize="none" tintColor={color} onChangeText={changeText} onCancelButtonPress={cancel} onFocus={focus} onBlur={blur} />
     <Stack.Toolbar placement="right">
-      <Stack.Toolbar.Menu icon={scope === all ? 'line.3.horizontal.decrease' : 'line.3.horizontal.decrease.circle.fill'}
+      {/* Narrowed, the button is selected (the prominent, tinted glass), not a filled circle inside the glass one. */}
+      <Stack.Toolbar.Menu icon="line.3.horizontal.decrease" variant={scope === all ? 'plain' : 'prominent'} tintColor={scope === all ? undefined : accent}
         accessibilityLabel={`Search in ${label(scope)}`} accessibilityHint="Chooses what Search finds">
         {scopes.map((group, index) => <Stack.Toolbar.Menu key={index} inline title={group.title}>
           {group.options.map(option => <Stack.Toolbar.MenuAction key={option} isOn={option === scope} onPress={() => choose(option)}>

@@ -103,8 +103,11 @@ enum BrowseMetrics {
 
   // MARK: Tiles (`TileButton`)
 
-  /** Two lines of title and one of subtitle, one more of each from XXXL on. */
-  static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
+  /**
+   * One line of title and one of subtitle, as Apple Music's grids and rails, so the titles of a row
+   * keep one baseline; one more of each from XXXL on (`tileLines.ts`'s `iosTileLines`).
+   */
+  static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
   static func subtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
   /** A small tile's (`compact`): one line of title, two at the accessibility sizes, and no subtitle. */
   static func compactTitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
@@ -169,12 +172,21 @@ enum BrowseMetrics {
   static func rowTitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
   static func rowSubtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
 
+  /**
+   * A row's subtitle and the gap over it. A row with none (an artist's, whose circle says what it
+   * is: `plainTile`) keeps no line for it, so its title is centred beside the cover.
+   */
+  static func rowSubtitle(_ row: TileSpec, textWidth: CGFloat, category: UIContentSizeCategory) -> (height: CGFloat, spacing: CGFloat) {
+    if row.subtitle.isEmpty && row.pinned != true { return (0, 0) }
+    return (subtitleHeight(row.subtitle, width: textWidth - pinWidth(row.pinned), lines: rowSubtitleLines(category), category: category), rowTitleSpacing)
+  }
+
   static func rowHeight(_ row: TileSpec, size: CGFloat, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
     let textWidth = rowTextWidth(row, size: size, width: width)
     let title = titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: rowTitleLines(category), category: category)
-    let subtitle = subtitleHeight(row.subtitle, width: textWidth - pinWidth(row.pinned), lines: rowSubtitleLines(category), category: category)
+    let subtitle = rowSubtitle(row, textWidth: textWidth, category: category)
     // The ⋯ beside the button is 44 tall; the button is its content padded 7 above and below.
-    return pixels(max(max(size, title + rowTitleSpacing + subtitle) + rowPadding * 2, row.menu == true ? 44 : 0)) + hairline
+    return pixels(max(max(size, title + subtitle.spacing + subtitle.height) + rowPadding * 2, row.menu == true ? 44 : 0)) + hairline
   }
 
   // MARK: Section titles (`SectionTitle`)

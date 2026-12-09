@@ -5,7 +5,7 @@ import { useArtworkSources } from '../data/artwork';
 import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, rowsSection, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, plainTile, rowsSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
@@ -24,19 +24,22 @@ export type { LibraryGroup, LibraryListHandle, LibraryListProps } from './Librar
 /** A row's cover in the list view. */
 const rowCover = 50;
 /** The list's sections, by what they hold. */
-const ids = { header: 'header', controls: 'controls', songsTitle: 'songs-title', songs: 'songs', footer: 'footer' } as const;
+const ids = { header: 'header', songsTitle: 'songs-title', songs: 'songs', footer: 'footer' } as const;
 /** Room above a section's title among the collections (Pinned, Made for You). */
 const groupTop = 14;
 const songSection = `section:${ids.songs}`;
 
+/** The Library's group of pinned collections (`LibraryScreen`'s groups). */
+const pinnedGroup = 'pinned';
+
 /**
  * The Library's list on iOS: one native list (`modules/lists`, list mode). Its collections are a
  * grid of tiles or rows, and its songs are song rows, all UIKit cells drawn from data, so neither
- * a fling nor a change of sort, category or view mounts any React. The page's title, buttons,
- * search field and sort (`header`) and what is under the rows (`footer`) are React Native, each
+ * a fling nor a change of sort, category or view mounts any React. The page's title, buttons
+ * and search field (`header`) and what is under the rows (`footer`) are React Native, each
  * drawn once in the list (`ListSlot`); the status bar's edge shows over it as it scrolls.
  */
-export function LibraryList({ handle, mode, items, groups: anyGroups, controls, controlsBefore, songs, showSongHeading, columns, tileSize, header, footer, onEndReached,
+export function LibraryList({ handle, mode, items, groups: anyGroups, songs, showSongHeading, columns, tileSize, header, footer, onEndReached,
   top, contentTop, bottomInset, onOpen, bar }: LibraryListProps) {
   const listId = useListId('library');
   const theme = useListTheme();
@@ -54,22 +57,20 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
   const groups: readonly LibraryGroup[] = useMemo(() => anyGroups ?? [{ id: 'all', items }], [anyGroups, items]);
   // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
   const collections = useMemo(() => groups.map(group => {
+    // Under the Pinned heading a tile needs no pin of its own.
+    const plain = { pinnedSection: group.id === pinnedGroup };
     const section = mode === 'grid'
-      ? gridSection(`grid:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId })), { columns, size: tileSize, inset: gutter })
-      : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId })), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+      ? gridSection(`grid:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId }), plain)), { columns, size: tileSize, inset: gutter })
+      : rowsSection(`rows:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId }), plain)), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
     return { group, section };
   }), [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
-    const controlsSlot = { sections: [{ id: ids.controls, kind: 'tiles' as const, items: [], slot: 'controls' }] as ListSection[], items: {} };
-    const before = controlsBefore ?? groups[0]?.id;
     for (const { group, section } of collections) {
-      if (controls && group.id === before) parts.push(controlsSlot);
       if (group.title && group.items.length) parts.push(titleSection(`title:${group.id}`, { title: group.title, top: groupTop }, gutter));
       parts.push(section);
     }
-    if (controls && !collections.some(({ group }) => group.id === before)) parts.push(controlsSlot);
     const built = joinSections([
       ...parts,
       ...showSongHeading && songRows?.length ? [titleSection(ids.songsTitle, { title: 'Songs', top: 18 }, gutter)] : [],
@@ -85,7 +86,7 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
       snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
       data: { ...built.items, ...rows.items },
     };
-  }, [bottomInset, collections, controls, controlsBefore, groups, rows.items, showSongHeading, songRows]);
+  }, [bottomInset, collections, rows.items, showSongHeading, songRows]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => new Map(groups.flatMap(group => group.items.map(item => [item.key, item] as const))), [groups]);
@@ -126,7 +127,6 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
     <NativeList style={styles.page} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={[styles.body, { paddingTop: contentTop }]}>{header}</View></ListSlot>
-      {controls && <ListSlot name="controls" style={styles.slot}><View style={styles.body}>{controls}</View></ListSlot>}
       <ListSlot name="footer" style={styles.slot}><View style={styles.body}>{footer}</View></ListSlot>
       {bar ? <TopBarSlots bar={bar} /> : <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentTop - top)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentTop - top} /></View>

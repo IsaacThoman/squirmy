@@ -2,7 +2,7 @@ import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
 import { madeCoverLayout } from '../library/madeArt';
-import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
+import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, plainTile, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);
 const source = (artwork: Artwork, size: number) => ({ uri: `https://music.test/art/${artwork.id}/${size}.webp`, key: `${artwork.id}:${size}` });
@@ -45,6 +45,45 @@ describe('coverArt', () => {
 
   it('gives a cover with no address an empty one, so it shows its placeholder', () => {
     expect(coverArt({ kind: 'album', title: 'Sky Light', artwork: art('9') }, 50, 5, () => undefined).covers).toEqual([{ uri: '' }]);
+  });
+});
+
+describe('plainTile', () => {
+  const artist: Collection = {
+    key: 'ar1', kind: 'artist', title: 'Midnight Engines', subtitle: 'Artist', round: true, artwork: art('ar1'),
+    href: { pathname: '/(tabs)/(library)/artist/[id]', params: { id: 'ar1' } } as Collection['href'],
+  };
+  const tile = (item: Collection) => collectionTile(item, coverArt(item, 100, 8, source), { menu: true });
+
+  it('leaves "Artist" out under an artist\'s circle, keeping it for VoiceOver', () => {
+    const plain = plainTile(tile(artist));
+    expect(plain.subtitle).toBe('');
+    expect(plain.label).toBe(tile(artist).label);
+    expect(plain.label).toContain('Artist');
+  });
+
+  it('keeps every other subtitle', () => {
+    expect(plainTile(tile(album)).subtitle).toBe('Midnight Engines');
+    // A square cover that says "Artist" is not an artist's circle.
+    expect(plainTile({ ...tile(album), subtitle: 'Artist' }).subtitle).toBe('Artist');
+  });
+
+  it('keeps a pinned artist\'s "Artist" after its pin outside the Pinned section, so the pin never stands alone', () => {
+    const plain = plainTile(tile({ ...artist, pinned: true }));
+    expect(plain).toMatchObject({ subtitle: 'Artist', pinned: true });
+  });
+
+  it('leaves the pin out under the Pinned heading, and with it a pinned artist\'s "Artist"', () => {
+    const plain = plainTile(tile({ ...artist, pinned: true }), { pinnedSection: true });
+    expect(plain.subtitle).toBe('');
+    expect(plain).not.toHaveProperty('pinned');
+    const pinnedAlbum = plainTile(tile({ ...album, pinned: true }), { pinnedSection: true });
+    expect(pinnedAlbum).toMatchObject({ subtitle: 'Midnight Engines' });
+    expect(pinnedAlbum).not.toHaveProperty('pinned');
+  });
+
+  it('keeps a pin outside the Pinned section', () => {
+    expect(plainTile(tile({ ...album, pinned: true }))).toMatchObject({ subtitle: 'Midnight Engines', pinned: true });
   });
 });
 

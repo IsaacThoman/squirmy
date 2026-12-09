@@ -262,7 +262,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     setShadowNodeSize(-1, height: Float(height))
   }
 
-  /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
   /**
    * The list is on screen: false while its page is faded out or Now Playing is collapsed, where
    * the list stays in the window, unseen. The song playing hosts its glass only once it is shown.
@@ -274,6 +273,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     }
   }
 
+  /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
   var nowPlayingArtworkShown = true {
     didSet {
       guard nowPlayingArtworkShown != oldValue else { return }
@@ -314,7 +314,11 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if collectionView.frame != bounds {
+    // A page frozen behind another (`BrowseStack`) is hidden with React's `display: none`, which
+    // lays the list out at no size. Taking that size let the collection view drop every cell, and
+    // the page came back to the front without its rows for a few frames while they were made again
+    // (an album's songs, on a tab's return). The list keeps its last real size until it has one again.
+    if collectionView.frame != bounds && !bounds.isEmpty {
       collectionView.frame = bounds
       overlay.frame = bounds
       placeIfNeeded()

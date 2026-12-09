@@ -435,10 +435,10 @@ final class CollectionRowCell: UICollectionViewCell {
     cover.frame = CGRect(x: 0, y: (height - size) / 2, width: size, height: size)
     let textWidth = BrowseMetrics.rowTextWidth(row, size: size, width: bounds.width)
     let titleHeight = BrowseMetrics.titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: BrowseMetrics.rowTitleLines(category), category: category)
-    let subtitleHeight = BrowseMetrics.subtitleHeight(row.subtitle, width: textWidth - BrowseMetrics.pinWidth(row.pinned), lines: BrowseMetrics.rowSubtitleLines(category), category: category)
-    let textHeight = titleHeight + BrowseMetrics.rowTitleSpacing + subtitleHeight
+    let subtitle = BrowseMetrics.rowSubtitle(row, textWidth: textWidth, category: category)
+    let textHeight = titleHeight + subtitle.spacing + subtitle.height
     titles.layout(at: CGPoint(x: size + BrowseMetrics.rowSpacing, y: (height - textHeight) / 2), width: textWidth,
-                  titleHeight: titleHeight, subtitleHeight: subtitleHeight, spacing: BrowseMetrics.rowTitleSpacing)
+                  titleHeight: titleHeight, subtitleHeight: subtitle.height, spacing: subtitle.spacing)
     if let image = chevron.image, !chevron.isHidden {
       chevron.frame = CGRect(x: buttonWidth - image.size.width, y: (height - image.size.height) / 2, width: image.size.width, height: image.size.height)
     }
