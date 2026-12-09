@@ -403,7 +403,7 @@ function UpdatesSection({ currentVersion }: { currentVersion: string }) {
       description="Check for signed Squirmy desktop releases."
     >
       <Row
-        label={`Current version: v${currentVersion}`}
+        label={`Current version: ${/^\d/.test(currentVersion) ? `v${currentVersion}` : currentVersion}`}
         description={result && !result.updateAvailable ? 'You are running the latest release.' : 'Releases are verified with an Ed25519 signature before installing.'}
       >
         <div className="flex items-center gap-2">

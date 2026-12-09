@@ -385,7 +385,7 @@ function buildEndpoints(
   push(
     'public',
     'Remote access',
-    relayActive ? 'Reach your server from anywhere via the Squirmy relay.' : 'Public URL configured for remote access.',
+    relayActive ? 'Reach your server from anywhere through your relay.' : 'Public URL configured for remote access.',
     publicUrl,
   )
 

@@ -164,9 +164,9 @@ In Squirmy, open **Admin → Backups**:
 - **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download.
 - Download any existing backup as a `.tar.gz` archive directly from the list.
 
-Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `server-data/secret.key` and `server-data/assets/`. Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
+Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 
-To restore, upload a `.tar.gz` archive and confirm **Restore backup**. The supervisor stages and verifies the archive first, returns success to the UI, then stops the Node server and relay while keeping embedded Postgres running, runs `pg_restore --clean --if-exists --no-owner --no-privileges`, restores `secret.key` and `assets/`, and starts the server again automatically.
+To restore, upload a `.tar.gz` archive and confirm **Restore backup**. The supervisor stages and verifies the archive first, returns success to the UI, then stops the Node server and relay while keeping embedded Postgres running. It drops every schema in the database and replays the dump in a single transaction, so a restore either completes or leaves the database exactly as it was; only after the database is restored does it replace `secret.key` and `assets/`. Squirmy then starts again, applies any migrations newer than the backup, and **Admin → Logs** (Tray) says whether the restore completed.
 
 ### Migrating between the desktop app and Docker
 
@@ -177,7 +177,9 @@ Because the backup archive uses standard `pg_dump` custom format and the same `s
 
 ## Updates and automatic rollback
 
-In **Admin → Host & runtime**, check for updates to fetch the signed update manifest (`manifest-envelope.json`, configured via the **Update manifest URL** setting).
+In **Admin → Host & runtime**, check for updates to fetch the signed update manifest (`manifest-envelope.json`, from `updateManifest` in `config.json`; the default is this project's latest GitHub release).
+
+Only release builds carry the signing public key. A build made without one (a local `go build`, say) refuses to check for or install updates rather than trust an unsigned manifest. A signed release older than or equal to the running version is not offered, so an old manifest cannot downgrade the app.
 
 Before installing anything, `squirmy-tray` verifies:
 

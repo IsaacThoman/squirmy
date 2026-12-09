@@ -5,6 +5,7 @@ on:
     paths:
       - 'apps/relay/**'
       - 'packages/relay-go/**'
+      - 'apps/tray/**'
       - '.github/workflows/relay.yml'
   push:
     tags:
@@ -39,10 +40,12 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          # The tray's go.mod asks for the newest Go of the three modules.
+          go-version-file: apps/tray/go.mod
           cache-dependency-path: |
             packages/relay-go/go.sum
             apps/relay/go.sum
+            apps/tray/go.sum
 
       - name: Test packages/relay-go
         working-directory: packages/relay-go
@@ -55,6 +58,13 @@ jobs:
         run: |
           go vet ./...
           go test -race -v ./...
+
+      # The tray shares packages/relay-go, so its tests run here too.
+      - name: Test apps/tray
+        working-directory: apps/tray
+        run: |
+          go vet ./...
+          go test -race ./...
 
   publish:
     name: Publish relay image

@@ -535,7 +535,7 @@ export function createApiClient(options: ApiClientOptions) {
       hostConfig: () => get('/admin/host/config', HostConfig),
       updateHostConfig: (body: UpdateHostConfigRequest) => send('PATCH', '/admin/host/config', HostConfig, body),
       restartHost: () => send('POST', '/admin/host/restart', Ok),
-      hostRelayRegister: (body: HostRelayRegisterRequest = {}) => send('POST', '/admin/host/relay/register', HostRelayRegisterResponse, body),
+      hostRelayRegister: (body: HostRelayRegisterRequest) => send('POST', '/admin/host/relay/register', HostRelayRegisterResponse, body),
       hostRelayToggle: (body: HostRelayToggleRequest) => send('POST', '/admin/host/relay/toggle', HostStatus, body),
       hostRelayReconnect: () => send('POST', '/admin/host/relay/reconnect', Ok),
       hostRelayRotateKey: () => send('POST', '/admin/host/relay/rotate-key', HostStatus),
