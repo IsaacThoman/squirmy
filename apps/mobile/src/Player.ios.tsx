@@ -1,7 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
-import { memo, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -173,6 +173,10 @@ function NowPlaying() {
   const artScale = useSharedValue(1);
   // The lyrics' translation and romanization: the song's (reported by the page) and which show.
   const [lyricAlternates, setLyricAlternates] = useState<readonly LyricAlternate[]>([]);
+  // The lyrics report what they offer on every mount and song; an equal list keeps the old one, so
+  // opening Now Playing doesn't render the whole player again for the same (often empty) list.
+  const reportAlternates = useCallback((next: readonly LyricAlternate[]) => setLyricAlternates(shown =>
+    shown.length === next.length && shown.every((field, index) => field === next[index]) ? shown : next), []);
   const [shownAlternates, setShownAlternates] = useState<Record<LyricAlternate, boolean>>({ translation: true, romanized: false });
   const paneOpen = docked && page !== 'player';
   const smallScreen = height < 750;
@@ -536,7 +540,7 @@ function NowPlaying() {
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
     <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
       onControlsHidden={setLyricsHideControls}
-      {...docked ? {} : { alternates: shownAlternates, onAlternates: setLyricAlternates }} />
+      {...docked ? {} : { alternates: shownAlternates, onAlternates: reportAlternates }} />
   </Animated.View>;
 
   return (
