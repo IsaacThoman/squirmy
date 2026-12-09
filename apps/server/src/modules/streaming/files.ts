@@ -13,7 +13,7 @@ import type { MediaFile } from './profiles.js'
 export type StreamResponse = { status: number; headers: Record<string, string>; body: Readable | null }
 
 /** What the client sent that affects the response. */
-export type StreamRequest = { range?: string; ifRange?: string; head?: boolean; startMs?: number; intent?: StreamIntent; userId?: string; signal?: AbortSignal }
+export type StreamRequest = { range?: string; ifRange?: string; head?: boolean; startMs?: number; intent?: StreamIntent; userId?: string; signal?: AbortSignal; rootPath?: string | null }
 
 /** The response can close before the encoder has sent even its first byte. */
 export function streamSignal(response: ServerResponse): AbortSignal {
@@ -22,6 +22,38 @@ export function streamSignal(response: ServerResponse): AbortSignal {
   if (response.destroyed) disconnect()
   else response.once('close', disconnect)
   return controller.signal
+}
+
+const REAL_BASE_TTL_MS = 10_000
+const realBaseCache = new Map<string, { path: string; expiresAt: number }>()
+
+async function resolvedBase(base: string): Promise<string> {
+  const now = Date.now()
+  const cached = realBaseCache.get(base)
+  if (cached && now < cached.expiresAt) return cached.path
+  const resolved = await realpath(base)
+  realBaseCache.set(base, { path: resolved, expiresAt: now + REAL_BASE_TTL_MS })
+  return resolved
+}
+
+async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, rootPath?: string | null): Promise<string> {
+  let rootLocation = rootPath
+  if (rootLocation === undefined) {
+    const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, file.rootId))
+    rootLocation = root?.path ?? null
+  }
+  if (!rootLocation) throw notFound('The file is not available', 'not_available')
+  const base = path.resolve(rootLocation)
+  const full = path.resolve(base, file.relPath)
+  if (!full.startsWith(base + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
+  const real = await realpath(full).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    throw error
+  })
+  if (real === null) return full
+  const realBase = await resolvedBase(base)
+  if (!real.startsWith(realBase + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
+  return real
 }
 
 /**
@@ -33,19 +65,7 @@ export function streamSignal(response: ServerResponse): AbortSignal {
  * so callers report it missing as before.
  */
 export async function libraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>): Promise<string> {
-  const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, file.rootId))
-  if (!root) throw notFound('The file is not available', 'not_available')
-  const base = path.resolve(root.path)
-  const full = path.resolve(base, file.relPath)
-  if (!full.startsWith(base + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
-  const real = await realpath(full).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
-    throw error
-  })
-  if (real === null) return full
-  const realBase = await realpath(base)
-  if (!real.startsWith(realBase + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
-  return real
+  return resolveLibraryPath(file)
 }
 
 /**
@@ -92,12 +112,16 @@ async function rootAvailable(rootId: string): Promise<boolean> {
  * marks the file missing, when it is nowhere; 503 `root_unavailable`, marking nothing,
  * when its whole library folder is gone.
  */
-export async function withLibraryFile<T>(file: MediaFile, attempt: (absolutePath: string, file: MediaFile) => Promise<T | null>): Promise<T> {
-  const found = await attempt(await libraryPath(file), file)
+export async function withLibraryFile<T>(
+  file: MediaFile,
+  attempt: (absolutePath: string, file: MediaFile) => Promise<T | null>,
+  rootPath?: string | null,
+): Promise<T> {
+  const found = await attempt(await resolveLibraryPath(file, rootPath), file)
   if (found !== null) return found
   for (const relPath of await otherPaths(file)) {
     const moved = { ...file, relPath }
-    const result = await attempt(await libraryPath(moved), moved)
+    const result = await attempt(await resolveLibraryPath(moved, rootPath), moved)
     if (result !== null) return result
   }
   if (!await rootAvailable(file.rootId)) throw new AppError(503, 'root_unavailable', 'The library folder holding this file is not available')

@@ -13,7 +13,7 @@ import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
 import { loudnessModule } from './index.js'
 import { measureAlbumLoudness, measureLoudness, measureRelease, parseEbur128 } from './measure.js'
-import { normalizationFor, normalizationValues, SILENT_LUFS } from './normalization.js'
+import { invalidateLibraryMedianGain, normalizationFor, normalizationValues, setMedianCacheInTests, SILENT_LUFS } from './normalization.js'
 
 vi.mock(import('./measure.js'), { spy: true })
 
@@ -242,6 +242,27 @@ describe('loudness', () => {
     await db.insert(releaseLoudness).values({ releaseId, loudnessLufs: -14, truePeakDb: -6, fileCount: 1 })
     expect(await normalizationFor({ ...tagged, releaseId, loudnessLufs: -12, truePeakDb: 0 }))
       .toEqual({ trackGainDb: -6, trackPeak: 1, albumGainDb: -4, albumPeak: 0.501187 })
+  })
+
+  it('caches the library median gain until invalidated', async () => {
+    const { tracks } = await createAlbum({ owned: true, tracks: [{ title: 'Measured' }, { title: 'Unmeasured' }] })
+    const measuredId = tracks[0]!.fileId!
+    const none = { releaseId: null, loudnessLufs: null, truePeakDb: null, tagTrackGainDb: null, tagTrackPeak: null, tagAlbumGainDb: null, tagAlbumPeak: null }
+    await db.update(mediaFiles).set({ loudnessLufs: null, truePeakDb: null, tagTrackGainDb: null }).where(sql`true`)
+    await db.update(mediaFiles).set({ tagTrackGainDb: -4 }).where(eq(mediaFiles.id, measuredId))
+
+    setMedianCacheInTests(true)
+    try {
+      expect(await normalizationFor(none)).toEqual({ trackGainDb: -4, trackPeak: null, albumGainDb: null, albumPeak: null, estimated: true })
+      await db.update(mediaFiles).set({ tagTrackGainDb: -10 }).where(eq(mediaFiles.id, measuredId))
+      // Still serves the cached median until invalidated.
+      expect(await normalizationFor(none)).toEqual({ trackGainDb: -4, trackPeak: null, albumGainDb: null, albumPeak: null, estimated: true })
+      // Explicit invalidation refreshes the cached value.
+      invalidateLibraryMedianGain()
+      expect(await normalizationFor(none)).toEqual({ trackGainDb: -10, trackPeak: null, albumGainDb: null, albumPeak: null, estimated: true })
+    } finally {
+      setMedianCacheInTests(false)
+    }
   })
 
   it('backfills exact decoded lengths and source trim for every fixture format', async () => {

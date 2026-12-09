@@ -32,5 +32,5 @@ function attachment(name: string): string {
 export async function openStream(file: MediaFile, profile: StreamProfile, request: StreamRequest & { download?: boolean } = {}): Promise<StreamResponse> {
   const headers: Record<string, string> = request.download ? { 'content-disposition': attachment(downloadName(file, profile)) } : {}
   if (profile !== 'original') return openTranscode(file, profile, request, headers)
-  return withLibraryFile(file, (absolutePath) => serveFile(absolutePath, mimeFor(file), request, headers))
+  return withLibraryFile(file, (absolutePath) => serveFile(absolutePath, mimeFor(file), request, headers), request.rootPath)
 }

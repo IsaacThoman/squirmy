@@ -8,7 +8,7 @@ import { audioInput } from '../../lib/ffmpeg.js'
 import { db } from '../../database/client.js'
 import { mediaFiles, releaseLoudness, releaseTracks } from '../../database/schema.js'
 import { libraryPath } from '../streaming/files.js'
-import { SILENT_LUFS } from './normalization.js'
+import { invalidateLibraryMedianGain, SILENT_LUFS } from './normalization.js'
 
 const exec = promisify(execFile)
 
@@ -195,6 +195,7 @@ export async function measureFile(fileId: string, lastAttempt: boolean): Promise
         }).where(sameFile).returning({ releaseId: mediaFiles.releaseId })
         if (failed?.releaseId) await tx.delete(releaseLoudness).where(eq(releaseLoudness.releaseId, failed.releaseId))
       })
+      invalidateLibraryMedianGain()
     }
     throw error
   }
@@ -207,6 +208,7 @@ export async function measureFile(fileId: string, lastAttempt: boolean): Promise
   const [measured] = await db.update(mediaFiles).set({
     ...measurement, loudnessLufs: lufs, probeError: null, ...(loudnessChanged && { updatedAt: new Date() }),
   }).where(sameFile).returning({ releaseId: mediaFiles.releaseId })
+  if (loudnessChanged) invalidateLibraryMedianGain()
   return loudnessChanged ? measured?.releaseId ?? null : null
 }
 
