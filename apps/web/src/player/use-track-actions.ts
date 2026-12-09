@@ -1,8 +1,10 @@
 import type { AlbumSummary, PlaybackContext, TrackSummary } from '@squirmy/contracts'
+import { useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { TrackAction } from '@/components/music/TrackList'
 import type { BatchAction, TrackBatch } from '@/components/music/track-selection'
 import { albumPresentation, artistBlocked } from '@/lib/catalog'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { useLibrary } from './library-context'
 import { useViewer } from './on-demand-context'
 import { usePlayerControls } from './player-context'
@@ -30,7 +32,7 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
   const navigate = useNavigate()
 
   // The menu entries say what worked, and wait for what the server answers (a save, a playlist) to say why it did not.
-  const onAction = (action: TrackAction, track: TrackSummary, index: number): void | Promise<unknown> => {
+  const onAction = useEventCallback((action: TrackAction, track: TrackSummary, index: number): void | Promise<unknown> => {
     if (action === 'play-next' || action === 'enqueue') {
       controls.enqueue([track], action === 'play-next' ? 'next' : 'last')
     } else if (action === 'like') {
@@ -64,10 +66,10 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
       if (playlistId === 'new') library.newPlaylist([track])
       else if (playlist) return library.addToPlaylist(playlist, [track])
     }
-  }
+  })
 
   // Several picked rows at once. Saving waits for every save, for the bar to say how it went.
-  const act = (action: BatchAction, indexes: number[]): void | Promise<unknown> => {
+  const act = useEventCallback((action: BatchAction, indexes: number[]): void | Promise<unknown> => {
     const picked = indexes.flatMap(index => (tracks[index] ? [tracks[index]] : []))
     if (!picked.length) return
     if (action === 'play') return controls.playTracks(picked, 0, context)
@@ -86,21 +88,26 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
     const playlist = library.playlists.find(candidate => candidate.id === playlistId)
     if (playlistId === 'new') library.newPlaylist(picked)
     else if (playlist) return library.addToPlaylist(playlist, picked)
-  }
-  const batch: TrackBatch = { act, playlists: library.playlists, remove: options.onRemove ? 'playlist' : undefined }
+  })
+  const hasRemove = Boolean(options.onRemove)
+  const batch = useMemo<TrackBatch>(() => ({ act, playlists: library.playlists, remove: hasRemove ? 'playlist' : undefined }), [act, library.playlists, hasRemove])
+  const onPlay = useEventCallback((index: number) => (options.onPlay ? options.onPlay(index) : controls.playTracks(tracks, index, context)))
+  const continueFrom = useEventCallback((index: number) => (options.onContinue ? options.onContinue(index) : context && controls.continueFrom(tracks, index, context)))
+  const isWanted = useMemo(() => (library.wantlistEnabled ? (track: TrackSummary) => library.isWanted(track.id) : undefined), [library])
+  const isCachePinned = useMemo(() => (library.cachePinsEnabled ? (track: TrackSummary) => library.isCachePinned('track', track.id) : undefined), [library])
 
   return {
     batch,
-    isWanted: library.wantlistEnabled ? (track: TrackSummary) => library.isWanted(track.id) : undefined,
-    isCachePinned: library.cachePinsEnabled ? (track: TrackSummary) => library.isCachePinned('track', track.id) : undefined,
+    isWanted,
+    isCachePinned,
     playlists: library.playlists,
     canShare: library.sharingEnabled,
     canDownloadFile: library.canDownloadFiles,
     ratings: library.showRatings,
-    onPlay: options.onPlay ?? ((index: number) => controls.playTracks(tracks, index, context)),
+    onPlay,
     context,
     // Without a context the list is no place to continue from: its rows play as they always do.
-    onContinue: context && (options.onContinue ?? ((index: number) => controls.continueFrom(tracks, index, context))),
+    onContinue: context ? continueFrom : undefined,
     onMove: options.onMove,
     onAction,
   }
@@ -113,9 +120,9 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
 export function useAlbumWants() {
   const library = useLibrary()
   const viewer = useViewer()
-  return (album: AlbumSummary): { wanted?: boolean; onWant?: (wanted: boolean) => void } => (!library.wantlistEnabled || artistBlocked(album, viewer) || albumPresentation(album, viewer) !== 'dimmed' ? {} : {
+  return useCallback((album: AlbumSummary): { wanted?: boolean; onWant?: (wanted: boolean) => void } => (!library.wantlistEnabled || artistBlocked(album, viewer) || albumPresentation(album, viewer) !== 'dimmed' ? {} : {
     wanted: library.isWanted(album.id),
     // The bookmark shows the change, and says so beside itself when the server refuses it.
     onWant: (wanted: boolean) => void library.setWanted({ type: 'album', album }, wanted),
-  })
+  }), [library, viewer])
 }

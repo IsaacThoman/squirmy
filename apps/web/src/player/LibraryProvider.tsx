@@ -1,29 +1,41 @@
-import { cachedInLibrary, heartFields, heartRollback } from '@squirmy/client-core'
+import { cachedInLibrary, entityIds, heartFields, heartRollback } from '@squirmy/client-core'
 import {
-  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
+  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type ChangedEntity, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
   type PlaylistSummary, type TrackSummary, type User, type WantItem,
 } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { lazy, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
-import { applyChanges } from '@/realtime/apply-changes'
+import { applyChanges, queryMayContainEntities } from '@/realtime/apply-changes'
 import { failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
 import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { setupStatusKey, useCachePinsEnabled, useCurrentUser, useFileDownloads, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
-import { AlreadyInPlaylistDialog, type RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
-import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
-import { ShareDialog, type ShareTarget } from '@/components/share/ShareDialog'
-import { MixBuilderDialog, type MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
+import type { RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
+import { LazyDialog } from '@/components/layout/LazyDialog'
+import type { ShareTarget } from '@/components/share/ShareDialog'
+import type { MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
 import { LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
 
-/** Sets fields of one entity in every cached answer that shows it. */
-function patchCache(client: QueryClient, id: string, patch: Record<string, unknown>) {
-  client.setQueriesData({}, data => patchEntity(data, id, patch))
+// Rarely opened modal dialogs: loaded on first open and kept mounted so closing animations stay intact.
+const AlreadyInPlaylistDialog = lazy(() => import('@/components/layout/AlreadyInPlaylistDialog').then(module => ({ default: module.AlreadyInPlaylistDialog })))
+const PlaylistDialog = lazy(() => import('@/components/layout/PlaylistDialog').then(module => ({ default: module.PlaylistDialog })))
+const ShareDialog = lazy(() => import('@/components/share/ShareDialog').then(module => ({ default: module.ShareDialog })))
+const MixBuilderDialog = lazy(() => import('@/components/layout/MixBuilderDialog').then(module => ({ default: module.MixBuilderDialog })))
+
+/** Sets fields of one entity in every cached answer that can hold it. */
+function patchCache(client: QueryClient, entity: ChangedEntity, id: string, patch: Record<string, unknown>) {
+  const entities = new Set<ChangedEntity>([entity])
+  for (const query of client.getQueryCache().getAll()) {
+    const data = query.state.data
+    if (data === undefined || !queryMayContainEntities(query.queryKey, entities)) continue
+    const patched = patchEntity(data, id, patch)
+    if (patched !== data) client.setQueryData(query.queryKey, patched, { updatedAt: query.state.dataUpdatedAt })
+  }
 }
 
 /**
@@ -33,10 +45,25 @@ function patchCache(client: QueryClient, id: string, patch: Record<string, unkno
  * reverting, so what they held stays and the patch lands on it; the save's changes and
  * invalidations bring the server's answer after.
  */
-function dropReadsOf(client: QueryClient, id: string, fields: Record<string, unknown>) {
+function dropReadsOf(client: QueryClient, entity: ChangedEntity, id: string, fields: Record<string, unknown>) {
+  const entities = new Set<ChangedEntity>([entity])
   void client.cancelQueries({
-    predicate: query => query.state.fetchStatus === 'fetching' && patchEntity(query.state.data, id, fields) !== query.state.data,
+    predicate: query => (
+      query.state.fetchStatus === 'fetching'
+      && query.state.data !== undefined
+      && queryMayContainEntities(query.queryKey, entities)
+      && entityIds(query.state.data).has(id)
+      && patchEntity(query.state.data, id, fields) !== query.state.data
+    ),
   }, { revert: false })
+}
+
+/** Yields cached answers that can contain `entity`, so `cachedInLibrary` stops on the first match without indexing unrelated lists. */
+function* answersForEntity(client: QueryClient, entity: ChangedEntity): Iterable<unknown> {
+  const entities = new Set<ChangedEntity>([entity])
+  for (const query of client.getQueryCache().getAll()) {
+    if (query.state.data !== undefined && queryMayContainEntities(query.queryKey, entities)) yield query.state.data
+  }
 }
 
 const wantedId = (target: WantTarget) => (target.type === 'album' ? target.album.id : target.track.id)
@@ -95,9 +122,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       (saved ? api.userdata.like(target.type, target.id) : api.userdata.unlike(target.type, target.id)),
     onMutate: ({ target, saved }) => {
       const fields = heartFields(target.type, saved)
-      // What a refusal puts back: a refused save leaves the library as it was.
-      const inLibrary = cachedInLibrary(queryClient.getQueryCache().getAll().map(query => query.state.data), target.id)
-      dropReadsOf(queryClient, target.id, fields)
+      // What a refusal puts back: only saving a track or artist sets `inLibrary` optimistically.
+      const inLibrary = saved && (target.type === 'track' || target.type === 'artist')
+        ? cachedInLibrary(answersForEntity(queryClient, target.type), target.id)
+        : undefined
+      dropReadsOf(queryClient, target.type, target.id, fields)
       heart(target, fields)
       failures.clear(`save:${target.id}`)
       return { inLibrary }
@@ -119,7 +148,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     onMutate: ({ target, wanted }) => {
       const id = wantedId(target)
       failures.clear(`want:${id}`)
-      patchCache(queryClient, id, { wanted })
+      patchCache(queryClient, target.type, id, { wanted })
       const item: WantItem = target.type === 'album'
         ? { type: 'album', album: target.album, wantedAt: new Date().toISOString(), fulfilledAt: null }
         : { type: 'track', track: target.track, wantedAt: new Date().toISOString(), fulfilledAt: null }
@@ -129,7 +158,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       })
     },
     onError: (_error, { target, wanted }) => {
-      patchCache(queryClient, wantedId(target), { wanted: !wanted })
+      patchCache(queryClient, target.type, wantedId(target), { wanted: !wanted })
       failures.fail(
         `want:${wantedId(target)}`,
         wanted ? 'Couldn’t add to your Wantlist. Try again.' : 'Couldn’t remove from your Wantlist. Try again.',
@@ -215,7 +244,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     mutationFn: ({ track, blocked }: { track: { id: string; title: string }; blocked: boolean }) =>
       (blocked ? api.userdata.blockTrack(track.id) : api.userdata.unblockTrack(track.id)),
     onMutate: ({ track, blocked }) => {
-      dropReadsOf(queryClient, track.id, { blocked })
+      dropReadsOf(queryClient, 'track', track.id, { blocked })
       applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked } }])
     },
     onError: (_error, { track, blocked }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked: !blocked } }]),
@@ -337,42 +366,50 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         {/* The heart that was refused says so beside itself; this tells screen readers which item it was. */}
         <p role="status" className="sr-only">{announced}</p>
       </LibraryFailuresContext>
-      <AlreadyInPlaylistDialog
-        add={repeatedAdd}
-        onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
-        onAddAnyway={() => addTo({ playlist: repeatedAdd!.playlist, tracks: repeatedAdd!.tracks })}
-        onSkip={async () => {
-          const fresh = repeatedAdd!.tracks.filter(track => !repeatedAdd!.repeated.includes(track))
-          // The server leaves out anything added meanwhile, too.
-          if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
-        }}
-      />
-      <PlaylistDialog
-        open={draft !== null}
-        onOpenChange={open => { if (!open) setDraft(null) }}
-        description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
-        onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
-      />
-      <ShareDialog
-        target={sharing}
-        onOpenChange={open => { if (!open) setSharing(null) }}
-        onCreate={async request => {
-          const link = await api.share.create(request)
-          // The server tells this user's other screens; this one need not wait for it.
-          void queryClient.invalidateQueries({ queryKey: queryKeys.shares() })
-          return link
-        }}
-      />
-      <MixBuilderDialog
-        target={mixDraft}
-        onOpenChange={open => { if (!open) setMixDraft(null) }}
-        showRatings={showRatings}
-        onCreate={async request => {
-          const mix = await mixes.create.mutateAsync(request)
-          void navigate(`/mix/${mix.id}`)
-        }}
-        onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
-      />
+      <LazyDialog open={repeatedAdd !== null} onClose={() => setRepeatedAdd(null)} title="Add to playlist">
+        <AlreadyInPlaylistDialog
+          add={repeatedAdd}
+          onOpenChange={open => { if (!open) setRepeatedAdd(null) }}
+          onAddAnyway={() => addTo({ playlist: repeatedAdd!.playlist, tracks: repeatedAdd!.tracks })}
+          onSkip={async () => {
+            const fresh = repeatedAdd!.tracks.filter(track => !repeatedAdd!.repeated.includes(track))
+            // The server leaves out anything added meanwhile, too.
+            if (fresh.length) await addTo({ playlist: repeatedAdd!.playlist, tracks: fresh, skipDuplicates: true })
+          }}
+        />
+      </LazyDialog>
+      <LazyDialog open={draft !== null} onClose={() => setDraft(null)} title="New playlist">
+        <PlaylistDialog
+          open={draft !== null}
+          onOpenChange={open => { if (!open) setDraft(null) }}
+          description={draft?.tracks.length ? `It starts with ${songs(draft.tracks)}.` : undefined}
+          onSubmit={request => create.mutateAsync({ request, tracks: draft?.tracks ?? [] })}
+        />
+      </LazyDialog>
+      <LazyDialog open={sharing !== null} onClose={() => setSharing(null)} title="Share">
+        <ShareDialog
+          target={sharing}
+          onOpenChange={open => { if (!open) setSharing(null) }}
+          onCreate={async request => {
+            const link = await api.share.create(request)
+            // The server tells this user's other screens; this one need not wait for it.
+            void queryClient.invalidateQueries({ queryKey: queryKeys.shares() })
+            return link
+          }}
+        />
+      </LazyDialog>
+      <LazyDialog open={mixDraft !== null} onClose={() => setMixDraft(null)} title={mixDraft?.kind === 'edit' ? 'Edit mix' : 'New mix'}>
+        <MixBuilderDialog
+          target={mixDraft}
+          onOpenChange={open => { if (!open) setMixDraft(null) }}
+          showRatings={showRatings}
+          onCreate={async request => {
+            const mix = await mixes.create.mutateAsync(request)
+            void navigate(`/mix/${mix.id}`)
+          }}
+          onUpdate={(id, request) => mixes.update.mutateAsync({ id, request })}
+        />
+      </LazyDialog>
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={open => { if (!open) setDeleting(null) }}

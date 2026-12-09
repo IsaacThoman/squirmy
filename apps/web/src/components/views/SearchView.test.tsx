@@ -47,6 +47,7 @@ describe('search page', () => {
     renderWithApp(<AppRoutes />, '/search?q=mira%20vale')
     await results()
     await waitFor(() => expect(rows()[0]).toBe('Mira Vale — Artist'))
+    expect(resultRows()[0]).toHaveClass('[-webkit-touch-callout:none]')
     expect(rows().some(row => row.includes('Album · Mira Vale'))).toBe(true)
     expect(rows().some(row => row.includes('Song · Mira Vale'))).toBe(true)
     expect(screen.queryByRole('heading', { name: /Top result|Artists|Albums|Songs/ })).toBeNull()

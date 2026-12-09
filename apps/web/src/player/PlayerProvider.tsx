@@ -15,6 +15,7 @@ import { browserName, claimTabDevice, saveBrowserName } from '@/lib/device'
 import { useDocumentTitle } from '@/lib/document-title'
 import { playerLyrics } from '@/lib/lyrics'
 import { downloadedTrack, emptyDownloads, type DownloadIndex } from '@/lib/offline-downloads'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
 import { useRealtime } from '@/realtime/realtime-context'
@@ -134,11 +135,37 @@ function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevi
   }
 }
 
+/**
+ * Reuses `{ entry, track }` wrappers while neither object changed, so memoized queue rows skip
+ * re-rendering when another entry moves or a summary arrives elsewhere in the queue.
+ */
+const hydratedItems = new WeakMap<QueueEntry, WeakMap<TrackSummary, QueueItem>>()
+
 function hydrate(store: TrackStore, entries: readonly QueueEntry[]): QueueItem[] {
-  return entries.flatMap(entry => {
+  const result: QueueItem[] = []
+  for (const entry of entries) {
     const track = store.get(entry.trackId, entry.albumId)
-    return track ? [{ entry, track }] : []
-  })
+    if (!track) continue
+    let byTrack = hydratedItems.get(entry)
+    if (!byTrack) {
+      byTrack = new WeakMap()
+      hydratedItems.set(entry, byTrack)
+    }
+    let item = byTrack.get(track)
+    if (!item) {
+      item = { entry, track }
+      byTrack.set(track, item)
+    }
+    result.push(item)
+  }
+  return result
+}
+
+function useHydratedQueue(store: TrackStore, entries: readonly QueueEntry[], summariesVersion: number): QueueItem[] {
+  return useMemo(() => {
+    void summariesVersion
+    return hydrate(store, entries)
+  }, [store, entries, summariesVersion])
 }
 
 /** What the session needs of a track. The server looks up the rest and drops what cannot play. */
@@ -202,7 +229,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe.forEach(undo => undo())
   }, [client, engine])
   const audible = useSyncExternalStore(subscribeAudible, () => listening.audible())
-  const [, summariesArrived] = useReducer((count: number) => count + 1, 0)
+  const [summariesVersion, summariesArrived] = useReducer((count: number) => count + 1, 0)
 
   useEffect(() => {
     client.start()
@@ -295,6 +322,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     hasLyrics: track?.hasLyrics, answer: lyrics.data, kept: local?.lyrics, offline, failed: Boolean(lyrics.error) && !lyrics.isFetching,
   })
 
+  const behind = useMemo(() => queueBehind(queue.history, queue.playedInCycle), [queue.history, queue.playedInCycle])
+  const manual = useHydratedQueue(store, queue.manual, summariesVersion)
+  const nextQueue = useHydratedQueue(store, queue.queue, summariesVersion)
+  const history = useHydratedQueue(store, behind.history, summariesVersion)
+  const previous = useHydratedQueue(store, behind.previous, summariesVersion)
+  const autoplayQueue = useHydratedQueue(store, queue.autoplayQueue, summariesVersion)
+  const retryQueueSummaries = useEventCallback(() => {
+    const lists = [
+      [queue.manual, manual], [queue.queue, nextQueue], [behind.history, history],
+      [behind.previous, previous], [queue.autoplayQueue, autoplayQueue],
+    ] as const
+    for (const [entries, items] of lists) {
+      if (entries.length === items.length) continue
+      // `get` retries failed requests and skips cached, in-flight and confirmed missing entries.
+      for (const entry of entries) store.get(entry.trackId, entry.albumId)
+    }
+  })
+
   const controls = useMemo<PlayerControls>(() => {
     const dispatch = (command: SessionCommand) => {
       const id = client.dispatch(command)
@@ -333,6 +378,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       return true
     }
     const self: PlayerControls = {
+      retryQueueSummaries,
       togglePlay: () => {
         // The player shows Play while the browser holds the audio back, so pressing it plays.
         if (engine.isBlocked()) return engine.unlock()
@@ -516,7 +562,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, queryClient])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, queryClient, retryQueueSummaries])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket!)
@@ -526,32 +572,37 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   useDocumentTitle(track ?? null, session.playing && audible !== 'blocked')
 
-  // Rebuilt on every render: summaries arriving re-render this provider, and nothing else does much.
   const thisDeviceId = tab.device.id
-  const behind = queueBehind(queue.history, queue.playedInCycle)
-  const state: PlayerState = {
-    current: current && track ? { entry: current, track } : null,
-    playing: session.playing && audible !== 'blocked',
-    waiting: audible === 'waiting',
-    blocked: audible === 'blocked',
-    volume: session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1,
+  const currentItem = useMemo(() => (current && track ? { entry: current, track } : null), [current, track])
+  const devices = useMemo(() => [...snapshot.devices], [snapshot.devices])
+  const retryLyrics = useEventCallback(() => void lyrics.refetch())
+  const playing = session.playing && audible !== 'blocked'
+  const waiting = audible === 'waiting'
+  const blocked = audible === 'blocked'
+  const volume = session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
+  const state = useMemo<PlayerState>(() => ({
+    current: currentItem,
+    playing,
+    waiting,
+    blocked,
+    volume,
     volumes: session.volumes,
     shuffle: session.shuffle,
     repeat: session.repeat,
     autoplay: session.autoplay,
     context: session.context,
-    manual: hydrate(store, queue.manual),
-    queue: hydrate(store, queue.queue),
-    history: hydrate(store, behind.history),
-    previous: hydrate(store, behind.previous),
-    autoplayQueue: hydrate(store, queue.autoplayQueue),
-    devices: [...snapshot.devices],
+    manual,
+    queue: nextQueue,
+    history,
+    previous,
+    autoplayQueue,
+    devices,
     thisDeviceId,
     activeDeviceId: session.activeDeviceId,
     away: snapshot.away,
     lyrics: shownLyrics.lyrics,
     lyricsStatus: shownLyrics.status,
-    retryLyrics: () => void lyrics.refetch(),
+    retryLyrics,
     detached: snapshot.detached,
     canDetach: snapshot.canDetach,
     status: statusLine,
@@ -565,12 +616,20 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     jam: session.jam,
     canJam: snapshot.canJam,
     jamInvite,
-  }
+  }), [
+    currentItem, playing, waiting, blocked, volume, session.volumes, session.shuffle, session.repeat,
+    session.autoplay, session.context, manual, nextQueue, history, previous, autoplayQueue, devices,
+    thisDeviceId, session.activeDeviceId, snapshot.away, shownLyrics.lyrics, shownLyrics.status,
+    retryLyrics, snapshot.detached, snapshot.canDetach, statusLine, snapshot.outage, snapshot.signal,
+    session.rate, snapshot.canSetRate, session.sleepTimer, snapshot.canSetSleepTimer, serverNow,
+    session.jam, snapshot.canJam, jamInvite,
+  ])
+  const playerValue = useMemo(() => ({ state, controls }), [state, controls])
   const nowPlaying = useNowPlayingStore(state)
 
   return (
     <PlayerControlsContext value={controls}>
-      <PlayerContext value={{ state, controls }}>
+      <PlayerContext value={playerValue}>
         <NowPlayingContext value={nowPlaying}>
           <JamContext value={session.jam}>
             <PositionContext value={clock}>{children}</PositionContext>

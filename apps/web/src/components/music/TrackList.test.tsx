@@ -1,8 +1,8 @@
 import type { PlaybackContext, TrackSummary } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { useState, type ReactNode } from 'react'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import type { Viewer } from '@/lib/catalog'
 import { OnDemandContext } from '@/player/on-demand-context'
@@ -80,6 +80,50 @@ describe('TrackRow', () => {
     expect(row.textContent).toContain(`${base.artistCredit} feat. ${guest.name}`)
     expect(within(row).getByRole('link', { name: guest.name })).toHaveAttribute('href', `/artist/${guest.id}`)
     expect(within(row).getByRole('link', { name: base.artistCredit })).toBeInTheDocument()
+  })
+
+  it('returns shortened artist and album links to the tab order after re-observing the row', () => {
+    let measure!: (entries: ResizeObserverEntry[]) => void
+    class LinkObserver extends ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        super(callback)
+        measure = entries => callback(entries, this)
+      }
+    }
+    vi.stubGlobal('ResizeObserver', LinkObserver)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const song = track('soft-signal')
+    function Song() {
+      const [short, setShort] = useState(false)
+      const artist = short ? 'Mira' : song.artistCredit
+      const title = short ? 'Blue' : song.album!.title
+      const current = { ...song, artistCredit: artist, artists: [{ ...song.artists[0]!, name: artist }], album: { ...song.album!, title } }
+      return (
+        <>
+          <button type="button" onClick={() => setShort(true)}>Shorten metadata</button>
+          <ul><TrackRow track={current} variant="playlist" index={0} onPlay={() => {}} /></ul>
+        </>
+      )
+    }
+    renderWithApp(<Song />)
+    const links = [screen.getByRole('link', { name: song.artistCredit }), screen.getByRole('link', { name: song.album!.title })]
+    const lines = links.map(link => link.parentElement!)
+    let clipped = true
+    lines.forEach((line, index) => {
+      Object.defineProperties(line, { clientWidth: { value: 50 }, scrollWidth: { get: () => clipped ? 100 : 50 } })
+      line.getBoundingClientRect = () => new DOMRect(0, 0, 50, 10)
+      links[index]!.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10)
+    })
+    const resize = () => measure(lines.map(target => ({ target, contentRect: target.getBoundingClientRect(), borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [] })))
+    resize()
+    for (const link of links) expect(link).toHaveAttribute('tabindex', '-1')
+
+    clipped = false
+    fireEvent.click(screen.getByRole('button', { name: 'Shorten metadata' }))
+    resize()
+    expect(screen.getByRole('link', { name: 'Mira' })).toBe(links[0])
+    expect(screen.getByRole('link', { name: 'Blue' })).toBe(links[1])
+    for (const link of links) expect(link).not.toHaveAttribute('tabindex')
   })
 
   it('lets a pointer reach the play button through the number it covers', () => {

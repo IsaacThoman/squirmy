@@ -15,7 +15,7 @@ import { useAppearance } from '@/lib/appearance'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
-import { hostControls, playingElsewhere, usePlayer, type Player } from '@/player/player-context'
+import { hostControls, PlaybackVisibilityContext, playingElsewhere, usePlayer, type Player } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
 import { AmbientArtwork } from './AmbientArtwork'
@@ -89,7 +89,11 @@ function NowPlayingStage({ player, pane, artwork, onClose }: { player: Player; p
           {visited.has('lyrics') && <LyricsPane lyrics={player.state.lyrics} onSeek={player.controls.seek} visible={pane === 'lyrics'} />}
         </div>
         <div data-now-playing-scroll id="now-playing-queue" inert={pane !== 'queue'} aria-hidden={pane !== 'queue'} className="now-playing-pane now-playing-queue flex flex-col overflow-hidden">
-          {visited.has('queue') && <QueueContent player={player} modes={false} shown={pane === 'queue'} onNavigate={onClose} className="h-full" />}
+          {visited.has('queue') && (
+            <PlaybackVisibilityContext value={pane === 'queue'}>
+              <QueueContent player={player} modes={false} shown={pane === 'queue'} onNavigate={onClose} className="h-full" />
+            </PlaybackVisibilityContext>
+          )}
         </div>
       </div>
     </div>

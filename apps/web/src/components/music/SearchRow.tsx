@@ -15,7 +15,7 @@ export function SearchItemArt({ item, dimmed, className }: { item: SearchItem; d
         : <Monogram name={item.artist.name} className={cn(className, 'shrink-0 text-sm', dimmed && 'opacity-55')} />
     case 'album': return <Cover artwork={item.album.artwork} dimmed={dimmed} size={96} className={cn(className, 'rounded-cover-sm')} />
     case 'track': return <Cover artwork={item.track.album?.artwork ?? null} dimmed={dimmed} size={96} className={cn(className, 'rounded-cover-sm')} />
-    case 'playlist': return <PlaylistCover artworks={item.playlist.artworks} className={cn(className, 'rounded-cover-sm')} />
+    case 'playlist': return <PlaylistCover artworks={item.playlist.artworks} size={96} className={cn(className, 'rounded-cover-sm')} />
   }
 }
 
