@@ -1,4 +1,4 @@
-import { copyFile, chmod, chown, rename, stat } from 'node:fs/promises'
+import { copyFile, chmod, chown, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import path from 'node:path'
 import { editableCreditRoles, type AlbumTagPatch, type TrackTagPatch } from '@squirmy/contracts'
@@ -14,7 +14,7 @@ import {
 } from '../../database/schema.js'
 import { audioHash } from '../../lib/ffmpeg.js'
 import { normalizeTags, rawTags, splitGenres } from '../library/tags.js'
-import { fsyncPath, removeIfExists } from './files.js'
+import { fsyncPath, removeIfExists, renameWithRetry } from './files.js'
 
 /**
  * Writing catalog tags into files.
@@ -201,12 +201,15 @@ async function writeVerified(
   if (mismatched.length > 0) throw new TagCheckError(`Tags did not read back correctly: ${mismatched.join(', ')}`)
   if (await audioHash(options.temp) !== originalHash) throw new TagCheckError('Writing tags would have changed the audio')
 
-  await chmod(options.temp, before.mode & 0o7777)
-  await chown(options.temp, before.uid, before.gid).catch(() => {})
+  // POSIX permission bits and ownership do not map cleanly onto NTFS.
+  if (process.platform !== 'win32') {
+    await chmod(options.temp, before.mode & 0o7777)
+    await chown(options.temp, before.uid, before.gid).catch(() => {})
+  }
   await fsyncPath(options.temp)
   const now = await stat(file)
   if (now.ino !== before.ino || now.dev !== before.dev || now.size !== before.size || now.mtimeMs !== before.mtimeMs) throw new TagCheckError('The file changed while its tags were being written')
-  await rename(options.temp, file)
+  await renameWithRetry(options.temp, file)
   await fsyncPath(path.dirname(file))
   const after = await stat(file)
   return { written: true, size: after.size, mtime: after.mtime }

@@ -20,6 +20,23 @@ const Env = z.object({
   SQUIRMY_WEB_DIST: z.string().optional(),
   /** Publish the direct HTTP port to Apple TVs on the local network via Bonjour. */
   SQUIRMY_LAN_DISCOVERY: z.enum(['true', 'false', '1', '0', '']).optional().transform(value => value === 'true' || value === '1'),
+  /** Set by a desktop supervisor that owns stdin; EOF or a `shutdown` line stops the server cleanly. */
+  SQUIRMY_SUPERVISED: z.enum(['true', 'false', '1', '0', '']).optional().transform(value => value === 'true' || value === '1'),
+  /** Loopback control API URL of the desktop tray supervisor, when running under `squirmy-tray`. */
+  SQUIRMY_SUPERVISOR_URL: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().url().refine((raw) => {
+      const parsed = new URL(raw)
+      return parsed.protocol === 'http:' && (
+        parsed.hostname === '127.0.0.1'
+        || parsed.hostname === 'localhost'
+        || parsed.hostname === '[::1]'
+        || parsed.hostname === '::1'
+      )
+    }, 'SQUIRMY_SUPERVISOR_URL must be a loopback http:// URL').optional(),
+  ),
+  /** Per-launch control token paired with SQUIRMY_SUPERVISOR_URL. */
+  SQUIRMY_SUPERVISOR_TOKEN: z.preprocess((value) => (value === '' ? undefined : value), z.string().min(1).optional()),
   /** Comma separated paths added as read-only library roots at start, unless a root already has the path. */
   SQUIRMY_LIBRARY_PATHS: z.string().optional(),
   /** Comma separated paths added as managed library roots (organized by the server) at start, unless a root already has the path. */

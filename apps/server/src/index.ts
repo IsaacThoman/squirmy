@@ -4,6 +4,7 @@ import { getConfig } from './config.js'
 import { closeDb } from './database/client.js'
 import { runMigrations } from './database/migrate.js'
 import { jobs, startJobs, stopJobs } from './jobs/index.js'
+import { watchSupervisor } from './lib/supervisor.js'
 import { getVersion } from './lib/version.js'
 import { modules } from './modules/index.js'
 import { startRealtime } from './realtime/index.js'
@@ -45,6 +46,9 @@ async function shutdown(signal: string, code = 0) {
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'))
 process.on('SIGINT', () => void shutdown('SIGINT'))
+if (config.SQUIRMY_SUPERVISED) {
+  watchSupervisor(process.stdin, () => void shutdown('supervisor'))
+}
 
 try {
   undo.push(closeDb)

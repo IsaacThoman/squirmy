@@ -176,6 +176,17 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] The watchOS app itself: browsing, Now Playing, Connect, standalone playback and downloads
 - [ ] First TestFlight build with the watch app
 
+## 12. Desktop tray apps and optional relay
+
+Designed in [tray-and-relay.md](./tray-and-relay.md); operator guides in [desktop.md](./server/desktop.md) and [relay.md](./server/relay.md).
+
+- [x] Native desktop tray controller (`apps/tray`) for macOS, Windows and Linux, with `--headless` mode and `systemd --user` support
+- [x] Self-contained runtime bundler (`scripts/bundle-runtime`) packaging Node 24, PostgreSQL 17 (`pg_trgm`), FFmpeg/FFprobe, `fpcalc`, server and web app
+- [x] Cross-platform process supervision (Win32 Job Objects, Unix process groups, `SQUIRMY_SUPERVISED=1` stdin shutdown, crash backoff, sleep inhibition and wake reconnect)
+- [x] Loopback-only authenticated control panel with first-run onboarding, LAN/QR Connect view, Backup & Restore, live Logs & Diagnostics, Start at Login and external `DATABASE_URL` override
+- [x] Signed runtime updates (`manifest-envelope.json`, Ed25519 + SHA-256 verification) with automatic rollback on `/ready` failure, and native installers (`.dmg`, Inno Setup `.exe`/`.zip`, `.deb`, `.rpm`, `.AppImage`, `.tar.gz`)
+- [x] Optional remote access relay (`apps/relay`, `packages/relay-go`): Ed25519-authenticated WebSocket + `yamux` tunnels, unbuffered streaming and WebSocket passthrough, `token`/`allowlist`/`open` modes, admin API, `squirmy-relay connect` Docker sidecar and multi-arch container image
+
 ## Deferred
 
 - Purchasing through acquisition providers (priced offers, caps, budgets)

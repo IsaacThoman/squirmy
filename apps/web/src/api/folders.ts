@@ -1,5 +1,6 @@
 import { queryKeys } from '@squirmy/contracts'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { useSetupStatus } from '@/auth/session'
 import { useApi } from './services'
 
 /** The server's error codes for a library folder path; forms show them on the folder field. */
@@ -21,4 +22,32 @@ export function useFolderListing(path: string | undefined, enabled = true) {
     enabled,
     retry: false,
   })
+}
+
+/**
+ * Offers a native OS folder picker when running locally against a supervised desktop server.
+ * Resolves to `{ onPickNative, pickingNative }` ready to spread onto `FolderPicker`.
+ */
+export function useNativeFolderPicker(onBrowse: (path: string) => void) {
+  const api = useApi()
+  const supervised = useSetupStatus().data?.supervised ?? false
+  const hostStatus = useQuery({
+    queryKey: [...queryKeys.admin(), 'host', 'status'],
+    queryFn: () => api.admin.hostStatus(),
+    enabled: supervised,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const pick = useMutation({
+    mutationFn: () => api.admin.hostPickFolder({ title: 'Choose music folder' }),
+    meta: { inline: true },
+  })
+  const canPickNative = supervised && Boolean(hostStatus.data?.isLocalClient)
+  const onPickNative = canPickNative
+    ? async () => {
+        const result = await pick.mutateAsync()
+        if (!result.cancelled && result.path) onBrowse(result.path)
+      }
+    : undefined
+  return { onPickNative, pickingNative: pick.isPending }
 }

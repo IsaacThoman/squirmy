@@ -209,6 +209,22 @@ import {
   type TrackVersionsQuery,
   type VersionPickRequest,
   type VersionPickType,
+  ConnectInfo,
+  HostBackupEntry,
+  HostBackupList,
+  HostConfig,
+  HostLogList,
+  type HostLogsQuery,
+  type HostOpenFolderRequest,
+  type HostPickFolderRequest,
+  HostPickFolderResponse,
+  type HostRelayRegisterRequest,
+  HostRelayRegisterResponse,
+  type HostRelayToggleRequest,
+  HostStatus,
+  HostUpdateCheckResult,
+  type HostUpdateInstallRequest,
+  type UpdateHostConfigRequest,
 } from '@squirmy/contracts'
 import { z } from 'zod'
 
@@ -284,6 +300,13 @@ export type UploadFile = {
   name: string
   /** Its path inside the import, such as a dropped folder's `webkitRelativePath`. */
   relativePath?: string
+}
+
+/** Browser `File` or `Blob` shape; client-core builds without DOM types. */
+export type BlobLike = {
+  readonly size: number
+  readonly type: string
+  readonly name?: string
 }
 
 export type UploadOptions = {
@@ -506,6 +529,25 @@ export function createApiClient(options: ApiClientOptions) {
       directories: (query: DirectoryQuery = {}) => get('/admin/fs', DirectoryListing, query),
       /** How much the provider cache holds against its limit. */
       acquisitionUsage: () => get('/admin/acquisition/usage', AcquisitionUsage),
+      /** Reachable connection URLs, QR codes, Bonjour and relay state. */
+      connect: () => get('/admin/connect', ConnectInfo),
+      hostStatus: () => get('/admin/host/status', HostStatus),
+      hostConfig: () => get('/admin/host/config', HostConfig),
+      updateHostConfig: (body: UpdateHostConfigRequest) => send('PATCH', '/admin/host/config', HostConfig, body),
+      restartHost: () => send('POST', '/admin/host/restart', Ok),
+      hostRelayRegister: (body: HostRelayRegisterRequest) => send('POST', '/admin/host/relay/register', HostRelayRegisterResponse, body),
+      hostRelayToggle: (body: HostRelayToggleRequest) => send('POST', '/admin/host/relay/toggle', HostStatus, body),
+      hostRelayReconnect: () => send('POST', '/admin/host/relay/reconnect', Ok),
+      hostRelayRotateKey: () => send('POST', '/admin/host/relay/rotate-key', HostStatus),
+      hostBackups: () => get('/admin/host/backups', HostBackupList),
+      hostCreateBackup: () => send('POST', '/admin/host/backups', HostBackupEntry),
+      hostRestoreBackup: (file: UploadFile | BlobLike, options?: UploadOptions) =>
+        upload('/admin/host/restore', [toUploadFile(file, 'backup.tar.gz')], Ok, options),
+      hostCheckUpdates: () => send('POST', '/admin/host/updates/check', HostUpdateCheckResult),
+      hostInstallUpdate: (body: HostUpdateInstallRequest = {}) => send('POST', '/admin/host/updates/install', Ok, body),
+      hostLogs: (query: Partial<HostLogsQuery> = {}) => get('/admin/host/logs', HostLogList, query),
+      hostPickFolder: (body: HostPickFolderRequest = {}) => send('POST', '/admin/host/pick-folder', HostPickFolderResponse, body),
+      hostOpenFolder: (body: HostOpenFolderRequest) => send('POST', '/admin/host/open-folder', Ok, body),
     },
     sync: {
       snapshot: (query: SyncSnapshotQuery = {}, options?: CallOptions) => get('/sync/snapshot', SyncSnapshotFrame, SyncSnapshotQuery.parse(query), options),
@@ -820,6 +862,26 @@ export function artworkUrl(baseUrl: string, artwork: Artwork | null | undefined,
 export function streamUrl(baseUrl: string, descriptor: Pick<PlaybackDescriptor, 'url'>): string {
   if (/^[a-z][a-z0-9+.-]*:/i.test(descriptor.url)) return descriptor.url
   return `${trimSlash(baseUrl)}${descriptor.url.startsWith('/') ? '' : '/'}${descriptor.url}`
+}
+
+/** Browser download URL for a saved desktop supervisor backup archive. */
+export function hostBackupDownloadUrl(baseUrl: string, name: string): string {
+  return `${trimSlash(baseUrl)}${API_PREFIX}/admin/host/backups/${encodeURIComponent(name)}`
+}
+
+/** Browser download URL for a desktop supervisor diagnostics bundle. */
+export function hostDiagnosticsUrl(baseUrl: string): string {
+  return `${trimSlash(baseUrl)}${API_PREFIX}/admin/host/diagnostics`
+}
+
+function toUploadFile(file: UploadFile | BlobLike, fallbackName: string): UploadFile {
+  if (file && typeof file === 'object' && 'data' in file && 'name' in file && typeof file.name === 'string') {
+    return file
+  }
+  const name = file && typeof file === 'object' && 'name' in file && typeof file.name === 'string' && file.name
+    ? file.name
+    : fallbackName
+  return { data: file, name }
 }
 
 function trimSlash(url: string): string {

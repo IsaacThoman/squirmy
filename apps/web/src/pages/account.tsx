@@ -4,7 +4,7 @@ import { notifyManager, useMutation, useQuery, useQueryClient } from '@tanstack/
 import { useState } from 'react'
 import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { errorMessage } from '@/api/errors'
-import { useFolderListing } from '@/api/folders'
+import { useFolderListing, useNativeFolderPicker } from '@/api/folders'
 import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
 import { safeNext, setSetupDone, setSignedInUser, useCurrentUser, useMe, useSetupStatus, useSignInNotice } from '@/auth/session'
@@ -159,6 +159,7 @@ function SetupLibrary() {
   const [path, setPath] = useState<string>()
   const [alreadyAdded, setAlreadyAdded] = useState<string | null>(null)
   const listing = useFolderListing(path)
+  const nativePicker = useNativeFolderPicker(setPath)
   const roots = useQuery({
     queryKey: queryKeys.adminRoots(),
     queryFn: () => api.library.roots(),
@@ -193,6 +194,8 @@ function SetupLibrary() {
       listing={listing.data}
       listingError={listing.isError ? errorMessage(listing.error) : undefined}
       onBrowse={setPath}
+      onPickNative={nativePicker.onPickNative}
+      pickingNative={nativePicker.pickingNative}
       onAddFolder={addFolder}
       onMakeManaged={(id, patch) => update.mutateAsync({ id, patch })}
       onContinue={() => done(paths.length ? { paths } : null)}

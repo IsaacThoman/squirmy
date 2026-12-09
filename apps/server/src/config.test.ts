@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { getConfig, resetConfig } from './config.js'
 
 describe('config', () => {
-  const saved = { DATABASE_URL: process.env.DATABASE_URL, PUBLIC_URL: process.env.PUBLIC_URL }
+  const saved = {
+    DATABASE_URL: process.env.DATABASE_URL,
+    PUBLIC_URL: process.env.PUBLIC_URL,
+    SQUIRMY_SUPERVISED: process.env.SQUIRMY_SUPERVISED,
+  }
   afterEach(() => {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]
@@ -31,6 +35,29 @@ describe('config', () => {
     resetConfig()
     expect(getConfig().PUBLIC_URL).toBe('https://music.example.com')
     process.env.PUBLIC_URL = 'music.example.com'
+    resetConfig()
+    expect(() => getConfig()).toThrow()
+  })
+
+  it('parses SQUIRMY_SUPERVISED as a boolean flag', () => {
+    process.env.DATABASE_URL = 'postgres://localhost/squirmy'
+    delete process.env.SQUIRMY_SUPERVISED
+    resetConfig()
+    expect(getConfig().SQUIRMY_SUPERVISED).toBe(false)
+
+    for (const value of ['', 'false', '0']) {
+      process.env.SQUIRMY_SUPERVISED = value
+      resetConfig()
+      expect(getConfig().SQUIRMY_SUPERVISED).toBe(false)
+    }
+
+    for (const value of ['true', '1']) {
+      process.env.SQUIRMY_SUPERVISED = value
+      resetConfig()
+      expect(getConfig().SQUIRMY_SUPERVISED).toBe(true)
+    }
+
+    process.env.SQUIRMY_SUPERVISED = 'yes'
     resetConfig()
     expect(() => getConfig()).toThrow()
   })

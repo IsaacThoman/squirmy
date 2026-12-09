@@ -326,13 +326,15 @@ type SetupLibraryProps = {
   listing: DirectoryListing | undefined
   listingError: string | undefined
   onBrowse: (path: string) => void
+  onPickNative?: () => Promise<void> | void
+  pickingNative?: boolean
   onAddFolder: (folder: CreateLibraryRootRequest) => Promise<unknown>
   onMakeManaged: (rootId: string, patch: UpdateLibraryRootRequest) => Promise<unknown>
   onContinue: () => void
 }
 
 /** Step two: the folders the server already scans, and another one picked by browsing the server. */
-export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
+export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onPickNative, pickingNative, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
   const [adding, setAdding] = useState(false)
   const [managing, setManaging] = useState<LibraryRoot | null>(null)
   const hasRoots = !!roots?.length
@@ -361,7 +363,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
             {roots.map(root => <SetupFolder key={root.id} root={root} alreadyAdded={root.id === alreadyAdded} onMakeManaged={() => setManaging(root)} />)}
           </ul>
           {adding
-            ? <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onAddFolder={onAddFolder} onCancel={() => setAdding(false)} onAdded={() => setAdding(false)} />
+            ? <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} onAddFolder={onAddFolder} onCancel={() => setAdding(false)} onAdded={() => setAdding(false)} />
             : (
               <div className="flex flex-col-reverse gap-2 sm:flex-row">
                 <Button variant="outline" onClick={() => setAdding(true)}><FolderPlus />Add another</Button>
@@ -370,7 +372,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
             )}
         </div>
       )}
-      {roots?.length === 0 && <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onAddFolder={onAddFolder} onCancel={onContinue} />}
+      {roots?.length === 0 && <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} onAddFolder={onAddFolder} onCancel={onContinue} />}
       <Dialog open={!!managing} onOpenChange={open => { if (!open) setManaging(null) }}>
         {managing && <MakeManaged root={managing} onMakeManaged={onMakeManaged} onDone={() => setManaging(null)} />}
       </Dialog>
@@ -407,13 +409,13 @@ function MakeManaged({ root, onMakeManaged, onDone }: { root: LibraryRoot; onMak
   return <ManagedConfirmation name={root.name} errors={form.errors} pending={form.pending} onConfirm={() => void confirm()} />
 }
 
-type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError' | 'onBrowse' | 'onAddFolder'> & {
+type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError' | 'onBrowse' | 'onPickNative' | 'pickingNative' | 'onAddFolder'> & {
   /** "Skip for now" when the server has no folder yet, else back to the list. */
   onCancel: () => void
   onAdded?: () => void
 }
 
-function AddFolderForm({ path, listing, listingError, onBrowse, onAddFolder, onCancel, onAdded }: AddFolderProps) {
+function AddFolderForm({ path, listing, listingError, onBrowse, onPickNative, pickingNative, onAddFolder, onCancel, onAdded }: AddFolderProps) {
   const [name, setName] = useState('Music')
   const [managed, setManaged] = useState(false)
   const form = useFormSubmit(CreateLibraryRootRequest, onAddFolder, rootPathErrors)
@@ -428,7 +430,7 @@ function AddFolderForm({ path, listing, listingError, onBrowse, onAddFolder, onC
       </Field>
       <div className="flex flex-col gap-2">
         <span className="text-sm font-medium leading-none">Folder</span>
-        <FolderPicker path={path} listing={listing} error={listingError ?? form.errors.path} onBrowse={next => { form.reset(); onBrowse(next) }} />
+        <FolderPicker path={path} listing={listing} error={listingError ?? form.errors.path} onBrowse={next => { form.reset(); onBrowse(next) }} onPickNative={onPickNative} pickingNative={pickingNative} />
       </div>
       <ManagedSwitch checked={managed} onChange={setManaged} />
       <FormError message={form.errors.form} />
