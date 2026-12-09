@@ -21,8 +21,15 @@ type File = typeof mediaFiles.$inferSelect
 type Album = typeof albums.$inferSelect
 type Release = typeof releases.$inferSelect
 type ReleaseTrack = typeof releaseTracks.$inferSelect
+type ReleaseTrackValues = Pick<ReleaseTrack, 'recordingId' | 'title' | 'artistCredit' | 'durationMs' | 'mbid'>
+type NewRecording = typeof recordings.$inferInsert & { id: string; mbid: string | null }
 type LinkColumn = typeof mediaFiles.albumId | typeof mediaFiles.releaseId | typeof mediaFiles.recordingId
 type Links = { recordingId: string | null; releaseTrackId: string | null; releaseId: string | null; albumId: string | null }
+
+// Keep multi-row writes well below the postgres.js bind parameter limit.
+function* batches<T>(rows: readonly T[], size = 1_000) {
+  for (let start = 0; start < rows.length; start += size) yield rows.slice(start, start + size)
+}
 
 /**
  * Builds or refreshes the catalog rows of one album group from its files' tags and links
@@ -100,12 +107,22 @@ async function attachFileExtras(rootPath: string, albumId: string, files: File[]
     await artistImageFromFolder(album.primaryArtistId, path.join(rootPath, path.posix.dirname(albumDir)))
   }
 
-  await Promise.all(files.map(async (file) => {
-    const recordingId = recordingIds.get(file.id)
-    if (!recordingId) return
-    const found = await readFileLyrics(path.join(rootPath, file.relPath), Boolean(file.tags.hasLyrics))
-    if (found) await storeLyrics(recordingId, found)
-  }))
+  // Each file can open three sidecars at once. Read a few files at a time and
+  // choose the last copy with lyrics in path order, regardless of read timing.
+  const lyricsBatchSize = 6
+  const winners = new Map<string, NonNullable<Awaited<ReturnType<typeof readFileLyrics>>>>()
+  for (const batch of batches(files, lyricsBatchSize)) {
+    const results = await Promise.all(batch.map(async (file) => {
+      const recordingId = recordingIds.get(file.id)
+      if (!recordingId) return null
+      const found = await readFileLyrics(path.join(rootPath, file.relPath), Boolean(file.tags.hasLyrics))
+      return found ? { recordingId, found } : null
+    }))
+    for (const result of results) if (result) winners.set(result.recordingId, result.found)
+  }
+  for (const batch of batches([...winners], lyricsBatchSize)) {
+    await Promise.all(batch.map(([recordingId, found]) => storeLyrics(recordingId, found)))
+  }
 }
 
 /** Most frequent non-null value. */
@@ -394,8 +411,8 @@ class GroupWriter {
       }
       links.push({ fileId, workId, movementName: tags.movementName, movementNumber: tags.movementNumber, movementTotal: tags.movementTotal })
     }
-    if (credits.length > 0) await tx.insert(recordingCredits).values(credits).onConflictDoNothing()
-    if (links.length > 0) await tx.insert(recordingWorks).values(links).onConflictDoNothing()
+    for (const batch of batches(credits)) await tx.insert(recordingCredits).values(batch).onConflictDoNothing()
+    for (const batch of batches(links)) await tx.insert(recordingWorks).values(batch).onConflictDoNothing()
     if (formerWorks.length > 0) {
       await tx.delete(works).where(and(inArray(works.id, formerWorks.map((work) => work.id)), sql`not exists (select 1 from recording_works rw where rw.work_id = works.id)`))
     }
@@ -415,6 +432,33 @@ class GroupWriter {
     }
   }
 
+  /** Resolves IDs lost to a concurrent MBID insert without changing the winner's credits. */
+  private async insertRecordings(rows: readonly NewRecording[]): Promise<Map<string, string>> {
+    const { tx } = this
+    const replacements = new Map<string, string>()
+    for (const batch of batches(rows)) {
+      if (batch.every((row) => row.mbid === null)) {
+        await tx.insert(recordings).values(batch)
+        continue
+      }
+      const inserted = await tx.insert(recordings).values(batch).onConflictDoNothing({ target: recordings.mbid })
+        .returning({ id: recordings.id })
+      if (inserted.length === batch.length) continue
+      const insertedIds = new Set(inserted.map((row) => row.id))
+      const conflicts = batch.filter((row) => !insertedIds.has(row.id))
+      // A separate statement sees the row that won the conflict after it commits.
+      const found = await tx.select({ id: recordings.id, mbid: recordings.mbid }).from(recordings)
+        .where(inArray(recordings.mbid, conflicts.map((row) => row.mbid!))).for('key share')
+      const ids = new Map(found.map((row) => [row.mbid, row.id]))
+      for (const row of conflicts) {
+        const id = ids.get(row.mbid)
+        if (!id) throw new Error(`Recording with MusicBrainz ID ${row.mbid} disappeared during ingest`)
+        replacements.set(row.id, id)
+      }
+    }
+    return replacements
+  }
+
   /** Creates a recording, or rewrites a local one, with its credits. */
   private async writeRecording(track: TrackPlan, existingId?: string): Promise<string> {
     const credits = await this.credits(track.credits)
@@ -425,28 +469,33 @@ class GroupWriter {
       const former = await this.tx.delete(recordingArtists).where(eq(recordingArtists.recordingId, id)).returning({ artistId: recordingArtists.artistId })
       this.formerArtists.push(...former.map((row) => row.artistId))
     } else {
-      await this.tx.insert(recordings).values({ id, mbid: track.mbRecordingId, ...values })
+      const replacement = (await this.insertRecordings([{ id, mbid: track.mbRecordingId ?? null, ...values }])).get(id)
+      if (replacement) {
+        this.formerArtists.push(...credits.map((credit) => credit.artistId))
+        return replacement
+      }
     }
     await this.tx.insert(recordingArtists).values(credits.map((credit) => ({ recordingId: id, ...credit })))
     return id
   }
 
   private async linkMany(rows: readonly { fileId: string; links: Links }[]) {
-    if (rows.length === 0) return
-    const payload = rows.map(({ fileId, links }) => ({ fileId, ...links }))
-    await this.tx.execute(sql`
-      update media_files f set
-        recording_id = v."recordingId",
-        release_track_id = v."releaseTrackId",
-        release_id = v."releaseId",
-        album_id = v."albumId",
-        match_status = case when f.match_source is null then 'pending' else f.match_status end,
-        match_source = case when f.match_source is null then 'tags' else f.match_source end,
-        updated_at = now()
-      from jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) as v(
-        "fileId" uuid, "recordingId" uuid, "releaseTrackId" uuid, "releaseId" uuid, "albumId" uuid
-      )
-      where f.id = v."fileId"`)
+    for (const batch of batches(rows)) {
+      const payload = batch.map(({ fileId, links }) => ({ fileId, ...links }))
+      await this.tx.execute(sql`
+        update media_files f set
+          recording_id = v."recordingId",
+          release_track_id = v."releaseTrackId",
+          release_id = v."releaseId",
+          album_id = v."albumId",
+          match_status = case when f.match_source is null then 'pending' else f.match_status end,
+          match_source = case when f.match_source is null then 'tags' else f.match_source end,
+          updated_at = clock_timestamp()
+        from jsonb_to_recordset(${JSON.stringify(payload)}::jsonb) as v(
+          "fileId" uuid, "recordingId" uuid, "releaseTrackId" uuid, "releaseId" uuid, "albumId" uuid
+        )
+        where f.id = v."fileId"`)
+    }
   }
 
   /** The normal path: rows built from the tags. */
@@ -473,10 +522,10 @@ class GroupWriter {
 
     const assigned = new Map<string, string>()
     const used = new Set<string>()
-    const newRecordings: (typeof recordings.$inferInsert)[] = []
+    const newRecordings: NewRecording[] = []
     const newRecordingArtists: (typeof recordingArtists.$inferInsert)[] = []
-    const newReleaseTracks: (typeof releaseTracks.$inferInsert)[] = []
-    const updatedReleaseTracks: { id: string; recordingId: string; title: string; artistCredit: string; durationMs: number | null; mbid: string | null }[] = []
+    const newReleaseTracks = new Map<string, ReleaseTrack>()
+    const finalReleaseTracks = new Map<string, ReleaseTrackValues>()
     const fileLinks: { fileId: string; links: Links }[] = []
 
     for (const track of plan.tracks) {
@@ -486,27 +535,22 @@ class GroupWriter {
       let recordingId = assigned.get(key)
       if (!recordingId) {
         if (!managed && existing) recordingId = existing.recordingId
-        else if (track.mbRecordingId) {
-          recordingId = byMbid.get(track.mbRecordingId)
-          if (!recordingId) {
-            const resolvedCredits = await this.credits(track.credits)
-            recordingId = newId()
-            byMbid.set(track.mbRecordingId, recordingId)
-            newRecordings.push({ id: recordingId, mbid: track.mbRecordingId, ...this.recordingValues(track, resolvedCredits[0]!.artistId) })
-            newRecordingArtists.push(...resolvedCredits.map((credit) => ({ recordingId: recordingId!, ...credit })))
-          }
-        } else if (existing && matchKey(existing.title) === matchKey(track.title) && !used.has(existing.recordingId)) {
+        else if (track.mbRecordingId) recordingId = byMbid.get(track.mbRecordingId)
+        else if (existing && matchKey(existing.title) === matchKey(track.title) && !used.has(existing.recordingId)) {
           recordingId = existing.recordingId
         }
         if (!recordingId) {
-          const own = file.recordingId && local.has(file.recordingId) && !shared.has(file.recordingId) && !used.has(file.recordingId) ? file.recordingId : undefined
+          const own = !track.mbRecordingId && file.recordingId && local.has(file.recordingId) && !shared.has(file.recordingId) && !used.has(file.recordingId)
+            ? file.recordingId : undefined
           if (own) {
             recordingId = await this.writeRecording(track, own)
           } else {
             const resolvedCredits = await this.credits(track.credits)
-            recordingId = newId()
-            newRecordings.push({ id: recordingId, mbid: track.mbRecordingId, ...this.recordingValues(track, resolvedCredits[0]!.artistId) })
-            newRecordingArtists.push(...resolvedCredits.map((credit) => ({ recordingId: recordingId!, ...credit })))
+            const id = newId()
+            recordingId = id
+            if (track.mbRecordingId) byMbid.set(track.mbRecordingId, id)
+            newRecordings.push({ id, mbid: track.mbRecordingId ?? null, ...this.recordingValues(track, resolvedCredits[0]!.artistId) })
+            newRecordingArtists.push(...resolvedCredits.map((credit) => ({ recordingId: id, ...credit })))
           }
         }
         assigned.set(key, recordingId)
@@ -517,32 +561,49 @@ class GroupWriter {
       if (managed) {
         const values = { recordingId, title: track.title, artistCredit: creditText(track.credits), durationMs: track.durationMs || null, mbid: track.mbTrackId ?? null }
         if (existing) {
-          if (existing.recordingId !== values.recordingId || existing.title !== values.title || existing.artistCredit !== values.artistCredit
-            || existing.durationMs !== values.durationMs || existing.mbid !== values.mbid) {
-            updatedReleaseTracks.push({ id: existing.id, ...values })
-          }
+          finalReleaseTracks.set(existing.id, values)
         } else {
-          releaseTrackId = newId()
-          const inserted = { id: releaseTrackId, releaseId: release.id, disc: track.disc, position: track.position, discTitle: null, ...values }
-          newReleaseTracks.push(inserted)
-          atPosition.set(key, inserted)
+          releaseTrackId = newReleaseTracks.get(key)?.id ?? newId()
+          newReleaseTracks.set(key, { id: releaseTrackId, releaseId: release.id, disc: track.disc, position: track.position, discTitle: null, ...values })
         }
       }
       fileLinks.push({ fileId: file.id, links: { recordingId, releaseTrackId, releaseId: release.id, albumId: album.id } })
     }
 
-    if (newRecordings.length > 0) await tx.insert(recordings).values(newRecordings)
-    if (newRecordingArtists.length > 0) await tx.insert(recordingArtists).values(newRecordingArtists)
-    if (newReleaseTracks.length > 0) await tx.insert(releaseTracks).values(newReleaseTracks)
-    if (updatedReleaseTracks.length > 0) {
+    const replacements = await this.insertRecordings(newRecordings)
+    const credits = newRecordingArtists.filter(({ recordingId, artistId }) => {
+      if (!replacements.has(recordingId)) return true
+      this.formerArtists.push(artistId)
+      return false
+    })
+    for (const batch of batches(credits)) await tx.insert(recordingArtists).values(batch)
+
+    const insertedTracks = [...newReleaseTracks.values()].map((track) => ({
+      ...track, recordingId: replacements.get(track.recordingId) ?? track.recordingId,
+    }))
+    for (const batch of batches(insertedTracks)) await tx.insert(releaseTracks).values(batch)
+    const updatedReleaseTracks = []
+    for (const initial of tracks) {
+      const values = finalReleaseTracks.get(initial.id)
+      if (!values) continue
+      const recordingId = replacements.get(values.recordingId) ?? values.recordingId
+      if (initial.recordingId !== recordingId || initial.title !== values.title || initial.artistCredit !== values.artistCredit
+        || initial.durationMs !== values.durationMs || initial.mbid !== values.mbid) {
+        updatedReleaseTracks.push({ id: initial.id, ...values, recordingId })
+      }
+    }
+    for (const batch of batches(updatedReleaseTracks)) {
       await tx.execute(sql`
         update release_tracks rt set
           recording_id = v."recordingId", title = v.title, artist_credit = v."artistCredit",
           duration_ms = v."durationMs", mbid = v.mbid
-        from jsonb_to_recordset(${JSON.stringify(updatedReleaseTracks)}::jsonb) as v(
+        from jsonb_to_recordset(${JSON.stringify(batch)}::jsonb) as v(
           id uuid, "recordingId" uuid, title text, "artistCredit" text, "durationMs" int, mbid uuid
         )
         where rt.id = v.id`)
+    }
+    for (const { links } of fileLinks) {
+      if (links.recordingId) links.recordingId = replacements.get(links.recordingId) ?? links.recordingId
     }
     await this.linkMany(fileLinks)
     return { albumId: album.id }
