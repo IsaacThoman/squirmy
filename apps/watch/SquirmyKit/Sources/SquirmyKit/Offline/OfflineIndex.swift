@@ -185,6 +185,104 @@ public struct CollectionProgress: Sendable, Hashable {
   public var fraction: Double
 }
 
+private struct DownloadTotals {
+  var total = 0
+  var done = 0
+  var bytes: Int64 = 0
+  var unavailable = 0
+  var failed = 0
+  var downloading = 0
+  var partial = 0.0
+
+  mutating func count(file: DownloadedFile?, pending: TrackDownloadState?, by delta: Int) {
+    total += delta
+    if let file {
+      done += delta
+      bytes += Int64(delta) * file.bytes
+      return
+    }
+    switch pending {
+    case .downloading(let received, let expected):
+      downloading += delta
+      if let expected, expected > 0 { partial += Double(delta) * min(1, max(0, Double(received) / Double(expected))) }
+    case .failed: failed += delta
+    case .unavailable: unavailable += delta
+    default: break
+    }
+  }
+
+  var progress: CollectionProgress {
+    let state: CollectionDownloadState =
+      done + unavailable == total ? (done == 0 && total > 0 ? .failed : .done)
+      : downloading > 0 ? .downloading
+      : failed > 0 && failed + done + unavailable == total ? .failed
+      : done > 0 ? .downloading : .queued
+    let fraction = total == 0 ? 1 : (Double(done) + (downloading == 0 ? 0 : partial)) / Double(total)
+    return CollectionProgress(done: done, total: total, bytes: bytes, state: state, unavailable: unavailable, fraction: fraction)
+  }
+}
+
+/// Leaves follow collection order. Each subtree records its earliest eligible download, so
+/// completed tracks and whole ranges of future retries can be skipped in a batch query.
+private struct DownloadSchedule {
+  var tracks: [TrackRef] = []
+  var positions: [String: Int] = [:]
+  var dates: [Double] = []
+  var capacity = 1
+
+  init() {}
+
+  init(collections: [String: DownloadCollection], order: [String], pending: [String: TrackDownloadState]) {
+    for id in order.reversed() {
+      for track in collections[id]?.tracks ?? [] where positions[track.key] == nil {
+        positions[track.key] = tracks.count
+        tracks.append(track)
+      }
+    }
+    while capacity < tracks.count { capacity *= 2 }
+    dates = Array(repeating: .infinity, count: 2 * capacity)
+    for (key, position) in positions { dates[capacity + position] = Self.due(pending[key]) }
+    for i in (1..<capacity).reversed() { dates[i] = min(dates[2 * i], dates[2 * i + 1]) }
+  }
+
+  private static func due(_ state: TrackDownloadState?) -> Double {
+    switch state {
+    case .queued: -.infinity
+    case .failed(_, _, let date): date.timeIntervalSinceReferenceDate
+    default: .infinity
+    }
+  }
+
+  mutating func update(_ key: String, _ state: TrackDownloadState?) {
+    guard let position = positions[key] else { return }
+    var i = capacity + position
+    var date = Self.due(state)
+    while dates[i] != date {
+      dates[i] = date
+      if i == 1 { break }
+      i /= 2
+      date = min(dates[i * 2], dates[i * 2 + 1])
+    }
+  }
+
+  func next(_ now: Date, limit: Int, excluding: Set<String>) -> [TrackRef] {
+    guard limit > 0, !tracks.isEmpty else { return [] }
+    var result: [TrackRef] = []
+    func visit(_ i: Int) {
+      guard result.count < limit, dates[i] <= now.timeIntervalSinceReferenceDate else { return }
+      if i >= capacity {
+        let track = tracks[i - capacity]
+        if !excluding.contains(track.key) { result.append(track) }
+      } else {
+        visit(2 * i)
+        visit(2 * i + 1)
+      }
+    }
+    visit(1)
+    return result
+  }
+}
+
 public struct OfflineIndex: Codable, Sendable, Equatable {
   public private(set) var collections: [String: DownloadCollection] = [:]
   /// Collection ids, most recently added first.
@@ -196,6 +294,35 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   /// What is known of each needed song (title, artist, cover), by `TrackRef.key`.
   public private(set) var summaries: [String: TrackSummary] = [:]
   private var retryCounts: [String: Int]?
+
+  private var filesByTrackId: [String: [String]] = [:]
+  private var owners: [String: Set<String>] = [:]
+  private var totals: [String: DownloadTotals] = [:]
+  private var schedule = DownloadSchedule()
+  public private(set) var totalBytes: Int64 = 0
+
+  private enum CodingKeys: CodingKey { case collections, order, files, pending, summaries, retryCounts }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    collections = try c.decode([String: DownloadCollection].self, forKey: .collections)
+    order = try c.decode([String].self, forKey: .order)
+    files = try c.decode([String: DownloadedFile].self, forKey: .files)
+    pending = try c.decode([String: TrackDownloadState].self, forKey: .pending)
+    summaries = try c.decode([String: TrackSummary].self, forKey: .summaries)
+    retryCounts = try c.decodeIfPresent([String: Int].self, forKey: .retryCounts)
+    for (key, file) in files {
+      filesByTrackId[file.ref.trackId, default: []].append(key)
+      totalBytes += file.bytes
+    }
+    for collection in collections.values { addMembership(collection) }
+    rebuildSchedule()
+  }
+
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.collections == rhs.collections && lhs.order == rhs.order && lhs.files == rhs.files
+      && lhs.pending == rhs.pending && lhs.summaries == rhs.summaries && lhs.retryCounts == rhs.retryCounts
+  }
 
   public static let maxAttempts = 6
 
@@ -216,7 +343,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   /// The saved file for a song: for its album when known, else any copy of the recording.
   public func file(trackId: String, albumId: String?) -> DownloadedFile? {
     if let file = files[TrackRef(trackId: trackId, albumId: albumId).key] { return file }
-    return files.values.first { $0.ref.trackId == trackId }
+    return filesByTrackId[trackId]?.last.flatMap { files[$0] }
   }
 
   public func summary(_ ref: TrackRef) -> TrackSummary? { summaries[ref.key] }
@@ -234,50 +361,27 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     return list
   }
 
-  /// Bytes of every saved song.
-  public var totalBytes: Int64 { files.values.reduce(0) { $0 + $1.bytes } }
-
   /// The collections whose song lists are still to be read.
   public var awaitingList: [DownloadCollection] {
     orderedCollections.reversed().filter { $0.isAwaitingList && $0.listError == nil }
   }
 
   public func progress(of collectionId: String) -> CollectionProgress? {
+    progress(of: collectionId, activeTransfers: [:])
+  }
+
+  /// Overlays byte updates held by the download service without changing the saved manifest.
+  public func progress(of collectionId: String, activeTransfers: [String: TrackDownloadState]) -> CollectionProgress? {
     guard let collection = collections[collectionId] else { return nil }
     if collection.isAwaitingList {
       return CollectionProgress(done: 0, total: 0, bytes: 0, state: collection.listError == nil ? .queued : .failed, unavailable: 0, fraction: 0)
     }
-    var done = 0
-    var bytes: Int64 = 0
-    var unavailable = 0
-    var failed = 0
-    var downloading = false
-    var partial = 0.0
-    var seen = Set<String>()
-    for ref in collection.tracks where !seen.contains(ref.key) {
-      seen.insert(ref.key)
-      if let file = files[ref.key] {
-        done += 1
-        bytes += file.bytes
-        continue
-      }
-      switch pending[ref.key] {
-      case .downloading(let received, let expected):
-        downloading = true
-        if let expected, expected > 0 { partial += min(1, Double(received) / Double(expected)) }
-      case .failed: failed += 1
-      case .unavailable: unavailable += 1
-      case .queued, nil: break
-      }
+    var sum = totals[collectionId] ?? DownloadTotals()
+    for (key, transfer) in activeTransfers where owners[key]?.contains(collectionId) == true && files[key] == nil {
+      sum.count(file: nil, pending: pending[key], by: -1)
+      sum.count(file: nil, pending: transfer, by: 1)
     }
-    let total = seen.count
-    let state: CollectionDownloadState =
-      done + unavailable == total ? (done == 0 && total > 0 ? .failed : .done)
-      : downloading ? .downloading
-      : failed > 0 && failed + done + unavailable == total ? .failed
-      : done > 0 ? .downloading : .queued
-    let fraction = total == 0 ? 1 : (Double(done) + partial) / Double(total)
-    return CollectionProgress(done: done, total: total, bytes: bytes, state: state, unavailable: unavailable, fraction: fraction)
+    return sum.progress
   }
 
   // MARK: Planning
@@ -292,7 +396,9 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     // A song listed twice is fetched once.
     var seen = Set<String>()
     collection.tracks = collection.tracks.filter { seen.insert($0.key).inserted }
-    if let existing = collections[collection.id] {
+    let previous = collections[collection.id]
+    if let existing = previous {
+      removeMembership(existing)
       collection.addedAt = existing.addedAt
     } else {
       order.insert(collection.id, at: 0)
@@ -301,13 +407,15 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     for summary in known where seen.contains(TrackRef(summary).key) { summaries[TrackRef(summary).key] = summary }
     for ref in collection.tracks where files[ref.key] == nil {
       switch pending[ref.key] {
-      case nil: pending[ref.key] = .queued
+      case nil: setPending(.queued, for: ref.key)
       // A sync gives songs the server refused another chance.
-      case .unavailable?: pending[ref.key] = .queued
+      case .unavailable?: setPending(.queued, for: ref.key)
       default: break
       }
     }
-    return collectGarbage()
+    addMembership(collection)
+    rebuildSchedule()
+    return collectGarbage(previous)
   }
 
   /**
@@ -335,9 +443,11 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
   @discardableResult
   public mutating func remove(_ kind: DownloadKind, _ entityId: String) -> [String] {
     let id = DownloadCollection.id(kind, entityId)
-    guard collections.removeValue(forKey: id) != nil else { return [] }
+    guard let removed = collections.removeValue(forKey: id) else { return [] }
+    removeMembership(removed)
     order.removeAll { $0 == id }
-    return collectGarbage()
+    rebuildSchedule()
+    return collectGarbage(removed)
   }
 
   /// Removes everything; returns every file name.
@@ -350,21 +460,7 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
 
   /// Songs to start fetching now, in collection order: queued ones, and failed ones whose retry is due; at most `limit`, none of `inFlight`.
   public func nextToDownload(now: Date = Date(), limit: Int, inFlight: Set<String> = []) -> [TrackRef] {
-    guard limit > 0 else { return [] }
-    var list: [TrackRef] = []
-    var seen = Set<String>()
-    for collection in orderedCollections.reversed() {
-      for ref in collection.tracks where !seen.contains(ref.key) && !inFlight.contains(ref.key) && files[ref.key] == nil {
-        seen.insert(ref.key)
-        switch pending[ref.key] {
-        case .queued?: list.append(ref)
-        case .failed(_, _, let retryAt)? where retryAt <= now: list.append(ref)
-        default: continue
-        }
-        if list.count == limit { return list }
-      }
-    }
-    return list
+    schedule.next(now, limit: limit, excluding: inFlight)
   }
 
   /// When the next failed song is due to be tried again.
@@ -385,22 +481,27 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
       if retryCounts == nil { retryCounts = [:] }
       retryCounts?[ref.key] = attempts
     }
-    pending[ref.key] = .downloading(received: 0, expected: expected)
+    setPending(.downloading(received: 0, expected: expected), for: ref.key)
   }
 
   public mutating func progressed(_ ref: TrackRef, received: Int64, expected: Int64?) {
     guard pending[ref.key] != nil else { return }
-    pending[ref.key] = .downloading(received: received, expected: expected)
+    setPending(.downloading(received: received, expected: expected), for: ref.key)
   }
 
   /// The file is saved. Returns false when no collection needs it any more (the service deletes it).
   @discardableResult
   public mutating func finished(_ file: DownloadedFile, summary: TrackSummary? = nil) -> Bool {
     let key = file.ref.key
-    guard needed().contains(key) else { return false }
+    guard owners[key] != nil else { return false }
+    updateTotals(key, by: -1)
     pending[key] = nil
+    schedule.update(key, nil)
     retryCounts?[key] = nil
+    if let old = files[key] { totalBytes -= old.bytes } else { filesByTrackId[file.ref.trackId, default: []].append(key) }
     files[key] = file
+    totalBytes += file.bytes
+    updateTotals(key, by: 1)
     if let summary { summaries[key] = summary }
     return true
   }
@@ -410,36 +511,39 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     guard let state = pending[ref.key] else { return }
     if case .unavailable = state { return }
     if refusal {
-      pending[ref.key] = .unavailable(message: message)
+      setPending(.unavailable(message: message), for: ref.key)
       return
     }
     let attempts: Int
     if case .failed(_, let previous, _) = state { attempts = previous + 1 } else { attempts = (retryCounts?[ref.key] ?? 0) + 1 }
     if attempts >= Self.maxAttempts {
-      pending[ref.key] = .unavailable(message: message)
+      setPending(.unavailable(message: message), for: ref.key)
       return
     }
     // 30 s, 1 min, 2 min, 4 min, 8 min.
     let delay = min(30 * 60, 30 * pow(2, Double(attempts - 1)))
-    pending[ref.key] = .failed(message: message, attempts: attempts, retryAt: now.addingTimeInterval(delay))
+    setPending(.failed(message: message, attempts: attempts, retryAt: now.addingTimeInterval(delay)), for: ref.key)
   }
 
   /// A song that was fetching goes back to the queue (the transfer was cancelled, the app relaunched).
   public mutating func requeue(_ ref: TrackRef) {
     guard case .downloading? = pending[ref.key] else { return }
-    pending[ref.key] = .queued
+    setPending(.queued, for: ref.key)
   }
 
   /// Every song fetching goes back to the queue: on launch, before transfers are matched up again.
   public mutating func requeueAll() {
-    for (key, state) in pending { if case .downloading = state { pending[key] = .queued } }
+    for (key, state) in pending { if case .downloading = state { setPending(.queued, for: key) } }
   }
 
   /// The previous process may have been interrupted between changing a file and writing the index.
   public mutating func requeueMissingFiles(present names: Set<String>) {
     for (key, file) in files where !names.contains(file.fileName) {
-      files[key] = nil
+      updateTotals(key, by: -1)
+      removeFile(key, file)
       pending[key] = .queued
+      updateTotals(key, by: 1)
+      schedule.update(key, .queued)
     }
   }
 
@@ -449,33 +553,73 @@ public struct OfflineIndex: Codable, Sendable, Equatable {
     for id in collections.keys { collections[id]?.listError = nil }
     for (key, state) in pending {
       switch state {
-      case .failed, .unavailable: pending[key] = .queued
+      case .failed, .unavailable: setPending(.queued, for: key)
       default: break
       }
     }
   }
 
   public mutating func setSummaries(_ list: [TrackSummary]) {
-    let keys = needed()
-    for summary in list where keys.contains(TrackRef(summary).key) { summaries[TrackRef(summary).key] = summary }
+    for summary in list where owners[TrackRef(summary).key] != nil { summaries[TrackRef(summary).key] = summary }
   }
 
   // MARK: Private
 
-  private func needed() -> Set<String> {
-    Set(collections.values.flatMap { $0.tracks.map(\.key) })
+  private mutating func setPending(_ state: TrackDownloadState, for key: String) {
+    updateTotals(key, by: -1)
+    pending[key] = state
+    updateTotals(key, by: 1)
+    schedule.update(key, state)
   }
 
-  private mutating func collectGarbage() -> [String] {
-    let keys = needed()
-    var deleted: [String] = []
-    for (key, file) in files where !keys.contains(key) {
-      files[key] = nil
-      deleted.append(file.fileName)
+  private mutating func updateTotals(_ key: String, by delta: Int) {
+    guard let ids = owners[key] else { return }
+    for id in ids { totals[id]?.count(file: files[key], pending: pending[key], by: delta) }
+  }
+
+  private mutating func addMembership(_ collection: DownloadCollection) {
+    var sum = DownloadTotals()
+    for track in collection.tracks {
+      let key = track.key
+      if owners[key, default: []].insert(collection.id).inserted {
+        sum.count(file: files[key], pending: pending[key], by: 1)
+      }
     }
-    for key in pending.keys where !keys.contains(key) { pending[key] = nil }
-    retryCounts = retryCounts?.filter { keys.contains($0.key) }
-    for key in summaries.keys where !keys.contains(key) { summaries[key] = nil }
+    totals[collection.id] = sum
+  }
+
+  private mutating func removeMembership(_ collection: DownloadCollection) {
+    for track in collection.tracks {
+      let key = track.key
+      owners[key]?.remove(collection.id)
+      if owners[key]?.isEmpty == true { owners[key] = nil }
+    }
+    totals[collection.id] = nil
+  }
+
+  private mutating func rebuildSchedule() {
+    schedule = DownloadSchedule(collections: collections, order: order, pending: pending)
+  }
+
+  private mutating func removeFile(_ key: String, _ file: DownloadedFile) {
+    files[key] = nil
+    totalBytes -= file.bytes
+    filesByTrackId[file.ref.trackId]?.removeAll { $0 == key }
+    if filesByTrackId[file.ref.trackId]?.isEmpty == true { filesByTrackId[file.ref.trackId] = nil }
+  }
+
+  private mutating func collectGarbage(_ previous: DownloadCollection?) -> [String] {
+    var deleted: [String] = []
+    for track in previous?.tracks ?? [] where owners[track.key] == nil {
+      let key = track.key
+      if let file = files[key] {
+        removeFile(key, file)
+        deleted.append(file.fileName)
+      }
+      pending[key] = nil
+      retryCounts?[key] = nil
+      summaries[key] = nil
+    }
     return deleted.sorted()
   }
 }

@@ -77,15 +77,20 @@ public enum ThumbHash {
     var rgba = [UInt8](repeating: 0, count: width * height * 4)
     let nx = max(lx, hasAlpha ? 5 : 3)
     let ny = max(ly, hasAlpha ? 5 : 3)
-    var fx = [Double](repeating: 0, count: nx)
-    var fy = [Double](repeating: 0, count: ny)
+    func basis(length: Int, frequencies: Int) -> [[Double]] {
+      (0..<length).map { coordinate in
+        let angle = Double.pi / Double(length) * (Double(coordinate) + 0.5)
+        return (0..<frequencies).map { cos(angle * Double($0)) }
+      }
+    }
+    let horizontal = basis(length: width, frequencies: nx)
+    let vertical = basis(length: height, frequencies: ny)
     var i = 0
     for y in 0..<height {
+      let fy = vertical[y]
       for x in 0..<width {
+        let fx = horizontal[x]
         var l = lDC, p = pDC, q = qDC, a = aDC
-        for cx in 0..<nx { fx[cx] = cos(Double.pi / Double(width) * (Double(x) + 0.5) * Double(cx)) }
-        for cy in 0..<ny { fy[cy] = cos(Double.pi / Double(height) * (Double(y) + 0.5) * Double(cy)) }
-
         var j = 0
         for cy in 0..<ly {
           let fy2 = fy[cy] * 2

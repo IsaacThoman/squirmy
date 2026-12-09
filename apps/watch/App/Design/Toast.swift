@@ -335,14 +335,19 @@ struct ToastFadeMask: ViewModifier {
   var fade: CGFloat = 26
 
   func body(content: Content) -> some View {
-    content.mask {
-      VStack(spacing: 0) {
-        Color.black
-        LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
-          .frame(height: active ? fade : 0)
-        Color.clear.frame(height: active ? band : 0)
+    let height = max(0, band) + max(0, fade)
+    if active && height > 0 {
+      content.mask {
+        VStack(spacing: 0) {
+          Color.black
+          LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: max(0, fade))
+          Color.clear.frame(height: max(0, band))
+        }
+        .padding(EdgeInsets(top: -2000, leading: -2000, bottom: 0, trailing: -2000))
       }
-      .padding(EdgeInsets(top: -2000, leading: -2000, bottom: active ? 0 : -2000, trailing: -2000))
+    } else {
+      content
     }
   }
 }
@@ -361,13 +366,16 @@ struct BarFadeMask: ViewModifier {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   func body(content: Content) -> some View {
-    let active = typeSize.isAccessibilitySize
-    content.mask {
-      VStack(spacing: 0) {
-        LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: active ? fade : 0)
-        Color.black
+    if typeSize.isAccessibilitySize && fade > 0 {
+      content.mask {
+        VStack(spacing: 0) {
+          LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: fade)
+          Color.black
+        }
+        .padding(EdgeInsets(top: -fade, leading: -2000, bottom: -2000, trailing: -2000))
       }
-      .padding(EdgeInsets(top: active ? -fade : -2000, leading: -2000, bottom: -2000, trailing: -2000))
+    } else {
+      content
     }
   }
 }

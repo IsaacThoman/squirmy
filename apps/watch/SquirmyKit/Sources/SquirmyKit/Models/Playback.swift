@@ -84,7 +84,9 @@ public struct PlaybackDescriptor: Codable, Sendable, Hashable {
   public var albumId: String?
   public var fileId: String
   public var url: String
-  public var expiresAt: String
+  public var expiresAt: String {
+    didSet { expiresAtMs = ServerDate.milliseconds(expiresAt) ?? 0 }
+  }
   public var profile: StreamProfile
   public var transcoded: Bool
   public var mime: String
@@ -111,6 +113,7 @@ public struct PlaybackDescriptor: Codable, Sendable, Hashable {
     self.fileId = fileId
     self.url = url
     self.expiresAt = expiresAt
+    self.expiresAtMs = ServerDate.milliseconds(expiresAt) ?? 0
     self.profile = profile
     self.transcoded = transcoded
     self.mime = mime
@@ -139,6 +142,7 @@ public struct PlaybackDescriptor: Codable, Sendable, Hashable {
     fileId = try c.decode(String.self, forKey: .fileId)
     url = try c.decode(String.self, forKey: .url)
     expiresAt = try c.decode(String.self, forKey: .expiresAt)
+    expiresAtMs = ServerDate.milliseconds(expiresAt) ?? 0
     profile = try c.decodeIfPresent(StreamProfile.self, forKey: .profile) ?? .original
     transcoded = try c.decodeIfPresent(Bool.self, forKey: .transcoded) ?? false
     mime = try c.decodeIfPresent(String.self, forKey: .mime) ?? "application/octet-stream"
@@ -157,7 +161,7 @@ public struct PlaybackDescriptor: Codable, Sendable, Hashable {
   }
 
   /// Epoch milliseconds the signed URL stops working.
-  public var expiresAtMs: Double { ServerDate.milliseconds(expiresAt) ?? 0 }
+  public private(set) var expiresAtMs: Double
 
   /// The file extension for saving what the URL delivers, so AVFoundation reads it by type.
   public var fileExtension: String {

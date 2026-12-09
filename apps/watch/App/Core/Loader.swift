@@ -25,23 +25,33 @@ final class Loader<Value: Decodable & Sendable> {
   private(set) var isStale = false
   /// When the value shown was fetched.
   private(set) var savedAt: Date?
+  @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var source: (account: Int, key: String)?
 
   init(_ initial: Value? = nil) {
     value = initial
   }
 
   func load(_ app: AppModel, _ endpoint: Endpoint<Value>, maxAge: TimeInterval = 60, refresh: Bool = false) async {
+    generation += 1
+    let run = generation
+    let account = app.accountGeneration
+    let key = endpoint.cacheKey
     isLoading = true
-    defer { isLoading = false }
+    defer { if run == generation { isLoading = false } }
     do {
       for try await cached in app.load(endpoint, maxAge: maxAge, refresh: refresh) {
-        value = cached.value
-        savedAt = cached.savedAt
+        guard run == generation, account == app.accountGeneration, !Task.isCancelled else { return }
+        if cached.isFresh || cached.savedAt != savedAt || value == nil || source?.key != key || source?.account != account {
+          value = cached.value
+          savedAt = cached.savedAt
+          source = (account, key)
+        }
         isStale = !cached.isFresh && Date().timeIntervalSince(cached.savedAt) >= maxAge
         error = nil
       }
     } catch {
-      if value == nil { self.error = error.asAPIError }
+      if run == generation, account == app.accountGeneration, !Task.isCancelled, value == nil { self.error = error.asAPIError }
     }
   }
 

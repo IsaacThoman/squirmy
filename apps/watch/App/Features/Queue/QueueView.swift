@@ -12,6 +12,30 @@ import SwiftUI
  */
 struct QueueView: View {
   @Environment(AppModel.self) private var app
+
+  var body: some View {
+    let state = app.snapshot.session
+    QueueList(current: state.current, context: state.context, shuffle: state.shuffle, repeatMode: state.repeat,
+              autoplayOn: state.autoplay, remote: app.remoteDevice != nil)
+      .environment(\.queuePalette, app.playerPalette)
+  }
+}
+
+extension EnvironmentValues {
+  /// All queue rows share the playing cover's colours.
+  @Entry var queuePalette = ArtworkPalette.neutral
+}
+
+// The outer view selects only the session fields the list displays. Changes to volume or
+// the playback clock leave these inputs and the separately observed queue revision alone.
+private struct QueueList: View {
+  let current: QueueEntry?
+  let context: PlaybackContext?
+  let shuffle: Bool
+  let repeatMode: RepeatMode
+  let autoplayOn: Bool
+  let remote: Bool
+  @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -19,25 +43,24 @@ struct QueueView: View {
   private let shown = 150
 
   var body: some View {
-    let snapshot = app.snapshot
-    let session = snapshot.session
-    let queue = snapshot.queue
-    let nothing = session.current == nil && queue.manual.isEmpty && queue.queue.isEmpty
+    let queue = app.session?.session.queue ?? SessionQueue()
+    let revision = app.queueRevision
+    let nothing = current == nil && queue.manual.isEmpty && queue.queue.isEmpty
 
     List {
       // Where the music plays, when that is another device: on this watch the page opens as
       // Apple's does, the pills over the song playing and the first songs to come (the menu's
       // first row and Now Playing's chip say where it plays).
-      if app.remoteDevice != nil {
+      if remote {
         QueueOutputRow()
           .listRowBackground(Color.clear)
           .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
       }
-      QueueToggles(session: session)
+      QueueToggles(shuffle: shuffle, repeatMode: repeatMode, autoplay: autoplayOn)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
-      if let current = session.current {
-        currentRow(current, playing: session.playing)
+      if let current {
+        currentRow(current, playing: app.isSessionPlaying)
       }
       if nothing {
         EmptyStateView(title: "Nothing up next", message: "Play an album, a playlist or a mix and its songs line up here.", symbol: "list.bullet")
@@ -49,17 +72,17 @@ struct QueueView: View {
           })
           rows(queue.manual, part: .manual)
         }
-        header(QueuePart.upNext.title(session.context), detail: upNextDetail(queue))
+        header(QueuePart.upNext.title(context), detail: upNextDetail(queue))
         rows(queue.queue, part: .upNext)
-        autoplay(session: session, queue: queue)
+        autoplay(queue: queue)
       }
     }
     .listStyle(.plain)
     .environment(\.defaultMinListRowHeight, 10)
     // Scrolled at large text sizes, rows and headings fade away under the clock rather than read beneath the X and History.
     .modifier(BarFadeMask())
-    .animation(Motion.snappy(reduceMotion), value: queue.manual.map(\.id))
-    .animation(Motion.snappy(reduceMotion), value: session.current?.id)
+    .animation(Motion.snappy(reduceMotion), value: revision)
+    .animation(Motion.snappy(reduceMotion), value: app.currentEntryId)
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         NavigationLink {
@@ -78,23 +101,25 @@ struct QueueView: View {
 
   private func currentRow(_ entry: QueueEntry, playing: Bool) -> some View {
     // The song playing is Now Playing: back to it.
-    TapRow(action: { navigator.showNowPlaying() }) {
-      QueueRow(entry: entry, summary: app.summary(of: entry), current: true, playing: playing)
+    let summary = app.summary(of: entry)
+    return TapRow(action: { navigator.showNowPlaying() }) {
+      QueueRow(entry: entry, summary: summary, current: true, playing: playing, playable: app.canPlay(entry, summary: summary))
     }
     .listRowBackground(QueueRowBackground(current: true))
     .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
     .accessibilityHint("Shows Now Playing")
     .accessibilityIdentifier("queue-current")
-    .modifier(QueueRowMenu(summary: app.summary(of: entry)))
+    .modifier(QueueRowMenu(summary: summary))
   }
 
   @ViewBuilder
   private func rows(_ entries: [QueueEntry], part: QueuePart) -> some View {
-    let movable = part.isMovable && entries.count > 1 && !app.snapshot.session.shuffle
-    ForEach(Array(entries.prefix(shown).enumerated()), id: \.element.id) { index, entry in
+    let movable = part.isMovable && entries.count > 1 && !shuffle
+    ForEach(entries.prefix(shown).enumerated(), id: \.element.id) { index, entry in
       let summary = app.summary(of: entry)
-      TapRow(action: { play(entry, summary: summary) }) {
-        QueueRow(entry: entry, summary: summary, current: false, playing: false, faded: part == .history || part == .previous, movable: movable)
+      let playable = app.canPlay(entry, summary: summary)
+      TapRow(action: { play(entry, summary: summary, playable: playable) }) {
+        QueueRow(entry: entry, summary: summary, current: false, playing: false, playable: playable, faded: part == .history || part == .previous, movable: movable)
       }
       .listRowBackground(QueueRowBackground(current: false))
       .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
@@ -109,7 +134,7 @@ struct QueueView: View {
           }
           .tint(Theme.danger)
         }
-        if part.isMovable, let summary, app.canPlay(summary), !(part == .manual && index == 0) {
+        if part.isMovable, let summary, playable, !(part == .manual && index == 0) {
           Button { playNext(entry, summary: summary, part: part) } label: {
             Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
           }
@@ -121,7 +146,7 @@ struct QueueView: View {
         }
       }
       .accessibilityActions {
-        if part.isMovable, let summary, app.canPlay(summary) {
+        if part.isMovable, let summary, playable {
           Button("Play next") { playNext(entry, summary: summary, part: part) }
         }
         if part.isMovable { Button("Remove from queue") { remove(entry, summary: summary) } }
@@ -141,8 +166,8 @@ struct QueueView: View {
   }
 
   @ViewBuilder
-  private func autoplay(session: SessionState, queue: SessionQueue) -> some View {
-    let on = session.autoplay
+  private func autoplay(queue: SessionQueue) -> some View {
+    let on = autoplayOn
     header("Autoplay", detail: on ? "Similar music will keep playing" : "Turn on Autoplay to keep listening", symbol: "infinity", quiet: !on)
     if on { rows(queue.autoplayQueue, part: .autoplay) }
   }
@@ -160,10 +185,10 @@ struct QueueView: View {
 
   // MARK: Actions
 
-  private func play(_ entry: QueueEntry, summary: TrackSummary?) {
-    if let summary, !app.canPlay(summary) {
+  private func play(_ entry: QueueEntry, summary: TrackSummary?, playable: Bool) {
+    guard playable else {
       Haptics.failure()
-      app.notice = Notice(app.grayReason(summary) ?? "Not available", kind: .info, symbol: "nosign")
+      app.notice = Notice(summary.flatMap { app.grayReason($0) } ?? (entry.blocked == true ? "Blocked" : "Not available"), kind: .info, symbol: "nosign")
       return
     }
     withAnimation(Motion.snappy(reduceMotion)) { app.jump(to: entry.id) }
@@ -230,6 +255,7 @@ enum QueuePart: String {
 struct QueueOutputRow: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  @Environment(\.queuePalette) private var palette
   @State private var output = AudioOutput.shared
 
   var body: some View {
@@ -244,18 +270,18 @@ struct QueueOutputRow: View {
       HStack(spacing: 8) {
         Image(systemName: symbol)
           .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(remote == nil ? .white : app.playerPalette.tint)
+          .foregroundStyle(remote == nil ? .white : palette.tint)
           .frame(width: ScreenSize.isCompact ? 18 : 22)
         VStack(alignment: .leading, spacing: 0) {
           Text(state)
             .font(.caption2)
-            .foregroundStyle(app.playerPalette.secondary)
+            .foregroundStyle(palette.secondary)
           Text(name).lineLimit(2)
           .font(.footnote.weight(.semibold))
           .foregroundStyle(.white)
         }
         Spacer(minLength: 2)
-        Image(systemName: "chevron.right")
+        Image(systemName: "chevron.forward")
           .font(.system(size: 11, weight: .bold))
           .foregroundStyle(.white.opacity(0.5))
       }
@@ -276,23 +302,25 @@ struct QueueOutputRow: View {
 
 /// Shuffle, Repeat and Autoplay: three wide pills, filled light when on, as Apple's.
 struct QueueToggles: View {
-  let session: SessionState
+  let shuffle: Bool
+  let repeatMode: RepeatMode
+  let autoplay: Bool
   @Environment(AppModel.self) private var app
 
   var body: some View {
     HStack(spacing: ScreenSize.isCompact ? 5 : 6) {
-      QueueToggle(symbol: "shuffle", label: "Shuffle", on: session.shuffle, identifier: "toggle-shuffle") {
-        app.setShuffle(!session.shuffle)
+      QueueToggle(symbol: "shuffle", label: "Shuffle", on: shuffle, identifier: "toggle-shuffle") {
+        app.setShuffle(!shuffle)
       }
       QueueToggle(
-        symbol: session.repeat == .one ? "repeat.1" : "repeat",
-        label: "Repeat", value: session.repeat == .off ? "Off" : session.repeat == .all ? "All" : "One",
-        on: session.repeat != .off, identifier: "toggle-repeat"
+        symbol: repeatMode == .one ? "repeat.1" : "repeat",
+        label: "Repeat", value: repeatMode == .off ? "Off" : repeatMode == .all ? "All" : "One",
+        on: repeatMode != .off, identifier: "toggle-repeat"
       ) {
-        app.setRepeat(session.repeat == .off ? .all : session.repeat == .all ? .one : .off)
+        app.setRepeat(repeatMode == .off ? .all : repeatMode == .all ? .one : .off)
       }
-      QueueToggle(symbol: "infinity", label: "Autoplay", on: session.autoplay, identifier: "toggle-autoplay") {
-        app.setAutoplay(!session.autoplay)
+      QueueToggle(symbol: "infinity", label: "Autoplay", on: autoplay, identifier: "toggle-autoplay") {
+        app.setAutoplay(!autoplay)
       }
     }
     .padding(.horizontal, 2)
@@ -320,7 +348,8 @@ private struct QueueToggle: View {
           RoundedRectangle(cornerRadius: 13, style: .continuous)
             .fill(on ? AnyShapeStyle(Color.white.opacity(0.9)) : AnyShapeStyle(CoverPlatter()))
         }
-        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
     .buttonStyle(PlainRowStyle())
     .animation(Motion.snappy(reduceMotion), value: on)
@@ -340,14 +369,14 @@ struct QueueHeader: View {
   var symbol: String?
   var quiet = false
   var action: HeaderAction?
-  @Environment(AppModel.self) private var app
+  @Environment(\.queuePalette) private var palette
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 4) {
           if let symbol {
-            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(quiet ? Theme.quiet : app.playerPalette.tint)
+            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(quiet ? Theme.quiet : palette.tint)
           }
           Text(title)
             .font(.footnote.weight(.semibold))
@@ -364,7 +393,7 @@ struct QueueHeader: View {
       if let action {
         Button(action.title, action: action.perform)
           .font(.footnote.weight(.semibold))
-          .foregroundStyle(app.playerPalette.tint)
+          .foregroundStyle(palette.tint)
           .buttonStyle(.plain)
           .accessibilityLabel(action.spoken)
           .accessibilityIdentifier("queue-clear-\(title)")
@@ -383,21 +412,23 @@ struct QueueRow: View {
   let summary: TrackSummary?
   let current: Bool
   let playing: Bool
+  let playable: Bool
   var faded = false
   /// Holding it moves it: a grip at the trailing edge says so. Not on 40 and 41 mm, where the grip's
   /// width would break a one-word title over two lines ("Hypna-gogia"); holding still moves the row.
   var movable = false
   @Environment(AppModel.self) private var app
+  @Environment(\.queuePalette) private var palette
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    let playable = entry.isPlayable && (summary.map { app.canPlay($0) } ?? true)
+    let download = summary.map { app.downloadState(of: $0) } ?? .none
     // A long title takes a second line (a third at accessibility sizes) rather than losing letters.
     let lines = typeSize.isAccessibilitySize ? 3 : 2
-    let gray = !playable || entry.state == .failed
-    // At accessibility sizes on 40 and 41 mm the cover goes above the title, as the system's own
+    let gray = !playable
+    // At accessibility sizes on smaller watches the cover goes above the title, as the system's own
     // lists put their icons, so the title has the row's whole width ("Timetable" stays whole).
-    let stacked = typeSize.isAccessibilitySize && ScreenSize.isCompact
+    let stacked = typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular
     let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
     layout {
       CoverView(artwork: summary?.album?.artwork, points: 32, cornerRadius: Theme.thumbRadius, faded: gray)
@@ -424,10 +455,10 @@ struct QueueRow: View {
           HStack(spacing: 4) {
             Text(summary.artistCredit)
               .font(.footnote)
-              .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : app.playerPalette.secondary)
+              .foregroundStyle(gray ? Theme.quiet.opacity(0.8) : palette.secondary)
               .lineLimit(lines - 1)
             Spacer(minLength: 0)
-            DownloadGlyph(state: app.downloadState(of: summary), color: .white.opacity(0.55), size: 12)
+            DownloadGlyph(state: download, color: .white.opacity(0.55), size: 12)
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -448,16 +479,16 @@ struct QueueRow: View {
     }
     .padding(.vertical, 7)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(label(gray: gray))
+    .accessibilityLabel(label(gray: gray, download: download))
     .accessibilityAddTraits(.isButton)
   }
 
-  private func label(gray: Bool) -> String {
+  private func label(gray: Bool, download: DownloadState) -> String {
     guard let summary else { return "Loading song" }
     var parts = [summary.title, summary.artistCredit]
     if summary.explicit == true { parts.append("Explicit") }
     if current { parts.append(playing ? "Now playing" : "Paused") }
-    if let download = app.downloadState(of: summary).label { parts.append(download) }
+    if let download = download.label { parts.append(download) }
     if gray { parts.append(app.grayReason(summary) ?? (entry.blocked == true ? "Blocked" : "Not available")) }
     return parts.filter { !$0.isEmpty }.joined(separator: ", ")
   }
@@ -494,6 +525,10 @@ private struct QueueRowMenu: ViewModifier {
 }
 
 extension AppModel {
+  func canPlay(_ entry: QueueEntry, summary: TrackSummary?) -> Bool {
+    entry.isPlayable && (summary.map { canPlay($0) } ?? true)
+  }
+
   /// Forgets what this account played in the session (the History part of Playing Next).
   func clearHistory() { session?.dispatch(.clearHistory) }
 

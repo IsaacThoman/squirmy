@@ -48,6 +48,8 @@ struct NowPlayingScreen: View {
 struct PlayerPager: View {
   @Environment(Navigator.self) private var navigator
   @Environment(AppModel.self) private var app
+  @Environment(PlayerRest.self) private var rest
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
     @Bindable var navigator = navigator
@@ -63,7 +65,8 @@ struct PlayerPager: View {
     // container background does not show in a cover's stack); Up next darkens them for its rows.
     .background {
       ZStack {
-        ArtworkBackdrop(palette: app.playerPalette, animated: app.playingNow && navigator.playerPage == .nowPlaying)
+        ArtworkBackdrop(palette: app.playerPalette, animated: app.playingNow && navigator.playerPage == .nowPlaying
+                          && !rest.resting && navigator.sheet == nil && scenePhase == .active)
         Color.black.opacity(navigator.playerPage == .upNext ? 0.32 : 0)
           .animation(.easeInOut(duration: 0.3), value: navigator.playerPage)
       }
@@ -142,24 +145,18 @@ struct NowPlayingView: View {
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(PlayerRest.self) private var screenRest
+  @Environment(\.layoutDirection) private var layoutDirection
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.scenePhase) private var scenePhase
   @State private var output = AudioOutput.shared
-  /// The resting layout: the cover grown under the clock.
-  @State private var idle = false
-  /// The toolbar's buttons and the transport are away. They leave before the cover grows and
-  /// come back once it has settled, so text never passes over them.
-  @State private var controlsAway = false
-  /// The resting ring, shown only once the grown cover has settled and gone before it shrinks,
-  /// so it never runs ahead of the cover across the title.
-  @State private var ringShown = false
+  private enum RestPhase { case awake, hidingControls, growingCover, resting, waking }
+  @State private var phase = RestPhase.awake
   @State private var sequence: Task<Void, Never>?
   /// Bumped on every touch; restarts the idle countdown.
   @State private var touches = 0
   @State private var volumeShown = false
   @State private var volumeHide: Task<Void, Never>?
-  @State private var remoteVolume = 1.0
-  @State private var remoteVolumeReady = false
-  @State private var scrub: Scrub?
-  @State private var scrubTask: Task<Void, Never>?
+  @State private var scrubber = PlayerScrubber()
   /// The text's line heights at this text size: the cover takes the room they leave.
   @State private var lines = PlayerLines()
   /// The clock band's height with the toolbar up, kept while it hides so nothing jumps.
@@ -167,17 +164,10 @@ struct NowPlayingView: View {
   /// The cover grows into place as the player opens.
   @State private var arrived = false
   /// A toast shows in the transport's place.
-  @State private var toastUp = false
+  @State private var toastHeight: CGFloat = 0
   /// The remote device is named in the artist's place (where the chip has no room).
   @State private var namesDevice = false
   @State private var namesDeviceTask: Task<Void, Never>?
-
-  /// A skip button held down: where the scrub has got to.
-  struct Scrub: Equatable {
-    var direction: Double
-    var positionMs: Double
-    var durationMs: Double
-  }
 
   /// Now Playing's text stops growing here: past it the cover would shrink to a stamp (sooner
   /// on 40 and 41 mm, where the title and artist keep two lines of their own).
@@ -188,11 +178,16 @@ struct NowPlayingView: View {
     let current = session.current
     let summary = current.flatMap { app.summary(of: $0) }
     let palette = app.playerPalette
-    let still = current != nil && scrub == nil
-    let resting = (idle || dimmed) && still
-    let controlsHidden = (controlsAway || dimmed) && still
+    let resting = dimmed || phase == .growingCover || phase == .resting
+    let controlsHidden = dimmed || phase != .awake
+    let toastUp = toastHeight > 0
+    let crownLeading = ScreenSize.crownOnLeft == (layoutDirection == .leftToRight)
+    let remoteId = app.remoteDevice?.id
     let onPage = navigator.playerPage == .nowPlaying
     let lost = app.lostOutput
+    let crownEnabled = remoteId != nil && !app.playsHere && onPage && navigator.sheet == nil && !dimmed && scenePhase == .active
+    let eligible = current != nil && app.playingNow && !voiceOver && !dimmed && scenePhase == .active
+      && onPage && navigator.sheet == nil && scrubber.entry == nil && !toastUp && lost == nil
     let chip = chipStatus(current, resting: resting)
     let trouble = troubleStatus(current, lost: lost)
 
@@ -202,14 +197,15 @@ struct NowPlayingView: View {
         // Laid out on the whole screen, as Apple's: the cover rises between the toolbar's buttons.
         let layout = PlayerLayout(
           size: proxy.size, band: band > 0 ? band : inset, lines: lines, chip: chip != nil, resting: resting,
-          empty: summary == nil, accessibility: typeSize.isAccessibilitySize)
+          empty: summary == nil, accessibility: typeSize.isAccessibilitySize, toastHeight: toastHeight,
+          lostChoices: lost?.reconnecting == false)
         ZStack(alignment: .bottom) {
           VStack(spacing: 0) {
             cover(summary, current: current, size: layout.cover, resting: resting)
               .padding(.top, layout.top)
             // Where the chip has no room, the device that plays is named in the artist's place
             // for a few seconds as the player opens, wakes or changes device.
-            info(summary, current: current, palette: palette, trouble: trouble ?? (layout.showsChip ? nil : deviceLine(chip)), resting: resting)
+            info(summary, current: current, palette: palette, trouble: trouble ?? (layout.showsChip ? nil : fallbackLine(chip)), resting: resting)
               .padding(.top, layout.gap)
             if layout.showsChip, let chip {
               chipView(chip, palette: palette, maxWidth: proxy.size.width - 24, resting: resting)
@@ -222,20 +218,20 @@ struct NowPlayingView: View {
           // The transport's place: a toast while one shows, or what to do about a lost device.
           ZStack {
             if let lost, !controlsHidden, !toastUp {
-              lostActions(lost)
+              lostActions(lost, stacked: layout.stacksChoices)
             }
             ToastSlot(active: onPage) { height in
-              withAnimation(Motion.snappy(reduceMotion)) { toastUp = height > 0 }
+              toastHeight = height
               // A full eight seconds from a toast's coming and going: the controls never leave
               // just as the wearer reaches back for them.
               wake()
             }
+            .fixedSize(horizontal: false, vertical: true)
           }
-          .frame(height: layout.transportHeight)
+          .frame(height: layout.transportHeight, alignment: .bottom)
           .padding(.horizontal, layout.small ? 6 : 8)
           .padding(.bottom, layout.transportMargin)
         }
-        .animation(Motion.spring(reduceMotion), value: layout)
       }
       .ignoresSafeArea()
       .onChange(of: inset, initial: true) { _, inset in
@@ -245,12 +241,12 @@ struct NowPlayingView: View {
     .background { PlayerLineMeasure(lines: $lines) }
     // At rest a tap anywhere wakes it: on the page through the tap below, on the clock's band
     // through the screen around the pages. A swipe still turns to Up next (which wakes it too).
-    .onChange(of: resting && !dimmed, initial: true) { _, value in screenRest.resting = value }
+    .onChange(of: resting && onPage, initial: true) { _, value in screenRest.resting = value }
     .onChange(of: band, initial: true) { _, value in screenRest.band = value }
     .onChange(of: screenRest.wakes) { _, _ in wake() }
     // By the crown: the system's own volume control while this watch plays (it takes the crown
     // and shows itself as the volume changes), else the playing device's level.
-    .overlay(alignment: .topTrailing) {
+    .overlay(alignment: crownLeading ? .topLeading : .topTrailing) {
       if app.playsHere {
         if !dimmed {
           SystemVolumeControl(focused: navigator.sheet == nil && onPage)
@@ -259,16 +255,24 @@ struct NowPlayingView: View {
             .animation(.easeOut(duration: 0.25), value: volumeShown)
             .padding(.top, 10)
         }
-      } else {
-        VolumeIndicator(level: remoteVolume, color: palette.tint)
+      } else if let remoteId, !dimmed {
+        VolumeIndicator(level: app.volume(of: remoteId), color: palette.tint)
           .opacity(volumeShown ? 1 : 0)
           .animation(.easeOut(duration: 0.2), value: volumeShown)
       }
     }
-    .modifier(RemoteVolume(enabled: !app.playsHere && app.remoteDevice != nil && onPage, value: $remoteVolume))
+    .modifier(RemoteVolume(enabled: crownEnabled, value: Binding(
+      get: { remoteId.map { app.volume(of: $0) } ?? 1 },
+      set: { value in
+        guard crownEnabled, let remoteId, navigator.sheet == nil, app.remoteDevice?.id == remoteId,
+              app.volume(of: remoteId) != value else { return }
+        app.setVolume(value, of: remoteId)
+        showVolume()
+      }
+    )))
     .toolbar {
       if !controlsHidden && !toastUp && lost == nil {
-        transport(current: current, playing: app.playingNow, palette: palette, small: ScreenSize.isCompact)
+        transport(current: current, playing: app.playingNow, small: ScreenSize.isCompact)
       }
       ToolbarItem(placement: .topBarLeading) {
         // The toolbar names this button "xmark" whatever identifier it is given; UI tests find it by its label.
@@ -289,29 +293,43 @@ struct NowPlayingView: View {
     .containerBackground(for: .tabView) { Color.clear }
     .contentShape(Rectangle())
     .simultaneousGesture(TapGesture().onEnded { wake() })
-    .task(id: touches) { await countDownToIdle() }
-    .onChange(of: app.playingNow) { _, playing in if !playing { wake() } }
-    .onChange(of: navigator.playerPage) { _, _ in wake() }
-    // Back from the menu or a page over it: a full eight seconds before resting again, so the
-    // controls never leave just as the wearer reaches for them.
-    .onChange(of: navigator.sheet == nil) { _, _ in wake() }
-    .onChange(of: lost) { _, _ in wake() }
+    .task(id: IdleCountdown(eligible: eligible, touches: touches)) {
+      guard eligible else { return }
+      try? await Task.sleep(for: .seconds(8))
+      if !Task.isCancelled { rest() }
+    }
+    .onChange(of: eligible) { _, canRest in if !canRest && !dimmed { wake() } }
+    .onChange(of: dimmed, initial: true) { wasReduced, reduced in
+      if reduced {
+        sequence?.cancel()
+        scrubber.freeze()
+        phase = .resting
+      } else if wasReduced {
+        scrubber.cancel()
+        wake()
+      }
+    }
+    .onChange(of: voiceOver) { _, enabled in if enabled { wake() } }
+    .onChange(of: current) { old, new in
+      guard old?.id != new?.id || old?.trackId != new?.trackId else { return }
+      scrubber.cancel()
+      wake()
+    }
     .onChange(of: output.volume) { _, _ in if app.playsHere { showVolume() } }
-    .onChange(of: remoteVolume) { _, value in
-      guard remoteVolumeReady, let device = app.remoteDevice else { return }
-      app.setVolume(value, of: device.id)
-      showVolume()
+    .onChange(of: remoteId, initial: true) { _, _ in nameDevice() }
+    .sensoryFeedback(.selection, trigger: scrubber.entry?.id)
+    .onDisappear {
+      sequence?.cancel()
+      phase = .awake
+      screenRest.resting = false
+      volumeHide?.cancel()
+      volumeShown = Self.keepsVolumeShown
+      namesDeviceTask?.cancel()
+      scrubber.cancel()
     }
-    .onChange(of: app.remoteDevice?.id, initial: true) { _, id in
-      nameDevice()
-      remoteVolumeReady = false
-      if let id { remoteVolume = app.volume(of: id) }
-      Task { remoteVolumeReady = true }
-    }
-    .sensoryFeedback(.selection, trigger: scrub?.direction)
     .onAppear {
       if Self.keepsVolumeShown { volumeShown = true }
-      withAnimation(.spring(response: 0.5, dampingFraction: 0.78).delay(0.08)) { arrived = true }
+      withAnimation(Motion.spring(reduceMotion)?.delay(0.08)) { arrived = true }
     }
   }
 
@@ -336,21 +354,21 @@ struct NowPlayingView: View {
     }
     .frame(width: size, height: size)
     .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
-    .opacity(current?.state == .failed ? 0.6 : 1)
+    .opacity(current?.state == .failed ? 0.6 : dimmed ? 0.72 : 1)
     .privacySensitive()
     .id(summary?.album?.id ?? "none")
     .transition(.opacity.combined(with: .scale(scale: 0.94)))
     .animation(Motion.arrive(reduceMotion), value: summary?.album?.id)
     // At rest and in Always On the song's progress rings the cover in Squirmy's lavender.
     .background {
-      if resting, ringShown || dimmed, let current, current.durationMs > 0 {
+      if resting, phase == .resting || dimmed, let current, current.durationMs > 0 {
         RestingProgress(cornerRadius: size * 0.08, dimmed: dimmed)
           // In softly; out at once, so it never lingers at the grown size as the cover shrinks.
           .transition(.asymmetric(insertion: .opacity, removal: .identity))
       }
     }
     .overlay {
-      if let current, current.durationMs > 0 { SeekElement() }
+      if let current, current.durationMs > 0 { SeekElement(ticking: app.playingNow && !dimmed) }
     }
     .scaleEffect(arrived || reduceMotion ? 1 : 0.78)
   }
@@ -368,12 +386,12 @@ struct NowPlayingView: View {
           .accessibilityIdentifier("nowPlayingTitle")
         // The artist, the device or trouble in turn, one after the other in the same place: never
         // two texts drawn over each other, as a cross-dissolve would.
-        SequentialLine(line: scrub.map { .scrub($0) } ?? trouble.map { .status($0) } ?? .artist(summary.artistCredit)) { line in
+        SequentialLine(line: scrubber.entry != nil ? .scrub : trouble.map { .status($0) } ?? .artist(summary.artistCredit)) { line in
           switch line {
-          case .scrub(let scrub):
-            scrubReadout(scrub, palette: palette)
+          case .scrub:
+            ScrubReadout(scrubber: scrubber, color: palette.tint.opacity(dimmed ? 0.65 : 1))
           case .status(let trouble):
-            troubleLine(trouble, palette: palette)
+            StatusTime(status: trouble) { troubleLine($0, palette: palette) }
           case .artist(let credit):
             Text(credit)
               .font(.footnote.weight(.medium))
@@ -386,12 +404,12 @@ struct NowPlayingView: View {
       } else {
         Text(current == nil ? "Not playing" : "Loading…")
           .font(.system(.headline, weight: .semibold))
-          .foregroundStyle(.white)
+          .foregroundStyle(.white.opacity(dimmed ? 0.75 : 1))
           .accessibilityIdentifier("nowPlayingTitle")
         if current == nil {
           Text("Shuffle your Liked Songs or pick something from Home.")
             .font(.footnote)
-            .foregroundStyle(palette.secondary)
+            .foregroundStyle(palette.secondary.opacity(dimmed ? 0.7 : 1))
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .minimumScaleFactor(0.85)
@@ -401,18 +419,7 @@ struct NowPlayingView: View {
     .dynamicTypeSize(...Self.largestText)
     .padding(.horizontal, 6)
     .animation(Motion.snappy(reduceMotion), value: trouble)
-    .animation(Motion.snappy(reduceMotion), value: scrub == nil)
-  }
-
-  private func scrubReadout(_ scrub: Scrub, palette: ArtworkPalette) -> some View {
-    HStack(spacing: 4) {
-      Image(systemName: scrub.direction < 0 ? "backward.fill" : "forward.fill").imageScale(.small)
-      Text("\(formatDuration(scrub.positionMs)) / \(formatDuration(scrub.durationMs))").monospacedDigit()
-    }
-    .font(.footnote.weight(.medium))
-    .foregroundStyle(palette.tint)
-    .lineLimit(1)
-    .minimumScaleFactor(0.8)
+    .animation(Motion.snappy(reduceMotion), value: scrubber.entry?.id)
   }
 
   /// Trouble or waiting in the artist's place: a spinner or a symbol, and what is happening.
@@ -444,11 +451,11 @@ struct NowPlayingView: View {
     .foregroundStyle(status.tone == .error ? Theme.danger : palette.tint)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(status.spoken ?? status.text)
-    .accessibilityIdentifier(status.tone == .device ? "nowPlayingDevice" : "playerTrouble")
+    .accessibilityIdentifier(status.lineIdentifier)
   }
 
   private func chipView(_ status: PlayerStatus, palette: ArtworkPalette, maxWidth: CGFloat, resting: Bool) -> some View {
-    TimelineView(.periodic(from: .now, by: 1)) { _ in
+    StatusTime(status: status) { status in
       // At rest a tap only wakes the player.
       StatusChip(status: status, palette: palette, opens: status.tone == .device && !dimmed && !resting) {
         navigator.show(.devices)
@@ -459,17 +466,18 @@ struct NowPlayingView: View {
   }
 
   /// A lost device: play here, or ask it again.
-  @ViewBuilder private func lostActions(_ lost: LostOutput) -> some View {
+  @ViewBuilder private func lostActions(_ lost: LostOutput, stacked: Bool) -> some View {
     if lost.reconnecting {
       // The server waits for it a little: the choices come if it does not return.
       ProgressView().accessibilityHidden(true)
     } else {
-      lostChoices
+      lostChoices(stacked: stacked)
     }
   }
 
-  private var lostChoices: some View {
-    HStack(spacing: 6) {
+  private func lostChoices(stacked: Bool) -> some View {
+    let layout = stacked ? AnyLayout(VStackLayout(spacing: 3)) : AnyLayout(HStackLayout(spacing: 6))
+    return layout {
       Button {
         Task { await app.retryLostOutput() }
       } label: {
@@ -486,13 +494,13 @@ struct NowPlayingView: View {
       .accessibilityIdentifier("lostPlayHere")
     }
     .font(.system(.footnote, weight: .semibold))
-    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    .dynamicTypeSize(...Self.largestText)
   }
 
   /// The transport in the bottom bar's corners and centre, as Apple's; with nothing to play,
   /// ways to start something.
   @ToolbarContentBuilder
-  private func transport(current: QueueEntry?, playing: Bool, palette: ArtworkPalette, small: Bool) -> some ToolbarContent {
+  private func transport(current: QueueEntry?, playing: Bool, small: Bool) -> some ToolbarContent {
     ToolbarItemGroup(placement: .bottomBar) {
       if current == nil {
         Button { navigator.open(.home) } label: { Image(systemName: "house.fill") }
@@ -515,14 +523,14 @@ struct NowPlayingView: View {
         Button { navigator.open(.library) } label: { Image(systemName: "square.stack.fill") }
           .accessibilityLabel("Library")
       } else {
-        skipButton(direction: -1, palette: palette, size: small ? 34 : 38)
-        playButton(playing: playing, palette: palette, size: small ? 44 : 52)
-        skipButton(direction: 1, palette: palette, size: small ? 34 : 38)
+        skipButton(direction: -1, size: small ? 34 : 38)
+        playButton(playing: playing, size: small ? 44 : 52)
+        skipButton(direction: 1, size: small ? 34 : 38)
       }
     }
   }
 
-  private func playButton(playing: Bool, palette: ArtworkPalette, size: CGFloat) -> some View {
+  private func playButton(playing: Bool, size: CGFloat) -> some View {
     Button {
       app.togglePlay()
       wake()
@@ -531,11 +539,8 @@ struct NowPlayingView: View {
         Image(systemName: playing ? "pause.fill" : "play.fill")
           .font(.system(size: size * 0.36, weight: .bold))
           .contentTransition(.symbolEffect(.replace))
-        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-          ProgressRing(progress: scrub.map { $0.positionMs / max(1, $0.durationMs) } ?? app.progress(), lineWidth: 2.5, color: .white, track: .white.opacity(0.22))
-            .animation(.linear(duration: 0.5), value: app.progress())
-        }
-        .padding(3)
+        PlayRing(scrubber: scrubber, ticking: playing && !dimmed)
+          .padding(3)
       }
       .frame(width: size, height: size)
       .contentShape(Circle())
@@ -548,7 +553,7 @@ struct NowPlayingView: View {
     .accessibilityIdentifier("playPause")
   }
 
-  private func skipButton(direction: Double, palette: ArtworkPalette, size: CGFloat) -> some View {
+  private func skipButton(direction: Double, size: CGFloat) -> some View {
     Button {
       if direction < 0 { app.previous() } else { app.next() }
       wake()
@@ -557,9 +562,14 @@ struct NowPlayingView: View {
         .font(.system(size: size * 0.36, weight: .bold))
         .foregroundStyle(.white)
         .frame(width: size, height: size)
-        .background(PlayerDiscStyle.fill(pressed: false), in: Circle())
+        .background(PlayerDiscStyle.fill(pressed: false, solid: reduceTransparency), in: Circle())
     }
-    .buttonStyle(HoldableButtonStyle(minimumDuration: 0.4, pressedScale: 0.9, onHold: { beginScrub(direction) }, onRelease: { endScrub() }))
+    .buttonStyle(HoldableButtonStyle(minimumDuration: 0.4, pressedScale: 0.9, onHold: {
+      scrubber.begin(direction, app: app)
+    }, onRelease: {
+      scrubber.finish(app: app)
+      wake()
+    }))
     .accessibilityLabel(direction < 0 ? "Previous" : "Next")
     .accessibilityHint(direction < 0 ? "Hold to rewind" : "Hold to fast-forward")
     .accessibilityIdentifier(direction < 0 ? "previous" : "next")
@@ -616,16 +626,21 @@ struct NowPlayingView: View {
     }
     guard !resting else { return nil }
     if app.isOffline && !app.playsHere { return PlayerStatus(symbol: "wifi.slash", text: "Offline", tone: .quiet) }
-    if let sleep = app.sleepTimerText() {
-      return PlayerStatus(symbol: "moon.zzz.fill", text: sleep, tone: .quiet, spoken: "Sleep timer, \(sleep)")
+    if app.snapshot.session.sleepTimer != nil {
+      return PlayerStatus(symbol: "moon.zzz.fill", text: "Sleep timer", tone: .quiet, sleepTimer: true)
     }
     return nil
   }
 
   /// The device that plays, named in the artist's place while `namesDevice` (the chip has no room).
-  private func deviceLine(_ chip: PlayerStatus?) -> PlayerStatus? {
-    guard namesDevice, let chip, chip.tone == .device, let remote = app.remoteDevice else { return nil }
-    return PlayerStatus(symbol: chip.symbol, text: "On \(remote.name)", tone: .device, spoken: chip.spoken, short: remote.name)
+  private func fallbackLine(_ chip: PlayerStatus?) -> PlayerStatus? {
+    guard var chip else { return nil }
+    if chip.tone != .device {
+      chip.lineIdentifier = "playerStatus"
+      return chip
+    }
+    guard namesDevice, let remote = app.remoteDevice else { return nil }
+    return PlayerStatus(symbol: chip.symbol, text: "On \(remote.name)", tone: .device, spoken: chip.spoken, short: remote.name, lineIdentifier: "nowPlayingDevice")
   }
 
   /// Names the remote device in text for a few seconds (where the chip gives way).
@@ -649,44 +664,36 @@ struct NowPlayingView: View {
   /// and eight more seconds before resting again.
   private func wake() {
     touches &+= 1
-    guard idle || controlsAway else { return }
+    guard phase != .awake, phase != .waking else { return }
     nameDevice()
     sequence?.cancel()
-    // The ring leaves at once, before the cover starts to shrink.
-    var instant = Transaction()
-    instant.disablesAnimations = true
-    withTransaction(instant) { ringShown = false }
-    withAnimation(Motion.spring(reduceMotion)) { idle = false }
-    sequence = Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 300))
-      guard !Task.isCancelled else { return }
-      withAnimation(.easeOut(duration: 0.2)) { controlsAway = false }
+    // Only the shrinking cover's completion can bring the transport and toolbar back.
+    withAnimation(Motion.spring(reduceMotion), completionCriteria: .removed) {
+      phase = .waking
+    } completion: {
+      guard phase == .waking else { return }
+      withAnimation(Motion.fade) { phase = .awake }
     }
   }
 
-  /// To rest: the controls go, then the cover grows.
+  private struct IdleCountdown: Equatable {
+    let eligible: Bool
+    let touches: Int
+  }
+
   private func rest() {
-    sequence?.cancel()
-    withAnimation(.easeIn(duration: 0.16)) { controlsAway = true }
-    sequence = Task { @MainActor in
-      try? await Task.sleep(for: .milliseconds(reduceMotion ? 60 : 170))
+    guard phase == .awake else { return }
+    withAnimation(Motion.fade) { phase = .hidingControls }
+    sequence = Task {
+      try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 170))
       guard !Task.isCancelled else { return }
-      withAnimation(Motion.spring(reduceMotion)) { idle = true }
-      // Then, with the cover grown and still, the ring fades in around it.
-      try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 550))
-      guard !Task.isCancelled else { return }
-      withAnimation(.easeOut(duration: 0.25)) { ringShown = true }
+      withAnimation(Motion.spring(reduceMotion), completionCriteria: .removed) {
+        phase = .growingCover
+      } completion: {
+        guard phase == .growingCover else { return }
+        withAnimation(Motion.fade) { phase = .resting }
+      }
     }
-  }
-
-  private func countDownToIdle() async {
-    try? await Task.sleep(for: .seconds(8))
-    // A menu or a page over the player, Up next, a scrub or a toast: wait for the next touch
-    // (closing the menu or turning back counts as one).
-    guard !Task.isCancelled, app.playingNow, !voiceOver, navigator.sheet == nil, navigator.playerPage == .nowPlaying, scrub == nil,
-      !toastUp, app.lostOutput == nil
-    else { return }
-    rest()
   }
 
   private func showVolume() {
@@ -700,31 +707,69 @@ struct NowPlayingView: View {
     }
   }
 
-  private func beginScrub(_ direction: Double) {
-    guard let current = app.snapshot.session.current, current.durationMs > 0 else { return }
+}
+
+/// Only the readout and the play ring observe the changing position while a skip button is held.
+@MainActor @Observable private final class PlayerScrubber {
+  private(set) var entry: QueueEntry?
+  private(set) var positionMs = 0.0
+  private(set) var durationMs = 0.0
+  private(set) var direction = 1.0
+  @ObservationIgnored private var task: Task<Void, Never>?
+
+  func begin(_ direction: Double, app: AppModel) {
+    guard let entry = app.snapshot.session.current, entry.durationMs > 0 else { return }
+    cancel()
     Haptics.tap()
-    let start = Date()
-    scrub = Scrub(direction: direction, positionMs: app.positionMs(), durationMs: Double(current.durationMs))
-    scrubTask?.cancel()
-    scrubTask = Task {
+    self.entry = entry
+    self.direction = direction
+    durationMs = Double(entry.durationMs)
+    let limit = max(0, durationMs - 1000)
+    positionMs = min(limit, max(0, app.positionMs()))
+    task = Task {
+      let start = ContinuousClock.now
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(100))
-        guard !Task.isCancelled, var value = scrub else { return }
-        let held = Date().timeIntervalSince(start)
-        // 10×, then 25×, then 50× speed the longer it is held.
-        let rate: Double = held < 1.5 ? 10 : held < 3.5 ? 25 : 50
-        value.positionMs = min(value.durationMs - 1000, max(0, value.positionMs + direction * rate * 100))
-        scrub = value
+        guard !Task.isCancelled, app.currentEntryId == entry.id, app.currentTrackId == entry.trackId else { return }
+        let held = start.duration(to: .now)
+        let rate: Double = held < .seconds(1.5) ? 10 : held < .seconds(3.5) ? 25 : 50
+        positionMs = min(limit, max(0, positionMs + direction * rate * 100))
       }
     }
   }
 
-  private func endScrub() {
-    scrubTask?.cancel()
-    if let scrub { app.seek(to: scrub.positionMs) }
-    Haptics.tap()
-    scrub = nil
-    wake()
+  func finish(app: AppModel) {
+    if let entry, entry.id == app.currentEntryId, entry.trackId == app.currentTrackId {
+      app.seek(to: positionMs)
+      Haptics.tap()
+    }
+    cancel()
+  }
+
+  func freeze() {
+    task?.cancel()
+    task = nil
+  }
+
+  func cancel() {
+    freeze()
+    entry = nil
+  }
+}
+
+private struct ScrubReadout: View {
+  let scrubber: PlayerScrubber
+  let color: Color
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Image(systemName: scrubber.direction < 0 ? "backward.fill" : "forward.fill").imageScale(.small)
+      Text("\(formatDuration(scrubber.positionMs)) / \(formatDuration(scrubber.durationMs))").monospacedDigit()
+    }
+    .font(.footnote.weight(.medium))
+    .foregroundStyle(color)
+    .lineLimit(1)
+    .minimumScaleFactor(0.8)
   }
 }
 
@@ -785,44 +830,38 @@ struct PlayerLayout: Equatable {
   /// place, where toasts show too.
   var transportHeight: CGFloat = 0
   var transportMargin: CGFloat = 0
-  let gap: CGFloat = 3
+  let gap: CGFloat
+  let stacksChoices: Bool
   static let chipGap: CGFloat = 5
 
-  init(size: CGSize, band: CGFloat, lines: PlayerLines, chip: Bool, resting: Bool, empty: Bool, accessibility: Bool) {
+  init(size: CGSize, band: CGFloat, lines: PlayerLines, chip: Bool, resting: Bool, empty: Bool,
+       accessibility: Bool, toastHeight: CGFloat, lostChoices: Bool) {
     small = size.width < 180
-    transportHeight = small ? 44 : 52
+    stacksChoices = lostChoices && (size.width < 195 || accessibility)
+    let buttonsHeight = stacksChoices ? 2 * max(28, lines.artist + 6) + 3 : 0
+    transportHeight = max(small ? 44 : 52, buttonsHeight, toastHeight)
     transportMargin = small ? 6 : 10
-    // The band holds the clock and the toolbar's row. Awake the cover's top meets the buttons'
-    // middle, clear of the clock, and it is never wider than the room between them; at rest,
-    // the buttons gone, it sits a little lower and grows to two thirds of the width, as Apple's.
-    top = max(0, band - (resting ? (small ? 8 : 12) : (small ? 17 : 26)))
-    let bottom = resting ? 12 : transportHeight + transportMargin + 3
-    let free = size.height - top - bottom - gap
-    let widest = size.width * (resting ? 0.68 : 0.5)
-    // Below this the chip gives way before the cover does.
-    let least = size.width * (resting ? 0.6 : 0.45)
+    // A resting rim is drawn outside the cover's bounds on all sides.
+    let rim = resting && !empty ? RestingProgress.outerExtent : 0
+    gap = 3 + rim
+    top = max(rim, band - (resting ? (small ? 8 : 12) : (small ? 17 : 26)))
+    let bottom = resting && toastHeight == 0 ? 12 : transportHeight + transportMargin + 3
+    let text = empty ? lines.empty : lines.title + 1 + lines.artist
+    // A stacked toast can need most of a short display at accessibility sizes.
+    // Give back the space above the cover before it can push the text into the toast.
+    top = min(top, max(0, size.height - bottom - gap - text))
+    let room = size.height - top - bottom - gap - text
     let chipRoom = lines.chip + Self.chipGap
-    // The title and artist keep their own two lines, as Apple's; short of room the chip gives way
-    // (the artist's line names the device for a while instead), then the cover.
-    let options: [Bool] = empty ? [chip] : chip ? [true, false] : [false]
-    for (index, withChip) in options.enumerated() {
-      let text = empty ? lines.empty : lines.title + 1 + lines.artist
-      let room = free - text - (withChip ? chipRoom : 0)
-      // The chip says where the sound is: the cover gives a little more for it (as Apple's
-      // remote player's smaller cover does) before the chip gives way.
-      let enough = withChip && !resting ? size.width * 0.37 : least
-      if room >= enough || index == options.count - 1 {
-        cover = max(36, min(widest, room))
-        showsChip = withChip
-        break
-      }
-    }
+    let minimumWithChip: CGFloat = resting ? (accessibility ? 0.55 : 0.6) : (accessibility ? 0.38 : 0.37)
+    showsChip = chip && room - chipRoom >= size.width * minimumWithChip
+    let widest = size.width * (resting ? 0.68 : 0.5)
+    cover = max(0, min(widest, room - (showsChip ? chipRoom : 0)))
   }
 }
 
 /// What Now Playing's line under the title says: the scrub's position, trouble or the device, or the artist.
 private enum PlayerLine: Equatable {
-  case scrub(NowPlayingView.Scrub)
+  case scrub
   case status(PlayerStatus)
   case artist(String)
 
@@ -884,12 +923,52 @@ struct PlayerStatus: Equatable {
   var spoken: String?
   /// Fewer words where the line has no room for `text` (a lost device: its name by the warning glyph).
   var short: String?
+  var sleepTimer = false
+  var lineIdentifier = "playerTrouble"
+}
+
+/// Both the chip and its artist-line fallback resolve the countdown at the time they draw.
+private struct StatusTime<Content: View>: View {
+  let status: PlayerStatus
+  @ViewBuilder let content: (PlayerStatus) -> Content
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    if status.sleepTimer {
+      if countsDown {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in countdown }
+      } else {
+        countdown
+      }
+    } else {
+      content(status)
+    }
+  }
+
+  @ViewBuilder private var countdown: some View {
+    if let time = app.sleepTimerText() {
+      content(PlayerStatus(symbol: status.symbol, text: time, tone: status.tone, spoken: "Sleep timer, \(time)", lineIdentifier: status.lineIdentifier))
+    }
+  }
+
+  private var countsDown: Bool {
+    guard let client = app.session else { return false }
+    let state = client.snapshot.session
+    switch state.sleepTimer {
+    case .time: return true
+    case .track, .queue:
+      guard app.playingNow, !state.stalled else { return false }
+      return sleepRemainingMs(client.session, now: client.serverNow(), positionMs: client.positionMs()) != nil
+    case nil: return false
+    }
+  }
 }
 
 /// The chip under the title: dark, so it reads over any cover. The device's opens the devices.
 private struct StatusChip: View {
   let status: PlayerStatus
   let palette: ArtworkPalette
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   var opens = false
   let open: () -> Void
 
@@ -914,7 +993,7 @@ private struct StatusChip: View {
       // A long name gives a little of its size before it loses its end.
       Text(status.text).lineLimit(1).minimumScaleFactor(0.8)
       if opens {
-        Image(systemName: "chevron.right").font(.system(size: 8, weight: .heavy)).foregroundStyle(.white.opacity(0.55))
+        Image(systemName: "chevron.forward").font(.system(size: 8, weight: .heavy)).foregroundStyle(.white.opacity(0.55))
       }
     }
     .font(.caption2.weight(.semibold))
@@ -922,7 +1001,7 @@ private struct StatusChip: View {
     .foregroundStyle(status.tone == .error ? Theme.danger : .white)
     .padding(.horizontal, ScreenSize.isCompact ? 7 : 9)
     .padding(.vertical, 2)
-    .background(Capsule().fill(.black.opacity(0.42)))
+    .background(Capsule().fill(reduceTransparency ? Color.black : .black.opacity(0.42)))
     .overlay(Capsule().strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(status.spoken ?? status.text)
@@ -940,21 +1019,41 @@ private struct RestingProgress: View {
   var dimmed = false
   @Environment(AppModel.self) private var app
 
-  private let lineWidth: CGFloat = 2.5
-  private let spacing: CGFloat = 4
+  nonisolated private static let lineWidth: CGFloat = 2.5
+  nonisolated private static let spacing: CGFloat = 4
+  nonisolated static let outerExtent = spacing + lineWidth / 2
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 1)) { _ in
-      let rim = CoverRim(cornerRadius: cornerRadius + spacing)
-      ZStack {
-        rim.stroke(.white.opacity(dimmed ? 0.1 : 0.16), lineWidth: lineWidth)
-        rim.trim(from: 0, to: app.progress())
-          .stroke(Theme.accent.opacity(dimmed ? 0.75 : 1), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-          .animation(.linear(duration: 1), value: app.progress())
+    let session = app.snapshot.session
+    let duration = Double(session.current?.durationMs ?? 0)
+    let rate = app.playingNow && !session.stalled ? session.rate : 0
+    Group {
+      if rate > 0 && duration > 0 {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+          // Always On can ask for a future date when preparing a lower-cadence display.
+          // Pair this tick's engine position with its actual sample time, then project to that date.
+          let sampledDate = Date.now
+          let positionMs = app.progress() * duration
+          let elapsedMs = context.date.timeIntervalSince(sampledDate) * 1000
+          let progress = min(1, max(0, (positionMs + rate * elapsedMs) / duration))
+          rim(progress: progress, animate: context.cadence == .live && !dimmed)
+        }
+      } else {
+        rim(progress: app.progress(), animate: false)
       }
-      .padding(-spacing)
     }
     .accessibilityHidden(true)
+  }
+
+  private func rim(progress: Double, animate: Bool) -> some View {
+    let shape = CoverRim(cornerRadius: cornerRadius + Self.spacing)
+    return ZStack {
+      shape.stroke(.white.opacity(dimmed ? 0.1 : 0.16), lineWidth: Self.lineWidth)
+      shape.trim(from: 0, to: progress)
+        .stroke(Theme.accent.opacity(dimmed ? 0.75 : 1), style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round))
+        .animation(animate ? .linear(duration: 1) : nil, value: progress)
+    }
+    .padding(-Self.spacing)
   }
 }
 
@@ -979,6 +1078,29 @@ private struct CoverRim: Shape {
   }
 }
 
+private struct PlayRing: View {
+  let scrubber: PlayerScrubber
+  let ticking: Bool
+  @Environment(AppModel.self) private var app
+
+  var body: some View {
+    if scrubber.entry != nil {
+      ring(scrubber.positionMs / max(1, scrubber.durationMs))
+    } else if ticking {
+      TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+        let progress = app.progress()
+        ring(progress).animation(.linear(duration: 0.5), value: progress)
+      }
+    } else {
+      ring(app.progress())
+    }
+  }
+
+  private func ring(_ progress: Double) -> some View {
+    ProgressRing(progress: progress, lineWidth: 2.5, color: .white, track: .white.opacity(0.22))
+  }
+}
+
 /**
  * VoiceOver's way through the song, over the cover: "Position, 1:05 of 3:20", adjustable by
  * fifteen seconds a step. Invisible, and it takes no touches.
@@ -986,46 +1108,63 @@ private struct CoverRim: Shape {
 private struct SeekElement: View {
   @Environment(AppModel.self) private var app
 
+  let ticking: Bool
+
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 1)) { _ in
-      let position = app.positionMs()
-      let duration = Double(app.snapshot.session.current?.durationMs ?? 0)
-      Color.clear
-        .accessibilityElement()
-        .accessibilityLabel("Position")
-        .accessibilityValue("\(formatDuration(position)) of \(formatDuration(duration))")
-        .accessibilityHint("Swipe up or down to move fifteen seconds")
-        .accessibilityAddTraits(.updatesFrequently)
-        .accessibilityAdjustableAction { direction in
-          switch direction {
-          case .increment: app.seek(to: min(max(0, duration - 1000), position + 15_000))
-          case .decrement: app.seek(to: max(0, position - 15_000))
-          @unknown default: break
-          }
-        }
-        .accessibilityIdentifier("nowPlayingSeek")
+    let duration = Double(app.snapshot.session.current?.durationMs ?? 0)
+    Group {
+      if ticking {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in element(position: app.positionMs(), duration: duration) }
+      } else {
+        element(position: app.positionMs(), duration: duration)
+      }
     }
     .allowsHitTesting(false)
+  }
+
+  private func element(position: Double, duration: Double) -> some View {
+    Color.clear
+      .accessibilityElement()
+      .accessibilityLabel("Position")
+      .accessibilityValue("\(formatDuration(position)) of \(formatDuration(duration))")
+      .accessibilityHint("Swipe up or down to move fifteen seconds")
+      .accessibilityAddTraits(ticking ? .updatesFrequently : [])
+      .accessibilityAdjustableAction { direction in
+        switch direction {
+        case .increment: app.seek(to: min(max(0, duration - 1000), position + 15_000))
+        case .decrement: app.seek(to: max(0, position - 15_000))
+        @unknown default: break
+        }
+      }
+      .accessibilityIdentifier("nowPlayingSeek")
   }
 }
 
 /// Now Playing's transport: soft translucent discs that take the backdrop's colour, as Apple's do,
 /// without glass rims competing with the cover. Solid with Reduce Transparency.
 struct PlayerDiscStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
       .foregroundStyle(.white)
-      .background(Self.fill(pressed: configuration.isPressed), in: Circle())
+      .background(Self.fill(pressed: configuration.isPressed, solid: reduceTransparency), in: Circle())
       .scaleEffect(configuration.isPressed ? 0.92 : 1)
-      .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+      .animation(Motion.snappy(reduceMotion), value: configuration.isPressed)
   }
 
-  static func fill(pressed: Bool) -> Color { .white.opacity(pressed ? 0.26 : 0.15) }
+  static func fill(pressed: Bool, solid: Bool) -> Color {
+    if solid { return pressed ? Color(white: 0.34) : Theme.surface }
+    return .white.opacity(pressed ? 0.26 : 0.15)
+  }
 }
 
 /// Play here and Try again: capsules in the transport's place.
 private struct LostOutputStyle: ButtonStyle {
   let prominent: Bool
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
@@ -1034,9 +1173,9 @@ private struct LostOutputStyle: ButtonStyle {
       .foregroundStyle(prominent ? Theme.onAccent : .white)
       .padding(.horizontal, 8)
       .frame(maxHeight: .infinity)
-      .background(prominent ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(PlayerDiscStyle.fill(pressed: configuration.isPressed)), in: Capsule())
+      .background(prominent ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(PlayerDiscStyle.fill(pressed: configuration.isPressed, solid: reduceTransparency)), in: Capsule())
       .scaleEffect(configuration.isPressed ? 0.95 : 1)
-      .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+      .animation(Motion.snappy(reduceMotion), value: configuration.isPressed)
   }
 }
 
@@ -1078,7 +1217,7 @@ private struct VolumeIndicator: View {
         }
     }
     .padding(.top, 2)
-    .padding(.trailing, 1)
+    .padding(.horizontal, 1)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Volume")
     .accessibilityValue("\(Int((level * 100).rounded())) percent")
@@ -1092,12 +1231,8 @@ private struct RemoteVolume: ViewModifier {
   @Binding var value: Double
 
   func body(content: Content) -> some View {
-    if enabled {
-      content
-        .focusable()
-        .digitalCrownRotation($value, from: 0, through: 1, by: AppModel.remoteCrownVolumeStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
-    } else {
-      content
-    }
+    content
+      .focusable(enabled)
+      .digitalCrownRotation($value, from: 0, through: 1, by: AppModel.remoteCrownVolumeStep, sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
   }
 }

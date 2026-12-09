@@ -16,36 +16,54 @@ public final class TrackStore {
 
   @ObservationIgnored private let fetch: @Sendable ([(id: String, albumId: String?)]) async throws -> TrackSummariesResponse
   @ObservationIgnored public var fallback: ((String, String?) -> TrackSummary?)?
-  @ObservationIgnored private var missing = Set<String>()
-  @ObservationIgnored private var inFlight = Set<String>()
-  @ObservationIgnored private var queued: [String: (id: String, albumId: String?)] = [:]
-  @ObservationIgnored private var again = Set<String>()
+  public private(set) var revision = 0
+
+  private typealias Key = TrackRef
+  private struct Miss {
+    let serial: Int
+    let expiry: Double
+    let confirmed: Bool
+  }
+  @ObservationIgnored private var keysByTrackId: [String: Set<Key>] = [:]
+  @ObservationIgnored private var missing: [Key: Miss] = [:]
+  @ObservationIgnored private var misses = FIFO<(key: Key, miss: Miss)>()
+  @ObservationIgnored private var missSerial = 0
+  @ObservationIgnored private var inFlight = Set<Key>()
+  @ObservationIgnored private var queued = Set<Key>()
+  @ObservationIgnored private var requests = FIFO<Key>()
+  @ObservationIgnored private var again = Set<Key>()
   @ObservationIgnored private var scheduled = false
+  @ObservationIgnored private var batches = 0
+  @ObservationIgnored private var generation = 0
   @ObservationIgnored private let scheduler: Scheduler
   @ObservationIgnored private let batchDelayMs: Double
-  /// Most summaries kept; the least recently added go first.
   @ObservationIgnored private let limit: Int
-  @ObservationIgnored private var order: [String] = []
+  @ObservationIgnored private var order = FIFO<Key>()
 
   public init(scheduler: Scheduler = SystemScheduler.shared, batchDelayMs: Double = 10, limit: Int = 3000, fetch: @escaping @Sendable ([(id: String, albumId: String?)]) async throws -> TrackSummariesResponse) {
     self.fetch = fetch
     self.scheduler = scheduler
     self.batchDelayMs = batchDelayMs
-    self.limit = limit
+    self.limit = max(0, limit)
   }
 
   public static func key(_ trackId: String, _ albumId: String?) -> String { "\(trackId)|\(albumId ?? "")" }
 
   /// The kept summary; a miss is fetched (once) and arrives through observation.
   public func summary(_ trackId: String, _ albumId: String?) -> TrackSummary? {
-    let key = Self.key(trackId, albumId)
-    if let summary = summaries[key] { return summary }
+    let key = Key(trackId: trackId, albumId: albumId)
+    if let summary = summaries[key.key] { return summary }
     if let local = fallback?(trackId, albumId) { return local }
-    if !missing.contains(key) && !inFlight.contains(key) && queued[key] == nil { queue(key, (trackId, albumId)) }
+    if cachedMiss(key) == nil && !inFlight.contains(key) { queue(key) }
     return nil
   }
 
   public func summary(of entry: QueueEntry) -> TrackSummary? { summary(entry.trackId, entry.albumId) }
+
+  /// A successful batch omitted this track and its negative cache entry is still fresh.
+  public func isConfirmedMissing(_ trackId: String, _ albumId: String?) -> Bool {
+    cachedMiss(Key(trackId: trackId, albumId: albumId))?.confirmed == true
+  }
 
   /// The kept summary, without fetching.
   public func peek(_ trackId: String, _ albumId: String?) -> TrackSummary? {
@@ -54,39 +72,41 @@ public final class TrackStore {
 
   /// Adds summaries already in hand (an album page, search results).
   public func prime(_ tracks: [TrackSummary]) {
-    for track in tracks { store(Self.key(track.id, track.album?.id), track) }
+    store(tracks.map { (Key($0), $0) })
   }
 
   /// Fetches again, keeping the old summary until the answer comes (an on-demand song gained its album and cover).
   public func refresh(_ trackId: String, _ albumId: String?) {
-    let key = Self.key(trackId, albumId)
-    missing.remove(key)
-    if queued[key] != nil { return }
+    let key = Key(trackId: trackId, albumId: albumId)
+    missing[key] = nil
     if inFlight.contains(key) {
       again.insert(key)
-      return
+    } else {
+      queue(key)
     }
-    queue(key, (trackId, albumId))
   }
 
   /// Refreshes the songs an `invalidate` names (`["track", id]`).
   public func refreshInvalidated(_ keys: [[JSONValue]]) {
     for key in keys where key.count == 2 && key[0].string == "track" {
       guard let trackId = key[1].string else { continue }
-      let prefix = Self.key(trackId, nil)
-      for stored in Set(summaries.keys).union(missing) where stored.hasPrefix(prefix) {
-        let albumId = String(stored.dropFirst(prefix.count))
-        refresh(trackId, albumId.isEmpty ? nil : albumId)
-      }
+      for ref in keysByTrackId[trackId] ?? [] { refresh(ref.trackId, ref.albumId) }
     }
   }
 
   /// Sets a heart on every kept summary of the song.
   public func setLiked(_ trackId: String, _ liked: Bool) {
-    for (key, var summary) in summaries where summary.id == trackId && summary.liked != liked {
-      summary.liked = liked
-      summaries[key] = summary
+    patch(trackId) { $0.liked = liked }
+  }
+
+  private func patch(_ id: String, _ edit: (inout TrackSummary) -> Void) {
+    var updates: [(Key, TrackSummary)] = []
+    for key in keysByTrackId[id] ?? [] {
+      guard var track = summaries[key.key], track.id == id else { continue }
+      edit(&track)
+      updates.append((key, track))
     }
+    store(updates)
   }
 
   /// Applies `changes` patches (hearts, library membership, availability) to kept summaries.
@@ -94,19 +114,15 @@ public final class TrackStore {
     for box in changes.changes {
       switch box.change {
       case .patch(let entity, let id, let fields) where entity == "track":
-        for (key, var summary) in summaries where summary.id == id {
+        patch(id) { summary in
           if let liked = fields.liked { summary.liked = liked }
           if let inLibrary = fields.inLibrary { summary.inLibrary = inLibrary }
           if let blocked = fields.blocked { summary.blocked = blocked }
           if let rating = fields.rating { summary.rating = rating }
-          summaries[key] = summary
         }
       case .availability(let tracks, _):
         for change in tracks {
-          for (key, var summary) in summaries where summary.id == change.id && summary.availability != change.availability {
-            summary.availability = change.availability
-            summaries[key] = summary
-          }
+          patch(change.id) { $0.availability = change.availability }
         }
       default: break
       }
@@ -115,7 +131,7 @@ public final class TrackStore {
 
   /// What `restore` takes: the most recent summaries, to show the queue at once after a relaunch, offline too.
   public func saved(max count: Int = 500) -> [TrackSummary] {
-    order.suffix(count).compactMap { summaries[$0] }
+    order.remaining.suffix(max(0, count)).compactMap { summaries[$0.key] }
   }
 
   public func restore(_ tracks: [TrackSummary]) {
@@ -123,62 +139,134 @@ public final class TrackStore {
   }
 
   public func clear() {
+    generation += 1
     summaries = [:]
-    order = []
-    missing = []
-    queued = [:]
+    revision &+= 1
+    keysByTrackId = [:]
+    order = FIFO()
+    missing = [:]
+    misses = FIFO()
+    queued = []
+    requests = FIFO()
+    inFlight = []
     again = []
   }
 
-  private func store(_ key: String, _ summary: TrackSummary) {
-    if summaries[key] == nil { order.append(key) } else if summaries[key] == summary { return }
-    summaries[key] = summary
-    if order.count > limit {
-      let drop = order.prefix(order.count - limit)
-      for key in drop { summaries[key] = nil }
-      order.removeFirst(drop.count)
+  private func unindex(_ key: Key, from id: String) {
+    keysByTrackId[id]?.remove(key)
+    if keysByTrackId[id]?.isEmpty == true { keysByTrackId[id] = nil }
+  }
+
+  private func forgetIfUnused(_ key: Key) {
+    if missing[key] == nil && !queued.contains(key) && !inFlight.contains(key) && summaries[key.key] == nil {
+      unindex(key, from: key.trackId)
     }
   }
 
-  private func queue(_ key: String, _ wanted: (id: String, albumId: String?)) {
-    queued[key] = wanted
-    guard !scheduled else { return }
+  private func store(_ updates: [(Key, TrackSummary)]) {
+    guard updates.contains(where: { summaries[$0.0.key] != $0.1 }) else { return }
+    // Borrow the observable dictionary once for the entire batch, including FIFO evictions.
+    func apply(_ values: inout [String: TrackSummary]) {
+      for (key, track) in updates {
+        if let old = values[key.key] {
+          if old.id != track.id && old.id != key.trackId { unindex(key, from: old.id) }
+        } else {
+          order.append(key)
+        }
+        missing[key] = nil
+        keysByTrackId[key.trackId, default: []].insert(key)
+        if track.id != key.trackId { keysByTrackId[track.id, default: []].insert(key) }
+        values[key.key] = track
+      }
+      while order.count > limit, let key = order.pop() {
+        if let old = values.removeValue(forKey: key.key), old.id != key.trackId { unindex(key, from: old.id) }
+        if missing[key] == nil && !inFlight.contains(key) && !queued.contains(key) { unindex(key, from: key.trackId) }
+      }
+    }
+    apply(&summaries)
+    revision &+= 1
+  }
+
+  private func expireMisses() {
+    let now = scheduler.now()
+    while let first = misses.first, first.miss.expiry <= now || misses.count > max(1, limit) {
+      misses.pop()
+      if missing[first.key]?.serial == first.miss.serial {
+        missing[first.key] = nil
+        forgetIfUnused(first.key)
+      }
+    }
+  }
+
+  private func cachedMiss(_ key: Key) -> Miss? {
+    expireMisses()
+    guard let miss = missing[key] else { return nil }
+    // A short transport backoff may expire behind an older, confirmed miss in the FIFO.
+    guard miss.expiry <= scheduler.now() else { return miss }
+    missing[key] = nil
+    forgetIfUnused(key)
+    return nil
+  }
+
+  private func queue(_ key: Key) {
+    guard queued.insert(key).inserted else { return }
+    keysByTrackId[key.trackId, default: []].insert(key)
+    requests.append(key)
+    guard !scheduled, batches < 2 else { return }
     scheduled = true
-    scheduler.after(batchDelayMs) { [weak self] in self?.flush() }
+    scheduler.after(batchDelayMs) { [weak self] in
+      self?.scheduled = false
+      self?.flush()
+    }
   }
 
   private func flush() {
-    scheduled = false
-    let wanted = Array(queued)
-    queued = [:]
-    for start in stride(from: 0, to: wanted.count, by: 500) {
-      fetchBatch(Array(wanted[start..<min(wanted.count, start + 500)]))
+    while batches < 2, requests.count > 0 {
+      var batch: [Key] = []
+      while batch.count < 500, let key = requests.pop() {
+        queued.remove(key)
+        inFlight.insert(key)
+        batch.append(key)
+      }
+      fetchBatch(batch)
     }
   }
 
-  private func fetchBatch(_ batch: [(key: String, value: (id: String, albumId: String?))]) {
-    for item in batch { inFlight.insert(item.key) }
-    let request = batch.map { $0.value }
+  private func fetchBatch(_ batch: [Key]) {
+    batches += 1
+    let generation = self.generation
     let fetch = self.fetch
     Task { @MainActor [weak self] in
-      let response: TrackSummariesResponse?
-      do { response = try await fetch(request) } catch { response = nil }
+      let response = try? await fetch(batch.map { ($0.trackId, $0.albumId) })
       guard let self else { return }
-      for item in batch { self.inFlight.remove(item.key) }
+      defer { self.batches -= 1; self.flush() }
+      guard generation == self.generation else { return }
+      var answers: [String: ArraySlice<TrackSummary>] = [:]
       if let response {
-        var answered = Set<String>()
-        for (index, track) in response.tracks.enumerated() {
-          let requested = index < response.requestedIds.count ? response.requestedIds[index] : track.id
-          // Filed under the album asked for, which may differ from the one the server shows it on.
-          for item in batch where item.value.id == requested && !answered.contains(item.key) {
-            self.store(item.key, track)
-            answered.insert(item.key)
-          }
+        for (i, track) in response.tracks.enumerated() {
+          let id = response.requestedIds.indices.contains(i) ? response.requestedIds[i] : track.id
+          answers[id, default: []].append(track)
         }
-        for item in batch where !answered.contains(item.key) { self.missing.insert(item.key) }
       }
-      // A failed batch is asked again by the next read of each key.
-      for item in batch where self.again.remove(item.key) != nil { self.queue(item.key, item.value) }
+      var updates: [(Key, TrackSummary)] = []
+      let confirmed = response != nil
+      let expiry = self.scheduler.now() + (confirmed ? 60_000 : 5_000)
+      for key in batch {
+        self.inFlight.remove(key)
+        // The server answers each requested ID's contexts in order, including default and
+        // redirected albums whose returned ID can differ from the one requested.
+        if let track = answers[key.trackId]?.popFirst() {
+          updates.append((key, track))
+        } else {
+          self.missSerial &+= 1
+          let miss = Miss(serial: self.missSerial, expiry: expiry, confirmed: confirmed)
+          self.missing[key] = miss
+          self.misses.append((key, miss))
+        }
+        if self.again.remove(key) != nil { self.queue(key) }
+      }
+      self.expireMisses()
+      self.store(updates)
     }
   }
 }

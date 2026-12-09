@@ -129,10 +129,13 @@ struct CollectionRow: View {
   var art: CollectionArt
   /// A smaller cover and tighter padding, where many results should fit (Search).
   var compact = false
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let side: CGFloat = compact ? 32 : 38
-    HStack(spacing: compact ? 8 : 9) {
+    let stacked = typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: compact ? 8 : 9))
+    layout {
       art.view(points: side)
         .frame(width: side, height: side)
         .opacity(faded ? Theme.fadedOpacity : 1)

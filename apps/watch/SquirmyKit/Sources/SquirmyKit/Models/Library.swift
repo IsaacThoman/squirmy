@@ -397,7 +397,10 @@ public enum HomeSection: Codable, Sendable, Hashable, Identifiable {
     switch self {
     case .tracks(_, _, let tracks, _): tracks.isEmpty
     case .unknown: true
-    default: cards.isEmpty
+    case .albums(_, _, let albums): albums.isEmpty
+    case .artists(_, _, let artists): artists.isEmpty
+    case .playlists(_, _, let playlists): playlists.isEmpty
+    case .items(_, _, let items): items.isEmpty
     }
   }
 }

@@ -177,6 +177,21 @@ struct QueueOpsTests {
     // Going whole past the limits is `diffQueue`'s choice, which only the server makes.
   }
 
+  @Test func appliesManyPatchesToOneListAndRejectsOverflowAtomically() throws {
+    let rows = (0..<5000).map { QueueEntry(id: "e\($0)", trackId: "t\($0)", durationMs: 1000) }
+    let base = SessionQueue(queue: rows)
+    let patches = stride(from: 0, to: rows.count, by: 2).map { i -> QueueOp in
+      var row = rows[i]
+      row.state = .preparing
+      return .patch(list: .queue, at: i, entry: .entry(row))
+    }
+    let result = try #require(applyQueueOps(base, patches, lengths: base.lengths))
+    #expect(result.queue.filter { $0.state == .preparing }.count == 2500)
+    #expect(applyQueueOps(base, patches + [.splice(list: .queue, at: 1, remove: Int.max, insert: [])]) == nil)
+    #expect(applyQueueOps(base, [.permute(list: .queue, at: Int.max, from: [0])]) == nil)
+    #expect(base.queue.allSatisfy { $0.state == .ready })
+  }
+
   @Test("refuses operations that do not fit the queue held")
   func refusesOpsThatDoNotFit() {
     let session = run(.initial, .playTracks(tracks: seeds(5), seed: 1), 0)

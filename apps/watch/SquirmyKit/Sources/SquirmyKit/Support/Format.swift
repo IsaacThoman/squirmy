@@ -11,7 +11,8 @@ public let nbsp = "\u{00A0}"
 /// A track time as `m:ss`. Minutes are not wrapped into hours (`75:00`).
 public func formatDuration(_ ms: Double) -> String {
   let seconds = ms.isFinite ? max(0, Int((ms / 1000).rounded(.down))) : 0
-  return "\(seconds / 60):\(String(format: "%02d", seconds % 60))"
+  let remainder = seconds % 60
+  return "\(seconds / 60):\(remainder < 10 ? "0" : "")\(remainder)"
 }
 
 public func formatDuration(_ ms: Int) -> String { formatDuration(Double(ms)) }
@@ -33,9 +34,7 @@ public func formatTotalDuration(_ ms: Int) -> String {
 
 /// `1 song`, `1,234 songs`.
 public func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String {
-  let formatter = NumberFormatter()
-  formatter.numberStyle = .decimal
-  let number = formatter.string(from: NSNumber(value: count)) ?? String(count)
+  let number = count.formatted(.number)
   return "\(number)\(nbsp)\(count == 1 ? one : many ?? "\(one)s")"
 }
 

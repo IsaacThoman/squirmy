@@ -28,15 +28,30 @@ struct ArtworkPalette: Equatable {
   /// Nothing to show (Not Playing): a quiet neutral.
   static let neutral = ArtworkPalette.make(Backdrop.solid(RGB(0x1C, 0x1A, 0x24)), tint: RGB(0xA9, 0xA2, 0xB4))
 
-  @MainActor private static var cache: [String: ArtworkPalette] = [:]
+  private final class Entry {
+    let palette: ArtworkPalette
+    init(_ palette: ArtworkPalette) { self.palette = palette }
+  }
+
+  @MainActor private static let cache: NSCache<NSString, Entry> = {
+    let cache = NSCache<NSString, Entry>()
+    cache.countLimit = 160
+    return cache
+  }()
 
   @MainActor static func of(_ artwork: Artwork?) -> ArtworkPalette {
     guard let artwork else { return .brand }
-    let key = artwork.id + (artwork.thumbhash ?? artwork.color ?? "")
-    if let kept = cache[key] { return kept }
-    let made = make(Backdrop.of(artwork, appearance: .dark, rows: 3, columns: 3))
-    if cache.count > 200 { cache.removeAll() }
-    cache[key] = made
+    let key = "\(artwork.thumbhash ?? "")|\(artwork.color ?? "")" as NSString
+    if let entry = cache.object(forKey: key) { return entry.palette }
+    let backdrop: Backdrop
+    if let hash = artwork.thumbhash, var image = CoverBlur.of(hash).pixels {
+      backdropPixels(&image, .dark)
+      backdrop = Backdrop(image: image, rows: 3, columns: 3)
+    } else {
+      backdrop = .solid(backdropColor(artwork.color, .dark))
+    }
+    let made = make(backdrop)
+    cache.setObject(Entry(made), forKey: key)
     return made
   }
 
@@ -49,17 +64,25 @@ struct ArtworkPalette: Equatable {
   }
 }
 
-/// Decoded covers this session, keyed by cover and size, so a row scrolled back into view draws at once.
+/// A palette needs the original pixels; only a visible placeholder needs the UIKit image.
 @MainActor
-private enum CoverMemory {
-  static let images = NSCache<NSString, UIImage>()
-  static let placeholders = NSCache<NSString, UIImage>()
+private final class CoverBlur {
+  let pixels: RGBAImage?
+  lazy var placeholder = pixels?.uiImage
 
-  static func placeholder(_ hash: String) -> UIImage? {
-    if let image = placeholders.object(forKey: hash as NSString) { return image }
-    guard let decoded = ThumbHash.decode(base64: hash), let image = decoded.uiImage else { return nil }
-    placeholders.setObject(image, forKey: hash as NSString)
-    return image
+  private init(_ hash: String) { pixels = ThumbHash.decode(base64: hash) }
+
+  private static let cache: NSCache<NSString, CoverBlur> = {
+    let cache = NSCache<NSString, CoverBlur>()
+    cache.countLimit = 160
+    return cache
+  }()
+
+  static func of(_ hash: String) -> CoverBlur {
+    if let hit = cache.object(forKey: hash as NSString) { return hit }
+    let blur = CoverBlur(hash)
+    cache.setObject(blur, forKey: hash as NSString)
+    return blur
   }
 }
 
@@ -94,67 +117,74 @@ struct CoverView: View {
   /// Gray (unplayable).
   var faded = false
 
-  @State private var loaded: UIImage?
-  @State private var loadedKey: String?
+  private struct Loaded {
+    var key: URL
+    var image: UIImage
+    var fallback: Bool
+  }
+
+  @State private var loaded: Loaded?
 
   private struct TaskKey: Equatable {
-    var cover: String?
+    var cover: URL?
     var offline: Bool
   }
 
-  private var key: String? {
-    guard let artwork else { return nil }
-    return "\(artwork.id)-\(Int(points * WKInterfaceDevice.current().screenScale))"
-  }
-
   var body: some View {
-    let image = (loadedKey == key ? loaded : nil) ?? key.flatMap { CoverMemory.images.object(forKey: $0 as NSString) }
+    let pixels = Int(points * WKInterfaceDevice.current().screenScale)
+    let base = app.account?.serverURL
+    let key = base.flatMap { makeArtworkURL(base: $0, artwork, pixels: pixels) }
+    let offline = app.isOffline
+    let image = key.flatMap { ArtworkLoader.shared.memoryImage(for: $0) } ?? (loaded?.key == key ? loaded?.image : nil)
     ZStack {
-      placeholder
       if let image {
         Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+      } else {
+        placeholder
       }
     }
     .aspectRatio(1, contentMode: .fit)
     .clipShape(shape)
     .opacity(faded ? Theme.fadedOpacity : 1)
     .saturation(faded ? 0 : 1)
-    // Again when the connection comes back: a cover that failed offline loads by itself.
-    .task(id: TaskKey(cover: key, offline: app.isOffline)) {
-      guard let key, loadedKey != key || loaded == nil else { return }
-      // Another row with the same cover may have loaded it after this one was drawn: show it.
-      if let kept = CoverMemory.images.object(forKey: key as NSString) {
-        if loadedKey != key { loaded = kept; loadedKey = key }
+    .task(id: TaskKey(cover: key, offline: offline)) {
+      guard !Task.isCancelled, let base, let key else { return }
+      if loaded?.key == key, loaded?.fallback == false || offline { return }
+      let loader = ArtworkLoader.shared
+      let preferred: UIImage?
+      if let hit = loader.memoryImage(for: key) { preferred = hit }
+      else if offline {
+        await app.downloads.waitForRestore()
+        guard !Task.isCancelled else { return }
+        preferred = await loader.cachedImage(for: artwork, pixels: pixels, base: base)
+      } else { preferred = await loader.image(artwork, pixels: pixels, base: base) }
+      guard !Task.isCancelled else { return }
+      if let preferred {
+        loaded = Loaded(key: key, image: preferred, fallback: false)
         return
       }
-      // A request can fail while the server is busy or the watch changes network: try a few
-      // times rather than leave the blur up until the row is scrolled away and back.
-      for wait in [1.5, 4.0, 10.0] {
-        if let fetched = await fetch() {
-          CoverMemory.images.setObject(fetched, forKey: key as NSString)
-          loadedKey = key
-          withAnimation(.easeOut(duration: 0.2)) { loaded = fetched }
+      // Downloads retain these renditions. Try the closest adequate one first.
+      if !offline { await app.downloads.waitForRestore() }
+      let sizes = [160, 300]
+      for size in sizes.filter({ $0 >= pixels }) + sizes.filter({ $0 < pixels }).reversed() {
+        guard !Task.isCancelled else { return }
+        if makeArtworkURL(base: base, artwork, pixels: size) == key { continue }
+        if let hit = await loader.cachedImage(for: artwork, pixels: size, base: base), !Task.isCancelled {
+          loaded = Loaded(key: key, image: hit, fallback: true)
+          break
+        }
+      }
+      guard !offline else { return }
+      for delay in [Duration.milliseconds(1500), .seconds(4)] {
+        do { try await Task.sleep(for: delay) } catch { return }
+        guard !Task.isCancelled, !app.isOffline else { return }
+        if let hit = await loader.image(artwork, pixels: pixels, base: base), !Task.isCancelled {
+          loaded = Loaded(key: key, image: hit, fallback: false)
           return
         }
-        if app.isOffline { return }
-        try? await Task.sleep(for: .seconds(wait))
-        if Task.isCancelled { return }
       }
     }
     .accessibilityHidden(true)
-  }
-
-  /// The cover at the size drawn; failing that (offline), the nearest size a download keeps.
-  private func fetch() async -> UIImage? {
-    if let image = await app.artwork(artwork, points: points) { return image }
-    let scale = WKInterfaceDevice.current().screenScale
-    let asked = points * scale
-    let kept: [CGFloat] = [160, 300]
-    for pixels in kept.filter({ $0 > asked }) + kept.filter({ $0 <= asked }).reversed() {
-      if Task.isCancelled { return nil }
-      if let image = await app.artwork(artwork, points: pixels / scale) { return image }
-    }
-    return nil
   }
 
   private var shape: AnyShape {
@@ -162,7 +192,7 @@ struct CoverView: View {
   }
 
   @ViewBuilder private var placeholder: some View {
-    if let hash = artwork?.thumbhash, let blur = CoverMemory.placeholder(hash) {
+    if let hash = artwork?.thumbhash, let blur = CoverBlur.of(hash).placeholder {
       Image(uiImage: blur).resizable().scaledToFill()
     } else if let color = artwork?.color.flatMap(RGB.init(hex:)) {
       Color(color)
@@ -197,12 +227,18 @@ struct ArtworkBackdrop: View {
   var animated = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isLuminanceReduced) private var dimmed
+  @Environment(\.scenePhase) private var scenePhase
 
   var body: some View {
-    let moving = animated && !reduceMotion && !dimmed
-    TimelineView(.animation(minimumInterval: 1 / 20, paused: !moving)) { context in
-      let t = moving ? context.date.timeIntervalSinceReferenceDate : 0
-      MeshGradient(width: 3, height: 3, points: Self.points(at: t), colors: palette.mesh, smoothsColors: true)
+    let moving = animated && !reduceMotion && !dimmed && scenePhase == .active
+    Group {
+      if moving {
+        TimelineView(.animation(minimumInterval: 1 / 20)) { context in
+          mesh(at: context.date.timeIntervalSinceReferenceDate)
+        }
+      } else {
+        mesh(at: 0)
+      }
     }
     .overlay {
       // Darker at the top and bottom, where the clock and the controls sit.
@@ -212,6 +248,10 @@ struct ArtworkBackdrop: View {
     .animation(.easeInOut(duration: 0.8), value: palette)
     .ignoresSafeArea()
     .accessibilityHidden(true)
+  }
+
+  private func mesh(at time: Double) -> some View {
+    MeshGradient(width: 3, height: 3, points: Self.points(at: time), colors: palette.mesh, smoothsColors: true)
   }
 
   /// The mesh's points: corners fixed, the edges and centre swaying a few percent.

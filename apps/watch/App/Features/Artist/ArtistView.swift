@@ -52,6 +52,7 @@ private struct ArtistSections: View {
   let play: (Bool) -> Void
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var aboutExpanded = false
 
   private let topSongs = 4
@@ -108,7 +109,7 @@ private struct ArtistSections: View {
       }
       if let bio = artist.bio?.trimmingCharacters(in: .whitespacesAndNewlines), !bio.isEmpty {
         Section {
-          Button { withAnimation(.snappy) { aboutExpanded.toggle() } } label: {
+          Button { withAnimation(Motion.snappy(reduceMotion)) { aboutExpanded.toggle() } } label: {
             VStack(alignment: .leading, spacing: 4) {
               Text(bio).font(.footnote).foregroundStyle(Theme.text.opacity(0.9)).lineLimit(aboutExpanded ? nil : 4)
               if !artist.genres.isEmpty {

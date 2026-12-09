@@ -37,12 +37,24 @@ public final class APIClient: Sendable {
 
   /// Sends the request and returns the answer's bytes (for the response cache).
   public func data<T>(_ endpoint: Endpoint<T>) async throws -> Data {
+    let response = try await response(endpoint, ifNoneMatch: nil)
+    return response.data
+  }
+
+  struct Response: Sendable {
+    let data: Data
+    let etag: String?
+    let notModified: Bool
+  }
+
+  func response<T>(_ endpoint: Endpoint<T>, ifNoneMatch etag: String?) async throws -> Response {
     let token = self.token()
     var request = URLRequest(url: url(endpoint))
     request.httpMethod = endpoint.method
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue("1", forHTTPHeaderField: "X-Squirmy-Request")
     request.setValue(client, forHTTPHeaderField: "X-Squirmy-Client")
+    if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
     if let body = endpoint.body {
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -56,12 +68,18 @@ public final class APIClient: Sendable {
       throw error.asAPIError
     }
     guard let http = response as? HTTPURLResponse else { throw APIError.network() }
+    let validator = http.value(forHTTPHeaderField: "ETag")
+    if http.statusCode == 304, etag != nil { return Response(data: data, etag: validator ?? etag, notModified: true) }
     guard (200..<300).contains(http.statusCode) else {
       let error = Self.error(status: http.statusCode, data: data)
       if token != nil && error.isUnauthorized { onUnauthorized() }
       throw error
     }
-    return data
+    return Response(data: data, etag: validator, notModified: false)
+  }
+
+  @concurrent func decodeResponse<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async throws -> T {
+    try decode(type, from: data)
   }
 
   public func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {

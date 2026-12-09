@@ -35,13 +35,16 @@ public struct QRMatrix: Sendable, Equatable {
   }
 
   init?(svg: String) {
-    guard let viewBox = svg.range(of: #"viewBox="0 0 (\d+) (\d+)""#, options: .regularExpression),
-          let side = Int(svg[viewBox].split(separator: " ").last?.filter(\.isNumber) ?? ""),
+    guard let viewBox = svg.range(of: #"viewBox="0 0 (\d+) (\d+)""#, options: .regularExpression) else { return nil }
+    let dimensions = svg[viewBox].dropLast().split(separator: " ").suffix(2)
+    guard let width = dimensions.first.flatMap({ Int($0) }), let side = dimensions.last.flatMap({ Int($0) }), width == side,
           let path = svg.range(of: #" d="[^"]+""#, options: .regularExpression) else { return nil }
     let d = svg[path]
     // Every module is "M<x>,<y>h<p>v<p>h-<p>z".
     guard let first = d.range(of: #"h(\d+)"#, options: .regularExpression), let pixel = Int(d[first].dropFirst()), pixel > 0, side % pixel == 0 else { return nil }
     let size = side / pixel
+    // Version 40 has 177 modules, plus the quiet zone.
+    guard (1...256).contains(size) else { return nil }
     var modules = [Bool](repeating: false, count: size * size)
     var scanner = d[d.index(d.startIndex, offsetBy: 4)...]
     while let move = scanner.firstIndex(of: "M") {
@@ -51,7 +54,7 @@ public struct QRMatrix: Sendable, Equatable {
       guard parts.count == 2, let x = Int(parts[0]), let y = Int(parts[1]) else { return nil }
       let column = x / pixel
       let row = y / pixel
-      guard row < size, column < size else { return nil }
+      guard x % pixel == 0, y % pixel == 0, row < size, column < size else { return nil }
       modules[row * size + column] = true
     }
     guard modules.contains(true) else { return nil }

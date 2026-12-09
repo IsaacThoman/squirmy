@@ -46,9 +46,19 @@ extension Color {
 
 /// The screen's size class, for the few layouts that change between 40 mm and 49 mm.
 enum ScreenSize {
-  /// The width of this watch's screen in points (162 on 40 mm, 205 on 49 mm).
+  /// The width of this watch's screen in points (162 on 40 mm, 205–211 on 49 mm).
   @MainActor static var width: CGFloat { WKInterfaceDevice.current().screenBounds.width }
   @MainActor static var height: CGFloat { WKInterfaceDevice.current().screenBounds.height }
-  /// 40 mm and 41 mm: the smallest screens, where every point counts.
+  /// 40 mm SE (162×197) and 41 mm S7–9 (176×215): the smallest screens, where every point counts.
   @MainActor static var isCompact: Bool { width < 180 }
+  /// 44 mm SE (184×224) and 42 mm S10–12 (187×223).
+  @MainActor static var isRegular: Bool { width >= 180 && width < 195 }
+  /// 45 mm S7–9 (198×242), 46 mm S10–12 (208×248), and 49 mm Ultra (205×251 / 211×257).
+  @MainActor static var isLarge: Bool { width >= 195 }
+  /// 40/41/42/44 mm: tighter width budget, where accessibility rows stack cleanly.
+  @MainActor static var isSmallOrRegular: Bool { width < 195 }
+  /// 40/41/42/44 mm: shorter vertical height budget (< 230 pt).
+  @MainActor static var isShort: Bool { height < 230 }
+  /// Whether the wearer has the Digital Crown on the left edge of the watch.
+  @MainActor static var crownOnLeft: Bool { WKInterfaceDevice.current().crownOrientation == .left }
 }

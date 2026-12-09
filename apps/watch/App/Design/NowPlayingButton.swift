@@ -8,22 +8,29 @@ import SwiftUI
 struct NowPlayingButton: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  @Environment(\.isLuminanceReduced) private var dimmed
 
   var body: some View {
     let session = app.snapshot.session
     let remoteOffline = !app.playsHere && (app.connection != .online || app.disconnectedOutput != nil)
     let summary = remoteOffline ? nil : session.current.flatMap { app.summary(of: $0) }
     let playing = app.playingNow
+    let hasCurrent = session.current != nil && !remoteOffline
     Button { navigator.openPlayer() } label: {
       ZStack {
-        if session.current != nil && !remoteOffline {
-          TimelineView(.periodic(from: .now, by: 1)) { _ in
+        if hasCurrent {
+          if playing && !dimmed {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+              let progress = app.progress()
+              ProgressRing(progress: progress, lineWidth: 2, color: .white, track: .white.opacity(0.22))
+            }
+          } else {
             ProgressRing(progress: app.progress(), lineWidth: 2, color: .white, track: .white.opacity(0.22))
           }
         } else {
           Circle().stroke(.white.opacity(0.22), style: StrokeStyle(lineWidth: 2, dash: [2, 3]))
         }
-        EqualizerBars(playing: playing, color: session.current == nil || remoteOffline ? .white.opacity(0.5) : Theme.accent)
+        EqualizerBars(playing: playing, color: !hasCurrent ? .white.opacity(0.5) : Theme.accent)
           .frame(width: 14, height: 13)
       }
       .frame(width: 29, height: 29)

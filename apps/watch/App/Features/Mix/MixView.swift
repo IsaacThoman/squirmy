@@ -38,17 +38,19 @@ struct MixView: View {
         let summary = value.summary
         let palette = ArtworkPalette.of(summary.artworks.first)
         let context = PlaybackContext.mix(summary)
+        let tracks = value.tracks
+        let hasPlayable = tracks.contains(where: app.canPlay)
         DetailPager(palette: palette) {
           HeroPage(
             title: summary.name, subtitle: summary.description.isEmpty ? "Mix" : summary.description, palette: palette,
-            canPlay: value.tracks.contains(where: app.canPlay), download: (.mix, summary.id),
-            play: { app.play(value.tracks, context: context) }, menu: .mix(summary)
+            canPlay: hasPlayable, download: (.mix, summary.id),
+            play: { app.play(tracks, context: context) }, menu: .mix(summary)
           ) {
             MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0, symbol: "sparkles")
           }
         } content: {
           SongsPage(
-            items: value.tracks.enumerated().map { ("\($0.offset)-\($0.element.id)", $0.element) }, context: context,
+            tracks: tracks, rowIDs: tracks.enumerated().map { "\($0.offset)-\($0.element.id)" }, hasPlayable: hasPlayable, context: context,
             download: (.mix, summary.id, summary.name), footer: footer(summary), empty: ("Nothing in this mix yet", "Mixes fill as you listen.")
           )
           .refreshable { await mix.load(app, source.endpoint, refresh: true) }
@@ -71,16 +73,10 @@ struct MixView: View {
 
   private func footer(_ summary: MixSummary) -> [String] {
     var lines = ["\(plural(summary.trackCount, "song")), \(formatTotalDuration(summary.durationMs))"]
-    if let made = summary.generatedAt.flatMap(Self.parse) {
+    if let made = ServerDate.parse(summary.generatedAt) {
       lines.append("Made \(made.formatted(.relative(presentation: .named)))")
     }
     return lines
-  }
-
-  private static func parse(_ text: String) -> Date? {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
   }
 }
 

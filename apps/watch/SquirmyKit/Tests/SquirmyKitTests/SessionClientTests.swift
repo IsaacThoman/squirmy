@@ -507,3 +507,103 @@ struct SessionClientFailureOfTests {
     #expect(c.client.failureOf(track(201)) == .unavailable)
   }
 }
+
+
+@MainActor
+@Suite("session revisions and scheduling")
+struct SessionPerformanceTests {
+  @Test func publishesFineGrainedChangesAndPacesAnOfflineBacklogInOrder() async {
+    let c = setup(canPlay: false)
+    await c.settle()
+    #expect(c.client.connectionStatus == .online)
+    let devices = c.client.devicesRevision
+    c.transport.disconnect()
+    let command = SessionCommand.playTracks(tracks: seeds(1, 2, 3), seed: 4)
+    c.client.dispatch(command)
+    let revision = c.client.queueRevision
+    #expect(c.client.currentTrackId == track(1))
+    #expect(c.client.currentEntryId == c.snapshot.session.current?.id)
+    #expect(c.client.isPlaying)
+    for i in 0..<50 { c.client.dispatch(.seek(positionMs: Double(i * 100))) }
+    #expect(c.client.hasPendingCommands)
+    #expect(c.client.queueRevision == revision)
+    #expect(c.client.devicesRevision == devices)
+    let restored = setup(canPlay: false, connect: false, restore: c.client.save())
+    #expect(restored.client.session == c.client.session)
+    #expect(restored.client.hasPendingCommands)
+    let ids = c.client.save().pending.map(\.commandId)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.commands.count == 8)
+    #expect(c.client.hasPendingCommands)
+    await c.advance(1000)
+    await c.settle()
+    #expect(c.server.commands.count == 24)
+    await c.advance(3000)
+    await c.settle()
+    #expect(c.server.commands.map(\.commandId) == ids)
+    #expect(!c.client.hasPendingCommands)
+    #expect(c.client.session == c.server.session)
+  }
+
+  @Test func retainsAnUnacknowledgedCommandWhenDisconnectIsReportedBeforeStatusChanges() async {
+    let c = setup(canPlay: false)
+    await c.settle()
+    c.transport.disconnectNextCommand = true
+    let id = c.client.dispatch(.setRepeat(.all))
+    #expect(c.client.connectionStatus == .offline)
+    #expect(c.client.hasPendingCommands && c.client.session.repeat == .all)
+    c.transport.connect()
+    await c.settle()
+    #expect(c.server.commands.first?.commandId == id)
+    #expect(!c.client.hasPendingCommands)
+  }
+
+  @Test func runsOnlyTheTimersNeededForThisOutputAndTheFadeWindow() async {
+    let c = setup()
+    await c.settle()
+    #expect(c.clock.repeatingIntervals.isEmpty)
+    let before = c.client.outputRevision
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), phoneId)
+    await c.settle()
+    #expect(c.clock.repeatingIntervals == [10_000])
+    #expect(c.client.outputRevision > before)
+    let output = c.client.outputRevision
+    c.client.dispatch(.seek(positionMs: 10_000))
+    await c.settle()
+    #expect(c.client.outputRevision == output)
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 60_000)))
+    await c.settle()
+    await c.advance(47_999)
+    #expect(c.clock.repeatingIntervals == [10_000])
+    await c.advance(1)
+    #expect(c.clock.repeatingIntervals == [200, 10_000])
+    c.client.dispatch(.setSleepTimer(.time(durationMs: 300_000)))
+    await c.settle()
+    #expect(c.clock.repeatingIntervals == [10_000])
+    c.server.shared.session.jam = JamInfo(id: "jam", hostUserId: webId, members: [], queuePolicy: .everyone, startedAt: 0, role: .member)
+    c.server.apply(.seek(positionMs: 500))
+    await c.settle()
+    #expect(c.clock.repeatingIntervals == [2000, 10_000])
+    c.server.apply(.transfer(deviceId: webId), phoneId)
+    await c.settle()
+    #expect(c.clock.repeatingIntervals.isEmpty)
+  }
+
+  @Test func descriptorInvalidationRefreshesOnlyTheMatchingPreload() async {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2, 3), seed: 1), phoneId)
+    await c.settle()
+    let next = c.resolver.asked(track(2))
+    c.client.invalidateDescriptors(forTrackIds: [track(3)])
+    for i in 0..<20 { c.server.apply(.seek(positionMs: Double(i))) }
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == next)
+    c.client.invalidateDescriptors(forTrackIds: [track(2)])
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == next + 1)
+    c.client.invalidateAllDescriptors()
+    await c.settle()
+    #expect(c.resolver.asked(track(2)) == next + 2)
+  }
+}
