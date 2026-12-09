@@ -8,7 +8,9 @@ import { coverArt, collectionTile, noteSection, rowsSection, titleSection } from
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
+import { useContentWidth } from './contentWidth';
 import { useNativeSongRows } from './nativeSongRows';
+import { readableTrailing } from './regularLayout';
 import { RecentHeading, resultCollection, resultCover, underSearchField, type SearchListProps } from './searchResults';
 import { resultGroups } from './searchGroups';
 import { resultRuns, type CollectionResult, type ResultRun } from './searchRuns';
@@ -32,6 +34,9 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const theme = useListTheme();
   const source = useArtworkSources();
   const markOf = useCollectionMarks();
+  // In a wide window the results stop at a readable width, their titles' See All with them, and
+  // song rows end with the others as they do on a phone.
+  const rowsEnd = readableTrailing(useContentWidth(), gutter, gutter);
   // Everything found is a Top Result, then a section of each kind under its title; a search of one
   // kind, and the recently viewed, are one run of rows. A run's songs start where those before it end.
   const parts = useMemo((): { title?: { id: string; text: string; filter?: SearchFilter }; runs: ResultRun[] }[] => {
@@ -64,7 +69,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
         const built = titleSection(`title:${title.id}`, {
           title: title.text, top: sections.length > 1 ? sectionTop : 4,
           ...title.filter && onSeeAll ? { action: { title: 'See All', label: `See all ${title.text.toLowerCase()}`, icon: 'chevron.right' } } : {},
-        }, gutter);
+        }, gutter, rowsEnd);
         sections.push(...built.sections);
         Object.assign(items, built.items);
       }
@@ -72,9 +77,9 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
         if (run.kind === 'songs') {
           // Song rows start where song lists do and end on the gutter, among rows that stand on it.
           const ids = rows.ids.get(run.id) ?? [];
-          if (ids.length) sections.push({ id: `section:${run.id}`, kind: 'song', items: ids, inset: songListInset, insetTrailing: gutter });
+          if (ids.length) sections.push({ id: `section:${run.id}`, kind: 'song', items: ids, inset: songListInset, insetTrailing: rowsEnd });
           if (run.snippet) {
-            const note = noteSection(`note:${run.id}`, run.snippet, { leading: songListInset + songRowLead + resultCover + 12, trailing: gutter });
+            const note = noteSection(`note:${run.id}`, run.snippet, { leading: songListInset + songRowLead + resultCover + 12, trailing: rowsEnd });
             sections.push(...note.sections);
             Object.assign(items, note.items);
           }
@@ -85,14 +90,14 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
           const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection) });
           return stale ? { ...tile, disabled: true } : tile;
         });
-        const built = rowsSection(run.id, tiles, { size: resultCover, inset: gutter });
+        const built = rowsSection(run.id, tiles, { size: resultCover, inset: gutter, trailing: rowsEnd });
         sections.push(...built.sections);
         Object.assign(items, built.items);
       }
     }
     sections.push({ id: 'footer', kind: 'collection', items: [], slot: 'footer' });
     return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, data: items };
-  }, [bottomInset, collectionDim, link, markOf, menuFor, onSeeAll, parts, rows.ids, rows.items, source, stale]);
+  }, [bottomInset, collectionDim, link, markOf, menuFor, onSeeAll, parts, rows.ids, rows.items, rowsEnd, source, stale]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => {

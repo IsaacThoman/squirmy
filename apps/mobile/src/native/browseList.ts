@@ -87,8 +87,8 @@ export function gridSection(id: string, tiles: readonly TileSpec[], { columns, s
   return { sections: [{ id, kind: 'tiles', items: ids, inset }], items };
 }
 
-/** Collections as list rows, one each, named by the collection. */
-export function rowsSection(id: string, rows: readonly TileSpec[], { size, inset }: { size: number; inset: number }): Built {
+/** Collections as list rows, one each, named by the collection; `trailing` ends them short of the other edge. */
+export function rowsSection(id: string, rows: readonly TileSpec[], { size, inset, trailing }: { size: number; inset: number; trailing?: number }): Built {
   const items: Record<string, ListItem> = {};
   const ids: string[] = [];
   for (const row of rows) {
@@ -98,12 +98,17 @@ export function rowsSection(id: string, rows: readonly TileSpec[], { size, inset
     ids.push(item);
     items[item] = { kind: 'collection', browse: { row, size } };
   }
-  return { sections: [{ id, kind: 'collection', items: ids, inset }], items };
+  return { sections: [{ id, kind: 'collection', items: ids, inset, ...trailingInset(inset, trailing) }], items };
 }
 
 /** A section's title, with its button ("See all"), `top` points below what is above it. */
-export function titleSection(id: string, title: BrowseContent, inset: number): Built {
-  return { sections: [{ id, kind: 'browseTitle', items: [id], inset }], items: { [id]: { kind: 'browseTitle', browse: title } } };
+export function titleSection(id: string, title: BrowseContent, inset: number, trailing?: number): Built {
+  return { sections: [{ id, kind: 'browseTitle', items: [id], inset, ...trailingInset(inset, trailing) }], items: { [id]: { kind: 'browseTitle', browse: title } } };
+}
+
+/** A section's trailing inset, set only where it differs from its leading one. */
+function trailingInset(inset: number, trailing: number | undefined): { insetTrailing?: number } {
+  return trailing === undefined || trailing === inset ? {} : { insetTrailing: trailing };
 }
 
 /** A rail of tiles, scrolling sideways from the page's gutter (the rail insets its own tiles). */

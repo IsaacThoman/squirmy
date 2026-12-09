@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { collectionColumns, heroBannerHeight, heroFocus, songColumns, twoColumnWidth } from './regularLayout';
+import { collectionColumns, genreColumns, heroBannerHeight, heroFocus, readableTrailing, songColumns, twoColumnWidth } from './regularLayout';
 
 /** Window widths in points: iPhones' screens, then iPads' at full screen and in Split View. */
 const phones = [375, 402, 440];
@@ -46,5 +46,31 @@ describe('artist banner', () => {
     expect(heroFocus(iPads.thirteenLandscape, height)).toBe(31);
     expect(heroBannerHeight(iPads.thirteenPortrait, 1376)).toBe(581);
     expect(heroFocus(1000, 1000)).toBe(30);
+  });
+});
+
+describe('readable rows', () => {
+  it('leaves a phone’s rows as they are', () => {
+    for (const width of [375, 402, 440]) expect(readableTrailing(width, 8, 22)).toBe(22);
+  });
+
+  it('ends a wide window’s rows at the readable width', () => {
+    expect(readableTrailing(1376, 8, 22)).toBe(608);
+    expect(readableTrailing(1032, 22, 22)).toBe(250);
+    expect(1032 - 22 - readableTrailing(1032, 22, 22)).toBe(760);
+  });
+});
+
+describe('genre columns', () => {
+  it('keeps a phone’s two, and one at accessibility sizes', () => {
+    for (const width of [375, 402, 440]) expect(genreColumns(width, 1)).toBe(2);
+    expect(genreColumns(402, 1.6)).toBe(1);
+    expect(genreColumns(1376, 2)).toBe(1);
+  });
+
+  it('fits more in a wide window', () => {
+    expect(genreColumns(744, 1)).toBe(2);
+    expect(genreColumns(1032, 1)).toBe(3);
+    expect(genreColumns(1376, 1)).toBe(4);
   });
 });

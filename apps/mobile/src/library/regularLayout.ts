@@ -1,5 +1,5 @@
 import { isAccessibilitySize } from '../fontScale';
-import { gutter } from './gridLayout';
+import { gutter, largeTextScale } from './gridLayout';
 
 /*
  * How the iOS pages use a wide window (an iPad's, or any window of a regular width class). They
@@ -11,6 +11,25 @@ import { gutter } from './gridLayout';
 export const twoColumnWidth = 700;
 /** The widest a collection page's song list gets beside its header column: past it, a title and its heart drift apart. */
 export const songColumnMaxWidth = 760;
+
+/**
+ * The trailing inset that stops a list's rows `leading` points in from the edge at
+ * `songColumnMaxWidth` in a wide window, so a title stays near its heart and ⋯ (Home's songs,
+ * the Library's rows and Search's results); `trailing` in a phone's window, where they fit.
+ */
+export function readableTrailing(width: number, leading: number, trailing: number): number {
+  return Math.max(trailing, Math.round(width - leading - songColumnMaxWidth));
+}
+
+/**
+ * Search's genres: two to a row on a phone, one at accessibility text sizes; in a wide window as
+ * many as fit tiles of about 300 points, so they stay banners rather than stretch.
+ */
+export function genreColumns(width: number, fontScale: number): number {
+  if (fontScale >= largeTextScale) return 1;
+  if (width < twoColumnWidth) return 2;
+  return Math.max(2, Math.floor((width - gutter * 2 + 12) / 312));
+}
 
 export type CollectionColumns = {
   /** The header column's width, gutters included. */
