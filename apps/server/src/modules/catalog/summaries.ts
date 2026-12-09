@@ -12,7 +12,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { retryFailedAfterMs } from '../artwork/index.js'
-import { albumAvailability, inLibraryArtist, inLibraryRecording, trackAvailability } from './availability.js'
+import { albumAvailability, collectionCounts, collectionFile, trackAvailability } from './availability.js'
 import { resolveMerged } from './redirects.js'
 import { placeholderArtist, remoteAsset, uuidArray } from './sql.js'
 
@@ -95,11 +95,8 @@ export async function trackSummaries(userId: string, refs: readonly TrackRef[]):
  * single shows the album: the artist's own release first, then albums, EPs, singles,
  * soundtracks, live albums and compilations, the album's canonical edition, the earliest year.
  */
-const albumCandidates = sql`(
-  select context.id as album_id, 0 as rank, 0 as own, 0 as kind, 0 as edition, 0 as year, null::uuid as tiebreak
-  from albums context where context.id = req.album_id
-  union all
-  select f.album_id, 1, 0, 0, 0, 0, f.id from media_files f
+const albumCandidatesNoContext = sql`(
+  select f.album_id, 1 as rank, 0 as own, 0 as kind, 0 as edition, 0 as year, f.id as tiebreak from media_files f
   where f.recording_id = r.id and f.missing_since is null and f.album_id is not null
   union all
   select rl.album_id, 2,
@@ -113,12 +110,19 @@ const albumCandidates = sql`(
   union all
   -- Merges do not rewrite hints. A merge points every row that redirected to the
   -- loser straight at the winner, so one hop reaches the current album.
-  select coalesce(hint.merged_into_id, hint.id), 3, 0, 0, 0, 0, null from albums hint where hint.id = r.album_hint_id
+  select coalesce(hint.merged_into_id, hint.id), 3, 0, 0, 0, 0, null::uuid from albums hint where hint.id = r.album_hint_id
+) candidate`
+const albumCandidates = sql`(
+  select context.id as album_id, 0 as rank, 0 as own, 0 as kind, 0 as edition, 0 as year, null::uuid as tiebreak
+  from albums context where context.id = req.album_id
+  union all
+  select * from ${albumCandidatesNoContext}
 ) candidate`
 const candidateOrder = sql`candidate.rank, candidate.own, candidate.kind, candidate.edition, candidate.year, candidate.tiebreak`
 
 /** The native album choice for a requested recording (lateral to `req` and `r`). */
 export const albumForTrack = sql`select candidate.album_id from ${albumCandidates} order by ${candidateOrder} limit 1`
+const albumForTrackNoContext = sql`select candidate.album_id from ${albumCandidatesNoContext} order by ${candidateOrder} limit 1`
 
 /** `trackSummaries`, but with null in place of each id that does not exist, so results line up with `refs`. */
 export async function alignedTrackSummaries(userId: string, refs: readonly TrackRef[]): Promise<(TrackSummary | null)[]> {
@@ -136,6 +140,7 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
 
   const pairs = [...new Map(known.map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref])).values()]
   const ids = [...new Set(pairs.map((pair) => pair.id))]
+  const idArray = uuidArray(ids)
   const [rows, artists, liked, availability, inLibrary, contributors, works, rated, blocked, lookups] = await Promise.all([
     db.execute<TrackRow>(sql`
       select req.id, req.album_id as "albumContext", r.mbid, r.title, r.artist_credit as "artistCredit",
@@ -148,12 +153,13 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
         coalesce(own.thumbhash, other.thumbhash) as "artworkThumbhash"
       from unnest(${uuidArray(pairs.map((pair) => pair.id))}, ${uuidArray(pairs.map((pair) => pair.albumId))}) as req(id, album_id)
       join recordings r on r.id = req.id
-      left join lateral (${albumForTrack}) chosen on true
-      left join albums al on al.id = chosen.album_id
+      left join albums context on context.id = req.album_id
+      left join lateral (${albumForTrackNoContext}) chosen on context.id is null
+      left join albums al on al.id = coalesce(context.id, chosen.album_id)
       left join assets own on own.id = al.artwork_asset_id and ${servable('own')}
       -- A track whose album has no cover shows another album it is on that has one.
       left join lateral (
-        select fallback.id, fallback.color, fallback.thumbhash from ${albumCandidates}
+        select fallback.id, fallback.color, fallback.thumbhash from ${albumCandidatesNoContext}
         join albums ca on ca.id = candidate.album_id
         join assets fallback on fallback.id = ca.artwork_asset_id and ${servable('fallback')}
         where own.id is null
@@ -167,19 +173,28 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
     credits('recording_artists', ids),
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes
-      where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${uuidArray(ids)})`),
+      where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${idArray})`),
     trackAvailability(ids),
+    // Set-based union over the requested ids so Postgres probes each membership index
+    // instead of planning an OR of EXISTS as a hashed subplan over every media file.
     db.execute<{ id: string }>(sql`
-      select candidate.id from unnest(${uuidArray(ids)}) as candidate(id)
-      where ${inLibraryRecording('candidate.id', userId)}`),
+      select f.recording_id as id from media_files f
+      where f.recording_id = any(${idArray}) and ${collectionFile('f')} and ${collectionCounts(userId)}
+      union
+      select s.entity_id as id from likes s
+      where s.user_id = ${userId} and s.entity_type = 'recording' and s.entity_id = any(${idArray})
+      union
+      select p.recording_id as id from media_files p
+      join likes s on s.user_id = ${userId} and s.entity_type = 'album' and s.entity_id = p.album_id
+      where p.recording_id = any(${idArray}) and p.missing_since is null`),
     trackCredits(ids),
     trackWorks(ids),
     db.execute<{ id: string; rating: number }>(sql`
       select entity_id as id, rating from ratings
-      where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${uuidArray(ids)})`),
+      where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${idArray})`),
     db.execute<{ id: string }>(sql`
       select recording_id as id from blocked_tracks
-      where user_id = ${userId} and recording_id = any(${uuidArray(ids)})`),
+      where user_id = ${userId} and recording_id = any(${idArray})`),
     getServerSettings().then((settings) => settings.lrclibEnabled),
   ])
   const blockedIds = new Set(blocked.map((row) => row.id))
@@ -269,21 +284,31 @@ export async function artistSummaries(artistIds: readonly string[], userId: stri
   const resolved = await resolveMerged('artists', artistIds)
   const ids = [...new Set(resolved.values())]
   if (ids.length === 0) return []
-  const rows = await db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; inLibrary: boolean; blocked: boolean }>(sql`
-    select a.id, a.mbid, a.name,
-      art.id as "artworkId", art.color as "artworkColor", art.thumbhash as "artworkThumbhash",
-      ${inLibraryArtist('a.id', userId)} as "inLibrary",
-      ${userId ? sql`exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)` : sql`false`} as blocked
-    from artists a left join assets art on art.id = a.image_asset_id and ${servable('art')}
-      -- A placeholder (Various Artists) is no one: a picture a store or search gave it
-      -- (Deezer's is a photo of two people) is not shown. One from the user's folders is.
-      and not (${placeholderArtist('a')} and ${remoteAsset('art')})
-    where a.id = any(${uuidArray(ids)})`)
+  const idArray = uuidArray(ids)
+  const [rows, memberRows] = await Promise.all([
+    db.execute<ArtworkColumns & { id: string; mbid: string | null; name: string; blocked: boolean }>(sql`
+      select a.id, a.mbid, a.name,
+        art.id as "artworkId", art.color as "artworkColor", art.thumbhash as "artworkThumbhash",
+        ${userId ? sql`exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)` : sql`false`} as blocked
+      from artists a left join assets art on art.id = a.image_asset_id and ${servable('art')}
+        -- A placeholder (Various Artists) is no one: a picture a store or search gave it
+        -- (Deezer's is a photo of two people) is not shown. One from the user's folders is.
+        and not (${placeholderArtist('a')} and ${remoteAsset('art')})
+      where a.id = any(${idArray})`),
+    db.execute<{ id: string }>(sql`
+      select aa.artist_id as id from album_artists aa
+      where aa.artist_id = any(${idArray}) and ${collectionCounts(userId)}
+        and exists (select 1 from media_files f where f.album_id = aa.album_id and ${collectionFile('f')})
+      ${userId ? sql`union
+      select s.entity_id as id from likes s
+      where s.user_id = ${userId} and s.entity_type = 'artist' and s.entity_id = any(${idArray})` : sql``}`),
+  ])
+  const inLibraryIds = new Set(memberRows.map((row) => row.id))
   const byId = new Map(rows.map((row) => [row.id, row]))
   return artistIds.flatMap((input) => {
     const row = byId.get(resolved.get(input) ?? '')
     return row ? [{
-      id: row.id, mbid: row.mbid, name: row.name, image: artwork(row), inLibrary: row.inLibrary, blocked: row.blocked,
+      id: row.id, mbid: row.mbid, name: row.name, image: artwork(row), inLibrary: inLibraryIds.has(row.id), blocked: row.blocked,
     }] : []
   })
 }
