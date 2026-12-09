@@ -37,7 +37,13 @@ export type SearchList = {
 };
 
 /** The Search tab shows the first answer and fills in a slow catalog while the query is open. */
-export function useSearchList(text: string, filter: SearchFilter): SearchList {
+export function useSearchList(text: string, filter: SearchFilter, { acrossScopes = false }: {
+  /**
+   * iOS: on a change from everything to one kind, everything's results of that kind stand in,
+   * faded, until the kind's own arrive, so the results never clear to a spinner.
+   */
+  acrossScopes?: boolean;
+} = {}): SearchList {
   const viewer = useViewer();
   const { offline } = useRealtime();
   const term = text.trim();
@@ -118,8 +124,13 @@ export function useSearchList(text: string, filter: SearchFilter): SearchList {
   }
   if (!term) return { items: null, stale: false, pending: false, failed: false, catalogFailed: false, refetch: async () => {} };
   if (current) return current;
-  return shown?.list.items && shown.filter === filter && continuesQuery(term, shown.term)
-    ? { ...shown.list, stale: true, pending: true, loadMore: undefined, moreFailed: false }
+  if (shown?.list.items && shown.filter === filter && continuesQuery(term, shown.term)) {
+    return { ...shown.list, stale: true, pending: true, loadMore: undefined, moreFailed: false };
+  }
+  const ofKind = acrossScopes && shown?.list.items && shown.filter === 'all' && continuesQuery(term, shown.term)
+    ? shown.list.items.filter(item => item.type === filter) : [];
+  return ofKind.length
+    ? { ...shown!.list, items: ofKind, stale: true, pending: true, loadMore: undefined, moreFailed: false }
     : { items: null, stale: false, pending: true, failed: false, catalogFailed: false, refetch: async () => {} };
 }
 

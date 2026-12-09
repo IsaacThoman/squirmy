@@ -16,7 +16,8 @@ import type {
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { libraryViewLabels, type LibraryViewOption } from './gridLayout';
+import { type LibraryViewOption } from './gridLayout';
+import { headingTitle } from './headingTitle';
 import { tileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { ZoomLink, ZoomSource } from './ZoomLink';
@@ -33,8 +34,11 @@ const titleSpacing = 2;
  * tile's width) and one of subtitle.
  */
 const typicalText = 54;
-/** A genre card's tilted cover. */
-const genreCover = 85;
+/** The system's large title, in points at the default text size. */
+const largeTitleSize = 34;
+/** iOS's names for the views, with their symbols: Apple names a grid by its tiles' size. */
+const viewLabels: Record<LibraryViewOption, string> = { large: 'Large Grid', medium: 'Grid', small: 'Small Grid', list: 'List' };
+const viewIcons: Record<LibraryViewOption, string> = { large: 'square.grid.2x2', medium: 'square.grid.3x3', small: 'square.grid.4x3.fill', list: 'list.bullet' };
 
 /**
  * The search field, drawn natively (`SearchFieldView`): it keeps its own text as the person types
@@ -70,25 +74,29 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
 
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
-  const entries = useMemo(() => options.map(option => ({ value: option, label: option })), [options]);
+  // Title case, as the system's menus are ("Recently Played").
+  const entries = useMemo(() => options.map(option => ({ value: option, label: headingTitle(option) })), [options]);
   return <Host ignoreSafeArea="container" matchContents>
     {SortMenuView && <SortMenuView options={entries} value={value} mutedColor={colors.muted} onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
 
-/** The grid/list button, a menu of the grid's tile sizes and the list. It looks as `BrowseButton` does. */
+/**
+ * The grid/list button, a menu of the grid's tile sizes, then the list, each with its symbol and
+ * the one in use checked. It looks as `BrowseButton` does, showing the view in use.
+ */
 export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
   const colors = useColors();
-  const checked = (option: LibraryViewOption) => option === value ? 'checkmark' : undefined;
+  const entry = (option: LibraryViewOption) => ({ id: option, title: viewLabels[option], icon: viewIcons[option], ...option === value ? { checked: true } : {} });
+  const entries = useMemo(() => [
+    { id: 'grids', title: '', inline: true, children: sizes.map(entry) },
+    { id: 'lists', title: '', inline: true, children: [entry('list')] },
+  ], [sizes, value]);
   return <Host ignoreSafeArea="container" matchContents>
-    <ActionMenu trigger="tap" entries={sizes.map(size => ({ id: size, title: libraryViewLabels[size], icon: checked(size) }))}
-      onSelect={id => onChange(id as LibraryViewOption)}
+    <ActionMenu trigger="tap" entries={entries} onSelect={id => onChange(id as LibraryViewOption)}
       anchor={<Image systemName={value === 'list' ? 'list.bullet' : 'square.grid.2x2'} size={19} color={colors.text}
         modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
-      modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`View, ${libraryViewLabels[value]}`)]}>
-      <Divider />
-      <Button label={libraryViewLabels.list} systemImage={checked('list')} onPress={() => onChange('list')} />
-    </ActionMenu>
+      modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`View, ${viewLabels[value]}`)]} />
   </Host>;
 }
 
@@ -97,19 +105,20 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
  * `sections`' options, and the title names the one chosen. It is as large as the other pages'
  * titles, and grows with the reader's text size as far as they do.
  */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon }: TitleMenuProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
-  const size = 37 * Math.min(fontScale, displayFontScale);
+  const size = largeTitleSize * Math.min(fontScale, displayFontScale);
   const menu = useMemo(() => sections.map(section => ({
     ...section.title ? { title: section.title } : {},
-    options: section.options.map(option => ({ value: option, label: label(option) })),
-  })), [label, sections]);
+    options: section.options.map(option => ({ value: option, label: label(option), ...icon?.(option) ? { icon: icon(option) } : {} })),
+  })), [icon, label, sections]);
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
-    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} accentColor={colors.accent}
+    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} chevronColor={colors.muted}
       onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
+
 
 /**
  * A React Native cover inside SwiftUI. With `zoom`, the linked page grows out of it. A `dim`
@@ -177,9 +186,8 @@ function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, action
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={titleSpacing}>
-        {/* Cut in the middle (`tileLines`): editions of one release differ at the end of the
-            title ("… (Acoustic Version)"), which a cut at the end would hide. */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(lines.title), truncationMode('middle')]}>{title}</Text>
+        {/* Cut at the end, as Apple's titles are, once it has wrapped as far as it may (`tileLines`). */}
+        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
         <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
       </VStack>
     </VStack>
@@ -204,8 +212,7 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom dim={dim} />
       <VStack alignment="leading" spacing={3}>
-        {/* Cut in the middle, as on tiles: editions differ at the end of a title. */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(2), truncationMode('middle')]}>{title}</Text>
+        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(2), truncationMode('tail')]}>{title}</Text>
         <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
       </VStack>
       <Spacer minLength={4} />
@@ -226,13 +233,14 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
 export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
   const colors = useColors();
   const source = useArtworkSources();
-  const cards = useMemo(() => items.map(({ id, title, color, width, artwork }) => {
-    const cover = artwork ? source(artwork, genreCover) : undefined;
-    return { id, title, color, width, ...cover ? { cover } : {} };
+  // The cover fills the card, so it is asked for at the card's width.
+  const cards = useMemo(() => items.map(({ id, title, color, width, artwork, dim }) => {
+    const cover = artwork ? source(artwork, width) : undefined;
+    return { id, title, color, width, ...cover ? { cover } : {}, ...dim ? { dim } : {} };
   }), [items, source]);
   const press = useMemo(() => new Map(items.map(item => [item.id, item.onPress])), [items]);
   return <Host alignment="topLeading" ignoreSafeArea="container" matchContents={{ vertical: true }}>
-    {GenreGridView && <GenreGridView items={cards} columns={columns} surfaceColor={colors.surface} quietColor={colors.quiet} radius={radii.row} coverRadius={radii.tile}
+    {GenreGridView && <GenreGridView items={cards} columns={columns} quietColor={colors.onAccent} radius={radii.card}
       onPress={event => press.get(event.nativeEvent.id)?.()} />}
   </Host>;
 }

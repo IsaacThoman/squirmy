@@ -76,13 +76,13 @@ type Built = { sections: ListSection[]; items: Record<string, ListItem> };
  * not by what they hold: sorting, filtering or another category moves tiles between rows, and
  * each row on screen then shows its new tiles rather than being made again.
  */
-export function gridSection(id: string, tiles: readonly TileSpec[], { columns, size, inset, pill, top }: { columns: number; size: number; inset: number; pill?: boolean; top?: number }): Built {
+export function gridSection(id: string, tiles: readonly TileSpec[], { columns, size, inset, compact, top }: { columns: number; size: number; inset: number; compact?: boolean; top?: number }): Built {
   const items: Record<string, ListItem> = {};
   const ids: string[] = [];
   for (let start = 0; start < tiles.length; start += columns) {
     const row = `${id}:${start / columns}`;
     ids.push(row);
-    items[row] = { kind: 'tiles', browse: { tiles: tiles.slice(start, start + columns), size, ...pill ? { pill } : {}, ...top && start === 0 ? { top } : {} } };
+    items[row] = { kind: 'tiles', browse: { tiles: tiles.slice(start, start + columns), size, ...compact ? { compact } : {}, ...top && start === 0 ? { top } : {} } };
   }
   return { sections: [{ id, kind: 'tiles', items: ids, inset }], items };
 }
