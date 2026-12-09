@@ -13,7 +13,7 @@ import { unavailableReason } from './downloads/model';
 import { awaitsTrackList } from './data/albums';
 import { useAlbum, useAllPlaylists, useTrackSonic, useTrackVersions } from './data/queries';
 import { usePageLinks } from './library/links';
-import { matches } from './library/shared';
+import { CollectionCover, matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
 import { usePlaybackState } from './playback';
@@ -30,7 +30,7 @@ import { announce } from './inlineFeedback';
 import { playlistAddFailure } from './library/failures';
 import { repeatedAddPrompt } from './library/albumActions';
 import { useVersionPick } from './library/useVersionPick';
-import { useColors } from './theme';
+import { radii, useColors } from './theme';
 import { deviceNoun } from './thisDevice';
 import { showAlert } from './dialog';
 import { titleCase } from './dialogButtons';
@@ -432,8 +432,11 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
     setAdding(null);
     if (open.current) closeSheet(router);
   };
+  const playlistCover = 40;
   const rows = (items: readonly PlaylistSummary[]) => items.map(playlist => (
     <SheetRow key={playlist.id} title={playlist.name} icon="music.note.list" busy={adding === playlist.id}
+      // iOS: the playlist's cover, as the Library shows it, where Android has the symbol.
+      cover={ios ? { node: <CollectionCover item={{ artworks: playlist.artworks, special: 'playlist' }} size={playlistCover} radius={radii.rowCover} />, size: playlistCover } : undefined}
       selected={ios ? chosen.includes(playlist.id) : undefined}
       subtitle={plural(playlist.trackCount, 'song')} onPress={() => ios ? choose(playlist) : add(playlist)} />
   ));

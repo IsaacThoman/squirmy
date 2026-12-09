@@ -206,8 +206,26 @@ function topicOf(members: ListenedArtist[]) {
   return { artists: new Set(members.map((member) => member.id)), theme }
 }
 
-/** A mix's name after its slot: its two leading genres, else its first two artists. */
-function labelOf(members: ListenedArtist[], taken: Set<string>): string {
+/**
+ * The words of a genre's label, for telling one genre that only narrows another ("Folk" in
+ * "Indie Folk") from a different one.
+ */
+const genreWords = (label: string) => label.toLowerCase().split(/[\s/-]+/).filter(Boolean)
+
+/** Whether one genre is the other or narrows it: every word of the shorter is in the longer. */
+function overlaps(one: string, other: string): boolean {
+  const [short, long] = genreWords(one).length <= genreWords(other).length ? [one, other] : [other, one]
+  const words = new Set(genreWords(long))
+  return genreWords(short).every((word) => words.has(word))
+}
+
+/**
+ * A mix's label, which its name is made of ("Indie Folk" is the Indie Folk Mix): its leading
+ * genre, or its two leading genres when another of today's mixes has the first, else its first
+ * artist, or first two. A genre that only repeats a leading one ("Folk" beside "Indie Folk") is
+ * never the second.
+ */
+export function labelOf(members: Pick<ListenedArtist, 'genres' | 'score' | 'name'>[], taken: ReadonlySet<string>): string {
   const weights = new Map<string, number>()
   for (const member of members) {
     const total = [...member.genres].reduce((sum, [genre, weight]) => sum + (genre.startsWith('~') ? 0 : weight), 0)
@@ -217,10 +235,16 @@ function labelOf(members: ListenedArtist[], taken: Set<string>): string {
   }
   const ranked = [...weights].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
   const top = ranked[0]?.[1] ?? 0
-  const genres = ranked.filter(([, weight]) => weight >= top / 4).slice(0, 2).map(([genre]) => genreLabel(genre))
-  const byGenre = genres.join(', ')
-  if (byGenre && !taken.has(byGenre)) return byGenre
-  return members.slice(0, 2).map((member) => member.name).join(', ')
+  const genres: string[] = []
+  for (const [genre, weight] of ranked) {
+    if (weight < top / 4 || genres.length === 2) break
+    const label = genreLabel(genre)
+    if (!genres.some((kept) => overlaps(kept, label))) genres.push(label)
+  }
+  const artists = members.slice(0, 2).map((member) => member.name)
+  const candidates = [genres[0], genres.length === 2 ? genres.join(' & ') : undefined, artists[0], artists.length === 2 ? artists.join(' & ') : undefined]
+    .filter((candidate): candidate is string => Boolean(candidate))
+  return candidates.find((candidate) => !taken.has(candidate)) ?? candidates.at(-1) ?? 'Daily'
 }
 
 /** The user's most played songs by the artists over `FAVOURITE_DAYS`, most played first. */

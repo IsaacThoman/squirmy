@@ -86,7 +86,7 @@ export function PairingSteps({ initialCode, account, onDone }: { initialCode?: s
 
 /** iOS's labels are Apple's title case; Android's Material ones are sentence case ("Sign in a device"). */
 const label = (text: string) => Platform.OS === 'ios' ? text : sentenceCase(text);
-export const pairingTitle = label('Sign in a Device');
+export const pairingTitle = label('Sign In a Device');
 
 /** How the approval names the device asking to sign in: an Apple TV, a Squirmy speaker or an Apple Watch. */
 const pairingWords: Record<PairingDeviceKind, { noun: string; Noun: string; icon: string; done: string }> = {

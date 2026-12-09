@@ -61,13 +61,22 @@ export {
 const specialBackdrops = new Map<keyof typeof gradients, Artwork>();
 
 /**
+ * A page with no picture behind it on iPhone and iPad: a gray with no hue, which the page's
+ * backdrop holds at its lightness (`pageBackdrop`). Liked Songs' purple cover would otherwise
+ * make its page, its cover and its hearts all one purple.
+ */
+const neutralBackdrop: Artwork = { id: 'special-neutral', color: '#808080', thumbhash: null };
+
+/**
  * The artwork whose colours fill a collection's page behind it (`ArtworkBackdrop`): its cover,
- * the first cover of its mosaic, or, for a built-in list with no cover, its tile's gradient.
+ * the first cover of its mosaic, or, for a built-in list with no cover, its tile's gradient (on
+ * iPhone and iPad a neutral gray, its cover being a flat tone or the placeholder).
  */
 export function collectionBackdrop(item: Pick<Collection, 'artwork' | 'artworks' | 'special'>): Artwork | null {
   const cover = item.artwork ?? mosaicCovers(item.artworks ?? [])[0];
   if (cover) return cover;
   if (!item.special) return null;
+  if (Platform.OS === 'ios' && !Platform.isTV) return neutralBackdrop;
   let made = specialBackdrops.get(item.special);
   if (!made) {
     const { colors } = gradients[item.special];

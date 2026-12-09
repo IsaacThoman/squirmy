@@ -22,6 +22,8 @@ export type SheetFrameProps = { title: string; onClose: () => void; onBack?: () 
 export type SheetRowProps = {
   title: string; subtitle?: string; icon: string; color?: string;
   selected?: boolean; destructive?: boolean; busy?: boolean; onPress: () => void;
+  /** iOS: a picture in the symbol's place, such as a playlist's cover (`size` points square). Android shows the symbol. */
+  cover?: { node: ReactNode; size: number };
   /**
    * What the row does, said under its title on Android. iOS lists keep a row to its title, so
    * there it is the row's VoiceOver hint instead.

@@ -105,11 +105,14 @@ export function SheetPage({ title, onClose, children }: { title: string; onClose
  * A row's icon, title and what it holds: the leading symbol in the secondary colour (chrome is
  * monochrome), then the title, an optional second line, and `value` or `trailing` at the end.
  */
-export function SheetRowLabel({ title, subtitle, icon, destructive, value, trailing }: {
+export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value, trailing }: {
   title: string; subtitle?: string; icon?: string; destructive?: boolean; value?: string; trailing?: ReactNode;
+  /** A picture (hosted React Native view) in the symbol's place, such as a playlist's cover. */
+  cover?: ReactNode;
 }) {
   const colors = useColors();
-  return <HStack spacing={14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
+  return <HStack spacing={cover ? 12 : 14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
+    {cover}
     {icon && <HStack modifiers={[frame({ width: 26 })]}>
       <Symbol name={icon} size={19} color={destructive ? colors.danger : colors.muted} />
     </HStack>}

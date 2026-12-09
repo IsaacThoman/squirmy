@@ -380,8 +380,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const answered = offline ? undefined : libraryFound.data;
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
 
-  // Android's chips say what is shown; its title stays the Library's.
-  const title = server ? materialTabs ? 'On this server' : 'On This Server' : currentFolder?.name ?? (materialTabs ? 'Library' : category);
+  // Android's chips say what is shown; its title stays the Library's. iOS names the page as Home's
+  // rail that opens it, newest first ("New on This Server").
+  const title = server ? materialTabs ? 'On this server' : 'New on This Server' : currentFolder?.name ?? (materialTabs ? 'Library' : category);
   const scrollToTop = () => list.current?.scrollToTop(false);
   const loadMore = !playlistScope && !mixScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
