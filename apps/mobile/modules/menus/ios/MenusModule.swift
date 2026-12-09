@@ -114,8 +114,8 @@ struct MenuEntries: View {
     let entries = self.entries ?? json.flatMap { try? JSONDecoder().decode([MenuEntry].self, from: Data($0.utf8)) } ?? []
     ForEach(entries, id: \.id) { entry in
       if let children = entry.children, entry.inline == true {
-        if entry.row == true, #available(iOS 16.4, tvOS 17.0, *) {
-          Section { ControlGroup { MenuEntries(entries: children, select: select) }.controlGroupStyle(.compactMenu) }
+        if entry.row == true, rowGroups {
+          row(children)
         } else if entry.title.isEmpty {
           Section { MenuEntries(entries: children, select: select) }
         } else {
@@ -129,6 +129,23 @@ struct MenuEntries: View {
         button(entry)
       }
     }
+  }
+
+  /** Whether a section can draw as a row of buttons: the compact control group exists on iOS only, so the TV lists them. */
+  private var rowGroups: Bool {
+    #if os(iOS)
+    if #available(iOS 16.4, *) { return true }
+    #endif
+    return false
+  }
+
+  @ViewBuilder
+  private func row(_ children: [MenuEntry]) -> some View {
+    #if os(iOS)
+    if #available(iOS 16.4, *) {
+      Section { ControlGroup { MenuEntries(entries: children, select: select) }.controlGroupStyle(.compactMenu) }
+    }
+    #endif
   }
 
   /** The current choice of a submenu: a toggle that is on, as a picker in a menu draws its checkmark. */
