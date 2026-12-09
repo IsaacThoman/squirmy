@@ -83,8 +83,7 @@ export const trackGroups: Record<TrackActionId, MenuGroup> = {
   continue: 'play', play: 'play', resume: 'play', next: 'play', last: 'play',
   like: 'library', unlike: 'library', rating: 'library', rate: 'library', download: 'library', retryDownload: 'library',
   removeDownload: 'library', playlist: 'library', want: 'library', unwant: 'library',
-  // A song's Share goes with what keeps it, not in a section of its own: one divider less, so the menu fits.
-  share: 'library',
+  share: 'share',
   album: 'goTo', artist: 'goTo', similarSongs: 'goTo', credits: 'goTo', info: 'goTo',
   unblockTrack: 'destructive', unblockArtist: 'destructive', blockTrack: 'destructive', blockArtist: 'destructive', remove: 'destructive',
 };
@@ -104,7 +103,10 @@ export const trackSymbols: Partial<Record<TrackActionId, string>> = {
  * choice, without a symbol each.
  */
 export function trackMenuEntries(actions: readonly TrackAction[]): MenuEntry[] {
-  return menuSections(blockSubmenu(actions.map(trackEntry)), entry => trackGroups[entry.action]).map(compactLibrary).map(plain);
+  // Share goes with what keeps the song, not in a section of its own: one divider less, so the
+  // menu fits. Only here; the player's menus (`playerMenu.ts`) keep `trackGroups` as they are.
+  return menuSections(blockSubmenu(actions.map(trackEntry)), entry => (entry.action === 'share' ? 'library' : trackGroups[entry.action]))
+    .map(compactLibrary).map(plain);
 }
 
 /**
