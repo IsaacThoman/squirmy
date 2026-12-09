@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '../../test/render';
-import { changeSession, downloaded, entry, Playback, setOffline, song } from '../../test/playback';
+import { changeSession, downloaded, entry, Playback, setOffline, song, unavailable } from '../../test/playback';
 import { eventShownMs } from './playbackStatus';
 import { StreamFormat } from './StreamFormat.ios';
 
@@ -13,9 +13,9 @@ vi.mock('./design', () => ({ selectionFeedback: vi.fn() }));
 const pill = () => screen.queryByText('Not Available Offline');
 afterEach(() => vi.useRealTimers());
 
-async function openPlayer() {
+async function openPlayer(track = song) {
   vi.useFakeTimers();
-  changeSession({ playing: true, current: entry(song, 'preparing') });
+  changeSession({ playing: true, current: entry(track, 'preparing') });
   await act(async () => { render(<StreamFormat />, { wrapper: Playback }); });
 }
 
@@ -32,8 +32,8 @@ describe('the Now Playing offline pill', () => {
     expect(pill()).toBeNull();
   });
 
-  it('clears when the server reconnects while the song is paused', async () => {
-    await openPlayer();
+  it.each([song, unavailable])('clears on reconnect even if the server availability is $availability', async track => {
+    await openPlayer(track);
     act(() => setOffline(true));
     expect(pill()).toBeTruthy();
     act(() => setOffline(false));

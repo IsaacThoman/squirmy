@@ -76,6 +76,11 @@ export class PlaybackStatusStore {
     this.emit();
   }
 
+  /** A reconnect ends the offline pause explanation, including one underneath a newer event. */
+  reconnected(): void {
+    if (this.lasting?.aside) this.resume();
+  }
+
   /** Forgets everything, as signing out does. */
   clear(): void {
     if (!this.event && !this.lasting) return;

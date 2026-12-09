@@ -421,6 +421,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       onOffline.current = offline => {
         if (!offline) {
           toldOffline = false;
+          playbackStatus.reconnected();
           return;
         }
         // The server can't finish fetching a song for a phone it can't reach.

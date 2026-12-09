@@ -12,7 +12,8 @@ export const song: TrackSummary = {
   availability: 'server', liked: false, explicit: false, hasLyrics: false, inLibrary: true, rating: null, blocked: false,
 };
 export const downloaded = { ...song, id: 'downloaded', title: 'First Light' };
-function findTrack(id?: string) { return [song, downloaded].find(track => track.id === id); }
+export const unavailable: TrackSummary = { ...song, id: 'unavailable', availability: 'none' };
+function findTrack(id?: string) { return [song, downloaded, unavailable].find(track => track.id === id); }
 export const entry = (track: TrackSummary, state: QueueEntry['state'] = 'ready'): QueueEntry => ({
   id: 'entry-' + track.id, trackId: track.id, albumId: track.album?.id ?? null, durationMs: track.durationMs, state,
 });
