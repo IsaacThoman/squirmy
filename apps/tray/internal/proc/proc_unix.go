@@ -5,7 +5,6 @@ package proc
 import (
 	"errors"
 	"os/exec"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -13,8 +12,7 @@ import (
 // Process wraps a started child process and its Unix process group.
 type Process struct {
 	cmd    *exec.Cmd
-	doneCh chan error
-	once   sync.Once
+	doneCh chan struct{}
 	err    error
 }
 
@@ -32,12 +30,10 @@ func startManaged(cmd *exec.Cmd) (*Process, error) {
 	}
 	p := &Process{
 		cmd:    cmd,
-		doneCh: make(chan error, 1),
+		doneCh: make(chan struct{}),
 	}
 	go func() {
-		err := cmd.Wait()
-		p.err = err
-		p.doneCh <- err
+		p.err = cmd.Wait()
 		close(p.doneCh)
 	}()
 	return p, nil
@@ -50,11 +46,6 @@ func (p *Process) Wait() error {
 	}
 	<-p.doneCh
 	return p.err
-}
-
-// Done returns a channel that is closed when the process exits.
-func (p *Process) Done() <-chan error {
-	return p.doneCh
 }
 
 // PID returns the child process ID.

@@ -7,9 +7,46 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestPGToolConnectionKeepsPasswordOutOfArgs(t *testing.T) {
+	t.Setenv("PGPASSWORD", "ambient-password")
+	for _, tc := range []struct {
+		name, dsn, encoded, password, uri string
+	}{
+		{"embedded", "postgres://squirmy:embedded-password@127.0.0.1:5555/squirmy?sslmode=disable",
+			"embedded-password", "embedded-password", "postgres://squirmy@127.0.0.1:5555/squirmy?sslmode=disable"},
+		{"escaped", "postgresql://someone:some%40secret%3A%2F@database.example/squirmy?sslmode=require",
+			"some%40secret%3A%2F", "some@secret:/", "postgresql://someone@database.example/squirmy?sslmode=require"},
+		{"query override", "postgres://someone:old-password@database.example/squirmy?sslmode=require&%70assword=new+pass%26word",
+			"new+pass%26word", "new+pass&word", "postgres://someone@database.example/squirmy?sslmode=require"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := parsePGToolConnection(tc.dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, binary := range []string{"pg_dump", "psql"} {
+				cmd := conn.command(t.Context(), binary)
+				for _, arg := range cmd.Args {
+					if strings.Contains(arg, tc.encoded) || strings.Contains(arg, tc.password) || strings.Contains(arg, "old-password") {
+						t.Fatalf("%s args contain a password", binary)
+					}
+				}
+				if !slices.Contains(cmd.Args, "--dbname="+tc.uri) {
+					t.Errorf("%s args = %q, want database URI %q", binary, cmd.Args, tc.uri)
+				}
+				if env := cmd.Environ(); !slices.Contains(env, "PGPASSWORD="+tc.password) ||
+					slices.Contains(env, "PGPASSWORD=ambient-password") {
+					t.Errorf("%s did not receive the database password through PGPASSWORD", binary)
+				}
+			}
+		})
+	}
+}
 
 func TestCreateListAndRestoreBackup(t *testing.T) {
 	tmp := t.TempDir()

@@ -110,9 +110,8 @@ func (s *Server) ReapIdleNow() ([]string, error) {
 	for slug := range s.tunnels {
 		active[slug] = true
 	}
-	s.mu.RUnlock()
-
 	reaped, err := s.store.ReapIdle(cutoff, active)
+	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
@@ -394,8 +393,17 @@ func (s *Server) handleTunnelWS(w http.ResponseWriter, r *http.Request) {
 		&s.totalBytesOut,
 	)
 
-	// Swap into active tunnels map and close any stale session for this slug.
+	now := s.cfg.Now()
+	// Revalidate the registration while holding the lock used by ban, delete and
+	// expiry. Authentication and the WebSocket upgrade happen outside the lock.
 	s.mu.Lock()
+	current, err := s.store.Get(slug)
+	if err != nil || current.Banned || !constantTimeEqual(canonicalPub, current.PublicKey) ||
+		s.shutdownCtx.Err() != nil {
+		s.mu.Unlock()
+		tun.Close()
+		return
+	}
 	prev := s.tunnels[slug]
 	s.tunnels[slug] = tun
 	s.mu.Unlock()
@@ -405,7 +413,7 @@ func (s *Server) handleTunnelWS(w http.ResponseWriter, r *http.Request) {
 		prev.Close()
 	}
 
-	_ = s.store.Touch(slug, s.cfg.Now())
+	_ = s.store.Touch(slug, now)
 	s.cfg.Logger.Info("tunnel connected", "slug", slug, "remote", s.realClientIP(r))
 
 	defer func() {
@@ -569,7 +577,7 @@ func (s *Server) handleAdminTunnelAction(w http.ResponseWriter, r *http.Request,
 	slug := parts[0]
 
 	if len(parts) == 1 && r.Method == http.MethodDelete {
-		if err := s.store.Delete(slug); err != nil {
+		if err := s.deleteSlug(slug); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeAPIError(w, http.StatusNotFound, "tunnel_not_found", "Slug not found.")
 				return
@@ -577,7 +585,6 @@ func (s *Server) handleAdminTunnelAction(w http.ResponseWriter, r *http.Request,
 			writeAPIError(w, http.StatusInternalServerError, "internal_error", "Failed to delete slug.")
 			return
 		}
-		s.disconnectSlug(slug)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"deleted": true,
 			"slug":    slug,
@@ -594,7 +601,7 @@ func (s *Server) handleAdminTunnelAction(w http.ResponseWriter, r *http.Request,
 			if r.Body != nil {
 				_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 			}
-			rec, err := s.store.SetBanned(slug, true, strings.TrimSpace(body.Reason), s.cfg.Now())
+			rec, err := s.setSlugBanned(slug, true, strings.TrimSpace(body.Reason), s.cfg.Now())
 			if err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					writeAPIError(w, http.StatusNotFound, "tunnel_not_found", "Slug not found.")
@@ -603,11 +610,10 @@ func (s *Server) handleAdminTunnelAction(w http.ResponseWriter, r *http.Request,
 				writeAPIError(w, http.StatusInternalServerError, "internal_error", "Failed to ban slug.")
 				return
 			}
-			s.disconnectSlug(slug)
 			writeJSON(w, http.StatusOK, rec)
 			return
 		case http.MethodDelete:
-			rec, err := s.store.SetBanned(slug, false, "", s.cfg.Now())
+			rec, err := s.setSlugBanned(slug, false, "", s.cfg.Now())
 			if err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					writeAPIError(w, http.StatusNotFound, "tunnel_not_found", "Slug not found.")
@@ -661,17 +667,34 @@ func (s *Server) handleAdminMetrics(w http.ResponseWriter) {
 	})
 }
 
-func (s *Server) disconnectSlug(slug string) {
+func (s *Server) deleteSlug(slug string) error {
 	s.mu.Lock()
-	tun := s.tunnels[slug]
-	if tun != nil {
+	err := s.store.Delete(slug)
+	var tun *activeTunnel
+	if err == nil {
+		tun = s.tunnels[slug]
 		delete(s.tunnels, slug)
 	}
 	s.mu.Unlock()
-
 	if tun != nil {
 		tun.Close()
 	}
+	return err
+}
+
+func (s *Server) setSlugBanned(slug string, banned bool, reason string, now time.Time) (*store.TunnelRecord, error) {
+	s.mu.Lock()
+	rec, err := s.store.SetBanned(slug, banned, reason, now)
+	var tun *activeTunnel
+	if err == nil && banned {
+		tun = s.tunnels[slug]
+		delete(s.tunnels, slug)
+	}
+	s.mu.Unlock()
+	if tun != nil {
+		tun.Close()
+	}
+	return rec, err
 }
 
 func (s *Server) publicURL(slug string) string {

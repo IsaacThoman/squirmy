@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -99,7 +100,8 @@ type Supervisor struct {
 	skipAutoStart  bool
 	skipSleepSync  bool
 
-	opMu sync.Mutex // serializes Start / Stop / Restart / Restore operations
+	opMu      sync.Mutex // serializes Start / Stop / Restart / Restore and crash recovery
+	cancelRun context.CancelFunc
 
 	mu             sync.Mutex
 	cfg            config.Config
@@ -110,10 +112,8 @@ type Supervisor struct {
 	startedAt      *time.Time
 	serverProc     *proc.Process
 	serverStdin    io.WriteCloser
-	serverCancel   context.CancelFunc
 	wantRunning    bool
 	crashCount     int
-	lastHealthyAt  time.Time
 	relayIdentity  *relay.Identity
 	relayClient    *relay.Client
 	relayStatus    relay.Status
@@ -275,7 +275,7 @@ func (s *Supervisor) snapshotLocked(refreshDisk bool) Snapshot {
 
 	var startedCopy *time.Time
 	if s.startedAt != nil {
-		t := *s.startedAt
+		t := s.startedAt.UTC()
 		startedCopy = &t
 	}
 
@@ -356,9 +356,9 @@ func (s *Supervisor) setState(state State, errMsg string) {
 	s.state = state
 	s.lastError = errMsg
 	if state == StateRunning {
-		now := time.Now().UTC()
+		now := time.Now()
 		s.startedAt = &now
-	} else if state == StateStopped || state == StateError {
+	} else {
 		s.startedAt = nil
 	}
 	s.broadcastLocked()
@@ -366,7 +366,7 @@ func (s *Supervisor) setState(state State, errMsg string) {
 }
 
 // Start brings up embedded Postgres (if no external DATABASE_URL), starts Node,
-// waits for GET /ready, and starts the relay tunnel if enabled.
+// verifies readiness, and starts the relay tunnel if enabled.
 func (s *Supervisor) Start(ctx context.Context) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -383,11 +383,15 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 	bundle := runtime.Resolve(s.paths.RuntimeDir, cfg.ActiveVersion)
 	s.bundle = bundle
 	s.pg.SetBundle(bundle)
+	if !s.wantRunning || s.state == StateError {
+		s.crashCount = 0
+	}
 	s.wantRunning = true
-	s.crashCount = 0
 	s.mu.Unlock()
+	s.cancelRunLocked()
 
 	dsn := strings.TrimSpace(cfg.DatabaseURL)
+	var pg *proc.Process
 	if dsn == "" {
 		s.setState(StateStartingPG, "")
 		s.logs.Append("tray", "starting embedded PostgreSQL")
@@ -396,11 +400,12 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 			s.setState(StateError, err.Error())
 			return err
 		}
+		pg = s.pg.Process()
 		dsn = s.pg.DSN()
 	}
 
 	s.setState(StateStartingServer, "")
-	if err := s.spawnServerAndWaitReady(ctx, cfg, bundle, dsn); err != nil {
+	if err := s.spawnServerAndWaitReady(ctx, cfg, bundle, dsn, pg); err != nil {
 		s.logs.Append("tray", fmt.Sprintf("server startup failed: %v", err))
 		s.setState(StateError, err.Error())
 		return err
@@ -428,6 +433,9 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 			s.logs.Append("relay", fmt.Sprintf("failed to start relay client: %v", err))
 		}
 	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.cancelRun = cancel
+	go s.watchProcessExit(runCtx, s.serverProc, pg)
 	return nil
 }
 
@@ -439,6 +447,7 @@ func (s *Supervisor) Stop(ctx context.Context) error {
 }
 
 func (s *Supervisor) stopLocked(ctx context.Context, stopPG bool) error {
+	s.cancelRunLocked()
 	s.mu.Lock()
 	s.wantRunning = false
 	if s.state == StateStopped && !stopPG {
@@ -492,9 +501,15 @@ func (s *Supervisor) SwitchRuntimeVersion(ctx context.Context, version string) e
 	return s.startLocked(ctx)
 }
 
-func (s *Supervisor) spawnServerAndWaitReady(ctx context.Context, cfg config.Config, bundle runtime.Bundle, dsn string) error {
+func (s *Supervisor) spawnServerAndWaitReady(ctx context.Context, cfg config.Config, bundle runtime.Bundle, dsn string, pg *proc.Process) error {
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.ServerPort))
+	listener, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return fmt.Errorf("server cannot listen on %s: %w", addr, err)
+	}
+	_ = listener.Close()
+
 	var cmd *exec.Cmd
-	var err error
 	if s.cmdFactory != nil {
 		cmd, err = s.cmdFactory(cfg, bundle, dsn)
 	} else {
@@ -528,25 +543,16 @@ func (s *Supervisor) spawnServerAndWaitReady(ctx context.Context, cfg config.Con
 	go streamPipe(stdout, func(line string) { s.logs.Append("server", line) })
 	go streamPipe(stderr, func(line string) { s.logs.Append("server", line) })
 
-	watchCtx, watchCancel := context.WithCancel(context.Background())
-
 	s.mu.Lock()
 	s.serverProc = p
 	s.serverStdin = stdin
-	s.serverCancel = watchCancel
 	s.mu.Unlock()
 
-	if err := s.waitServerReady(ctx, cfg.ServerPort, p); err != nil {
-		watchCancel()
+	if err := s.waitServerReady(ctx, cfg.ServerPort, p, pg); err != nil {
 		s.stopServerProcess()
 		return err
 	}
 
-	s.mu.Lock()
-	s.lastHealthyAt = time.Now()
-	s.mu.Unlock()
-
-	go s.watchServerExit(watchCtx, p)
 	return nil
 }
 
@@ -626,35 +632,69 @@ func (s *Supervisor) buildNodeCommand(cfg config.Config, bundle runtime.Bundle, 
 	return cmd, nil
 }
 
-func (s *Supervisor) waitServerReady(ctx context.Context, port int, p *proc.Process) error {
-	readyURL := fmt.Sprintf("http://127.0.0.1:%d/ready", port)
-	deadline := time.NewTimer(s.readyTimeout)
-	defer deadline.Stop()
+func (s *Supervisor) waitServerReady(ctx context.Context, port int, p, pg *proc.Process) error {
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	readyCtx, cancel := context.WithTimeout(ctx, s.readyTimeout)
+	defer cancel()
+	client := *s.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, readyURL, nil)
-		if err == nil {
-			resp, err := s.httpClient.Do(req)
-			if err == nil {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					return nil
-				}
-			}
-		}
-
+		ready := checkServerStatus(readyCtx, &client, origin+"/ready", "ready", "") &&
+			checkServerStatus(readyCtx, &client, origin+"/health", "ok", "squirmy")
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case exitErr := <-p.Done():
-			return fmt.Errorf("server exited before becoming ready: %w", exitErr)
-		case <-deadline.C:
-			return fmt.Errorf("timed out waiting for %s to return 200 OK", readyURL)
+		case <-p.Done():
+			return fmt.Errorf("server exited before becoming ready (exit error: %v)", p.Wait())
+		case <-pg.Done():
+			return fmt.Errorf("embedded PostgreSQL exited while starting the server (exit error: %v)", pg.Wait())
+		default:
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-readyCtx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("timed out waiting for Squirmy readiness on %s", origin)
+		case <-p.Done():
+			return fmt.Errorf("server exited before becoming ready (exit error: %v)", p.Wait())
+		case <-pg.Done():
+			return fmt.Errorf("embedded PostgreSQL exited while starting the server (exit error: %v)", pg.Wait())
 		case <-ticker.C:
 		}
+	}
+}
+
+func checkServerStatus(ctx context.Context, client *http.Client, url, status, service string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var payload struct {
+		Status  string `json:"status"`
+		Service string `json:"service"`
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	return err == nil && len(body) <= 4096 && json.Unmarshal(body, &payload) == nil &&
+		payload.Status == status && (service == "" || payload.Service == service)
+}
+
+func (s *Supervisor) cancelRunLocked() {
+	if s.cancelRun != nil {
+		s.cancelRun()
+		s.cancelRun = nil
 	}
 }
 
@@ -662,15 +702,10 @@ func (s *Supervisor) stopServerProcess() {
 	s.mu.Lock()
 	p := s.serverProc
 	stdin := s.serverStdin
-	cancel := s.serverCancel
 	s.serverProc = nil
 	s.serverStdin = nil
-	s.serverCancel = nil
 	s.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
-	}
 	if p == nil {
 		if stdin != nil {
 			_ = stdin.Close()
@@ -696,57 +731,57 @@ func (s *Supervisor) stopServerProcess() {
 	}
 }
 
-func (s *Supervisor) watchServerExit(ctx context.Context, p *proc.Process) {
+func (s *Supervisor) watchProcessExit(ctx context.Context, p, pg *proc.Process) {
+	var source string
+	var exitErr error
 	select {
 	case <-ctx.Done():
 		return
-	case exitErr := <-p.Done():
-		s.mu.Lock()
-		if s.serverProc != p || !s.wantRunning {
-			s.mu.Unlock()
-			return
-		}
-		s.serverProc = nil
-		if s.serverStdin != nil {
-			_ = s.serverStdin.Close()
-			s.serverStdin = nil
-		}
-		if time.Since(s.lastHealthyAt) > 60*time.Second {
-			s.crashCount = 0
-		}
-		s.crashCount++
-		attempt := s.crashCount
-		s.mu.Unlock()
-
-		s.logs.Append("tray", fmt.Sprintf("server exited unexpectedly (attempt %d): %v", attempt, exitErr))
-
-		if attempt > 5 {
-			s.setState(StateError, fmt.Sprintf("server crashed repeatedly (%v); inspect logs and restart manually", exitErr))
-			return
-		}
-
-		backoff := time.Duration(1<<(attempt-1)) * time.Second
-		if backoff > 30*time.Second {
-			backoff = 30 * time.Second
-		}
-		s.setState(StateStartingServer, fmt.Sprintf("restarting in %s after unexpected exit", backoff))
-
-		timer := time.NewTimer(backoff)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-
-		s.opMu.Lock()
-		s.mu.Lock()
-		stillWanted := s.wantRunning
-		s.mu.Unlock()
-		if stillWanted {
-			_ = s.startLocked(context.Background())
-		}
+	case <-p.Done():
+		source, exitErr = "server", p.Wait()
+	case <-pg.Done():
+		source, exitErr = "embedded PostgreSQL", pg.Wait()
+	}
+	exitedAt := time.Now()
+	s.opMu.Lock()
+	if ctx.Err() != nil {
 		s.opMu.Unlock()
+		return
+	}
+	s.mu.Lock()
+	if s.startedAt != nil && exitedAt.Sub(*s.startedAt) >= time.Minute {
+		s.crashCount = 0
+	}
+	s.crashCount++
+	attempt := s.crashCount
+	s.mu.Unlock()
+
+	s.logs.Append("tray", fmt.Sprintf("%s exited unexpectedly (attempt %d): %v", source, attempt, exitErr))
+	if attempt > 5 {
+		s.setState(StateError, fmt.Sprintf("%s exited repeatedly; inspect logs and restart manually", source))
+		s.stopRelay(context.Background())
+		s.stopServerProcess()
+		s.opMu.Unlock()
+		return
+	}
+
+	backoff := time.Second << (attempt - 1)
+	s.setState(StateStartingServer, fmt.Sprintf("%s exited unexpectedly; restarting in %s", source, backoff))
+	timer := time.NewTimer(backoff)
+	defer timer.Stop()
+	s.stopRelay(context.Background())
+	s.stopServerProcess()
+	s.opMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return
+	case <-timer.C:
+	}
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	if ctx.Err() == nil {
+		_ = s.startLocked(context.Background())
 	}
 }
 
@@ -796,7 +831,7 @@ func (s *Supervisor) watchSetup(port int, gen uint64) {
 	for {
 		needed, ok := s.refreshSetupStatus(port)
 		s.mu.Lock()
-		current := s.setupWatchGen == gen && s.wantRunning
+		current := s.setupWatchGen == gen && s.state == StateRunning
 		cfg := s.cfg
 		s.mu.Unlock()
 		if !current {

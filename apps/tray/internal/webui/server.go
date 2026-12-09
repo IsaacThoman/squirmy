@@ -18,7 +18,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -30,6 +29,7 @@ import (
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/dialog"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/lan"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/supervisor"
+	relay "github.com/IsaacThoman/squirmy/packages/relay-go"
 )
 
 //go:embed static/*
@@ -195,7 +195,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/relay/rotate-key", s.requireAuth(http.HandlerFunc(s.handleRelayRotateKey)))
 	mux.Handle("/api/backup", s.requireAuth(http.HandlerFunc(s.handleBackup)))
 	mux.Handle("/api/backups", s.requireAuth(http.HandlerFunc(s.handleBackupsList)))
-	mux.Handle("/api/backups/", s.requireAuth(http.HandlerFunc(s.handleBackupDownload)))
+	mux.Handle("/api/backups/", s.requireAuth(http.HandlerFunc(s.handleSavedBackup)))
 	mux.Handle("/api/restore", s.requireAuth(http.HandlerFunc(s.handleRestore)))
 	mux.Handle("/api/updates/check", s.requireAuth(http.HandlerFunc(s.handleUpdatesCheck)))
 	mux.Handle("/api/updates/install", s.requireAuth(http.HandlerFunc(s.handleUpdatesInstall)))
@@ -435,7 +435,7 @@ func (s *Server) handleOnboard(w http.ResponseWriter, r *http.Request) {
 
 	if req.RelayEnabled {
 		if _, _, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.RelaySlug, req.RelayToken); err != nil {
-			writeJSONError(w, http.StatusBadGateway, "relay_register_failed", err.Error())
+			writeRelayRegisterError(w, err)
 			return
 		}
 	}
@@ -576,7 +576,7 @@ func (s *Server) handleRelayRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, needsRestart, err := s.sup.RegisterRelay(r.Context(), req.RelayURL, req.Slug, req.Token)
 	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "relay_register_failed", err.Error())
+		writeRelayRegisterError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -587,6 +587,17 @@ func (s *Server) handleRelayRegister(w http.ResponseWriter, r *http.Request) {
 	if needsRestart {
 		s.scheduleRestart()
 	}
+}
+
+func writeRelayRegisterError(w http.ResponseWriter, err error) {
+	status := http.StatusBadGateway
+	var relayErr *relay.APIError
+	if errors.As(err, &relayErr) &&
+		(relayErr.StatusCode == http.StatusUnauthorized || relayErr.StatusCode == http.StatusForbidden) {
+		// The desktop proxy reserves 401 and 403 for supervisor authentication.
+		status = http.StatusBadRequest
+	}
+	writeJSONError(w, status, "relay_register_failed", err.Error())
 }
 
 func (s *Server) handleRelayToggle(w http.ResponseWriter, r *http.Request) {
@@ -681,24 +692,25 @@ func (s *Server) handleBackupsList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": entries})
 }
 
-func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+func (s *Server) handleSavedBackup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete {
 		writeMethodNotAllowed(w)
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/api/backups/")
-	if name == "" || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || !strings.HasSuffix(name, ".tar.gz") {
-		writeJSONError(w, http.StatusBadRequest, "invalid_backup_name", "Invalid backup filename")
-		return
-	}
-	fullPath := filepath.Join(s.sup.Paths().BackupsDir, name)
-	f, err := os.Open(fullPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeJSONError(w, http.StatusNotFound, "not_found", "Backup not found")
+	dir := s.sup.Paths().BackupsDir
+	if r.Method == http.MethodDelete {
+		if err := backup.Delete(dir, name); err != nil {
+			writeSavedBackupError(w, err)
 			return
 		}
-		writeJSONError(w, http.StatusInternalServerError, "read_failed", err.Error())
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	f, err := backup.Open(dir, name)
+	if err != nil {
+		writeSavedBackupError(w, err)
 		return
 	}
 	defer f.Close()
@@ -706,6 +718,17 @@ func (s *Server) handleBackupDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
 	_, _ = io.Copy(w, f)
+}
+
+func writeSavedBackupError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, backup.ErrInvalidArchiveName):
+		writeJSONError(w, http.StatusBadRequest, "invalid_backup_name", "Invalid backup filename")
+	case errors.Is(err, os.ErrNotExist):
+		writeJSONError(w, http.StatusNotFound, "not_found", "Backup not found")
+	default:
+		writeJSONError(w, http.StatusInternalServerError, "backup_access_failed", err.Error())
+	}
 }
 
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {

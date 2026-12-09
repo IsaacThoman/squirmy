@@ -43,7 +43,6 @@ type Manager struct {
 	bundle        runtime.Bundle
 	logger        Logger
 	process       *proc.Process
-	running       bool
 }
 
 // NewManager constructs an embedded PostgreSQL manager.
@@ -79,9 +78,20 @@ func (m *Manager) Port() int {
 
 // Running reports whether the managed Postgres process is active.
 func (m *Manager) Running() bool {
+	p := m.Process()
+	select {
+	case <-p.Done():
+		return false
+	default:
+		return p != nil
+	}
+}
+
+// Process returns the current Postgres child so the supervisor can watch its exit.
+func (m *Manager) Process() *proc.Process {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.running
+	return m.process
 }
 
 // DSN returns the PostgreSQL connection URI for the squirmy database.
@@ -91,9 +101,8 @@ func (m *Manager) DSN() string {
 	if m.activePort == 0 || m.password == "" {
 		return ""
 	}
-	return fmt.Sprintf("postgres://%s:%s@127.0.0.1:%d/%s?sslmode=disable",
-		url.QueryEscape(DBUser),
-		url.QueryEscape(m.password),
+	return fmt.Sprintf("postgres://%s@127.0.0.1:%d/%s?sslmode=disable",
+		url.UserPassword(DBUser, m.password),
 		m.activePort,
 		DBName,
 	)
@@ -106,9 +115,8 @@ func (m *Manager) AdminDSN() string {
 	if m.activePort == 0 || m.password == "" {
 		return ""
 	}
-	return fmt.Sprintf("postgres://%s:%s@127.0.0.1:%d/postgres?sslmode=disable",
-		url.QueryEscape(DBUser),
-		url.QueryEscape(m.password),
+	return fmt.Sprintf("postgres://%s@127.0.0.1:%d/postgres?sslmode=disable",
+		url.UserPassword(DBUser, m.password),
 		m.activePort,
 	)
 }
@@ -122,11 +130,10 @@ func (m *Manager) Password() string {
 
 // Start initializes (if needed), configures, starts, and verifies the embedded Postgres instance.
 func (m *Manager) Start(ctx context.Context) error {
-	m.mu.Lock()
-	if m.running {
-		m.mu.Unlock()
+	if m.Running() {
 		return nil
 	}
+	m.mu.Lock()
 	bundle := m.bundle
 	m.mu.Unlock()
 
@@ -193,19 +200,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.process = p
 	m.activePort = port
 	m.password = pass
-	m.running = true
 	m.mu.Unlock()
-
-	// Monitor unexpected exit.
-	go func() {
-		<-p.Done()
-		m.mu.Lock()
-		if m.process == p {
-			m.running = false
-			m.process = nil
-		}
-		m.mu.Unlock()
-	}()
 
 	if err := m.waitReady(ctx, bundle, port, p, 30*time.Second); err != nil {
 		_ = m.Stop(context.Background())
@@ -226,11 +221,22 @@ func (m *Manager) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	p := m.process
 	bundle := m.bundle
-	running := m.running
 	m.mu.Unlock()
 
-	if !running && p == nil {
+	if p == nil {
 		return nil
+	}
+	defer func() {
+		m.mu.Lock()
+		if m.process == p {
+			m.process = nil
+		}
+		m.mu.Unlock()
+	}()
+	select {
+	case <-p.Done():
+		return nil
+	default:
 	}
 
 	m.logger("stopping embedded postgres (fast shutdown)")
@@ -246,14 +252,7 @@ func (m *Manager) Stop(ctx context.Context) error {
 		}
 	}
 
-	if p != nil {
-		_ = p.TerminateGracefully(10 * time.Second)
-	}
-
-	m.mu.Lock()
-	m.running = false
-	m.process = nil
-	m.mu.Unlock()
+	_ = p.TerminateGracefully(10 * time.Second)
 	return nil
 }
 
@@ -360,8 +359,7 @@ unix_socket_directories = ''
 logging_collector = off
 log_min_messages = warning
 password_encryption = 'scram-sha-256'
-# The bundle leaves out LLVM's bitcode files, so a query big enough to be JIT-compiled
-# would fail with "llvmjit_types.bc: No such file or directory".
+# The desktop bundle omits PostgreSQL's LLVM JIT components.
 jit = off
 `, port)
 
@@ -405,8 +403,8 @@ func (m *Manager) waitReady(ctx context.Context, bundle runtime.Bundle, port int
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case err := <-p.Done():
-			return fmt.Errorf("postgres exited prematurely while starting: %w", err)
+		case <-p.Done():
+			return fmt.Errorf("postgres exited prematurely while starting (exit error: %v)", p.Wait())
 		case <-deadline.C:
 			return fmt.Errorf("timed out waiting for postgres on 127.0.0.1:%d", port)
 		case <-ticker.C:
@@ -424,6 +422,7 @@ func (m *Manager) ensureDatabase(ctx context.Context, bundle runtime.Bundle, por
 	if psql != "" {
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		cmd := exec.CommandContext(checkCtx, psql,
+			"--no-password",
 			"-h", "127.0.0.1",
 			"-p", strconv.Itoa(port),
 			"-U", DBUser,
@@ -440,6 +439,7 @@ func (m *Manager) ensureDatabase(ctx context.Context, bundle runtime.Bundle, por
 
 		createCtx, cancelCreate := context.WithTimeout(ctx, 10*time.Second)
 		createCmd := exec.CommandContext(createCtx, psql,
+			"--no-password",
 			"-h", "127.0.0.1",
 			"-p", strconv.Itoa(port),
 			"-U", DBUser,
@@ -460,6 +460,7 @@ func (m *Manager) ensureDatabase(ctx context.Context, bundle runtime.Bundle, por
 		createCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(createCtx, createdb,
+			"--no-password",
 			"-h", "127.0.0.1",
 			"-p", strconv.Itoa(port),
 			"-U", DBUser,

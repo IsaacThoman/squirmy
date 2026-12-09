@@ -28,7 +28,11 @@ func TestRestoreReplacesDatabaseAtomically(t *testing.T) {
 	name := fmt.Sprintf("tray_restore_%d", time.Now().UnixNano())
 	run := func(dsn, sql string) string {
 		t.Helper()
-		out, err := exec.Command(psql, "-X", "-q", "-tA", "-v", "ON_ERROR_STOP=1", "-d", dsn, "-c", sql).CombinedOutput()
+		conn, err := parsePGToolConnection(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := conn.command(ctx, psql, "-X", "-q", "-tA", "--no-password", "-v", "ON_ERROR_STOP=1", "-c", sql).CombinedOutput()
 		if err != nil {
 			t.Fatalf("psql %q: %v: %s", sql, err, out)
 		}
@@ -50,8 +54,8 @@ func TestRestoreReplacesDatabaseAtomically(t *testing.T) {
 		CREATE TABLE public.notes (body text NOT NULL);
 		INSERT INTO public.notes VALUES ('before');`)
 	dumpPath := filepath.Join(t.TempDir(), "db.dump")
-	if out, err := exec.Command(pgDump, "--format=custom", "--no-owner", "--no-privileges", "--file="+dumpPath, dsn).CombinedOutput(); err != nil {
-		t.Fatalf("pg_dump: %v: %s", err, out)
+	if err := runPGDump(ctx, pgDump, dsn, dumpPath); err != nil {
+		t.Fatal(err)
 	}
 
 	run(dsn, `INSERT INTO public.notes VALUES ('after');
