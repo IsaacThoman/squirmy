@@ -1,12 +1,12 @@
-import { cachedInLibrary, heartFields, heartRollback } from '@squirmy/client-core'
+import { cachedInLibrary, entityIds, heartFields, heartRollback } from '@squirmy/client-core'
 import {
-  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
+  queryKeys, type ArtistDetail, type CachePinEntityType, type CachePinsResponse, type ChangedEntity, type CreatePlaylistRequest, type EntityFields, type MixDetail, type MixSummary, type Page,
   type PlaylistSummary, type TrackSummary, type User, type WantItem,
 } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { matchPath, useLocation, useNavigate } from 'react-router'
-import { applyChanges } from '@/realtime/apply-changes'
+import { applyChanges, queryMayContainEntities } from '@/realtime/apply-changes'
 import { failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
 import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlaylists, useUserSettings, useWants } from '@/api/queries'
@@ -34,9 +34,15 @@ function LazyMount({ active, children }: { active: boolean; children: ReactNode 
   return <Suspense fallback={null}>{children}</Suspense>
 }
 
-/** Sets fields of one entity in every cached answer that shows it. */
-function patchCache(client: QueryClient, id: string, patch: Record<string, unknown>) {
-  client.setQueriesData({}, data => patchEntity(data, id, patch))
+/** Sets fields of one entity in every cached answer that can hold it. */
+function patchCache(client: QueryClient, entity: ChangedEntity, id: string, patch: Record<string, unknown>) {
+  const entities = new Set<ChangedEntity>([entity])
+  for (const query of client.getQueryCache().getAll()) {
+    const data = query.state.data
+    if (data === undefined || !queryMayContainEntities(query.queryKey, entities)) continue
+    const patched = patchEntity(data, id, patch)
+    if (patched !== data) client.setQueryData(query.queryKey, patched, { updatedAt: query.state.dataUpdatedAt })
+  }
 }
 
 /**
@@ -46,10 +52,25 @@ function patchCache(client: QueryClient, id: string, patch: Record<string, unkno
  * reverting, so what they held stays and the patch lands on it; the save's changes and
  * invalidations bring the server's answer after.
  */
-function dropReadsOf(client: QueryClient, id: string, fields: Record<string, unknown>) {
+function dropReadsOf(client: QueryClient, entity: ChangedEntity, id: string, fields: Record<string, unknown>) {
+  const entities = new Set<ChangedEntity>([entity])
   void client.cancelQueries({
-    predicate: query => query.state.fetchStatus === 'fetching' && patchEntity(query.state.data, id, fields) !== query.state.data,
+    predicate: query => (
+      query.state.fetchStatus === 'fetching'
+      && query.state.data !== undefined
+      && queryMayContainEntities(query.queryKey, entities)
+      && entityIds(query.state.data).has(id)
+      && patchEntity(query.state.data, id, fields) !== query.state.data
+    ),
   }, { revert: false })
+}
+
+/** Yields cached answers that can contain `entity`, so `cachedInLibrary` stops on the first match without indexing unrelated lists. */
+function* answersForEntity(client: QueryClient, entity: ChangedEntity): Iterable<unknown> {
+  const entities = new Set<ChangedEntity>([entity])
+  for (const query of client.getQueryCache().getAll()) {
+    if (query.state.data !== undefined && queryMayContainEntities(query.queryKey, entities)) yield query.state.data
+  }
 }
 
 const wantedId = (target: WantTarget) => (target.type === 'album' ? target.album.id : target.track.id)
@@ -108,9 +129,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       (saved ? api.userdata.like(target.type, target.id) : api.userdata.unlike(target.type, target.id)),
     onMutate: ({ target, saved }) => {
       const fields = heartFields(target.type, saved)
-      // What a refusal puts back: a refused save leaves the library as it was.
-      const inLibrary = cachedInLibrary(queryClient.getQueryCache().getAll().map(query => query.state.data), target.id)
-      dropReadsOf(queryClient, target.id, fields)
+      // What a refusal puts back: only saving a track or artist sets `inLibrary` optimistically.
+      const inLibrary = saved && (target.type === 'track' || target.type === 'artist')
+        ? cachedInLibrary(answersForEntity(queryClient, target.type), target.id)
+        : undefined
+      dropReadsOf(queryClient, target.type, target.id, fields)
       heart(target, fields)
       failures.clear(`save:${target.id}`)
       return { inLibrary }
@@ -132,7 +155,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     onMutate: ({ target, wanted }) => {
       const id = wantedId(target)
       failures.clear(`want:${id}`)
-      patchCache(queryClient, id, { wanted })
+      patchCache(queryClient, target.type, id, { wanted })
       const item: WantItem = target.type === 'album'
         ? { type: 'album', album: target.album, wantedAt: new Date().toISOString(), fulfilledAt: null }
         : { type: 'track', track: target.track, wantedAt: new Date().toISOString(), fulfilledAt: null }
@@ -142,7 +165,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       })
     },
     onError: (_error, { target, wanted }) => {
-      patchCache(queryClient, wantedId(target), { wanted: !wanted })
+      patchCache(queryClient, target.type, wantedId(target), { wanted: !wanted })
       failures.fail(
         `want:${wantedId(target)}`,
         wanted ? 'Couldn’t add to your Wantlist. Try again.' : 'Couldn’t remove from your Wantlist. Try again.',
@@ -228,7 +251,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     mutationFn: ({ track, blocked }: { track: { id: string; title: string }; blocked: boolean }) =>
       (blocked ? api.userdata.blockTrack(track.id) : api.userdata.unblockTrack(track.id)),
     onMutate: ({ track, blocked }) => {
-      dropReadsOf(queryClient, track.id, { blocked })
+      dropReadsOf(queryClient, 'track', track.id, { blocked })
       applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked } }])
     },
     onError: (_error, { track, blocked }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { blocked: !blocked } }]),
