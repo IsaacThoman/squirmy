@@ -570,7 +570,7 @@ describe('admin host supervisor proxy', () => {
     }
   })
 
-  it('enforces 403 local_only on pick-folder and open-folder for non-loopback clients', async () => {
+  it('enforces 403 local_only on pick-folder, open-folder and restore for non-loopback clients', async () => {
     setBaseEnv({ SQUIRMY_SUPERVISOR_URL: supervisorUrl, SQUIRMY_SUPERVISOR_TOKEN: SUPERVISOR_TOKEN })
     const app = await createTestHostApp('admin')
     try {
@@ -592,6 +592,18 @@ describe('admin host supervisor proxy', () => {
       })
       expect(remoteOpen.statusCode).toBe(403)
       expect(remoteOpen.json().error.code).toBe('local_only')
+
+      const mp = multipartUpload('file', 'restore.tar.gz', Buffer.from('archive'))
+      const remoteRestore = await app.inject({
+        method: 'POST',
+        url: `${API_PREFIX}/admin/host/restore`,
+        remoteAddress: '203.0.113.9',
+        headers: { 'content-type': mp.contentType },
+        payload: mp.payload,
+      })
+      expect(remoteRestore.statusCode).toBe(403)
+      expect(remoteRestore.json().error.code).toBe('local_only')
+      expect(restoredPayload).toBeNull()
       expect(recorded).toHaveLength(0)
 
       // Loopback IP succeeds (both selected and cancelled)

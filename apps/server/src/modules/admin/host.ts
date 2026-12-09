@@ -536,6 +536,10 @@ export function registerHostRoutes(app: FastifyInstance) {
 
   app.post('/admin/host/restore', async (request): Promise<Ok> => {
     requireSupervised()
+    // The archive's SQL runs as the embedded database's superuser, which can run
+    // programs as the desktop user, so a restore is not something a remote admin
+    // session may trigger.
+    requireLocalClient(request)
     if (!request.isMultipart()) {
       throw badRequest('Send the backup archive as multipart/form-data', 'not_multipart')
     }

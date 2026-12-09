@@ -201,6 +201,19 @@ describe('BackupsAdmin', () => {
   })
 })
 
+describe('BackupsAdmin remote', () => {
+  it('offers restore only on the computer running Squirmy', async () => {
+    const { services, api } = fakeServices({ status: { supervised: true } })
+    const local = await api.admin.hostStatus()
+    api.admin.hostStatus.mockResolvedValue({ ...local, isLocalClient: false })
+    renderWithApp(<BackupsAdmin />, '/admin/backups', services)
+
+    expect(await screen.findByText(/Restoring is only available on the computer running Squirmy/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Backup archive (.tar.gz)')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Create backup' })).toBeEnabled()
+  })
+})
+
 describe('LogsAdmin', () => {
   it('renders host logs, filters by source, and links to diagnostics bundle', async () => {
     const { services, api } = fakeServices({ status: { supervised: true } })

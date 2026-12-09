@@ -16,6 +16,7 @@ import { useNote } from './note'
 import { cardClass, DataTable, InlineNote, Panel, Td, Th, Tr } from './Panel'
 
 const backupsKey = [...queryKeys.admin(), 'host', 'backups'] as const
+const hostStatusKey = [...queryKeys.admin(), 'host', 'status'] as const
 
 export function BackupsAdmin() {
   const api = useApi()
@@ -34,6 +35,16 @@ export function BackupsAdmin() {
     queryFn: () => api.admin.hostBackups(),
     enabled: supervised === true,
   })
+
+  // A restore runs the archive's database commands on the host, so the server only
+  // accepts one from the computer running Squirmy.
+  const hostStatus = useQuery({
+    queryKey: hostStatusKey,
+    queryFn: () => api.admin.hostStatus(),
+    enabled: supervised === true,
+    staleTime: 30_000,
+  })
+  const canRestore = hostStatus.data?.isLocalClient === true
 
   const createBackup = useMutation({
     mutationFn: () => api.admin.hostCreateBackup(),
@@ -133,34 +144,42 @@ export function BackupsAdmin() {
           title="Restore from archive"
           description="Upload a previously exported .tar.gz backup archive to replace the current desktop state."
         >
-          <Row
-            htmlFor="backup-archive-file"
-            label="Backup archive (.tar.gz)"
-            description={selectedFile
-              ? `${selectedFile.name} (${formatBytes(selectedFile.size)})`
-              : 'Choose a .tar.gz archive created by Squirmy.'}
-          >
-            <input
-              ref={fileInputRef}
-              id="backup-archive-file"
-              type="file"
-              accept=".tar.gz,.tgz,application/gzip"
-              onChange={event => {
-                setSelectedFile(event.target.files?.[0] ?? null)
-                restoreNote.setNote(null)
-              }}
-              className="block w-full max-w-xs text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-background file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground hover:file:bg-accent"
-            />
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={!selectedFile}
-              onClick={() => setConfirmRestore(true)}
+          {canRestore ? (
+            <Row
+              htmlFor="backup-archive-file"
+              label="Backup archive (.tar.gz)"
+              description={selectedFile
+                ? `${selectedFile.name} (${formatBytes(selectedFile.size)})`
+                : 'Choose a .tar.gz archive created by Squirmy.'}
             >
-              <Upload />
-              Restore backup
-            </Button>
-          </Row>
+              <input
+                ref={fileInputRef}
+                id="backup-archive-file"
+                type="file"
+                accept=".tar.gz,.tgz,application/gzip"
+                onChange={event => {
+                  setSelectedFile(event.target.files?.[0] ?? null)
+                  restoreNote.setNote(null)
+                }}
+                className="block w-full max-w-xs text-xs text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-background file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-foreground hover:file:bg-accent"
+              />
+              <Button
+                size="sm"
+                variant="danger"
+                disabled={!selectedFile}
+                onClick={() => setConfirmRestore(true)}
+              >
+                <Upload />
+                Restore backup
+              </Button>
+            </Row>
+          ) : !hostStatus.isPending ? (
+            <p className="text-xs text-muted-foreground">
+              Restoring is only available on the computer running Squirmy, because it runs the archive's database commands there. You can still create and download backups from here.
+            </p>
+          ) : (
+            <Skeleton className="h-8 w-full" />
+          )}
           {restoreNote.note && (
             <div>
               <InlineNote note={restoreNote.note} />
