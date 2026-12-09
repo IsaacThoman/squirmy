@@ -152,13 +152,19 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Clean up stale postmaster.pid if a previous crash left one behind and no PG is listening.
+	// postmaster.pid is Postgres's lock on the data directory. A crash can leave one
+	// behind, but so can a postmaster still running on another port (its tray died and
+	// macOS does not kill orphans), and removing that lock would let a second postmaster
+	// write to the same files. Only a lock whose process is gone is removed.
 	stalePid := filepath.Join(m.pgDataDir, "postmaster.pid")
-	if _, err := os.Stat(stalePid); err == nil {
-		if !m.isReady(ctx, bundle, port) {
-			m.logger("removing stale postmaster.pid")
-			_ = os.Remove(stalePid)
+	// A live PID that does not answer on the lock's port is one the system reused
+	// (after a reboot, say), not a postmaster.
+	if pid, lockPort, ok := readPostmasterLock(stalePid); ok {
+		if proc.Alive(pid) && lockPort > 0 && m.isReady(ctx, bundle, lockPort) {
+			return fmt.Errorf("another PostgreSQL (pid %d, port %d) is still using %s; stop it and start Squirmy again", pid, lockPort, m.pgDataDir)
 		}
+		m.logger("removing stale postmaster.pid")
+		_ = os.Remove(stalePid)
 	}
 
 	args := []string{
@@ -570,4 +576,21 @@ func streamLines(r io.Reader, logFn Logger) {
 			logFn(line)
 		}
 	}
+}
+
+// readPostmasterLock returns the PID (line 1) and port (line 4) of a postmaster.pid file.
+func readPostmasterLock(path string) (pid, port int, ok bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	lines := strings.Split(string(data), "\n")
+	pid, err = strconv.Atoi(strings.TrimSpace(lines[0]))
+	if err != nil || pid <= 0 {
+		return 0, 0, false
+	}
+	if len(lines) > 3 {
+		port, _ = strconv.Atoi(strings.TrimSpace(lines[3]))
+	}
+	return pid, port, true
 }

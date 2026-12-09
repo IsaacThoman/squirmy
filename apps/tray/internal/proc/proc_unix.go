@@ -97,3 +97,13 @@ func (p *Process) terminate(timeout time.Duration) error {
 		return p.err
 	}
 }
+
+// Alive reports whether a process with this PID exists. EPERM means it exists
+// but belongs to someone else, which still counts.
+func Alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}

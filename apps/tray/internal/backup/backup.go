@@ -358,22 +358,117 @@ func runPGDump(ctx context.Context, pgDumpPath, databaseURL, outPath string) err
 	return nil
 }
 
+// runPGRestore replaces the database's contents with the dump in one transaction.
+// pg_restore --clean cannot drop what the dump did not create or what a newer
+// schema added (pg-boss's partitions refuse it), and a failure part way through
+// would leave a half-restored database. Instead every user schema is dropped and
+// the dump is replayed as SQL by psql in one transaction with ON_ERROR_STOP. COMMIT
+// is sent only once pg_restore has exited cleanly, so the restore either completes
+// or leaves the database as it was.
 func runPGRestore(ctx context.Context, pgRestorePath, databaseURL, dumpPath string) error {
-	cmd := exec.CommandContext(ctx, pgRestorePath,
-		"--clean",
-		"--if-exists",
-		"--no-owner",
-		"--no-privileges",
-		"--dbname="+databaseURL,
-		dumpPath,
-	)
-	cmd.Env = pgToolEnv(pgRestorePath)
-	proc.ConfigureHidden(cmd)
-	out, err := cmd.CombinedOutput()
+	psqlPath := siblingBinary(pgRestorePath, "psql")
+	if psqlPath == "" {
+		return errors.New("psql binary not found next to pg_restore")
+	}
+	env := pgToolEnv(pgRestorePath)
+
+	list := exec.CommandContext(ctx, psqlPath, "-X", "-q", "-tA", "-d", databaseURL, "-c",
+		`SELECT quote_ident(nspname) FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'`)
+	list.Env = env
+	proc.ConfigureHidden(list)
+	out, err := list.Output()
 	if err != nil {
-		return fmt.Errorf("pg_restore failed: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("list schemas before restore: %w: %s", err, stderrOf(err))
+	}
+	var header strings.Builder
+	header.WriteString("SET client_min_messages = warning;\nBEGIN;\n")
+	for _, schema := range strings.Fields(string(out)) {
+		fmt.Fprintf(&header, "DROP SCHEMA IF EXISTS %s CASCADE;\n", schema)
+	}
+	// pg_dump leaves the public schema out of the dump, as it exists in every database.
+	header.WriteString("CREATE SCHEMA public;\n")
+
+	dump := exec.CommandContext(ctx, pgRestorePath, "--no-owner", "--no-privileges", "--file=-", dumpPath)
+	dump.Env = env
+	proc.ConfigureHidden(dump)
+	var dumpErr strings.Builder
+	dump.Stderr = &dumpErr
+	sql, err := dump.StdoutPipe()
+	if err != nil {
+		return err
+	}
+
+	apply := exec.CommandContext(ctx, psqlPath, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", databaseURL)
+	apply.Env = env
+	proc.ConfigureHidden(apply)
+	var dumpWaitErr error
+	dumpDone := false
+	waitDump := func() error {
+		if !dumpDone {
+			dumpDone = true
+			dumpWaitErr = dump.Wait()
+		}
+		return dumpWaitErr
+	}
+	apply.Stdin = io.MultiReader(strings.NewReader(header.String()), sql, &trailer{finish: func() string {
+		// The dump's output has been read to its end, so pg_restore can be waited on.
+		if waitDump() != nil {
+			return "ROLLBACK;\n"
+		}
+		return "COMMIT;\n"
+	}})
+	var applyOut strings.Builder
+	apply.Stdout = io.Discard
+	apply.Stderr = &applyOut
+
+	if err := dump.Start(); err != nil {
+		return fmt.Errorf("start pg_restore: %w", err)
+	}
+	applyErr := apply.Run()
+	// Whatever psql left unread is drained so pg_restore can exit.
+	_, _ = io.Copy(io.Discard, sql)
+	if waitDump() != nil {
+		return fmt.Errorf("pg_restore failed: %w: %s", dumpWaitErr, strings.TrimSpace(dumpErr.String()))
+	}
+	if applyErr != nil {
+		return fmt.Errorf("restore failed and the database was left unchanged: %w: %s", applyErr, strings.TrimSpace(applyOut.String()))
 	}
 	return nil
+}
+
+// trailer yields the text finish returns, once, when the reader reaches it.
+type trailer struct {
+	finish func() string
+	rest   *strings.Reader
+}
+
+func (t *trailer) Read(p []byte) (int, error) {
+	if t.rest == nil {
+		t.rest = strings.NewReader(t.finish())
+	}
+	return t.rest.Read(p)
+}
+
+func siblingBinary(binPath, name string) string {
+	if binPath == "" {
+		return ""
+	}
+	if goruntime.GOOS == "windows" {
+		name += ".exe"
+	}
+	candidate := filepath.Join(filepath.Dir(binPath), name)
+	if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+		return candidate
+	}
+	return ""
+}
+
+func stderrOf(err error) string {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return strings.TrimSpace(string(exitErr.Stderr))
+	}
+	return ""
 }
 
 func pgToolEnv(binPath string) []string {
