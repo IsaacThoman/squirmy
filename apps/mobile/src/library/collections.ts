@@ -49,6 +49,13 @@ export const specialCovers = {
   mix: { colors: ['#5E5A7A', '#3D3A56', '#252338'], icon: 'waveform' },
 } as const satisfies Record<NonNullable<Collection['special']>, { colors: readonly string[]; icon: string }>;
 
+/**
+ * Liked Songs' cover on iPhone and iPad: its heart in white on one flat tone of the app's purple,
+ * as Apple's Favorite Songs is one colour and its star. The other built-in lists have no
+ * picture of their own there and show the system's placeholder, their symbol on gray.
+ */
+export const likedCoverTone = '#7862B4';
+
 export const likedId = 'liked';
 export const recentId = 'recent';
 
