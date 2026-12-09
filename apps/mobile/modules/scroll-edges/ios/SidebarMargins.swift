@@ -43,7 +43,10 @@ extension UINavigationController {
     let cleared = objc_getAssociatedObject(self, &Self.clearedKey) as? CGFloat
     guard cleared != margin else { return }
     objc_setAssociatedObject(self, &Self.clearedKey, margin, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    var margins = view.directionalLayoutMargins
+    margins.leading = margin
+    margins.trailing = margin
     viewRespectsSystemMinimumLayoutMargins = false
-    view.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: margin, bottom: 0, trailing: margin)
+    view.directionalLayoutMargins = margins
   }
 }

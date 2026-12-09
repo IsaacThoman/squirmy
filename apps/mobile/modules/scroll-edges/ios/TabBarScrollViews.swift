@@ -1,6 +1,11 @@
 import ObjectiveC
 import UIKit
 
+private final class WeakWindow {
+  weak var value: UIWindow?
+  init(_ value: UIWindow) { self.value = value }
+}
+
 /**
  * Tells each tab's pages which scroll view is theirs (`setContentScrollView(_:for: .bottom)`), so
  * the tab bar minimizes as it scrolls down (`minimizeBehavior` in `app/(tabs)/_layout.tsx`).
@@ -8,9 +13,8 @@ import UIKit
  * lists never put it, and asks react-native-screens' tab controller (which holds the tab's
  * navigation stack) rather than the page in front.
  *
- * A scroll view takes the page the first time it lays out in a window (`layoutSubviews`, which
- * UIScrollView implements, so swapping it reaches every scroll view); a page that appears again
- * (going back) hands its own to the tab.
+ * A scroll view takes the page the first time it lays out at a real size in a window; a page
+ * that appears again (going back) hands its own to the tab.
  *
  * The tab bar grows back only when a page scrolls up, so a page that appears at its top (pushed,
  * or gone back to) or jumps there (a new Library section) would keep the bar its previous page
@@ -33,8 +37,9 @@ extension UIScrollView {
    * under a finger or a fling: a list keeping its place as its insets change sets its offset then.
    */
   @objc func squirmy_setContentOffset(_ offset: CGPoint, animated: Bool) {
+    let jumpedFromBelowTop = !animated && !squirmy_atTop
     squirmy_setContentOffset(offset, animated: animated)
-    guard #available(iOS 26, *), !animated, !isTracking, !isDecelerating, window != nil, squirmy_atTop,
+    guard #available(iOS 26, *), jumpedFromBelowTop, !isTracking, !isDecelerating, window != nil, squirmy_atTop,
           let (_, tab) = tabPage(of: self), tab.contentScrollView(for: .bottom) === self else { return }
     tab.tabBarController?.squirmy_expandTabBar()
   }
@@ -47,18 +52,31 @@ extension UIScrollView {
   private static func exchange(_ type: AnyClass, _ original: Selector, _ replacement: Selector) {
     guard let originalMethod = class_getInstanceMethod(type, original),
           let replacementMethod = class_getInstanceMethod(type, replacement) else { return }
-    method_exchangeImplementations(originalMethod, replacementMethod)
+    // Install an override for inherited methods so the superclass keeps its implementation.
+    if class_addMethod(type, original, method_getImplementation(replacementMethod), method_getTypeEncoding(replacementMethod)) {
+      class_replaceMethod(type, replacement, method_getImplementation(originalMethod), method_getTypeEncoding(originalMethod))
+    } else {
+      method_exchangeImplementations(originalMethod, replacementMethod)
+    }
+  }
+
+  var squirmy_followedWindow: UIWindow? {
+    (objc_getAssociatedObject(self, &Self.followedKey) as? WeakWindow)?.value
   }
 
   @objc func squirmy_layoutSubviews() {
     squirmy_layoutSubviews()
     // Once per window: a scroll view lays out on every frame it scrolls.
-    guard let window, objc_getAssociatedObject(self, &Self.followedKey) as? UIWindow !== window else { return }
-    objc_setAssociatedObject(self, &Self.followedKey, window, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    guard let window, squirmy_followedWindow !== window else { return }
     // Here as well as on joining a window (`ScrollEdgesAppDelegate`): on iOS 27 a scroll view can
     // be given its edge effects again after it joins one, by the page it lands in.
     squirmy_hideEdgeEffects()
-    squirmy_takePage()
+    // Fabric can lay out the scroll view before it has a frame, or before its page has one.
+    guard bounds.width > 0, bounds.height > 0 else { return }
+    let pageAndTab = tabPage(of: self)
+    if let (page, _) = pageAndTab, page.view.bounds.width <= 0 { return }
+    objc_setAssociatedObject(self, &Self.followedKey, WeakWindow(window), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    if let (page, tab) = pageAndTab { squirmy_takePage(page, tab: tab) }
   }
 
   /**
@@ -66,10 +84,10 @@ extension UIScrollView {
    * least half as tall, so a rail, a field or a small SwiftUI form never takes it, and only while
    * the page has no such view on screen already. The tab follows the page in front of its stack.
    */
-  private func squirmy_takePage() {
-    guard #available(iOS 26, *), !(self is UITextView), let (page, tab) = tabPage(of: self) else { return }
+  private func squirmy_takePage(_ page: UIViewController, tab: UIViewController) {
+    guard #available(iOS 26, *), !(self is UITextView) else { return }
     let bounds = page.view.bounds
-    guard bounds.width > 0, frame.width >= bounds.width * 0.9, frame.height >= bounds.height * 0.5 else { return }
+    guard frame.width >= bounds.width * 0.9, frame.height >= bounds.height * 0.5 else { return }
     if let current = page.contentScrollView(for: .bottom), current !== self, current.window != nil { return }
     page.setContentScrollView(self, for: .bottom)
     page.squirmy_handToTab(tab)
