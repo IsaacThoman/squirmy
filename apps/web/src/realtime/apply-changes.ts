@@ -15,6 +15,7 @@ export function queryMayContainEntities(
   queryKey: readonly unknown[],
   entities: ReadonlySet<ChangedEntity>,
   patchedIds?: ReadonlyMap<string, unknown>,
+  data?: unknown,
 ): boolean {
   const root = queryKey[0]
   if (nonCatalogRoots.has(root)) return false
@@ -59,7 +60,9 @@ export function queryMayContainEntities(
     case 'track': {
       if (queryKey[2] === 'name') return false
       if (entities.size === 1 && entities.has('track') && patchedIds && typeof queryKey[1] === 'string') {
-        return patchedIds.has(queryKey[1])
+        if (patchedIds.has(queryKey[1])) return true
+        // A merged track can still be cached under the id originally requested.
+        return Boolean(data && typeof data === 'object' && 'id' in data && typeof data.id === 'string' && patchedIds.has(data.id))
       }
       return entities.has('track') || entities.has('album') || entities.has('artist')
     }
@@ -105,7 +108,7 @@ export function applyChanges(queryClient: QueryClient, changes: readonly EntityC
     for (const query of queryClient.getQueryCache().getAll()) {
       const data = query.state.data
       if (data === undefined) continue
-      if (entities.size > 0 && !queryMayContainEntities(query.queryKey, entities, plan.patches)) continue
+      if (entities.size > 0 && !queryMayContainEntities(query.queryKey, entities, plan.patches, data)) continue
       const patched = patchEntities(data, plan.patches)
       // Keeps the time the data was loaded: a patch does not make the rest of it fresh.
       if (patched !== data) queryClient.setQueryData(query.queryKey, patched, { updatedAt: query.state.dataUpdatedAt })

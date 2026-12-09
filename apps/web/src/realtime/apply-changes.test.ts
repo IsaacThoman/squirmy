@@ -50,6 +50,16 @@ describe('queryMayContainEntities', () => {
 })
 
 describe('applyChanges', () => {
+  it('updates a track summary cached under a merged id and a specific album', () => {
+    const client = new QueryClient()
+    const key = [...queryKeys.track('old-id'), 'album-id']
+    client.setQueryData(key, { id: 'canonical-id', liked: false })
+
+    applyChanges(client, [{ kind: 'patch', entity: 'track', id: 'canonical-id', fields: { liked: true } }])
+
+    expect(client.getQueryData(key)).toEqual({ id: 'canonical-id', liked: true })
+  })
+
   it('patches matching queries without walking unrelated large lists', () => {
     const client = new QueryClient()
     let albumsRead = 0
