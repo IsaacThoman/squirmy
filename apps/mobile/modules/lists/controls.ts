@@ -11,7 +11,7 @@ import { Lists } from './index';
 
 type NativeEvent<T> = { nativeEvent: T };
 
-export type BrowseMenuOption = { value: string; label: string };
+export type BrowseMenuOption = { value: string; label: string; icon?: string };
 export type BrowseMenuSection = { title?: string; options: readonly BrowseMenuOption[] };
 
 export type TitleMenuViewProps = {
@@ -21,7 +21,8 @@ export type TitleMenuViewProps = {
   sections: readonly BrowseMenuSection[];
   value: string;
   textColor: ColorValue;
-  accentColor: ColorValue;
+  /** The chevron after the title, in the secondary text colour. */
+  chevronColor: ColorValue;
   onSelect: (event: NativeEvent<{ value: string }>) => void;
 };
 
@@ -62,15 +63,15 @@ export type GenreCardItem = {
   width: number;
   color: ColorValue;
   cover?: { uri: string; key?: string; thumbhash?: string };
+  /** Offline: it fades, as unavailable collections do. */
+  dim?: boolean;
 };
 
 export type GenreGridViewProps = {
   items: readonly GenreCardItem[];
   columns: number;
-  surfaceColor: ColorValue;
   quietColor: ColorValue;
   radius: number;
-  coverRadius: number;
   onPress: (event: NativeEvent<{ id: string }>) => void;
 };
 

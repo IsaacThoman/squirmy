@@ -13,10 +13,12 @@ import { usePlaybackActions } from '../playback';
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
-import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
+import { headingTitle } from './headingTitle';
+import { recentGrid } from './recentGrid';
+import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
-import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
+import { gutter, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
 
@@ -25,13 +27,10 @@ export type { HomeListProps } from './homeRails';
 /** Room above each section of Home. */
 const sectionTop = 26;
 
-/** Jump back in is a grid of pills, two to a row (one at accessibility sizes), at most this many: what to pick up again, at a glance. */
-const pillLimit = 8;
-/** A pill's cover, as `BrowseMetrics.pillHeight` draws it; between pills (`pillGap`). */
-const pillCover = 56;
-const pillGap = 8;
-/** Room above the pills, which have no title: closer under the page's title than a section's title stands. */
-const pillTop = 8;
+/** Room above the recently played grid, which has no title: closer under the page's title than a section's title stands. */
+const recentTop = 4;
+/** Every rail's tiles, whatever they hold, so the rails line up as Apple Music's do: two and a part across a phone. */
+const railTile = 146;
 
 /**
  * Home on iOS: one native list (`modules/lists`, list mode). Each section is its title (with See
@@ -73,20 +72,19 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
     for (const section of sections) {
       if (!homeSectionTitled(section)) {
-        // Square covers fill the pill's start, its corners clipping them; round ones stay round.
-        // It has no title: the pills say what they are, and it leads the page. At accessibility
-        // text sizes one to a row, as the grids drop a column, so a title wraps into words.
-        const columns = fontScale >= largeTextScale ? 1 : 2;
-        const pillWidth = Math.floor((width - gutter * 2 - pillGap * (columns - 1)) / columns);
-        const pills = (rails.get(section.id) ?? []).slice(0, pillLimit).map(item =>
-          collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true, mark: markOf(item) }));
-        parts.push(gridSection(`pills:${section.id}`, pills, { columns, size: pillWidth, inset: gutter, pill: true, top: pillTop }));
+        // It has no title: it leads the page, and its tiles say what they are.
+        const recent = recentGrid(width, fontScale);
+        const tiles = (rails.get(section.id) ?? []).slice(0, recent.limit).map(item =>
+          collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item) }));
+        parts.push(gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
         continue;
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
+      // The server's titles are sentence case; iOS labels its headers in title case.
+      const title = headingTitle(section.title);
       parts.push(titleSection(`title:${section.id}`, {
-        title: section.title, top: sectionTop,
-        ...seeAll ? { action: { title: 'See All', label: `See all ${section.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
+        title, top: sectionTop,
+        ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
       }, gutter));
       const songs = rows.ids.get(section.id);
       if (section.kind === 'tracks') {
@@ -96,7 +94,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         }
         continue;
       }
-      const size = railTileSize(homeRailSize(section), width, fontScale);
+      const size = railTileSize(railTile, width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item =>
         collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
       parts.push(railSection(`rail:${section.id}`, tiles, size));

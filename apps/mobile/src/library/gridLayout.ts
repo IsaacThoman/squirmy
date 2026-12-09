@@ -31,6 +31,18 @@ const minWideColumns = 3;
 /** At accessibility text sizes a wide window's tiles are this much wider, so titles keep more of their words. */
 const largeTextWiden = 4 / 3;
 
+/** The largest of the standard text sizes (xxxLarge), from which iOS lays a grid out as at the accessibility sizes. */
+const wrapTextScale = 1.35;
+
+/**
+ * iOS: the text scale a grid is laid out for. From the largest standard size its tiles are as
+ * wide as at the accessibility sizes, so titles wrap onto their extra lines rather than lose
+ * their ends.
+ */
+export function wrapGridScale(fontScale: number): number {
+  return fontScale >= wrapTextScale ? Math.max(fontScale, largeTextScale) : fontScale;
+}
+
 function gridColumns(width: number, fontScale: number, size: GridSize, edge: number): number {
   if (width >= wideGridWidth) {
     const about = wideTileWidth[size] * (fontScale >= largeTextScale ? largeTextWiden : 1);
