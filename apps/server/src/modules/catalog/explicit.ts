@@ -79,17 +79,18 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
   const result = new Map<string, string[]>()
   if (!unique.length) return result
   const songKey = (title: string) => matchKey(editionFreeTitle(title))
-  const originals = await db.execute<{ id: string; title: string; artistId: string | null; durationMs: number | null }>(sql`
+  const originals = await db.execute<{ id: string; title: string; artistId: string; durationMs: number | null }>(sql`
     select id, title, primary_artist_id as "artistId", duration_ms as "durationMs" from recordings
     where id = any(${uuidArray(unique)}) and primary_artist_id is not null`)
-  const wanted = originals.filter((row) => row.artistId && songKey(row.title))
+  const wanted = originals.map((row) => ({ ...row, key: songKey(row.title) })).filter((row) => row.key)
   if (!wanted.length) return result
-  // Title keys hold letters, digits and spaces only, so a key is a safe LIKE prefix.
-  const values = sql.join(wanted.map((row) =>
-    sql`(${row.id}::uuid, ${row.artistId}::uuid, ${`${songKey(row.title)}%`}, ${row.durationMs}::int)`), sql`, `)
+  // Title keys hold letters, digits and spaces only, safe in an array literal and as LIKE prefixes.
+  const prefixes = `{${wanted.map(({ key }) => `${key}%`).join(',')}}`
+  const durations = `{${wanted.map(({ durationMs }) => durationMs ?? 'NULL').join(',')}}`
   const rows = await db.execute<{ explicitId: string; cleanId: string; cleanTitle: string; owned: boolean; popularity: number | null }>(sql`
     select v.id as "explicitId", c.id as "cleanId", c.title as "cleanTitle", c.owned, c.popularity
-    from (values ${values}) v(id, artist_id, prefix, duration_ms)
+    from unnest(${uuidArray(wanted.map((row) => row.id))}, ${uuidArray(wanted.map((row) => row.artistId))},
+      ${prefixes}::text[], ${durations}::int[]) v(id, artist_id, prefix, duration_ms)
     cross join lateral (
       select c.id, c.title, c.popularity,
         exists (select 1 from media_files f where f.recording_id = c.id and f.missing_since is null) as owned
@@ -102,7 +103,7 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
       order by length(c.title_key), c.id
       limit 20
     ) c`)
-  const titles = new Map(wanted.map((row) => [row.id, songKey(row.title)]))
+  const titles = new Map(wanted.map(({ id, key }) => [id, key]))
   const ranked = rows
     .filter((row) => songKey(row.cleanTitle) === titles.get(row.explicitId))
     .sort((a, b) => Number(b.owned) - Number(a.owned) || (b.popularity ?? -1) - (a.popularity ?? -1) || a.cleanId.localeCompare(b.cleanId))
