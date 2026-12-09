@@ -83,20 +83,31 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   // it read back once the store has the album (`restorePages`).
   useEffect(() => store?.onPulled(({ albums, playlists, mixes, askedAt }) => {
     const index = store.index;
-    const untouched = (key: readonly unknown[]) => (queryClient.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt;
+    // Check that the query is actually cached before composing: a full snapshot names every
+    // album, playlist and mix in the library, most of which are not open in React Query.
+    const cachedUntouched = (key: readonly unknown[]) => {
+      const state = queryClient.getQueryState(key);
+      return state?.data !== undefined && state.dataUpdatedAt <= askedAt;
+    };
     for (const id of albums) {
+      const key = queryKeys.album(id);
+      if (!cachedUntouched(key)) continue;
       const album = index.album(id);
-      if (album && untouched(queryKeys.album(id))) {
-        queryClient.setQueryData<AlbumDetail>(queryKeys.album(id), current => current && { ...album, versions: current.versions, moreBy: current.moreBy });
+      if (album) {
+        queryClient.setQueryData<AlbumDetail>(key, current => current && { ...album, versions: current.versions, moreBy: current.moreBy });
       }
     }
     for (const id of playlists) {
+      const key = queryKeys.playlist(id);
+      if (!cachedUntouched(key)) continue;
       const playlist = index.playlist(id);
-      if (playlist && untouched(queryKeys.playlist(id))) queryClient.setQueryData<PlaylistDetail>(queryKeys.playlist(id), current => current && playlist);
+      if (playlist) queryClient.setQueryData<PlaylistDetail>(key, current => current && playlist);
     }
     for (const id of mixes) {
+      const key = queryKeys.mix(id);
+      if (!cachedUntouched(key)) continue;
       const mix = index.mix(id);
-      if (mix && untouched(queryKeys.mix(id))) queryClient.setQueryData<MixDetail>(queryKeys.mix(id), current => current && mix);
+      if (mix) queryClient.setQueryData<MixDetail>(key, current => current && mix);
     }
     forgetSavedPages(key => key[0] !== 'album' && store.covers(key));
   }), [queryClient, store]);

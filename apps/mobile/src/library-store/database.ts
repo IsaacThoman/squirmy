@@ -77,42 +77,59 @@ export function libraryStorage(account: string): LibraryStorage {
     index.seq = state.seq;
     index.library = state.library ? JSON.parse(state.library) as SyncLibrary : null;
     index.snapshotCursor = state.snapshot_cursor;
-    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM albums WHERE account = ?', account)) {
+    const [albums, artists, playlists, mixes] = await Promise.all([
+      db.getAllAsync<{ data: string }>('SELECT data FROM albums WHERE account = ?', account),
+      db.getAllAsync<{ data: string }>('SELECT data FROM artists WHERE account = ?', account),
+      db.getAllAsync<{ data: string }>('SELECT data FROM playlists WHERE account = ?', account),
+      db.getAllAsync<{ data: string }>('SELECT data FROM mixes WHERE account = ?', account),
+    ]);
+    if (stale()) return false;
+    for (const row of albums) {
       const album = JSON.parse(row.data) as SyncAlbum;
       index.albums.set(album.id, album);
     }
-    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM artists WHERE account = ?', account)) {
+    for (const row of artists) {
       const artist = JSON.parse(row.data) as SyncArtist;
       index.artists.set(artist.id, artist);
     }
-    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM playlists WHERE account = ?', account)) {
+    for (const row of playlists) {
       const playlist = JSON.parse(row.data) as PlaylistHead;
       index.playlists.set(playlist.id, playlist);
     }
-    for (const row of await db.getAllAsync<{ data: string }>('SELECT data FROM mixes WHERE account = ?', account)) {
+    for (const row of mixes) {
       const mix = JSON.parse(row.data) as SyncMix;
       index.mixes.set(mix.id, mix);
     }
-    if (stale()) return false;
     // The Library can be drawn from here on; the songs follow.
+    index.invalidateCache();
     index.changed();
     await nextTask();
-    for (const row of await db.getAllAsync<{ id: string; items: string }>('SELECT id, items FROM playlists WHERE account = ?', account)) {
+    if (stale()) return false;
+    const [playlistItems, likes] = await Promise.all([
+      db.getAllAsync<{ id: string; items: string }>('SELECT id, items FROM playlists WHERE account = ?', account),
+      db.getAllAsync<{ id: string; key: string; liked_at: string }>('SELECT id, key, liked_at FROM likes WHERE account = ?', account),
+    ]);
+    if (stale()) return false;
+    for (const row of playlistItems) {
       index.items.set(row.id, JSON.parse(row.items) as SyncPlaylist['items']);
     }
-    for (const row of await db.getAllAsync<{ id: string; key: string; liked_at: string }>('SELECT id, key, liked_at FROM likes WHERE account = ?', account)) {
+    for (const row of likes) {
       index.likes.set(row.id, { id: row.id, key: row.key, likedAt: row.liked_at });
     }
-    let after = 0;
+    // Paginate by the primary key `(account, key)` instead of `rowid`: avoids a full-account
+    // scan + temp B-tree sort on every chunk while keeping the exact same slice size.
+    let after: string | null = null;
     for (;;) {
       await nextTask();
       if (stale()) return false;
-      const rows = await db.getAllAsync<{ rowid: number; data: string }>(
-        'SELECT rowid, data FROM tracks WHERE account = ? AND rowid > ? ORDER BY rowid LIMIT ?', account, after, readChunk);
-      for (const row of rows) index.putTrack(JSON.parse(row.data) as TrackSummary);
+      const rows: { key: string; data: string }[] = after === null
+        ? await db.getAllAsync<{ key: string; data: string }>('SELECT key, data FROM tracks WHERE account = ? ORDER BY key LIMIT ?', account, readChunk)
+        : await db.getAllAsync<{ key: string; data: string }>('SELECT key, data FROM tracks WHERE account = ? AND key > ? ORDER BY key LIMIT ?', account, after, readChunk);
+      for (const row of rows) index.putTrack(JSON.parse(row.data) as TrackSummary, false);
       if (rows.length < readChunk) break;
-      after = rows.at(-1)!.rowid;
+      after = rows.at(-1)!.key;
     }
+    index.invalidateCache();
     // What was read is what is saved.
     index.takeDirty();
     return true;

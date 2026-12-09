@@ -233,5 +233,27 @@ describe('LibraryIndex', () => {
     const mixes = index.mixSummaries()!;
     expect(mixes.map(item => item.id)).toEqual([m1.id, m2.id]);
     expect(index.mixSummaries()).toBe(mixes);
+    // Unrelated library play updates keep the same mixSummaries identity when mix order is unchanged.
+    index.markPlayed({ type: 'playlist', id: plNew.id, title: 'pl2' }, '2026-12-02T00:00:00.000Z');
+    expect(index.mixSummaries()).toBe(mixes);
+  });
+
+  it('bounds detail page composition cache while preserving stable list identities', () => {
+    const index = new LibraryIndex();
+    const tracks = Array.from({ length: 80 }, (_, i) => track(`t${i}`, `al${i}`));
+    const albums = tracks.map((t, i) => album(`al${i}`, [t]));
+    index.addSnapshotPage(page({
+      library: library(albums.map(a => a.id)),
+      albums,
+      tracks,
+    }));
+    index.loaded = true;
+    const first = index.album(id('al0'))!;
+    expect(index.album(id('al0'))).toBe(first);
+    for (let i = 1; i < 80; i++) expect(index.album(id(`al${i}`))).toBeDefined();
+    // Evicted after exceeding the 64-entry detail LRU, recomposing cleanly on demand.
+    const recomposed = index.album(id('al0'))!;
+    expect(recomposed).toEqual(first);
+    expect(recomposed).not.toBe(first);
   });
 });
