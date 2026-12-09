@@ -848,6 +848,7 @@ On Android the app is drawn in Material 3 Expressive from its own design system 
 ## Testing
 
 - `vitest` everywhere. A test file sits next to the code it tests as `*.test.ts`.
+- **Mobile React tests** use `// @vitest-environment jsdom` and import `render` or `renderHook` from `apps/mobile/test/render.tsx`. The helper supplies React Native host views and unmounts after each test. Mock the Expo modules a component uses in its test. Other mobile tests run in Node.
 - **Database tests** call `useTestDatabase()` from `src/test/database.ts`, which clones a migrated template database for the file. They need `SQUIRMY_TEST_DATABASE_URL` (default `postgres://localhost:54329/postgres`). CI provides a Postgres service. Server tests default to at most eight workers to leave room in PostgreSQL’s connection limit for setup and dedicated connections.
 - **Audio fixtures** are generated with ffmpeg by `src/test/audio.ts`: short, very quiet tones with real tags. No real music is committed. The native audio engine's Swift tests use a split sweep from it (`makeSplitTonePairs`), generated once and committed so `swift test` needs no ffmpeg.
 - **Swift.** `swift test --package-path apps/mobile/modules/audio-engine/core` runs the native engine's core on macOS, where the same AVFoundation and AudioToolbox APIs exist, and `swift test --package-path apps/watch/SquirmyKit` the watch app's platform-independent code.
