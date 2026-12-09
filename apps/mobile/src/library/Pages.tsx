@@ -13,7 +13,7 @@ import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/ar
 import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
-import { useShareItem, type ShareLinkTarget } from './shareLink';
+import { useShareChoices, useShareItem, type ShareLinkTarget } from './shareLink';
 import { useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { usePlaybackActions } from '../playback';
@@ -108,6 +108,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const { setLiked, setWanted } = useLibraryActions();
   const wantlist = useWantlistEnabled();
   const shareAlbum = useShare();
+  const shareChoices = useShareChoices();
   const control = useDownloadControl(albumCollectionId(id), data?.title ?? '',
     album.data?.discs.flatMap(disc => disc.tracks), () => download.album(album.data!));
   const [checking, setChecking] = useState(false);
@@ -202,6 +203,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
     share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title }, `${data.title} · ${data.artistCredit}`),
+    // iOS: how long the link works is a submenu of Share, then the share sheet.
+    shareChoices: shareChoices({ kind: 'album', id: data.id, title: data.title }),
   }).concat(watchActions);
   // Which format plays by default, for every song of the album. Picking one updates the album
   // page and plays (and fetches on demand) tracks in that format.
@@ -437,6 +440,7 @@ function HistoryScreen(props: PageProps) {
 function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
   const { state } = useAccount();
   const sharePlaylist = useShare();
+  const shareChoices = useShareChoices();
   const playlist = usePlaylist(id);
   const kept = useDownloadedPlaylist(id);
   // Opened from a tile, the page has the tile's summary until the playlist loads: no songs yet.
@@ -535,7 +539,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       // While the playlist is deleted the button waits for the server, with nothing to choose.
       deleting ? { icon: 'ellipsis', label: `Deleting ${data.name}`, busy: true, onPress: () => undefined }
         : menu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu },
-      (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
+      (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name),
+        // iOS: Share in ⋯ is a submenu of how long the link works.
+        menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name }) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
       footer: onIos && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
@@ -575,7 +581,7 @@ function ArtistPage({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }
   };
   const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
   const playable = !blocked && (top.some(track => isPlayable(track, viewer)) || data.ownedReleaseCount > 0 || (canFetch(viewer) && data.releaseCount > 0));
-  const moreMenu = artistMenu({ android: Platform.OS === 'android', offline, placeholder, blocked, playable, topSongs: top.length }, {
+  const moreMenu = artistMenu({ offline, placeholder, blocked, playable, topSongs: top.length }, {
     play: shuffle => play(shuffle),
     enqueue: placement => {
       actions.enqueue(top, placement);

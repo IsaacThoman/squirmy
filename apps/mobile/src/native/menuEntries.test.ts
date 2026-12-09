@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ratingAction, trackActionKey, type TrackAction } from '../library/trackActionList';
-import { findEntry, menuEntriesJson, menuTitle, rowMenuEntries, runTrackEntry, trackMenuEntries } from './menuEntries';
+import { findEntry, findRowAction, menuEntriesJson, menuTitle, rowMenuEntries, runTrackEntry, trackMenuEntries } from './menuEntries';
 
 const actions: TrackAction[] = [
   { id: 'play', title: 'Play now', icon: 'play.fill' },
@@ -83,6 +83,24 @@ describe('trackMenuEntries', () => {
     expect(trackMenuEntries([...library, ratingAction({ rating: 4 })])[1]!.compact).toBeUndefined();
     const failure = library.map(action => (action.id === 'like' ? { ...action, title: 'Couldn’t save to library. Try again', icon: 'exclamationmark.circle' } : action));
     expect(trackMenuEntries(failure)[1]!.compact).toBeUndefined();
+    expect(trackMenuEntries(failure)[1]!.children![0]).toMatchObject({ icon: 'exclamationmark.circle' });
+  });
+
+  it('draws the library entry as ＋ and ⊖, not the heart that likes a song', () => {
+    const entries = trackMenuEntries([{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'like', title: 'Save to library', icon: 'heart' }]);
+    expect(entries[1]!.children![0]).toMatchObject({ icon: 'plus' });
+    const removing = trackMenuEntries([{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'unlike', title: 'Remove from library', icon: 'heart.slash' }]);
+    expect(removing[1]!.children![0]).toMatchObject({ icon: 'minus.circle' });
+  });
+
+  it('makes Share a submenu of how long the link works, and runs the choice with its lifetime', () => {
+    const sharing: TrackAction[] = [{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'share', title: 'Share', icon: 'square.and.arrow.up' }];
+    const share = trackMenuEntries(sharing)[1]!.children![0]!;
+    expect(share.children!.map(child => [child.title, child.icon])).toEqual([
+      ['For 1 Day', undefined], ['For 7 Days', undefined], ['For 30 Days', undefined], ['Until I Revoke It', undefined]]);
+    const run = vi.fn();
+    runTrackEntry(sharing, share.children![1]!.id, run);
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ id: 'share', expiresIn: '7d' }));
   });
 
   it('keeps a menu of one section flat', () => {
@@ -100,6 +118,18 @@ describe('trackMenuEntries', () => {
 });
 
 describe('rowMenuEntries', () => {
+  it('keeps a submenu\'s choices, and finds the one chosen inside it', () => {
+    const week = { title: 'For 7 Days', icon: '' };
+    const actions = [{ title: 'Share', icon: 'square.and.arrow.up', children: [{ title: 'For 1 Day', icon: '' }, week] }, { title: 'Save to library', icon: 'heart' }];
+    const entries = rowMenuEntries(actions);
+    expect(entries.map(entry => entry.children![0])).toEqual([
+      { id: 'Save to library', title: 'Save to Library', icon: 'plus' },
+      { id: 'Share', title: 'Share', icon: 'square.and.arrow.up', children: [{ id: 'For 1 Day', title: 'For 1 Day' }, { id: 'For 7 Days', title: 'For 7 Days' }] },
+    ]);
+    expect(findRowAction(actions, 'For 7 Days')).toBe(week);
+    expect(findRowAction(actions, 'Share')).toBe(actions[0]);
+  });
+
   it('sorts a collection\'s actions into sections by symbol, named by their own titles', () => {
     const entries = rowMenuEntries([
       { title: 'Similar songs', icon: 'waveform' },
