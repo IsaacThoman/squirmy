@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { PropsWithChildren } from 'react';
+import { useState, type PropsWithChildren } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { act, renderHook } from '../../test/render';
+import { act, fireEvent, render, renderHook, screen } from '../../test/render';
 import { useCustomMixEditor } from './useCustomMixEditor';
 
 const { create } = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => null }));
 vi.mock('../data/library', () => ({ useCustomMixActions: () => ({ create }) }));
 
+function Queries({ children }: PropsWithChildren) {
+  const [client] = useState(() => new QueryClient());
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
 function openEditor(onSaved = vi.fn()) {
-  const client = new QueryClient();
-  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-  return renderHook(() => useCustomMixEditor({ onSaved, preview: false }), { wrapper }).result;
+  return renderHook(() => useCustomMixEditor({ onSaved, preview: false }), { wrapper: Queries }).result;
 }
 
 describe('useCustomMixEditor', () => {
@@ -24,6 +27,26 @@ describe('useCustomMixEditor', () => {
     act(() => editor.current.applyTemplate('trending'));
     expect(editor.current.draft.name).toBe('Trending');
     expect(editor.current.changed).toBe(false);
+  });
+
+  it('commits the clean draft before notifying the caller that can close the editor', async () => {
+    const saved = { id: 'mix', name: 'Friday evening' };
+    create.mockResolvedValueOnce(saved);
+    const onSaved = vi.fn(() => screen.getByRole('status').textContent);
+    function Editor() {
+      const editor = useCustomMixEditor({ onSaved, preview: false });
+      return <>
+        <output>{editor.changed ? 'Unsaved' : 'Saved'}</output>
+        <button onClick={() => editor.setName(saved.name)}>Rename</button>
+        <button onClick={() => void editor.save()}>Save</button>
+      </>;
+    }
+    render(<Editor />, { wrapper: Queries });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    expect(screen.getByRole('status').textContent).toBe('Unsaved');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); });
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith(saved, true);
+    expect(onSaved).toHaveReturnedWith('Saved');
   });
 
   it('keeps the draft marked as changed when saving fails', async () => {
