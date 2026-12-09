@@ -434,6 +434,13 @@ export class LibraryIndex {
 
   // Pages out.
 
+  private keepDetail<T>(key: string, entry: Composed<T>): T {
+    this.detailComposed.delete(key);
+    if (this.detailComposed.size >= maxDetailComposed) this.detailComposed.delete(this.detailComposed.keys().next().value!);
+    this.detailComposed.set(key, entry);
+    return entry.value;
+  }
+
   private compose<T>(key: string, from: readonly unknown[], v1: number, v2: number, v3: number, v4: number, make: () => T, detail = false): T {
     const store = detail ? this.detailComposed : this.composed;
     const cached = store.get(key) as Composed<T> | undefined;
@@ -442,19 +449,12 @@ export class LibraryIndex {
       cached.v2 = v2;
       cached.v3 = v3;
       cached.v4 = v4;
-      if (detail) {
-        store.delete(key);
-        store.set(key, cached);
-      }
-      return cached.value;
+      return detail ? this.keepDetail(key, cached) : cached.value;
     }
-    const value = make();
-    if (detail) {
-      store.delete(key);
-      if (store.size >= maxDetailComposed) store.delete(store.keys().next().value!);
-    }
-    store.set(key, { from, value, v1, v2, v3, v4 });
-    return value;
+    const entry = { from, value: make(), v1, v2, v3, v4 };
+    if (detail) return this.keepDetail(key, entry);
+    store.set(key, entry);
+    return entry.value;
   }
 
   /** The album page as the server answers it, less its other versions; undefined unless the album is in the library and every song is held. */
@@ -466,7 +466,7 @@ export class LibraryIndex {
     const v1 = this.tracksVersion;
     const v2 = this.tracks.size;
     const cached = this.detailComposed.get(key) as Composed<AlbumDetail> | undefined;
-    if (cached && cached.from[0] === row && cached.v1 === v1 && cached.v2 === v2) return cached.value;
+    if (cached && cached.from[0] === row && cached.v1 === v1 && cached.v2 === v2) return this.keepDetail(key, cached);
     const tracks: TrackSummary[] = [];
     for (const disc of row.discs) {
       for (const entry of disc.tracks) {
@@ -501,7 +501,7 @@ export class LibraryIndex {
     const v1 = this.tracksVersion;
     const v2 = this.tracks.size;
     const cached = this.detailComposed.get(key) as Composed<PlaylistDetail> | undefined;
-    if (cached && cached.from[0] === head && cached.from[1] === items && cached.v1 === v1 && cached.v2 === v2) return cached.value;
+    if (cached && cached.from[0] === head && cached.from[1] === items && cached.v1 === v1 && cached.v2 === v2) return this.keepDetail(key, cached);
     const tracks: TrackSummary[] = [];
     for (const item of items) {
       const track = this.tracks.get(item.key);
@@ -523,7 +523,7 @@ export class LibraryIndex {
     const v1 = this.tracksVersion;
     const v2 = this.tracks.size;
     const cached = this.detailComposed.get(key) as Composed<MixDetail> | undefined;
-    if (cached && cached.from[0] === row && cached.v1 === v1 && cached.v2 === v2) return cached.value;
+    if (cached && cached.from[0] === row && cached.v1 === v1 && cached.v2 === v2) return this.keepDetail(key, cached);
     const tracks: TrackSummary[] = [];
     for (const trackKey of row.tracks) {
       const track = this.tracks.get(trackKey);
@@ -698,7 +698,7 @@ export class LibraryIndex {
     if (!row) return undefined;
     const key = `artist:${id}`;
     const cached = this.detailComposed.get(key) as Composed<ArtistSummary> | undefined;
-    if (cached && cached.from[0] === row) return cached.value;
+    if (cached && cached.from[0] === row) return this.keepDetail(key, cached);
     return this.compose(key, [row], 0, 0, 0, 0, () => artistSummaryOf(row), true);
   }
 

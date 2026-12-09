@@ -256,4 +256,23 @@ describe('LibraryIndex', () => {
     expect(recomposed).toEqual(first);
     expect(recomposed).not.toBe(first);
   });
+
+  it.each(['album', 'playlist', 'mix', 'artistSummary'] as const)('promotes a %s fast-path hit before eviction', getter => {
+    const index = new LibraryIndex();
+    const fillers = Array.from({ length: 64 }, (_, i) => artist(`fill${i}`));
+    const song = track('t1', 'hot');
+    index.addSnapshotPage(page({
+      albums: [album('hot', [song])], playlists: [playlist('hot', [song])], mixes: [mix('hot', [song])],
+      artists: [artist('hot'), ...fillers], tracks: [song],
+    }));
+    index.loaded = true;
+    const hot = index[getter](id('hot'));
+    expect(hot).toBeDefined();
+    const oldest = index.artistSummary(fillers[0]!.id);
+    for (const artist of fillers.slice(1, -1)) index.artistSummary(artist.id);
+    expect(index[getter](id('hot'))).toBe(hot);
+    index.artistSummary(fillers.at(-1)!.id);
+    expect(index[getter](id('hot'))).toBe(hot);
+    expect(index.artistSummary(fillers[0]!.id)).not.toBe(oldest);
+  });
 });
