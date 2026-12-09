@@ -106,7 +106,7 @@ extension UITabBarController {
 }
 
 /** The tab bar controller's child that `controller` is in: the tab's own controller. */
-private func tabController(of controller: UIViewController) -> UIViewController? {
+func tabController(of controller: UIViewController) -> UIViewController? {
   var current: UIViewController? = controller
   while let candidate = current {
     if candidate.parent is UITabBarController { return candidate }

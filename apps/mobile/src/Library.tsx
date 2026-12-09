@@ -152,7 +152,8 @@ function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: nu
  */
 function rootTopBar(title: string, { top, rowTop, titleRoom }: Pick<ReturnType<typeof useTitleRow>, 'top' | 'rowTop' | 'titleRoom'>): ListTopBar | undefined {
   if (!iosTopBar) return undefined;
-  if (titleRoom !== undefined) return listTopBar({ height: top, band: bandReveal(rowTop + titleRowHeight, top) });
+  // The title is in the bar's own row there, so the band comes in only once the title has gone up past the screen's top.
+  if (titleRoom !== undefined) return listTopBar({ height: top, band: bandReveal(0, top, rowTop + titleRowHeight) });
   const height = rootBarHeight(top);
   // The large title's text starts and ends a little inside its row.
   const titleBottom = rowTop + titleRowHeight - 4;

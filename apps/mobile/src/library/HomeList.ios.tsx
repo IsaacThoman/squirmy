@@ -36,7 +36,7 @@ const recentTop = 4;
 /** Every rail's tiles, whatever they hold, so the rails line up as Apple Music's do: two and a part across a phone. */
 const railTile = 146;
 /** In a wide window, about how wide a rail's tiles are: as many as fit across the pane, filling it. */
-const wideRailTile = 220;
+const wideRailTile = 180;
 const tileGap = 12;
 
 /**
