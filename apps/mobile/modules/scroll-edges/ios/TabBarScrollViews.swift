@@ -1,0 +1,95 @@
+import ObjectiveC
+import UIKit
+
+/**
+ * Tells each tab's pages which scroll view is theirs (`setContentScrollView(_:for: .bottom)`), so
+ * the tab bar minimizes as it scrolls down (`minimizeBehavior` in `app/(tabs)/_layout.tsx`).
+ * UIKit looks for it only near the top of a page's views, where React Native and the native
+ * lists never put it, and asks react-native-screens' tab controller (which holds the tab's
+ * navigation stack) rather than the page in front.
+ *
+ * A scroll view takes the page the first time it lays out in a window (`layoutSubviews`, which
+ * UIScrollView implements, so swapping it reaches every scroll view); a page that appears again
+ * (going back) hands its own to the tab.
+ */
+extension UIScrollView {
+  private static var following = false
+  private static var followedKey: UInt8 = 0
+
+  static func followPageScrollViews() {
+    guard #available(iOS 26, *), !following else { return }
+    following = true
+    exchange(UIScrollView.self, #selector(UIScrollView.layoutSubviews), #selector(UIScrollView.squirmy_layoutSubviews))
+    exchange(UIViewController.self, #selector(UIViewController.viewDidAppear(_:)), #selector(UIViewController.squirmy_viewDidAppear(_:)))
+  }
+
+  private static func exchange(_ type: AnyClass, _ original: Selector, _ replacement: Selector) {
+    guard let originalMethod = class_getInstanceMethod(type, original),
+          let replacementMethod = class_getInstanceMethod(type, replacement) else { return }
+    method_exchangeImplementations(originalMethod, replacementMethod)
+  }
+
+  @objc func squirmy_layoutSubviews() {
+    squirmy_layoutSubviews()
+    // Once per window: a scroll view lays out on every frame it scrolls.
+    guard let window, objc_getAssociatedObject(self, &Self.followedKey) as? UIWindow !== window else { return }
+    objc_setAssociatedObject(self, &Self.followedKey, window, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    squirmy_takePage()
+  }
+
+  /**
+   * Makes this the page's scroll view when it is the page's own: as wide as the page and at
+   * least half as tall, so a rail, a field or a small SwiftUI form never takes it, and only while
+   * the page has no such view on screen already. The tab follows the page in front of its stack.
+   */
+  private func squirmy_takePage() {
+    guard #available(iOS 26, *), !(self is UITextView), let (page, tab) = tabPage(of: self) else { return }
+    let bounds = page.view.bounds
+    guard bounds.width > 0, frame.width >= bounds.width * 0.9, frame.height >= bounds.height * 0.5 else { return }
+    if let current = page.contentScrollView(for: .bottom), current !== self, current.window != nil { return }
+    page.setContentScrollView(self, for: .bottom)
+    page.squirmy_handToTab(tab)
+  }
+}
+
+extension UIViewController {
+  @objc func squirmy_viewDidAppear(_ animated: Bool) {
+    squirmy_viewDidAppear(animated)
+    guard #available(iOS 26, *), parent is UINavigationController, let tab = tabController(of: self) else { return }
+    squirmy_handToTab(tab)
+  }
+
+  /** The tab follows this page's scroll view while the page is in front of its stack. */
+  fileprivate func squirmy_handToTab(_ tab: UIViewController) {
+    guard #available(iOS 26, *), tab !== self, let scrollView = contentScrollView(for: .bottom), scrollView.window != nil else { return }
+    if let stack = navigationController, stack.topViewController !== self { return }
+    if tab.contentScrollView(for: .bottom) !== scrollView { tab.setContentScrollView(scrollView, for: .bottom) }
+  }
+}
+
+/** The tab bar controller's child that `controller` is in: the tab's own controller. */
+private func tabController(of controller: UIViewController) -> UIViewController? {
+  var current: UIViewController? = controller
+  while let candidate = current {
+    if candidate.parent is UITabBarController { return candidate }
+    current = candidate.parent
+  }
+  return nil
+}
+
+/**
+ * The page `view` is on (the screen in a tab's stack, or the tab itself) and the tab's own
+ * controller; never a sheet or an overlay.
+ */
+private func tabPage(of view: UIView) -> (UIViewController, UIViewController)? {
+  var responder: UIResponder? = view.next
+  while let current = responder, !(current is UIViewController) { responder = current.next }
+  var controller = responder as? UIViewController
+  var page: UIViewController?
+  while let current = controller {
+    if page == nil, current.parent is UINavigationController || current.parent is UITabBarController { page = current }
+    if current.parent is UITabBarController, let page { return (page, current) }
+    controller = current.parent
+  }
+  return nil
+}

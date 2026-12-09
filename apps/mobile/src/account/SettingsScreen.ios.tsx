@@ -21,6 +21,7 @@ import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } 
 import { queueHeaderNote, queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
 import { SheetFormHeader, SheetPickerRow } from '../SheetUI';
 import { StorageSection } from '../streamingCache/StorageSection';
+import { setTabBarMinimizes, tabBarMinimizeAvailable, tabBarMinimizeLabel, tabBarMinimizeNote, useTabBarMinimizes } from '../tabBarMinimize';
 import { useColors } from '../theme';
 import { WatchSection } from '../watch/WatchSection';
 import { PasskeysSection } from './PasskeysSection';
@@ -49,6 +50,7 @@ export function SettingsScreen() {
   const smartAvailable = crossfadeAvailable && crossfade > 0;
   const [smartTransitions, setSmartTransitions] = useSmartTransitionsSetting();
   const queueHeaders = useQueueHeaderMode();
+  const tabBarMinimizes = useTabBarMinimizes();
   const playbackNote = [
     normalizationNote(useNormalizationBoosts()), equalizerAvailable ? equalizerNote : null, crossfadeAvailable ? crossfadeNote : null,
     smartAvailable ? smartTransitionsNote : null, dolbyAtmosNote,
@@ -111,6 +113,12 @@ export function SettingsScreen() {
         </> : screen.settingsFailure
           ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
           : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+        {/* This device's own, so it shows without the account's settings. */}
+        {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Text modifiers={[foregroundStyle(colors.muted)]}>{tabBarMinimizeNote}</Text>}>
+          <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={[tint(colors.accent)]}>
+            <Text modifiers={[font({ textStyle: 'body' })]}>{tabBarMinimizeLabel}</Text>
+          </Toggle>
+        </Section>}
         <PasskeysSection />
         <StorageSection />
         <WatchSection />
