@@ -29,15 +29,6 @@ final class ListSlotView: ExpoView {
   var reveal: [Double]? {
     didSet { if reveal != oldValue { owner?.slotDidChangeReveal(self) } }
   }
-  /**
-   * For a slot in the list: the scroll offsets over which its view tagged `concealedTag` (a page's
-   * large title) fades out, as the bar that names the page comes in over it.
-   */
-  var conceal: [Double]? {
-    didSet { if conceal != oldValue { concealed = nil; owner?.slotDidChangeReveal(self) } }
-  }
-  static let concealedTag = "squirmy-conceals"
-  private weak var concealed: UIView?
   private var size: CGSize = .zero
 
   override func layoutSubviews() {
@@ -45,23 +36,6 @@ final class ListSlotView: ExpoView {
     guard bounds.size != size else { return }
     size = bounds.size
     owner?.slotDidResize(self)
-  }
-
-  /** Fades the tagged view out with the list scrolled to `offset` (`conceal`). */
-  func concealAt(_ offset: CGFloat) {
-    guard let conceal, conceal.count == 2, conceal[1] > conceal[0] else { return }
-    if concealed == nil || concealed?.isDescendant(of: self) != true { concealed = Self.find(Self.concealedTag, in: self) }
-    guard let concealed else { return }
-    let alpha = 1 - min(1, max(0, (offset - CGFloat(conceal[0])) / CGFloat(conceal[1] - conceal[0])))
-    if concealed.alpha != alpha { concealed.alpha = alpha }
-  }
-
-  private static func find(_ tag: String, in view: UIView) -> UIView? {
-    if view.accessibilityIdentifier == tag { return view }
-    for child in view.subviews {
-      if let found = find(tag, in: child) { return found }
-    }
-    return nil
   }
 
   /** The overlay's opacity with the list scrolled to `offset`. */

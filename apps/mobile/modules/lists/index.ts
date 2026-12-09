@@ -302,13 +302,8 @@ export type ListSlotProps = ViewProps & {
   overlay?: boolean;
   /** An overlay fades in as the list scrolls from the first offset to the second. */
   reveal?: readonly [number, number];
-  /** In the list: its view whose `testID` is `concealedTestID` fades out as the list scrolls from the first offset to the second. */
-  conceal?: readonly [number, number];
   children?: ReactNode;
 };
-
-/** The view in a slot that its `conceal` fades out (a page's large title, as the bar that names the page comes in). */
-export const concealedTestID = 'squirmy-conceals';
 
 const NativeListSlot: ComponentType<ListSlotProps> | null = NativeList ? requireNativeView<ListSlotProps>('SquirmyLists', 'ListSlotView') : null;
 

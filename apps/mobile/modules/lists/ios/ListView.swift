@@ -1005,8 +1005,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       let alpha = container.slot.revealAlpha(offset)
       if container.alpha != alpha { container.alpha = alpha }
     }
-    // A page's large title fades out as its bar comes in (`ListSlotView.conceal`).
-    slotContainers["header"]?.slot.concealAt(offset)
   }
 
   func slotDidChangeReveal(_ slot: ListSlotView) {

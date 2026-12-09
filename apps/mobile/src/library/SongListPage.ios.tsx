@@ -90,7 +90,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
   if (!NativeList || !Slot) return null;
   return <View style={styles.page}>
     <NativeList style={styles.page} {...view.listProps}>
-      <Slot name="header" conceal={edge?.conceal} style={styles.slot}>{header}</Slot>
+      <Slot name="header" style={styles.slot}>{header}</Slot>
       {sections.map(section => section.heading
         && <Slot key={section.id} name={`heading:${section.id}`} style={styles.slot}>{section.heading}</Slot>)}
       {footer ? <Slot name="footer" style={styles.slot}>{footer}</Slot> : null}
