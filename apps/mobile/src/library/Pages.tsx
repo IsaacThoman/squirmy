@@ -41,8 +41,10 @@ import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
 import { songCount, songCountSentence } from './songCount';
 import { useOverdue } from './useOverdue';
+import { headingTitle } from './headingTitle';
+import { mixTitle } from './mixTitle';
 import { emptyCustomMix, emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
-import { mixInfo, mixMeta } from './customMix';
+import { mixInfo, mixMeta, updatedLabel } from './customMix';
 import { mixActions, runChoice } from './mixActions';
 import { useMixCommands } from './useMixCommands';
 import { useMenuSheet } from '../MenuSheet';
@@ -324,9 +326,11 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
+function TrackListPage({ item, title, byline, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
   item: Collection;
   title: string;
+  /** iOS: who the list is of or by, under its title, as an album's artist (a mix's artists, Top Songs' artist). */
+  byline?: string;
   info: string;
   tracks: readonly TrackSummary[];
   /** Every page of the list is loaded, so its count and length are the whole list's. */
@@ -375,7 +379,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   }).concat(watchActions), ...extraMenu ?? []];
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
-  return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
+  return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} artist={byline || undefined} info={info}
     details={onIos
       // iOS: the facts (when a mix was made, when it refreshes) in the header, the count under the songs.
       ? [Boolean(meta?.length) && { text: meta!.join(' · ') }, tracks.length > 0 && { text: songCount(tracks, undefined, complete), role: 'count' }]
@@ -532,7 +536,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // The tile's summary counts the songs too, so the header is the same before and after they load.
     details={[tracks.length > 0 ? { text: songCount(tracks, data.durationMs), role: 'count' }
       : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }), role: 'count' }]}
-    artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={playlistInfoLabel(data)}
+    // iOS: whose it is under the title, and what it is with when it last changed ("Playlist · Updated today"), as Apple Music's.
+    artist={!onIos && state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
+    info={onIos ? [playlistInfoLabel(data), updatedLabel(data.updatedAt)].filter(Boolean).join(' · ') : playlistInfoLabel(data)}
     description={data.description}
     download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
@@ -550,7 +556,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       footer: onIos && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
-      : <PageEmptyState icon="music.note.list" {...emptyPlaylist} />}
+      : <PageEmptyState icon="music.note.list" {...emptyPlaylist(onIos ? 'ios' : 'other')} />}
   </DetailPage>;
 }
 
@@ -776,14 +782,20 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     remove: () => commands.remove(data, props.onBack),
   });
   const busy = commands.busy === data.id ? `Updating ${data.name}` : null;
-  return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={mixInfo(data)} meta={mixMeta(data)} tracks={data.tracks}
+  // iOS titles a daily mix by its label ("Indie Folk Mix"); a custom mix's name is the user's.
+  const title = onIos ? mixTitle(data.name) : data.name;
+  // iOS: its artists (or a custom mix's description) under the title, then what it is and when it was made.
+  const header = onIos
+    ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
+    : { info: mixInfo(data), meta: mixMeta(data) };
+  return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
     nav={custom ? [] : [{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
       {runsSheet.sheet}
     </>}
     extraMenu={extraMenu} busy={busy}
-    context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false} watch={{ kind: 'mix', id: data.id, title: data.name }}
+    context={{ type: 'mix', id: data.id, title }} loadMore={noop} loadingMore={false} watch={{ kind: 'mix', id: data.id, title: data.name }}
     empty={custom ? emptyCustomMix : emptyMix} props={props} />;
 }
 
@@ -791,7 +803,12 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
   const artist = useArtist(artistId);
   if (!artist.data || artist.isPlaceholderData) return <PageFallback query={artist} what="these songs" onBack={props.onBack} />;
   const data = artist.data;
-  return <TrackListPage item={artistCollection(data, props.link)} title="Top Songs" info={data.name} tracks={data.topTracks}
+  // iOS: the songs' own covers as the page's cover, square as a list's is; the artist's round
+  // portrait in a list's cover slot reads as a missing picture.
+  const item = onIos
+    ? { ...artistCollection(data, props.link), artwork: null, round: false, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) }
+    : artistCollection(data, props.link);
+  return <TrackListPage item={item} title="Top Songs" {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={data.topTracks}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
     empty={emptyTopSongs} props={props} />;
 }
@@ -805,13 +822,15 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
   const { setLiked } = useLibraryActions();
   if (!section) return <PageFallback query={home} what="these songs" onBack={props.onBack} />;
   if (mix) {
-    return <TrackListPage item={mixCollection(mix, props.link)} title={mix.name} info={mix.description} tracks={section.tracks}
+    // The server's names are sentence case ("Most played"); iOS titles them as Home's headings.
+    const title = onIos ? headingTitle(mix.name) : mix.name;
+    return <TrackListPage item={mixCollection(mix, props.link)} title={title} {...onIos ? { byline: mix.description, info: 'Mix' } : { info: mix.description }} tracks={section.tracks}
       nav={mix.custom ? [] : [{ ...heartButton(liked, mix.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
-      context={{ type: 'mix', id: mix.id, title: mix.name }} loadMore={noop} loadingMore={false}
+      context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }
   const item: Collection = { key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id) };
-  return <TrackListPage item={item} title={section.title} info="From Home" tracks={section.tracks}
+  return <TrackListPage item={item} title={onIos ? headingTitle(section.title) : section.title} info="From Home" tracks={section.tracks}
     context={{ type: 'other', id: section.id, title: section.title }} loadMore={noop} loadingMore={false}
     empty={emptyHomeSongs} props={props} />;
 }

@@ -15,7 +15,7 @@ import { VECTOR_LENGTH } from '../sonic/dsp/analyzer.js'
 import type { SonicPoint } from '../sonic/index.js'
 import { resetSonicIndex } from '../sonic/vectors.js'
 import { artistLine, sequenceCost, smoothOrder } from './mix-shared.js'
-import { cluster, genreLabel, interleave, listMixes, makeMixes, saveMixes } from './mixes.js'
+import { cluster, genreLabel, interleave, labelOf, listMixes, makeMixes, saveMixes } from './mixes.js'
 import { artistSoundAffinity, pairKey } from './sonic.js'
 
 vi.mock('../acquisition/coverage.js', () => ({
@@ -33,6 +33,18 @@ describe('mix rules', () => {
     expect(genreLabel('r&b')).toBe('R&B')
     expect(genreLabel('lo-fi hip hop')).toBe('Lo-Fi Hip Hop')
     expect(genreLabel('drum and bass')).toBe('Drum and Bass')
+  })
+
+  it('labels a mix by its leading genre, never repeating one inside another', () => {
+    const member = (name: string, genres: [string, number][]) => ({ name, score: 1, genres: new Map(genres) })
+    const folk = [member('A', [['indie folk', 3], ['folk', 1]]), member('B', [['indie folk', 1], ['folk', 1]])]
+    expect(labelOf(folk, new Set())).toBe('Indie Folk')
+    // Another mix has the first genre: the two leading ones, but "Folk" only narrows "Indie Folk", so the next distinct one.
+    const mixed = [member('C', [['hip hop', 3], ['rock', 2]])]
+    expect(labelOf(mixed, new Set())).toBe('Hip Hop')
+    expect(labelOf(mixed, new Set(['Hip Hop']))).toBe('Hip Hop & Rock')
+    expect(labelOf(folk, new Set(['Indie Folk']))).toBe('A')
+    expect(labelOf([member('D', [['~instrumental', 1]])], new Set())).toBe('D')
   })
 
   it('lists a few artists and says when there are more', () => {
@@ -147,7 +159,7 @@ describe('mixes', () => {
     for (const one of techno) for (const track of one.tracks.slice(0, 3)) await createPlay({ userId: user.id, ...track, minutesAgo: 600 })
 
     const made = await makeMixes(user.id, '2026-11-28')
-    expect(made.map((mix) => mix.label)).toEqual(['Indie Folk, Folk', 'Techno'])
+    expect(made.map((mix) => mix.label)).toEqual(['Indie Folk', 'Techno'])
     expect(made[0]!.artistIds.toSorted()).toEqual(folk.map((one) => one.artist.id).toSorted())
     expect(made[1]!.artistIds.toSorted()).toEqual(techno.map((one) => one.artist.id).toSorted())
     for (const mix of made) expect(mix.tracks.length).toBeGreaterThanOrEqual(10)
@@ -160,7 +172,7 @@ describe('mixes', () => {
 
     await saveMixes(user.id, made)
     const listed = await listMixes(user.id)
-    expect(listed.map((one) => one.mix.name)).toEqual(['Mix 1 · Indie Folk, Folk', 'Mix 2 · Techno'])
+    expect(listed.map((one) => one.mix.name)).toEqual(['Mix 1 · Indie Folk', 'Mix 2 · Techno'])
     expect(listed[0]!.mix).toMatchObject({ trackCount: made[0]!.tracks.length, description: expect.stringMatching(/^Folk [ABC], Folk [ABC] and Folk [ABC]$/) })
     // A cover of each of its first four albums.
     expect(listed[0]!.mix.artworks).toHaveLength(4)

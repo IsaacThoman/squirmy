@@ -42,7 +42,11 @@ Never "See all", icons in chrome, section headers, the mini-player's text, decor
 
 Dark's accent is a purple a white bold label reads on (3.6:1) that also reads on black as a link (5.9:1); the lavender it replaced, with dark text, looked like a disabled button. `theme.test.ts` pins these contrasts. Over a cover, `ArtworkSurface` swaps in client-core's `artworkText`, and `liked` takes its cover value: the pale purple keeps 4.5:1 over any backdrop white text reads on, where the plain accent fell to 2:1. Increase Contrast moves every token a step further from its background.
 
-Fixed colours outside the palette are for content, not chrome: genre and collection gradients, swipe actions (`swipeNext`, `swipeQueue`).
+**A page's colour from its cover** (`pageBackdrop`, `src/backdrop.ts`, behind album, playlist, mix and Top Songs pages and the artwork viewer): one hue, never a blend of several. The hue is the one most of the cover's colour is (OKLCH, each pixel weighted by its chroma, so a small vivid spot doesn't outweigh a large field), at a lightness and chroma held per appearance (`pageTone`): deep in Dark (L 0.29, chroma at most 0.075), pale in Light (L 0.90, at most 0.06), shaded a little (±0.035) where the cover is lighter or darker. Its chroma follows the cover's average, so a gray cover makes a gray page. Dark yellows, ambers and limes turn brown or olive, so a dark page prefers another hue of the cover to them and keeps them near gray (chroma 0.024). Every pixel stays inside client-core's `backdropBand`, so white (or black) text keeps the contrast `backdrop.test.ts` pins, and Increase Contrast holds it further (`contrastHold`). A list with no cover of its own (Liked Songs, an empty playlist) sits on a neutral gray. Now Playing draws its own colour fields (`src/player/backdrop.ts`); Android and the TV keep client-core's blurred backdrop.
+
+**Covers** are pictures: an album's art, a playlist's or mix's first four covers as a mosaic (`mosaicCovers`), Top Songs' songs' covers. A list with no picture shows the system's placeholder, its symbol on gray, never a gradient tile. Liked Songs is its heart in white on one flat purple (`likedCoverTone`), as Apple's Favorite Songs is one colour and its star.
+
+Fixed colours outside the palette are for content, not chrome: genre gradients, swipe actions (`swipeNext`, `swipeQueue`).
 
 ## Copy
 
@@ -51,6 +55,7 @@ Fixed colours outside the palette are for content, not chrome: genre and collect
 - One sentence per footer. Details move into the setting they explain.
 - Literal and short: say what happens ("Downloaded and cached music still plays"), never a slogan.
 - Home's title is "Home", the tab's name.
+- **Names the server makes** read as titles: a daily mix is its label and "Mix" ("Indie Folk Mix", `mixTitle`, from the server's "Mix 3 · Indie Folk"), and Home's section names and the pages they open are title case ("Most Played", "New on This Server"). A name the user wrote stays as written; a new custom mix takes its starting point's name in title case.
 
 ## Chrome
 
@@ -67,6 +72,7 @@ Fixed colours outside the palette are for content, not chrome: genre and collect
 - **Home.** "Home" in the large title's 34-point bold, the offline mark beside it with its word ("Offline") where there is room, the account button last. Jump Back In, untitled, is two rows of small covers with one line of title each (`compact` tiles, `src/library/recentGrid.ts`); the rails below share one tile size. Server section titles show in title case (`headingTitle`, `src/library/headingTitle.ts`, which leaves names as written), with a muted "See All".
 - **Library.** The title is a menu of categories, each with its symbol. Pins are a section of their own, "Pinned", over the rest, which the sort and view head; Mixes lists the day's "Made for You" over "Your Mixes", and says "No Mixes" only when there are neither. The view menu offers the grids and the list with their symbols, the one in use checked. From the largest standard text size (xxxLarge) the grid has two columns so titles wrap (`wrapGridScale`); at the accessibility sizes the collections are rows.
 - **Search results.** Everything found is a "Top Result", then a section of each kind (Songs, Artists, Albums, Playlists) in the order of its best match, each with a "See All" that turns on that kind's scope (`resultGroups`, `src/library/searchGroups.ts`). The last results stay, faded, while new ones load, also across a scope change from Everything; the spinner shows only when a search takes a moment and there is nothing to keep.
+- **Collection headers** (`AlbumMetadata`, `src/library/AlbumMetadata.tsx`), cover on the left: the title in 24-point bold; who under it in regular weight (the artist, with a chevron when it opens their page; a playlist's owner; a mix's artists), two lines at most; then what it is, small and semibold in the secondary colour ("Dream Pop · 2024 · FLAC", "Playlist · Updated today", "Mix · Updated today"). The block is centred against the cover. The song count and length are under the songs.
 - **Native browse cells** (`modules/lists/ios/BrowseCells.swift`): section titles in Title 2 bold, captions and row text in the system text styles, scaled with Dynamic Type; titles truncate at their end, never their middle, and wrap onto a third line from xxxLarge. Separators are the palette's `stroke`, so Increase Contrast strengthens them.
 
 ## Menus

@@ -106,15 +106,18 @@ export function SheetPage({ title, onClose, children }: { title: string; onClose
  * A row's icon, title and what it holds: the leading symbol in the secondary colour (chrome is
  * monochrome), then the title, an optional second line, and `value` or `trailing` at the end.
  */
-export function SheetRowLabel({ title, subtitle, icon, destructive, value, trailing }: {
+export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value, trailing }: {
   title: string; subtitle?: string; icon?: string; destructive?: boolean; value?: string; trailing?: ReactNode;
+  /** A picture (hosted React Native view) in the symbol's place, such as a playlist's cover. */
+  cover?: ReactNode;
 }) {
   const colors = useColors();
   // At accessibility sizes a title and its value side by side squeeze the title until it breaks
   // mid-word ("Normaliza-tion"), so the value goes under the title, as Apple's Settings do.
   const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
   const valueText = value && <Text modifiers={[foregroundStyle(colors.muted), ...(stacked ? [] : [lineLimit(1)])]}>{value}</Text>;
-  return <HStack spacing={14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
+  return <HStack spacing={cover ? 12 : 14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
+    {cover}
     {icon && <HStack modifiers={[frame({ width: 26 })]}>
       <Symbol name={icon} size={19} color={destructive ? colors.danger : colors.muted} />
     </HStack>}

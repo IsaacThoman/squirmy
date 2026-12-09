@@ -6,7 +6,7 @@ import { useSignedInApi } from '../account/AccountProvider';
 import { loadFailure } from '../data/errors';
 import { useCustomMixActions } from '../data/library';
 import {
-  addSeed, addSource, canAddSource, deviceTimeZone, draftFromMix, draftFromTemplate, previewLabel, recipeProblem, removeSeed, removeSource,
+  addSeed, addSource, canAddSource, deviceTimeZone, draftFromMix, draftFromTemplate, previewLabel, recipeProblem, removeSeed, removeSource, titleCase,
   saveProblem, setSourceWeight, toConfig, toggleWeekday, toRequest, updateFilters, updateSchedule, updateSource, type MixDraft, type SeedKind,
 } from './customMix';
 
@@ -27,16 +27,22 @@ function useSettled<T>(value: T, ms: number): T {
  * it the editor makes one, from `template` (the blank one unless named) or one chosen from the
  * starting points. `preview`: false while the starting points show, before there is a mix to preview.
  */
-export function useCustomMixEditor({ mix, template, onSaved, preview: previewing = true }: {
+export function useCustomMixEditor({ mix, template, onSaved, preview: previewing = true, titleNames = false }: {
   mix?: MixDetail;
   template?: MixTemplateId | null;
   onSaved: (mix: MixDetail, created: boolean) => void;
   preview?: boolean;
+  /** iOS: a new mix takes its starting point's name in title case ("Your Library, Daily"), as the list of them shows it. */
+  titleNames?: boolean;
 }) {
   const api = useSignedInApi();
   const actions = useCustomMixActions();
   const timeZone = useMemo(() => deviceTimeZone(), []);
-  const [draft, setDraft] = useState<MixDraft>(() => (mix ? draftFromMix(mix, timeZone) : draftFromTemplate(template ?? undefined, timeZone)));
+  const fromTemplate = (id: MixTemplateId | undefined) => {
+    const made = draftFromTemplate(id, timeZone);
+    return titleNames ? { ...made, name: titleCase(made.name) } : made;
+  };
+  const [draft, setDraft] = useState<MixDraft>(() => (mix ? draftFromMix(mix, timeZone) : fromTemplate(template ?? undefined)));
   // Names of the artists, albums and songs picked as seeds, from the search that found them.
   const [seedNames, setSeedNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
@@ -63,7 +69,7 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
     /** Starts a new mix over from a template: its recipe, schedule and name. */
     applyTemplate: (id: MixTemplateId) => {
       if (mix) return;
-      setDraft(draftFromTemplate(id, timeZone));
+      setDraft(fromTemplate(id));
     },
     canAddSource: canAddSource(draft),
     setName: (name: string) => change(current => ({ ...current, name })),

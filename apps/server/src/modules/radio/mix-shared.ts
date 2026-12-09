@@ -197,7 +197,7 @@ async function seedTitles(rows: SimilarMixRow[]): Promise<Map<string, string>> {
 
 /**
  * Summaries of stored mixes of either kind, in the order of the rows. A Home mix is named
- * after its slot and label; a Similar songs mix after its seed's title now. Blocked artists
+ * after its slot and label ("Mix 1 · Indie Folk"); a Similar songs mix after its seed's title now. Blocked artists
  * are kept out of their pictures and descriptions.
  */
 export async function summaries(userId: string, rows: StoredMix[]): Promise<MixSummary[]> {
