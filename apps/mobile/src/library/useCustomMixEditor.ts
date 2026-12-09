@@ -47,6 +47,8 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
   const [seedNames, setSeedNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Whether anything was changed since the editor opened (or since a starting point was picked).
+  const [changed, setChanged] = useState(false);
 
   const problem = recipeProblem(draft);
   const config = useMemo(() => toConfig(draft), [draft]);
@@ -61,14 +63,20 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
   });
   // Until a change has settled, the preview shown is the last one's: it says it is finding songs.
   const stale = !problem && settled !== config;
-  const change = (edit: (draft: MixDraft) => MixDraft) => setDraft(current => edit(current));
+  const change = (edit: (draft: MixDraft) => MixDraft) => {
+    setChanged(true);
+    setDraft(current => edit(current));
+  };
 
   return {
     draft,
     editing: Boolean(mix),
+    /** Something was changed that closing would lose (iOS asks before it discards). */
+    changed,
     /** Starts a new mix over from a template: its recipe, schedule and name. */
     applyTemplate: (id: MixTemplateId) => {
       if (mix) return;
+      setChanged(false);
       setDraft(fromTemplate(id));
     },
     canAddSource: canAddSource(draft),

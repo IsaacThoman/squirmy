@@ -63,7 +63,7 @@ struct SongRowLayout {
    * the row shows only its song beside the handle, without its buttons, as Apple's edit mode does.
    *
    * Larger text wraps before it truncates: from the extra large size the title and the second
-   * line take two lines each; at the accessibility sizes the text takes the row's whole width, up
+   * line take two lines each (a title too long for its line takes two at any size); at the accessibility sizes the text takes the row's whole width, up
    * to four lines, and the buttons go under it, at its trailing edge (wrap, then stack).
    */
   init(_ content: SongContent?, width: CGFloat, category: UIContentSizeCategory, scale: CGFloat, trailing trailingRoom: CGFloat = 0,
@@ -87,7 +87,12 @@ struct SongRowLayout {
     let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.size.width + Self.badgeGap } ?? 0)
     let titleRoom = max(0, textWidth - after)
     let titleText = content?.title ?? ""
-    let titleLines = large ? 4 : wraps ? 2 : 1
+    // A title too long for its line beside the heart and ⋯ takes a second one, as Apple Music's
+    // rows do, rather than lose its end. Measured only when it could be too long: no glyph is
+    // wider than the font's size, so a title that short fits.
+    let longTitle = !wraps && CGFloat(titleText.count) * titleFont.pointSize > titleRoom
+      && Self.textWidth(titleText, font: titleFont, scale: scale) > titleRoom
+    let titleLines = large ? 4 : wraps || longTitle ? 2 : 1
     let titleHeight = titleLines > 1 ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: titleLines, scale: scale) : Self.line(titleFont, scale)
     let titleWraps = titleHeight > Self.line(titleFont, scale) + 0.5
     // The title's own width places what follows it; without either the label takes the room. A
@@ -98,7 +103,7 @@ struct SongRowLayout {
     let detailHeight = detailText.map { detailLines > 1 ? Self.wrappedHeight($0, font: detailFont, width: textWidth, lines: detailLines, scale: scale) : Self.line(detailFont, scale) } ?? 0
     let block = titleHeight + (detailText != nil ? Self.lineGap + detailHeight : 0)
     let contentHeight = max(leadingSize.height, block)
-    let padding = large ? Self.largePadding : wraps && block > Self.minHeight - 12 ? Self.wrapPadding : 0
+    let padding = large ? Self.largePadding : (wraps || longTitle) && block > Self.minHeight - 12 ? Self.wrapPadding : 0
     let songHeight = max(Self.minHeight, contentHeight + padding * 2)
     height = stacked ? songHeight + Self.buttonHeight - Self.largePadding : songHeight
     // The song's middle: the row's, or with the buttons under it the middle of what is above them.
@@ -504,7 +509,8 @@ final class SongRowCell: UICollectionViewListCell {
     let large = category.isAccessibilityCategory
     let wraps = large || category >= .extraLarge
     titleLabel.font = SongRowLayout.titleFont(category)
-    titleLabel.numberOfLines = large ? 4 : wraps ? 2 : 1
+    // Two lines at most below the accessibility sizes; the layout's frame says whether it takes them (`SongRowLayout`).
+    titleLabel.numberOfLines = large ? 4 : 2
     titleLabel.text = song?.title ?? ""
     titleLabel.textColor = unavailable ? colors.fadedTitle : colors.text
     if song?.explicit == true {

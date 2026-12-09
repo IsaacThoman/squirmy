@@ -527,6 +527,9 @@ export function usePlaylistActions() {
       return { skipped: !options.anyway && before !== undefined && answer.items.length < before + tracks.length };
     },
     move: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) => edit.mutate({ id, itemId, toIndex, anchor }),
+    /** A move, resolving once the server has answered (a refusal resolves too, shown as `move`'s is): moves that depend on each other go one at a time. */
+    moveInTurn: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) =>
+      edit.mutateAsync({ id, itemId, toIndex, anchor }).then(() => undefined, () => undefined),
     /** Removes the item at once, with no Undo: the song can be added again from its menu. */
     removeItem: (id: string, itemId: string) => edit.mutate({ id, itemId }),
   };

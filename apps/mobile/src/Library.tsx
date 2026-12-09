@@ -435,14 +435,16 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     onPlay: start => actions.playTracks(tracks, { start, context: songsContext }),
   }), [actions, onTrackMenu, tracks]);
   // iOS: the pins in a section of their own over the rest, which the sort and view head; in Mixes,
-  // the day's mixes over the saved ones. A search, a folder or a filter lists one run of matches.
+  // the person's own over the day's. A search, a folder or a filter lists one run of matches.
   const groups = useMemo((): LibraryGroup[] | undefined => {
     if (materialTabs || server || filtering || currentFolder || showSongs) return undefined;
     if (mixScope) {
       if (!madeForYou.length) return undefined;
       const made = new Set(madeForYou.map(mix => mix.key));
       const saved = items.filter(item => !made.has(item.key));
-      return [{ id: 'made', title: 'Made for You', items: madeForYou.map(collectionDim) }, { id: 'saved', title: saved.length ? 'Your Mixes' : undefined, items: saved }];
+      const daily = { id: 'made', title: 'Made for You', items: madeForYou.map(collectionDim) };
+      // The person's own mixes lead once there are any: one just made shows first, not under the day's five.
+      return saved.length ? [{ id: 'saved', title: 'Your Mixes', items: saved }, daily] : [daily];
     }
     if (category !== 'Library' && !playlistScope) return undefined;
     const pins = items.filter(item => item.pinned);

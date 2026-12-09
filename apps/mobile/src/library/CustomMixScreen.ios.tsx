@@ -7,7 +7,9 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { MIX_SOURCE_KINDS, sourcePercentages, type MixTemplateId } from '@squirmy/client-core';
 import { CUSTOM_MIX_NAME_MAX_LENGTH, type MixDetail, type MixSource } from '@squirmy/contracts';
-import { useState, type ComponentProps } from 'react';
+import { useNavigation, usePreventRemove } from 'expo-router/react-navigation';
+import { useRef, useState, type ComponentProps } from 'react';
+import { showAlert } from '../dialog';
 import { useGenres } from '../data/queries';
 import { Symbol, TrackCover, hitShape, plainButton } from '../native/Controls';
 import { SheetLink, SheetPage, SheetStack, useSheetNavigation } from '../SheetStack';
@@ -37,11 +39,32 @@ const titled = <T extends string | number>(options: readonly Choice<T>[]): Choic
 export function CustomMixForm({ mix, template, onClose, onSaved }: {
   mix?: MixDetail; template?: MixTemplateId; onClose: () => void; onSaved: (mix: MixDetail, created: boolean) => void;
 }) {
+  const navigation = useNavigation();
   const fromStart = !mix && !template;
   // Each pick starts the editor's fields over with its name.
   const [round, setRound] = useState(0);
   const [picked, setPicked] = useState(!fromStart);
-  const editor = useCustomMixEditor({ mix, template, onSaved, preview: picked, titleNames: true });
+  // Once saved, the sheet closes without asking.
+  const saved = useRef(false);
+  const editor = useCustomMixEditor({
+    mix, template, preview: picked, titleNames: true,
+    onSaved: (made, created) => {
+      saved.current = true;
+      onSaved(made, created);
+    },
+  });
+  // A swipe down or ✕ with changes made asks first, as Apple's editors do: Discard Changes or keep
+  // editing. The system holds the sheet up while it asks (react-native-screens' preventNativeDismiss).
+  usePreventRemove(editor.changed, ({ data }) => {
+    if (saved.current) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    showAlert('Discard Changes?', undefined, [
+      { text: 'Discard Changes', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+      { text: 'Keep Editing', style: 'cancel' },
+    ], { sheet: true });
+  });
   const save = <SheetAction title={mix ? 'Save' : 'Create'} confirms disabled={editor.saving || Boolean(editor.blocker)} onPress={() => void editor.save()} />;
   // Pushed from the starting points it has the system back button; opened on its own, the close button.
   const edit = <SheetPage key={round} title={mix ? 'Edit Mix' : 'New Mix'} onClose={fromStart ? undefined : onClose}>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { edgeScrollStep, heldRow, rowShift } from './reorder';
+import { edgeScrollStep, heldRow, restoreMoves, rowShift } from './reorder';
 
 const row = 64;
 
@@ -41,5 +41,30 @@ describe('edgeScrollStep', () => {
 
   it('stops once the row is let go', () => {
     expect(edgeScrollStep(Number.NaN, 200, 600, 100, 14)).toBe(0);
+  });
+});
+
+describe('restoreMoves', () => {
+  /** The order after the moves, each one an item taken out and put back before its anchor. */
+  const apply = (order: readonly string[], moves: ReturnType<typeof restoreMoves>) => moves.reduce((list, move) => {
+    const rest = list.filter(itemId => itemId !== move.itemId);
+    rest.splice(rest.indexOf(move.anchor.itemId), 0, move.itemId);
+    return rest;
+  }, [...order]);
+
+  it('makes no move when nothing moved', () => {
+    expect(restoreMoves(['a', 'b', 'c'], ['a', 'b', 'c'])).toEqual([]);
+  });
+
+  it('puts a dragged item back with one move', () => {
+    const moves = restoreMoves(['a', 'b', 'c', 'd'], ['b', 'c', 'a', 'd']);
+    expect(moves).toEqual([{ itemId: 'a', toIndex: 0, anchor: { itemId: 'b', side: 'before' } }]);
+    expect(apply(['b', 'c', 'a', 'd'], moves)).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('undoes several drags, and leaves removed items out', () => {
+    const original = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const current = ['f', 'c', 'a', 'e', 'b'];
+    expect(apply(current, restoreMoves(original, current))).toEqual(['a', 'b', 'c', 'e', 'f']);
   });
 });

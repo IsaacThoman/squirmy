@@ -31,3 +31,25 @@ export function edgeScrollStep(y: number, start: number, end: number, zone: numb
   if (y > end) return speed * Math.min(1, (y - end) / zone);
   return 0;
 }
+
+/** One move of a playlist's item: to `toIndex`, just before `anchor` (the server's anchor, so it lands right whatever else moved). */
+export type RestoreMove = { itemId: string; toIndex: number; anchor: { itemId: string; side: 'before' } };
+
+/**
+ * The moves that put `current` back in `original`'s order, to be made one after the other:
+ * reordering's ✕ undoes the drags it made. Items removed meanwhile stay removed; items not in
+ * `original` keep their place after the rest.
+ */
+export function restoreMoves(original: readonly string[], current: readonly string[]): RestoreMove[] {
+  const order = [...current];
+  const wanted = original.filter(itemId => order.includes(itemId));
+  const moves: RestoreMove[] = [];
+  wanted.forEach((itemId, index) => {
+    if (order[index] === itemId) return;
+    const anchor = order[index]!;
+    order.splice(order.indexOf(itemId), 1);
+    order.splice(index, 0, itemId);
+    moves.push({ itemId, toIndex: index, anchor: { itemId: anchor, side: 'before' } });
+  });
+  return moves;
+}

@@ -12,7 +12,7 @@ import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
-import { AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
+import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { AlbumMetadata, titleFitsBeside, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
 import { planNavGroup } from './headerActions';
 import { NavDone, NavGroup, navGroupSlot } from './NavGroup';
@@ -31,6 +31,7 @@ import { SongListPage, songListDrawsEdge, type SongPageRail, type SongPageSectio
 import { chunk, gridSections, type GridEntry, type GridSection } from './rows';
 import { ZoomTarget } from './ZoomLink';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
+import { madeCover } from './madeArt';
 import type { Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
 import { ContentWidth, SpreadSongs, useContentWidth } from './contentWidth';
@@ -209,7 +210,8 @@ function DetailPageContent({
   // A tap on the cover, or on an artist's banner, shows the artwork on its own, larger.
   const coverRef = useRef<HostInstance>(null);
   const [viewing, setViewing] = useState<{ origin: Rect; hidden: boolean } | null>(null);
-  const viewable = !Platform.isTV && viewableArtwork(item).artwork !== null;
+  // A made cover (a mix's, Top Songs') is a name, not artwork to see larger.
+  const viewable = !Platform.isTV && viewableArtwork(item).artwork !== null && !madeCover(item);
   const openViewer = () => {
     tapFeedback();
     coverRef.current?.measureInWindow((x, y, width, height) => setViewing({ origin: { x, y, width, height }, hidden: false }));
@@ -221,7 +223,7 @@ function DetailPageContent({
   // viewer shows the artwork, the cover is hidden: the viewer's copy grew out of it.
   const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, (beside || columns) && styles.besideArt, { borderRadius: artRadius }, viewing?.hidden && styles.hidden])}>
     <Pressable ref={coverRef} {...viewerButton}>
-      <CollectionCover item={item} size={artSize} radius={artRadius} />
+      <CollectionCover item={item} size={artSize} radius={artRadius} name={title} />
     </Pressable>
   </ZoomTarget>;
   const viewer = viewing && <ArtworkViewer item={item} title={title} subtitle={artist} origin={viewing.origin}
@@ -323,7 +325,10 @@ function DetailPageContent({
     <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       {/* Its width keeps the bar's title clear of it. */}
-      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
+      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>{navPlan.done?.cancel
+        // Reordering: ✕ leaves it, putting the order back; no Back, which would leave it unclear whether the order is kept.
+        ? <AlbumNavButton icon="xmark" label={navPlan.done.cancel.label} onPress={navPlan.done.cancel.onPress} />
+        : <><BrowseBackButton onPress={onBack} /><OfflineBadge /></>}</View>
       {navPlan.done ? <View style={styles.navActions}><NavDone label="Done" onPress={navPlan.done.onPress ?? noop} /></View>
         : navPlan.group.length > 0 && <View style={styles.navActions}><NavGroup buttons={navPlan.group} /></View>}
     </View>

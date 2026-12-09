@@ -39,6 +39,7 @@ import { releasesId, songsId, splitId } from './pageIds';
 import { albumFooter, discHeading } from './pageText';
 import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
+import { restoreMoves } from './reorder';
 import { songCount, songCountSentence } from './songCount';
 import { useOverdue } from './useOverdue';
 import { headingTitle } from './headingTitle';
@@ -205,9 +206,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     setSaved: saved => setLiked('album', data.id, saved, data.title),
     setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
-    share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title }, `${data.title} · ${data.artistCredit}`),
+    share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }, `${data.title} · ${data.artistCredit}`),
     // iOS: how long the link works is a submenu of Share, then the share sheet.
-    shareChoices: shareChoices({ kind: 'album', id: data.id, title: data.title }),
+    shareChoices: shareChoices({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }),
   }).concat(watchActions);
   // Which format plays by default, for every song of the album. Picking one updates the album
   // page and plays (and fetches on demand) tracks in that format.
@@ -461,6 +462,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const failure = usePlaylistFailure(id);
   const download = useDownloadActions();
   const [editing, setEditing] = useState(false);
+  // The order reordering started from, which its ✕ puts back.
+  const reorderStart = useRef<readonly string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const control = useDownloadControl(playlistCollectionId(id), data?.name ?? '',
     loaded?.items.map(item => item.track), () => download.playlist(loaded!));
@@ -536,21 +539,34 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // The tile's summary counts the songs too, so the header is the same before and after they load.
     details={[tracks.length > 0 ? { text: songCount(tracks, data.durationMs), role: 'count' }
       : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }), role: 'count' }]}
-    // iOS: whose it is under the title, and what it is with when it last changed ("Playlist · Updated today"), as Apple Music's.
-    artist={!onIos && state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
+    // Whose it is under the title, only when it is someone else's (as Apple Music's), then what it is
+    // with when it last changed ("Playlist · Updated today").
+    artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
     info={onIos ? [playlistInfoLabel(data), updatedLabel(data.updatedAt)].filter(Boolean).join(' · ') : playlistInfoLabel(data)}
     description={data.description}
     download={control.line} status={failure && <FailureLine message={failure} />}
     nav={[
       control.nav,
       reorderable && { icon: editing ? 'checkmark' : 'arrow.up.arrow.down', role: 'reorder',
-        label: editing ? 'Finish reordering' : 'Reorder songs', selected: editing, onPress: () => { tapFeedback(); setEditing(!editing); } },
+        label: editing ? 'Finish reordering' : 'Reorder songs', selected: editing, onPress: () => {
+          tapFeedback();
+          reorderStart.current = editing ? null : itemIds;
+          setEditing(!editing);
+        },
+        // iOS: ✕ leaves reordering with the order it started with, each drag undone in turn.
+        cancel: { label: 'Cancel reordering', onPress: () => {
+          tapFeedback();
+          const moves = reorderStart.current ? restoreMoves(reorderStart.current, itemIds) : [];
+          reorderStart.current = null;
+          setEditing(false);
+          void moves.reduce((done, move) => done.then(() => edits.moveInTurn(id, move.itemId, move.toIndex, move.anchor)), Promise.resolve());
+        } } },
       // While the playlist is deleted the button waits for the server, with nothing to choose.
       deleting ? { icon: 'ellipsis', label: `Deleting ${data.name}`, busy: true, onPress: () => undefined }
         : menu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu },
-      (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name),
+      (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }, data.name),
         // iOS: Share in ⋯ is a submenu of how long the link works.
-        menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name }) },
+        menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
       footer: onIos && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
@@ -786,7 +802,8 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
   const title = onIos ? mixTitle(data.name) : data.name;
   // iOS: its artists (or a custom mix's description) under the title, then what it is and when it was made.
   const header = onIos
-    ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
+    // One fact about time: when it refreshes, or for one refreshed by hand, when it last was.
+    ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
     : { info: mixInfo(data), meta: mixMeta(data) };
   return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
     nav={custom ? [] : [{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
@@ -803,10 +820,10 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
   const artist = useArtist(artistId);
   if (!artist.data || artist.isPlaceholderData) return <PageFallback query={artist} what="these songs" onBack={props.onBack} />;
   const data = artist.data;
-  // iOS: the songs' own covers as the page's cover, square as a list's is; the artist's round
-  // portrait in a list's cover slot reads as a missing picture.
+  // iOS: a cover made of the list's name and its songs' covers (`madeCover`), square as a list's
+  // is; the artist's round portrait in a list's cover slot reads as a missing picture.
   const item = onIos
-    ? { ...artistCollection(data, props.link), artwork: null, round: false, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) }
+    ? { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) }
     : artistCollection(data, props.link);
   return <TrackListPage item={item} title="Top Songs" {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={data.topTracks}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
@@ -829,7 +846,11 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
       context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }
-  const item: Collection = { key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id) };
+  const item: Collection = {
+    key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id),
+    // iOS: a cover made of its name and its songs' covers (`madeCover`).
+    ...onIos && { made: true, artworks: section.tracks.flatMap(track => track.album?.artwork ?? []) },
+  };
   return <TrackListPage item={item} title={onIos ? headingTitle(section.title) : section.title} info="From Home" tracks={section.tracks}
     context={{ type: 'other', id: section.id, title: section.title }} loadMore={noop} loadingMore={false}
     empty={emptyHomeSongs} props={props} />;
