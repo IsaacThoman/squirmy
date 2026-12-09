@@ -17,6 +17,10 @@ public final class MenusModule: Module {
 struct MenuEntry: Decodable {
   let id: String
   let title: String
+  /** A quieter line under the title, as a setting's value ("1×", "15 min"). */
+  let subtitle: String?
+  /** What VoiceOver reads instead of the title and subtitle. */
+  let label: String?
   let icon: String?
   let destructive: Bool?
   let checked: Bool?
@@ -161,11 +165,20 @@ struct MenuEntries: View {
     }
   }
 
-  // As Expo UI's `Menu` and `Button` draw a labelled entry.
+  // As Expo UI's `Menu` and `Button` draw a labelled entry: a title, a subtitle under it, and a symbol.
   @ViewBuilder
   private func submenu(_ entry: MenuEntry, _ children: [MenuEntry]) -> some View {
     if #available(iOS 14.0, tvOS 17.0, *) {
-      if let icon = entry.icon {
+      if let subtitle = entry.subtitle {
+        SwiftUI.Menu {
+          MenuEntries(entries: children, select: select)
+        } label: {
+          Text(entry.title)
+          Text(subtitle)
+          if let icon = entry.icon { Image(systemName: icon) }
+        }
+        .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
+      } else if let icon = entry.icon {
         SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }
       } else {
         SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }
@@ -176,7 +189,14 @@ struct MenuEntries: View {
   @ViewBuilder
   private func button(_ entry: MenuEntry) -> some View {
     let role: SwiftUI.ButtonRole? = entry.destructive == true ? .destructive : nil
-    if let icon = entry.icon {
+    if let subtitle = entry.subtitle {
+      SwiftUI.Button(role: role) { select(entry.id) } label: {
+        Text(entry.title)
+        Text(subtitle)
+        if let icon = entry.icon { Image(systemName: icon) }
+      }
+      .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
+    } else if let icon = entry.icon {
       SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }
     } else {
       SwiftUI.Button(entry.title, role: role) { select(entry.id) }

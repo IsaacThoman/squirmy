@@ -26,6 +26,18 @@ enum ListMetrics {
     }
   }
 
+  private static let categories: [UIContentSizeCategory] = [
+    .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
+    .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
+  ]
+
+  /** `category` `steps` sizes larger, no larger than the largest standard size unless it already was. */
+  static func stepped(_ category: UIContentSizeCategory, by steps: Int) -> UIContentSizeCategory {
+    guard steps != 0, let at = categories.firstIndex(of: category) else { return category }
+    let ceiling = category.isAccessibilityCategory ? categories.count - 1 : categories.firstIndex(of: .extraExtraExtraLarge)!
+    return categories[min(max(at, ceiling), at + steps)]
+  }
+
   /** A text style's font, as SwiftUI's `.font(.system(style))`, no larger than `limit`. */
   static func font(_ style: UIFont.TextStyle, _ category: UIContentSizeCategory, limit: UIContentSizeCategory? = nil, weight: UIFont.Weight? = nil) -> UIFont {
     var size = category

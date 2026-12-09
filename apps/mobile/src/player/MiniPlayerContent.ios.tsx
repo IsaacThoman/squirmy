@@ -8,7 +8,7 @@ import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover } from '../ui';
 import { miniCoverSize, usePlayerTransition } from './transition';
 import type { MiniPlayerContentProps } from './MiniPlayerContent';
-import { usePlaybackStatus } from './usePlaybackStatus';
+import { useStatusLines } from './usePlaybackStatus';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 
 import { radii, useColors } from '../theme';
@@ -42,7 +42,8 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   const actions = usePlaybackActions();
   const { previous, next } = useSkipNeighbours();
   const loading = useLoading();
-  const status = usePlaybackStatus();
+  // An aside (offline, the song isn't on the phone) leaves the artist: Now Playing says it.
+  const status = useStatusLines().line;
   // Until the current song's details load, say nothing rather than claim nothing is playing.
   const title = track?.title ?? (current ? '' : 'Not Playing');
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.

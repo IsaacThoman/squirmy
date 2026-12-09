@@ -3,8 +3,12 @@ import type { PlaybackNotice } from '@squirmy/client-core';
 /** How long a one-off status (a skipped song, one that couldn't play, a song queued) stays in the player. */
 export const eventShownMs = 5000;
 
-/** A line the player shows in place of the artist: client-core's notice wording, `detail` a quieter second line. */
-export type PlaybackStatus = PlaybackNotice & { id: number; lasting: boolean; action?: StatusAction };
+/**
+ * A line the player shows in place of the artist: client-core's notice wording, `detail` a quieter
+ * second line. An `aside` (offline, the song isn't on the phone) is about the song rather than
+ * news: the iPhone keeps the artist line for it and says it in a small note instead.
+ */
+export type PlaybackStatus = PlaybackNotice & { id: number; lasting: boolean; aside?: boolean; action?: StatusAction };
 
 /** A button beside the line that takes back what it says happened ("Removed … · Undo"). */
 export type StatusAction = { label: string; run: () => void };
@@ -37,9 +41,10 @@ export class PlaybackStatusStore {
   constructor(private readonly announce: (text: string) => void = () => undefined) {}
 
   /** Shows `notice`. Returns its id, for `withdraw`. */
-  report(notice: PlaybackNotice & { action?: StatusAction }, { lasting = false }: { lasting?: boolean } = {}): number {
+  report(notice: PlaybackNotice & { action?: StatusAction }, { lasting = false, aside = false }: { lasting?: boolean; aside?: boolean } = {}): number {
     const status: PlaybackStatus = {
       message: notice.message, ...notice.detail && { detail: notice.detail }, ...notice.action && { action: notice.action }, id: this.nextId++, lasting,
+      ...aside && { aside },
     };
     if (lasting) {
       this.lasting = status;

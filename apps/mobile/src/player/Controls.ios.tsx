@@ -1,4 +1,4 @@
-import { Button, Capsule, ControlGroup, Divider, Host, Image, Menu, Rectangle, Section, Text, VStack } from '@expo/ui/swift-ui';
+import { Button, Capsule, Host, Image, Menu, Rectangle, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, animation, Animation, blur, buttonBorderShape, buttonStyle,
   dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, opacity, padding,
@@ -6,18 +6,16 @@ import {
 import { memo, type ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
-import { useRunTrackAction, useTrackActions } from '../library/trackActions';
-import { usePlaybackActions, usePlaybackSpeed, useSleepTimer } from '../playback';
+import { useRunTrackAction } from '../library/trackActions';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
-import { nowPlayingMenuSections, type NowPlayingMenuSection, type PlayerMenuItem } from './playerMenu';
-import { titleCase } from '../dialogButtons';
+import { ActionMenu } from '../native/ActionMenu';
+import { useNowPlayingMenu } from './useNowPlayingMenu';
 import type {
   DeviceButtonProps, LyricButtonProps, LyricsAlternatesButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps,
 } from './Controls';
 import { lyricAlternates } from '@squirmy/client-core';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useColors } from '../theme';
-import { PLAYBACK_SPEEDS } from './speed';
 import { lineSpacing, lyricSpans, writtenBy } from './lyrics';
 
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
@@ -61,27 +59,24 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
 
 /**
  * Now Playing's ⋯: a system menu in fixed order (it never turns upside down when it opens upward)
- * and in groups, short enough not to scroll on an iPhone (`nowPlayingMenuSections`): where the song
- * leads, a row of what keeps it, what plays it, the player's own Playback Speed and Sleep Timer,
- * and last, in red, Block. The entries stay mounted with the player (it is mounted while
- * collapsed), so neither opening nor settling open renders them.
+ * in three groups (`nowPlayingMenuSections`): a row of symbols for what keeps the song or shares
+ * it, one list of where it leads and the player's Playback Speed and Sleep Timer, and last, in
+ * red, Block. Its entries go to the native menu as one prop and become items only as it opens.
  */
 export function TrackMenuButton({ track, glass = false }: TrackMenuButtonProps) {
   return <TrackMenu track={track} glass={glass && isLiquidGlassAvailable()} />;
 }
 
-// Memoized on the song: the player renders its title row twice (full and compact) and re-renders on
-// every page switch, which re-rendered every entry of both menus.
+// Memoized on the song: the player renders its title row twice (full and compact) and re-renders on every page switch.
 const TrackMenu = memo(function TrackMenu({ track, glass }: Pick<TrackMenuButtonProps, 'track'> & { glass: boolean }) {
   const colors = useColors();
+  const { entries, select } = useNowPlayingMenu(track);
   const label = glass
     ? <Image systemName="ellipsis" size={glassSymbol} color={colors.text} modifiers={[glassFrame, hitShape]} />
     : <Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />;
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <Menu label={label}
-      modifiers={[...glass ? glassCircle : [plainButton], menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('More options')]}>
-      {track ? <PlayerMenuEntries track={track} /> : null}
-    </Menu>
+    <ActionMenu trigger="tap" entries={track ? entries : []} onSelect={select} anchor={label}
+      modifiers={[...glass ? glassCircle : [plainButton], menuIndicator('hidden'), accessibilityLabel('More options')]} />
   </Host>;
 });
 
@@ -91,88 +86,17 @@ const TrackMenu = memo(function TrackMenu({ track, glass }: Pick<TrackMenuButton
  */
 export function LyricsAlternatesButton({ available, shown, onToggle }: LyricsAlternatesButtonProps) {
   const colors = useColors();
+  const glass = isLiquidGlassAvailable();
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <Menu label={<Image systemName="translate" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
-      modifiers={[plainButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('Translation and romanization')]}>
+    {/* A glass circle beside the heart's and the ⋯'s. */}
+    <Menu label={glass
+      ? <Image systemName="translate" size={glassSymbol} color={colors.text} modifiers={[glassFrame, hitShape]} />
+      : <Image systemName="translate" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
+      modifiers={[...glass ? glassCircle : [plainButton], menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('Translation and romanization')]}>
       {lyricAlternates.filter(({ field }) => available.includes(field)).map(({ field, label }) =>
         <Button key={field} label={label} systemImage={shown[field] ? 'checkmark' : undefined} onPress={() => onToggle(field)} />)}
     </Menu>
   </Host>;
-}
-
-function PlayerMenuEntries({ track }: { track: NonNullable<TrackMenuButtonProps['track']> }) {
-  const actions = useTrackActions(track);
-  const run = useRunTrackAction(false);
-  const sections = nowPlayingMenuSections(actions);
-  const entries = (section: NowPlayingMenuSection) => section.items.map(item => <MenuItem key={item.key} item={item} onRun={run} />);
-  const playback = <PlaybackOptions key="playback" />;
-  return <>
-    {sections.map(section => [
-      section.group === 'destructive' && playback,
-      // Save, Download and Add to Playlist as one row, as on a song's menu in a list; Add to Queue, Similar Songs and Share as another.
-      <Section key={section.group}>{section.row ? <ControlGroup>{entries(section)}</ControlGroup> : entries(section)}</Section>,
-    ])}
-    {!sections.some(section => section.group === 'destructive') && playback}
-  </>;
-}
-
-function MenuItem({ item, onRun }: { item: PlayerMenuItem; onRun: (action: PlayerMenuItem['action']) => void }) {
-  const icon = (item.checked ? 'checkmark' : item.icon) as SymbolName | undefined;
-  if (item.children) {
-    return <Menu label={item.title} systemImage={icon}>
-      {item.children.map(child => <MenuItem key={child.key} item={child} onRun={onRun} />)}
-    </Menu>;
-  }
-  const role = item.destructive ? 'destructive' : undefined;
-  if (item.subtitle && icon) {
-    return <Button role={role} onPress={() => onRun(item.action)}>
-      <Text>{item.title}</Text>
-      <Text>{item.subtitle}</Text>
-      <Image systemName={icon} />
-    </Button>;
-  }
-  if (item.subtitle) {
-    return <Button role={role} onPress={() => onRun(item.action)}>
-      <Text>{item.title}</Text>
-      <Text>{item.subtitle}</Text>
-    </Button>;
-  }
-  return <Button role={role} label={item.title} systemImage={icon} onPress={() => onRun(item.action)} />;
-}
-
-/** Playback Speed and Sleep Timer, a group of their own before the red entries. */
-function PlaybackOptions() {
-  const speed = usePlaybackSpeed();
-  const sleep = useSleepTimer();
-  const actions = usePlaybackActions();
-  if (!speed.available && !sleep.canSet) return null;
-  // Side by side (below) each shows its symbol over one line, so the value goes in that line.
-  const pair = speed.available && sleep.canSet;
-  const speedMenu = speed.available && <Menu key="speed" label={pair ? `Speed ${speed.rate}×` : <>
-    {/* The setting's value under its name, as a system menu's subtitle, so neither wraps. */}
-    <Text>Playback Speed</Text>
-    <Text>{`${speed.rate}×`}</Text>
-    <Image systemName="gauge.with.dots.needle.67percent" />
-  </>} systemImage={pair ? 'gauge.with.dots.needle.67percent' : undefined}
-    modifiers={pair ? [accessibilityLabel(`Playback Speed, ${speed.rate}×`)] : []}>
-    {PLAYBACK_SPEEDS.map(value => <Button key={value} label={`${value}×`}
-      systemImage={value === speed.rate ? 'checkmark' : undefined} onPress={() => speed.setRate(value)} />)}
-  </Menu>;
-  const sleepMenu = sleep.canSet && <Menu key="sleep" label={pair ? sleep.label ?? 'Sleep Timer' : sleep.label ? <>
-    <Text>Sleep Timer</Text>
-    <Text>{sleep.label}</Text>
-    <Image systemName="moon.zzz" />
-  </> : 'Sleep Timer'} systemImage={pair || !sleep.label ? 'moon.zzz' : undefined}
-    modifiers={sleep.spoken ? [accessibilityLabel(sleep.spoken)] : []}>
-    {sleep.choices.map(choice => <Button key={choice.id} label={titleCase(choice.label)}
-      systemImage={choice.id === sleep.chosen ? 'checkmark' : undefined} onPress={() => actions.setSleepTimer(choice.request)} />)}
-    {sleep.timer && <Divider />}
-    {sleep.timer && <Button label="Turn Off Timer" systemImage="moon.zzz" onPress={() => actions.setSleepTimer(null)} />}
-  </Menu>;
-  // Both side by side, each opening its choices, so the menu fits an iPhone without scrolling.
-  return <Section>
-    {pair ? <ControlGroup>{speedMenu}{sleepMenu}</ControlGroup> : speedMenu || sleepMenu}
-  </Section>;
 }
 
 /**
@@ -255,7 +179,8 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
   const body = translation
     ? <VStack alignment="leading" spacing={6} modifiers={layout}>
       <Text modifiers={lineLook}>{runs}</Text>
-      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(colors.muted)]}>{translation}</Text>
+      {/* A step under the line, not the muted grey: under a coming line's dim it still reads ahead. */}
+      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(`${colors.text}D9`)]}>{translation}</Text>
     </VStack>
     : <Text modifiers={[...lineLook, ...layout]}>{runs}</Text>;
   return <View style={styles.lyricRow}>

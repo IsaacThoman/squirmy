@@ -252,6 +252,8 @@ export type NativeListProps = ViewProps & {
   scrollEnabled?: boolean;
   /** As tall as its rows: the list sets its own height (a short list inside a page that scrolls). */
   fitsContent?: boolean;
+  /** Draws the rows this many text sizes above the reader's (the queue in an iPad's side pane, read from further away). */
+  textStep?: number;
   /** `ListSlot`s: React Native content the list draws where its sections say. */
   children?: ReactNode;
   onAction: (event: { nativeEvent: ListAction }) => void;

@@ -290,7 +290,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     addSubview(collectionView)
     addSubview(overlay)
     overlay.clipsToBounds = true
-    category = traitCollection.preferredContentSizeCategory
+    category = steppedCategory
     configureDataSource()
   }
 
@@ -316,9 +316,25 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     fitHeight()
   }
 
+  /**
+   * Steps above the reader's text size the rows are drawn at: the queue in an iPad's side pane is
+   * read from further away, as the player's own type is set larger there (`textStep`, from JS).
+   */
+  var textStep = 0 {
+    didSet { if textStep != oldValue { applyCategory() } }
+  }
+
+  private var steppedCategory: UIContentSizeCategory {
+    ListMetrics.stepped(traitCollection.preferredContentSizeCategory, by: textStep)
+  }
+
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    let next = traitCollection.preferredContentSizeCategory
+    applyCategory()
+  }
+
+  private func applyCategory() {
+    let next = steppedCategory
     guard next != category else { return }
     category = next
     heights.removeAll()

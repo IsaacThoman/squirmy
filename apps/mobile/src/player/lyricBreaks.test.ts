@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keepTogether, keepWordsTogether } from './lyricBreaks';
+import { keepTogether, keepWordsTogether, withBreaks } from './lyricBreaks';
 
 const shown = (text: string) => keepTogether(text).replaceAll('⁠', '+');
 
@@ -22,5 +22,30 @@ describe('keepTogether', () => {
   it('leaves Latin text alone and keeps the text otherwise as it was', () => {
     expect(keepTogether('Windows down, city blurring')).toBe('Windows down, city blurring');
     expect(keepTogether('まわれ').replaceAll('⁠', '')).toBe('まわれ');
+  });
+});
+
+describe('withBreaks', () => {
+  it('sets a line in two at the chosen break', () => {
+    expect(withBreaks('まだ帰らないひとのため', undefined, [6]).text).toBe('まだ帰らない\nひとのため');
+  });
+
+  it('breaks the words of a line timed word by word where the line breaks', () => {
+    const words = [{ text: '青い', startMs: 0 }, { text: '灯台、', startMs: 1 }, { text: 'まわれ、', startMs: 2 }, { text: 'まわれ', startMs: 3 }];
+    const set = withBreaks('青い灯台、まわれ、まわれ', words, [5]);
+    expect(set.text).toBe('青い灯台、\nまわれ、まわれ');
+    expect(set.words!.map(word => word.text).join('')).toBe(set.text);
+    expect(set.words![2]).toMatchObject({ text: '\nまわれ、', startMs: 2 });
+  });
+
+  it('breaks inside a word, and leaves a line alone without breaks or with words that don\'t spell it', () => {
+    expect(withBreaks('あいうえお', [{ text: 'あいうえお' }], [2]).words!.map(word => word.text)).toEqual(['あい\nうえお']);
+    const words = [{ text: 'x' }];
+    expect(withBreaks('あいう', words, [1])).toEqual({ text: 'あいう', words });
+    expect(withBreaks('あいう', undefined, [])).toEqual({ text: 'あいう', words: undefined });
+  });
+
+  it('drops the space at a break in Korean', () => {
+    expect(withBreaks('파란 등대 돌아라', undefined, [6]).text).toBe('파란 등대\n돌아라');
   });
 });

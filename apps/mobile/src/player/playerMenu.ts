@@ -60,7 +60,7 @@ export function playerMenuSections(actions: readonly TrackAction[]): PlayerMenuS
 }
 
 type ListEntry = {
-  id: string; title: string; subtitle?: string; icon?: string; destructive?: boolean; inline?: boolean; row?: boolean; label?: string;
+  id: string; title: string; subtitle?: string; icon?: string; destructive?: boolean; inline?: boolean; row?: boolean; compact?: boolean; label?: string;
   children?: readonly ListEntry[];
 };
 
@@ -104,59 +104,57 @@ export function playerMenuEntries(actions: readonly TrackAction[],
 }
 
 /** Now Playing's sections, in its own order (`nowPlayingMenuSections`). */
-export type NowPlayingMenuGroup = 'goTo' | 'library' | 'play' | 'destructive';
+export type NowPlayingMenuGroup = 'palette' | 'list' | 'destructive';
 
 /**
- * A section of Now Playing's menu. With `row`, its two or three entries go across the menu, each a
- * symbol over its name (Save, Download, Add to Playlist; Add to Queue, Similar Songs, Share), as the
- * song menus' rows are. A system menu fits three at that size: a fourth would drop to a line of its own.
+ * A section of Now Playing's menu. With `row`, its entries are one row of symbols across the
+ * menu's top (Save, Download, Add to Playlist, Share), each read by its title, as Apple's
+ * palette rows are: no names under them to wrap onto two lines.
  */
 export type NowPlayingMenuSection = { group: NowPlayingMenuGroup; items: PlayerMenuItem[]; row?: boolean };
 
-const goToOrder: readonly TrackActionId[] = ['album', 'artist', 'credits', 'info'];
+/** What the palette holds, in its order: keeping the song, then passing it on. */
+const paletteOrder: readonly TrackActionId[] = ['like', 'unlike', 'download', 'playlist', 'share'];
+/** The palette's most: a system menu shows four symbols across. */
+const paletteMax = 4;
+/** The list's order: where the song leads, then what plays from it, then the rest of what keeps it (Rating, the wantlist). */
+const listOrder: readonly TrackActionId[] = ['album', 'artist', 'credits', 'info', 'similarSongs', 'next', 'last'];
 const blockIds: ReadonlySet<TrackActionId> = new Set(['blockTrack', 'blockArtist', 'unblockTrack', 'unblockArtist']);
 
 /**
- * Now Playing's ⋯, which has to fit an iPhone 17 Pro without scrolling: where the song leads first
- * (its album, its artists, its credits and Track Info; the album's and artist's names are on screen
- * already, so they name where they go only when the song has more than one artist), then what keeps
- * it as one row, then what plays or passes it on (Add to Queue, Similar Songs, Share) as another.
- * The player's Playback Speed and Sleep Timer follow as a group of their own (drawn by the caller),
- * and last, in red, Block as one submenu, as the song menus nest it. Fixed order, whichever way
- * the menu opens.
+ * Now Playing's ⋯ in three groups, as Apple's menus are: a row of symbols for what keeps the song or
+ * passes it on (Save, Download, Add to Playlist, Share; Share opens how long its link works), then
+ * one list of labelled rows (where the song leads: its album, its artists, its credits and Track
+ * Info; Similar Songs and Add to Queue; Rating or the wantlist when on; the player's Playback Speed
+ * and Sleep Timer, added by the caller), and last, in red, Block as one submenu. The album's and
+ * artist's names are on screen already, so they name where they go only when the song has more
+ * than one artist. A failed save or download says so in words, so it leaves the row for the list.
+ * Fixed order, whichever way the menu opens.
  */
 export function nowPlayingMenuSections(actions: readonly TrackAction[]): NowPlayingMenuSection[] {
   // Share is a submenu of how long its link works, as in every song menu.
   const made = withShareChoices(actions).map(item);
-  const groupOf = (entry: PlayerMenuItem): NowPlayingMenuGroup => {
-    if (entry.destructive) return 'destructive';
-    const id = entry.action.id;
-    if (id === 'similarSongs') return 'play';
-    if (id === 'share') return 'play';
-    return (trackGroups[id] ?? 'library') as NowPlayingMenuGroup;
-  };
-  const of = (group: NowPlayingMenuGroup) => made.filter(entry => groupOf(entry) === group);
   const artists = made.filter(entry => entry.action.id === 'artist').length;
-  const goTo = of('goTo').sort((a, b) => rank(a.action.id) - rank(b.action.id))
+  const fitsRow = (entry: PlayerMenuItem) => paletteOrder.includes(entry.action.id) && Boolean(entry.icon) && entry.icon !== failure
+    && (!entry.children || entry.action.id === 'share');
+  const palette = made.filter(entry => !entry.destructive && fitsRow(entry))
+    .sort((a, b) => paletteOrder.indexOf(a.action.id) - paletteOrder.indexOf(b.action.id)).slice(0, paletteMax);
+  const list = made.filter(entry => !entry.destructive && !palette.includes(entry))
+    .sort((a, b) => rank(a.action.id) - rank(b.action.id))
     .map(({ subtitle, ...entry }) => (entry.action.id === 'artist' && artists > 1 && subtitle ? { ...entry, subtitle } : entry) as PlayerMenuItem);
-  const library = of('library');
-  const play = of('play');
-  const row = (entries: readonly PlayerMenuItem[]) => entries.length >= 2 && entries.length <= 3
-    // Share's link choices open from its symbol; any other submenu (Rating) or a failure keeps the list.
-    && entries.every(entry => entry.icon && (!entry.children || entry.action.id === 'share') && entry.icon !== failure);
-  const last = blockMenu(of('destructive'));
+  const last = blockMenu(made.filter(entry => entry.destructive));
   const sections: NowPlayingMenuSection[] = [
-    { group: 'goTo', items: goTo },
-    { group: 'library', items: library, ...row(library) ? { row: true } : {} },
-    { group: 'play', items: play, ...row(play) ? { row: true } : {} },
+    // One or two symbols alone read as a broken row; they go with the list's labelled rows instead.
+    ...palette.length >= 3 ? [{ group: 'palette' as const, items: palette, row: true }] : [],
+    { group: 'list', items: palette.length >= 3 ? list : [...palette, ...list] },
     { group: 'destructive', items: [...last.filter(entry => !entry.destructive), ...last.filter(entry => entry.destructive)] },
   ];
   return sections.filter(section => section.items.length > 0);
 }
 
 const rank = (id: TrackActionId) => {
-  const at = goToOrder.indexOf(id);
-  return at < 0 ? goToOrder.length : at;
+  const at = listOrder.indexOf(id);
+  return at < 0 ? listOrder.length : at;
 };
 
 /** Blocking the song and its artist (or unblocking them) as one submenu, when there are two or more. */
@@ -172,18 +170,18 @@ function blockMenu(entries: readonly PlayerMenuItem[]): PlayerMenuItem[] {
 }
 
 /**
- * Now Playing's menu as entries for the native list's menus (the queue's song playing), in
- * `nowPlayingMenuSections`' order, with `playback` (Playback Speed, Sleep Timer) after what plays.
+ * Now Playing's menu as `ActionMenu` entries, for its ⋯ and the queue's song playing, in
+ * `nowPlayingMenuSections`' order: the row of symbols (UIKit's small elements), then the list
+ * with `playback` (Playback Speed, Sleep Timer) at its end, then the red entries.
  */
 export function nowPlayingMenuEntries(actions: readonly TrackAction[], playback: readonly ListEntry[] = []): ListEntry[] {
   const section = (id: string, children: readonly ListEntry[], extra: Partial<ListEntry> = {}): ListEntry[] =>
     children.length ? [{ id: `section:${id}`, title: '', inline: true, children, ...extra }] : [];
-  const entries: ListEntry[] = [];
   const sections = nowPlayingMenuSections(actions);
-  for (const { group, items, row } of sections) {
-    if (group === 'destructive') entries.push(...section('playback', playback));
-    entries.push(...section(group, items.map(listEntry), row ? { row: true } : {}));
-  }
-  if (!sections.some(({ group }) => group === 'destructive')) entries.push(...section('playback', playback));
-  return entries;
+  const of = (group: NowPlayingMenuGroup) => sections.find(found => found.group === group)?.items.map(listEntry) ?? [];
+  return [
+    ...section('palette', of('palette'), { row: true, compact: true }),
+    ...section('list', [...of('list'), ...playback]),
+    ...section('destructive', of('destructive')),
+  ];
 }

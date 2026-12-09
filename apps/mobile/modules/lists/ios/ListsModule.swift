@@ -102,6 +102,10 @@ public final class ListsModule: Module {
       Prop("fitsContent") { (view: ListView, fits: Bool) in
         view.fitsContent = fits
       }
+
+      Prop("textStep") { (view: ListView, step: Int?) in
+        view.textStep = step ?? 0
+      }
     }
 
     /** React Native content inside a list (`ListSlot`): a page's header, a heading, a footer, or an overlay. */

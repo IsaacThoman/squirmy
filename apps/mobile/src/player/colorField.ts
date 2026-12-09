@@ -2,17 +2,16 @@ import { rgbaToDataURL, thumbHashToRGBA } from 'thumbhash';
 
 /**
  * Now Playing's colour field on iOS: the cover's ThumbHash, already blurred past recognition,
- * held in a narrow band of lightness and a low ceiling of colour, as Apple Music's is. It is drawn
+ * held in a deep band of lightness under a ceiling of colour, as Apple Music's is. Now Playing is a
+ * dark stage in either appearance (white text over it, as Apple Music's), so there is one band. It is drawn
  * as a few soft spots of the cover's colours drifting slowly over one base colour (`fieldSpots`,
  * the native `ColorField`), or as the still image of the hash (`fieldImage`) where that view is missing. The shared
  * backdrop (client-core's `backdropPixel`) doubles the cover's saturation, which on a bright
- * cover reads as neon in dark appearance and as a washed pastel in light. Here each pixel is
+ * cover reads as neon. Here each pixel is
  * taken to OKLab, where lightness and colourfulness are separate and perceptual: lightness is
  * mapped into the band, chroma is capped, and the hue is kept. The field is also pulled toward
  * its own mean, so it reads as one calm colour with a little movement rather than a mesh.
  */
-
-export type FieldAppearance = 'dark' | 'light';
 
 export type Band = {
   /** OKLab lightness the darkest and the brightest part of the cover map to. */
@@ -27,20 +26,17 @@ export type Band = {
 };
 
 /**
- * White text keeps at least 8:1 over every pixel of a dark field (relative luminance at most
- * about 0.035, OKLab lightness 0.33), and black text over a light one (luminance at least 0.62,
- * lightness 0.853). Increase Contrast narrows both bands and takes out more colour.
+ * White text keeps at least 8:1 over every pixel of the field, and the liked heart's pale purple
+ * 7:1 (relative luminance at most about 0.035, OKLab lightness 0.33). Within that the field keeps
+ * as much of the cover's colour as sRGB shows that dark, so it reads as the cover's own: red stays
+ * red and teal teal, not a tinted grey. Increase Contrast holds it darker and takes out colour.
  */
-export const fieldBands: Readonly<Record<FieldAppearance, Readonly<Record<'normal' | 'contrast', Band>>>> = {
-  dark: {
-    normal: { from: 0.2, to: 0.32, chroma: 0.07, spotChroma: 0.1, calm: 0.4 },
-    contrast: { from: 0.16, to: 0.24, chroma: 0.05, spotChroma: 0.06, calm: 0.5 },
-  },
-  light: {
-    normal: { from: 0.885, to: 0.94, chroma: 0.032, spotChroma: 0.06, calm: 0.45 },
-    contrast: { from: 0.92, to: 0.96, chroma: 0.03, spotChroma: 0.04, calm: 0.5 },
-  },
+export const fieldBands: Readonly<Record<'normal' | 'contrast', Band>> = {
+  normal: { from: 0.19, to: 0.32, chroma: 0.1, spotChroma: 0.14, calm: 0.25 },
+  contrast: { from: 0.15, to: 0.24, chroma: 0.06, spotChroma: 0.08, calm: 0.45 },
 };
+
+const bandFor = (increaseContrast: boolean) => fieldBands[increaseContrast ? 'contrast' : 'normal'];
 
 const toLinear = (value: number) => {
   const c = value / 255;
@@ -100,8 +96,8 @@ function atLightness([, a, b]: Lab, lightness: number, cap: number): [number, nu
 }
 
 /** RGBA pixels (a decoded ThumbHash) made Now Playing's field, in place. */
-export function fieldPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: FieldAppearance, increaseContrast: boolean): void {
-  const band = fieldBands[appearance][increaseContrast ? 'contrast' : 'normal'];
+export function fieldPixels(rgba: Uint8Array | Uint8ClampedArray, increaseContrast: boolean): void {
+  const band = bandFor(increaseContrast);
   const count = rgba.length / 4;
   const labs: Lab[] = [];
   const mean: Lab = [0, 0, 0];
@@ -122,10 +118,10 @@ export function fieldPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: Fi
 }
 
 /** `#RRGGBB` into the band: the field's flat colour, before the cover's hash draws or without one, and under Reduce Transparency. */
-export function fieldColor(hex: string, appearance: FieldAppearance, increaseContrast: boolean): string {
+export function fieldColor(hex: string, increaseContrast: boolean): string {
   const match = /^#?([0-9a-f]{6})/i.exec(hex);
   const value = match ? parseInt(match[1]!, 16) : 0x3f4854;
-  const band = fieldBands[appearance][increaseContrast ? 'contrast' : 'normal'];
+  const band = bandFor(increaseContrast);
   return toHex(inBand(toOklab(value >> 16 & 255, value >> 8 & 255, value & 255), band));
 }
 
@@ -162,8 +158,8 @@ export type FieldSpots = { base: string; spots: [string, string, string, string]
  * and brightest at its top, so even a cover of one colour moves in light and shade. Null for a hash
  * that does not decode.
  */
-export function fieldSpots(thumbhash: string, appearance: FieldAppearance, increaseContrast: boolean): FieldSpots | null {
-  const key = `${appearance}:${increaseContrast ? 1 : 0}:${thumbhash}`;
+export function fieldSpots(thumbhash: string, increaseContrast: boolean): FieldSpots | null {
+  const key = `${increaseContrast ? 1 : 0}:${thumbhash}`;
   const cached = spotsMade.get(key);
   if (cached !== undefined) return cached;
   let spots: FieldSpots | null = null;
@@ -171,7 +167,7 @@ export function fieldSpots(thumbhash: string, appearance: FieldAppearance, incre
     const bytes = base64Bytes(thumbhash);
     if (bytes.length < 5) throw new RangeError('ThumbHash too short');
     const { w, h, rgba } = thumbHashToRGBA(bytes);
-    spots = spotsOf(w, h, rgba, fieldBands[appearance][increaseContrast ? 'contrast' : 'normal']);
+    spots = spotsOf(w, h, rgba, bandFor(increaseContrast));
   } catch {
     spots = null;
   }
@@ -281,8 +277,8 @@ const made = new Map<string, string | null>();
 const keep = 24;
 
 /** The field for a cover's ThumbHash as a PNG data URI; null for a hash that does not decode. */
-export function fieldImage(thumbhash: string, appearance: FieldAppearance, increaseContrast: boolean): string | null {
-  const key = `${appearance}:${increaseContrast ? 1 : 0}:${thumbhash}`;
+export function fieldImage(thumbhash: string, increaseContrast: boolean): string | null {
+  const key = `${increaseContrast ? 1 : 0}:${thumbhash}`;
   const cached = made.get(key);
   if (cached !== undefined) {
     made.delete(key);
@@ -294,7 +290,7 @@ export function fieldImage(thumbhash: string, appearance: FieldAppearance, incre
     const bytes = base64Bytes(thumbhash);
     if (bytes.length < 5) throw new RangeError('ThumbHash too short');
     const { w, h, rgba } = thumbHashToRGBA(bytes);
-    fieldPixels(rgba, appearance, increaseContrast);
+    fieldPixels(rgba, increaseContrast);
     uri = rgbaToDataURL(w, h, rgba);
   } catch {
     uri = null;

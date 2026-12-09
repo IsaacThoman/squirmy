@@ -235,3 +235,25 @@ export type ColorFieldProps = ViewProps & {
 export const ColorField: ComponentType<ColorFieldProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyColorField')
   ? requireNativeView<ColorFieldProps>('SquirmyColorField')
   : null;
+
+/**
+ * Now Playing's stage: the native views it holds (glass buttons and the menus they open, the
+ * queue's cells, the volume slider) are drawn in the dark appearance whatever the system's,
+ * as Apple Music's player is. iOS only; `null` elsewhere, the TV included, and in builds without it.
+ */
+export const DarkStage: ComponentType<ViewProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyDarkStage')
+  ? requireNativeView<ViewProps>('SquirmyDarkStage')
+  : null;
+
+type LyricBreaksModule = {
+  /**
+   * Where a lyric line of Japanese, Chinese or Korean should break to set as two lines of about
+   * the same length, each ending where a phrase may, measured in the lyrics' type (Large Title,
+   * bold, at the reader's text size) for a line `width` points wide: UTF-16 offsets, empty for
+   * a line that fits on one, has no such text, or is too long for two.
+   */
+  balanced(text: string, width: number): number[];
+};
+
+/** iOS only; `null` elsewhere, the TV included, and in builds without it. */
+export const LyricBreaks = requireOptionalNativeModule<LyricBreaksModule>('SquirmyLyricBreaks');

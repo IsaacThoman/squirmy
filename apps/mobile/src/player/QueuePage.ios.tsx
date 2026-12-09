@@ -14,29 +14,27 @@ import { useRealtime } from '../data/realtime';
 import { useAvailability, useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { trackLinks } from '../library/trackActionList';
 import {
-  trackActionKey, trackActions, useDownloadedOnItsOwn, useRunTrackAction, useTrackActionRunner, useTrackActions, type TrackAction,
+  trackActionKey, trackActions, useDownloadedOnItsOwn, useRunTrackAction, useTrackActionRunner, type TrackAction,
 } from '../library/trackActions';
 import { quickActions } from '../library/songListItems';
 import { runTrackEntry } from '../native/menuEntries';
 import { useListData, useListId } from '../native/nativeList';
 import {
-  useCurrentEntryId, useCurrentTrack, useCurrentTrackState, useJam, usePlaybackActions, usePlaybackModes, usePlaybackSpeed, useSessionQueue,
-  useSleepTimer, useSlowLoading,
+  useCurrentEntryId, useCurrentTrack, useCurrentTrackState, useJam, usePlaybackActions, usePlaybackModes, useSessionQueue, useSlowLoading,
 } from '../playback';
 import { unavailableOpacity, useColors } from '../theme';
 import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { listHeart } from './liked';
-import { titleCase } from '../dialogButtons';
-import { nowPlayingMenuEntries, playerMenuEntries } from './playerMenu';
+import { playerMenuEntries } from './playerMenu';
+import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
 import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
 import type { QueueProps } from './QueuePage';
 import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
-import { PLAYBACK_SPEEDS } from './speed';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
-import { usePlaybackStatus } from './usePlaybackStatus';
+import { useStatusLines } from './usePlaybackStatus';
 
 /** The page lays out the song playing itself, which scrolls with the queue. */
 export const queueShowsNowPlaying = true;
@@ -79,7 +77,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const listId = useListId('queue');
   const nowItem = useNowPlayingItem(nowPlaying);
   const heart = useCurrentTrackHeart();
-  const status = usePlaybackStatus();
+  const status = useStatusLines().line;
   const { runQueued, run } = useQueueHandlers();
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
@@ -272,6 +270,10 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     stroke: colors.stroke, liked: colors.liked,
   }), [colors]);
 
+  // In an iPad's side pane (where the player doesn't hand its song to the list) the rows are set two
+  // sizes larger, as the player's own type is there, and read from as far away.
+  const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying ? 2 : 0;
+
   // The song playing's artwork is the player's own while it flies to or from the list.
   const artworkProps = useAnimatedProps(() => ({ nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true }));
 
@@ -280,7 +282,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     {/* The rows fade out over the last few points above the transport, rather than be cut through
         their text there. A mask on the list's content, not a scroll edge effect (those stay off). */}
     <MaskedView style={styles.page} maskElement={bottomFade}>
-      <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest}
+      <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest} textStep={paneTextStep}
         animatedProps={artworkProps}
         onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
     </MaskedView>
@@ -316,7 +318,7 @@ function useNowPlayingItem(enabled: boolean): Extract<ListItem, { kind: 'nowPlay
   const track = useCurrentTrack();
   const currentId = useCurrentEntryId();
   const slowLoading = useSlowLoading();
-  const status = usePlaybackStatus();
+  const status = useStatusLines().line;
   const { heart } = useCurrentTrackHeart();
   const artwork = useArtworkImage(track?.album?.artwork, Platform.OS === 'ios' && Platform.isPad ? tabletArtworkLimit : 440);
   return useMemo(() => {
@@ -411,11 +413,8 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
  */
 function NowPlayingMenu({ request, onAnswer }: { request: MenuRequest; onAnswer: Answer }) {
   const track = useCurrentTrack();
-  const actions = useTrackActions(track);
   const runAction = useRunTrackAction(false);
-  const speed = usePlaybackSpeed();
-  const sleep = useSleepTimer();
-  const playback = usePlaybackActions();
+  const menu = useNowPlayingMenu(track);
   useLayoutEffect(() => {
     if (request.menu === 'links') {
       const links = track ? trackLinks(track) : [];
@@ -425,31 +424,7 @@ function NowPlayingMenu({ request, onAnswer }: { request: MenuRequest; onAnswer:
       })), id => runTrackEntry(links, id, runAction));
       return;
     }
-    const playerEntries: ListMenuEntry[] = [
-      ...speed.available ? [{
-        id: 'speed:menu', title: 'Playback Speed', subtitle: `${speed.rate}×`, icon: 'gauge.with.dots.needle.67percent',
-        children: PLAYBACK_SPEEDS.map(value => ({ id: `speed:${value}`, title: `${value}×`, ...value === speed.rate ? { icon: 'checkmark' } : {} })),
-      }] : [],
-      ...sleep.canSet ? [{
-        id: 'sleep:menu', title: 'Sleep Timer', ...sleep.label ? { subtitle: sleep.label } : {}, icon: 'moon.zzz',
-        ...sleep.spoken ? { label: sleep.spoken } : {},
-        children: [
-          ...sleep.choices.map(choice => ({ id: `sleep:${choice.id}`, title: titleCase(choice.label), ...choice.id === sleep.chosen ? { icon: 'checkmark' } : {} })),
-          ...sleep.timer ? [{ id: 'sleep:off-section', title: '', inline: true, children: [{ id: 'sleep:off', title: 'Turn Off Timer', icon: 'moon.zzz' }] }] : [],
-        ],
-      }] : [],
-    ];
-    const entries = nowPlayingMenuEntries(actions, playerEntries);
-    onAnswer(request, entries, id => {
-      if (id.startsWith('speed:')) return speed.setRate(Number(id.slice(6)));
-      if (id === 'sleep:off') return playback.setSleepTimer(null);
-      if (id.startsWith('sleep:')) {
-        const choice = sleep.choices.find(option => `sleep:${option.id}` === id);
-        if (choice) playback.setSleepTimer(choice.request);
-        return;
-      }
-      runTrackEntry(actions, id, runAction);
-    });
+    onAnswer(request, menu.entries, menu.select);
     // Answered once, as the menu opens.
   }, []);
   return null;

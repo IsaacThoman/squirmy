@@ -1,4 +1,5 @@
 import { BlurView } from 'expo-blur';
+import { StatusBar } from 'expo-status-bar';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
@@ -10,7 +11,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { formatDuration, formatRemaining, streamFormat } from '@squirmy/client-core';
+import { formatDuration, formatPillAlpha, formatRemaining, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
@@ -27,7 +28,7 @@ import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
-import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
+import { playbackStatus, useStatusLines } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
 import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
@@ -35,7 +36,7 @@ import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { FormatPill } from './FormatPill';
-import { ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
+import { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
 import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
@@ -46,7 +47,7 @@ import { selectionFeedback } from './player/design';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
   metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide,
-  titleLines, type Rhythm,
+  titleLines, titleScaleCap, type Rhythm,
 } from './player/layout';
 import { titleAndCredit } from './player/titleCredit';
 import { useAudioRoute } from './player/useAudioRoute';
@@ -121,10 +122,17 @@ function fill(lead: number) {
  * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
  * it is touched. Collapsed, it is invisible and lets every touch through.
  */
-/** Now Playing, over its cover's backdrop: everything in it takes the artwork palette. */
+/**
+ * Now Playing, over its cover's backdrop: everything in it takes the artwork palette, and it is a
+ * dark stage in either appearance, as Apple Music's is (`DarkStage` holds its native views to the
+ * dark appearance too).
+ */
 export default function Player() {
-  return <ArtworkSurface><NowPlaying /></ArtworkSurface>;
+  return <ArtworkSurface dark><NowPlaying /></ArtworkSurface>;
 }
+
+/** Holds the native views it wraps to the dark appearance; a plain view in a build without it. */
+const Stage = DarkStage ?? View;
 
 function NowPlaying() {
   const colors = useColors();
@@ -148,10 +156,13 @@ function NowPlaying() {
   const contentWidth = width - insets.left - insets.right;
   const tablet = Platform.OS === 'ios' && Platform.isPad;
   const tabletTransport = tablet && contentWidth >= 540;
+  // A regular-width iPad window is read from further away: the title, the transport, the times and
+  // the volume are set larger there, as Apple Music's are, rather than a phone's controls in a wide field.
+  const large = tablet && contentWidth >= 700;
   const paneWidth = tablet ? tabletPaneWidth(contentWidth, height, fontScale) : 0;
   const docked = paneWidth > 0;
   const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale);
-  const rhythm = rhythmFor(tablet ? Math.min(height, 667) : height);
+  const rhythm = rhythmFor(tablet ? (large ? 852 : Math.min(height, 667)) : height);
   // Narrow reads: the session's other broadcasts (play and pause, the clock, the queue, other
   // devices) leave this whole tree alone, though it stays mounted while collapsed.
   const currentId = useCurrentEntryId();
@@ -204,9 +215,12 @@ function NowPlaying() {
   // The artist stays while a song is slow to start: the play button's spinner says it is loading.
   const subtitle = (track?.artistCredit != null ? credited?.credit : null) ?? (slowLoading ? STILL_LOADING_LABEL : '');
   const lines = titleLines(fontScale);
+  // At the accessibility sizes the title and artist grow on and the artwork shrinks for them (`metadataHeight`).
+  const titleCap = titleScaleCap(fontScale);
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
   // lines for a while, in the room `metadataHeight` keeps for two: its quieter detail goes on the second.
-  const status = usePlaybackStatus();
+  // An aside (the song can't play offline) leaves the artist in place: the note between the times says it.
+  const status = useStatusLines().line;
   const statusLabel = status ? (status.detail ? `${status.message}. ${status.detail}` : status.message) : undefined;
   // Phones with a home indicator have rounded displays; a square card would show in their corners.
   const screenCorner = Platform.OS === 'ios' && !Platform.isPad && bottom > 0 ? 40 : 0;
@@ -492,17 +506,17 @@ function NowPlaying() {
         <TrackLinksMenu track={track} accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>
           {/* One line, as Apple Music sets it (a featured artist has gone to the artist line); from
               xxLarge on it wraps rather than truncate (`titleLines`), and `metadataHeight` keeps room. */}
-          <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={displayFontScale}
-            style={compact ? styles.compactTrackTitle : styles.trackTitle}>{title}</Text>
+          <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
+            style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>
           {/* A status keeps two lines, its detail on the second. */}
           {status
-            ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={compact ? secondaryFontScale : displayFontScale}
+            ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
               accessibilityLabel={statusLabel}
-              style={[compact ? styles.compactTrackArtist : styles.artist, styles.status]}>
+              style={[compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist], styles.status]}>
               {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
             </Text>
-            : <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? secondaryFontScale : displayFontScale}
-              style={compact ? styles.compactTrackArtist : styles.artist}>{subtitle}</Text>}
+            : <Text numberOfLines={compact ? 1 : Math.min(lines, 2)} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
+              style={compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist]}>{subtitle}</Text>}
         </TrackLinksMenu>
       </View>
       {/* A queue edit the status line tells can be taken back from here, beside what it says. */}
@@ -518,13 +532,13 @@ function NowPlaying() {
         label={heart.label}
         selected={heart.selected}
         onPress={toggleLiked}
-        // Small glass circles over the artwork page's backdrop, as Apple Music's; the compact header's
-        // match the queue's song playing, which the list draws without glass.
-        glass={!compact}
+        // Small glass circles over the backdrop, as Apple Music's, in the compact header too (the
+        // queue's song playing, which its list draws, has the same circles).
+        glass
         // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
         color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
       />}
-      {track && <TrackMenuButton track={track} glass={!compact} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
+      {track && <TrackMenuButton track={track} glass onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
   );
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
@@ -551,6 +565,7 @@ function NowPlaying() {
       <Animated.View style={[styles.panel, panelStyle]}>
         <Glass tint="systemThinMaterial" animatedProps={glassProps} style={StyleSheet.absoluteFill} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
+          <Stage style={styles.stage}>
           {/* The cover's colours, as behind its album's page: the text over them takes the artwork palette. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
             <NowPlayingBackdrop artwork={artwork} />
@@ -601,7 +616,7 @@ function NowPlaying() {
                       accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
                       onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                       onTouchStart={() => lyricsPage.current?.touchControls()}>
-                      <Transport entryId={currentId} compact={smallScreen || tablet}
+                      <Transport entryId={currentId} compact={smallScreen || (tablet && !large)} large={large}
                         tabletWidth={tabletTransport ? Math.max(408, artSize + 48) : undefined}
                         rhythm={rhythm} page={page} onToggle={togglePage}
                         onDevices={() => router.push('/devices')} />
@@ -618,6 +633,7 @@ function NowPlaying() {
               </GestureDetector>}
             </View>
           </Animated.View>
+          </Stage>
         </Animated.View>
         {/* The mini-player as it grows, over the glass rather than the backdrop: in the mini-player's colours. */}
         <ArtworkSurface on={false}>
@@ -746,6 +762,8 @@ function Overlay({ children }: PropsWithChildren) {
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, style]} aria-modal={expanded} aria-hidden={!expanded}>
+      {/* The stage is dark in either appearance, so the clock and battery are drawn light over it. */}
+      {expanded && <StatusBar style="light" />}
       {children}
     </Animated.View>
   );
@@ -807,7 +825,7 @@ function usePolledClock(durationMs: number, enabled: boolean): Clock {
  * The only part of the transport that follows the playback clock. On iOS the bar and the times
  * keep time natively, so nothing here re-renders as it ticks; elsewhere each tick redraws just this.
  */
-function Scrubber() {
+function Scrubber({ large }: { large: boolean }) {
   const styles = useStyles();
   const colors = useColors();
   const reduceMotion = useReducedMotion();
@@ -869,17 +887,18 @@ function Scrubber() {
       {ScrubberTimes ? (
         <View style={styles.timeRow}>
           {/* Never seen: it gives the row the height of the times, at the system text size. */}
-          <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeSpacer]}
+          <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeSpacer]}
             accessibilityElementsHidden importantForAccessibility="no-hide-descendants">0:00</Text>
           <ScrubberTimes clock={clock} running={shownPlayer} active={active} pointerEvents="none" style={styles.nativeTimes}
-            fontSize={styles.time.fontSize * Math.min(fontScale, secondaryFontScale)} color={colors.quiet} activeColor={colors.text} />
+            fontSize={(large ? styles.largeTime.fontSize : styles.time.fontSize) * Math.min(fontScale, secondaryFontScale)} color={colors.quiet}
+            activeColor={colors.text} />
           <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
         </View>
       ) : (
         <View style={styles.timeRow}>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
+          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
           <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, styles.timeEnd, timeStyle]}>
+          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
             {formatRemaining(shown, duration)}
           </Animated.Text>
         </View>
@@ -888,18 +907,35 @@ function Scrubber() {
   );
 }
 
-/** What plays, in the pill between the times: drawn again when that changes, not with each tick of the clock. */
+/**
+ * What plays, in the pill between the times: drawn again when that changes, not with each tick of
+ * the clock. Offline, a song that isn't on the phone says so there instead, in a pill of the same
+ * kind, rather than over its artist.
+ */
 const StreamFormat = memo(function StreamFormat() {
   const router = useRouter();
+  const styles = useStyles();
   const signal = usePlaybackSignal();
+  const { aside } = useStatusLines();
   const format = useMemo(() => streamFormat(signal), [signal]);
+  if (aside) {
+    return <View accessible accessibilityLabel={aside.message} style={styles.asidePill}>
+      <Icon name="wifi.slash" size={10} color={styles.asideLabel.color} />
+      <Text maxFontSizeMultiplier={secondaryFontScale} numberOfLines={1} style={styles.asideLabel}>{offlineAside}</Text>
+    </View>;
+  }
   return <FormatPill format={format} onPress={() => router.push('/track-info')} />;
 });
 
-function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDevices }: {
+/** The short form of the offline aside, for the pill; VoiceOver reads the whole sentence. */
+const offlineAside = 'Not Available Offline';
+
+function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggle, onDevices }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
   compact: boolean;
+  /** A regular-width iPad's: larger buttons, times and volume glyphs. */
+  large: boolean;
   tabletWidth?: number;
   rhythm: Rhythm;
   page: PlayerPage;
@@ -930,30 +966,30 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact, tabletWidth ? [styles.tabletTransport, { maxWidth: tabletWidth }] : undefined]}>
-      <Scrubber key={entryId ?? 'none'} />
+      <Scrubber key={entryId ?? 'none'} large={large} />
       <View style={[styles.transportButtons, { marginTop: rhythm.buttonsTop, marginBottom: rhythm.buttonsBottom }]}>
-        <PlayerButton icon="backward.fill" label="Previous track" size={27} onPress={control(actions.previous)} style={locked} />
+        <PlayerButton icon="backward.fill" label="Previous track" size={large ? 34 : 27} onPress={control(actions.previous)} style={locked} />
         <PlayerButton
           icon={playing ? 'pause.fill' : 'play.fill'}
           label={playPauseLabel(playing, loading)}
           busy={loading !== 'none'}
-          size={40}
+          size={large ? 52 : 40}
           color={colors.text}
           onPress={control(actions.playPause)}
-          style={[styles.primaryButton, compact && styles.primaryButtonCompact, locked]}
+          style={[styles.primaryButton, compact && styles.primaryButtonCompact, large && styles.primaryButtonLarge, locked]}
         />
-        <PlayerButton icon="forward.fill" label="Next track" size={27} onPress={control(actions.next)} style={locked} />
+        <PlayerButton icon="forward.fill" label="Next track" size={large ? 34 : 27} onPress={control(actions.next)} style={locked} />
       </View>
       {/* Choose the sound output in the device sheet. */}
       <View style={styles.volumeRow}>
-        <Icon name="speaker.fill" size={13} color={colors.muted} style={styles.volumeLow} />
+        <Icon name="speaker.fill" size={large ? 16 : 13} color={colors.muted} style={styles.volumeLow} />
         <View style={styles.volumeSlider}>
           {/* This phone's volume is the system's, which the side buttons move too; another device's is the session's. */}
           {!remote && SystemVolumeSlider
             ? <PlayerSystemVolume />
             : <TransportSlider label={`Volume, ${output.name}`} value={shownVolume} maximum={1} accessibilityStep={0.1} onChange={setVolume} />}
         </View>
-        <Icon name="speaker.wave.3.fill" size={15} color={colors.muted} style={styles.volumeHigh} />
+        <Icon name="speaker.wave.3.fill" size={large ? 19 : 15} color={colors.muted} style={styles.volumeHigh} />
       </View>
       <View style={[styles.footer, { paddingTop: rhythm.footerTop }]}>
         <View style={styles.footerSide}>
@@ -961,7 +997,7 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
             label={page === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'}
             selected={page === 'lyrics'}
             filled={page === 'lyrics'}
-            size={22}
+            size={large ? 26 : 22}
             color={colors.muted}
             onPress={() => onToggle('lyrics')} />
         </View>
@@ -974,7 +1010,7 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
             label={page === 'queue' ? 'Hide queue' : 'Show queue'}
             selected={page === 'queue'}
             filled={page === 'queue'}
-            size={22}
+            size={large ? 26 : 22}
             color={colors.muted}
             onPress={() => onToggle('queue')} />
         </View>
@@ -986,6 +1022,7 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   panel: { position: 'absolute', overflow: 'hidden', borderCurve: 'continuous' },
   page: { position: 'absolute', top: 0, left: 0 },
+  stage: { flex: 1 },
   bubbleContent: { position: 'absolute', top: 0, left: 0 },
   safe: { flex: 1 },
   grabberTouch: { alignItems: 'center' },
@@ -1011,8 +1048,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { width: '100%', maxWidth: 440, flexDirection: 'row', alignItems: 'center', gap: 5 },
   tabletMetadata: { maxWidth: undefined },
   trackCopy: { minWidth: 0, flex: 1 },
-  // Title 3 semibold over the artist in Body, as Apple Music sets them (`metadataHeight` keeps their room).
-  trackTitle: { fontSize: 20, lineHeight: 25, fontWeight: '600', color: colors.text },
+  // Title 3 emphasized over the artist in Body, as Apple Music sets them (`metadataHeight` keeps their room).
+  trackTitle: { fontSize: 20, lineHeight: 25, fontWeight: '700', color: colors.text },
   artist: { marginTop: 2, color: colors.muted, fontSize: 17, lineHeight: 22 },
   status: { color: colors.accent, fontWeight: '600' },
   statusAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
@@ -1029,11 +1066,19 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Over the row's padding, as the times drawn with text sit.
   nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
   timeEnd: { transformOrigin: 'right top' },
+  // As the format pill (`FormatPill`): the text's colour, translucent, with a symbol.
+  asidePill: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 9, backgroundColor: `${colors.text}${formatPillAlpha.fill}` },
+  asideLabel: { color: `${colors.text}${formatPillAlpha.label}`, fontSize: 11, lineHeight: 14, fontWeight: '600' },
   // The format pill, a little taller than the times, centred on their line.
   timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },
   primaryButton: { width: 66, height: 66 },
   primaryButtonCompact: { width: 56, height: 56 },
+  primaryButtonLarge: { width: 80, height: 80 },
+  // A regular-width iPad's title and artist: Title 1 bold over Title 3, as Apple Music's there.
+  largeTitle: { fontSize: 28, lineHeight: 34 },
+  largeArtist: { fontSize: 22, lineHeight: 28 },
+  largeTime: { fontSize: 15 },
   locked: { opacity: 0.4 },
   volumeRow: { flexDirection: 'row', alignItems: 'center' },
   // The speakers' outer edges at the scrubber's ends, and the same room between each and the track.

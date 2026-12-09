@@ -142,7 +142,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (!socket || !live.current.api || !account) return;
     const { tracks } = live.current;
     // What playback has to say shows in the player, in place of the artist (`playbackStatus`).
-    const report = (notice: PlaybackNotice, lasting = false) => playbackStatus.report(notice, { lasting });
+    const report = (notice: PlaybackNotice, lasting = false, aside = false) => playbackStatus.report(notice, { lasting, aside });
     let cancelled = false;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
@@ -412,7 +412,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         if (!isActiveDevice || !current || onPhone(current.trackId)) return false;
         const target = nextDownloaded({ ...queue, autoplay: session.autoplay }, onPhone);
         if (!target && !pauseIfNone) return false;
-        if (!toldOffline) report({ message: target ? 'Skipped songs that aren’t downloaded or cached.' : 'Only downloaded or cached songs play offline.' }, !target);
+        // With nothing left to play, the song itself can't: an aside about it (`PlaybackStatus`).
+        if (!toldOffline) report({ message: target ? 'Skipped songs that aren’t downloaded or cached.' : 'Only downloaded or cached songs play offline.' }, !target, !target);
         toldOffline = true;
         send(target ? { type: 'playQueueEntry', entryId: target.id } : { type: 'pause' });
         return true;
