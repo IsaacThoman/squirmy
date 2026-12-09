@@ -38,7 +38,7 @@ import { releasesId, songsId, splitId } from './pageIds';
 import { albumFooter, discHeading } from './pageText';
 import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
-import { songCount } from './songCount';
+import { songCount, songCountSentence } from './songCount';
 import { useOverdue } from './useOverdue';
 import { emptyCustomMix, emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { mixInfo, mixMeta } from './customMix';
@@ -56,6 +56,9 @@ import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, D
 import { showAlert } from '../dialog';
 import type { WatchTarget } from '../watch/model';
 import { useWatchActions } from '../watch/useWatchActions';
+
+/** iPhone and iPad say a list's count and length under its songs, as Apple Music does; Android keeps them in the header. */
+const iosFooterCount = Platform.OS === 'ios' && !Platform.isTV;
 
 /** Room between an album's header and its first song. */
 const albumSongsGap = 22;
@@ -225,7 +228,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const format = album.isPlaceholderData ? null : albumFormat(data);
   const note = albumNote(data, viewer);
   const footerMeta = albumFooter(data);
-  const hasFooter = Boolean(footerMeta.date || footerMeta.label || data.description);
+  // iOS says the count and length under the songs, as a record's back does (`role: 'count'` keeps it out of the header).
+  const footerCount = tracks.length > 0 ? (iosFooterCount ? songCountSentence(tracks.length, data.durationMs) : songCount(tracks, data.durationMs)) : null;
+  const hasFooter = Boolean(footerMeta.date || footerMeta.label || data.description || (iosFooterCount && footerCount));
   const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
     context,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
@@ -236,9 +241,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     info={[data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year].filter(Boolean).join(' · ')}
     details={[
       // The format in plain words like the facts above it (the pill is Now Playing's), read by its spoken name.
-      format && { text: format.label, spoken: format.accessibilityLabel },
+      format && { text: format.label, spoken: format.accessibilityLabel, role: 'fact' },
       note ? { text: note } : null,
-      tracks.length > 0 && { text: songCount(tracks, data.durationMs) },
+      tracks.length > 0 && { text: songCount(tracks, data.durationMs), role: 'count' },
     ]}
     buttons={buttons} download={control.line} status={versionFailed && <FailureLine message={versionFailure(data.title)} />}
     nav={[
@@ -255,7 +260,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       sections,
       gap: albumSongsGap,
       footer: hasFooter ? <>
-        <AlbumFooter album={data} count={tracks.length > 0 ? songCount(tracks, data.durationMs) : null} />
+        <AlbumFooter album={data} count={footerCount} />
         {data.description ? <ExpandableText text={data.description} lines={6} /> : null}
       </> : false,
       rails,
@@ -292,8 +297,8 @@ function albumSections(discs: readonly AlbumDetail['discs'][number][], album: { 
     return {
       id: String(disc.disc),
       heading: filled.length > 1 ? <DiscHeading title={discHeading(disc)} /> : undefined,
-      // As the short list an album's songs were: its separators stop short of the row's end.
-      separatorTrailing: shortListSeparatorEnd,
+      // As the short list an album's songs were, Android's separators stop short of the row's end; iOS's run to it, as a list's do.
+      ...Platform.OS === 'ios' ? {} : { separatorTrailing: shortListSeparatorEnd },
       songs: {
         tracks: disc.tracks, numbered: true, album, context, onTrackMenu,
         onPlay: index => onPlay(start + index), onContinue: index => onContinue(start + index),
@@ -367,7 +372,10 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
-    details={[(tracks.length > 0 || Boolean(meta?.length)) && { text: [tracks.length > 0 && songCount(tracks, undefined, complete), ...meta ?? []].filter(Boolean).join(' · ') }]}
+    details={iosFooterCount
+      // iOS: the facts (when a mix was made, when it refreshes) in the header, the count under the songs.
+      ? [Boolean(meta?.length) && { text: meta!.join(' · ') }, tracks.length > 0 && { text: songCount(tracks, undefined, complete), role: 'count' }]
+      : [(tracks.length > 0 || Boolean(meta?.length)) && { text: [tracks.length > 0 && songCount(tracks, undefined, complete), ...meta ?? []].filter(Boolean).join(' · ') }]}
     nav={[
       ...nav ?? [],
       download?.nav ?? false,
@@ -379,7 +387,8 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
     // The spinner for the next page hangs under the last song, in the room left for the mini-player:
     // the footer keeps its height, so the list never lays its songs out again for it.
-    songs={tracks.length ? { sections: [{ id: 'songs', songs }], footer: <NextPageFooter loading={loadingMore} /> } : undefined}>
+    songs={tracks.length ? { sections: [{ id: 'songs', songs }], footer: <NextPageFooter loading={loadingMore}
+      count={iosFooterCount ? songCountSentence(tracks.length, tracks.reduce((sum, track) => sum + track.durationMs, 0), complete) : null} /> } : undefined}>
     {/* The header counts the songs, as an album's does. */}
     {tracks.length ? null
       : <PageEmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
@@ -514,8 +523,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playlistItem = playlistCollection(data, link);
   return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
     // The tile's summary counts the songs too, so the header is the same before and after they load.
-    details={[tracks.length > 0 ? { text: songCount(tracks, data.durationMs) }
-      : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }) }]}
+    details={[tracks.length > 0 ? { text: songCount(tracks, data.durationMs), role: 'count' }
+      : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }), role: 'count' }]}
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName} info={playlistInfoLabel(data)}
     description={data.description}
     download={control.line} status={failure && <FailureLine message={failure} />}
@@ -528,7 +537,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         : menu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu },
       (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
-    onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }] } : undefined}>
+    onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
+      footer: iosFooterCount && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
       : <PageEmptyState icon="music.note.list" {...emptyPlaylist} />}

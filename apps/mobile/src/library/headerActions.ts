@@ -58,6 +58,26 @@ export function overflowMenu(menu: readonly RowAction[], moved: readonly AlbumNa
 
 const noop = () => undefined;
 
+/**
+ * Where a collection page's actions go on iPhone and iPad (`PageChrome.ios.tsx`): one glass
+ * group in the top bar's trailing corner, the heart, the download, the format and ⋯ in that
+ * order. Reordering and sharing move into ⋯, as on Android; the format keeps its button, which
+ * says what plays. While a playlist's songs are reordered the bar shows `done` alone.
+ */
+export function planNavGroup(nav: readonly (AlbumNavProps | false | null | undefined)[]): { group: AlbumNavProps[]; done?: AlbumNavProps } {
+  const buttons = nav.filter((button): button is AlbumNavProps => Boolean(button));
+  const reorder = buttons.find(button => button.role === 'reorder');
+  if (reorder?.selected) return { group: [], done: reorder };
+  const moved = buttons.filter(button => button.role === 'reorder' || button.role === 'share');
+  const kept = buttons.filter(button => !moved.includes(button));
+  if (!moved.length) return { group: kept };
+  const menu = kept.find(button => button.icon === 'ellipsis');
+  // A ⋯ that is busy (a playlist being deleted) offers nothing until it is done.
+  if (menu && !menu.menu) return { group: kept };
+  if (!menu) return { group: [...kept, { icon: 'ellipsis', label: `More options, ${moved.map(button => button.label).join(', ')}`, menu: overflowMenu([], moved, noop) }] };
+  return { group: kept.map(button => (button === menu ? { ...menu, menu: overflowMenu(menu.menu!, moved, noop) } : button)) };
+}
+
 /** An entry of an anchored menu (`DropdownMenu`'s `MenuEntry`): `divider` starts a group. */
 export type AnchoredEntry = { title: string; icon: string; onPress: () => void; destructive?: boolean; divider?: boolean };
 

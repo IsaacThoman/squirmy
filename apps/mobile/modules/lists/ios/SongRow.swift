@@ -22,6 +22,10 @@ struct SongRowLayout {
   static let minHeight: CGFloat = 56
   /** At accessibility text sizes the row pads its song 8 pt above and below. */
   static let largePadding: CGFloat = 8
+  /** A row whose text wraps at the larger standard sizes pads it a little, so lines don't touch the separators. */
+  static let wrapPadding: CGFloat = 6
+  /** Between the number or cover and the text at accessibility sizes, where a number is as large as a title. */
+  static let largeGap: CGFloat = 16
   /**
    * How far a row pads its number or cover in from its leading edge (`numberedRowLead` and
    * `songRowLead` in `src/library/shared.tsx`), so they line up with the page's gutter.
@@ -55,42 +59,50 @@ struct SongRowLayout {
 
   /**
    * `trailing`: room left after the ⋯ (while the list is editing, between the row's content and
-   * its reorder handle, as SwiftUI's edit mode leaves it).
+   * its reorder handle, as SwiftUI's edit mode leaves it). `editing`: the list is reordering, and
+   * the row shows only its song beside the handle, without its buttons, as Apple's edit mode does.
+   *
+   * Larger text wraps before it truncates: from the extra large size the title and the second
+   * line take two lines each; at the accessibility sizes the text takes the row's whole width, up
+   * to four lines, and the buttons go under it, at its trailing edge (wrap, then stack).
    */
-  init(_ content: SongContent?, width: CGFloat, category: UIContentSizeCategory, scale: CGFloat, trailing trailingRoom: CGFloat = 0) {
+  init(_ content: SongContent?, width: CGFloat, category: UIContentSizeCategory, scale: CGFloat, trailing trailingRoom: CGFloat = 0,
+       editing: Bool = false) {
     let large = category.isAccessibilityCategory
+    let wraps = large || category >= .extraLarge
     let titleFont = Self.titleFont(category)
     let detailFont = Self.detailFont(category)
     lead = Self.lead(content)
     let leadingSize = Self.leadingSize(content, category: category, scale: scale)
-    var trailing = width - trailingRoom - Self.menuWidth
-    menu = CGRect(x: trailing, y: 0, width: Self.menuWidth, height: Self.buttonHeight)
-    trailing -= Self.heartWidth
-    heart = CGRect(x: trailing, y: 0, width: Self.heartWidth, height: Self.buttonHeight)
-    if content?.continueLabel != nil {
-      trailing -= Self.continueWidth
-      continueButton = CGRect(x: trailing, y: 0, width: Self.continueWidth, height: Self.buttonHeight)
-    } else {
-      continueButton = nil
-    }
-    let textX = lead + leadingSize.width + Self.gap
-    let textWidth = max(0, trailing - Self.spacer - textX)
+    let end = width - trailingRoom
+    let textX = lead + leadingSize.width + (large ? Self.largeGap : Self.gap)
+    // The buttons, laid out from the row's end: on the song's line, or (stacked) on a line of their own under it.
+    let buttonsWidth = editing ? 0 : Self.menuWidth + Self.heartWidth + (content?.continueLabel != nil ? Self.continueWidth : 0)
+    let stacked = large && !editing
+    let textEnd = stacked || editing ? end - Self.spacer : end - buttonsWidth - Self.spacer
+    let textWidth = max(0, textEnd - textX)
     // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, on the title's first baseline.
     let badgeSize = content?.explicit == true ? Self.symbolSize(Self.badgeSymbol, points: Self.badgePoints) : nil
     let markSize = content?.mark.map { _ in (size: MarkBitmaps.size(points: Self.markPoints), baseline: MarkBitmaps.baseline(points: Self.markPoints)) }
     let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.size.width + Self.badgeGap } ?? 0)
     let titleRoom = max(0, textWidth - after)
     let titleText = content?.title ?? ""
-    let titleHeight = large ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: 4, scale: scale) : Self.line(titleFont, scale)
-    // The title's own width places what follows it; without either the label takes the room.
-    let titleWidth = after == 0 ? titleRoom : min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
+    let titleLines = large ? 4 : wraps ? 2 : 1
+    let titleHeight = titleLines > 1 ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: titleLines, scale: scale) : Self.line(titleFont, scale)
+    let titleWraps = titleHeight > Self.line(titleFont, scale) + 0.5
+    // The title's own width places what follows it; without either the label takes the room. A
+    // wrapped title takes the room, and the badge and the mark follow its first line's end.
+    let titleWidth = after == 0 || titleWraps ? titleRoom : min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
     let detailText = content?.detail
-    let detailHeight = detailText.map { large ? Self.wrappedHeight($0, font: detailFont, width: textWidth, lines: 3, scale: scale) : Self.line(detailFont, scale) } ?? 0
+    let detailLines = large ? 3 : wraps ? 2 : 1
+    let detailHeight = detailText.map { detailLines > 1 ? Self.wrappedHeight($0, font: detailFont, width: textWidth, lines: detailLines, scale: scale) : Self.line(detailFont, scale) } ?? 0
     let block = titleHeight + (detailText != nil ? Self.lineGap + detailHeight : 0)
     let contentHeight = max(leadingSize.height, block)
-    let songHeight = max(Self.minHeight, contentHeight) + (large ? Self.largePadding * 2 : 0)
-    height = max(Self.minHeight, songHeight)
-    let mid = height / 2
+    let padding = large ? Self.largePadding : wraps && block > Self.minHeight - 12 ? Self.wrapPadding : 0
+    let songHeight = max(Self.minHeight, contentHeight + padding * 2)
+    height = stacked ? songHeight + Self.buttonHeight - Self.largePadding : songHeight
+    // The song's middle: the row's, or with the buttons under it the middle of what is above them.
+    let mid = songHeight / 2
     leading = CGRect(x: lead, y: Self.pixel(mid - leadingSize.height / 2, scale), width: leadingSize.width, height: leadingSize.height)
     let numberWidth = Self.numberWidth(content?.number ?? "", category: category, scale: scale)
     number = CGRect(x: Self.pixel((leadingSize.width - numberWidth) / 2, scale), y: 0, width: numberWidth, height: leadingSize.height)
@@ -98,7 +110,8 @@ struct SongRowLayout {
     title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
     // On the title's first baseline, as SwiftUI's `.firstTextBaseline` puts it.
     let baseline = top + Self.firstBaseline(titleFont, scale)
-    var x = textX + titleWidth
+    var x = titleWraps ? textX + min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale)) : textX + titleWidth
+    if titleWraps { x = min(x, textX + titleRoom) }
     if let badgeSize {
       badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - badgeSize.height + badgeSize.baseline, scale),
                      width: badgeSize.width, height: badgeSize.height)
@@ -115,7 +128,21 @@ struct SongRowLayout {
     detail = detailText.map { _ in
       CGRect(x: textX, y: Self.pixel(top + titleHeight + Self.lineGap, scale), width: textWidth, height: detailHeight)
     }
-    song = CGRect(x: 0, y: 0, width: trailing, height: height)
+    // The buttons: beside the song, centred on it, or stacked under it at the row's end.
+    let buttonsY = stacked ? songHeight - Self.largePadding : Self.pixel(mid - Self.buttonHeight / 2, scale)
+    var trailing = end - Self.menuWidth
+    menu = CGRect(x: trailing, y: buttonsY, width: Self.menuWidth, height: Self.buttonHeight)
+    trailing -= Self.heartWidth
+    heart = CGRect(x: trailing, y: buttonsY, width: Self.heartWidth, height: Self.buttonHeight)
+    if content?.continueLabel != nil {
+      trailing -= Self.continueWidth
+      continueButton = CGRect(x: trailing, y: buttonsY, width: Self.continueWidth, height: Self.buttonHeight)
+    } else {
+      continueButton = nil
+    }
+    // A tap anywhere on the song plays it: beside the buttons, or (stacked) everything above them.
+    song = stacked || editing ? CGRect(x: 0, y: 0, width: end, height: stacked ? songHeight - Self.largePadding : height)
+      : CGRect(x: 0, y: 0, width: trailing, height: height)
     separatorX = textX
   }
 
@@ -137,7 +164,7 @@ struct SongRowLayout {
 
   /** Where the title starts, and the separator under it, without laying the rest of the row out. */
   static func textX(_ content: SongContent?, category: UIContentSizeCategory, scale: CGFloat) -> CGFloat {
-    lead(content) + leadingSize(content, category: category, scale: scale).width + gap
+    lead(content) + leadingSize(content, category: category, scale: scale).width + (category.isAccessibilityCategory ? largeGap : gap)
   }
 
   private static var numberWidths: [String: CGFloat] = [:]
@@ -149,10 +176,6 @@ struct SongRowLayout {
     let width = textWidth(number, font: numberFont(category), scale: scale)
     numberWidths[key] = width
     return width
-  }
-
-  func centred(_ frame: CGRect, scale: CGFloat) -> CGRect {
-    CGRect(x: frame.minX, y: Self.pixel((height - frame.height) / 2, scale), width: frame.width, height: frame.height)
   }
 
   // MARK: Fonts and sizes
@@ -479,8 +502,9 @@ final class SongRowCell: UICollectionViewListCell {
     let song = content?.song
     let unavailable = song?.unavailable == true
     let large = category.isAccessibilityCategory
+    let wraps = large || category >= .extraLarge
     titleLabel.font = SongRowLayout.titleFont(category)
-    titleLabel.numberOfLines = large ? 4 : 1
+    titleLabel.numberOfLines = large ? 4 : wraps ? 2 : 1
     titleLabel.text = song?.title ?? ""
     titleLabel.textColor = unavailable ? colors.fadedTitle : colors.text
     if song?.explicit == true {
@@ -499,7 +523,7 @@ final class SongRowCell: UICollectionViewListCell {
     }
     detailLabel.isHidden = song?.detail == nil
     detailLabel.font = SongRowLayout.detailFont(category)
-    detailLabel.numberOfLines = large ? 3 : 1
+    detailLabel.numberOfLines = large ? 3 : wraps ? 2 : 1
     detailLabel.text = song?.detail
     detailLabel.textColor = unavailable ? colors.fadedCredit : colors.muted
     configureLeading(song, unavailable: unavailable)
@@ -523,7 +547,7 @@ final class SongRowCell: UICollectionViewListCell {
     }
     if let heart = song?.heart {
       heartButton.isHidden = false
-      heartButton.set(symbol: heart.icon, points: 18, color: heart.tone == "danger" ? colors.danger : heart.tone == "accent" ? colors.accent : colors.muted,
+      heartButton.set(symbol: heart.icon, points: 18, color: heart.tone == nil ? colors.muted : colors.heart(heart.tone),
                       scale: scale, size: CGSize(width: SongRowLayout.heartWidth, height: SongRowLayout.buttonHeight))
       heartButton.accessibilityLabel = heart.label
       heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
@@ -615,7 +639,7 @@ final class SongRowCell: UICollectionViewListCell {
 
   private func rowLayout(width: CGFloat) -> SongRowLayout {
     if let cachedLayout, cachedLayout.width == width { return cachedLayout.layout }
-    let layout = SongRowLayout(song, width: width, category: category, scale: displayScale, trailing: editing ? Self.editingRoom : 0)
+    let layout = SongRowLayout(song, width: width, category: category, scale: displayScale, trailing: editing ? Self.editingRoom : 0, editing: editing)
     cachedLayout = (width, layout)
     return layout
   }
@@ -634,8 +658,10 @@ final class SongRowCell: UICollectionViewListCell {
     let layout = rowLayout(width: bounds.width)
     // The reorder handle came or went after the row was measured, and its text wraps differently
     // at the width left: the list measures it again.
-    if editing, category.isAccessibilityCategory, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
-    songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: bounds.height)
+    if editing, category >= .extraLarge, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
+    // While the list is editing the row is its song beside the reorder handle: no heart, ⋯ or Continue.
+    for button in [heartButton, menuButton, continueButton].compactMap({ $0 }) { button.alpha = editing ? 0 : 1; button.isUserInteractionEnabled = !editing }
+    songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: layout.song.height == layout.height ? bounds.height : layout.song.height)
     leading.frame = layout.leading
     leading.coverView?.frame = leading.bounds
     leading.shadeView?.frame = leading.bounds
@@ -651,9 +677,9 @@ final class SongRowCell: UICollectionViewListCell {
     badge?.frame = layout.badge ?? .zero
     markView?.frame = layout.mark ?? .zero
     detailLabel.frame = layout.detail ?? .zero
-    if let frame = layout.continueButton { continueButton?.frame = layout.centred(frame, scale: scale) }
-    heartButton.frame = layout.centred(layout.heart, scale: scale)
-    menuButton.frame = layout.centred(layout.menu, scale: scale)
+    if let frame = layout.continueButton { continueButton?.frame = frame }
+    heartButton.frame = layout.heart
+    menuButton.frame = layout.menu
     // Over the row's last point, as the system list's separator is (a point, not a pixel, since
     // iOS 26), from under the title.
     let start = contentView.frame.minX + layout.separatorX
@@ -687,7 +713,7 @@ final class SongRowCell: UICollectionViewListCell {
   private var measuring = false
 
   override var accessibilityElements: [Any]? {
-    get { [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden } }
+    get { editing ? [songArea] : [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden } }
     set {}
   }
 
@@ -711,6 +737,8 @@ final class SongRowCell: UICollectionViewListCell {
       directionalLayoutMargins.trailing = editing ? Self.editingRoom : 0
       cachedLayout = nil
       setNeedsLayout()
+      // Out of editing, wrapped text has its buttons' room back: the list measures the row again.
+      if !editing, category >= .extraLarge { invalidateIntrinsicContentSize() }
     }
     if state.isReordering != reordering {
       reordering = state.isReordering

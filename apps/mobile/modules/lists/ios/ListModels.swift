@@ -259,6 +259,8 @@ struct ListTheme: Decodable, Equatable {
   var muted = "#FFFFFFBF"
   var quiet = "#FFFFFF94"
   var accent = "#FFFFFF"
+  /** A liked heart: the accent, kept purple where `accent` is a cover's white or black. The accent when left out. */
+  var liked: String?
   var onAccent = "#000000"
   var danger = "#FF8F87"
   var chip = "#FFFFFF29"
@@ -278,6 +280,7 @@ struct ListTheme: Decodable, Equatable {
     muted = try container.decodeIfPresent(String.self, forKey: .muted) ?? fallback.muted
     quiet = try container.decodeIfPresent(String.self, forKey: .quiet) ?? fallback.quiet
     accent = try container.decodeIfPresent(String.self, forKey: .accent) ?? fallback.accent
+    liked = try container.decodeIfPresent(String.self, forKey: .liked)
     onAccent = try container.decodeIfPresent(String.self, forKey: .onAccent) ?? fallback.onAccent
     danger = try container.decodeIfPresent(String.self, forKey: .danger) ?? fallback.danger
     chip = try container.decodeIfPresent(String.self, forKey: .chip) ?? fallback.chip
@@ -290,7 +293,7 @@ struct ListTheme: Decodable, Equatable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case text, muted, quiet, accent, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying
+    case text, muted, quiet, accent, liked, onAccent, danger, chip, surface, fadedTitle, fadedCredit, fadedOpacity, stroke, nowPlaying
   }
 }
 
@@ -300,6 +303,7 @@ struct ListColors {
   let muted: UIColor
   let quiet: UIColor
   let accent: UIColor
+  let liked: UIColor
   let onAccent: UIColor
   let danger: UIColor
   let chip: UIColor
@@ -315,6 +319,7 @@ struct ListColors {
     muted = UIColor(hex: theme.muted)
     quiet = UIColor(hex: theme.quiet)
     accent = UIColor(hex: theme.accent)
+    liked = UIColor(hex: theme.liked ?? theme.accent)
     onAccent = UIColor(hex: theme.onAccent)
     danger = UIColor(hex: theme.danger)
     chip = UIColor(hex: theme.chip)
@@ -338,9 +343,10 @@ struct ListColors {
     tone == "faded" ? fadedCredit : muted
   }
 
+  /** A heart's colour: a liked one (`accent` tone) is `liked`, purple on any backdrop. */
   func heart(_ tone: String?) -> UIColor {
     switch tone {
-    case "accent": return accent
+    case "accent": return liked
     case "danger": return danger
     default: return text
     }

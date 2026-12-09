@@ -34,6 +34,9 @@ extension UIScrollView {
     // Once per window: a scroll view lays out on every frame it scrolls.
     guard let window, objc_getAssociatedObject(self, &Self.followedKey) as? UIWindow !== window else { return }
     objc_setAssociatedObject(self, &Self.followedKey, window, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    // Here as well as on joining a window (`ScrollEdgesAppDelegate`): on iOS 27 a scroll view can
+    // be given its edge effects again after it joins one, by the page it lands in.
+    squirmy_hideEdgeEffects()
     squirmy_takePage()
   }
 

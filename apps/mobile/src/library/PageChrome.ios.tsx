@@ -12,8 +12,10 @@ import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
-import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
-import { AlbumMetadata, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
+import { AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
+import { AlbumMetadata, titleFitsBeside, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
+import { planNavGroup } from './headerActions';
+import { NavDone, NavGroup, navGroupSlot } from './NavGroup';
 import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
@@ -42,7 +44,8 @@ import { useTransitionStarted } from './useSettled';
 const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
 
 const albumNavSize = 44;
-const navActionGap = 10;
+/** Between the cover and the title block beside it. */
+const besideGap = 16;
 /** Space between Similar songs columns. */
 const similarGap = 14;
 /** Rows drawn per batch, and screens' worth kept around the visible part, by long song lists. */
@@ -50,6 +53,7 @@ const listBatch = 14;
 const listWindow = 7;
 const gridEntryKey = (entry: GridEntry<Collection>) => entry.key;
 const noSections: readonly SongPageSection[] = [];
+const noop = () => undefined;
 /** Room between a page's header and its first song (an album's sets its own). */
 const songsGap = 18;
 
@@ -124,12 +128,13 @@ function DetailPageContent({
   const floatingNav = useFloatingNav(6);
   const { contentTop: top } = floatingNav;
   const { width, fontScale } = useWindowDimensions();
-  const navButtons = nav.filter((button): button is AlbumNavProps => Boolean(button));
+  // One glass group in the trailing corner; Done alone while a playlist is reordered.
+  const navPlan = planNavGroup(nav);
   const tablet = Platform.OS === 'ios' && Platform.isPad;
   const [navHeight, setNavHeight] = useState(albumNavSize);
   // The system tabs take the middle of the top row. Move a wide action group below
   // them if its buttons cannot fit entirely on their side.
-  const actionsWidth = navButtons.length * (albumNavSize + navActionGap) - navActionGap;
+  const actionsWidth = navPlan.done ? albumNavSize : navPlan.group.length * navGroupSlot;
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
   const banner = hero && Boolean(item.artwork);
@@ -161,6 +166,9 @@ function DetailPageContent({
     return { transform: [{ translateY: visible > 0 ? visible + 1 : 0 }] };
   });
   const artSize = beside ? Math.min(220, Math.floor((width - gutter * 2) * 0.46)) : Math.min(238, Math.floor(width * 0.60));
+  // A title too long for the column beside the cover goes under it, across the page, the cover
+  // still on the left: eight narrow lines beside it read as a column of fragments.
+  const under = beside && !titleFitsBeside(title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
   const artRadius = item.round ? artSize / 2 : beside ? radii.largeCover : radii.heroCover;
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
@@ -187,7 +195,7 @@ function DetailPageContent({
     originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(width, bannerHeight) : artSize}
     onShown={() => setViewing(shown => shown && { ...shown, hidden: true })} onClose={() => setViewing(null)} />;
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
-  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
+  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside && !under} under={under}
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
@@ -206,7 +214,7 @@ function DetailPageContent({
       {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
       {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
         locations={[0, 1]} style={StyleSheet.absoluteFill} />}
-      {beside ? <View style={styles.besideRow}>{cover}{metadata}</View> : <>{cover}{metadata}</>}
+      {beside ? <><View style={styles.besideRow}>{cover}{!under && metadata}</View>{under && metadata}</> : <>{cover}{metadata}</>}
       {buttons && buttons.length > 0 && <AlbumPlaybackButtons title={title} actions={buttons} />}
       {status}
     </View>
@@ -243,9 +251,8 @@ function DetailPageContent({
     <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
-      {navButtons.length > 0 && <View style={styles.navActions}>
-        {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
-      </View>}
+      {navPlan.done ? <View style={styles.navActions}><NavDone label="Done" onPress={navPlan.done.onPress ?? noop} /></View>
+        : navPlan.group.length > 0 && <View style={styles.navActions}><NavGroup buttons={navPlan.group} /></View>}
     </View>
     {viewer}
   </View>;
@@ -391,14 +398,17 @@ export function DiscHeading({ title }: { title: string }) {
   return <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.discHeader}>{title}</Text>;
 }
 
-/** Under the tracklist, as on a record's back: when it came out, and who put it out. Shown with no songs listed too, as on web. */
-export function AlbumFooter({ album }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'> }) {
+/**
+ * Under the tracklist, as on a record's back: when it came out, how many songs and how long
+ * (`count`, which the header leaves out), and who put it out. Shown with no songs listed too, as on web.
+ */
+export function AlbumFooter({ album, count }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'>; count?: string | null }) {
   const styles = useStyles();
   const { date, label } = albumFooter(album);
-  if (!date && !label) return null;
-  return <View style={styles.albumFooter}>
-    {date && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{date}</Text>}
-    {label && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{label}</Text>}
+  const lines = [date, count, label].filter((line): line is string => Boolean(line));
+  if (!lines.length) return null;
+  return <View style={styles.albumFooter} accessible accessibilityLabel={lines.join(', ')}>
+    {lines.map(line => <Text key={line} maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{line}</Text>)}
   </View>;
 }
 
@@ -498,12 +508,16 @@ export function ReadMoreLink({ onPress }: { onPress: () => void }) {
 }
 
 /**
- * Under a long list's last song: a spinner while its next page loads, in the room left for the
- * mini-player. The footer keeps its height, so the list never lays its songs out again for it.
+ * Under a long list's last song: how many songs and how long (`count`, which the header leaves
+ * out, as an album's footer says it), then a spinner while its next page loads, in the room left
+ * for the mini-player. The footer keeps its height, so the list never lays its songs out again for it.
  */
-export function NextPageFooter({ loading }: { loading: boolean }) {
+export function NextPageFooter({ loading, count }: { loading: boolean; count?: string | null }) {
   const styles = useStyles();
-  return <View>{loading && <ActivityIndicator style={styles.nextPage} />}</View>;
+  return <View>
+    {count ? <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.albumFooterText, styles.listCount]}>{count}</Text> : null}
+    <View>{loading && <ActivityIndicator style={styles.nextPage} />}</View>
+  </View>;
 }
 
 /** Where an album's songs go while it has none to list: rows standing in, or why there are none. */
@@ -538,7 +552,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
     gap: 8, paddingHorizontal: gutter,
   },
   tabletNav: { flexWrap: 'wrap', alignItems: 'flex-start' },
-  navActions: { flexDirection: 'row', gap: navActionGap, marginLeft: 'auto' },
+  navActions: { flexDirection: 'row', marginLeft: 'auto' },
   // The back button, and beside it the Offline badge when the server cannot be reached, as on the tabs' pages.
   navStart: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   fallbackNav: { paddingHorizontal: gutter, alignItems: 'flex-start' },
@@ -550,7 +564,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
   hidden: { opacity: 0 },
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
-  besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
+  besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: besideGap },
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   albumTracks: { marginTop: 22, marginHorizontal: songListInset },
   similarColumns: { paddingHorizontal: songListInset, gap: similarGap },
@@ -572,6 +586,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: gutter },
   albumFooter: { marginHorizontal: gutter, marginTop: 18, gap: 3 },
   albumFooterText: { color: colors.quiet, fontSize: 13 },
+  listCount: { marginHorizontal: gutter, marginTop: 18 },
   section: { marginTop: 28 },
   // The name as large as a tab's title, over the banner's foot or, with no picture, where it would be.
   heroTitle: { color: colors.text, fontSize: 40, lineHeight: 44, letterSpacing: -1.2, fontWeight: '800' },
