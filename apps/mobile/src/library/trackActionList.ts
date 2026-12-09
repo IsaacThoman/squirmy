@@ -13,7 +13,8 @@ export type TrackAction = {
   subtitle?: string;
   icon: string;
   destructive?: boolean;
-  run?: () => void;
+  /** The bound command. Share takes how long its link works, chosen in its submenu (`withShareChoices`). */
+  run?: (expiresIn?: ShareExpiry) => void;
   href?: Href;
   /** A page in the tab on screen when the action runs. */
   page?: { page: Extract<Page, 'album' | 'artist' | 'songs'>; id: string };

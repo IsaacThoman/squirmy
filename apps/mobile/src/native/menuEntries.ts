@@ -108,7 +108,15 @@ export const trackSymbols: Partial<Record<TrackActionId, string>> = {
  */
 export function withShareChoices(actions: readonly TrackAction[]): TrackAction[] {
   return actions.map(action => (action.id === 'share' && !action.children
-    ? { ...action, children: shareExpiryChoices.map(choice => ({ id: 'share' as const, title: sheetChoice(choice), icon: '', expiresIn: choice.expiresIn })) }
+    ? {
+      ...action,
+      // Each choice runs Share's own bound command with its lifetime: a menu that runs what it is
+      // handed (`useRunTrackAction`) has nothing else to run it with.
+      children: shareExpiryChoices.map(choice => ({
+        id: 'share' as const, title: sheetChoice(choice), icon: '', expiresIn: choice.expiresIn,
+        ...action.run ? { run: () => action.run!(choice.expiresIn) } : {},
+      })),
+    }
     : action));
 }
 
