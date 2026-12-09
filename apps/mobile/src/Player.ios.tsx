@@ -675,7 +675,6 @@ function Overlay({ children }: PropsWithChildren) {
   );
 }
 
-/** The mini-player's own content, riding the top of the panel until the player has taken shape. */
 /** The mini-player's shapes as it grows; on its own so that the tab bar minimizing re-renders only this. */
 function Bubbles({ width }: { width: number }) {
   return useBubbleVariants().map(variant => (
@@ -683,6 +682,7 @@ function Bubbles({ width }: { width: number }) {
   ));
 }
 
+/** The mini-player's own content, riding the top of the panel until the player has taken shape. */
 function BubbleContent({ variant, width }: { variant: BubbleVariant; width: number }) {
   const styles = useStyles();
   const { motion } = usePlayerTransition();
