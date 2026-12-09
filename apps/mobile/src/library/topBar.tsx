@@ -76,7 +76,11 @@ export function ScrolledTopBar({ scrollOffset, height, band, backdrop, pageHeigh
 }
 
 /** The bar as a native list's overlay slots: the band, and the title over offsets of its own. */
-export type ListTopBar = { element: ReactElement; reveal: readonly [number, number]; title?: { element: ReactElement; reveal: readonly [number, number] } };
+export type ListTopBar = {
+  element: ReactElement; reveal: readonly [number, number]; title?: { element: ReactElement; reveal: readonly [number, number] };
+  /** The offsets over which the header's large title (`concealedTestID`) fades out as the bar comes in over it. */
+  conceal?: readonly [number, number];
+};
 
 /** The bar for a native list (`ListSlot` overlays, which the list fades in as it scrolls, with no JavaScript). */
 export function listTopBar({ height, band, backdrop, pageHeight, title }: {

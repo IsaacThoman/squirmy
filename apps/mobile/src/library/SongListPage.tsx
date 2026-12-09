@@ -51,7 +51,7 @@ export type SongListPageProps = {
    * The page's top bar, over it; it shows as the page scrolls from the first offset to the second
    * (iOS). `title`, the bar's title, comes in over offsets of its own.
    */
-  edge?: { element: ReactElement; reveal: readonly [number, number]; title?: { element: ReactElement; reveal: readonly [number, number] } };
+  edge?: { element: ReactElement; reveal: readonly [number, number]; title?: { element: ReactElement; reveal: readonly [number, number] }; conceal?: readonly [number, number] };
   /** Space under the last of it, for the mini-player and the tab bar. */
   bottomInset: number;
   /** The rows' inset from each side of the screen, and from the trailing side where it differs. */

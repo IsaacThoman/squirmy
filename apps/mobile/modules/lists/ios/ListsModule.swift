@@ -117,6 +117,10 @@ public final class ListsModule: Module {
       Prop("reveal") { (view: ListSlotView, reveal: [Double]?) in
         view.reveal = reveal
       }
+
+      Prop("conceal") { (view: ListSlotView, conceal: [Double]?) in
+        view.conceal = conceal
+      }
     }
 
     // The browse pages' controls, SwiftUI views placed in an Expo UI `Host` (`BrowseControls.swift`).

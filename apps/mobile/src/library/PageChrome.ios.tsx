@@ -35,6 +35,7 @@ import type { Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
 import { ContentWidth, SpreadSongs, useContentWidth } from './contentWidth';
 import { listTopBar, ScrolledTopBar } from './topBar';
+import { concealedTestID } from '../../modules/lists';
 import { bandReveal, pushedBarHeight, titleReveal } from './topBarLayout';
 import { collectionColumns, heroBannerHeight, heroFocus } from './regularLayout';
 
@@ -232,7 +233,7 @@ function DetailPageContent({
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
-      scrim={backdropColors.top} scrollOffset={scrollOffset} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
+      scrim={backdropColors.top} scrollOffset={scrollOffset} conceal={topBar ? band : undefined} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
     {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}
@@ -269,7 +270,8 @@ function DetailPageContent({
   </>;
   const edge = <ScrollEdge solid={top} fade={scrollEdgeFade} color={onArtwork ? backdropColors.top : undefined} />;
   // In a native list of songs the bar and its title are the list's overlays, which fade in with no JavaScript as it scrolls.
-  const listEdge = topBar ? listTopBar({ height: barHeight, band, backdrop, pageHeight, title: inlineTitle })
+  // An artist's name fades out as the bar comes in over it, so it is never half under the bar (`ListSlotView.conceal`).
+  const listEdge = topBar ? { ...listTopBar({ height: barHeight, band, backdrop, pageHeight, title: inlineTitle }), conceal: banner ? band : undefined }
     : { element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] as const };
   // Over a React Native scroll view: the same bar, from the page's scroll offset on the UI thread.
   const scrolledBar = (named: boolean) => topBar
@@ -361,8 +363,10 @@ const wideBannerFade = { colors: bannerFade.colors, locations: [0, 0.64, 0.86, 1
  * through under the name. Pulled down past the top, the picture grows to fill the gap, its foot
  * staying under the name. `dim`: faded as a blocked artist's tiles are.
  */
-function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset, pictureRef, hidden, onPress }: {
+function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset, conceal, pictureRef, hidden, onPress }: {
   artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; scrim: string; scrollOffset: SharedValue<number>;
+  /** The offsets over which the name fades out as the page's bar comes in over it. */
+  conceal?: readonly [number, number];
   /** The picture's frame, which the artwork viewer grows out of. `hidden` while the viewer shows it; `onPress` opens it. */
   pictureRef: RefObject<HostInstance | null>; hidden: boolean; onPress?: () => void;
 }) {
@@ -373,6 +377,10 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
+  // Over a React Native scroll view; in a native list, which leaves `scrollOffset` alone, the list fades it (`conceal`).
+  const nameStyle = useAnimatedStyle(() => ({
+    opacity: conceal ? interpolate(scrollOffset.value, conceal, [1, 0], Extrapolation.CLAMP) : 1,
+  }));
   return <View testID={pullStretches} collapsable={false} style={{ width, height }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
     <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
@@ -390,7 +398,8 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
         <LinearGradient colors={[`${scrim}99`, `${scrim}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
       </MaskedView>
     </Animated.View>
-    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver]}>{title}</Text>
+    <Animated.Text testID={concealedTestID} accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2}
+      style={[styles.heroTitle, styles.heroTitleOver, nameStyle]}>{title}</Animated.Text>
   </View>;
 }
 
