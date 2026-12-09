@@ -100,6 +100,8 @@ export type DetailProps = {
   backdrop?: Artwork | null;
   /** Lines under the facts, such as the format and the song count. With them the title block sits beside the cover. */
   details?: AlbumMetadataProps['details'];
+  /** An "E" after the title: an album with an explicit song. */
+  explicit?: boolean;
   /**
    * An artist's page: the picture across the whole width, under the status bar and the buttons,
    * with the name large over its foot and the facts under it. With no picture, the name alone,
@@ -121,7 +123,7 @@ export function DetailPage(props: DetailProps) {
 }
 
 function DetailPageContent({
-  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, download, hero,
+  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, explicit, download, hero,
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
@@ -168,7 +170,8 @@ function DetailPageContent({
   const artSize = beside ? Math.min(220, Math.floor((width - gutter * 2) * 0.46)) : Math.min(238, Math.floor(width * 0.60));
   // A title too long for the column beside the cover goes under it, across the page, the cover
   // still on the left: eight narrow lines beside it read as a column of fragments.
-  const under = beside && !titleFitsBeside(title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
+  // The explicit mark takes about two letters' room after the title.
+  const under = beside && !titleFitsBeside(explicit ? `${title} EE` : title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
   const artRadius = item.round ? artSize / 2 : beside ? radii.largeCover : radii.heroCover;
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
@@ -195,7 +198,7 @@ function DetailPageContent({
     originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(width, bannerHeight) : artSize}
     onShown={() => setViewing(shown => shown && { ...shown, hidden: true })} onClose={() => setViewing(null)} />;
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
-  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside && !under} under={under}
+  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside && !under} under={under} explicit={explicit}
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}

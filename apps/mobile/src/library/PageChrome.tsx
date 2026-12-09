@@ -92,6 +92,8 @@ export type DetailProps = {
   };
   backdrop?: Artwork | null;
   details?: AlbumMetadataProps['details'];
+  /** iOS only: an "E" after the title. Android leaves it to the songs' rows. */
+  explicit?: boolean;
   hero?: boolean;
 };
 

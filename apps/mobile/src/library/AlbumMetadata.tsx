@@ -1,4 +1,4 @@
-import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles } from '../theme';
@@ -23,6 +23,8 @@ export type AlbumMetadataProps = {
   /** Left out where the page draws the title itself, such as over an artist's banner. */
   title?: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
   beside?: boolean; under?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
+  /** An "E" after the title, as Apple Music marks a record with an explicit song. */
+  explicit?: boolean;
 };
 
 const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
@@ -34,7 +36,7 @@ const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
  * mid-bounce. Its styles resolve here, inside the page's `ArtworkSurface`, so on a cover's
  * backdrop they all take the artwork palette.
  */
-export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, details }: AlbumMetadataProps) {
+export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, details, explicit }: AlbumMetadataProps) {
   const plain = useStyles();
   const besideStyles = useBesideStyles();
   const styles = beside || under ? { ...plain, ...besideStyles } : plain;
@@ -55,7 +57,10 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   const facts = [info ? { text: info } : null, ...lines.filter(line => line.role === 'fact')].filter((line): line is DetailLine => Boolean(line));
   const rest = lines.filter(line => line.role !== 'fact');
   return <View style={[styles.metadata, under && styles.under]}>
-    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>}
+    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}
+      accessibilityLabel={explicit ? `${title}, Explicit` : undefined}>
+      {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : 28} /></>}
+    </Text>}
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
         onPress={openArtist} hitSlop={8} style={({ pressed }) => [styles.artistPress, pressed && styles.pressed]}>
@@ -76,6 +81,24 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
     {menu.sheet}
   </View>;
 }
+
+/**
+ * The explicit mark inside the title's text, so it follows the last word onto its line: a rounded
+ * square with an "E", the size of the title's capitals, in the secondary colour.
+ */
+function ExplicitMark({ size }: { size: number }) {
+  const styles = useMarkStyles();
+  const scale = Math.min(useWindowDimensions().fontScale, displayFontScale);
+  const side = Math.round(size * 0.68 * scale);
+  return <View style={[styles.mark, { width: side, height: side, borderRadius: Math.round(side / 4.5) }]}>
+    <Text allowFontScaling={false} style={[styles.markText, { fontSize: Math.round(side * 0.72), lineHeight: side }]}>E</Text>
+  </View>;
+}
+
+const useMarkStyles = createThemedStyles(colors => StyleSheet.create({
+  mark: { backgroundColor: colors.muted, alignItems: 'center', justifyContent: 'center' },
+  markText: { color: colors.background, fontWeight: '700', textAlign: 'center' },
+}));
 
 /**
  * Whether a title is too long to sit beside a cover `size` wide on a page `width` wide: its lines
