@@ -20,6 +20,8 @@ Each user picks a streaming quality in **Settings → Playback** (web) or **Sett
 | **High** | Opus at 192 kbps where the device plays Opus (current browsers), otherwise AAC at 256 kbps. A lossy file already at or below that bitrate, in a format the device plays, is sent as it is. |
 | **Data saver** | Opus at 96 kbps where the device plays Opus (current browsers), otherwise MP3 at 192 kbps. |
 
+**Adaptive quality** is on by default on the web and mobile apps. Two playback stalls within 45 seconds lower the quality one step for subsequent streams on that device. Three uninterrupted tracks raise it one step toward your selected quality. Turn it off to keep the quality you picked.
+
 Each client reports which formats it can decode. On iOS and Apple TV, the native engine can play the original Dolby Atmos stream (Dolby Digital Plus, or E-AC-3) when the device supports it and streaming quality is **Original**.
 
 Under **Settings → Playback → Dolby Atmos**, **Off** (the default) prefers stereo over multichannel formats for automatic playback. Choose **Automatic** to prefer a Dolby Atmos copy when the device can decode it natively. You can still select Dolby Atmos on any album from its format picker. This preference belongs to your account and can also be set from the web app. It applies when the server chooses a stream. The iOS and Apple TV apps can still play copies already stored on the device.
@@ -48,7 +50,7 @@ Now Playing names the format the device playing receives in a small pill: the co
 
 ### The transcode cache
 
-Completed conversions are kept in `<data>/transcodes/`, so the second play of a track starts at once and seeks like the original. If everyone leaves a stream early, the server gives readers up to 10 seconds to reconnect before stopping the conversion. Cache fills, downloads and conversions already at least halfway through the track keep running after a disconnect. The cache is capped by **Admin → Server settings → Transcoding → Transcode cache** (default 10 GB). Once an hour, the least recently used conversions beyond the cap are deleted, except those played in the last half hour. The folder is safe to delete at any time and refills as people listen.
+Completed conversions are kept in `<data>/transcodes/`, so the second play of a track starts at once and seeks like the original. If everyone leaves a stream early, the server gives readers up to 10 seconds to reconnect before stopping the conversion. Cache fills, downloads and conversions already at least halfway through the track keep running after a disconnect. The cache is capped by **Admin → Server settings → Transcoding → Transcode cache** (default 10 GiB). Once an hour, the least recently used conversions beyond the cap are deleted, except those played in the last half hour. The folder is safe to delete at any time and refills as people listen.
 
 ## Loudness normalization
 
@@ -91,13 +93,13 @@ Squirmy records app plays with less than five seconds of listening as early skip
 
 Home's **Most played** counts the past 90 days of plays that reached half the song or four minutes, whichever came first; so do mixes, **Your top artists** (30 days) and **Rediscover**, and Subsonic's `frequent` album list (all time). Scrobbles use the same listening threshold. Subsonic's `recent` list counts every play but early skips. **Jump back in** follows where playback was started from, as the Library's **Recently played** does, not each play.
 
-Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 (server time) for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from Deezer, and ListenBrainz with a token (see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes go by genres and listening alone and **Because you listened to** is not shown.
+Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 UTC for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from Deezer, and ListenBrainz with a token (see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes use genres, listening and the sound of analysed files and **Because you listened to** is not shown.
 
 ## The queue
 
 The queue works as in other streaming apps. After the song playing come two lists: **Next in queue**, the songs you added yourself, then **Next from:** the list you are playing from (an album, a playlist, Liked Songs…), then the **Autoplay** suggestions.
 
-- **Playing a song from a list** (an album, a playlist, an artist's top songs, search results, liked songs) plays that song, then whatever is in **Next in queue**, then the rest of the list. Starting something new keeps **Next in queue**: what you queued always plays first. **Previous** goes back through the list's songs before the one playing, and **Repeat** comes round to the first song after the last. Previous never goes back past the start of the list into what played before it: on the first song it starts the song again.
+- **Playing a song from a list** (an album, a playlist, an artist's top songs, search results, liked songs) plays that song, then whatever is in **Next in queue**, then the rest of the list. Starting something new keeps **Next in queue**: what you queued always plays first. **Previous** restarts the current song after three seconds of playback. Press it near the beginning to go back through the list, and **Repeat** comes round to the first song after the last. Previous never goes back past the start of the list into what played before it: on the first song it starts the song again.
 - **Add to queue** puts a song at the end of **Next in queue**, and **Play next** at its front. Either way it plays before the rest of the list. Once a song you queued has played it is gone: **Repeat** doesn't play it again, and **Previous** goes back to the list's songs. **Clear** empties **Next in queue** only.
 - **Shuffle** shuffles what is still to come of the list, including songs before the one you started from. Turning it off goes back to the list's order after the song that is playing. **Next in queue** keeps its order.
 - **Clicking a song further down** jumps there: songs of the list above it are skipped, and Previous goes back through them. The songs in **Next in queue** stay there.
