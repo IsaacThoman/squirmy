@@ -1,10 +1,12 @@
 import { LinearGradient } from 'expo-linear-gradient';
+import { useIsFocused } from 'expo-router';
 import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
 import { useMemo } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
 import Player from '../../Player';
+import { usePlayerShown } from '../../player/visibility';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
 import { useCrossFade, useEasedBackground } from '../easedColor';
@@ -50,12 +52,16 @@ const fadeThrough = {
  */
 export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
-  return <View style={[styles.root, { backgroundColor: colors.surface }]}>
-    <Tabs
-      tabBar={props => <ChromeScheme><BottomChrome {...props} tabs={tabs} /></ChromeScheme>}
-      screenOptions={{ headerShown: false, ...fadeThrough }}>
-      {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
-    </Tabs>
+  const focused = useIsFocused();
+  const playerShown = usePlayerShown();
+  return <View style={[styles.root, { backgroundColor: colors.surface }]} aria-hidden={!focused}>
+    <View style={styles.root} aria-hidden={playerShown}>
+      <Tabs
+        tabBar={props => <ChromeScheme><BottomChrome {...props} tabs={tabs} /></ChromeScheme>}
+        screenOptions={{ headerShown: false, ...fadeThrough }}>
+        {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
+      </Tabs>
+    </View>
     {/*
       Now Playing covers the tabs from here rather than from the root layout (as on iOS), so the
       sheets the root stack presents (the device picker, a song's menu) show over it.

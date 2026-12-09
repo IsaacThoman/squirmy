@@ -15,9 +15,10 @@ import {
   Button, ConnectedButtonGroup, Dialog, elevation, Fab, gutter, haptics, IconButton, listPressDelay, motion, shape, state, Text, useM3Colors, useM3Scheme, withAlpha,
 } from '../material';
 import { useAddedBy, useCurrentTrackId, usePlaybackActions, usePlaybackModes, useSessionQueue } from '../playback';
+import { announce } from '../inlineFeedback';
 import { Cover, Icon } from '../ui';
 import {
-  movableParts, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
+  movableParts, moveQueueRow, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
   type QueuePageItem,
 } from './queueLayout';
 import { queuePartEntries, type QueuePart } from './queueList';
@@ -90,7 +91,7 @@ type QueueHandlers = {
   play: (part: QueuePart, entryId: string, track: TrackSummary) => void;
   menu: (trackId: string, albumId: string | null) => void;
   lift: (entryId: string) => void;
-  drop: (entryId: string, part: string, from: number, to: number) => void;
+  drop: (entryId: string, part: QueuePart, from: number, to: number) => void;
   move: (entryId: string, part: QueuePart, to: number) => void;
   remove: (entryId: string, title: string) => void;
   promote: (entryId: string, part: QueuePart) => void;
@@ -275,6 +276,12 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     if (settleTimer.current) clearTimeout(settleTimer.current);
   }, []);
 
+  const move = useCallback((id: string, part: QueuePart, to: number) => {
+    const entries = queuePartEntries(latest.current.queue, part);
+    const message = moveQueueRow(entries, id, to, actions.moveInQueue, entry => store.get(entry.trackId, entry.albumId)?.title);
+    if (message) announce(message);
+  }, [actions, store]);
+
   const handlers = useMemo<QueueHandlers>(() => ({
     play: (part, entryId, track) => {
       if (part === 'history') actions.playNow(track);
@@ -288,19 +295,15 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     },
     drop: (entryId, part, from, to) => {
       latest.current.autoScroll.setActive(false);
-      const entries = queuePartEntries(latest.current.queue, part as QueuePart);
+      const entries = queuePartEntries(latest.current.queue, part);
       if (to !== from && entries[from]?.id === entryId) {
-        actions.moveInQueue(entryId, to);
+        move(entryId, part, to);
         settleLater();
       } else {
         reset();
       }
     },
-    move: (entryId, part, to) => {
-      const entries = queuePartEntries(latest.current.queue, part);
-      if (to < 0 || to >= entries.length) return;
-      actions.moveInQueue(entryId, to);
-    },
+    move,
     remove: (entryId, title) => {
       actions.removeWithUndo(entryId, title || undefined);
       settleLater();
@@ -313,7 +316,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       actions.promote(entry, store.get(entry.trackId, entry.albumId), joinsQueue(lists[part]));
     },
     swiping: settleLater,
-  }), [actions, reset, settleLater, store]);
+  }), [actions, move, reset, settleLater, store]);
 
   const scrollHome = useCallback((animated: boolean) => {
     listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });

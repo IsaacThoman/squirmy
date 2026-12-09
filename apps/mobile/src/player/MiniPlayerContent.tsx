@@ -17,6 +17,8 @@ import { floatingMiniPlayer, state } from '../material/tokens';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
+import { libraryToggle } from '../material/playbackAccessibility';
+import { useTalkBackFocus } from '../material/useTalkBackFocus';
 import { usePlayerShown } from './visibility';
 import { skipActions, SwipeTitles, useSkipNeighbours, type SkipSwipe } from './SwipeTitles';
 import { PlayPauseButton } from './PlayPauseButton';
@@ -45,6 +47,7 @@ export type MiniPlayerContentProps = Appearance & {
  * `compact` and `native` are iOS's.
  */
 export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, titles = true, swipe }: MiniPlayerContentProps) {
+  const openButton = useTalkBackFocus(!usePlayerShown() && !preview, false);
   const palette = useColors();
   const colors = useM3Colors();
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
@@ -76,7 +79,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
       importantForAccessibility={preview ? 'no-hide-descendants' : 'auto'}
       style={styles.flex}>
       <Animated.View style={[styles.container, visibility]}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
+        <Pressable ref={openButton} accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
           {...skipActions(swipe, onOpen, previous !== null, next !== null)} onPress={onOpen}
           android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
           style={styles.info}>
@@ -94,7 +97,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
             heart read as an empty box, and this phone needs no saying). Now Playing always shows it. */}
         {(remote || detached) && <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
           color={colors.primary} />}
-        {track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+        {track && <IconButton icon={heart.icon} {...libraryToggle(heart, track.title)}
           onPress={preview ? undefined : () => {
             (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
             toggleLiked();
