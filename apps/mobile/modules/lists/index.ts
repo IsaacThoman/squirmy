@@ -85,7 +85,7 @@ export type ListSong = {
   state?: 'playing' | 'paused' | 'loading';
   /** It can't play here: gray, its number or cover faded. */
   unavailable?: boolean;
-  heart?: { icon: string; label: string; selected: boolean; tone?: 'accent' | 'danger' };
+  heart?: ListHeart;
   /** "Continue from here", left of the heart: what VoiceOver reads for it. */
   continueLabel?: string;
   /** What VoiceOver reads for the row, which plays the song. */

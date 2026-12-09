@@ -17,6 +17,9 @@ const base = {
     // A purple white text reads on (3.6:1, enough for a button's bold label), and 5.9:1 on black
     // as a link or a switch: the pale lavender with dark text read as a disabled button.
     accent: phone ? '#8B74F2' : '#CBC1FF',
+    // A liked heart: the accent, and still the accent over a cover's backdrop, where the accent
+    // itself turns white or black (`docs/ios-design.md`, the accent rule).
+    liked: phone ? '#8B74F2' : '#CBC1FF',
     danger: '#FF8F87',
     onAccent: phone ? '#FFFFFF' : '#19142B',
     stroke: '#FFFFFF22',
@@ -46,6 +49,7 @@ const base = {
     muted: '#625A70',
     quiet: '#6C627A',
     accent: '#5B439E',
+    liked: '#5B439E',
     danger: '#C42B2B',
     onAccent: '#FFFFFF',
     stroke: '#30213B26',
@@ -88,14 +92,14 @@ export type Palettes = Record<PaletteKey, Palette>;
 const contrast = {
   dark: {
     muted: '#D2CCDC', quiet: '#C3BCCE', stroke: '#FFFFFF52', sliderTrack: '#A39DAD', overlay: '#FFFFFF1F', chip: '#FFFFFF3D',
-    grabber: '#FFFFFFA6', accent: '#A291FF', selection: '#A291FF33', nowPlaying: '#D9D1FF', fadedTitle: '#FFFFFFB3', fadedCredit: '#FFFFFFA3',
+    grabber: '#FFFFFFA6', accent: '#A291FF', liked: '#A291FF', selection: '#A291FF33', nowPlaying: '#D9D1FF', fadedTitle: '#FFFFFFB3', fadedCredit: '#FFFFFFA3',
   },
   light: {
     muted: '#433C4F', quiet: '#4A4256', stroke: '#30213B4D', sliderTrack: '#5F5869', overlay: '#30213B1A', chip: '#30213B2E',
-    grabber: '#30213BA6', accent: '#46308A', selection: '#46308A26', nowPlaying: '#46308A', fadedTitle: '#000000A3', fadedCredit: '#00000099',
+    grabber: '#30213BA6', accent: '#46308A', liked: '#46308A', selection: '#46308A26', nowPlaying: '#46308A', fadedTitle: '#000000A3', fadedCredit: '#00000099',
   },
-  darkArtwork: { muted: '#FFFFFFE0', quiet: '#FFFFFFC2', stroke: '#FFFFFF4D', sliderTrack: '#FFFFFF80', chip: '#FFFFFF47', fadedTitle: '#FFFFFFB8', fadedCredit: '#FFFFFFB0' },
-  lightArtwork: { muted: '#000000D1', quiet: '#000000B3', stroke: '#00000038', sliderTrack: '#00000070', chip: '#00000033', fadedTitle: '#000000A8', fadedCredit: '#000000A3' },
+  darkArtwork: { liked: '#A291FF', muted: '#FFFFFFE0', quiet: '#FFFFFFC2', stroke: '#FFFFFF4D', sliderTrack: '#FFFFFF80', chip: '#FFFFFF47', fadedTitle: '#FFFFFFB8', fadedCredit: '#FFFFFFB0' },
+  lightArtwork: { liked: '#46308A', muted: '#000000D1', quiet: '#000000B3', stroke: '#00000038', sliderTrack: '#00000070', chip: '#00000033', fadedTitle: '#000000A8', fadedCredit: '#000000A3' },
 } satisfies Record<PaletteKey, Partial<Palette>>;
 
 /**

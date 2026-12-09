@@ -24,6 +24,8 @@ struct MenuEntry: Decodable {
   let inline: Bool?
   /** With `inline`: its entries in a row across the menu, as a `ControlGroup` draws them. */
   let row: Bool?
+  /** With `row`: symbols alone, four across (a song's Save, Download, Add to Playlist and Share). The compact group draws four that way already. */
+  let compact: Bool?
 }
 
 final class ActionMenuProps: UIBaseViewProps {

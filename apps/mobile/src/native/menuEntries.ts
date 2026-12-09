@@ -15,6 +15,8 @@ export type MenuEntry = {
   children?: readonly MenuEntry[];
   inline?: boolean;
   row?: boolean;
+  /** With `row`: the row's symbols alone, up to four across (UIKit's small elements), each read by its title. */
+  compact?: boolean;
 };
 
 /** The entries as the native menu reads them. Only what it draws, so equal menus give equal strings. */
@@ -22,7 +24,7 @@ export function menuEntriesJson(entries: readonly MenuEntry[]): string {
   return JSON.stringify(entries.map(plain));
 }
 
-function plain({ id, title, icon, destructive, checked, children, inline, row }: MenuEntry): MenuEntry {
+function plain({ id, title, icon, destructive, checked, children, inline, row, compact }: MenuEntry): MenuEntry {
   return {
     id, title,
     ...icon ? { icon } : {},
@@ -30,6 +32,7 @@ function plain({ id, title, icon, destructive, checked, children, inline, row }:
     ...checked ? { checked } : {},
     ...inline ? { inline } : {},
     ...row ? { row } : {},
+    ...compact ? { compact } : {},
     ...children ? { children: children.map(plain) } : {},
   };
 }
@@ -100,7 +103,42 @@ export const trackSymbols: Partial<Record<TrackActionId, string>> = {
  * choice, without a symbol each.
  */
 export function trackMenuEntries(actions: readonly TrackAction[]): MenuEntry[] {
-  return menuSections(actions.map(trackEntry), entry => trackGroups[entry.action]).map(plain);
+  // Share goes with what keeps the song, not in a section of its own: one divider less, so the
+  // menu fits. Only here; the player's menus (`playerMenu.ts`) keep `trackGroups` as they are.
+  return menuSections(blockSubmenu(actions.map(trackEntry)), entry => (entry.action === 'share' ? 'library' : trackGroups[entry.action]))
+    .map(compactLibrary).map(plain);
+}
+
+/**
+ * What keeps a song (Save, Download, Add to Playlist, Share) as a row of symbols under the row of
+ * what plays, as Apple's menus put a few common actions: a song's menu then fits on an iPhone
+ * without scrolling, which a list of every entry did not. A submenu among them (Rating) or a failure keeps the list.
+ */
+function compactLibrary(section: MenuEntry): MenuEntry {
+  const items = section.children;
+  // A failure says what went wrong in words ("Couldn’t save to library. Try again"), which a symbol alone would hide.
+  if (section.id !== 'section:library' || !items || items.length < 3 || items.length > 4
+    || !items.every(item => item.icon && !item.children && item.icon !== 'exclamationmark.circle')) return section;
+  return { ...section, row: true, compact: true };
+}
+
+const blockActions = new Set<TrackActionId>(['blockTrack', 'blockArtist', 'unblockTrack', 'unblockArtist']);
+
+/**
+ * Blocking the song and blocking its artist as one Block submenu, in red, so a song's menu fits
+ * on an iPhone without scrolling (a playlist's song has Remove from Playlist there too).
+ */
+type TrackEntry = MenuEntry & { action: TrackActionId };
+
+function blockSubmenu(entries: readonly TrackEntry[]): TrackEntry[] {
+  const blocks = entries.filter(entry => blockActions.has(entry.action));
+  if (blocks.length < 2) return [...entries];
+  const blocking = blocks.some(entry => entry.action === 'blockTrack' || entry.action === 'blockArtist');
+  const menu: TrackEntry = {
+    action: blocks[0]!.action, id: 'section:block', title: blocking ? 'Block' : 'Unblock', icon: blocking ? 'nosign' : 'checkmark.circle',
+    destructive: true, children: blocks.map(plain),
+  };
+  return entries.flatMap((entry): TrackEntry[] => (entry === blocks[0] ? [menu] : blocks.includes(entry) ? [] : [entry]));
 }
 
 function trackEntry(action: TrackAction): MenuEntry & { action: TrackActionId } {

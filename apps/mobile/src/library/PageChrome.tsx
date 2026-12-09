@@ -92,6 +92,8 @@ export type DetailProps = {
   };
   backdrop?: Artwork | null;
   details?: AlbumMetadataProps['details'];
+  /** iOS only: an "E" after the title. Android leaves it to the songs' rows. */
+  explicit?: boolean;
   hero?: boolean;
 };
 
@@ -585,6 +587,8 @@ type CollectionGridProps = {
   sections: readonly GridSection<Collection>[];
   header?: ReactNode;
   footer?: ReactNode;
+  /** Nothing has loaded yet. iOS stands tiles in; Android's `footer` says it. */
+  loading?: boolean;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;
@@ -662,8 +666,16 @@ export function ReadMoreLink({ onPress }: { onPress: () => void }) {
   </Pressable>;
 }
 
-/** Under a long list's last song: Material's loading indicator while its next page loads, in room kept for it. */
-export function NextPageFooter({ loading }: { loading: boolean }) {
+/** iOS keeps a pull on an artist's picture from closing the page; Android's pages close otherwise. */
+export function ArtistPullStretches() {
+  return null;
+}
+
+/**
+ * Under a long list's last song: Material's loading indicator while its next page loads, in room kept for it.
+ * `count`: iOS says the list's length under it; Android's header says it.
+ */
+export function NextPageFooter({ loading }: { loading: boolean; count?: string | null }) {
   return <View style={styles.nextPage}>{loading && <LoadingIndicator size={40} accessibilityLabel="Loading more songs" />}</View>;
 }
 

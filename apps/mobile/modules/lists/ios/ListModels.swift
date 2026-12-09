@@ -124,6 +124,8 @@ struct MenuEntry: Decodable {
   let inline: Bool?
   /** With `inline`: its entries in a row across the menu (`preferredElementSize = .medium`). */
   let row: Bool?
+  /** With `row`: symbols alone, up to four across (`preferredElementSize = .small`), each read by its title. */
+  let compact: Bool?
   /** What VoiceOver reads for a submenu, when its title is not enough. */
   let label: String?
 }
