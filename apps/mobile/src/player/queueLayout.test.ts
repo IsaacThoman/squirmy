@@ -1,7 +1,7 @@
 import type { QueueEntry } from '@squirmy/contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, type QueuePageInput,
+  moveQueueRow, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, type QueuePageInput,
 } from './queueLayout';
 
 const entry = (id: string) => ({ id, trackId: `t-${id}`, albumId: null, state: 'ready' }) as unknown as QueueEntry;
@@ -100,5 +100,27 @@ describe('queueEdgeScroll', () => {
     expect(queueEdgeScroll(100, 100, 400)).toBe(-14);
     expect(queueEdgeScroll(132, 100, 400)).toBe(-7);
     expect(queueEdgeScroll(500, 100, 400)).toBe(14);
+  });
+});
+
+describe('moveQueueRow', () => {
+  const entries = [entry('a'), entry('b'), entry('c')];
+  const title = () => 'Thin Walls';
+
+  it('announces the one-based position within the moved song’s section', () => {
+    const dispatch = vi.fn(() => 'command-id');
+    expect(moveQueueRow(entries, 'b', 0, dispatch, title)).toBe('Thin Walls moved to position 1 of 3');
+    expect(dispatch).toHaveBeenCalledWith('b', 0);
+    expect(moveQueueRow(entries, 'b', 2, dispatch, title)).toBe('Thin Walls moved to position 3 of 3');
+  });
+
+  it('stays silent for stale rows, boundaries, unchanged positions and refused edits', () => {
+    const dispatch = vi.fn(() => null);
+    for (const [id, to] of [['gone', 0], ['a', -1], ['c', 3], ['b', 1]] as const) {
+      expect(moveQueueRow(entries, id, to, dispatch, title)).toBeNull();
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(moveQueueRow(entries, 'b', 0, dispatch, title)).toBeNull();
+    expect(dispatch).toHaveBeenCalledOnce();
   });
 });

@@ -53,7 +53,7 @@ export function SleepTimerSheet({ onClose }: { onClose: () => void }) {
   const lengths = sleep.choices.filter(choice => choice.request.kind === 'time');
   const ends = sleep.choices.filter(choice => choice.request.kind !== 'time');
   const rows = [lengths.slice(0, Math.ceil(lengths.length / 2)), lengths.slice(Math.ceil(lengths.length / 2))];
-  return <BottomSheet sheetRef={sheet} onDismiss={onClose}>
+  return <BottomSheet title="Sleep timer" sheetRef={sheet} onDismiss={onClose}>
     <View style={styles.header}>
       <Text variant="headlineSmallEmphasized" accessibilityRole="header">Sleep timer</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} accessibilityLabel={sleep.spoken ?? undefined}>
@@ -111,7 +111,7 @@ export function PlaybackSpeedSheet({ onClose }: { onClose: () => void }) {
   };
   // Every speed the slider ends on is a preset too, so 0.5× is not a special case.
   const presets = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
-  return <BottomSheet sheetRef={sheet} onDismiss={onClose}>
+  return <BottomSheet title="Playback speed" sheetRef={sheet} onDismiss={onClose}>
     <View style={styles.header}>
       <Text variant="headlineSmallEmphasized" accessibilityRole="header">Playback speed</Text>
     </View>

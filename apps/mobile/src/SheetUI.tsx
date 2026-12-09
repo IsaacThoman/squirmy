@@ -1,7 +1,10 @@
+import { useIsFocused } from 'expo-router';
 import { useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
+import { volumePercent } from './material/playbackAccessibility';
+import { useTalkBackFocus } from './material/useTalkBackFocus';
 import { BrandMark } from './BrandMark';
 import { displayFontScale } from './fontScale';
 import {
@@ -115,9 +118,10 @@ function DragHandle() {
  * closes by its handle, its scrim and back.
  */
 export function SheetFormHeader({ title, onBack }: SheetFrameProps) {
+  const heading = useTalkBackFocus(useIsFocused());
   return <View style={[styles.header, onBack ? styles.headerWithBack : null]}>
     {onBack ? <IconButton icon="arrow.left" accessibilityLabel="Back" onPress={onBack} /> : null}
-    <Text variant="headlineSmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.flex}>{title}</Text>
+    <Text ref={heading} variant="headlineSmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.flex}>{title}</Text>
   </View>;
 }
 
@@ -242,7 +246,7 @@ export function SheetSlider({ label, value, onChange }: SheetSliderProps) {
       <Text variant="labelLarge" color={colors.onSurfaceVariant}>{label}</Text>
       <View style={styles.sliderRow}>
         <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-        <Slider style={styles.flex} value={value} accessibilityLabel={label} onValueChange={onChange} colors={volume} />
+        <Slider style={styles.flex} value={value} valueDescription={volumePercent(value)} accessibilityLabel={label} onValueChange={onChange} colors={volume} />
         <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
       </View>
     </View>

@@ -29,6 +29,19 @@ export type QueuePageInput = {
 
 const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', manual: 'm:', upNext: 'q:', autoplay: 'a:' };
 
+/** Dispatch one move within its section. Only an accepted edit has a new position to announce. */
+export function moveQueueRow(
+  entries: readonly QueueEntry[], id: string, to: number,
+  dispatch: (id: string, to: number) => string | null | undefined,
+  titleOf: (entry: QueueEntry) => string | undefined,
+): string | null {
+  const entry = entries.find(candidate => candidate.id === id);
+  const target = entries[to];
+  if (!entry || !target || target.id === id) return null;
+  if (!dispatch(id, to)) return null;
+  return `${titleOf(entry) ?? 'Song'} moved to position ${to + 1} of ${entries.length}`;
+}
+
 /** Parts whose rows move: reorder within their list, swipe away, Play next. */
 export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
 

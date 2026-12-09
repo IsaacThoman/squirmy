@@ -85,7 +85,7 @@ describe('halfDetent', () => {
   it('rests the sheet at the first row ending past half the screen, the next row fading under the gesture bar', () => {
     // 900 tall: half is 450. 48 handle + 160 song and quick row = 208; rows of 56 end at 64, 120, ...
     const rowEnds = [64, 120, 176, 232, 288, 344];
-    expect(halfDetent({ screen: 900, above: 208, rowEnds, bottomInset: 24 })).toEqual({ partialHeight: 208 + 232 + 48, bottomFade: 48 });
+    expect(halfDetent({ screen: 900, above: 208, rowEnds, bottomInset: 24 })).toEqual({ partialHeight: 208 + 232 + 48, bottomFade: 48, lastRowEnd: 232 });
   });
 
   it('takes the rows in any order, and gives none when no row ends past half the screen', () => {

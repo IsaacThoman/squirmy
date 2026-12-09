@@ -53,7 +53,7 @@ export function MenuSheet({ title, message, entries, onClose }: { title: string;
     else finish(entry);
   };
   const { quick, rest } = splitQuick(entries);
-  return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
+  return <BottomSheet title={title} sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.header}>
       <Text variant="titleMediumEmphasized" numberOfLines={2} accessibilityRole="header">{title}</Text>
       {message ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{message}</Text> : null}

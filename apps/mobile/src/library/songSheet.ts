@@ -133,8 +133,8 @@ export const detentPeek = 24;
  */
 export function halfDetent({ screen, above, rowEnds, bottomInset }: {
   screen: number; above: number; rowEnds: readonly number[]; bottomInset: number;
-}): { partialHeight: number; bottomFade: number } | null {
+}): { partialHeight: number; bottomFade: number; lastRowEnd: number } | null {
   const bottomFade = bottomInset + detentPeek;
   const end = [...rowEnds].sort((a, b) => a - b).find(rowEnd => above + rowEnd + bottomFade >= screen / 2);
-  return end === undefined ? null : { partialHeight: above + end + bottomFade, bottomFade };
+  return end === undefined ? null : { partialHeight: above + end + bottomFade, bottomFade, lastRowEnd: end };
 }
