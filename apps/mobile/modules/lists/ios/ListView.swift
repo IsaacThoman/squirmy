@@ -263,6 +263,17 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
+  /**
+   * The list is on screen: false while its page is faded out or Now Playing is collapsed, where
+   * the list stays in the window, unseen. The song playing hosts its glass only once it is shown.
+   */
+  var onScreen = true {
+    didSet {
+      guard onScreen != oldValue else { return }
+      for case let cell as NowPlayingCell in collectionView.visibleCells { cell.listOnScreen = onScreen }
+    }
+  }
+
   var nowPlayingArtworkShown = true {
     didSet {
       guard nowPlayingArtworkShown != oldValue else { return }
@@ -290,7 +301,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     addSubview(collectionView)
     addSubview(overlay)
     overlay.clipsToBounds = true
-    category = traitCollection.preferredContentSizeCategory
+    category = steppedCategory
     configureDataSource()
   }
 
@@ -316,9 +327,25 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     fitHeight()
   }
 
+  /**
+   * Steps above the reader's text size the rows are drawn at: the queue in an iPad's side pane is
+   * read from further away, as the player's own type is set larger there (`textStep`, from JS).
+   */
+  var textStep = 0 {
+    didSet { if textStep != oldValue { applyCategory() } }
+  }
+
+  private var steppedCategory: UIContentSizeCategory {
+    ListMetrics.stepped(traitCollection.preferredContentSizeCategory, by: textStep)
+  }
+
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    let next = traitCollection.preferredContentSizeCategory
+    applyCategory()
+  }
+
+  private func applyCategory() {
+    let next = steppedCategory
     guard next != category else { return }
     category = next
     heights.removeAll()
@@ -345,6 +372,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       cell.delegate = self
       cell.configure(id: id, content: self.store?.items[id], colors: self.colors, category: self.category)
       cell.artworkHidden = !self.nowPlayingArtworkShown
+      cell.listOnScreen = self.onScreen
     }
     let songRow = UICollectionView.CellRegistration<SongRowCell, String> { [weak self] cell, _, id in
       guard let self else { return }
@@ -1218,12 +1246,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     } else if let now = cell as? NowPlayingCell {
       if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
       now.artworkHidden = !nowPlayingArtworkShown
+      now.listOnScreen = onScreen
+      now.waitForGlass()
     }
   }
 
   func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     // UIKit can keep the old song's cell in the window until it needs it again.
     (cell as? SongRowCell)?.setCovered(true)
+    (cell as? NowPlayingCell)?.stopWaitingForGlass()
   }
 
   func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,

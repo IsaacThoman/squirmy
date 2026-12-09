@@ -29,7 +29,7 @@ export function ActionMenu({ trigger, entries, onSelect, anchor, tapOnly, modifi
   modifiers?: ModifierConfig[];
   children?: ReactNode;
 }) {
-  const json = menuEntriesJson(entries);
+  const json = useMemo(() => menuEntriesJson(entries), [entries]);
   // The latest handler, without a new native prop on each render.
   const select = useRef(onSelect);
   select.current = onSelect;

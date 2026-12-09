@@ -54,6 +54,14 @@ describe('PlaybackStatusStore', () => {
     expect(store.current()).toBeNull();
   });
 
+  it('marks an aside, which the iPhone keeps out of the artist line, and only that', () => {
+    const store = new PlaybackStatusStore();
+    store.report({ message: 'Only downloaded or cached songs play offline.' }, { lasting: true, aside: true });
+    expect(store.current()).toMatchObject({ lasting: true, aside: true });
+    store.report({ message: 'Added to queue' });
+    expect(store.current()).not.toHaveProperty('aside');
+  });
+
   it('shows an event over a lasting status, then the lasting one again', () => {
     const store = new PlaybackStatusStore();
     store.report({ message: 'Only downloaded or cached songs play offline.' }, { lasting: true });

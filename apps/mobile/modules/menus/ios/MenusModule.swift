@@ -65,6 +65,10 @@ public final class MenusModule: Module {
 struct MenuEntry: Decodable {
   let id: String
   let title: String
+  /** A quieter line under the title, as a setting's value ("1×", "15 min"). */
+  let subtitle: String?
+  /** What VoiceOver reads instead of the title and subtitle. */
+  let label: String?
   let icon: String?
   let destructive: Bool?
   let checked: Bool?
@@ -164,7 +168,7 @@ struct MenuEntries: View {
     let entries = self.entries ?? json.flatMap { try? JSONDecoder().decode([MenuEntry].self, from: Data($0.utf8)) } ?? []
     ForEach(entries, id: \.id) { entry in
       if let children = entry.children, entry.inline == true {
-        if entry.row == true, rowGroups {
+        if entry.row == true, rowGroups, !largeText {
           row(children)
         } else if entry.title.isEmpty {
           Section { MenuEntries(entries: children, select: select) }
@@ -181,16 +185,25 @@ struct MenuEntries: View {
     }
   }
 
-  @Environment(\.dynamicTypeSize) private var typeSize
-
   /**
-   * Whether a section can draw as a row of buttons: the compact control group exists on iOS only,
-   * so the TV lists them. At the accessibility text sizes every entry is a row with its name, as
-   * symbols alone say nothing there and the menu scrolls anyway.
+   * At the accessibility text sizes a row of buttons is a section of full-width labelled rows, as
+   * UIKit's menus draw their small and medium elements there: the symbols alone are no larger, and
+   * their names would not fit across. The menu scrolls when they are more than the screen holds.
+   * Read from the app's setting rather than the environment, which a menu's button may cap (Now
+   * Playing's ⋯ is held at the default size, as the system's circular buttons are).
    */
+  private var largeText: Bool {
+    #if os(iOS)
+    return UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+    #else
+    return false
+    #endif
+  }
+
+  /** Whether a section can draw as a row of buttons: the compact control group exists on iOS only, so the TV lists them. */
   private var rowGroups: Bool {
     #if os(iOS)
-    if #available(iOS 16.4, *) { return !typeSize.isAccessibilitySize }
+    if #available(iOS 16.4, *) { return true }
     #endif
     return false
   }
@@ -208,21 +221,33 @@ struct MenuEntries: View {
   @ViewBuilder
   private func checked(_ entry: MenuEntry) -> some View {
     let on = Binding(get: { true }, set: { _ in select(entry.id) })
-    if let icon = entry.icon {
-      Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
-    } else {
-      Toggle(entry.title, isOn: on)
+    Group {
+      if let icon = entry.icon {
+        Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
+      } else {
+        Toggle(entry.title, isOn: on)
+      }
     }
+    .spokenLabel(entry.label)
   }
 
-  // As Expo UI's `Menu` and `Button` draw a labelled entry.
+  // As Expo UI's `Menu` and `Button` draw a labelled entry: a title, a subtitle under it, and a symbol.
   @ViewBuilder
   private func submenu(_ entry: MenuEntry, _ children: [MenuEntry]) -> some View {
     if #available(iOS 14.0, tvOS 17.0, *) {
-      if let icon = entry.icon {
-        SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }
+      if let subtitle = entry.subtitle {
+        SwiftUI.Menu {
+          MenuEntries(entries: children, select: select)
+        } label: {
+          Text(entry.title)
+          Text(subtitle)
+          if let icon = entry.icon { Image(systemName: icon) }
+        }
+        .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
+      } else if let icon = entry.icon {
+        SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }.spokenLabel(entry.label)
       } else {
-        SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }
+        SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }.spokenLabel(entry.label)
       }
     }
   }
@@ -230,10 +255,25 @@ struct MenuEntries: View {
   @ViewBuilder
   private func button(_ entry: MenuEntry) -> some View {
     let role: SwiftUI.ButtonRole? = entry.destructive == true ? .destructive : nil
-    if let icon = entry.icon {
-      SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }
+    if let subtitle = entry.subtitle {
+      SwiftUI.Button(role: role) { select(entry.id) } label: {
+        Text(entry.title)
+        Text(subtitle)
+        if let icon = entry.icon { Image(systemName: icon) }
+      }
+      .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
+    } else if let icon = entry.icon {
+      SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }.spokenLabel(entry.label)
     } else {
-      SwiftUI.Button(entry.title, role: role) { select(entry.id) }
+      SwiftUI.Button(entry.title, role: role) { select(entry.id) }.spokenLabel(entry.label)
     }
+  }
+}
+
+private extension View {
+  /** What VoiceOver reads for an entry, when it says more than the title (`MenuEntry.label`); the title otherwise. */
+  @ViewBuilder
+  func spokenLabel(_ label: String?) -> some View {
+    if let label { accessibilityLabel(label) } else { self }
   }
 }
