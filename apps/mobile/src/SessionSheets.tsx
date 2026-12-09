@@ -1,5 +1,5 @@
 import { plural, type SessionMoveResult } from '@squirmy/client-core';
-import { PLAYLIST_NAME_MAX_LENGTH, type DeviceInfo, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
+import { type DeviceInfo, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -12,7 +12,6 @@ import { useCanPlay, useViewer } from './downloads/DownloadsProvider';
 import { unavailableReason } from './downloads/model';
 import { awaitsTrackList } from './data/albums';
 import { useAlbum, useAllPlaylists, useTrackSonic, useTrackVersions } from './data/queries';
-import { usePageLinks } from './library/links';
 import { matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
@@ -48,18 +47,17 @@ function Sheet({ title, children }: { title: string; children?: ReactNode }) {
   return <SheetFrame title={label(title)} onClose={() => closeSheet(router)}>{children}</SheetFrame>;
 }
 
-export function DeviceSheet() {
-  const colors = useColors();
-  const { track, devices, output, volume, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, jam, canJam } = usePlaybackState();
-  const router = useRouter();
-  const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
+/**
+ * Moving this device out of the session or back (Play Separately, Rejoin): which move waits on
+ * the server, and what the last one that failed said. Detaching and rejoining are undone by one
+ * press, so neither asks first. The sheet changes to say where the phone now plays, which is
+ * the confirmation; a refusal is told in the sheet.
+ */
+export function useDeviceMoves(detached: boolean) {
   const [moving, setMoving] = useState<'detach' | 'attach' | 'bring' | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   // The sheet turns to the other way of playing: what failed in the last one is no longer on screen.
   useEffect(() => setFailure(null), [detached]);
-  const separate = allDevices.filter(device => device.detached && device.id !== thisDeviceId);
-  // Detaching and rejoining are undone by one press, so neither asks first. The sheet changes to
-  // say where the phone now plays, which is the confirmation; a refusal is told here.
   const move = (run: () => Promise<SessionMoveResult>, kind: 'detach' | 'attach' | 'bring') => {
     if (moving) return;
     void Haptics.selectionAsync();
@@ -73,6 +71,16 @@ export function DeviceSheet() {
       announce(message);
     });
   };
+  return { moving, failure, move };
+}
+
+export function DeviceSheet() {
+  const colors = useColors();
+  const { track, devices, output, volume, session, queue, actions, detached, canDetach, allDevices, thisDeviceId, jam, canJam } = usePlaybackState();
+  const router = useRouter();
+  const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
+  const { moving, failure, move } = useDeviceMoves(detached);
+  const separate = allDevices.filter(device => device.detached && device.id !== thisDeviceId);
 
   if (detached) {
     return (
@@ -145,7 +153,7 @@ export function DeviceSheet() {
  * (on Android 14 and later, the system's output switcher). Only while this phone plays; another
  * device's sound is its own business.
  */
-function RouteRow() {
+export function RouteRow({ bare = false }: { bare?: boolean }) {
   const route = useAudioRoute();
   if (OutputSwitcher?.isAvailable()) {
     return <SheetRows>
@@ -154,15 +162,15 @@ function RouteRow() {
     </SheetRows>;
   }
   if (!NowPlaying) return null;
-  return <SheetRows>
-    <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : undefined}
-      hint={`Choose where this ${deviceNoun()}’s sound plays`}
-      onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />
-  </SheetRows>;
+  const row = <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : undefined}
+    hint={`Choose where this ${deviceNoun()}’s sound plays`}
+    onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />;
+  // `bare`: a row of the section listing the devices (iOS), not a section of its own.
+  return bare ? row : <SheetRows>{row}</SheetRows>;
 }
 
 /** Devices playing their own queue: not transfer targets, listed so "why didn't the kitchen change?" has an answer. */
-function SeparateDevices({ devices }: { devices: readonly DeviceInfo[] }) {
+export function SeparateDevices({ devices }: { devices: readonly DeviceInfo[] }) {
   if (!devices.length) return null;
   const rows = devices.map(device => <SeparateDevice key={device.id} device={device} />);
   if (ios) return <SheetRows title="Playing Separately">{rows}</SheetRows>;
@@ -440,9 +448,10 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
   const many = owned.length > fittingPlaylists;
   return (
     <Sheet title="Add to playlist">
+      {/* iOS leads with the playlists, as Apple Music's sheet does: the song is the one its menu was opened on. An album says how many songs it adds. */}
       {album ? <TrackSummary track={undefined} collection={{ title: album.title, artwork: album.artwork }}
         subtitle={songs ? `${album.artistCredit} · ${songs.length} ${songs.length === 1 ? 'song' : 'songs'}` : album.artistCredit} />
-        : <TrackSummary track={track} />}
+        : !ios && <TrackSummary track={track} />}
       {failed && <SheetNote error>{failed}</SheetNote>}
       {/* An album whose songs the server is still looking up has nothing to add yet. */}
       {album && !songs && <SheetNote>Looking up the album’s songs…</SheetNote>}
@@ -455,73 +464,6 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       {many && <SheetScroll height={playlistListHeight}>{rows(owned.filter(playlist => matches(query, playlist.name)))}</SheetScroll>}
       {ios && <SheetAction title={chosen.length > 1 ? `Add to ${chosen.length} Playlists` : 'Add'} confirms
         disabled={!chosen.length || !songs?.length || adding !== null} onPress={() => void addChosen()} />}
-    </Sheet>
-  );
-}
-
-/** Names a new playlist (adding the songs of `trackId` or, without one, of `albumId`, when given) or renames one. */
-export function NamePlaylistSheet({ mode, id, name, trackId, albumId }: {
-  mode: 'create' | 'rename'; id?: string; name?: string; trackId?: string; albumId?: string;
-}) {
-  const router = useRouter();
-  const link = usePageLinks();
-  const { songs } = useSongsToAdd(trackId, albumId);
-  // Songs were chosen to start the playlist with, whether or not they have loaded yet.
-  const withSongs = Boolean(trackId || albumId);
-  const playlists = usePlaylistActions();
-  // A new playlist is named after the song by default, and a song's title can be longer than a name may be.
-  const [value, setValue] = useState((name ?? '').slice(0, PLAYLIST_NAME_MAX_LENGTH));
-  const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const open = useOpenRef();
-  // Made, but the songs not added to it: trying again adds them to this one rather than making another.
-  const created = useRef<PlaylistSummary | null>(null);
-  // An album's songs are waited for; a song not found here makes the playlist empty, as before.
-  const waiting = !trackId && Boolean(albumId) && songs === undefined;
-  const ready = Boolean(value.trim()) && (mode === 'create' || value.trim() !== name) && !saving && !waiting;
-  // The sheet closes once the server has the name (and the songs), so a refusal leaves the text
-  // here to try again, and says so here.
-  const save = () => {
-    if (!ready) return;
-    void Haptics.selectionAsync();
-    setSaving(true);
-    setFailed(null);
-    const fail = (message: string) => () => {
-      if (!open.current) return;
-      setSaving(false);
-      setFailed(message);
-      announce(message);
-    };
-    if (mode === 'rename' && id) {
-      playlists.rename(id, value.trim()).then(() => {
-        if (open.current) closeSheet(router);
-      }, fail('Couldn’t rename the playlist. Try again.'));
-      return;
-    }
-    const made = created.current ? Promise.resolve(created.current) : playlists.create(value.trim()).then(playlist => {
-      created.current = playlist;
-      return playlist;
-    });
-    made.then(playlist => {
-      const added = songs?.length ? playlists.add(playlist, songs) : Promise.resolve();
-      added.then(() => {
-        if (!open.current) return;
-        closeSheet(router);
-        // Made from the Library, the new playlist opens, ready for songs; made while adding songs, the person stays where they were.
-        if (!withSongs) router.navigate(link('playlist', playlist.id));
-      }, fail(`Made “${playlist.name}”, but couldn’t add ${songs?.length === 1 ? 'the song' : 'the songs'}. Try again.`));
-    }, fail('Couldn’t create the playlist. Try again.'));
-  };
-  return (
-    <Sheet title={mode === 'rename' ? 'Rename playlist' : 'New playlist'}>
-      <SheetField label="Playlist name" value={value} onChange={setValue} onSubmit={save} autoFocus maxLength={PLAYLIST_NAME_MAX_LENGTH} />
-      {failed && <SheetNote error>{failed}</SheetNote>}
-      <SheetAction title={label(mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create')} disabled={!ready} confirms onPress={save} />
-      {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
-      {mode === 'create' && !withSongs && <SheetRows>
-        <SheetRow title="New Mix" hint="Songs picked for you, refreshed on a schedule" icon="waveform"
-          onPress={() => router.replace('/custom-mix')} />
-      </SheetRows>}
     </Sheet>
   );
 }

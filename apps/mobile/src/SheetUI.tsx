@@ -46,6 +46,8 @@ export type SheetFieldProps = {
   label: string; value: string; onChange: (value: string) => void; onSubmit: () => void; autoFocus?: boolean;
   /** The longest text the server takes; typing stops there. */
   maxLength?: number;
+  /** iOS: a link, with the URL keyboard and no capitals or corrections. */
+  url?: boolean;
 };
 /**
  * `confirms`: the action completes what the sheet is for (Save, Create). iOS shows it as the ✓
@@ -57,8 +59,11 @@ export type SheetActionProps = { title: string; disabled?: boolean; confirms?: b
 /** A heading over label and value pairs, such as a song's file and how it plays. */
 export type SheetFactsProps = { title: string; rows: readonly { label: string; value: string }[] };
 export type SheetScrollProps = { height: number; children: ReactNode };
-/** `title`: a heading over the rows, as `SheetFacts` has, for rows that are a section of the sheet. */
-export type SheetRowsProps = { title?: string; children: ReactNode };
+/**
+ * `title`: a heading over the rows, as `SheetFacts` has, for rows that are a section of the
+ * sheet. `footer` (iOS): one sentence under them, as a list section's footer.
+ */
+export type SheetRowsProps = { title?: string; footer?: string; children: ReactNode };
 export type SheetPickerRowProps<T extends string | number> = {
   label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void;
 };

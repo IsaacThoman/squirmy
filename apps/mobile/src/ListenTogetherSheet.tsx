@@ -32,10 +32,30 @@ export function ListenTogetherSheet() {
   // Opened from the device picker on Android, it took that sheet's place; back returns to it.
   const { from } = useLocalSearchParams<{ from?: string }>();
   const back = Platform.OS === 'android' && from === 'devices' ? () => router.replace('/devices') : undefined;
-  const { jam, canJam, detached, actions } = usePlaybackState();
+  const { jam, canJam, detached } = usePlaybackState();
+  const { busy, failure, run } = useJamRun();
+  const close = () => closeSheet(router);
+  return (
+    <SheetFrame title={label(jam ? 'Listening together' : 'Listen together')} onClose={close} onBack={back}>
+      {!canJam
+        ? <SheetNote>This server can’t listen together yet.</SheetNote>
+        : jam
+          ? <RunningJam jam={jam} busy={busy} run={run} onDone={close} />
+          : <StartJam detached={detached} busy={busy} run={run} />}
+      {failure && <SheetNote error>{failure}</SheetNote>}
+    </SheetFrame>
+  );
+}
+
+/**
+ * Asks the server to start, join, change or leave a listening session: which request waits on
+ * it (`busy`, its key), and why the last one was refused (`failure`). `then` runs once it is done.
+ */
+export function useJamRun() {
+  const { actions } = usePlaybackState();
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const run = async (key: string, request: JamRequest, then?: () => void) => {
+  const run: Run = async (key, request, then) => {
     if (busy) return;
     void Haptics.selectionAsync();
     setBusy(key);
@@ -50,20 +70,10 @@ export function ListenTogetherSheet() {
     }
     then?.();
   };
-  const close = () => closeSheet(router);
-  return (
-    <SheetFrame title={label(jam ? 'Listening together' : 'Listen together')} onClose={close} onBack={back}>
-      {!canJam
-        ? <SheetNote>This server can’t listen together yet.</SheetNote>
-        : jam
-          ? <RunningJam jam={jam} busy={busy} run={run} onDone={close} />
-          : <StartJam detached={detached} busy={busy} run={run} />}
-      {failure && <SheetNote error>{failure}</SheetNote>}
-    </SheetFrame>
-  );
+  return { busy, failure, run };
 }
 
-type Run = (key: string, request: JamRequest, then?: () => void) => Promise<void>;
+export type Run = (key: string, request: JamRequest, then?: () => void) => Promise<void>;
 
 function StartJam({ detached, busy, run }: { detached: boolean; busy: string | null; run: Run }) {
   const [link, setLink] = useState('');
@@ -77,14 +87,14 @@ function StartJam({ detached, busy, run }: { detached: boolean; busy: string | n
     <SheetNote>{ios ? 'People on this server hear what you play, in step, on their own devices.'
       : 'Invite people on this server to hear what you play, each on their own device, in step. You choose what plays.'}</SheetNote>
     <SheetAction title={busy === 'start' ? 'Starting…' : label('Start listening together')} disabled={busy !== null} onPress={() => void run('start', { action: 'start' })} />
-    <SheetField label={ios ? 'Invite Link' : 'Paste an invite link to join'} value={link} onChange={setLink} onSubmit={join} />
+    <SheetField label={ios ? 'Invite Link' : 'Paste an invite link to join'} value={link} onChange={setLink} onSubmit={join} url />
     {link.trim() !== '' && <SheetRows>
       <SheetRow title="Join" icon="person.2.fill" busy={busy === 'join'} onPress={join} />
     </SheetRows>}
   </>;
 }
 
-function RunningJam({ jam, busy, run, onDone }: { jam: JamInfo; busy: string | null; run: Run; onDone: () => void }) {
+export function RunningJam({ jam, busy, run, onDone }: { jam: JamInfo; busy: string | null; run: Run; onDone: () => void }) {
   const hosting = jam.role === 'host';
   const serverUrl = useServerUrl();
   const host = jam.members.find(member => member.userId === jam.hostUserId);
