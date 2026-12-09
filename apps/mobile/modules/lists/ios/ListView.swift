@@ -55,10 +55,17 @@ final class ListCollectionView: UICollectionView {
     updateEdgeEffect()
   }
 
-  func updateEdgeEffect() {
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // The scroll-view hook can hide the system effects again on the first layout in a window.
+    if softEdge { updateEdgeEffect() }
+  }
+
+  private func updateEdgeEffect() {
     guard #available(iOS 26.0, *), window != nil else { return }
-    topEdgeEffect.isHidden = !softEdge
-    if softEdge { topEdgeEffect.style = .soft }
+    let effect = topEdgeEffect
+    if softEdge, effect.style != .soft { effect.style = .soft }
+    if effect.isHidden == softEdge { effect.isHidden = !softEdge }
   }
 
   /**
@@ -135,7 +142,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private var rangesOffset: CGFloat = -.greatestFiniteMagnitude
   /** Covers loading ahead of the scroll, by row id. */
   private var prefetches: [String: SDWebImageCombinedOperation] = [:]
-  /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by section. */
+  /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by header id. */
   private let overlay = EdgeOverlayView()
   private var overlayHeaders: [String: UICollectionReusableView] = [:]
   /** Where each rail was scrolled to, by its row id, while its cell shows another (`RailCell`). */
@@ -494,6 +501,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     // Heights of rows that left are forgotten; headings keep theirs.
     let headers = Set(next.sections.compactMap(\.header))
     heights = heights.filter { items[$0.key] != nil || headers.contains($0.key) }
+    for (header, view) in overlayHeaders where !headers.contains(header) {
+      view.removeFromSuperview()
+      overlayHeaders.removeValue(forKey: header)
+    }
     // Rows added or taken away above the view (a song finishes and joins the history) leave
     // the view where it was relative to `home`, as the page kept its place on the song playing.
     let homeBefore = isListMode ? nil : layout.homeY
@@ -773,9 +784,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
             let header = spec.header else { continue }
       if pinned.alpha > 0.5 { edge = max(edge, pinned.frame.maxY - offset) }
       shown.insert(header)
-      let view = overlayHeaders[header] ?? {
-        let view: UICollectionReusableView
-        if spec.headerKind == "toggles" {
+      let view: UICollectionReusableView
+      let wantsToggles = spec.headerKind == "toggles"
+      if let existing = overlayHeaders[header], (existing is TogglesView) == wantsToggles {
+        view = existing
+      } else {
+        overlayHeaders[header]?.removeFromSuperview()
+        if wantsToggles {
           let toggles = TogglesView()
           toggles.delegate = self
           toggles.configure(id: header, content: store?.items[header], colors: colors)
@@ -788,15 +803,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         }
         overlayHeaders[header] = view
         overlay.addSubview(view)
-        return view
-      }()
+      }
       view.frame = pinned.frame.offsetBy(dx: 0, dy: -offset)
       view.alpha = pinned.alpha
       view.layer.zPosition = CGFloat(pinned.zIndex)
+      if view.isHidden { view.isHidden = false }
     }
-    for (header, view) in overlayHeaders where !shown.contains(header) {
-      view.removeFromSuperview()
-      overlayHeaders.removeValue(forKey: header)
+    for (header, view) in overlayHeaders where !shown.contains(header) && !view.isHidden {
+      // Keep the glass host ready when the toggles cross the pin boundary again.
+      view.isHidden = true
     }
     updateSoftMask(edge: edge)
   }

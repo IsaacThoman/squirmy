@@ -25,6 +25,7 @@ Pod::Spec.new do |s|
   s.test_spec 'Tests' do |tests|
     tests.platform = :ios, '16.4'
     tests.source_files = 'Tests/*.swift'
+    tests.dependency 'SquirmyScrollEdges'
     tests.libraries = 'c++'
   end
   s.pod_target_xcconfig = {

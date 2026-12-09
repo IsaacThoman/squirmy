@@ -872,6 +872,18 @@ final class TogglesView: UICollectionReusableView {
   private var row: ToggleRow?
   private var pressed: String?
 
+  override var isHidden: Bool {
+    didSet {
+      guard isHidden != oldValue else { return }
+      if isHidden {
+        visibilityObservation = nil
+        if #available(iOS 26.0, *) { press(nil) }
+      } else {
+        setNeedsLayout()
+      }
+    }
+  }
+
   func configure(id: String, content: ItemContent?, colors: ListColors) {
     itemId = id
     self.content = content
@@ -952,7 +964,11 @@ final class TogglesView: UICollectionReusableView {
   /** Wait for the ancestor hiding the row to become visible. A closed queue can stay mounted indefinitely. */
   @available(iOS 26.0, *)
   private func hostWhenSettled(frame: CGRect) {
-    guard host == nil, let row, window != nil, bounds.width > 0 else { return }
+    if let host {
+      updateHostParent(host)
+      return
+    }
+    guard let row, window != nil, bounds.width > 0 else { return }
     visibilityObservation = nil
     var ancestor: UIView? = self
     while let view = ancestor {
@@ -970,7 +986,7 @@ final class TogglesView: UICollectionReusableView {
       }
       ancestor = view.superview
     }
-    // Kept for as long as the row: released, its view would go on drawing but never update.
+    guard let parent = hostingParent else { return }
     let controller = UIHostingController(rootView: GlassToggles(row: row, pressed: pressed))
     controller.view.backgroundColor = .clear
     controller.view.isUserInteractionEnabled = false
@@ -978,8 +994,8 @@ final class TogglesView: UICollectionReusableView {
     controller.safeAreaRegions = []
     controller.view.alpha = 0
     controller.view.frame = frame
-    insertSubview(controller.view, at: 0)
     host = controller
+    attachHost(controller, to: parent)
     // The glass fades in under the symbols, which then hand over to the host's own.
     let symbols = self.symbols
     self.symbols = []
@@ -999,7 +1015,45 @@ final class TogglesView: UICollectionReusableView {
     super.didMoveToWindow()
     visibilityObservation = nil
     if window == nil, #available(iOS 26.0, *) { press(nil) }
+    if let host { updateHostParent(host) }
     setNeedsLayout()
+  }
+
+  isolated deinit {
+    if let host { Self.detachHost(host) }
+  }
+
+  private var hostingParent: UIViewController? {
+    guard window != nil else { return nil }
+    var responder = next
+    while let current = responder {
+      if let controller = current as? UIViewController { return controller }
+      responder = current.next
+    }
+    return nil
+  }
+
+  private func updateHostParent(_ controller: UIViewController) {
+    if let parent = hostingParent {
+      attachHost(controller, to: parent)
+    } else {
+      Self.detachHost(controller)
+    }
+  }
+
+  private func attachHost(_ controller: UIViewController, to parent: UIViewController) {
+    guard controller.parent !== parent else { return }
+    Self.detachHost(controller)
+    parent.addChild(controller)
+    insertSubview(controller.view, at: 0)
+    controller.didMove(toParent: parent)
+  }
+
+  private static func detachHost(_ controller: UIViewController) {
+    guard controller.parent != nil else { return }
+    controller.willMove(toParent: nil)
+    controller.viewIfLoaded?.removeFromSuperview()
+    controller.removeFromParent()
   }
 
   @available(iOS 26.0, *)

@@ -70,10 +70,12 @@ final class CellReuseTests: XCTestCase {
   @available(iOS 26.0, *)
   func testHiddenTogglesWakeOnAncestorVisibilityAndReleaseOnRemoval() throws {
     let window = UIWindow(frame: frame)
+    let parent = UIViewController()
+    window.rootViewController = parent
     window.isHidden = false
     defer { window.isHidden = true }
     let pane = UIView(frame: frame)
-    window.addSubview(pane)
+    parent.view.addSubview(pane)
     pane.isHidden = true
     pane.alpha = 0
     let item = ItemContent(kind: "toggles", toggles: [ToggleSpec(id: "repeat", symbol: "repeat", label: "Repeat", active: false)])
@@ -108,7 +110,17 @@ final class CellReuseTests: XCTestCase {
     pane.layoutIfNeeded()
     let glass = try XCTUnwrap(host())
     XCTAssertTrue(glass.view.superview === reused)
+    XCTAssertTrue(glass.parent === parent)
     XCTAssertNil(glass.rootView.pressed)
+
+    reused.removeFromSuperview()
+    XCTAssertNil(glass.parent)
+    XCTAssertNil(glass.view.superview)
+    XCTAssertTrue(parent.children.isEmpty)
+    pane.addSubview(reused)
+    XCTAssertTrue(glass.parent === parent)
+    XCTAssertTrue(glass.view.superview === reused)
+    XCTAssertTrue(host() === glass)
   }
 
   func testReusedQueueRowCancelsRemoveSpring() throws {
