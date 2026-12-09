@@ -8,7 +8,8 @@ import type { ComponentProps } from 'react';
 import { View } from 'react-native';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { rowMenuEntries, type MenuEntry } from '../native/menuEntries';
-import { useColors } from '../theme';
+import { prominentTint } from '../SheetStack';
+import { useAppearance, useColors } from '../theme';
 import type { AlbumNavProps } from './AlbumButtons';
 
 /*
@@ -101,11 +102,14 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
 export function NavDone({ label, onPress }: { label: string; onPress: () => void }) {
   const colors = useColors();
   const glass = isLiquidGlassAvailable();
+  // The app's purple even over a cover, whose palette makes the accent black or white: the liked
+  // heart's, or in dark mode the deeper one white reads on (`prominentTint`).
+  const fill = prominentTint({ ...colors, accent: colors.liked }, useAppearance() === 'dark');
   return <Host ignoreSafeArea="container" style={{ width: 44, height: 44 }}>
     <Button onPress={onPress} modifiers={[
-      ...glass ? [buttonStyle('glassProminent'), buttonBorderShape('circle')] : [buttonStyle('plain'), background(colors.accent), clipShape('circle')],
-      tint(colors.accent), dynamicTypeSize({ max: 'large' }), accessibilityLabel(label)]}>
-      <Image systemName="checkmark" size={18} color={colors.onAccent}
+      ...glass ? [buttonStyle('glassProminent'), buttonBorderShape('circle')] : [buttonStyle('plain'), background(fill), clipShape('circle')],
+      tint(fill), dynamicTypeSize({ max: 'large' }), accessibilityLabel(label)]}>
+      <Image systemName="checkmark" size={18} color="#FFFFFF"
         modifiers={[frame(glass ? { width: 30, height: 30 } : { width: 44, height: 44 }), hitShape, accessibilityHidden(true)]} />
     </Button>
   </Host>;

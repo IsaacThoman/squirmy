@@ -55,7 +55,8 @@ enum ListMenus {
       let image = entry.icon.flatMap { UIImage(systemName: $0) }
       if let children = entry.children {
         let menu = UIMenu(title: entry.inline == true ? "" : entry.title, image: image,
-                          options: entry.inline == true ? .displayInline : [], children: elements(children, select: select))
+                          options: entry.inline == true ? .displayInline : entry.destructive == true ? .destructive : [],
+                          children: elements(children, select: select))
         if #available(iOS 15.0, *), let subtitle = entry.subtitle { menu.subtitle = subtitle }
         if let label = entry.label { menu.accessibilityLabel = label }
         if #available(iOS 16.0, *), entry.row == true { menu.preferredElementSize = .medium }

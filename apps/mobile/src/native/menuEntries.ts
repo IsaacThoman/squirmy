@@ -80,7 +80,8 @@ const trackGroups: Record<TrackActionId, MenuGroup> = {
   continue: 'play', play: 'play', resume: 'play', next: 'play', last: 'play',
   like: 'library', unlike: 'library', rating: 'library', rate: 'library', download: 'library', retryDownload: 'library',
   removeDownload: 'library', playlist: 'library', want: 'library', unwant: 'library',
-  share: 'share',
+  // A song's Share goes with what keeps it, not in a section of its own: one divider less, so the menu fits.
+  share: 'library',
   album: 'goTo', artist: 'goTo', similarSongs: 'goTo', credits: 'goTo', info: 'goTo',
   unblockTrack: 'destructive', unblockArtist: 'destructive', blockTrack: 'destructive', blockArtist: 'destructive', remove: 'destructive',
 };
@@ -100,7 +101,26 @@ const trackSymbols: Partial<Record<TrackActionId, string>> = {
  * choice, without a symbol each.
  */
 export function trackMenuEntries(actions: readonly TrackAction[]): MenuEntry[] {
-  return menuSections(actions.map(trackEntry), entry => trackGroups[entry.action]).map(plain);
+  return menuSections(blockSubmenu(actions.map(trackEntry)), entry => trackGroups[entry.action]).map(plain);
+}
+
+const blockActions = new Set<TrackActionId>(['blockTrack', 'blockArtist', 'unblockTrack', 'unblockArtist']);
+
+/**
+ * Blocking the song and blocking its artist as one Block submenu, in red, so a song's menu fits
+ * on an iPhone without scrolling (a playlist's song has Remove from Playlist there too).
+ */
+type TrackEntry = MenuEntry & { action: TrackActionId };
+
+function blockSubmenu(entries: readonly TrackEntry[]): TrackEntry[] {
+  const blocks = entries.filter(entry => blockActions.has(entry.action));
+  if (blocks.length < 2) return [...entries];
+  const blocking = blocks.some(entry => entry.action === 'blockTrack' || entry.action === 'blockArtist');
+  const menu: TrackEntry = {
+    action: blocks[0]!.action, id: 'section:block', title: blocking ? 'Block' : 'Unblock', icon: blocking ? 'nosign' : 'checkmark.circle',
+    destructive: true, children: blocks.map(plain),
+  };
+  return entries.flatMap((entry): TrackEntry[] => (entry === blocks[0] ? [menu] : blocks.includes(entry) ? [] : [entry]));
 }
 
 function trackEntry(action: TrackAction): MenuEntry & { action: TrackActionId } {
