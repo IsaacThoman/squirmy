@@ -27,11 +27,18 @@ public final class MenusModule: Module {
      * The app's tint, on every window: what UIKit draws in it without a colour of its own takes
      * the accent rather than system blue (an alert's and a confirmation's buttons, a text field's
      * cursor and selection, the share sheet's). `#RRGGBB`; JavaScript sets it again as the
-     * appearance or Increase Contrast changes the accent.
+     * appearance or Increase Contrast changes the accent. A window made later takes it as it
+     * appears: React Native shows each alert in a window of its own (`RCTAlertController`).
      */
     Function("setWindowTint") { (hex: String) in
       guard let color = Self.color(hex) else { return }
       DispatchQueue.main.async {
+        Self.tint = color
+        if Self.tintObserver == nil {
+          Self.tintObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { note in
+            (note.object as? UIWindow)?.tintColor = Self.tint
+          }
+        }
         for scene in UIApplication.shared.connectedScenes {
           guard let scene = scene as? UIWindowScene else { continue }
           for window in scene.windows { window.tintColor = color }
@@ -39,6 +46,10 @@ public final class MenusModule: Module {
       }
     }
   }
+
+  /** The tint `setWindowTint` last set, for windows that appear after it. */
+  nonisolated(unsafe) private static var tint: UIColor?
+  nonisolated(unsafe) private static var tintObserver: NSObjectProtocol?
 
   private static func color(_ hex: String) -> UIColor? {
     let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
