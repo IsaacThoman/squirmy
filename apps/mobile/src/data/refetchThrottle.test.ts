@@ -1,5 +1,9 @@
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { planChanges } from '@squirmy/client-core';
+import { queryKeys } from '@squirmy/contracts';
+import { hashKey, QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { forgetScreen, isShownQuery, ownQuery, showScreen } from '../screenVisibility';
+import { applyChanges } from './changes';
 import { ChangeRefetch } from './refetchThrottle';
 
 afterEach(() => {
@@ -54,7 +58,7 @@ describe('ChangeRefetch', () => {
     expect(queryClient.getQueryState(['library', 'albums'])?.isInvalidated).toBe(true);
   });
 
-  it('drops a pending refetch of a query hidden meanwhile', async () => {
+  it('defers a pending refetch of a query hidden meanwhile', async () => {
     const { queryClient, fetched, watch, changes } = setup();
     const stop = watch(['home']);
     changes.changed([['home']]);
@@ -88,7 +92,7 @@ describe('ChangeRefetch', () => {
     changes.changed([['home']]);
     await vi.advanceTimersByTimeAsync(0);
     changes.changed([['home']]);
-    changes.clear();
+    changes.dispose();
     await vi.advanceTimersByTimeAsync(5000);
     expect(fetched).toEqual(['home']);
     stop();
@@ -103,5 +107,42 @@ describe('ChangeRefetch', () => {
     expect(fetched).toEqual([]);
     expect(queryClient.getQueryState(['library', 'items'])?.isInvalidated).toBe(true);
     stop();
+  });
+
+  it.each([true, false])('retries an outdated mix answer after its screen returns (old fetch still running: %s)', async stillFetching => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+    const id = 'unsaved';
+    const key = queryKeys.mix(id);
+    const old = Promise.withResolvers<string>();
+    const queryFn = vi.fn(async () => 'new mix').mockReturnValueOnce(old.promise);
+    client.setQueryData(key, 'cached mix');
+    const observer = new QueryObserver(client, { queryKey: key, queryFn });
+    const stop = observer.subscribe(() => undefined);
+    const release = ownQuery(hashKey(key), 'mix-page');
+    const changes = new ChangeRefetch(client, isShownQuery);
+    try {
+      showScreen(client, 'mix-page', true);
+      const firstFetch = observer.refetch();
+      applyChanges(client, planChanges([{ kind: 'updated', entity: 'mix', ids: [id] }]), {
+        own: false, refetch: keys => changes.changed(keys),
+      });
+      showScreen(client, 'mix-page', false);
+      if (!stillFetching) old.resolve('old mix');
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(queryFn).toHaveBeenCalledTimes(1);
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+      showScreen(client, 'mix-page', true);
+      old.resolve('old mix');
+      await firstFetch;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(client.getQueryState(key)).toMatchObject({ data: 'new mix', isInvalidated: false });
+    } finally {
+      changes.dispose();
+      release();
+      forgetScreen('mix-page');
+      stop();
+    }
   });
 });

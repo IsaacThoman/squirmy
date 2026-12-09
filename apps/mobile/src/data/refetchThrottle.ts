@@ -27,7 +27,10 @@ const systemClock: Clock = {
 export class ChangeRefetch {
   /** When each query was last refetched from here, by its hash. */
   private readonly last = new Map<string, number>();
-  private readonly due = new Map<string, { query: Query; timer: unknown }>();
+  private readonly due = new Map<Query, unknown>();
+  /** Whether a fetch has started since the last change this query still needs to read. */
+  private readonly pending = new Map<Query, boolean>();
+  private readonly unsubscribe: () => void;
 
   /** `shown`: whether a query is on screen (`isShownQuery`); the others are only marked stale. */
   constructor(
@@ -35,38 +38,70 @@ export class ChangeRefetch {
     private readonly shown: (queryHash: string) => boolean = () => true,
     private readonly intervalMs = changeRefetchMs,
     private readonly clock: Clock = systemClock,
-  ) {}
-
-  changed(keys: readonly QueryKey[]): void {
-    const active = new Map<string, Query>();
-    for (const queryKey of keys) {
-      void this.client.invalidateQueries({ queryKey, refetchType: 'none' });
-      for (const query of this.client.getQueryCache().findAll({ queryKey, type: 'active' })) {
-        if (this.shown(query.queryHash)) active.set(query.queryHash, query);
+  ) {
+    this.unsubscribe = client.getQueryCache().subscribe(event => {
+      const { query } = event;
+      const started = this.pending.get(query);
+      if (event.type === 'removed') {
+        this.done(query);
+        this.last.delete(query.queryHash);
+      } else if (event.type === 'updated' && started !== undefined) {
+        const { action } = event;
+        if (action.type === 'fetch') this.pending.set(query, true);
+        if (action.type === 'success' && !action.manual) {
+          if (started) this.done(query);
+          else {
+            query.invalidate();
+            if (query.isActive() && this.shown(query.queryHash)) this.schedule(query);
+          }
+        } else if (action.type === 'success' || action.type === 'setState') {
+          // Local cache writes and cancelled fetches can also clear the invalidation.
+          query.invalidate();
+        }
       }
-    }
-    for (const query of active.values()) this.schedule(query);
+    });
   }
 
-  clear(): void {
-    for (const { timer } of this.due.values()) this.clock.clearTimeout(timer);
+  changed(keys: readonly QueryKey[]): void {
+    const matched = new Set<Query>();
+    for (const queryKey of keys) {
+      for (const query of this.client.getQueryCache().findAll({ queryKey })) matched.add(query);
+    }
+    for (const query of matched) {
+      this.pending.set(query, false);
+      query.invalidate();
+      if (query.isActive() && this.shown(query.queryHash)) this.schedule(query);
+    }
+  }
+
+  dispose(): void {
+    this.unsubscribe();
+    for (const timer of this.due.values()) this.clock.clearTimeout(timer);
     this.due.clear();
+    this.pending.clear();
+    this.last.clear();
+  }
+
+  private done(query: Query): void {
+    this.pending.delete(query);
+    if (this.due.has(query)) this.clock.clearTimeout(this.due.get(query));
+    this.due.delete(query);
   }
 
   private schedule(query: Query): void {
-    if (this.due.has(query.queryHash)) return;
+    if (this.due.has(query)) return;
     const wait = (this.last.get(query.queryHash) ?? -Infinity) + this.intervalMs - this.clock.now();
     if (wait <= 0 && query.state.fetchStatus !== 'fetching') {
       this.refetch(query);
       return;
     }
     const timer = this.clock.setTimeout(() => {
-      this.due.delete(query.queryHash);
+      this.due.delete(query);
       // Hidden meanwhile: it stays stale and is read when shown.
       if (!query.isActive() || !this.shown(query.queryHash)) return;
       this.schedule(query);
     }, Math.max(wait, this.intervalMs / 2));
-    this.due.set(query.queryHash, { query, timer });
+    this.due.set(query, timer);
   }
 
   private refetch(query: Query): void {
