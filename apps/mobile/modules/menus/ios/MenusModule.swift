@@ -7,6 +7,54 @@ public final class MenusModule: Module {
     Name("SquirmyMenus")
 
     ExpoUIView(ActionMenuView.self)
+
+    /** iPhone and iPad: the share sheet for a link, showing `title` and the artwork at `image` (`ShareLinkItem`). */
+    AsyncFunction("shareLink") { (url: String, title: String, image: String?, promise: Promise) in
+      #if os(iOS)
+      guard let link = URL(string: url) else {
+        promise.reject("ERR_SHARE_URL", "Not a link: \(url)")
+        return
+      }
+      DispatchQueue.main.async {
+        ShareLinkItem.share(url: link, title: title, image: image.flatMap(URL.init(string:))) { shared in promise.resolve(shared) }
+      }
+      #else
+      promise.resolve(false)
+      #endif
+    }
+
+    /**
+     * The app's tint, on every window: what UIKit draws in it without a colour of its own takes
+     * the accent rather than system blue (an alert's and a confirmation's buttons, a text field's
+     * cursor and selection, the share sheet's). `#RRGGBB`; JavaScript sets it again as the
+     * appearance or Increase Contrast changes the accent. A window made later takes it as it
+     * appears: React Native shows each alert in a window of its own (`RCTAlertController`).
+     */
+    Function("setWindowTint") { (hex: String) in
+      guard let color = Self.color(hex) else { return }
+      DispatchQueue.main.async {
+        Self.tint = color
+        if Self.tintObserver == nil {
+          Self.tintObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main) { note in
+            (note.object as? UIWindow)?.tintColor = Self.tint
+          }
+        }
+        for scene in UIApplication.shared.connectedScenes {
+          guard let scene = scene as? UIWindowScene else { continue }
+          for window in scene.windows { window.tintColor = color }
+        }
+      }
+    }
+  }
+
+  /** The tint `setWindowTint` last set, for windows that appear after it. */
+  nonisolated(unsafe) private static var tint: UIColor?
+  nonisolated(unsafe) private static var tintObserver: NSObjectProtocol?
+
+  private static func color(_ hex: String) -> UIColor? {
+    let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
+    guard digits.count == 6, let value = UInt32(digits, radix: 16) else { return nil }
+    return UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255, blue: CGFloat(value & 0xFF) / 255, alpha: 1)
   }
 }
 
@@ -17,6 +65,10 @@ public final class MenusModule: Module {
 struct MenuEntry: Decodable {
   let id: String
   let title: String
+  /** A quieter line under the title, as a setting's value ("1×", "15 min"). */
+  let subtitle: String?
+  /** What VoiceOver reads instead of the title and subtitle. */
+  let label: String?
   let icon: String?
   let destructive: Bool?
   let checked: Bool?
@@ -116,7 +168,7 @@ struct MenuEntries: View {
     let entries = self.entries ?? json.flatMap { try? JSONDecoder().decode([MenuEntry].self, from: Data($0.utf8)) } ?? []
     ForEach(entries, id: \.id) { entry in
       if let children = entry.children, entry.inline == true {
-        if entry.row == true, rowGroups {
+        if entry.row == true, rowGroups, !largeText {
           row(children)
         } else if entry.title.isEmpty {
           Section { MenuEntries(entries: children, select: select) }
@@ -131,6 +183,21 @@ struct MenuEntries: View {
         button(entry)
       }
     }
+  }
+
+  /**
+   * At the accessibility text sizes a row of buttons is a section of full-width labelled rows, as
+   * UIKit's menus draw their small and medium elements there: the symbols alone are no larger, and
+   * their names would not fit across. The menu scrolls when they are more than the screen holds.
+   * Read from the app's setting rather than the environment, which a menu's button may cap (Now
+   * Playing's ⋯ is held at the default size, as the system's circular buttons are).
+   */
+  private var largeText: Bool {
+    #if os(iOS)
+    return UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+    #else
+    return false
+    #endif
   }
 
   /** Whether a section can draw as a row of buttons: the compact control group exists on iOS only, so the TV lists them. */
@@ -154,21 +221,33 @@ struct MenuEntries: View {
   @ViewBuilder
   private func checked(_ entry: MenuEntry) -> some View {
     let on = Binding(get: { true }, set: { _ in select(entry.id) })
-    if let icon = entry.icon {
-      Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
-    } else {
-      Toggle(entry.title, isOn: on)
+    Group {
+      if let icon = entry.icon {
+        Toggle(isOn: on) { Label(entry.title, systemImage: icon) }
+      } else {
+        Toggle(entry.title, isOn: on)
+      }
     }
+    .spokenLabel(entry.label)
   }
 
-  // As Expo UI's `Menu` and `Button` draw a labelled entry.
+  // As Expo UI's `Menu` and `Button` draw a labelled entry: a title, a subtitle under it, and a symbol.
   @ViewBuilder
   private func submenu(_ entry: MenuEntry, _ children: [MenuEntry]) -> some View {
     if #available(iOS 14.0, tvOS 17.0, *) {
-      if let icon = entry.icon {
-        SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }
+      if let subtitle = entry.subtitle {
+        SwiftUI.Menu {
+          MenuEntries(entries: children, select: select)
+        } label: {
+          Text(entry.title)
+          Text(subtitle)
+          if let icon = entry.icon { Image(systemName: icon) }
+        }
+        .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
+      } else if let icon = entry.icon {
+        SwiftUI.Menu(entry.title, systemImage: icon) { MenuEntries(entries: children, select: select) }.spokenLabel(entry.label)
       } else {
-        SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }
+        SwiftUI.Menu(entry.title) { MenuEntries(entries: children, select: select) }.spokenLabel(entry.label)
       }
     }
   }
@@ -176,10 +255,25 @@ struct MenuEntries: View {
   @ViewBuilder
   private func button(_ entry: MenuEntry) -> some View {
     let role: SwiftUI.ButtonRole? = entry.destructive == true ? .destructive : nil
-    if let icon = entry.icon {
-      SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }
+    if let subtitle = entry.subtitle {
+      SwiftUI.Button(role: role) { select(entry.id) } label: {
+        Text(entry.title)
+        Text(subtitle)
+        if let icon = entry.icon { Image(systemName: icon) }
+      }
+      .accessibilityLabel(entry.label ?? "\(entry.title), \(subtitle)")
+    } else if let icon = entry.icon {
+      SwiftUI.Button(entry.title, systemImage: icon, role: role) { select(entry.id) }.spokenLabel(entry.label)
     } else {
-      SwiftUI.Button(entry.title, role: role) { select(entry.id) }
+      SwiftUI.Button(entry.title, role: role) { select(entry.id) }.spokenLabel(entry.label)
     }
+  }
+}
+
+private extension View {
+  /** What VoiceOver reads for an entry, when it says more than the title (`MenuEntry.label`); the title otherwise. */
+  @ViewBuilder
+  func spokenLabel(_ label: String?) -> some View {
+    if let label { accessibilityLabel(label) } else { self }
   }
 }

@@ -185,15 +185,25 @@ export const PaletteOverride = createContext<Palettes | null>(null);
  */
 export const unavailableOpacity = fadedArtOpacity;
 
-export function useAppearance() {
-  return useColorScheme() === 'dark' ? 'dark' : 'light';
+/** Set inside Now Playing, which is a dark stage in either appearance (`ArtworkSurface`'s `dark`). */
+const ForcedAppearance = createContext<'dark' | null>(null);
+
+export function useAppearance(): 'dark' | 'light' {
+  const scheme = useColorScheme();
+  return useContext(ForcedAppearance) ?? (scheme === 'dark' ? 'dark' : 'light');
 }
 
 const OnArtwork = createContext(false);
 
-/** Marks what it wraps as drawn over a cover's backdrop: `useColors` and themed styles there take the artwork palette. */
-export function ArtworkSurface({ children, on = true }: { children: ReactNode; on?: boolean }) {
-  return createElement(OnArtwork.Provider, { value: on }, children);
+/**
+ * Marks what it wraps as drawn over a cover's backdrop: `useColors` and themed styles there take
+ * the artwork palette. With `dark`, the backdrop is dark whatever the system's appearance (Now
+ * Playing, as Apple Music's), so what it wraps takes the dark artwork palette. `on={false}`
+ * leaves both again, for what is drawn over it in the page's own colours.
+ */
+export function ArtworkSurface({ children, on = true, dark = false }: { children: ReactNode; on?: boolean; dark?: boolean }) {
+  return createElement(ForcedAppearance.Provider, { value: on && dark ? 'dark' : null },
+    createElement(OnArtwork.Provider, { value: on }, children));
 }
 
 function usePaletteKey(): PaletteKey {

@@ -305,3 +305,68 @@ export function gradientThumbhash(colors: readonly string[]): string {
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
 }
+
+// ---------------------------------------------------------------------------
+// iOS covers made from art (`artTone`)
+// ---------------------------------------------------------------------------
+
+/**
+ * A made cover's field (a mix's, Top Songs') and a genre card's name band: the lightness and
+ * the most chroma of the one colour they take from the art. Deep enough that white text on it
+ * keeps 4.5:1, coloured enough to read as the art's, the same in light and dark appearance:
+ * a cover is a picture, not a page.
+ */
+export const artToneLimits = { lightness: 0.42, chroma: 0.11, warmChroma: 0.085 } as const;
+
+/** A made cover's field with no art to take a colour from: a deep neutral. */
+export const blankTone = '#2E2C33';
+
+/** The most relative luminance white text keeps 4.5:1 on. */
+const whiteTextLuminance = 1.05 / 4.5 - 0.05;
+
+const tones = new Map<string, string>();
+
+/**
+ * The one colour (`#RRGGBB`) a made cover or a genre card's name band takes from `artwork`:
+ * the hue most of the cover's colour is (as a page's, `pageBackdrop`), at `artToneLimits`.
+ * `blankTone` without art. Same in light and dark appearance.
+ */
+export function artTone(artwork: { color?: string | null; thumbhash?: string | null } | null | undefined): string {
+  if (!artwork) return blankTone;
+  const color = /^#?[0-9a-f]{6}/i.test(artwork.color ?? '') ? artwork.color!.replace(/^#?/, '#').slice(0, 7) : null;
+  if (!color && !artwork.thumbhash) return blankTone;
+  const key = artwork.thumbhash ?? color!;
+  const cached = tones.get(key);
+  if (cached) return cached;
+  let decoded: { w: number; h: number; rgba: Uint8Array } | null = null;
+  try {
+    const bytes = artwork.thumbhash ? base64Bytes(artwork.thumbhash) : null;
+    if (bytes && bytes.length >= 5) decoded = thumbHashToRGBA(bytes);
+  } catch {
+    decoded = null;
+  }
+  const source = decoded ?? (color ? { w: 1, h: 1, rgba: new Uint8Array([...[1, 3, 5].map(at => parseInt(color.slice(at, at + 2), 16)), 255]) } : null);
+  if (!source) return blankTone;
+  const pixels = source.w * source.h;
+  const linear = new Float32Array(pixels * 3);
+  for (let index = 0; index < pixels; index++) {
+    for (let channel = 0; channel < 3; channel++) linear[index * 3 + channel] = toLinear(source.rgba[index * 4 + channel]!);
+  }
+  // Light's weighting: a cover's warm hue is its colour here, held deep but not near black.
+  const tone = coverTone(linear, 'light');
+  const radians = tone.hue * Math.PI / 180;
+  const inGamut = (rgb: readonly number[]) => rgb.every(channel => channel >= -0.0005 && channel <= 1.0005);
+  let chroma = Math.min(isWarm(tone.hue) ? artToneLimits.warmChroma : artToneLimits.chroma, tone.chroma * 1.4);
+  let rgb = oklabToLinear(artToneLimits.lightness, chroma * Math.cos(radians), chroma * Math.sin(radians));
+  for (let step = 0; step < 12 && !inGamut(rgb); step++) {
+    chroma *= 0.8;
+    rgb = oklabToLinear(artToneLimits.lightness, chroma * Math.cos(radians), chroma * Math.sin(radians));
+  }
+  let clamped = rgb.map(channel => Math.min(1, Math.max(0, channel)));
+  const luminance = relativeLuminance(clamped);
+  if (luminance > whiteTextLuminance) clamped = clamped.map(channel => channel * whiteTextLuminance / luminance);
+  const made = hexOf(clamped);
+  tones.set(key, made);
+  if (tones.size > 256) tones.delete(tones.keys().next().value!);
+  return made;
+}

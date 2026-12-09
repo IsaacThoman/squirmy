@@ -143,11 +143,20 @@ describe('lineLook on iOS (legible)', () => {
   const legible = { browsing: false, blur: true, legible: { contrast: false } };
 
   it('keeps the lines to come readable: brighter than the TV\'s, the next one sharp', () => {
-    expect(lineLook(1, legible)).toEqual({ opacity: legibleLook.coming, blur: 0 });
+    expect(lineLook(1, legible)).toEqual({ opacity: legibleLook.coming[0], blur: 0 });
     expect(lineLook(1, legible).opacity).toBeGreaterThan(lineLook(1, { browsing: false, blur: true }).opacity);
     expect(lineLook(2, legible).blur).toBeGreaterThan(0);
     expect(lineLook(2, legible).blur).toBeLessThan(lineLook(2, { browsing: false, blur: true }).blur);
     expect(Math.max(...[1, 2, 4, 8].map(distance => lineLook(distance, legible).blur))).toBeLessThanOrEqual(legibleLook.blurMax);
+  });
+
+  it('dims and blurs the lines past the next one progressively, the farther the more', () => {
+    const looks = [1, 2, 3, 4, 5].map(distance => lineLook(distance, legible));
+    for (let at = 1; at < looks.length; at++) {
+      expect(looks[at]!.opacity).toBeLessThan(looks[at - 1]!.opacity);
+      expect(looks[at]!.blur).toBeGreaterThan(looks[at - 1]!.blur);
+    }
+    expect(lineLook(12, legible).opacity).toBe(legibleLook.coming.at(-1));
   });
 
   it('dims lines already sung a little more than those to come', () => {
@@ -157,7 +166,10 @@ describe('lineLook on iOS (legible)', () => {
 
   it('with Increase Contrast, draws every line sharp and brighter', () => {
     const contrast = { ...legible, legible: { contrast: true } };
-    for (const distance of [-2, 1, 3]) expect(lineLook(distance, contrast)).toEqual({ opacity: legibleLook.contrast, blur: 0 });
+    for (const distance of [-2, 1, 3]) {
+      expect(lineLook(distance, contrast).blur).toBe(0);
+      expect(lineLook(distance, contrast).opacity).toBeGreaterThan(lineLook(distance, legible).opacity);
+    }
     expect(lineLook(3, { ...contrast, browsing: true }).opacity).toBeGreaterThan(lineLook(3, { ...legible, browsing: true }).opacity);
   });
 

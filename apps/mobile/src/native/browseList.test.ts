@@ -1,6 +1,7 @@
 import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
+import { madeCoverLayout } from '../library/madeArt';
 import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);
@@ -11,29 +12,39 @@ const album: Collection = {
   artwork: art('a1'),
 };
 
+const list = { kind: 'playlist', title: 'Road Trip' } as const;
+const madeTile = madeCoverLayout(100).tile;
+
 describe('coverArt', () => {
   it('draws four or more covers as a mosaic of the first four at half size', () => {
-    const cover = coverArt({ artworks: [art('1'), art('2'), art('2'), art('3'), art('4'), art('5')] }, 100, 8, source);
+    const cover = coverArt({ ...list, artworks: [art('1'), art('2'), art('2'), art('3'), art('4'), art('5')] }, 100, 8, source);
     expect(cover.covers?.map(item => item.key)).toEqual(['1:50', '2:50', '3:50', '4:50']);
     expect(cover.radius).toBe(8);
   });
 
   it('draws one cover of a playlist with fewer than four whole', () => {
-    expect(coverArt({ artworks: [art('1'), art('2')] }, 100, 8, source).covers?.map(item => item.key)).toEqual(['1:100']);
+    expect(coverArt({ ...list, artworks: [art('1'), art('2')] }, 100, 8, source).covers?.map(item => item.key)).toEqual(['1:100']);
   });
 
-  it('draws Liked Songs as its heart on one tone, another built-in list without covers as the placeholder', () => {
-    expect(coverArt({ special: 'liked' }, 100, 8, source)).toEqual({ gradient: ['#7862B4', '#7862B4'], symbol: 'heart.fill', radius: 8 });
-    expect(coverArt({ special: 'playlist', artworks: [] }, 100, 8, source)).toEqual({ covers: [], icon: 'music.note.list', radius: 8 });
+  it('draws Liked Songs as its heart on one tone', () => {
+    expect(coverArt({ ...list, special: 'liked' }, 100, 8, source)).toEqual({ gradient: ['#7862B4', '#7862B4'], symbol: 'heart.fill', radius: 8 });
+  });
+
+  it('makes a cover with its name for a playlist without covers, a mix and Top Songs', () => {
+    expect(coverArt({ ...list, special: 'playlist', artworks: [] }, 100, 8, source)).toEqual({ name: 'Road Trip', tone: '#2E2C33', covers: [], radius: 8 });
+    const mix = coverArt({ kind: 'mix', title: 'Mix 2 · Indie Folk', special: 'mix', artworks: [art('1'), art('2'), art('3'), art('4')] }, 100, 8, source);
+    expect(mix).toMatchObject({ name: 'Indie Folk Mix', radius: 8 });
+    expect(mix.covers?.map(item => item.key)).toEqual([`1:${madeTile}`, `2:${madeTile}`, `3:${madeTile}`]);
+    expect(coverArt({ ...list, title: 'Top Songs', made: true, artworks: [art('1')] }, 100, 8, source)).toMatchObject({ name: 'Top Songs', covers: [{ key: `1:${madeTile}` }] });
   });
 
   it('draws an artist round, with the microphone when there is no image', () => {
-    expect(coverArt({ round: true, artwork: null }, 110, 8, source)).toEqual({ covers: [], round: true, icon: 'music.mic' });
-    expect(coverArt({ artwork: art('9') }, 50, 5, source)).toEqual({ covers: [{ uri: 'https://music.test/art/9/50.webp', key: '9:50' }], radius: 5, icon: 'music.note' });
+    expect(coverArt({ kind: 'artist', title: 'Sylvan', round: true, artwork: null }, 110, 8, source)).toEqual({ covers: [], round: true, icon: 'music.mic' });
+    expect(coverArt({ kind: 'album', title: 'Sky Light', artwork: art('9') }, 50, 5, source)).toEqual({ covers: [{ uri: 'https://music.test/art/9/50.webp', key: '9:50' }], radius: 5, icon: 'music.note' });
   });
 
   it('gives a cover with no address an empty one, so it shows its placeholder', () => {
-    expect(coverArt({ artwork: art('9') }, 50, 5, () => undefined).covers).toEqual([{ uri: '' }]);
+    expect(coverArt({ kind: 'album', title: 'Sky Light', artwork: art('9') }, 50, 5, () => undefined).covers).toEqual([{ uri: '' }]);
   });
 });
 
@@ -50,6 +61,13 @@ describe('collectionTile', () => {
     expect(tile).not.toHaveProperty('dim');
     expect(tile).not.toHaveProperty('pinned');
     expect(tile).not.toHaveProperty('menu');
+  });
+
+  it('says only Playlist under the viewer\'s own playlist, and its owner under someone else\'s', () => {
+    const playlist = { ...album, kind: 'playlist', title: 'Road Trip', subtitle: 'Playlist · demo', preview: { kind: 'playlist', summary: { ownerId: 'u1' } } } as unknown as Collection;
+    expect(collectionTile(playlist, { covers: [] }, { menu: true, viewerId: 'u1' })).toMatchObject({ subtitle: 'Playlist', label: 'Road Trip, Playlist' });
+    expect(collectionTile(playlist, { covers: [] }, { menu: true, viewerId: 'u2' }).subtitle).toBe('Playlist · demo');
+    expect(collectionTile(playlist, { covers: [] }, { menu: true }).subtitle).toBe('Playlist · demo');
   });
 });
 

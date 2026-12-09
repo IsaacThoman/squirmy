@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, NativeList } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { collectionTile, coverArt, joinSections, railSection, titleSection } from '../native/browseList';
 import { useListId } from '../native/nativeList';
@@ -36,6 +37,7 @@ const railBaseSize = 131;
 export function SongListPage({ sections, header, footer, rails, after, onOpen, edge, bottomInset, inset, insetTrailing, onEndReached }: SongListPageProps) {
   const listId = useListId('songs');
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
   const markOf = useCollectionMarks();
@@ -56,11 +58,11 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
         title: rail.title, top: railSectionTop,
         ...rail.onSeeAll ? { action: { title: 'See All', label: `See all ${rail.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
       }, gutter));
-      const tiles = rail.items.map(item => collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
+      const tiles = rail.items.map(item => collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item), viewerId }));
       parts.push(railSection(`rail:${rail.id}`, tiles, size));
     }
     return joinSections(parts);
-  }, [dimmedRails, fontScale, markOf, source, width]);
+  }, [dimmedRails, fontScale, markOf, source, viewerId, width]);
 
   const targets = useMemo(() => {
     const map = new Map<string, BrowseTarget>();

@@ -119,7 +119,8 @@ export function titleFitsBeside(title: string, artist: string | undefined, { wid
   const scale = Math.min(fontScale, displayFontScale);
   const perLine = (points: number, weight: number) => Math.max(1, Math.floor(column / (points * scale * weight)));
   const titleLines = Math.ceil(title.length / perLine(besideTitleSize, 0.56));
-  const artistLines = artist ? Math.ceil(artist.length / perLine(besideArtistSize, 0.52)) : 0;
+  // Who is drawn in two lines at most (a long one, a custom mix's sources, is cut short there).
+  const artistLines = artist ? Math.min(2, Math.ceil(artist.length / perLine(besideArtistSize, 0.52))) : 0;
   const height = titleLines * besideTitleLine * scale + artistLines * besideArtistLine * scale + 2 * besideLine * scale + 8;
   return titleLines <= 4 && height <= size;
 }

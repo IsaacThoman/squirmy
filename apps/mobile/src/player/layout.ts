@@ -1,24 +1,37 @@
-import { displayFontScale } from '../fontScale';
+import { displayFontScale, isAccessibilitySize } from '../fontScale';
 
 /**
  * From xxLarge on (font scale 1.235) Now Playing's title wraps onto a second line rather than
- * truncate, and the artist with it; below that each is one line, as in Apple Music.
+ * truncate, and the artist with it; below that each is one line, as in Apple Music. At the
+ * accessibility sizes it takes three.
  */
 export const titleWrapFontScale = 1.2;
 
+/**
+ * How far Now Playing's title and artist grow at the accessibility sizes: on past the display
+ * cap, as far as the second of them, the artwork shrinking to give them the room.
+ */
+export const accessibilityTitleScale = 2;
+
 /** How many lines Now Playing's title (and artist) take at this text size. */
 export function titleLines(fontScale: number): number {
-  return fontScale >= titleWrapFontScale ? 2 : 1;
+  return isAccessibilitySize(fontScale) ? 3 : fontScale >= titleWrapFontScale ? 2 : 1;
+}
+
+/** The most Now Playing's title and artist grow at this text size (their `maxFontSizeMultiplier`). */
+export function titleScaleCap(fontScale: number): number {
+  return isAccessibilitySize(fontScale) ? accessibilityTitleScale : displayFontScale;
 }
 
 /**
  * The height of Now Playing's title and artist at the system text size: the title's lines in
  * Title 3 (25 pt each) and two of the 17 pt artist line (22 pt each), which a playback status
- * ("Skipped …" and why) takes, all growing up to the display cap. The artwork is sized to leave
- * this free whatever lines they take, so it stays put from one song to the next.
+ * ("Skipped …" and why) takes, all growing up to their cap (`titleScaleCap`). The artwork is
+ * sized to leave this free whatever lines they take, so it stays put from one song to the next,
+ * and gets smaller at the accessibility sizes, where the words need the room.
  */
 export function metadataHeight(fontScale: number) {
-  const scale = Math.min(fontScale, displayFontScale);
+  const scale = Math.min(fontScale, titleScaleCap(fontScale));
   return Math.ceil(titleLines(fontScale) * 25 * scale + 2 + 2 * 22 * scale);
 }
 
