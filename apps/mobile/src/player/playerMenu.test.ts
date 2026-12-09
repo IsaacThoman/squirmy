@@ -93,45 +93,79 @@ const playing: TrackAction[] = [
 ];
 
 describe('nowPlayingMenuSections', () => {
-  it('leads with where the song goes, then rows of what keeps it and what plays or shares it, and Block as one red submenu', () => {
+  it('is three groups: a row of symbols, one list of labelled rows, and Block as one red submenu', () => {
     const sections = nowPlayingMenuSections(playing);
     expect(sections.map(section => [section.group, section.items.map(item => item.title), Boolean(section.row)])).toEqual([
-      ['goTo', ['Go to Album', 'Go to Artist', 'Track Info'], false],
-      ['library', ['Save to Library', 'Download', 'Add to Playlist'], true],
-      ['play', ['Add to Queue', 'Similar Songs', 'Share'], true],
+      ['palette', ['Save to Library', 'Download', 'Add to Playlist', 'Share'], true],
+      ['list', ['Go to Album', 'Go to Artist', 'Track Info', 'Similar Songs', 'Add to Queue'], false],
       ['destructive', ['Block'], false],
     ]);
-    // Share keeps its row as a submenu of how long the link works.
-    expect(sections[2]!.items.at(-1)!.children!.length).toBeGreaterThan(1);
+    // Share keeps its place in the row as a submenu of how long the link works.
+    expect(sections[0]!.items.at(-1)!.children!.length).toBeGreaterThan(1);
     const block = sections.at(-1)!.items[0]!;
     expect(block).toMatchObject({ destructive: true, icon: 'nosign' });
     expect(block.children!.map(child => child.key)).toEqual(['blockTrack', 'blockArtist']);
-    expect(nowPlayingMenuSections([...playing].reverse()).map(section => section.group)).toEqual(sections.map(section => section.group));
+    expect(nowPlayingMenuSections([...playing].reverse()).map(section => section.items.map(item => item.key)))
+      .toEqual(sections.map(section => section.items.map(item => item.key)));
   });
 
   it('names the album and artist only when the song has more than one artist, as the screen already shows them', () => {
-    const goTo = (list: TrackAction[]) => nowPlayingMenuSections(list)[0]!.items.map(item => item.subtitle);
-    expect(goTo(playing)).toEqual([undefined, undefined, undefined]);
-    expect(goTo([...playing, action('artist', 'Go to artist', { subtitle: 'VELA' })])).toEqual([undefined, 'Pale Fruit', 'VELA', undefined]);
+    const goTo = (list: TrackAction[]) => nowPlayingMenuSections(list).find(section => section.group === 'list')!.items
+      .filter(item => item.action.id === 'album' || item.action.id === 'artist').map(item => item.subtitle);
+    expect(goTo(playing)).toEqual([undefined, undefined]);
+    expect(goTo([...playing, action('artist', 'Go to artist', { subtitle: 'VELA' })])).toEqual([undefined, 'Pale Fruit', 'VELA']);
   });
 
-  it('lists what keeps the song instead of a row when one is a submenu or a failure, and keeps a lone block entry flat', () => {
+  it('lists a failure and other submenus in words, and keeps a lone block entry flat', () => {
     const rated = nowPlayingMenuSections([...playing.filter(entry => entry.id !== 'blockArtist'),
       action('rating', 'Rating', { children: [action('rate', 'One star')] })]);
-    expect(rated.find(section => section.group === 'library')!.row).toBeUndefined();
+    expect(rated[0]!.items.map(item => item.key)).not.toContain('rating');
+    expect(rated[1]!.items.at(-1)!.title).toBe('Rating');
     expect(rated.at(-1)!.items.map(item => item.key)).toEqual(['blockTrack']);
-    const failed = nowPlayingMenuSections([action('like', 'Couldn’t save', { icon: 'exclamationmark.circle' }), action('download', 'Download')]);
-    expect(failed[0]!.row).toBeUndefined();
+    const failed = nowPlayingMenuSections([action('like', 'Couldn’t save', { icon: 'exclamationmark.circle' }), action('download', 'Download'),
+      action('share', 'Share')]);
+    // Two symbols are no row: they join the list.
+    expect(failed.map(section => section.group)).toEqual(['list']);
+  });
+  it('keeps unblocking last, with Block, though it is not red', () => {
+    const blocked = (ids: TrackActionId[]) => nowPlayingMenuSections([
+      ...playing.filter(entry => entry.id !== 'blockTrack' && entry.id !== 'blockArtist'),
+      ...ids.map(id => action(id, id.startsWith('un') ? `Unblock ${id.endsWith('Track') ? 'song' : 'artist'}` : `Block ${id.endsWith('Track') ? 'song' : 'artist'}`)),
+    ]);
+    const lastOf = (sections: ReturnType<typeof nowPlayingMenuSections>) => sections.at(-1)!;
+    const both = blocked(['unblockTrack', 'unblockArtist']);
+    expect(both.find(section => section.group === 'list')!.items.map(item => item.action.id)).not.toContain('unblockTrack');
+    expect(lastOf(both)).toMatchObject({ group: 'destructive' });
+    expect(lastOf(both).items).toHaveLength(1);
+    expect(lastOf(both).items[0]).toMatchObject({ title: 'Unblock', icon: 'checkmark.circle' });
+    expect(lastOf(both).items[0]!.destructive).toBeUndefined();
+    expect(lastOf(both).items[0]!.children!.map(child => child.key)).toEqual(['unblockTrack', 'unblockArtist']);
+    // One blocked and one not: still one submenu, red, as it can block.
+    const mixed = blocked(['unblockTrack', 'blockArtist']);
+    expect(lastOf(mixed).items).toHaveLength(1);
+    expect(lastOf(mixed).items[0]).toMatchObject({ title: 'Block', destructive: true });
+    expect(lastOf(mixed).items[0]!.children!.map(child => child.key)).toEqual(['unblockTrack', 'blockArtist']);
+    // A lone unblock stays flat, at the end.
+    const lone = blocked(['unblockArtist']);
+    expect(lastOf(lone).items.map(item => item.key)).toEqual(['unblockArtist']);
+    expect(nowPlayingMenuEntries(lone.flatMap(section => section.items.map(item => item.action))).at(-1)!.children!.map(child => child.id))
+      .toEqual(['unblockArtist']);
+  });
+
+  it('leaves out what Now Playing\'s own controls do', () => {
+    const keys = nowPlayingMenuSections([...playing, action('play', 'Play'), action('resume', 'Resume')]).flatMap(section => section.items.map(item => item.key));
+    expect(keys).not.toContain('play');
+    expect(keys).not.toContain('resume');
   });
 });
 
 describe('nowPlayingMenuEntries', () => {
-  it('puts the player\'s Playback Speed and Sleep Timer before the red entries, and its rows as rows', () => {
+  it('puts the player\'s Playback Speed and Sleep Timer at the end of the list, before the red entries', () => {
     const entries = nowPlayingMenuEntries(playing, [{ id: 'speed:menu', title: 'Playback Speed' }, { id: 'sleep:menu', title: 'Sleep Timer' }]);
-    expect(entries.map(entry => entry.id)).toEqual(['section:goTo', 'section:library', 'section:play', 'section:playback', 'section:destructive']);
-    expect(entries[1]).toMatchObject({ row: true });
-    expect(entries[2]).toMatchObject({ row: true });
+    expect(entries.map(entry => entry.id)).toEqual(['section:palette', 'section:list', 'section:destructive']);
+    expect(entries[0]).toMatchObject({ row: true, compact: true });
+    expect(entries[1]!.children!.slice(-2).map(entry => entry.id)).toEqual(['speed:menu', 'sleep:menu']);
     expect(nowPlayingMenuEntries([action('album', 'Go to album')], [{ id: 'sleep:menu', title: 'Sleep Timer' }]).map(entry => entry.id))
-      .toEqual(['section:goTo', 'section:playback']);
+      .toEqual(['section:list']);
   });
 });

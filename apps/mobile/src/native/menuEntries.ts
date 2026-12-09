@@ -10,6 +10,10 @@ import { trackActionKey, type TrackAction, type TrackActionId } from '../library
 export type MenuEntry = {
   id: string;
   title: string;
+  /** A quieter line under the title, such as a setting's value ("1×"). */
+  subtitle?: string;
+  /** What VoiceOver reads instead of the title and subtitle. */
+  label?: string;
   icon?: string;
   destructive?: boolean;
   checked?: boolean;
@@ -25,9 +29,11 @@ export function menuEntriesJson(entries: readonly MenuEntry[]): string {
   return JSON.stringify(entries.map(plain));
 }
 
-function plain({ id, title, icon, destructive, checked, children, inline, row, compact }: MenuEntry): MenuEntry {
+function plain({ id, title, subtitle, label, icon, destructive, checked, children, inline, row, compact }: MenuEntry): MenuEntry {
   return {
     id, title,
+    ...subtitle ? { subtitle } : {},
+    ...label ? { label } : {},
     ...icon ? { icon } : {},
     ...destructive ? { destructive } : {},
     ...checked ? { checked } : {},

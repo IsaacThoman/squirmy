@@ -128,19 +128,30 @@ export function lineLook(distance: number | null, { browsing, blur, reach = blur
   const away = Math.abs(distance);
   if (legible) {
     const coming = distance > 0;
-    const opacity = legible.contrast ? legibleLook.contrast : coming ? legibleLook.coming : legibleLook.gone;
-    // The next line stays sharp, so it can be read before it is sung; the rest blur half as much.
+    const steps = legible.contrast ? (coming ? legibleLook.contrastComing : legibleLook.contrastGone) : coming ? legibleLook.coming : legibleLook.gone;
+    // Dimmer step by step the farther a line is, the last step for any farther still.
+    const opacity = steps[Math.min(away, steps.length) - 1]!;
+    // The next line (and its translation and romanization, drawn with it) stays sharp, so it can be
+    // read before it is sung; past it the blur grows a line at a time, half the TV's.
     const soft = blur && !legible.contrast && away <= reach && !(coming && away === 1);
-    return { opacity, blur: soft ? Math.min(legibleLook.blurMax, away * blurStep / 2) : 0 };
+    return { opacity, blur: soft ? Math.min(legibleLook.blurMax, (away - (coming ? 1 : 0)) * blurStep / 2 + 0.4) : 0 };
   }
   return { opacity: dimmed, blur: blur && away <= reach ? Math.min(blurMax, away * blurStep) : 0 };
 }
 
 /**
- * The iOS lyrics' dim: lines to come at half, lines sung a little dimmer, blur at most half the
- * TV's. With Increase Contrast every line is sharp and brighter still.
+ * The iOS lyrics' dim, by how many lines from the sung one (the last entry for any farther): the
+ * next line readable at a glance, the rest dimmer step by step; lines sung a step dimmer still.
+ * Blur at most half the TV's. With Increase Contrast every line is sharp and brighter.
  */
-export const legibleLook = { coming: 0.5, gone: 0.38, blurMax: 2.75, contrast: 0.62, contrastBrowsed: 0.75 } as const;
+export const legibleLook = {
+  coming: [0.66, 0.48, 0.38, 0.32, 0.28],
+  gone: [0.42, 0.32, 0.26],
+  blurMax: 2.75,
+  contrastComing: [0.82, 0.7, 0.62],
+  contrastGone: [0.62],
+  contrastBrowsed: 0.75,
+} as const;
 
 /**
  * How far from the sung line the blur reaches on a page `viewport` points tall: every line that

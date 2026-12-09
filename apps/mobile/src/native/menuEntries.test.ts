@@ -186,3 +186,15 @@ describe('findEntry', () => {
     expect(findEntry(tree, 'd', item => item.name)).toBeUndefined();
   });
 });
+
+describe('menuEntriesJson', () => {
+  it('carries a subtitle and a spoken label only when an entry has them', () => {
+    const entries = JSON.parse(menuEntriesJson([
+      { id: 'sleep:menu', title: 'Sleep Timer', subtitle: '12:04', label: 'Sleep timer, 12:04 left', children: [{ id: 'sleep:15', title: '15 Minutes', checked: true }] },
+      { id: 'speed:menu', title: 'Playback Speed', subtitle: '', label: '' },
+    ])) as Record<string, unknown>[];
+    expect(entries[0]).toMatchObject({ subtitle: '12:04', label: 'Sleep timer, 12:04 left', children: [{ id: 'sleep:15', checked: true }] });
+    expect(entries[1]).not.toHaveProperty('subtitle');
+    expect(entries[1]).not.toHaveProperty('label');
+  });
+});

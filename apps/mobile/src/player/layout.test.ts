@@ -14,8 +14,15 @@ describe('metadataHeight', () => {
     expect(metadataHeight(1.235)).toBe(Math.ceil(2 * 25 * 1.235 + 2 + 2 * 22 * 1.235));
   });
 
-  it('stops growing once the lines reach their cap', () => {
-    expect(metadataHeight(3.1)).toBe(metadataHeight(1.3));
+  it('stops growing at the display cap through the standard sizes', () => {
+    expect(metadataHeight(1.353)).toBe(metadataHeight(1.3));
+  });
+
+  it('keeps growing at the accessibility sizes, three lines of title, so the artwork shrinks for them', () => {
+    expect(titleLines(1.786)).toBe(3);
+    expect(metadataHeight(1.786)).toBe(Math.ceil(3 * 25 * 1.786 + 2 + 2 * 22 * 1.786));
+    expect(metadataHeight(3.1)).toBe(metadataHeight(2));
+    expect(metadataHeight(3.1)).toBeGreaterThan(2 * metadataHeight(1.353) - 20);
   });
 });
 
