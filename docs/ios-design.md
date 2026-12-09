@@ -2,28 +2,88 @@
 
 The iPhone and iPad app is drawn in Apple's current design language: Liquid Glass, introduced in iOS 26 and tuned in iOS 27. The bar is Apple's own apps, Apple Music first: moving between it and Squirmy should not feel like a drop in craft. Squirmy keeps its own identity: monochrome surfaces, one purple accent, album art doing the colour, short literal copy.
 
-Nothing here reaches Android, which has its own [Android design system](android-design.md), or the Apple TV app (`src/tv/`).
+Nothing here reaches Android, which has its own [Android design system](android-design.md), or the Apple TV app (`src/tv/`). iOS code goes in the `.ios` file of a platform pair, or behind `Platform.OS === 'ios' && !Platform.isTV` where a file is shared.
 
 ## Two layers
 
 - **Glass is for the controls that float over content**: the tab bar and the mini-player in it, navigation bar buttons and toolbars, sheets, menus, popovers, alerts and the few floating controls. Content is never glass: rows, tiles, headers, artwork and lyrics sit on the page.
 - **Never glass on glass.** A button inside a sheet or a toolbar group takes the container's glass, not its own.
 - **The system draws the glass.** Use a system component (the native tab bar, native headers and sheets, system menus) or SwiftUI's glass (`glassEffect`, the `glass` and `glassProminent` button styles, `GlassEffectContainer` for neighbours that merge). Never imitate it with a blur and a tint: only system glass follows Reduce Transparency, Increase Contrast and the user's Liquid Glass setting in iOS 27.
-- **Colour.** Surfaces and chrome are monochrome. The purple accent marks selection and the primary action only. Album pages and Now Playing take their colour from the cover; glass over them picks it up by itself, so it is never tinted by hand.
+- **Scroll edge effects stay off.** iOS 26's edge effect is off on every scroll view (`modules/scroll-edges`), and nothing imitates it with a fade or a blur. Where content would collide with something floating over it, fix the layout instead: nothing important parks where it slides under the clock.
+
+## Colour
+
+Surfaces and chrome are monochrome. Album pages and Now Playing take their colour from the cover; glass over them picks it up by itself, so it is never tinted by hand.
+
+**The accent rule.** Purple marks only:
+
+- selection (a checked choice, the selected segment),
+- switches that are on and sliders' fills,
+- the one prominent button on a screen (`glassProminent`, or `borderedProminent` before iOS 26),
+- links and text buttons,
+- liked hearts, filled, everywhere: lists, collection pages on artwork colour, Now Playing, the queue.
+
+Never "See all", icons in chrome, section headers, the mini-player's text, decorative symbols in a row or an empty state. Over a cover's backdrop the accent is white (black in Light), as Apple's is, except the liked heart.
+
+**Tokens** (`useColors()`, `src/theme.ts`; the iPhone and iPad values):
+
+| Token | Dark | Light | For |
+| --- | --- | --- | --- |
+| `background` | `#000000` | `#FFFFFF` | Pages |
+| `text` | `#F5F2FF` | `#211B2D` | Primary text |
+| `muted` | `#A9A2B4` | `#625A70` | Secondary text, footers, values |
+| `quiet` | `#938B9F` | `#6C627A` | Tertiary text |
+| `accent` | `#8B74F2` | `#5B439E` | See the accent rule |
+| `onAccent` | `#FFFFFF` | `#FFFFFF` | A prominent button's label |
+| `danger` | `#FF8F87` | `#C42B2B` | Destructive actions, failures |
+| `stroke` | `#FFFFFF22` | `#30213B26` | Separators, outlines |
+| `surface`, `chip`, `overlay` | | | Fills under controls |
+
+Dark's accent is a purple a white bold label reads on (3.6:1) that also reads on black as a link (5.9:1); the lavender it replaced, with dark text, looked like a disabled button. `theme.test.ts` pins these contrasts. Over a cover, `ArtworkSurface` swaps in client-core's `artworkText`.
+
+Fixed colours outside the palette are for content, not chrome: genre and collection gradients, swipe actions (`swipeNext`, `swipeQueue`).
+
+## Copy
+
+- **Apple's capitalisation.** Title case for labels: buttons, menu items, settings rows, navigation titles, section headers, tab names ("Add to Playlist", "Minimize When Scrolling", "Try Again"). Sentence case for sentences: footers, messages, the line under an empty state's title.
+- Shared action titles are sentence case (Android's); iOS menus pass them through `menuTitle` (`src/native/menuEntries.ts`), which capitalises only the menu vocabulary and leaves a title with a name in it alone ("Go to deadmau5"). Add a word there rather than forking a string.
+- One sentence per footer. Details move into the setting they explain.
+- Literal and short: say what happens ("Downloaded and cached music still plays"), never a slogan.
+- Home's title is "Home", the tab's name.
 
 ## Chrome
 
-- **Tab bar.** The native tab bar (`NativeTabs` in `app/(tabs)/_layout.tsx`), with the mini-player as its bottom accessory. The accessory has a full and an inline form and draws no background of its own.
+- **Tab bar.** The native tab bar (`NativeTabs` in `app/(tabs)/_layout.tsx`): Home, Library, then Search as the system's search tab (`role="search"`), in the bar on iOS 27. On the iPhone it minimizes as a page scrolls down, as Apple Music's does (`minimizeBehavior="onScrollDown"`). **Settings → Tab Bar → Minimize When Scrolling** turns that off for a bar that never moves (`src/tabBarMinimize.ts`, kept on the device). Every tab's page drives it: `modules/scroll-edges` tells the page which scroll view is its own (`setContentScrollView`), so React Native scroll views and the native lists minimize it like a system list.
+- **Mini-player.** The tab bar's bottom accessory (`src/player/MiniPlayerContent.ios.tsx`), drawing no background of its own. Full: the artwork, the title with the artist under it when it fits, play/pause and next. Inline, beside a minimized bar: the artwork, the title and play/pause. No device button, no heart, no progress bar: those are in Now Playing. A tap opens Now Playing, which grows out of its artwork; a swipe skips. Its text is the plain text colours, never the accent. Its glyphs stay fixed in size; the title follows Dynamic Type up to the accessory's height.
 - **Top bars.** Buttons in the top corners are glass circles (icons) or capsules (text), 44 points, grouped when they belong together, in SF Symbols. Overflow goes behind one ⋯.
-- **Sheets.** System sheets with detents. A sheet sets no background or corner radius: at a partial height it is inset glass, concentric with the screen; at full height it is opaque. Its title is the inline navigation title, with a glass ✕ to close and a glass ✓ to confirm where there is something to confirm.
-- **Menus.** System menus and context menus, opened from the button or row they belong to, so they grow out of it. Group entries with dividers; the destructive one is last and red. Short lists of choices are menus, not pages of rows.
-- **Alerts.** System alerts and confirmation dialogs, anchored to the button that asked when there is one.
+- **Search.** The system's stacked search bar under a large "Search" title (`SystemSearchBar`, `src/library/SystemSearchBar.tsx`, on `react-native-screens`' header search bar). The scopes are a filter menu in the toolbar beside the title, in sections (kinds, then "Words in Songs": Lyrics and Credits), its symbol filled while a scope other than Everything is on; it stays reachable while the field is focused. Before typing, the page is the browse landing (recently viewed, then genres).
+- **Sheets.** System sheets with detents and the inline navigation title. A sheet sets no background or corner radius: at a partial height it is inset glass, concentric with the screen; at full height it is opaque. ✕ (or Cancel) closes it, a prominent ✓ confirms where there is something to confirm. Content is inset-grouped. One level of sheet: push inside a sheet rather than stacking a second one.
+- **Alerts.** System alerts and confirmation dialogs (`showAlert`, `src/dialog`), anchored to the button that asked when there is one.
+
+## Menus
+
+System menus and context menus, opened from the button or row they belong to, so they grow out of it. Short lists of choices are menus, not pages of rows.
+
+- **Sections, in a fixed order**: play (Play, Play Next, Add to Queue, Shuffle), library (the heart's Save to Library, rating, Download, Add to Playlist, the wantlist, pins), share, go to (album, artist, Similar Songs, Credits, Track Info), edit (Rename, Edit Mix), then destructive, last and red (Remove from Playlist, Remove Download, Block Song, Block Artist, Delete Playlist). Unblocking sits last too, not red.
+- **Never reversed.** Every menu keeps its order when it opens upwards from the bottom of the screen (`menuOrder(.fixed)`, `preferredMenuElementOrder = .fixed`).
+- **One symbol per entry**, never two entries with the same one: Block Song is ⊘, Block Artist `person.slash`; the wantlist is a bookmark, not the rating's star. A submenu's current choice is checked, without a symbol each (a rating's stars).
+- **No scrolling** for a normal song menu: what doesn't fit belongs in the page or a sheet.
+
+Build menus from data: `trackMenuEntries` for a song's actions and `rowMenuEntries` for a collection's (`src/native/menuEntries.ts`) make the sections, titles and symbols. `ActionMenu` (`src/native/ActionMenu.tsx`) draws them in SwiftUI, the native lists in UIKit (`ListMenus`, `modules/lists`), a page's ⋯ in Expo UI (`AlbumNavButton`). An entry's id is its shared action's, so the TV and Android, which build their own menus from the same actions, never change with iOS's.
+
+## States
+
+One empty, error and offline state: SwiftUI's `ContentUnavailableView` (`EmptyState`, `src/library/States.ios.tsx`), a symbol, a title in title case, one sentence, and at most one prominent button with an optional plain one under it ("Try Again"). The symbol is the system's gray, never the accent. A page that failed (`PageError`, `src/ScreenError.tsx`) is the same view, with its back button.
+
+- **Loading** is one treatment: a skeleton in the destination's shape, or the system spinner where there is no shape to show yet.
+- **Offline**: a crossed-out Wi-Fi symbol beside the page's title or back button (`OfflineBadge`). It is a button: it says what still plays and leads to Downloads. Collections that can't open offline dim their art, never their text.
 
 ## Shape, type and spacing
 
-- **Concentric corners.** A shape inside another keeps the same centre for its corner: its radius is the outer radius minus the inset between them.
+- **Concentric corners.** A shape inside another keeps the same centre for its corner: its radius is the outer radius minus the inset between them. `radii` (`src/theme.ts`) is the one scale: covers softly rounded and less so the smaller they are (Now Playing's and a page's 12, beside a title and tiles 8 to 9, rows 5), cards 12, rows 10.
 - **Type.** San Francisco through the system text styles, so every label follows Dynamic Type up to the accessibility sizes. Titles are bold; supporting lines are the secondary label colour, not a smaller weight.
 - **Lists.** Section headers in title case, never all capitals. Separators start under the title, not at the screen edge.
+- **Collection headers** keep the cover on the left and the text on the right on album, playlist and mix pages. No Play or Shuffle buttons on collection pages: play from a song or the ⋯.
 
 ## Motion and haptics
 
@@ -35,4 +95,8 @@ Nothing here reaches Android, which has its own [Android design system](android-
 
 - Every control has a VoiceOver label and the right trait, and custom rows expose their actions as accessibility actions.
 - Hit targets are at least 44 by 44 points.
-- Text and controls keep their contrast on every backdrop, light and dark, with Increase Contrast on.
+- **Increase Contrast** visibly changes the app, not only the system's glass (`palettesFor`, `src/theme.ts`, from Darker System Colors): secondary and tertiary text at 7:1 or more, separators and fills about twice as strong, the accent a step further from the background, the artwork palette's secondary text stronger, and a cover's backdrop held further from its text (`contrastHold`, `src/backdrop.ts`).
+- **Reduce Transparency** makes the system's glass opaque by itself; the app's own floating fills (`floating`) turn opaque with it.
+- `useAccessibilityLook()` gives both to anything that draws on its own; `useColors()` and themed styles already follow them, and the native lists take them through the palette in their props.
+- **Dynamic Type** reflows before it truncates: wrap, then stack. The tab accessory and the search field scale with it.
+- Text and controls keep their contrast on every backdrop, light and dark.

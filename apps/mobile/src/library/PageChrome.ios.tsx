@@ -558,7 +558,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   flush: { marginTop: 0 },
   description: { color: colors.muted, fontSize: 14, lineHeight: 21 },
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: 20, marginTop: 4 },
-  moreLabel: { color: colors.accent, fontSize: 14, fontWeight: '600' },
+  moreLabel: { color: colors.muted, fontSize: 14, fontWeight: '600' },
   pressed: { opacity: 0.6 },
   measure: { position: 'absolute', top: 0, left: 0, right: 0, opacity: 0 },
   // The rows' own height spaces the first song from the heading.

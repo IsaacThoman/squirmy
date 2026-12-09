@@ -86,7 +86,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
       parts.push(titleSection(`title:${section.id}`, {
         title: section.title, top: sectionTop,
-        ...seeAll ? { action: { title: 'See all', label: `See all ${section.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
+        ...seeAll ? { action: { title: 'See All', label: `See all ${section.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
       }, gutter));
       const songs = rows.ids.get(section.id);
       if (section.kind === 'tracks') {

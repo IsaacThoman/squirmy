@@ -34,6 +34,15 @@ enum ListMenus {
     return UIMenu(children: [element])
   }
 
+  /**
+   * `configuration` keeping its entries in the order given (`docs/ios-design.md`, Menus): left to
+   * itself UIKit turns a menu upside down when it opens upwards, so Block would come first.
+   */
+  static func fixed(_ configuration: UIContextMenuConfiguration) -> UIContextMenuConfiguration {
+    if #available(iOS 16.0, *) { configuration.preferredMenuElementOrder = .fixed }
+    return configuration
+  }
+
   /** JavaScript's answer to a request: the entries, or nothing to show. */
   static func resolve(_ number: Int, entries: [MenuEntry]) {
     guard let request = pending.removeValue(forKey: number) else { return }
@@ -49,12 +58,14 @@ enum ListMenus {
                           options: entry.inline == true ? .displayInline : [], children: elements(children, select: select))
         if #available(iOS 15.0, *), let subtitle = entry.subtitle { menu.subtitle = subtitle }
         if let label = entry.label { menu.accessibilityLabel = label }
+        if #available(iOS 16.0, *), entry.row == true { menu.preferredElementSize = .medium }
         return menu
       }
       let action = UIAction(title: entry.title, image: image,
                             attributes: entry.destructive == true ? .destructive : []) { _ in select(entry.id) }
       if #available(iOS 15.0, *), let subtitle = entry.subtitle { action.subtitle = subtitle }
       if let label = entry.label { action.accessibilityLabel = label }
+      if entry.checked == true { action.state = .on }
       return action
     }
   }

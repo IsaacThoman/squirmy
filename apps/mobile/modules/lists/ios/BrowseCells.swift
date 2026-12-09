@@ -27,13 +27,13 @@ final class TileMenuInteraction: NSObject, UIContextMenuInteractionDelegate {
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
     guard enabled else { return nil }
     let id = tileId
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+    return ListMenus.fixed(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { [weak self] id, number in
         self?.delegate?.browseRequestMenu(id, number: number)
       }, select: { [weak self] id, entry in
         self?.delegate?.browse(id, didSelect: entry)
       })
-    }
+    })
   }
 
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
@@ -168,7 +168,7 @@ final class CollectionTitles {
     pin.isHidden = tile.pinned != true
     if tile.pinned == true {
       pin.image = UIImage(systemName: "pin.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: BrowseMetrics.pinSize))?
-        .withTintColor(colors.accent, renderingMode: .alwaysOriginal)
+        .withTintColor(colors.muted, renderingMode: .alwaysOriginal)
     }
   }
 
@@ -394,6 +394,7 @@ final class CollectionRowCell: UICollectionViewCell {
     button.dims = [cover, titles.title, titles.subtitle, titles.pin, chevron]
     contentView.addSubview(menuButton)
     menuButton.showsMenuAsPrimaryAction = true
+    menuButton.preferredMenuElementOrder = .fixed
     contentView.addSubview(separator)
     menu.preview = button
     button.onTap = { [weak self] in
@@ -572,10 +573,10 @@ final class BrowseTitleCell: UICollectionViewCell {
       action.isHidden = false
       action.accessibilityLabel = spec.label
       actionLabel.font = BrowseMetrics.titleFont(category)
-      actionLabel.textColor = colors.accent
+      actionLabel.textColor = colors.muted
       actionLabel.text = spec.title
       actionIcon.image = spec.icon.flatMap {
-        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))?.withTintColor(colors.accent, renderingMode: .alwaysOriginal)
+        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))?.withTintColor(colors.muted, renderingMode: .alwaysOriginal)
       }
     } else {
       action.isHidden = true

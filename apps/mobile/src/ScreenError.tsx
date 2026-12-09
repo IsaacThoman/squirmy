@@ -1,6 +1,6 @@
 import { useNavigation, useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { closeSheet } from './closeSheet';
 import { BrowseBackButton } from './library/AlbumButtons';
 import { EmptyState, gutter } from './library/shared';
@@ -42,9 +42,9 @@ export function PageError({ error, retry }: ErrorBoundaryProps) {
     {back && <View style={[styles.nav, floatingNav.inTabBar && [styles.inTabBar, { top: floatingNav.top }]]}>
       <BrowseBackButton onPress={() => router.back()} />
     </View>}
-    <EmptyState icon="exclamationmark.triangle" title="Something went wrong"
+    <EmptyState icon="exclamationmark.triangle" title={somethingWrong}
       description={back ? 'This page hit an error. Try again, or go back.' : 'This page hit an error. Try again.'}
-      action={{ title: 'Try again', onPress: () => void retry() }} />
+      action={{ title: tryAgain, onPress: () => void retry() }} />
   </View>;
 }
 
@@ -52,9 +52,9 @@ export function PageError({ error, retry }: ErrorBoundaryProps) {
 export function SheetError({ error, retry }: ErrorBoundaryProps) {
   const router = useRouter();
   useLogged('A sheet', error);
-  return <SheetFrame title="Something went wrong" onClose={() => closeSheet(router)}>
+  return <SheetFrame title={somethingWrong} onClose={() => closeSheet(router)}>
     <SheetNote error>This hit an error. Try again, or close it.</SheetNote>
-    <SheetAction title="Try again" onPress={() => void retry()} />
+    <SheetAction title={tryAgain} onPress={() => void retry()} />
   </SheetFrame>;
 }
 
@@ -63,9 +63,9 @@ export function AppError({ error, retry }: ErrorBoundaryProps) {
   const styles = useStyles();
   useLogged('The app', error);
   return <View style={[styles.page, styles.centered]}>
-    <EmptyState icon="exclamationmark.triangle" title="Something went wrong"
+    <EmptyState icon="exclamationmark.triangle" title={somethingWrong}
       description="Squirmy hit an error. Try again, or close and reopen the app if it keeps happening."
-      action={{ title: 'Try again', onPress: () => void retry() }} />
+      action={{ title: tryAgain, onPress: () => void retry() }} />
   </View>;
 }
 
@@ -94,6 +94,12 @@ export class ErrorBoundary extends Component<BoundaryProps, { error: unknown; fa
     return this.state.failed ? this.props.fallback({ error: this.state.error, retry: this.retry }) : this.props.children;
   }
 }
+
+/** A failure's title: title case on iOS, as Apple's are ("Something Went Wrong"). */
+const somethingWrong = Platform.OS === 'ios' && !Platform.isTV ? 'Something Went Wrong' : 'Something went wrong';
+
+/** Try again, as a button is named on each platform: title case on iOS. */
+const tryAgain = Platform.OS === 'ios' && !Platform.isTV ? 'Try Again' : 'Try again';
 
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },

@@ -5,7 +5,8 @@ import UIKit
 /**
  * Turns off the edge effects iOS 26 draws on scroll views (a dimming blur under the status bar
  * and the bars) in every scroll view, from launch. The app draws its own edges: `ScrollEdge`
- * at the top and `TabBarEdge` under the tab bar.
+ * at the top and `TabBarEdge` under the tab bar. It also lets the tab bar follow each page's
+ * scroll view (`TabBarScrollViews.swift`).
  */
 public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
   public func application(
@@ -13,6 +14,7 @@ public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     UIScrollView.hideSystemEdgeEffects()
+    UIScrollView.followPageScrollViews()
     return true
   }
 }

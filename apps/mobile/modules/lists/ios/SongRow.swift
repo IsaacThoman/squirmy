@@ -306,7 +306,7 @@ final class IconControl: UIControl {
 
   override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
     guard let menu else { return nil }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu() }
+    return ListMenus.fixed(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu() })
   }
 
   override func accessibilityActivate() -> Bool {

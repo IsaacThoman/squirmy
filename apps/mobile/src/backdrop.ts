@@ -47,9 +47,38 @@ function bandColor(w: number, rgba: Uint8Array, from: number, to: number): strin
   return `#${sums.map(sum => toByte(sum / Math.max(1, count)).toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** The backdrop for a cover's ThumbHash, its image as a PNG data URI; null for a hash that does not decode. */
-export function backdropImage(thumbhash: string, appearance: BackdropAppearance): Backdrop | null {
-  const key = `${appearance}:${thumbhash}`;
+/**
+ * How far Increase Contrast takes a backdrop further from its text: a dark one keeps this much
+ * of its light, a light one goes this much of the way to white. Its text is then full white (or
+ * black) over a page that still has the cover's colour.
+ */
+export const contrastHold = 0.5;
+
+/** One channel (0–255) of a backdrop held further from its text under Increase Contrast. */
+function held(value: number, appearance: BackdropAppearance): number {
+  const linear = toLinear(value);
+  return toByte(appearance === 'dark' ? linear * contrastHold : linear + (1 - linear) * contrastHold);
+}
+
+/** `rgba`'s pixels held further from their text, in place (`contrastHold`). */
+function holdPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: BackdropAppearance) {
+  for (let at = 0; at < rgba.length; at += 4) {
+    for (let channel = 0; channel < 3; channel++) rgba[at + channel] = held(rgba[at + channel]!, appearance);
+  }
+}
+
+/** A backdrop's flat colour (`#RRGGBB`) under Increase Contrast (`contrastHold`). */
+export function contrastBackdropColor(hex: string, appearance: BackdropAppearance): string {
+  const channels = [1, 3, 5].map(at => held(parseInt(hex.slice(at, at + 2), 16), appearance));
+  return `#${channels.map(channel => channel.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The backdrop for a cover's ThumbHash, its image as a PNG data URI; null for a hash that does
+ * not decode. `contrast`: as Increase Contrast draws it, further from its text.
+ */
+export function backdropImage(thumbhash: string, appearance: BackdropAppearance, contrast = false): Backdrop | null {
+  const key = `${appearance}:${contrast ? 'contrast:' : ''}${thumbhash}`;
   const cached = made.get(key);
   if (cached !== undefined) {
     // Most recently used last, so the oldest goes first.
@@ -64,6 +93,7 @@ export function backdropImage(thumbhash: string, appearance: BackdropAppearance)
     if (bytes.length < 5) throw new RangeError('ThumbHash too short');
     const { w, h, rgba } = thumbHashToRGBA(bytes);
     backdropPixels(rgba, appearance);
+    if (contrast) holdPixels(rgba, appearance);
     const band = Math.max(1, Math.round(h * 0.12));
     backdrop = { uri: rgbaToDataURL(w, h, rgba), top: bandColor(w, rgba, 0, band), bottom: bandColor(w, rgba, h - band, h) };
   } catch {

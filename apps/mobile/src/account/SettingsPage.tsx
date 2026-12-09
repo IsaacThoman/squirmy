@@ -21,6 +21,7 @@ import { queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../p
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
 import { StorageSection } from '../streamingCache/StorageSection';
+import { setTabBarMinimizes, tabBarMinimizeAvailable, tabBarMinimizeLabel, tabBarMinimizeNote, useTabBarMinimizes } from '../tabBarMinimize';
 import { useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
 import { WatchSection } from '../watch/WatchSection';
@@ -58,6 +59,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
   const queueHeaders = useQueueHeaderMode();
+  const tabBarMinimizes = useTabBarMinimizes();
   const watch = useWatchSnapshot();
   const toggle = [tint(colors.accent)];
 
@@ -127,6 +129,12 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
       {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
     </Section>}
     {lastFm && !lastFm.available && screen.isAdmin && <Section footer={<Footer>{lastFmAdminNote}</Footer>}>{null}</Section>}
+    {/* This device's own, so it shows without the account's settings. */}
+    {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
+      <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>
+        <Text>{tabBarMinimizeLabel}</Text>
+      </Toggle>
+    </Section>}
     <Section>
       <SheetLink page="settings/passkeys" title="Passkeys" />
       <SheetLink page="settings/storage" title="Storage" />
