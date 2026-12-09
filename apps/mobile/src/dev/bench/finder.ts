@@ -132,9 +132,14 @@ export async function centre(match: Match, index = 0): Promise<{ x: number; y: n
 /**
  * Calls the `onPress` (or another handler named in `handlers`) of the nearest component above
  * the first match on screen: what a tap does, minus the touch's way through the native view.
+ * `offscreen` takes the first match mounted anywhere instead: an entry of a closed native menu
+ * (a page's ⋯), which SwiftUI draws only once the menu opens, so it has no frame to find.
  */
-export async function press(match: Match, { index = 0, handlers = ['onPress'], args = [] }: { index?: number; handlers?: string[]; args?: unknown[] } = {}): Promise<void> {
-  const { fiber } = await find(match, index);
+export async function press(match: Match, { index = 0, handlers = ['onPress'], args = [], offscreen = false }: {
+  index?: number; handlers?: string[]; args?: unknown[]; offscreen?: boolean;
+} = {}): Promise<void> {
+  const fiber = offscreen ? candidates(match)[index] : (await find(match, index)).fiber;
+  if (!fiber) throw new Error(`Nothing mounted matches ${String(match)}${index ? ` (#${index})` : ''}`);
   for (let node: Fiber | null = fiber; node; node = node.return) {
     for (const handler of handlers) {
       const fn = props(node)[handler];

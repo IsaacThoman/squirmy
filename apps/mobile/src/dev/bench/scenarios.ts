@@ -295,12 +295,14 @@ export const scenarios: Record<string, Scenario> = {
     ctx.tab('library');
     await ctx.idle();
     await ctx.open(page('library', 'playlist', id));
-    await ctx.measure('reorder-on', () => ctx.find.press('Reorder songs'));
+    // Reorder is an entry of the page's ⋯ menu (a native menu, not on screen until opened; title case).
+    await ctx.measure('reorder-on', () => ctx.find.press(/^Reorder songs$/i, { offscreen: true }));
     const { width, height } = ctx.screen;
     await ctx.measure('drag', () => ctx.gesture({
       kind: 'drag', from: { x: width * 0.93, y: height * 0.55 }, to: { x: width * 0.93, y: height * 0.75 }, holdSeconds: 0.3, seconds: 1.2, endHoldSeconds: 0.3,
     }));
-    await ctx.measure('reorder-off', () => ctx.find.press('Finish reordering'));
+    // While reordering, the bar shows its Done (`NavDone`) alone.
+    await ctx.measure('reorder-off', () => ctx.find.call('NavDone', 'onPress'));
     await ctx.back();
   },
   'detail.playlist-small.open': ctx => detail(ctx, page('library', 'playlist', ctx.fixture('playlistSmall')), [ctx.fixture('playlistSmall')], { flings: 2 }),
