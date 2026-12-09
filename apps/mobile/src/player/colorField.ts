@@ -2,7 +2,9 @@ import { rgbaToDataURL, thumbHashToRGBA } from 'thumbhash';
 
 /**
  * Now Playing's colour field on iOS: the cover's ThumbHash, already blurred past recognition,
- * held in a narrow band of lightness and a low ceiling of colour, as Apple Music's is. The shared
+ * held in a narrow band of lightness and a low ceiling of colour, as Apple Music's is. It is drawn
+ * as a few soft spots of the cover's colours drifting slowly over one base colour (`fieldSpots`,
+ * the native `ColorField`), or as the still image of the hash (`fieldImage`) where that view is missing. The shared
  * backdrop (client-core's `backdropPixel`) doubles the cover's saturation, which on a bright
  * cover reads as neon in dark appearance and as a washed pastel in light. Here each pixel is
  * taken to OKLab, where lightness and colourfulness are separate and perceptual: lightness is
@@ -12,12 +14,14 @@ import { rgbaToDataURL, thumbHashToRGBA } from 'thumbhash';
 
 export type FieldAppearance = 'dark' | 'light';
 
-type Band = {
+export type Band = {
   /** OKLab lightness the darkest and the brightest part of the cover map to. */
   from: number;
   to: number;
   /** The most OKLab chroma any pixel keeps. */
   chroma: number;
+  /** The most the drifting spots keep: a little more, as they are a few colours rather than the whole cover. */
+  spotChroma: number;
   /** How far each pixel is pulled toward the field's mean, 0 to 1. */
   calm: number;
 };
@@ -29,12 +33,12 @@ type Band = {
  */
 export const fieldBands: Readonly<Record<FieldAppearance, Readonly<Record<'normal' | 'contrast', Band>>>> = {
   dark: {
-    normal: { from: 0.2, to: 0.32, chroma: 0.07, calm: 0.4 },
-    contrast: { from: 0.16, to: 0.24, chroma: 0.05, calm: 0.5 },
+    normal: { from: 0.2, to: 0.32, chroma: 0.07, spotChroma: 0.1, calm: 0.4 },
+    contrast: { from: 0.16, to: 0.24, chroma: 0.05, spotChroma: 0.06, calm: 0.5 },
   },
   light: {
-    normal: { from: 0.885, to: 0.94, chroma: 0.032, calm: 0.45 },
-    contrast: { from: 0.92, to: 0.96, chroma: 0.03, calm: 0.5 },
+    normal: { from: 0.885, to: 0.94, chroma: 0.032, spotChroma: 0.06, calm: 0.45 },
+    contrast: { from: 0.92, to: 0.96, chroma: 0.03, spotChroma: 0.04, calm: 0.5 },
   },
 };
 
@@ -80,10 +84,13 @@ const luminance = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 *
  * lightness is reduced further rather than clipped per channel, which would shift the hue.
  */
 function inBand(lab: Lab, band: Band): [number, number, number] {
-  const [L, a, b] = lab;
-  const lightness = band.from + (band.to - band.from) * Math.min(1, Math.max(0, L));
+  return atLightness(lab, band.from + (band.to - band.from) * Math.min(1, Math.max(0, lab[0])), band.chroma);
+}
+
+/** `lab`'s hue at `lightness`, its chroma capped at `cap` and then to what sRGB can show there. */
+function atLightness([, a, b]: Lab, lightness: number, cap: number): [number, number, number] {
   const chroma = Math.hypot(a, b);
-  let keep = chroma > band.chroma ? band.chroma / chroma : 1;
+  let keep = chroma > cap ? cap / chroma : 1;
   let rgb = toLinearRgb([lightness, a * keep, b * keep]);
   for (let tries = 0; tries < 8 && rgb.some(c => c < 0 || c > 1); tries++) {
     keep *= 0.7;
@@ -119,8 +126,7 @@ export function fieldColor(hex: string, appearance: FieldAppearance, increaseCon
   const match = /^#?([0-9a-f]{6})/i.exec(hex);
   const value = match ? parseInt(match[1]!, 16) : 0x3f4854;
   const band = fieldBands[appearance][increaseContrast ? 'contrast' : 'normal'];
-  const pixel = inBand(toOklab(value >> 16 & 255, value >> 8 & 255, value & 255), band);
-  return `#${pixel.map(c => c.toString(16).padStart(2, '0')).join('')}`;
+  return toHex(inBand(toOklab(value >> 16 & 255, value >> 8 & 255, value & 255), band));
 }
 
 /** The relative luminance of `#RRGGBB`, for the tests' contrast checks. */
@@ -143,6 +149,134 @@ function base64Bytes(base64: string): Uint8Array {
   return bytes;
 }
 
+const toHex = (pixel: readonly number[]) => `#${pixel.map(c => c.toString(16).padStart(2, '0')).join('')}`;
+
+/** The field as the native view draws it: a base colour and four spots (top left, top right, bottom left, bottom right). */
+export type FieldSpots = { base: string; spots: [string, string, string, string] };
+
+/**
+ * The field for a cover's ThumbHash as spots: the cover's four main colours (k-means in OKLab, hue
+ * weighted over lightness), each placed at the corner nearest where it sits on the cover, over the
+ * whole cover's mean. Each keeps its hue and (capped) chroma, pulled half as far toward the mean as
+ * the image's pixels; their lightness is spread across the whole band, darkest colour at its bottom
+ * and brightest at its top, so even a cover of one colour moves in light and shade. Null for a hash
+ * that does not decode.
+ */
+export function fieldSpots(thumbhash: string, appearance: FieldAppearance, increaseContrast: boolean): FieldSpots | null {
+  const key = `${appearance}:${increaseContrast ? 1 : 0}:${thumbhash}`;
+  const cached = spotsMade.get(key);
+  if (cached !== undefined) return cached;
+  let spots: FieldSpots | null = null;
+  try {
+    const bytes = base64Bytes(thumbhash);
+    if (bytes.length < 5) throw new RangeError('ThumbHash too short');
+    const { w, h, rgba } = thumbHashToRGBA(bytes);
+    spots = spotsOf(w, h, rgba, fieldBands[appearance][increaseContrast ? 'contrast' : 'normal']);
+  } catch {
+    spots = null;
+  }
+  spotsMade.set(key, spots);
+  if (spotsMade.size > keep) spotsMade.delete(spotsMade.keys().next().value!);
+  return spots;
+}
+
+/** `fieldSpots` from decoded pixels, for the tests. */
+export function spotsOf(w: number, h: number, rgba: Uint8Array | Uint8ClampedArray, band: Band): FieldSpots {
+  const count = w * h;
+  const pixels: Lab[] = [];
+  const mean: Lab = [0, 0, 0];
+  for (let at = 0; at < count; at++) {
+    const lab = toOklab(rgba[at * 4]!, rgba[at * 4 + 1]!, rgba[at * 4 + 2]!);
+    pixels.push(lab);
+    for (let channel = 0; channel < 3; channel++) mean[channel]! += lab[channel]! / count;
+  }
+  const clusters = mainColours(pixels, w, h);
+  const colours = clusters.map(({ lab }) => lab.map((own, channel) => own + (mean[channel]! - own) * band.calm / 2) as Lab);
+  // Each colour to the corner nearest its pixels' middle, over every way of placing the four.
+  const corners = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]] as const;
+  let placing = [0, 1, 2, 3];
+  let best = Infinity;
+  for (const order of permutations([0, 1, 2, 3])) {
+    const cost = order.reduce((sum, cluster, corner) =>
+      sum + Math.hypot(clusters[cluster]!.x - corners[corner]![0], clusters[cluster]!.y - corners[corner]![1]), 0);
+    if (cost < best - 1e-9) { best = cost; placing = order; }
+  }
+  // Darkest to brightest, by the cover's own lightness; ties keep their place.
+  const order = placing.map((cluster, corner) => ({ lab: colours[cluster]!, corner }))
+    .sort((a, b) => a.lab[0] - b.lab[0] || a.corner - b.corner);
+  const spots = new Array<string>(4);
+  order.forEach(({ lab, corner }, rank) => {
+    spots[corner] = toHex(atLightness(lab, band.from + (band.to - band.from) * rank / 3, band.spotChroma));
+  });
+  return { base: toHex(atLightness(mean, (band.from + band.to) / 2, band.spotChroma)), spots: spots as FieldSpots['spots'] };
+}
+
+type Cluster = { lab: Lab; x: number; y: number };
+
+/** Hue counts for more than lightness: a cover's colours, not its light and shade. */
+const hueWeight = 2;
+const labDistance = (a: Lab, b: Lab) =>
+  (a[0] - b[0]) ** 2 + hueWeight * ((a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2);
+
+/**
+ * Four colours that stand for the pixels: k-means from a farthest-first start, so a small vivid
+ * part of a cover still gets one. Each comes with where its pixels sit (0–1 across and down).
+ */
+function mainColours(pixels: readonly Lab[], w: number, h: number): Cluster[] {
+  const centres: Lab[] = [];
+  const chosen = new Set<number>();
+  const nearest = pixels.map(() => Infinity);
+  // Start from the pixel farthest from the cover's first one, then each farthest from those taken.
+  let next = 0;
+  for (let k = 0; k < 4; k++) {
+    if (k > 0) {
+      let far = -1;
+      for (let index = 0; index < pixels.length; index++) {
+        if (!chosen.has(index) && (far < 0 || nearest[index]! > nearest[far]!)) far = index;
+      }
+      next = far < 0 ? 0 : far;
+    }
+    chosen.add(next);
+    centres.push([...pixels[next]!] as Lab);
+    pixels.forEach((lab, index) => { nearest[index] = Math.min(nearest[index]!, labDistance(lab, centres[k]!)); });
+  }
+  const member = new Array<number>(pixels.length).fill(0);
+  for (let round = 0; round < 8; round++) {
+    pixels.forEach((lab, index) => {
+      let best = 0;
+      for (let k = 1; k < 4; k++) if (labDistance(lab, centres[k]!) < labDistance(lab, centres[best]!)) best = k;
+      member[index] = best;
+    });
+    for (let k = 0; k < 4; k++) {
+      const sum: Lab = [0, 0, 0];
+      let size = 0;
+      pixels.forEach((lab, index) => {
+        if (member[index] !== k) return;
+        size++;
+        for (let channel = 0; channel < 3; channel++) sum[channel]! += lab[channel]!;
+      });
+      if (size) centres[k] = sum.map(value => value / size) as Lab;
+    }
+  }
+  return centres.map((lab, k) => {
+    let x = 0, y = 0, size = 0;
+    member.forEach((cluster, index) => {
+      if (cluster !== k) return;
+      size++;
+      x += ((index % w) + 0.5) / w;
+      y += (Math.floor(index / w) + 0.5) / h;
+    });
+    return { lab, x: size ? x / size : 0.5, y: size ? y / size : 0.5 };
+  });
+}
+
+function permutations(items: readonly number[]): number[][] {
+  if (items.length <= 1) return [[...items]];
+  return items.flatMap((item, index) =>
+    permutations(items.filter((_, other) => other !== index)).map(rest => [item, ...rest]));
+}
+
+const spotsMade = new Map<string, FieldSpots | null>();
 const made = new Map<string, string | null>();
 const keep = 24;
 

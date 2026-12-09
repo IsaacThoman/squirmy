@@ -138,11 +138,13 @@ describe('queueListSnapshot', () => {
     expect(plain.snapshot.sections.map(section => section.id)).not.toContain('manual');
     expect(plain.items['heading:manual']).toBeUndefined();
     expect(plain.items['heading:upNext']).toMatchObject({ detail: '1 song' });
-    // Nothing coming at all: Next from says where queued songs go; with only songs queued by hand it says nothing.
+    // Nothing left in the context: no Next from heading over nothing, whether songs are queued by hand or not.
     const empty = queueListSnapshot(input({ queue: { history: [], manual: [], queue: [], autoplayQueue: [] }, modes: { shuffle: false, repeat: 'off', autoplay: true, context: null } }));
-    expect(empty.items['heading:upNext']).toEqual({ kind: 'heading', title: 'Next up', detail: 'Songs you queue appear here.' });
+    expect(empty.items['heading:upNext']).toBeUndefined();
+    expect(empty.snapshot.sections.map(section => section.id)).toEqual(['now', 'controls', 'autoplay']);
     const handOnly = queueListSnapshot(input({ queue: { history: [], manual: [entry('m1')], queue: [], autoplayQueue: [] } }));
-    expect(handOnly.items['heading:upNext']).toEqual({ kind: 'heading', title: 'Next from: Bench Album' });
+    expect(handOnly.items['heading:upNext']).toBeUndefined();
+    expect(handOnly.snapshot.sections.map(section => section.id)).toEqual(['now', 'controls', 'manual', 'autoplay']);
   });
 
   it('shows the toggles as they are set, and the suggestions only while Autoplay is on', () => {

@@ -772,10 +772,10 @@ final class TogglesView: UICollectionReusableView {
             return symbol
           }
         }
-        // As `GlassToggles` draws them: 16 pt semibold, in the accent's foreground while on.
+        // As `GlassToggles` draws them: 16 pt semibold, in the text colour while on and quieter while off.
         for (symbol, toggle) in zip(symbols, toggles) {
           symbol.image = UIImage(systemName: toggle.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
-            .withTintColor(toggle.active ? colors.onAccent : colors.text, renderingMode: .alwaysOriginal)
+            .withTintColor(toggle.active ? colors.text : colors.text.withAlphaComponent(ToggleRow.offOpacity), renderingMode: .alwaysOriginal)
         }
         hostWhenSettled()
       }
@@ -907,12 +907,18 @@ struct ToggleRow {
   let accent: Color
   let onAccent: Color
   let text: Color
+  /** An off toggle's symbol, as a secondary label is: quieter than an on one's. */
+  static let offOpacity: CGFloat = 0.62
+  /** How much of the text colour tints an on toggle's glass: a light wash, never the inverted fill it was. */
+  static let onTint: Double = 0.2
 }
 
 /**
  * Shuffle, Repeat and Autoplay as Apple Music's queue draws them on iOS 26: three capsules of
- * Liquid Glass sharing one container, tinted with the accent while on (white or black over a
- * cover) and swelling a little under the finger.
+ * Liquid Glass sharing one container. An on toggle's glass takes a light wash of the text colour
+ * and its symbol the text colour; an off one is clear glass with a quieter symbol. Neither is an
+ * inverted black or white pill, which made Autoplay the loudest thing on the page. Each swells a
+ * little under the finger.
  */
 @available(iOS 26.0, *)
 struct GlassToggles: View {
@@ -926,9 +932,9 @@ struct GlassToggles: View {
         ForEach(row.toggles, id: \.id) { toggle in
           Image(systemName: toggle.symbol)
             .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(toggle.active ? row.onAccent : row.text)
+            .foregroundStyle(toggle.active ? row.text : row.text.opacity(ToggleRow.offOpacity))
             .frame(maxWidth: .infinity, minHeight: 36)
-            .glassEffect(toggle.active ? .regular.tint(row.accent) : .regular, in: .capsule)
+            .glassEffect(toggle.active ? .regular.tint(row.text.opacity(ToggleRow.onTint)) : .regular, in: .capsule)
             .scaleEffect(pressed == toggle.id ? 1.06 : 1)
             .animation(.spring(duration: 0.25, bounce: 0.3), value: pressed == toggle.id)
             .animation(.smooth(duration: 0.2), value: toggle.active)
@@ -941,7 +947,7 @@ struct GlassToggles: View {
 
 /**
  * One of the row of toggles before iOS 26: 44 pt to touch, a capsule 36 pt tall drawn inside
- * it, filled with the accent while on, dimming under the finger.
+ * it, washed with the text colour while on, dimming under the finger.
  */
 final class CapsuleToggle: UIControl {
   private let capsule = UIView()
@@ -960,10 +966,10 @@ final class CapsuleToggle: UIControl {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
   func set(symbol: String, on: Bool, colors: ListColors) {
-    let color = on ? colors.onAccent : colors.text
+    let color = on ? colors.text : colors.text.withAlphaComponent(ToggleRow.offOpacity)
     symbolView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
       .withTintColor(color, renderingMode: .alwaysOriginal)
-    capsule.backgroundColor = on ? colors.accent : colors.chip
+    capsule.backgroundColor = on ? colors.text.withAlphaComponent(ToggleRow.onTint) : colors.chip
   }
 
   override func layoutSubviews() {

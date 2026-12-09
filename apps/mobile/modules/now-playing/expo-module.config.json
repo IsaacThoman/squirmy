@@ -7,7 +7,8 @@
     "modules": [
       "NowPlayingModule",
       "SystemVolumeModule",
-      "ScrubberTimesModule"
+      "ScrubberTimesModule",
+      "ColorFieldModule"
     ]
   },
   "android": {

@@ -215,3 +215,23 @@ type OutputSwitcherModule = {
  * iOS's AirPlay picker (`showRoutePicker`). `null` elsewhere and without native modules.
  */
 export const OutputSwitcher = requireOptionalNativeModule<OutputSwitcherModule>('SquirmyOutputSwitcher');
+
+export type ColorFieldProps = ViewProps & {
+  /** The colour under the spots. */
+  base: string;
+  /** Four colours: the spots at the top left, top right, bottom left and bottom right. */
+  spots: readonly string[];
+  /** The spots drift and breathe while true; still where they rest otherwise (Reduce Motion, Now Playing closed). Defaults to true. */
+  moving?: boolean;
+  /** How long a change of colours fades over, in ms; 0 changes them at once. Defaults to 600. */
+  fadeMs?: number;
+};
+
+/**
+ * Now Playing's backdrop: soft spots of the cover's colours drifting slowly over a base colour,
+ * moved by Core Animation so nothing runs on the app's threads as it plays. iOS only; `null`
+ * elsewhere, the TV included, and in builds without it.
+ */
+export const ColorField: ComponentType<ColorFieldProps> | null = (globalThis as ExpoGlobal).expo?.getViewConfig?.('SquirmyColorField')
+  ? requireNativeView<ColorFieldProps>('SquirmyColorField')
+  : null;
