@@ -14,34 +14,60 @@ struct GlassCircleButton: View {
   let action: () -> Void
 
   var body: some View {
+    let hitInset: CGFloat = size < 40 ? -6 : 0
     Button(action: action) {
       Image(systemName: symbol)
         .font(.system(size: size * 0.4, weight: .semibold))
         .frame(width: size, height: size)
-        .contentShape(Circle())
+        .contentShape(Circle().inset(by: hitInset))
     }
     .buttonStyle(GlassCircleStyle(tint: tint, prominent: prominent))
+    .contentShape(Circle().inset(by: hitInset))
     .accessibilityLabel(label)
   }
 }
 
-/// Liquid Glass in a circle, tinted, that gives under the finger.
+/// Liquid Glass in a circle, tinted, that gives under the finger. Solid with Reduce Transparency.
 struct GlassCircleStyle: ButtonStyle {
   var tint: Color?
   var prominent = false
 
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .foregroundStyle(prominent ? Theme.onAccent : .white)
-      .glassEffect(glass, in: Circle())
-      .scaleEffect(configuration.isPressed ? 0.92 : 1)
-      .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    GlassCircleBody(configuration: configuration, tint: tint, prominent: prominent)
   }
 
-  private var glass: Glass {
-    let base = Glass.regular.interactive()
-    if prominent { return base.tint(tint ?? Theme.accent) }
-    return tint.map { base.tint($0.opacity(0.35)) } ?? base
+  private struct GlassCircleBody: View {
+    let configuration: Configuration
+    let tint: Color?
+    let prominent: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+      let label = configuration.label
+        .foregroundStyle(prominent ? Theme.onAccent : .white)
+      Group {
+        if reduceTransparency {
+          label.background(solidFill, in: Circle())
+        } else {
+          label.glassEffect(glass, in: Circle())
+        }
+      }
+      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.92 : 1)
+      .opacity(reduceMotion && configuration.isPressed ? 0.78 : 1)
+      .animation(reduceMotion ? .linear(duration: 0.12) : .snappy(duration: 0.18), value: configuration.isPressed)
+    }
+
+    private var solidFill: Color {
+      if prominent { return tint ?? Theme.accent }
+      return configuration.isPressed ? Color(hex: 0x3A_36_44) : Theme.surface
+    }
+
+    private var glass: Glass {
+      let base = Glass.regular.interactive()
+      if prominent { return base.tint(tint ?? Theme.accent) }
+      return tint.map { base.tint($0.opacity(0.35)) } ?? base
+    }
   }
 }
 
@@ -65,12 +91,13 @@ struct HoldableButtonStyle: PrimitiveButtonStyle {
     let style: HoldableButtonStyle
     @State private var pressed = false
     @State private var held = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
       configuration.label
-        .scaleEffect(pressed ? style.pressedScale : 1)
+        .scaleEffect(!reduceMotion && pressed ? style.pressedScale : 1)
         .opacity(pressed ? 0.85 : 1)
-        .animation(.snappy(duration: 0.18), value: pressed)
+        .animation(reduceMotion ? .linear(duration: 0.12) : .snappy(duration: 0.18), value: pressed)
         .contentShape(Rectangle())
         .onTapGesture { configuration.trigger() }
         .onLongPressGesture(minimumDuration: style.minimumDuration, maximumDistance: 18) {
@@ -115,11 +142,12 @@ struct TapRow<Label: View>: View {
  */
 private struct TapOnlyBody<Content: View>: View {
   let configuration: PrimitiveButtonStyleConfiguration
-  @ViewBuilder let content: (_ pressed: Bool) -> Content
+  @ViewBuilder let content: (_ pressed: Bool, _ reduceMotion: Bool) -> Content
   @State private var pressed = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    content(pressed)
+    content(pressed, reduceMotion)
       .contentShape(Rectangle())
       .onTapGesture { configuration.trigger() }
       .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 10, perform: {}) { pressed = $0 }
@@ -129,11 +157,11 @@ private struct TapOnlyBody<Content: View>: View {
 /// A list row's look for content that is a `Button`: the row highlights itself. Taps only.
 struct PlainRowStyle: PrimitiveButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
-    TapOnlyBody(configuration: configuration) { pressed in
+    TapOnlyBody(configuration: configuration) { pressed, reduceMotion in
       configuration.label
         .opacity(pressed ? 0.7 : 1)
-        .scaleEffect(pressed ? 0.98 : 1)
-        .animation(.snappy(duration: 0.15), value: pressed)
+        .scaleEffect(!reduceMotion && pressed ? 0.98 : 1)
+        .animation(reduceMotion ? .linear(duration: 0.12) : .snappy(duration: 0.15), value: pressed)
     }
   }
 }
@@ -158,11 +186,11 @@ struct CoverPlatterStyle: PrimitiveButtonStyle {
   var cornerRadius: CGFloat = Theme.rowRadius
 
   func makeBody(configuration: Configuration) -> some View {
-    TapOnlyBody(configuration: configuration) { pressed in
+    TapOnlyBody(configuration: configuration) { pressed, reduceMotion in
       configuration.label
         .background(CoverPlatter(raised: pressed), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .scaleEffect(pressed ? 0.97 : 1)
-        .animation(.snappy(duration: 0.15), value: pressed)
+        .scaleEffect(!reduceMotion && pressed ? 0.97 : 1)
+        .animation(reduceMotion ? .linear(duration: 0.12) : .snappy(duration: 0.15), value: pressed)
     }
   }
 }

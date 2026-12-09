@@ -1,5 +1,9 @@
 import SwiftUI
 
+private extension DynamicTypeSize {
+  @MainActor var usesStackedHero: Bool { self >= (ScreenSize.isCompact ? .xxLarge : .xxxLarge) }
+}
+
 /**
  * An album, playlist, mix, Liked Songs or artist page, as Apple's are on the watch: a first
  * page that is the cover (or the artist's round portrait) with Play at the bottom left, the
@@ -30,12 +34,13 @@ struct DetailPager<Hero: View, Content: View>: View {
     // The cover page makes room for a toast itself; the songs page takes the layer's scrim.
     .onAppear { showsCover(page == 0) }
     .onChange(of: page) { _, page in showsCover(page == 0) }
+    .onChange(of: typeSize) { showsCover(page == 0) }
     .onDisappear { showsCover(false) }
   }
 
   private func showsCover(_ shows: Bool) {
     // Stacked at the largest text sizes, its title can lie under a tall toast: the scrim stays.
-    if shows && typeSize < .xxxLarge { navigator.coverPages.insert(id) } else { navigator.coverPages.remove(id) }
+    if shows && !typeSize.usesStackedHero { navigator.coverPages.insert(id) } else { navigator.coverPages.remove(id) }
   }
 }
 
@@ -102,18 +107,19 @@ struct HeroPage<Art: View>: View {
   @State private var textHeight: CGFloat = 60
   /// The title's width on one line, measured: wider than the strip between the buttons, it goes above them.
   @State private var titleWidth: CGFloat = 0
+  @State private var bottomRowHeight: CGFloat = 0
   @ScaledMetric(relativeTo: .footnote) private var titleLine: CGFloat = 18
 
   var body: some View {
     Group {
       // At the largest text sizes the corners have no room for a readable title: the page
       // stacks and scrolls instead, the whole title and subtitle wrapping under the art.
-      if typeSize >= .xxxLarge { stacked } else { cornered }
+      if typeSize.usesStackedHero { stacked } else { cornered }
     }
     .onAppear {
       if let download { app.downloads.pageShowsProgress(download.kind, download.id, visible: true) }
       guard !arrived else { return }
-      withAnimation(.spring(response: 0.55, dampingFraction: 0.8).delay(0.05)) { arrived = true }
+      withAnimation(Motion.spring(reduceMotion)?.delay(0.05)) { arrived = true }
     }
     .onDisappear {
       if let download { app.downloads.pageShowsProgress(download.kind, download.id, visible: false) }
@@ -131,10 +137,9 @@ struct HeroPage<Art: View>: View {
       let top = outer.safeAreaInsets.top
       GeometryReader { proxy in
         // A toast taller than the bottom row (one with a button) moves the art up to make room.
-        let probe = Metrics(size: proxy.size, top: top, round: round)
-        let strip = proxy.size.width - 2 * probe.side - 2 * probe.button - 8
+        let strip = proxy.size.width - 2 * (Metrics.side + Metrics.button + Metrics.spacing)
         let long = titleWidth > strip
-        let metrics = Metrics(size: proxy.size, top: top, round: round, toast: toastInset, titleLine: long ? titleLine + 2 : 0)
+        let metrics = Metrics(size: proxy.size, top: top, round: round, toast: toastInset, titleLine: titleLine, titleAbove: long, rowHeight: bottomRowHeight)
         ZStack(alignment: .top) {
           art()
             .frame(width: metrics.art, height: metrics.art)
@@ -172,7 +177,7 @@ struct HeroPage<Art: View>: View {
   private var stacked: some View {
     GeometryReader { proxy in
       let width = proxy.size.width
-      let button: CGFloat = width < 180 ? 32 : 36
+      let button = Metrics.button
       let beside = width - 2 * button - 20
       // A toast at the foot: the art gives it room, so the title moves up clear of it.
       let side = min(beside, max(width * 0.33, proxy.size.height - textHeight - 14 - toastInset))
@@ -203,7 +208,7 @@ struct HeroPage<Art: View>: View {
             Text(explicit ? "\(title) \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))" : "\(title)")
               .font(.headline)
               .foregroundStyle(.white)
-            HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .footnote)
+            HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .footnote, wraps: true)
           }
           .multilineTextAlignment(.center)
           .fixedSize(horizontal: false, vertical: true)
@@ -215,7 +220,7 @@ struct HeroPage<Art: View>: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 2)
-        .padding(.bottom, 6)
+        .padding(.bottom, 6 + toastInset)
         .animation(Motion.arrive(reduceMotion), value: toastInset)
       }
       .scrollIndicators(.hidden)
@@ -227,11 +232,11 @@ struct HeroPage<Art: View>: View {
     VStack(spacing: 2) {
       if titleAbove {
         heroTitle
-          .padding(.horizontal, metrics.side + 6)
+          .padding(.horizontal, Metrics.side + 6)
           .accessibilityAddTraits(.isHeader)
       }
-      HStack(alignment: .center, spacing: 4) {
-        playButton(metrics)
+      HStack(alignment: .center, spacing: Metrics.spacing) {
+        playButton
         VStack(spacing: 0) {
           if !titleAbove { heroTitle }
           HeroSubtitle(text: subtitle, download: download, tint: palette?.tint ?? Theme.secondary, font: .caption2)
@@ -239,10 +244,11 @@ struct HeroPage<Art: View>: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(titleAbove ? [] : .isHeader)
-        menuButton(metrics)
+        menuButton
       }
-      .padding(.horizontal, metrics.side)
+      .padding(.horizontal, Metrics.side)
     }
+    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { bottomRowHeight = $0 }
     .padding(.bottom, metrics.bottom)
   }
 
@@ -252,47 +258,48 @@ struct HeroPage<Art: View>: View {
       .foregroundStyle(.white)
   }
 
-  private func playButton(_ metrics: Metrics) -> some View {
-    GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: metrics.button, tint: palette?.glass) { play() }
+  private var playButton: some View {
+    GlassCircleButton(symbol: playSymbol, label: "\(playLabel) \(title)", size: Metrics.button, tint: palette?.glass) { play() }
       .disabled(!canPlay)
       .opacity(canPlay ? 1 : 0.45)
       .accessibilityIdentifier("playAlbum")
   }
 
-  private func menuButton(_ metrics: Metrics) -> some View {
+  private var menuButton: some View {
     Group {
       if let menu {
-        MenuButton(menu, size: metrics.button, tint: palette?.glass)
+        MenuButton(menu, size: Metrics.button, tint: palette?.glass)
           .accessibilityIdentifier("pageMore")
       } else {
-        Color.clear.frame(width: metrics.button, height: metrics.button)
+        Color.clear.frame(width: Metrics.button, height: Metrics.button)
       }
     }
   }
 
   /// Where things go on this watch's screen, from Apple's album and artist pages.
-  private struct Metrics: Equatable {
-    var art: CGFloat
-    var artTop: CGFloat
-    var button: CGFloat
-    var side: CGFloat
-    var bottom: CGFloat
+  @MainActor private struct Metrics {
+    static var button: CGFloat { ScreenSize.isLarge ? 36 : 32 }
+    static var side: CGFloat { ScreenSize.isLarge ? 10 : 8 }
+    static var spacing: CGFloat { ScreenSize.isRegular ? 0 : 4 }
 
-    /// `titleLine`: the height of the title's own line above the buttons, when it has one.
-    init(size: CGSize, top: CGFloat, round: Bool, toast: CGFloat = 0, titleLine: CGFloat = 0) {
-      let compact = size.width < 180
-      button = compact ? 32 : 36
-      // The screen's corners are round: the buttons sit in from them.
-      side = compact ? 8 : 10
-      bottom = compact ? 5 : 7
-      // A toast takes the bottom row's place; one taller than the row pushes the art up, clear of it.
-      let rowTop = size.height - bottom - max(button + titleLine, toast > 0 ? toast + 4 : 0)
+    let art: CGFloat
+    let artTop: CGFloat
+    let bottom: CGFloat
+
+    init(size: CGSize, top: CGFloat, round: Bool, toast: CGFloat, titleLine: CGFloat, titleAbove: Bool, rowHeight: CGFloat) {
+      bottom = ScreenSize.isCompact ? 5 : 7
+      let row = max(rowHeight, Self.button + (titleAbove ? titleLine + 2 : 0))
       if round {
-        // The portrait fills the screen; the bottom buttons overlap its lower edge.
-        art = min(size.width * 0.9, size.height - top * 0.7 - bottom - button * 0.55 - titleLine)
-        artTop = max(top * 0.7, (rowTop + button * 0.45 - art) / 2 + top * 0.2)
+        // A short artist name sits halfway down the button row. A long name starts above it.
+        let nameBand = titleAbove ? row : (row + titleLine) / 2
+        let bottomReserved = max(nameBand + 2, toast > 0 ? toast + 8 : 0)
+        let start = top * 0.7
+        let available = max(0, size.height - bottom - bottomReserved - start)
+        art = min(size.width * 0.9, available)
+        artTop = start + (available - art) / 2
       } else {
-        art = min(size.width * 0.62, rowTop - top - 8)
+        let rowTop = size.height - bottom - max(row, toast > 0 ? toast + 4 : 0)
+        art = max(44, min(size.width * 0.62, rowTop - top - 8))
         artTop = top + max(0, (rowTop - top - art) / 2 - 2)
       }
     }
@@ -343,10 +350,12 @@ private struct HeroSubtitle: View {
   let download: (kind: DownloadKind, id: String)?
   let tint: Color
   let font: Font
+  var wraps = false
   @Environment(AppModel.self) private var app
 
   var body: some View {
-    if let download, let progress = app.downloads.progress(download.kind, download.id), progress.state != .done {
+    let progress = download.flatMap { app.downloads.progress($0.kind, $0.id) }
+    if let progress, progress.state != .done {
       HStack(spacing: 4) {
         DownloadGlyph(state: DownloadState(progress), color: tint, size: 10)
         Text(DownloadStatusLine.short(progress, pause: app.downloads.pausedReason))
@@ -358,8 +367,8 @@ private struct HeroSubtitle: View {
       .accessibilityIdentifier("heroDownload")
     } else if let text, !text.isEmpty {
       HStack(spacing: 3) {
-        Text(text).font(font).foregroundStyle(tint).lineLimit(1)
-        if let download, app.downloads.progress(download.kind, download.id)?.state == .done {
+        Text(text).font(font).foregroundStyle(tint).lineLimit(wraps ? nil : 1)
+        if progress?.state == .done {
           Image(systemName: "arrow.down.circle.fill").font(font).foregroundStyle(tint.opacity(0.8)).accessibilityHidden(true)
         }
       }

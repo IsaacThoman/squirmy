@@ -28,14 +28,26 @@ struct MarqueeText: View {
 
   @State private var available: CGFloat = 0
   @State private var natural: CGFloat = 0
-  @State private var start = Date()
-  /// The passes it was given are done: it rests at its start.
-  @State private var finished = false
+  @State private var phase: Phase = .paused
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.isLuminanceReduced) private var dimmed
 
   /// The width of each faded end.
   private let fade: CGFloat = 12
+
+  private enum Phase: Equatable {
+    case paused
+    case scrolling(Date)
+    case finished
+  }
+
+  private struct CycleKey: Equatable {
+    var text: String
+    var explicit: Bool
+    var passes: Int?
+    var canScroll: Bool
+    var natural: CGFloat
+  }
 
   private var label: Text {
     let badge = explicit ? Text(" \(Text(Image(systemName: "e.square.fill")).foregroundStyle(.white.opacity(0.55)))") : Text("")
@@ -44,7 +56,7 @@ struct MarqueeText: View {
 
   /// Too long even at the smallest size it may take.
   private var overflows: Bool { natural * minimumScale > available + 1 && available > 0 }
-  private var scrolls: Bool { overflows && !reduceMotion && !dimmed && !still && !finished }
+  private var canScroll: Bool { overflows && !reduceMotion && !dimmed && !still }
 
   var body: some View {
     // The hidden copy sets the line's height and measures the room; the shown one is drawn over it.
@@ -63,18 +75,19 @@ struct MarqueeText: View {
         // the layout around them moves.
         shown.contentTransition(.identity)
       }
-      .onChange(of: text) { restart() }
-      .onChange(of: passes) { restart() }
-      .task(id: StopKey(start: start, passes: passes, overflows: overflows, natural: natural)) { await stopAfterPasses() }
+      .task(id: CycleKey(text: text, explicit: explicit, passes: passes, canScroll: canScroll, natural: natural)) {
+        await runCycle()
+      }
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(explicit ? "\(text), Explicit" : text)
       .accessibilityAddTraits(.isStaticText)
   }
 
   @ViewBuilder private var shown: some View {
-    if scrolls {
-      TimelineView(.animation) { context in
-        let offset = offset(at: context.date)
+    if case .scrolling(let started) = phase, canScroll {
+      TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+        let distance = natural + gap
+        let offset = min(distance, max(0, CGFloat(context.date.timeIntervalSince(started) * speed)))
         HStack(spacing: gap) {
           label.lineLimit(1).fixedSize()
           label.lineLimit(1).fixedSize()
@@ -85,51 +98,45 @@ struct MarqueeText: View {
         .mask(edgeFade(leading: leadingFade(offset)))
       }
       .transition(.identity)
-    } else if overflows && finished {
-      // Done scrolling: at its start, the far end fading as it did while it waited.
-      label.lineLimit(1).fixedSize()
+    } else if canScroll {
+      // Stationary pause or finished passes: one full-width label at zero offset with the same
+      // trailing edge fade as the start/end of a scroll pass, keeping the timeline stopped.
+      label
+        .lineLimit(1)
+        .fixedSize()
         .frame(width: available, alignment: .leading)
         .clipped()
         .mask(edgeFade(leading: 0))
         .transition(.identity)
-    } else if overflows {
-      // Still and too long (Reduce Motion, Always On): cut short.
-      label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
-        .transition(.identity)
     } else {
+      // Fits (with gentle shrink if needed), or still due to Reduce Motion / Always On.
       label.lineLimit(1).minimumScaleFactor(minimumScale).truncationMode(.tail)
         .transition(.identity)
     }
   }
 
-  private struct StopKey: Equatable {
-    var start: Date
-    var passes: Int?
-    var overflows: Bool
-    var natural: CGFloat
-  }
-
-  private func restart() {
-    start = Date()
-    finished = false
-  }
-
-  /// With `passes`, waits for them to run, then rests the line at its start.
-  private func stopAfterPasses() async {
-    guard let passes, overflows, natural > 0 else { return }
-    let cycle = pause + Double(natural + gap) / speed
-    let left = start.addingTimeInterval(Double(passes) * cycle).timeIntervalSinceNow
-    if left > 0 { try? await Task.sleep(for: .seconds(left)) }
-    guard !Task.isCancelled else { return }
-    finished = true
-  }
-
-  private func offset(at date: Date) -> CGFloat {
-    let distance = natural + gap
-    let travel = distance / speed
-    let cycle = pause + travel
-    let elapsed = date.timeIntervalSince(start).truncatingRemainder(dividingBy: cycle)
-    return elapsed < pause ? 0 : CGFloat((elapsed - pause) * speed)
+  /// Alternates between a zero-tick stationary pause and a bounded active scroll pass.
+  private func runCycle() async {
+    phase = .paused
+    guard canScroll, natural > 0, speed > 0 else { return }
+    var completed = 0
+    while !Task.isCancelled {
+      if let passes, completed >= passes {
+        phase = .finished
+        return
+      }
+      phase = .paused
+      if pause > 0 {
+        try? await Task.sleep(for: .seconds(pause))
+        guard !Task.isCancelled else { return }
+      }
+      let travel = Double(natural + gap) / speed
+      guard travel > 0 else { return }
+      phase = .scrolling(Date())
+      try? await Task.sleep(for: .seconds(travel))
+      guard !Task.isCancelled else { return }
+      completed += 1
+    }
   }
 
   /// The near end's fade, 0–1: none while the line waits at its start, eased in as it sets off

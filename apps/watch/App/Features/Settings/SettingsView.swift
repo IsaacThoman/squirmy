@@ -7,7 +7,6 @@ import SwiftUI
  */
 struct SettingsView: View {
   @Environment(AppModel.self) private var app
-  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var confirmSignOut = false
   @State private var confirmClearCache = false
   @State private var server: SetupStatus?
@@ -15,12 +14,7 @@ struct SettingsView: View {
   var body: some View {
     @Bindable var settings = app.settings
     List {
-      if typeSize.isAccessibilitySize {
-        Text("Settings")
-          .font(.title3.weight(.semibold))
-          .accessibilityAddTraits(.isHeader)
-          .listRowBackground(Color.clear)
-      }
+      ContentTitle("Settings")
       AccountCard()
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 4, trailing: 0))
@@ -141,7 +135,7 @@ struct SettingsView: View {
         }
       }
     }
-    .browseTitle(typeSize.isAccessibilitySize ? "" : "Settings")
+    .browseTitle("Settings", inContent: true)
     .onChange(of: settings.normalization) { _, mode in app.applyNormalization(mode) }
     .confirmationDialog("Sign out of Squirmy?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign out", role: .destructive) {
@@ -195,38 +189,52 @@ private struct AccountCard: View {
 
   var body: some View {
     let name = app.user?.name ?? app.account?.displayName.nonEmpty ?? app.account?.username ?? ""
-    HStack(spacing: 10) {
-      Text(String(name.prefix(1)).uppercased())
-        .font(.system(.title3, design: .rounded, weight: .bold))
-        .foregroundStyle(Theme.onAccent)
-        .frame(width: 42, height: 42)
-        .background(LinearGradient(colors: [Theme.accent, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
-        .accessibilityHidden(true)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(name)
-          .font(.headline)
+    let stacked = typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular
+    let avatarSide: CGFloat = stacked ? 32 : 42
+    let avatar = Text(String(name.prefix(1)).uppercased())
+      .font(stacked ? .system(size: 16, weight: .bold, design: .rounded) : .system(.title3, design: .rounded, weight: .bold))
+      .foregroundStyle(Theme.onAccent)
+      .frame(width: avatarSide, height: avatarSide)
+      .background(LinearGradient(colors: [Theme.accent, Theme.violet], startPoint: .topLeading, endPoint: .bottomTrailing), in: Circle())
+      .accessibilityHidden(true)
+    let details = VStack(alignment: .leading, spacing: 1) {
+      Text(name)
+        .font(.headline)
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+        .minimumScaleFactor(0.8)
+        .accessibilityIdentifier("username")
+      if let username = app.account?.username, username != name {
+        Text(username)
+          .font(.footnote)
+          .foregroundStyle(Theme.secondary)
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+      }
+      if let host = app.account.map({ serverName($0.serverURL) }) {
+        Text(host)
+          .font(.footnote)
+          .foregroundStyle(Theme.secondary)
           .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
           .minimumScaleFactor(0.8)
-          .accessibilityIdentifier("username")
-        if let username = app.account?.username, username != name {
-          Text(username)
-            .font(.footnote)
-            .foregroundStyle(Theme.secondary)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+          .truncationMode(.middle)
+      }
+      if app.isOffline {
+        Label("Offline", systemImage: "wifi.slash").font(.caption2).foregroundStyle(Theme.secondary)
+      }
+    }
+    Group {
+      if stacked {
+        VStack(alignment: .leading, spacing: 6) {
+          avatar
+          details
         }
-        if let host = app.account.map({ serverName($0.serverURL) }) {
-          Text(host)
-            .font(.footnote)
-            .foregroundStyle(Theme.secondary)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            .minimumScaleFactor(0.8)
-            .truncationMode(.middle)
-        }
-        if app.isOffline {
-          Label("Offline", systemImage: "wifi.slash").font(.caption2).foregroundStyle(Theme.quiet)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        HStack(spacing: 10) {
+          avatar
+          details
+          Spacer(minLength: 0)
         }
       }
-      Spacer(minLength: 0)
     }
     .padding(12)
     .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.rowRadius + 2, style: .continuous))
@@ -248,11 +256,13 @@ private struct SettingLabel: View {
 
   var body: some View {
     HStack(spacing: ScreenSize.isCompact ? 6 : 8) {
-      Image(systemName: symbol)
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(Theme.accent)
-        .frame(width: ScreenSize.isCompact ? 18 : 22)
-        .accessibilityHidden(true)
+      if !(typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular) {
+        Image(systemName: symbol)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(Theme.accent)
+          .frame(width: ScreenSize.isCompact ? 18 : 22)
+          .accessibilityHidden(true)
+      }
       VStack(alignment: .leading, spacing: 0) {
         // Beside a switch on a 40 mm watch, two lines at most, a little smaller if need be.
         Text(title)

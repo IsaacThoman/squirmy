@@ -14,21 +14,35 @@ struct EqualizerBars: View {
   @Environment(\.isLuminanceReduced) private var dimmed
 
   var body: some View {
-    let moving = playing && !reduceMotion && !dimmed
-    TimelineView(.animation(minimumInterval: 1 / 24, paused: !moving)) { context in
-      let t = context.date.timeIntervalSinceReferenceDate
-      Canvas { canvas, size in
-        let gap = size.width / CGFloat(bars * 3 - 1)
-        let width = gap * 2
-        for index in 0..<bars {
-          let level: CGFloat = moving ? Self.level(index, t) : (playing ? Self.restingLevel(index) : 0)
-          let height = max(width, size.height * level)
-          let rect = CGRect(x: CGFloat(index) * (width + gap), y: (size.height - height) / 2, width: width, height: height)
-          canvas.fill(Path(roundedRect: rect, cornerRadius: width / 2), with: .color(color))
+    Group {
+      if playing && !reduceMotion && !dimmed {
+        TimelineView(.animation(minimumInterval: 1 / 24)) { context in
+          draw(at: context.date.timeIntervalSinceReferenceDate)
         }
+      } else {
+        draw(at: nil)
       }
     }
     .accessibilityHidden(true)
+  }
+
+  private func draw(at time: Double?) -> some View {
+    Canvas { canvas, size in
+      let gap = size.width / CGFloat(bars * 3 - 1)
+      let width = gap * 2
+      for index in 0..<bars {
+        let level: CGFloat = if let time {
+          Self.level(index, time)
+        } else if playing {
+          Self.restingLevel(index)
+        } else {
+          0
+        }
+        let height = max(width, size.height * level)
+        let rect = CGRect(x: CGFloat(index) * (width + gap), y: (size.height - height) / 2, width: width, height: height)
+        canvas.fill(Path(roundedRect: rect, cornerRadius: width / 2), with: .color(color))
+      }
+    }
   }
 
   /// Two sines per bar at unrelated speeds, so the bars never fall into step.
@@ -120,20 +134,28 @@ struct DownloadGlyph: View {
   var size: CGFloat = 13
 
   var body: some View {
-    Group {
-      switch state {
-      case .none: EmptyView()
-      case .waiting:
-        Image(systemName: "arrow.down.circle.dotted").foregroundStyle(color)
-      case .downloading(let fraction):
-        ProgressRing(progress: max(0.04, fraction), lineWidth: 2, color: Theme.accent, track: color.opacity(0.35)).frame(width: size, height: size)
-      case .done:
-        Image(systemName: "arrow.down.circle.fill").foregroundStyle(color)
-      case .failed:
-        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.danger)
-      }
+    switch state {
+    case .none:
+      EmptyView()
+    case .waiting:
+      Image(systemName: "arrow.down.circle.dotted")
+        .font(.system(size: size))
+        .foregroundStyle(color)
+        .accessibilityHidden(true)
+    case .downloading(let fraction):
+      ProgressRing(progress: max(0.04, fraction), lineWidth: 2, color: Theme.accent, track: color.opacity(0.35))
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    case .done:
+      Image(systemName: "arrow.down.circle.fill")
+        .font(.system(size: size))
+        .foregroundStyle(color)
+        .accessibilityHidden(true)
+    case .failed:
+      Image(systemName: "exclamationmark.circle.fill")
+        .font(.system(size: size))
+        .foregroundStyle(Theme.danger)
+        .accessibilityHidden(true)
     }
-    .font(.system(size: size))
-    .accessibilityHidden(true)
   }
 }

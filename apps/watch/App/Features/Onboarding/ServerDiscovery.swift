@@ -31,7 +31,12 @@ final class ServerDiscovery {
 
   private(set) var servers: [Found] = []
 
-  @ObservationIgnored private var browser: NWBrowser?
+  @ObservationIgnored nonisolated(unsafe) private var browser: NWBrowser?
+  private static let queue = DispatchQueue(label: "com.isaacthoman.squirmy.watch.discovery", qos: .utility)
+
+  deinit {
+    browser?.cancel()
+  }
 
   func start() {
     guard browser == nil else { return }
@@ -62,23 +67,24 @@ final class ServerDiscovery {
         self.browser = nil
       }
     }
-    browser.start(queue: .main)
+    browser.start(queue: Self.queue)
     self.browser = browser
   }
 
-  func stop() {
+  func stop(clear: Bool = true) {
     browser?.cancel()
     browser = nil
-    servers = []
+    if clear { servers = [] }
   }
 
   func found(_ names: [String]) {
-    servers = Array(Set(names)).compactMap { name in
+    let next = Array(Set(names)).compactMap { name in
       Self.url(service: name).map { Found(id: name, name: Self.displayName(name), url: $0) }
     }
     .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     .prefix(8)
     .map { $0 }
+    if servers != next { servers = next }
   }
 
   /// "Living Room (machine:3000)" is the service's name; the server's own name is what comes before the machine.

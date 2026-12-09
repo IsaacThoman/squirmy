@@ -19,6 +19,7 @@ struct LibraryView: View {
     let recent = Array(all.filter { !$0.pinned }.prefix(8))
     let likedPinned = all.first { $0.pinTarget.kind == .liked }?.pinned ?? false
     List {
+      ContentTitle("Library")
       if app.isOffline {
         OfflineNote(text: "Offline · showing what was saved").listRowBackground(Color.clear)
       }
@@ -42,13 +43,19 @@ struct LibraryView: View {
         Section {
           CoverGrid(items: recent)
         } header: { BrowseHeader(title: "Recently added") }
-      } else if items.value == nil, items.error == nil {
-        Section {
-          CoverGridSkeleton()
-        } header: { BrowseHeader(title: "Recently added") }
+      } else if items.value == nil {
+        if let error = items.error {
+          EmptyStateView.loadFailed(error) { Task { await items.load(app, endpoint, refresh: true) } }
+            .listRowBackground(Color.clear)
+        } else {
+          Section {
+            CoverGridSkeleton()
+          } header: { BrowseHeader(title: "Recently added") }
+        }
       }
     }
-    .browseTitle("Library")
+    .listStyle(.plain)
+    .browseTitle("Library", inContent: true)
     .task { await items.load(app, endpoint) }
     .refreshable { await items.load(app, endpoint, refresh: true) }
   }
@@ -88,35 +95,60 @@ private struct LikedHero: View {
  */
 struct CoverGrid: View {
   let items: [LibraryItem]
+  @Environment(Navigator.self) private var navigator
   @Environment(\.dynamicTypeSize) private var typeSize
 
-  private let columns = [GridItem(.flexible(), spacing: 6, alignment: .top), GridItem(.flexible(), spacing: 6, alignment: .top)]
-
   var body: some View {
-    LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : columns, spacing: 8) {
-      ForEach(items) { item in
-        NavigationLink(value: item.route) {
-          VStack(alignment: .leading, spacing: 3) {
-            item.art.view(points: ScreenSize.width / 2, cornerRadius: 9, square: true)
-              .aspectRatio(1, contentMode: .fit)
-              .overlay(alignment: .topTrailing) { if item.pinned { PinChip() } }
-            Text(item.title)
-              .font(.caption2.weight(.semibold))
-              .foregroundStyle(Theme.text)
-              .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
-              .frame(maxWidth: .infinity, alignment: .leading)
-          }
+    CoverGridRows(count: items.count) { index in
+      let item = items[index]
+      Button { navigator.open(item.route) } label: {
+        VStack(alignment: .leading, spacing: 3) {
+          item.art.view(points: typeSize.isAccessibilitySize ? ScreenSize.width : ScreenSize.width / 2, cornerRadius: 9, square: true)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay(alignment: .topTrailing) { if item.pinned { PinChip() } }
+          Text(item.title)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Theme.text)
+            .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
-        .actionMenu(item.menu)
+        .contentShape(.accessibility, Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.accessibilityLabel)
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("libraryTile")
       }
+      .actionMenu(item.menu)
+      // Keep the tile's own VoiceOver button bounds when it is alone in the last row.
+      .accessibilityElement(children: .contain)
+      .id(item.id)
     }
-    .listRowBackground(Color.clear)
-    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+  }
+}
+
+/// Each horizontal pair is a separate List row. An unpaired last cover keeps its column width.
+private struct CoverGridRows<Tile: View>: View {
+  let count: Int
+  @ViewBuilder let tile: (Int) -> Tile
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let columns = typeSize.isAccessibilitySize ? 1 : 2
+    ForEach(0..<((count + columns - 1) / columns), id: \.self) { row in
+      HStack(alignment: .top, spacing: 6) {
+        ForEach(0..<columns, id: \.self) { column in
+          let index = row * columns + column
+          if index < count {
+            tile(index).frame(minWidth: 0, maxWidth: .infinity)
+          } else {
+            Color.clear.frame(minWidth: 0, maxWidth: .infinity).accessibilityHidden(true)
+          }
+        }
+      }
+      .accessibilityElement(children: .contain)
+      .listRowBackground(Color.clear)
+      .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+    }
   }
 }
 
@@ -135,14 +167,13 @@ private struct PinChip: View {
 
 private struct CoverGridSkeleton: View {
   var body: some View {
-    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
-      ForEach(0..<4, id: \.self) { _ in
-        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface).aspectRatio(1, contentMode: .fit)
-      }
+    CoverGridRows(count: 4) { _ in
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .fill(Theme.surface)
+        .aspectRatio(1, contentMode: .fit)
+        .shimmering()
+        .accessibilityLabel("Loading")
     }
-    .shimmering()
-    .listRowBackground(Color.clear)
-    .accessibilityLabel("Loading")
   }
 }
 

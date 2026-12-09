@@ -10,6 +10,8 @@ struct RootMenu: View {
   @Environment(Navigator.self) private var navigator
   /// The wearer has scrolled, or the list has had time to settle (see the scroll geometry below).
   @State private var placed = false
+  @State private var remoteDevice: DeviceInfo?
+  @State private var currentEntry: QueueEntry?
   private static let top = "root-top"
 
   var body: some View {
@@ -19,15 +21,17 @@ struct RootMenu: View {
   }
 
   private func list(_ proxy: ScrollViewProxy) -> some View {
-    List {
-      if app.isOffline {
+    let offline = app.isOffline
+    return List {
+      if offline {
         OfflineNote()
+          .id(Self.top)
           .listRowBackground(Color.clear)
       }
       Group {
         NavigationLink(value: Route.home) { NavigationRow(title: HomeView.title, symbol: "house.fill") }
           .accessibilityIdentifier("root-home")
-          .id(Self.top)
+          .id(offline ? "root-home" : Self.top)
         NavigationLink(value: Route.library) { NavigationRow(title: "Library", symbol: "square.stack.fill") }
           .accessibilityIdentifier("root-library")
         NavigationLink(value: Route.search(nil)) { NavigationRow(title: "Search", symbol: "magnifyingglass") }
@@ -37,7 +41,7 @@ struct RootMenu: View {
         }
         .accessibilityIdentifier("root-downloads")
       }
-      if let remote = app.remoteDevice, let current = app.snapshot.session.current {
+      if let remote = remoteDevice, let current = currentEntry {
         Button { navigator.openPlayer() } label: { ElsewhereRow(device: remote, entry: current) }
           .accessibilityIdentifier("root-elsewhere")
       }
@@ -50,6 +54,9 @@ struct RootMenu: View {
     }
     .browseTitle("Squirmy")
     .nowPlayingButton()
+    .onChange(of: [app.outputRevision, app.devicesRevision], initial: true) { remoteDevice = app.remoteDevice }
+    .onChange(of: [app.currentEntryId, app.currentTrackId], initial: true) { currentEntry = app.snapshot.session.current }
+    .onDisappear { placed = true }
     .onScrollPhaseChange { _, phase in
       if phase == .interacting || phase == .tracking { placed = true }
       if phase != .idle { app.userInteracted() }
@@ -62,9 +69,11 @@ struct RootMenu: View {
       if below && !placed { proxy.scrollTo(Self.top, anchor: .bottom) }
     }
     .task {
+      guard !placed else { return }
       for delay in [200, 500] {
         try? await Task.sleep(for: .milliseconds(delay))
-        if !placed { proxy.scrollTo(Self.top, anchor: .bottom) }
+        guard !Task.isCancelled, !placed else { return }
+        proxy.scrollTo(Self.top, anchor: .bottom)
       }
       try? await Task.sleep(for: .seconds(1.3))
       placed = true
@@ -73,10 +82,14 @@ struct RootMenu: View {
 
   private var downloadsDetail: String? {
     let downloads = app.downloads
-    if let reason = downloads.pausedReason, !downloads.index.orderedCollections.isEmpty {
-      return reason == .offline ? "Waiting for a connection" : "Waiting for Wi-Fi"
+    if let reason = downloads.pausedReason, !downloads.index.collections.isEmpty {
+      return switch reason {
+      case .offline: "Waiting for a connection"
+      case .cellular: "Waiting for Wi-Fi"
+      case .storage: "Not enough room"
+      }
     }
-    let busy = downloads.index.orderedCollections.contains { downloads.index.progress(of: $0.id).map { $0.state == .downloading || $0.state == .queued } ?? false }
+    let busy = downloads.index.collections.values.contains { downloads.index.progress(of: $0.id).map { $0.state == .downloading || $0.state == .queued } ?? false }
     return busy ? "Downloading…" : nil
   }
 }
@@ -86,24 +99,28 @@ private struct ElsewhereRow: View {
   let device: DeviceInfo
   let entry: QueueEntry
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let summary = app.summary(of: entry)
-    HStack(spacing: 8) {
+    let playing = app.isSessionPlaying
+    let stacked = typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+    layout {
       CoverView(artwork: summary?.album?.artwork, points: 34, cornerRadius: Theme.thumbRadius).frame(width: 34, height: 34)
       VStack(alignment: .leading, spacing: 1) {
-        Text(summary?.title ?? "Loading…").font(.body).lineLimit(1)
+        Text(summary?.title ?? "Loading…").font(.body).lineLimit(stacked ? nil : 1)
         Label(device.name, systemImage: deviceKindSymbol(device.kind))
           .font(.footnote)
           .foregroundStyle(Theme.accent)
-          .lineLimit(1)
+          .lineLimit(stacked ? nil : 1)
       }
-      Spacer(minLength: 0)
-      EqualizerBars(playing: app.snapshot.session.playing).frame(width: 13, height: 11)
+      if !stacked { Spacer(minLength: 0) }
+      EqualizerBars(playing: playing).frame(width: 13, height: 11)
     }
     .padding(.vertical, 4)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("\(summary?.title ?? "A song"), \(app.snapshot.session.playing ? "playing" : "paused") on \(device.name)")
+    .accessibilityLabel("\(summary?.title ?? "A song"), \(playing ? "playing" : "paused") on \(device.name)")
     .accessibilityHint("Opens Now Playing")
   }
 }

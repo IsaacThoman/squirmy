@@ -12,20 +12,22 @@ struct LikedSongsView: View {
   var body: some View {
     Group {
       if liked.hasLoaded || !liked.items.isEmpty {
+        let tracks = liked.items
+        let hasPlayable = tracks.contains(where: app.canPlay)
         DetailPager(palette: .brand) {
           HeroPage(
-            title: "Liked Songs", subtitle: subtitle, palette: .brand, canPlay: liked.items.contains(where: app.canPlay),
-            download: (.liked, likedSongsId), play: { app.play(liked.items, context: .liked) }, menu: .liked()
+            title: "Liked Songs", subtitle: subtitle, palette: .brand, canPlay: hasPlayable,
+            download: (.liked, likedSongsId), play: { app.play(tracks, context: .liked) }, menu: .liked()
           ) {
             LikedSongsTile(cornerRadius: 0)
           }
         } content: {
-          if let error = liked.error, liked.items.isEmpty {
+          if let error = liked.error, tracks.isEmpty {
             List { EmptyStateView.loadFailed(error) { Task { await liked.load(app, refresh: true) } }.listRowBackground(Color.clear) }
           } else {
             SongsPage(
-              items: liked.items.map { ($0.id, $0) }, context: .liked, download: (.liked, likedSongsId, "Liked Songs"),
-              footer: liked.hasMore ? [] : [plural(liked.items.count, "song")],
+              tracks: tracks, rowIDs: tracks.map(\.id), hasPlayable: hasPlayable, context: .liked, download: (.liked, likedSongsId, "Liked Songs"),
+              footer: liked.hasMore ? [] : [plural(tracks.count, "song")],
               empty: ("No liked songs yet", "Tap the heart on a song and it’s saved here."), paged: liked
             )
             .refreshable { await liked.load(app, refresh: true) }
