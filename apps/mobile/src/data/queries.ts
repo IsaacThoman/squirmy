@@ -21,10 +21,11 @@ const pageSize = 60;
 const searchDelayMs = 250;
 
 /** A query against the signed-in server, refreshed by realtime changes while its screen is in front. Disabled while signed out. */
-function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promise<T>, options: { enabled?: boolean } = {}) {
+function useApiQuery<T>(queryKey: readonly unknown[], fetch: (api: Api) => Promise<T>, options: { enabled?: boolean; subscribed?: boolean } = {}) {
   const api = useSignedInApi();
-  useScreenQueries(queryKey);
-  return useQuery({ queryKey, queryFn: () => fetch(api!), enabled: Boolean(api) && options.enabled !== false });
+  const active = Boolean(api) && options.enabled !== false;
+  useScreenQueries(...active ? [queryKey] : []);
+  return useQuery({ queryKey, queryFn: () => fetch(api!), enabled: active, subscribed: options.subscribed });
 }
 
 const noItems: never[] = [];
@@ -35,13 +36,14 @@ const noItems: never[] = [];
  */
 function usePagedQuery<T>(queryKey: readonly unknown[], fetch: (api: Api, cursor: string | undefined) => Promise<Page<T>>, enabled = true) {
   const api = useSignedInApi();
-  useScreenQueries(queryKey);
+  const active = Boolean(api) && enabled;
+  useScreenQueries(...active ? [queryKey] : []);
   const query = useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam }) => fetch(api!, pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: last => last.nextCursor ?? undefined,
-    enabled: Boolean(api) && enabled,
+    enabled: active,
   });
   // Flattened once per answer, so a list built from `items` is not built again on every render.
   const pages = query.data?.pages;
@@ -111,10 +113,10 @@ function timeZone(): string | undefined {
   }
 }
 
-export function useHome(enabled = true) {
+export function useHome(enabled = true, { subscribed = enabled }: { subscribed?: boolean } = {}) {
   const prime = usePrime();
   return useApiQuery(queryKeys.home(), async api => prime(await api.catalog.home({ tz: timeZone() }),
-    home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled });
+    home => home.sections.flatMap(section => section.kind === 'tracks' ? section.tracks : [])), { enabled, subscribed });
 }
 
 /** A mix by its id, from Home's Made for you, Jump back in, or the Library. Saved mixes open from the library store. */
@@ -123,7 +125,8 @@ export function useMix(id: string, enabled = true) {
   const api = useSignedInApi();
   const store = useLibraryStore();
   const stored = useStoredMix(id);
-  useScreenQueries(queryKeys.mix(id));
+  const active = Boolean(api) && enabled;
+  useScreenQueries(...active ? [queryKeys.mix(id)] : []);
   const query = useQuery({
     queryKey: queryKeys.mix(id),
     queryFn: async () => {
@@ -131,7 +134,7 @@ export function useMix(id: string, enabled = true) {
       store?.absorbMix(mix);
       return prime(mix, value => value.tracks);
     },
-    enabled: Boolean(api) && enabled,
+    enabled: active,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
   });
@@ -164,9 +167,10 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const prime = usePrime();
-  useScreenQueries(queryKeys.similarMix(seed.type, seed.id));
+  const active = enabled && Boolean(api);
+  useScreenQueries(...active ? [queryKeys.similarMix(seed.type, seed.id)] : []);
   return useQuery({
-    ...similarMixQuery(api!, queryClient, prime, seed), enabled: enabled && Boolean(api),
+    ...similarMixQuery(api!, queryClient, prime, seed), enabled: active,
     ...quiet ? { notifyOnChangeProps: [] } : {},
   });
 }
@@ -353,11 +357,12 @@ export function useAlbum(id: string, { enabled = true, background = false }: { e
   const initial = usePagePlaceholder(queryKeys.album(id), id, () => (stored ? undefined : handedOff('album', id)),
     data => (stored ? undefined : findAlbumSummary(data, id)));
   const [placeholder] = useState(() => initial.summary && albumPlaceholder(initial.summary));
-  useScreenQueries(queryKeys.album(id));
+  const active = Boolean(api) && enabled;
+  useScreenQueries(...active ? [queryKeys.album(id)] : []);
   const songs = (album: AlbumDetail) => album.discs.flatMap(disc => disc.tracks);
   const query = useQuery({
     ...pageQueries(api!, prime, store).album(id),
-    enabled: Boolean(api) && enabled,
+    enabled: active,
     initialData: stored,
     initialDataUpdatedAt: 0,
     placeholderData: initial.id === id ? placeholder : undefined,
@@ -403,10 +408,11 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
   // As for albums: the header draws at once from the tile or row that opened the page.
   const initial = usePagePlaceholder(queryKeys.artist(id), id, () => handedOff('artist', id), data => findArtistSummary(data, id) ?? stored);
   const [placeholder] = useState(() => initial.summary && artistPlaceholder(initial.summary));
-  useScreenQueries(queryKeys.artist(id));
+  const active = Boolean(api) && enabled;
+  useScreenQueries(...active ? [queryKeys.artist(id)] : []);
   const query = useQuery({
     ...pageQueries(api!, prime).artist(id),
-    enabled: Boolean(api) && enabled,
+    enabled: active,
     placeholderData: initial.id === id ? placeholder : undefined,
   });
   // A page answered while the server still fetches the profile and discography is not
@@ -440,9 +446,10 @@ export function usePlaylist(id: string, enabled = true) {
     const summary = handedOff('playlist', id);
     return summary && playlistPlaceholder(summary);
   });
-  useScreenQueries(queryKeys.playlist(id));
+  const active = Boolean(api) && enabled;
+  useScreenQueries(...active ? [queryKeys.playlist(id)] : []);
   const query = useQuery({
-    ...pageQueries(api!, prime, store).playlist(id), enabled: Boolean(api) && enabled, placeholderData: placeholder,
+    ...pageQueries(api!, prime, store).playlist(id), enabled: active, placeholderData: placeholder,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
   });
@@ -546,17 +553,17 @@ export function prefetchPage(kind: PageKind, id: string): void {
 }
 
 /** Genres with the most albums first. */
-export function useGenres() {
+export function useGenres(enabled = true) {
   return useApiQuery([...queryKeys.library(), 'genres'], async api => {
     const { items } = await api.catalog.genres({ limit: 200 });
     return [...items].sort((a, b) => b.albumCount - a.albumCount || a.name.localeCompare(b.name));
-  });
+  }, { enabled, subscribed: enabled });
 }
 
 /** One album of each genre, for its tile's cover and color. */
 export function useGenreCovers(genres: readonly string[]) {
   const api = useSignedInApi();
-  useScreenQueries(...genres.map(genre => [...queryKeys.libraryAlbums(), 'genre', genre, 'cover']));
+  useScreenQueries(...api ? genres.map(genre => [...queryKeys.libraryAlbums(), 'genre', genre, 'cover']) : []);
   return useQueries({
     queries: genres.map(genre => ({
       queryKey: [...queryKeys.libraryAlbums(), 'genre', genre, 'cover'],
@@ -662,11 +669,12 @@ export function useSearch(text: string) {
   const api = useSignedInApi();
   const prime = usePrime();
   const queryKey = [...queryKeys.search(), 'combined', q];
-  useScreenQueries(queryKey);
+  const active = Boolean(api && text.trim() && q);
+  useScreenQueries(...active ? [queryKey] : []);
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.find({ q, limit: 20, scope: 'server' }, { signal }), signal), searchTracks),
-    enabled: Boolean(api && text.trim() && q),
+    enabled: active,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
     refetchInterval: ({ state }) => q === text.trim() && state.data?.catalogStatus === 'pending' && !state.error && searchPollMs,
@@ -686,10 +694,11 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
   const api = useSignedInApi();
   const prime = usePrime();
   const queryKey = [...queryKeys.search(), 'combined-pages', kind, q];
-  useScreenQueries(queryKey);
+  const active = Boolean(api && q && kind);
+  useScreenQueries(...active ? [queryKey] : []);
   const query = useInfiniteQuery({
     queryKey,
-    enabled: Boolean(api && q && kind),
+    enabled: active,
     initialPageParam: 0,
     queryFn: async ({ pageParam: offset, signal }): Promise<SearchPage> => {
       const params = { q, limit: searchPageSize, type: kind!, offset, scope: 'server' as const };
@@ -722,11 +731,13 @@ export function useLibraryMatches(text: string) {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  useScreenQueries([...queryKeys.search(), 'library', q, libraryMatchLimit]);
+  const queryKey = [...queryKeys.search(), 'library', q, libraryMatchLimit];
+  const active = Boolean(api) && [...q].length >= libraryMatchMinLength;
+  useScreenQueries(...active ? [queryKey] : []);
   const query = useQuery({
-    queryKey: [...queryKeys.search(), 'library', q, libraryMatchLimit],
+    queryKey,
     queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
-    enabled: Boolean(api) && [...q].length >= libraryMatchMinLength,
+    enabled: active,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   });

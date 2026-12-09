@@ -69,7 +69,8 @@ export function BrowseStack() {
     },
   }), [colors.background, colors.text, front, mounted, searchRoot, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
-  const stack = <TabContext value={tab}><SidebarClearance><Stack screenOptions={screenOptions} /></SidebarClearance></TabContext>;
+  const content = <Stack screenOptions={screenOptions} />;
+  const stack = <TabContext value={tab}>{Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() ? <SidebarClearance>{content}</SidebarClearance> : content}</TabContext>;
   return usesNativeTabs() ? <SteadyTabInsets>{stack}</SteadyTabInsets> : stack;
 }
 

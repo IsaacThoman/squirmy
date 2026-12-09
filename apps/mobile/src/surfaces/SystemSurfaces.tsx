@@ -50,8 +50,8 @@ function Surfaces({ native }: { native: Native }) {
   const playback = usePlaybackState();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
-  // Share Home's fetcher so a refresh from an active screen can still use it.
-  const home = useHome(false).data;
+  // Share Home's fetcher without claiming screen ownership so off-screen invalidations stay deferred.
+  const home = useHome(false, { subscribed: true }).data;
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
