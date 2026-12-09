@@ -3,7 +3,7 @@ import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, animation, Animation, blur, dynamicTypeSize, font, foregroundStyle, frame,
   lineLimit, menuIndicator, menuOrder, minimumScaleFactor, opacity, padding,
 } from '@expo/ui/swift-ui/modifiers';
-import { useState, type ComponentProps } from 'react';
+import type { ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction, useTrackActions } from '../library/trackActions';
@@ -11,7 +11,6 @@ import { usePlaybackActions, usePlaybackSpeed, useSleepTimer } from '../playback
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import { playerMenuSections, type PlayerMenuItem } from './playerMenu';
 import { titleCase } from './menuTitle';
-import { usePlayerSettled } from './visibility';
 import type { DeviceButtonProps, LyricButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps } from './Controls';
 import { useColors } from '../theme';
 import { PLAYBACK_SPEEDS } from './speed';
@@ -44,18 +43,15 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
  * Now Playing's ⋯: a system menu in fixed order (it never turns upside down when it opens upward)
  * and in groups, as Apple's menus are: playing the song, then the player's own Playback Speed and
  * Sleep Timer, so both are in reach without scrolling, then the library, sharing, where the song
- * leads, and last, in red, blocking. The entries mount once Now Playing has first settled open, so
- * opening the player never waits on them.
+ * leads, and last, in red, blocking. The entries stay mounted with the player (it is mounted while
+ * collapsed), so neither opening nor settling open renders them.
  */
 export function TrackMenuButton({ track }: TrackMenuButtonProps) {
   const colors = useColors();
-  const settled = usePlayerSettled();
-  const [ready, setReady] = useState(settled);
-  if (settled && !ready) setReady(true);
   return <Host ignoreSafeArea="container" style={styles.icon}>
     <Menu label={<Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
       modifiers={[plainButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('More options')]}>
-      {ready && track ? <PlayerMenuEntries track={track} /> : null}
+      {track ? <PlayerMenuEntries track={track} /> : null}
     </Menu>
   </Host>;
 }
@@ -188,18 +184,22 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
   ];
   const spelled = Boolean(active && words?.length);
   const spans = lyricSpans(line, words, spelled ? sung : null);
-  const text = <Text modifiers={[
+  // Only the words take a tap, so a tap beside or between lines can bring the controls back without seeking.
+  const layout = [hitShape, frame({ maxWidth: Infinity, alignment: 'leading' as const }), padding({ bottom: lineSpacing }), ...look];
+  const runs = spans.map((span, index) => <Text key={index}
+    modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>);
+  const lineLook = [
     foregroundStyle(active || shown !== undefined ? colors.text : colors.quiet), font({ textStyle: 'largeTitle', weight: 'bold' }),
     ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), sung)] : []),
-  ]}>{spans.map((span, index) => <Text key={index}
-    modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>)}</Text>;
-  const body = <VStack alignment="leading" spacing={6} modifiers={[
-    // Only the words take a tap, so a tap beside or between lines can bring the controls back without seeking.
-    hitShape, frame({ maxWidth: Infinity, alignment: 'leading' }), padding({ bottom: lineSpacing }), ...look,
-  ]}>
-    {text}
-    {translation ? <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(colors.muted)]}>{translation}</Text> : null}
-  </VStack>;
+  ];
+  // A line without a translation or romanization is the one text (as many views as before);
+  // with them, they stack under it apart.
+  const body = translation
+    ? <VStack alignment="leading" spacing={6} modifiers={layout}>
+      <Text modifiers={lineLook}>{runs}</Text>
+      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(colors.muted)]}>{translation}</Text>
+    </VStack>
+    : <Text modifiers={[...lineLook, ...layout]}>{runs}</Text>;
   return <View style={styles.lyricRow}>
     <Host ignoreSafeArea="container" matchContents={{ vertical: true }}>
       {onPress ? <Button onPress={onPress} modifiers={[
