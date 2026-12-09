@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts'
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError, artworkUrl, createApiClient, type FetchLike, type FormDataLike, streamUrl, type XhrLike } from './client.js'
+import { ApiError, artworkUrl, createApiClient, type FetchLike, type FormDataLike, hostBackupDownloadUrl, hostDiagnosticsUrl, streamUrl, type XhrLike } from './client.js'
 import { apiRoutes } from './routes.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
@@ -315,12 +315,28 @@ describe('uploads', () => {
     await expect(pending).rejects.toMatchObject({ status: 0, code: 'aborted' })
     await expect(createApiClient({ baseUrl: '' }).imports.addFiles(id, [])).rejects.toMatchObject({ code: 'upload_unavailable' })
   })
+  it('uploads a host backup archive from a File/Blob or UploadFile', async () => {
+    const { request, sent } = fakeXhr({ status: 200, body: { ok: true } })
+    const { data, parts } = form()
+    const api = createApiClient({ baseUrl: '', xhr: () => request, formData: () => data })
+    const fakeFile = { size: 12, type: 'application/gzip', name: 'my-backup.tar.gz' }
+    await expect(api.admin.hostRestoreBackup(fakeFile)).resolves.toEqual({ ok: true })
+    expect(sent).toMatchObject({ method: 'POST', url: '/api/v1/admin/host/restore' })
+    expect(parts).toEqual([['file', fakeFile, 'my-backup.tar.gz']])
+  })
 })
 
-describe('streamUrl', () => {
+describe('streamUrl and host download URLs', () => {
   it('resolves the signed url against the server root', () => {
     expect(streamUrl('https://music.test/', { url: '/api/v1/stream/f?sig=1' })).toBe('https://music.test/api/v1/stream/f?sig=1')
     expect(streamUrl('', { url: '/api/v1/stream/f' })).toBe('/api/v1/stream/f')
     expect(streamUrl('https://music.test', { url: 'https://cdn.test/f' })).toBe('https://cdn.test/f')
+  })
+
+  it('builds host backup and diagnostics download URLs', () => {
+    expect(hostBackupDownloadUrl('https://music.test/', 'squirmy-backup-1.tar.gz')).toBe('https://music.test/api/v1/admin/host/backups/squirmy-backup-1.tar.gz')
+    expect(hostBackupDownloadUrl('', 'backup 1.tar.gz')).toBe('/api/v1/admin/host/backups/backup%201.tar.gz')
+    expect(hostDiagnosticsUrl('https://music.test/')).toBe('https://music.test/api/v1/admin/host/diagnostics')
+    expect(hostDiagnosticsUrl('')).toBe('/api/v1/admin/host/diagnostics')
   })
 })

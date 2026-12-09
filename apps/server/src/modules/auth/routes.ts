@@ -144,6 +144,7 @@ export async function authRoutes(app: FastifyInstance) {
   }
 
   app.get('/setup/status', async (): Promise<SetupStatus> => {
+    const config = getConfig()
     const [settings, acquisition] = await Promise.all([getServerSettings(), getAcquisitionPolicy()])
     return {
       needsSetup: (await countUsers()) === 0,
@@ -158,6 +159,7 @@ export async function authRoutes(app: FastifyInstance) {
       passkeysAvailable: relyingParty() !== null,
       ssoName: await ssoProvider() ? settings.ssoName : null,
       passwordLoginEnabled: !settings.passwordLoginDisabled,
+      supervised: Boolean(config.SQUIRMY_SUPERVISOR_URL && config.SQUIRMY_SUPERVISOR_TOKEN),
     }
   })
 

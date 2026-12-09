@@ -18,7 +18,48 @@ export type FileOps = {
   copyFile: (from: string, to: string, mode: number) => Promise<void>
 }
 
-export const realFileOps: FileOps = { link: fsp.link, rename: fsp.rename, copyFile: fsp.copyFile }
+// Antivirus scanners and Explorer thumbnailers on Windows hold brief read locks
+// that fail an atomic rename with EBUSY, EPERM, or EACCES.
+const windowsRetryableRename = new Set(['EBUSY', 'EPERM', 'EACCES'])
+
+export type RenameRetryOptions = {
+  platform?: NodeJS.Platform
+  rename?: (from: string, to: string) => Promise<void>
+  sleep?: (ms: number) => Promise<void>
+  maxAttempts?: number
+  baseDelayMs?: number
+}
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Renames `from` to `to`, retrying briefly on Windows when a transient lock
+ * (`EBUSY`, `EPERM`, `EACCES`) blocks the replacement.
+ */
+export async function renameWithRetry(from: string, to: string, options: RenameRetryOptions = {}): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const renameFn = options.rename ?? fsp.rename
+  const sleep = options.sleep ?? delay
+  const maxAttempts = options.maxAttempts ?? 5
+  const baseDelayMs = options.baseDelayMs ?? 20
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await renameFn(from, to)
+      return
+    } catch (error) {
+      const retryable = platform === 'win32' && windowsRetryableRename.has(errorCode(error) ?? '')
+      if (!retryable || attempt >= maxAttempts) throw error
+      await sleep(baseDelayMs * 2 ** (attempt - 1))
+    }
+  }
+}
+
+export const realFileOps: FileOps = {
+  link: fsp.link,
+  rename: (from, to) => renameWithRetry(from, to),
+  copyFile: fsp.copyFile,
+}
 
 /** A step that could not be done safely. The message is shown to the admin. */
 export class MoveError extends Error {}

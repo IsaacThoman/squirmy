@@ -1,4 +1,4 @@
-import { readdir, rename, writeFile } from 'node:fs/promises'
+import { readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { editableCreditRoles, queryKeys, type TagEdit, type TagEditResult, type TagEditor } from '@squirmy/contracts'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
@@ -16,7 +16,7 @@ import { collectionFile, revision, unchangedFile, type FileRow } from '../librar
 import { probeTagEdit } from '../library/probe.js'
 import { coverart, deezer } from '../metadata/index.js'
 import { externalIdOf } from '../enrichment/rows.js'
-import { fsyncPath, removeIfExists } from './files.js'
+import { fsyncPath, removeIfExists, renameWithRetry } from './files.js'
 import { TAG_WRITABLE, writeTagEdit } from './tags.js'
 
 type Entry = Pick<FileRow, 'file' | 'root'>
@@ -106,7 +106,7 @@ async function writeFolderCover(tx: Transaction, albumId: string, row: Entry, by
   try {
     await writeFile(temp, bytes, { flag: 'wx' })
     await fsyncPath(temp)
-    await rename(temp, destination)
+    await renameWithRetry(temp, destination)
     await fsyncPath(dir)
   } finally {
     await removeIfExists(temp)

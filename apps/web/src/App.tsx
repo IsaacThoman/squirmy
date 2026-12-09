@@ -26,8 +26,12 @@ const AdminUsersPage = admin('AdminUsersPage')
 const AdminProvidersPage = admin('AdminProvidersPage')
 const AdminSettingsPage = admin('AdminSettingsPage')
 const AdminSharingPage = admin('AdminSharingPage')
+const AdminConnectPage = admin('AdminConnectPage')
 const AdminIntegrationsPage = admin('AdminIntegrationsPage')
 const AdminJobsPage = admin('AdminJobsPage')
+const AdminHostPage = admin('AdminHostPage')
+const AdminBackupsPage = admin('AdminBackupsPage')
+const AdminLogsPage = admin('AdminLogsPage')
 const imports = (name: keyof typeof import('@/pages/imports')) => lazy(() => import('@/pages/imports').then(module => ({ default: module[name] })))
 const ImportsPage = imports('ImportsPage')
 const ImportPage = imports('ImportPage')
@@ -119,9 +123,13 @@ export function AppRoutes() {
                   <Route path="users" element={<Loading><AdminUsersPage /></Loading>} />
                   <Route path="providers" element={<Loading><AdminProvidersPage /></Loading>} />
                   <Route path="sharing" element={<Loading><AdminSharingPage /></Loading>} />
+                  <Route path="connect" element={<Loading><AdminConnectPage /></Loading>} />
                   <Route path="settings" element={<Loading><AdminSettingsPage /></Loading>} />
                   <Route path="integrations" element={<Loading><AdminIntegrationsPage /></Loading>} />
                   <Route path="jobs" element={<Loading><AdminJobsPage /></Loading>} />
+                  <Route path="host" element={<Loading><AdminHostPage /></Loading>} />
+                  <Route path="backups" element={<Loading><AdminBackupsPage /></Loading>} />
+                  <Route path="logs" element={<Loading><AdminLogsPage /></Loading>} />
                 </Route>
               </Route>
               {dev && <Route path="dev/kitchen-sink" element={<Loading><dev.KitchenSinkPage /></Loading>} />}
