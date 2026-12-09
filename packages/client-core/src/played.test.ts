@@ -69,17 +69,30 @@ describe('reorderLibraryItems', () => {
     expect(next[1]).toBe(page2)
   })
 
-  it('is a no-op when already first unpinned, when pinned, or when not in the library', () => {
+  it('updates timestamps in place for pinned and first unpinned items and ignores anything outside the library', () => {
+    const at = '2026-12-08T00:00:00.000Z'
     const pages: Page<LibraryItem>[] = [
       { items: [itemPlaylist('p-pin', true), itemAlbum('a1'), itemAlbum('a2')], nextCursor: null },
     ]
-    expect(reorderLibraryItems(pages, { type: 'album', id: 'a1', title: 'A1' }, '2026-12-08T00:00:00.000Z')).toBe(pages)
-    expect(reorderLibraryItems(pages, { type: 'playlist', id: 'p-pin', title: 'Pinned' }, '2026-12-08T00:00:00.000Z')).toBe(pages)
+    const first = reorderLibraryItems(pages, { type: 'album', id: 'a1', title: 'A1' }, at)
+    expect(first[0]?.items).toEqual([itemPlaylist('p-pin', true), { ...itemAlbum('a1'), playedAt: at }, itemAlbum('a2')])
+    const pinned = reorderLibraryItems(first, { type: 'playlist', id: 'p-pin', title: 'Pinned' }, at)
+    expect(pinned[0]?.items).toEqual([{ ...itemPlaylist('p-pin', true), playedAt: at }, { ...itemAlbum('a1'), playedAt: at }, itemAlbum('a2')])
+    expect(reorderLibraryItems(pinned, { type: 'playlist', id: 'p-pin', title: 'Pinned' }, at)).toBe(pinned)
     expect(reorderLibraryItems(pages, { type: 'album', id: 'outside', title: 'Outside' }, '2026-12-08T00:00:00.000Z')).toBe(pages)
   })
 })
 
 describe('reorderJumpBackIn', () => {
+  it('creates the rail when the first collection plays, the way the server does', () => {
+    const other: HomeResponse = { sections: [{ kind: 'albums', id: 'recently-added', title: 'New on this server', albums: [album('a1')] }] }
+    const next = reorderJumpBackIn(other, { type: 'album', id: 'a1', title: 'A1' })
+    expect(next.sections).toEqual([
+      { kind: 'items', id: JUMP_BACK_IN, title: 'Jump back in', items: [{ kind: 'album', album: album('a1') }] },
+      ...other.sections,
+    ])
+  })
+
   const baseHome = (): HomeResponse => ({
     sections: [
       {

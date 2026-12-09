@@ -10,6 +10,7 @@ import {
   type JamAck,
   type JamRequest,
   type NormalizationMode,
+  type PlaybackContext,
   type PlaybackDescriptor,
   type QueueEntry,
   SessionCommand,
@@ -202,6 +203,8 @@ export type SessionClientOptions = {
   onDetachedEnded?: (reason: 'expired' | 'missing') => void
   /** A jam event for this user: an invite to one, or this member's jam ending (see `ServerEvent`). */
   onJamEvent?: (event: Extract<ServerEvent, { type: 'jam.invite' | 'jam.left' }>) => void
+  /** Shows a local collection start and returns its callback for when the command settles. */
+  onCollectionPlay?: (context: PlaybackContext) => ((ok: boolean) => void) | undefined
   /** Local clock. Defaults to `Date.now`. */
   now?: () => number
   /**
@@ -271,6 +274,7 @@ type Pending = {
   ackVersion: number | null
   /** Connection epoch it was last sent on. */
   sentEpoch: number | null
+  settled?: (ok: boolean) => void
 }
 
 /** A `detach` or `attach` the server has not answered yet. */
@@ -343,6 +347,7 @@ export class SessionClient {
   private readonly jamAlignIntervalMs: number
   private readonly onDetachedEnded: SessionClientOptions['onDetachedEnded']
   private readonly onJamEvent: SessionClientOptions['onJamEvent']
+  private readonly onCollectionPlay: SessionClientOptions['onCollectionPlay']
 
   private server: { version: number; session: Session } | null = null
   /** The server state held is this device's own session. */
@@ -459,6 +464,7 @@ export class SessionClient {
     this.systemVolume = options.player?.systemVolume ?? false
     this.onDetachedEnded = options.onDetachedEnded
     this.onJamEvent = options.onJamEvent
+    this.onCollectionPlay = options.onCollectionPlay
     if (options.restore) this.restore(options.restore)
     const { state, queue } = splitSession(this.local)
     this.snapshot = {
@@ -535,6 +541,7 @@ export class SessionClient {
     this.settleMove({ ok: false, error: 'disposed' })
     this.stopEngine()
     this.followFade(false)
+    for (const pending of this.pending) this.settle(pending, false)
   }
 
   /**
@@ -557,7 +564,10 @@ export class SessionClient {
       this.transport.request('session:command', { commandId, command: parsed, ifActiveEntryId: this.failedLoadEntryId }, REQUEST_TIMEOUT_MS, () => {})
       return commandId
     }
-    this.enqueue(parsed, commandId)
+    const pending = this.enqueue(parsed, commandId)
+    if ((parsed.type === 'playTracks' || parsed.type === 'continueFrom') && parsed.context) {
+      pending.settled = this.onCollectionPlay?.(parsed.context)
+    }
     this.recompute(parsed.type === 'seek')
     this.flush()
     return commandId
@@ -854,10 +864,10 @@ export class SessionClient {
     if (asked) {
       // The answer to a detach or attach was lost with the connection; this is it.
       this.move = null
-      if (moved) this.pending = this.pending.filter(pending => !asked.before.has(pending))
+      if (moved) this.discardCommands(pending => asked.before.has(pending))
       asked.resolve(moved ? { ok: true } : { ok: false, error: asked.timedOut ? 'timeout' : 'disconnected' })
     } else if (moved) {
-      this.pending = []
+      this.discardCommands(() => true)
     }
 
     const restored = this.restored
@@ -876,7 +886,7 @@ export class SessionClient {
     }
     const active = reply.snapshot.state.activeDeviceId
     if (active !== null && active !== this.device.id) {
-      this.pending = this.pending.filter(pending => !PLAYBACK_COMMANDS.has(pending.command.type))
+      this.discardCommands(pending => PLAYBACK_COMMANDS.has(pending.command.type))
     }
     this.prune()
     // After a change of session there is nothing to take back: what played here while
@@ -1128,9 +1138,11 @@ export class SessionClient {
     this.recompute()
   }
 
-  private enqueue(command: SessionCommand, commandId: string): void {
+  private enqueue(command: SessionCommand, commandId: string): Pending {
     this.ownTimingAt = this.now()
-    this.pending.push({ commandId, command, at: this.serverNow(), ackVersion: null, sentEpoch: null })
+    const pending = { commandId, command, at: this.serverNow(), ackVersion: null, sentEpoch: null }
+    this.pending.push(pending)
+    return pending
   }
 
   private flush(): void {
@@ -1153,6 +1165,7 @@ export class SessionClient {
   private onAck(pending: Pending, ack: CommandAck): void {
     if (!this.pending.includes(pending)) return
     if (!ack.ok) return this.drop(pending)
+    this.settle(pending, true)
     pending.ackVersion = ack.version
     const count = this.pending.length
     this.prune()
@@ -1160,8 +1173,22 @@ export class SessionClient {
   }
 
   private drop(pending: Pending): void {
-    this.pending = this.pending.filter(item => item !== pending)
+    this.discardCommands(item => item === pending)
     this.recompute()
+  }
+
+  private settle(pending: Pending, ok: boolean): void {
+    const settled = pending.settled
+    pending.settled = undefined
+    settled?.(ok)
+  }
+
+  private discardCommands(discard: (pending: Pending) => boolean): void {
+    this.pending = this.pending.filter(pending => {
+      if (!discard(pending)) return true
+      this.settle(pending, false)
+      return false
+    })
   }
 
   /** Forgets commands the server state already includes. */

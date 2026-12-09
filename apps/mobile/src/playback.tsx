@@ -54,7 +54,6 @@ export type { QueueEntry };
 type Runtime = {
   client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
   updateStreamQuality: () => void;
-  markPlayed: (context: PlaybackContext | null | undefined) => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
   /** The engine has the equalizer. */
@@ -181,6 +180,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         transport: createSocketTransport(socket),
         device,
         restore: saved?.session,
+        onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
         onJamEvent: event => {
           if (event.type === 'jam.left') {
             return report({ message: event.reason === 'ended' ? 'The listening session ended.' : 'You were removed from the listening session.' });
@@ -510,7 +510,6 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       holdWhilePlaying();
       setRuntime({
         client, device, loading, seeks, updateStreamQuality,
-        markPlayed: context => markPlayedOptimistically(queryClient, context),
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -601,11 +600,7 @@ function createActions(
   canPlay: (track: TrackSummary) => boolean,
   viewerOf: () => Viewer | null | undefined,
 ) {
-  const send = (command: SessionCommand) => {
-    const id = runtime?.client.dispatch(command);
-    if (id && (command.type === 'playTracks' || command.type === 'continueFrom')) runtime?.markPlayed(command.context);
-    return id;
-  };
+  const send = (command: SessionCommand) => runtime?.client.dispatch(command);
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
   const keepBlocked = (track: TrackSummary) => {
     const viewer = viewerOf();

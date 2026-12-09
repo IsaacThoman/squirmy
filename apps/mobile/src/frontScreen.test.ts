@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { frontScreen } from './frontScreen';
+import { frontScreen, keepsCollectionOrder } from './frontScreen';
 
 describe('frontScreen', () => {
   const tabs = (stack?: unknown) => ({ routes: [{ key: 'home-tab', state: stack }, { key: 'library-tab' }] });
@@ -15,5 +15,12 @@ describe('frontScreen', () => {
   it('knows nothing of a tab whose stack has not rendered', () => {
     expect(frontScreen(tabs(), 'home-tab')).toBeUndefined();
     expect(frontScreen(tabs(), 'library-tab')).toBeUndefined();
+  });
+
+  it('keeps the roots that show play order ready to be revealed while a detail is the front screen', () => {
+    expect(keepsCollectionOrder('(home)', 'index')).toBe(true);
+    expect(keepsCollectionOrder('(library)', 'index')).toBe(true);
+    expect(keepsCollectionOrder('(search)', 'index')).toBe(false);
+    expect(keepsCollectionOrder('(library)', 'album/[id]')).toBe(false);
   });
 });
