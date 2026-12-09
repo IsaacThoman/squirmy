@@ -87,14 +87,17 @@ export function tileSubtitle(item: Collection, viewerId?: string | null): string
 
 /**
  * A tile where its place already says what it says twice: no "Artist" under an artist's circle
- * (the circle says it) and no pin before its subtitle under a Pinned heading. Search's rows keep
+ * (the circle says it) and no pin before its subtitle under a Pinned heading. A pinned artist
+ * elsewhere keeps "Artist" after its pin, which never stands on a line alone. Search's rows keep
  * the kind, where kinds mix in one run of rows.
  */
 export function plainTile(tile: TileSpec, { pinnedSection = false }: { pinnedSection?: boolean } = {}): TileSpec {
   const { pinned, ...rest } = tile;
-  // An empty subtitle keeps its line, so the tiles of a grid row keep one baseline.
-  const subtitle = tile.cover.round && tile.subtitle === artistCaption ? '' : tile.subtitle;
-  return { ...rest, subtitle, ...pinned && !pinnedSection ? { pinned } : {} };
+  const pin = Boolean(pinned) && !pinnedSection;
+  // An empty subtitle keeps its line in a grid, so the tiles of a row keep one baseline; a row
+  // without one centres its title (`BrowseMetrics.rowSubtitle`).
+  const subtitle = tile.cover.round && tile.subtitle === artistCaption && !pin ? '' : tile.subtitle;
+  return { ...rest, subtitle, ...pin ? { pinned } : {} };
 }
 const artistCaption = 'Artist';
 

@@ -1,4 +1,4 @@
-import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles, useColors } from '../theme';
@@ -26,6 +26,8 @@ export type AlbumMetadataProps = {
   beside?: boolean; under?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
   /** An "E" after the title, as Apple Music marks a record with an explicit song. */
   explicit?: boolean;
+  /** iOS: where the block is laid out, for the top bar that takes its title (`DetailPage`). */
+  onLayout?: (event: LayoutChangeEvent) => void;
 };
 
 const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
@@ -37,7 +39,7 @@ const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
  * mid-bounce. Its styles resolve here, inside the page's `ArtworkSurface`, so on a cover's
  * backdrop they all take the artwork palette.
  */
-export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, details, explicit }: AlbumMetadataProps) {
+export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, details, explicit, onLayout }: AlbumMetadataProps) {
   const plain = useStyles();
   const besideStyles = useBesideStyles();
   const styles = beside || under ? { ...plain, ...besideStyles } : plain;
@@ -58,7 +60,7 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   const lines = (details ?? []).filter((line): line is DetailLine => Boolean(line) && (line as DetailLine).role !== 'count');
   const facts = [info ? { text: info } : null, ...lines.filter(line => line.role === 'fact')].filter((line): line is DetailLine => Boolean(line));
   const rest = lines.filter(line => line.role !== 'fact');
-  return <View style={[styles.metadata, under && styles.under]}>
+  return <View style={[styles.metadata, under && styles.under]} onLayout={onLayout}>
     {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title} lineBreakStrategyIOS="standard"
       accessibilityLabel={explicit ? `${title}, Explicit` : undefined}>
       {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : 28} /></>}
