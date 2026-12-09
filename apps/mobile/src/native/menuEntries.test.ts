@@ -103,6 +103,16 @@ describe('trackMenuEntries', () => {
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ id: 'share', expiresIn: '7d' }));
   });
 
+  it('gives each Share choice the bound command, for menus that run what they are handed', () => {
+    const bound = vi.fn();
+    const sharing: TrackAction[] = [{ id: 'share', title: 'Share', icon: 'square.and.arrow.up', run: bound }];
+    const share = trackMenuEntries(sharing)[0]!;
+    let chosen: TrackAction | undefined;
+    runTrackEntry(sharing, share.children!.at(-1)!.id, action => { chosen = action; });
+    chosen!.run!();
+    expect(bound).toHaveBeenCalledWith('never');
+  });
+
   it('keeps a menu of one section flat', () => {
     expect(trackMenuEntries([{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'next', title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward' }]))
       .toEqual([{ id: 'play', title: 'Play', icon: 'play.fill' }, { id: 'next', title: 'Play Next', icon: 'text.line.first.and.arrowtriangle.forward' }]);

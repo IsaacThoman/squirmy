@@ -1,5 +1,5 @@
 import { planChanges } from '@squirmy/client-core';
-import type { TrackSummary } from '@squirmy/contracts';
+import type { ShareExpiry, TrackSummary } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
@@ -154,7 +154,11 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
     { playlist, album: options.album, artist: options.artist, continueHere: options.continueHere })
     .map(function bind(action): TrackAction {
-      return { ...action, run: () => perform(track, action, { playlist }), children: action.children?.map(bind) };
+      return {
+        ...action,
+        run: (expiresIn?: ShareExpiry) => perform(track, expiresIn === undefined ? action : { ...action, expiresIn }, { playlist }),
+        children: action.children?.map(bind),
+      };
     });
 }
 
