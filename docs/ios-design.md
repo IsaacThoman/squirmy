@@ -85,6 +85,16 @@ One empty, error and offline state: SwiftUI's `ContentUnavailableView` (`EmptySt
 - **Lists.** Section headers in title case, never all capitals. Separators start under the title, not at the screen edge.
 - **Collection headers** keep the cover on the left and the text on the right on album, playlist and mix pages. No Play or Shuffle buttons on collection pages: play from a song or the ⋯.
 
+## Wide windows
+
+Layout follows the window's width, never the device: an iPad in a narrow Split View gets the iPhone's pages, and the iPhone's pages don't change.
+
+- **Sidebar.** On iPad the tab bar can turn into a sidebar (`sidebarAdaptable`). Docked beside a landscape window, the sidebar takes its room from the page: `useSidebarInset` (`src/tabChrome.ts`) measures it and `BrowseRoutes` pads pushed pages clear of it, giving them the width left (`ContentWidth`, `src/library/contentWidth.ts`). Anything that sizes itself from the window inside a tab reads `useContentWidth()` instead.
+- **Collection pages** from 700 points wide (`collectionColumns`, `src/library/regularLayout.ts`): a column on the left with the cover over the title, metadata, buttons and description, scrolling on its own, and the songs on the right, no wider than 760 points. Not at the accessibility text sizes, where the single column reads better.
+- **Artist pages.** The banner grows with the width but stops at 62% of the window's height, and its focal point moves up as the band gets wider, so a portrait's face stays in frame (`heroBannerHeight`, `heroFocus`). Top Songs and Similar songs split into columns of at least 400 points (`songColumns`).
+- **Now Playing.** The artwork stops at 640 points, and the transport with it. In a landscape window wider than 900 points the artwork sits in the left half with the title and controls beside it (`tabletSideBySide`, `src/player/layout.ts`); opening Lyrics or Queue folds them back under the artwork.
+- **Readable widths.** Rows of text, forms and sheets stop at a readable width rather than stretching across the window; grids add columns rather than growing covers.
+
 ## Motion and haptics
 
 - Presentations grow from their source: pages from a tile with the zoom transition, menus and sheets from their button, Now Playing from the mini-player.
