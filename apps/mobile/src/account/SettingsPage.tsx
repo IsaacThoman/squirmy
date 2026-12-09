@@ -17,6 +17,7 @@ import {
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
+import { queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
 import { StorageSection } from '../streamingCache/StorageSection';
@@ -57,6 +58,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const [equalizer] = useEqualizerSetting();
   const crossfadeAvailable = useCrossfadeAvailable();
   const [crossfade] = useCrossfadeSetting();
+  const queueHeaders = useQueueHeaderMode();
   const tabBarMinimizes = useTabBarMinimizes();
   const watch = useWatchSnapshot();
   const toggle = [tint(colors.accent)];
@@ -72,6 +74,8 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
           value={equalizerOptions.find(option => option.value === equalizer.preset)?.label} />}
         {crossfadeAvailable && <SheetLink page="settings/crossfade" title="Crossfade"
           value={crossfadeOptions.find(option => option.value === crossfade)?.label} />}
+        {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
+        <SheetPickerRow label="Queue Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
       </Section>
       <Section footer={<Footer>{`When set to Automatic, albums play in Dolby Atmos where this ${device} supports it.`}</Footer>}>
         <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions}
