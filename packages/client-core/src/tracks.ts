@@ -1,5 +1,5 @@
 import type { TrackSummariesRequest, TrackSummariesResponse, TrackSummary } from '@squirmy/contracts'
-import { patchEntities, type EntityPatches } from './changes.js'
+import { entityIds, patchEntities, type EntityPatches } from './changes.js'
 import { setTimer } from './timers.js'
 
 /** The one API call the store needs; `api.catalog.trackSummaries` fits. */
@@ -19,7 +19,7 @@ type Wanted = { id: string; albumId: string | null }
  */
 export class TrackStore {
   private readonly cache = new Map<string, TrackSummary>()
-  /** Cache keys indexed by entity id (track, album, artist), so `patch` visits only matching entries. */
+  /** Cache keys indexed by every entity id in the summary, so `patch` visits only matching entries. */
   private readonly byEntity = new Map<string, Set<string>>()
   /** Cache and missing keys indexed by requested track id, so `refreshTrack` is O(1). */
   private readonly byTrack = new Map<string, Set<string>>()
@@ -64,7 +64,7 @@ export class TrackStore {
    */
   refresh(trackId: string, albumId: string | null = null): void {
     const key = keyOf(trackId, albumId)
-    this.missing.delete(key)
+    if (this.missing.delete(key) && !this.cache.has(key)) this.unlink(this.byTrack, trackId, key)
     if (this.queued.has(key)) return
     // The answer on its way may have been read before the change: ask again once it is in.
     if (this.inFlight.has(key)) {
@@ -159,22 +159,14 @@ export class TrackStore {
 
   private setCached(key: string, requestedTrackId: string, summary: TrackSummary): void {
     const previous = this.cache.get(key)
-    if (previous) {
-      this.unlink(this.byEntity, previous.id, key)
-      if (previous.album) {
-        this.unlink(this.byEntity, previous.album.id, key)
-        if (previous.album.artwork) this.unlink(this.byEntity, previous.album.artwork.id, key)
-      }
-      for (const artist of previous.artists) this.unlink(this.byEntity, artist.id, key)
-    }
     this.cache.set(key, summary)
+    this.missing.delete(key)
     this.link(this.byTrack, requestedTrackId, key)
-    this.link(this.byEntity, summary.id, key)
-    if (summary.album) {
-      this.link(this.byEntity, summary.album.id, key)
-      if (summary.album.artwork) this.link(this.byEntity, summary.album.artwork.id, key)
-    }
-    for (const artist of summary.artists) this.link(this.byEntity, artist.id, key)
+    const previousIds = entityIds(previous)
+    const ids = entityIds(summary)
+    if (previousIds === ids) return
+    for (const id of previousIds) if (!ids.has(id)) this.unlink(this.byEntity, id, key)
+    for (const id of ids) if (!previousIds.has(id)) this.link(this.byEntity, id, key)
   }
 
   private queue(key: string, wanted: Wanted): void {

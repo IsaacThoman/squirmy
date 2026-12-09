@@ -59,6 +59,20 @@ describe('patchEntities', () => {
     const p4 = patchEntities(p3, new Map([[uuid(9999), { liked: true }]]))
     expect(p4.pages[0]!.items[0]!.liked).toBe(true)
   })
+
+  it('reindexes nested replacements and removals through a large indexed array', () => {
+    const parent = { id: uuid(100), children: [{ id: uuid(101), name: 'Old' }], featured: { id: uuid(102), name: 'Featured' } }
+    const rows = [...Array.from({ length: 63 }, (_, i) => ({ id: uuid(i) })), parent]
+    const old = { rows }
+    const replaced = patchEntities(old, new Map([[parent.id, {
+      children: [{ id: uuid(103), name: 'New' }], featured: null,
+    }]]))
+    expect(entityIds(replaced)).not.toContain(uuid(101))
+    expect(entityIds(replaced)).not.toContain(uuid(102))
+    const patched = patchEntities(replaced, new Map([[uuid(103), { name: 'Updated' }]]))
+    expect(patched.rows[63]).toMatchObject({ children: [{ id: uuid(103), name: 'Updated' }], featured: null })
+    expect(patched.rows[0]).toBe(rows[0])
+  })
 })
 
 describe('entityIds', () => {

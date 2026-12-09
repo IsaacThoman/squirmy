@@ -92,17 +92,15 @@ export function mentionsAny(data: unknown, ids: Iterable<string>): boolean {
  */
 export function patchEntities<T>(data: T, patches: EntityPatches): T {
   if (patches.size === 0 || !mentionsAny(data, patches.keys())) return data
-  let changesId = false
-  for (const patch of patches.values()) {
-    if ('id' in patch) {
-      changesId = true
-      break
-    }
-  }
-  return walk(data, patches, changesId)
+  return walk(data, patches, { changes: 0 })
 }
 
-function walk<T>(data: T, patches: EntityPatches, changesId: boolean): T {
+function isObject(value: unknown): value is object {
+  return value !== null && typeof value === 'object'
+}
+
+function walk<T>(data: T, patches: EntityPatches, layout: { changes: number }): T {
+  const before = layout.changes
   if (Array.isArray(data)) {
     const idxMap = arrayIndex.get(data)
     if (idxMap) {
@@ -125,15 +123,15 @@ function walk<T>(data: T, patches: EntityPatches, changesId: boolean): T {
       if (matched) {
         for (const index of matched) {
           const item: unknown = data[index]
-          const patched = walk(item, patches, changesId)
+          const patched = walk(item, patches, layout)
           if (patched !== item) (next ??= [...data])[index] = patched
         }
       } else {
         const item: unknown = data[single]
-        const patched = walk(item, patches, changesId)
+        const patched = walk(item, patches, layout)
         if (patched !== item) (next ??= [...data])[single] = patched
       }
-      if (next && !changesId) {
+      if (next && layout.changes === before) {
         arrayIndex.set(next, idxMap)
         const ids = indexed.get(data)
         if (ids) indexed.set(next, ids)
@@ -144,32 +142,36 @@ function walk<T>(data: T, patches: EntityPatches, changesId: boolean): T {
     for (let index = 0; index < data.length; index++) {
       const item: unknown = data[index]
       if (!item || typeof item !== 'object') continue
-      const patched = walk(item, patches, changesId)
+      const patched = walk(item, patches, layout)
       if (patched !== item) (next ??= [...data])[index] = patched
     }
-    if (next && !changesId) {
+    if (next && layout.changes === before) {
       const ids = indexed.get(data)
       if (ids) indexed.set(next, ids)
     }
     return (next ?? data) as T
   }
-  if (!data || typeof data !== 'object') return data
+  if (!isObject(data)) return data
   const record = data as Record<string, unknown>
   let next: Record<string, unknown> | null = null
   const patch = typeof record.id === 'string' ? patches.get(record.id) : undefined
   if (patch) {
     for (const key in patch) {
       const value = patch[key]
-      if (key in record && record[key] !== value) (next ??= { ...record })[key] = value
+      const previous = record[key]
+      if (!(key in record) || previous === value) continue
+      if (key === 'id' || isObject(previous) || isObject(value)) layout.changes += 1
+      next ??= { ...record }
+      next[key] = value
     }
   }
   for (const key in record) {
     const value = record[key]
-    if (!value || typeof value !== 'object') continue
-    const patched = walk(value, patches, changesId)
+    if (!isObject(value) || (next && next[key] !== value)) continue
+    const patched = walk(value, patches, layout)
     if (patched !== value) (next ??= { ...record })[key] = patched
   }
-  if (next && !changesId) {
+  if (next && layout.changes === before) {
     const ids = indexed.get(data)
     if (ids) indexed.set(next, ids)
   }
