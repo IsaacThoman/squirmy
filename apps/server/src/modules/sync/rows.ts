@@ -5,11 +5,11 @@ import { db } from '../../database/client.js'
 import { AppError } from '../../lib/errors.js'
 import { libraryItemOrders } from '../catalog/library-items.js'
 import { albumIsMember, artistIsMember } from '../catalog/library.js'
-import { syncAlbumDetail } from '../catalog/pages.js'
+import { syncAlbumDetails } from '../catalog/pages.js'
 import { uuidArray } from '../catalog/sql.js'
 import { alignedTrackSummaries, artistSummaries } from '../catalog/summaries.js'
 import { storedMixDetails } from '../radio/index.js'
-import { getPlaylist } from '../userdata/playlists.js'
+import { getPlaylist, getPlaylists } from '../userdata/playlists.js'
 
 const partHash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url').slice(0, 11)
 
@@ -56,27 +56,16 @@ export async function syncArtists(userId: string, ids: readonly string[]): Promi
 export async function syncAlbums(userId: string, ids: readonly string[]) {
   const albums: SyncAlbum[] = []
   const tracks: TrackSummary[] = []
-  for (let start = 0; start < ids.length; start += 4) {
-    const pages = await Promise.all(ids.slice(start, start + 4).map(async (id) => {
-      try {
-        const page = await syncAlbumDetail(userId, id)
-        return page.id === id ? page : null
-      } catch (error) {
-        if (error instanceof AppError && error.code === 'album_not_found') return null
-        throw error
-      }
-    }))
-    for (const page of pages) {
-      if (!page) continue
-      const { discs, versions: _versions, moreBy: _moreBy, detailPending: _detailPending, ...album } = page
-      albums.push({ ...album, discs: discs.map((disc) => ({
-        ...disc,
-        tracks: disc.tracks.map((track) => {
-          tracks.push(track)
-          return { key: syncTrackKey(track), position: track.position }
-        }),
-      })) })
-    }
+  const pages = await syncAlbumDetails(userId, ids)
+  for (const page of pages) {
+    const { discs, versions: _versions, moreBy: _moreBy, detailPending: _detailPending, ...album } = page
+    albums.push({ ...album, discs: discs.map((disc) => ({
+      ...disc,
+      tracks: disc.tracks.map((track) => {
+        tracks.push(track)
+        return { key: syncTrackKey(track), position: track.position }
+      }),
+    })) })
   }
   return { albums, tracks }
 }
@@ -93,6 +82,18 @@ export async function syncPlaylist(userId: string, id: string) {
     if (error instanceof AppError && error.code === 'playlist_not_found') return null
     throw error
   }
+}
+
+export async function syncPlaylists(userId: string, ids: readonly string[]) {
+  const details = await getPlaylists(userId, ids)
+  const byId = new Map<string, { playlist: SyncPlaylist; tracks: TrackSummary[] }>()
+  for (const [id, { items, ...detail }] of details) {
+    byId.set(id, {
+      playlist: { ...detail, items: items.map(({ track, ...item }) => ({ ...item, key: syncTrackKey(track) })) },
+      tracks: items.map(({ track }) => track),
+    })
+  }
+  return byId
 }
 
 export async function syncMixes(userId: string, ids?: readonly string[]) {
@@ -122,15 +123,16 @@ export async function syncRows(userId: string, request: SyncRowsRequest): Promis
     libraryMembers(userId, 'album', request.albums),
     libraryMembers(userId, 'artist', request.artists),
   ])
-  const [albums, artists, mixRows] = await Promise.all([
+  const [albums, artists, mixRows, playlistRows] = await Promise.all([
     syncAlbums(userId, [...albumIds]),
     syncArtists(userId, [...artistIds]),
     syncMixes(userId, request.mixes),
+    syncPlaylists(userId, request.playlists),
   ])
   const playlists: SyncPlaylist[] = []
   const tracks = [...albums.tracks, ...mixRows.tracks]
   for (const id of request.playlists) {
-    const row = await syncPlaylist(userId, id)
+    const row = playlistRows.get(id)
     if (!row) continue
     playlists.push(row.playlist)
     tracks.push(...row.tracks)

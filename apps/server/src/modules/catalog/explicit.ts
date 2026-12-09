@@ -157,3 +157,40 @@ export async function cleanTrackList(userId: string, tracks: readonly (TrackSumm
     return clean ?? track
   })
 }
+
+/** Batched `cleanTrackList` across several albums for a single viewer. */
+export async function cleanTrackLists(
+  userId: string,
+  entries: readonly { albumId: string; tracks: readonly (TrackSummary | null)[] }[],
+): Promise<(TrackSummary | null)[][]> {
+  const explicit = entries.flatMap(({ tracks }) => tracks.flatMap((track) => (track?.explicit ? [track.id] : [])))
+  if (!explicit.length || await explicitAllowed(userId)) return entries.map(({ tracks }) => [...tracks])
+  const versions = await cleanVersions(explicit)
+  if (!versions.size) return entries.map(({ tracks }) => [...tracks])
+  const refs: { id: string; albumId: string }[] = []
+  const seen = new Set<string>()
+  for (const { albumId, tracks } of entries) {
+    for (const track of tracks) {
+      if (!track?.explicit) continue
+      for (const id of versions.get(track.id) ?? []) {
+        const key = `${id}|${albumId}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        refs.push({ id, albumId })
+      }
+    }
+  }
+  const [[user], summaries] = await Promise.all([
+    db.select({ role: users.role, canAcquire: users.canAcquire }).from(users).where(eq(users.id, userId)),
+    trackSummaries(userId, refs),
+  ])
+  const byPair = new Map(summaries.map((summary) => [`${summary.id}|${summary.album?.id ?? ''}`, summary]))
+  const byId = new Map(summaries.map((summary) => [summary.id, summary]))
+  const plays = (track: TrackSummary) => track.explicit !== true && isPlayable(track, user ?? null)
+  return entries.map(({ albumId, tracks }) => tracks.map((track) => {
+    const clean = track?.explicit
+      ? versions.get(track.id)?.map((id) => byPair.get(`${id}|${albumId}`) ?? byId.get(id)).find((one) => one && plays(one))
+      : undefined
+    return clean ?? track
+  }))
+}
