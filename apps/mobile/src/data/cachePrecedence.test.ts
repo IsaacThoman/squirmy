@@ -4,11 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachLibraryStore } from '../library-store/registry';
 
 const kept = vi.hoisted(() => new Map<string, string>());
+const write = vi.hoisted(() => vi.fn(async (key: string, value: string) => { kept.set(key, value); }));
 vi.mock('expo-sqlite/kv-store', () => ({
   default: {
     getItemAsync: async (key: string) => kept.get(key) ?? null,
     getItemSync: (key: string) => kept.get(key) ?? null,
-    setItemAsync: async (key: string, value: string) => { kept.set(key, value); },
+    setItemAsync: write,
     removeItemAsync: async (key: string) => { kept.delete(key); },
     // As on the phone, where their exclusive transaction finds the database locked by the lists' write.
     multiSet: async () => { throw new Error('Error code 5: database is locked'); },
@@ -18,7 +19,7 @@ vi.mock('expo-sqlite/kv-store', () => ({
 }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove: () => undefined }) } }));
 
-const { forgetSavedPages, restorePages, saveCache, stopRestoring } = await import('./cache');
+const { cacheMaxAgeMs, forgetSavedPages, restoreCache, restorePages, saveCache, stopRestoring } = await import('./cache');
 
 const buster = 'server|user';
 const album = (id: string, title: string) => ({ id, title, discs: [], versions: [] }) as unknown as AlbumDetail;
@@ -51,6 +52,8 @@ describe('the persisted page cache and the library store', () => {
   afterEach(() => {
     stopRestoring();
     kept.clear();
+    write.mockClear();
+    vi.useRealTimers();
   });
 
   it('opens a library album with the store’s songs and the saved answer’s other versions and More by', async () => {
@@ -93,5 +96,42 @@ describe('the persisted page cache and the library store', () => {
     await restorePages(queryClient, buster);
     forgetSavedPages(key => key[0] === 'album' && key[1] === 'kept');
     await vi.waitFor(() => expect(kept.has(savedKey)).toBe(false));
+  });
+
+  it('skips list writes on detail-only saves, keeps hydration state, and renews the list cache at expiry', async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+    const homeKey = queryKeys.home();
+    const home = { sections: [{ id: 'jump-back-in', items: [{ kind: 'liked' }] }] };
+    const listsKey = `squirmy.query-cache.v3.lists:${buster}`;
+    const listWrites = () => write.mock.calls.filter(([key]) => key === listsKey);
+    await restorePages(client, buster);
+    const saver = saveCache(client, buster);
+    try {
+      client.setQueryData(homeKey, home);
+      const updatedAt = client.getQueryState(homeKey)?.dataUpdatedAt;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listWrites()).toHaveLength(1);
+      const [header, line] = kept.get(listsKey)!.split('\n').map(value => JSON.parse(value));
+      expect(line).toMatchObject({ dehydratedAt: header.timestamp, state: { data: home, dataUpdatedAt: updatedAt } });
+
+      client.setQueryData(queryKeys.album('first'), album('first', 'New page'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(pageKeys()).toHaveLength(1);
+      expect(listWrites()).toHaveLength(1);
+      const restored = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+      await restoreCache(restored, buster);
+      expect(restored.getQueryData(homeKey)).toEqual(home);
+
+      client.setQueryData(homeKey, { sections: [] });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listWrites()).toHaveLength(2);
+      vi.setSystemTime(Date.now() + cacheMaxAgeMs);
+      client.setQueryData(queryKeys.album('second'), album('second', 'Another page'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listWrites()).toHaveLength(3);
+    } finally {
+      saver.stop();
+    }
   });
 });

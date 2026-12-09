@@ -176,7 +176,7 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
   // Remembers each query's JSON while its data stays the same object: a save serialises what changed.
   const serialise = dataSerialiser();
   // Skips rewriting the lists blob when only detail pages changed since the last write.
-  let lastListsPayload: string | null = null;
+  let lastListsWrite: { payload: string; timestamp: number } | undefined;
   /** `withPages` false leaves the saved pages: their index is not read yet. */
   const write = (withPages = true) => {
     const timestamp = Date.now();
@@ -189,10 +189,11 @@ export function saveCache(queryClient: QueryClient, buster: string): CacheSaver 
     const { lists, pages } = serialiseQueries(firstPagesOnly(dehydrate(queryClient, { shouldDehydrateQuery: saving })), saveLimits, serialise);
     const writes: Promise<unknown>[] = [];
     const listsPayload = lists.join('\n');
-    if (listsPayload !== lastListsPayload) {
-      lastListsPayload = listsPayload;
+    if (listsPayload !== lastListsWrite?.payload || timestamp - lastListsWrite.timestamp >= cacheMaxAgeMs) {
+      const writing = { payload: listsPayload, timestamp };
+      lastListsWrite = writing;
       writes.push(Storage.setItemAsync(listsKey(buster), encodeSaved({ buster, timestamp }, lists)).catch(error => {
-        if (lastListsPayload === listsPayload) lastListsPayload = null;
+        if (lastListsWrite === writing) lastListsWrite = undefined;
         throw error;
       }));
     }
