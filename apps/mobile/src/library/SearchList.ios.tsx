@@ -13,8 +13,11 @@ import { RecentHeading, resultCollection, resultCover, underSearchField, type Se
 import { resultGroups } from './searchGroups';
 import { resultRuns, type CollectionResult, type ResultRun } from './searchRuns';
 import { gutter, songListInset, songRowLead } from './shared';
+import { useContentWidth } from './contentWidth';
+import { readableTrailing } from './regularLayout';
 import type { SongListProps } from './SongList';
 import { songSwipes } from './songListItems';
+import { useAfter } from './useAfter';
 
 export type { SearchListProps } from './searchResults';
 
@@ -24,17 +27,21 @@ export type { SearchListProps } from './searchResults';
  * results changed and mounts no React. What the search has to say (`header`), or the recently
  * viewed heading, and what is under the results (`footer`) are React Native, each drawn once in
  * the list (`ListSlot`). An earlier search's results stay, faded, while this one's load, and
- * nothing in them plays or opens.
+ * nothing in them plays or opens; they fade only if the new ones are slow (`staleFadeDelay`).
  */
 export function SearchList({ shown, active, songs, link, collectionDim, menuFor, onSelect, stale, onClearRecents, stackHeading, header, footer,
   onEndReached, bottomInset, onOpen, grouped, onSeeAll }: SearchListProps) {
   const listId = useListId('search');
+  // Results a keystroke behind fade only once their answer is slow: one that comes at once
+  // (most of them) replaces them with no flash of fading out and back.
+  const faded = useAfter(stale, staleFadeDelay);
   const theme = useListTheme();
   const source = useArtworkSources();
   const markOf = useCollectionMarks();
-  // The results span the pane, as the search field over them does (a wide window's too, as
-  // Apple Music's on iPad), song rows ending with the others on the gutter.
-  const rowsEnd = gutter;
+  // In a wide window (an iPad's) the results stop at a readable width, as the Library's rows do,
+  // so a title stays near its heart and ⋯; on a phone they end on the gutter.
+  const width = useContentWidth();
+  const rowsEnd = readableTrailing(width, gutter, gutter);
   // Everything found is a Top Result, then a section of each kind under its title; a search of one
   // kind, and the recently viewed, are one run of rows. A run's songs start where those before it end.
   // Only where kinds mix (the Top Result, the recently viewed) does a row say its kind ("Song ·").
@@ -156,11 +163,11 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   if (!NativeList || !ListSlot) return null;
   return <View style={styles.page}>
     <ScrollEdge solid={0} fade={underSearchField} />
-    <NativeList style={[styles.page, stale && styles.stale]} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
+    <NativeList style={[styles.page, faded && styles.stale]} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
       accessibilityElementsHidden={stale} importantForAccessibility={stale ? 'no-hide-descendants' : 'auto'}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}>
-        <View style={styles.body}>{active ? header : shown.length ? <RecentHeading stacked={stackHeading} titleCase onClear={onClearRecents} /> : null}</View>
+        <View style={styles.body}>{active ? header : <>{header}{shown.length ? <RecentHeading stacked={stackHeading} titleCase onClear={onClearRecents} /> : null}</>}</View>
       </ListSlot>
       <ListSlot name="footer" style={styles.slot}><View style={styles.footer}>{footer}</View></ListSlot>
     </NativeList>
@@ -173,6 +180,9 @@ type VisibleRanges = Record<string, [number, number]>;
 /** The Top Result's group (`resultGroups`), and its cover. */
 const topGroup = 'top';
 const featuredCover = resultCover * 2;
+
+/** How long an earlier search's results stay at full strength while this one's load. */
+const staleFadeDelay = 300;
 
 /** Room over each section's title after the first. */
 const sectionTop = 18;

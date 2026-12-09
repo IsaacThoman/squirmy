@@ -303,7 +303,11 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if collectionView.frame != bounds {
+    // A page frozen behind another (`BrowseStack`) is hidden with React's `display: none`, which
+    // lays the list out at no size. Taking that size let the collection view drop every cell, and
+    // the page came back to the front without its rows for a few frames while they were made again
+    // (an album's songs, on a tab's return). The list keeps its last real size until it has one again.
+    if collectionView.frame != bounds && !bounds.isEmpty {
       collectionView.frame = bounds
       overlay.frame = bounds
       placeIfNeeded()

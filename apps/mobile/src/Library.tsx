@@ -39,7 +39,7 @@ import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions'
 import { albumActions, libraryEntry } from './library/albumActions';
 import { similarSongsId } from './library/similarSongs';
 import { useContentWidth } from './library/contentWidth';
-import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption, wrapGridScale } from './library/gridLayout';
+import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption, libraryViewTitles, wrapGridScale } from './library/gridLayout';
 import { genreColumns as wideGenreColumns } from './library/regularLayout';
 import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
@@ -55,6 +55,9 @@ import { usePlaybackActions } from './playback';
 import { createThemedStyles, radii, useColors } from './theme';
 import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
+import { useAfter } from './library/useAfter';
+import { serverPageTitle } from './library/homeHeading';
+import { headingTitle } from './library/headingTitle';
 import { navButtonHeight, useFloatingNav } from './tabChrome';
 import { listTopBar, type ListTopBar } from './library/topBar';
 import { bandReveal, barRowHeight, pushedBarHeight, rootBarHeight, titleReveal } from './library/topBarLayout';
@@ -155,10 +158,9 @@ function rootTopBar(title: string, { top, rowTop, titleRoom }: Pick<ReturnType<t
   // The title is in the bar's own row there, so the band comes in only once the title has gone up past the screen's top.
   if (titleRoom !== undefined) return listTopBar({ height: top, band: bandReveal(0, top, rowTop + titleRowHeight) });
   const height = rootBarHeight(top);
-  // The large title's text starts and ends a little inside its row.
-  const titleBottom = rowTop + titleRowHeight - 4;
+  // The large title's text starts a little inside its row.
   const band = bandReveal(rowTop + 4, height);
-  return listTopBar({ height, band, title: { title, rowTop: top, leading: 0, trailing, at: titleReveal(titleBottom, height, band) } });
+  return listTopBar({ height, band, title: { title, rowTop: top, leading: 0, trailing, at: titleReveal(rowTop + 4, height, band) } });
 }
 
 /** iOS's top bar (`topBar.tsx`): not Android's app bar, and not the TV, which has no status bar or touch. */
@@ -457,8 +459,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const capped = searching && answered && Math.max(answered.albums.length, answered.tracks.length, answered.artists.length) >= libraryMatchLimit;
 
   // Android's chips say what is shown; its title stays the Library's. iOS names the page as Home's
-  // rail that opens it, newest first ("New on This Server").
-  const title = server ? materialTabs ? 'On this server' : 'New on This Server' : currentFolder?.name ?? (materialTabs ? 'Library' : category);
+  // rail that opens it, newest first (`serverPageTitle`).
+  const title = server ? materialTabs ? 'On this server' : serverPageTitle : currentFolder?.name ?? (materialTabs ? 'Library' : category);
   const scrollToTop = () => list.current?.scrollToTop(false);
   const loadMore = !playlistScope && !mixScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
@@ -473,7 +475,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     const height = pushedBarHeight(pushedBarTop);
     const band = bandReveal(contentTop, height);
     return listTopBar({ height, band, title: pushedInTabBar ? undefined
-      : { title, rowTop: pushedBarTop, leading: navButtonHeight, trailing: 0, at: titleReveal(contentTop + titleRowHeight - 4, height, band) } });
+      : { title, rowTop: pushedBarTop, leading: navButtonHeight, trailing: navButtonHeight, at: titleReveal(contentTop + 4, height, band) } });
   }, [barEnd, contentTop, onBack, pushedBarTop, pushedInTabBar, title, titleRow.rowTop, titleRow.titleRoom, titleRow.top]);
 
   const newPlaylist = () => {
@@ -485,8 +487,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     onOpen({ pathname: '/custom-mix' });
   };
 
-  // Where a pushed page's Back is in the tab bar's row, its search button goes there too, past the tabs.
-  const searchInTabBar = onBack !== undefined && floatingNav.inTabBar;
+  // iOS: a pushed page's search button is in the row of its Back, at the other end (past the tabs
+  // where that row is the tab bar's), not beside the large title.
+  const searchInTabBar = onBack !== undefined && !materialTabs;
   const searchButton = {
     icon: showSearch ? 'xmark' : 'magnifyingglass',
     label: showSearch ? `Close ${server ? 'search of this server' : 'library search'}` : server ? 'Search this server' : 'Search library',
@@ -499,11 +502,32 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     },
   };
 
-  // iOS: Downloads and the search, plain symbols on one glass, in the top bar's row on a tab's own page.
+  // iOS: plain symbols on one glass, in the top bar's row on a tab's own page, as Apple Music's
+  // Library: + where it makes something, Downloads, the search, and ⋯ with the sort and the view.
   const inBarRow = !onBack && Boolean(titleRow.barRow);
+  const newPlaylistShown = !offline && !server;
+  const newButton = !newPlaylistShown ? null : mixScope ? { icon: 'plus', label: 'New Mix', onPress: newMix }
+    : category === 'Library' || playlistScope ? { icon: 'plus', label: 'New Playlist', onPress: newPlaylist } : null;
+  const choose = <T,>(set: (value: T) => void, value: T) => () => { tapFeedback(); set(value); };
+  const sortChoices = <T extends string>(options: readonly T[], value: T, set: (value: T) => void) =>
+    ({ heading: 'Sort By', options: options.map(option => ({ id: `sort:${option}`, title: headingTitle(option), checked: option === value, onPress: choose(set, option) })) });
+  // Matches from the server come best first, whatever the sort.
+  const sortChoice = playlistScope || mixScope || searching ? null : showSongs ? sortChoices(songSorts, songSortName, setSongSortName)
+    : server ? sortChoices<ServerSortName>(serverSortNames, sortName === 'Recently played' ? serverDefaultSort : sortName, setSortName)
+    : sortChoices(sortNames, sortName, setSortName);
+  const viewOption = libraryViewOption(view, width);
+  const viewChoice = showSongs || rowsOnly ? null : {
+    heading: 'View As',
+    options: [...gridSizesFor(width), 'list' as const].map(option => ({
+      id: `view:${option}`, title: libraryViewTitles[option], checked: option === viewOption, onPress: choose(next => setLibraryView(chooseLibraryView(view, next)), option),
+    })),
+  };
+  const arrangeChoices = [sortChoice, viewChoice].filter(choice => choice !== null);
   const barButtons = [
+    ...newButton ? [newButton] : [],
     ...onOpenDownloads && !server ? [{ icon: 'arrow.down', label: 'Downloads', onPress: () => { tapFeedback(); onOpenDownloads(); } }] : [],
     ...!searchInTabBar ? [searchButton] : [],
+    ...arrangeChoices.length ? [{ icon: 'ellipsis', label: sortChoice && viewChoice ? 'Sort and view' : sortChoice ? 'Sort' : 'View', choices: arrangeChoices }] : [],
   ];
 
   // What says why there is nothing to show, or that it is loading.
@@ -544,18 +568,6 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />);
   const viewControl = !showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
     onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />;
-  const newPlaylistShown = !offline && !server;
-  // iOS's sort and view, with + where it makes something: over the pins' section it would sort
-  // what it does not, so there it heads the rest (`LibraryList`'s `controls`).
-  const sortRow = <View style={styles.sortRow}>
-    {sortControl}
-    <View style={styles.libraryActions}>
-      {newPlaylistShown && (mixScope ? <BrowseButton label="New Mix" icon="plus" onPress={newMix} />
-        : (category === 'Library' || playlistScope) && <BrowseButton label="New Playlist" icon="plus" onPress={newPlaylist} />)}
-      {!rowsOnly && viewControl}
-    </View>
-  </View>;
-  const sortBelowPins = groups?.[0]?.id === 'pinned';
   // Android's app bar: Downloads, then the search of the library.
   const barActions = materialTabs ? [
     ...onOpenDownloads && !server ? [{ icon: 'arrow.down.circle', label: 'Downloads', onPress: onOpenDownloads }] : [],
@@ -565,7 +577,6 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
 
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} groups={groups} songs={songList} showSongHeading={!showSongs}
-      controls={sortBelowPins ? sortRow : undefined} controlsBefore="rest"
       columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
       top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset} onOpen={onOpen} bar={bar}
       header={materialTabs ? <>
@@ -602,7 +613,6 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           {!inBarRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
         </TitleRow>
         {folderRows}
-        {!sortBelowPins && sortRow}
         {states}
       </>}
       footer={<>
@@ -668,12 +678,7 @@ function ScopeHeading({ title, onClear }: { title: string; onClear?: () => void 
  * on an empty page.
  */
 function Delayed({ children }: PropsWithChildren) {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(true), spinnerDelay);
-    return () => clearTimeout(timer);
-  }, []);
-  return shown ? children : null;
+  return useAfter(true, spinnerDelay) ? children : null;
 }
 const spinnerDelay = 400;
 
@@ -738,9 +743,17 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   // The server answers nothing under two characters; keep what was searched before until a search can find something.
   const term = query.trim();
   const active = [...term].length >= 2;
+  // iOS: the system field has the keyboard (`SystemSearchBar`).
+  const [focused, setFocused] = useState(false);
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
   const found = useReusedItems(active ? list.items : null);
-  const shown: readonly SearchItem[] = active ? found ?? [] : viewed;
+  // iOS: a search typed from the landing page keeps that page until its first results are in, or
+  // until a moment has passed (then the results' own spinner shows), so the page never blanks
+  // between the two. Later searches keep their results meanwhile (`useSearchList`'s `acrossScopes`).
+  const firstWait = !materialTabs && active && list.items === null && !list.failed;
+  const waited = useAfter(firstWait, spinnerDelay);
+  const listActive = active && (!firstWait || waited);
+  const shown: readonly SearchItem[] = listActive ? found ?? [] : viewed;
   // Android: while what is typed has no answer of its own yet, the last results for the query it
   // continues stay as they are, the linear progress bar under the search bar saying more is on its
   // way (`busy`), so typing never blanks the list; the expressive loading indicator stands where
@@ -748,7 +761,6 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   // (`stale`; `materialTabs` is false there).
   const loading = materialTabs && active && !offline && ((list.items === null && !list.failed) || (list.stale && !list.items?.length));
   const listItems = loading ? noItems : shown;
-  const listActive = active;
 
   const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
   const songs = useMemo((): SongListProps => ({
@@ -812,10 +824,14 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const notice = active ? searchNotice(list, offline) : null;
   const noticeText = searchNoticeText(notice, { term, filter, device: deviceNoun() });
   const end = active ? searchEnd(list) : null;
+  // iOS, offline: Search finds only what this device holds, and says so over the landing page and the results.
+  const localScope = !materialTabs && offline ? `On This ${deviceNoun()}` : null;
+  const narrowedTitle = localScope ? `${searchMenuLabel(filter)} on This ${deviceNoun()}` : searchMenuLabel(filter);
   const header = listActive ? <>
-    {/* iOS: the kind the search is narrowed to, named over its results (the bar's filter button only fills). */}
-    {!materialTabs && filter !== 'all' && <ScopeHeading title={searchMenuLabel(filter)}
-      onClear={notice === 'noResults' ? undefined : () => { tapFeedback(); setFilter('all'); }} />}
+    {/* iOS: the kind the search is narrowed to, named over its results (the bar's filter button shows selected). */}
+    {!materialTabs && filter !== 'all' ? <ScopeHeading title={narrowedTitle}
+      onClear={notice === 'noResults' ? undefined : () => { tapFeedback(); setFilter('all'); }} />
+      : localScope && notice !== 'offline' && <ScopeHeading title={localScope} />}
     {noticeText && !loading ? <EmptyState icon={noticeText.icon} title={materialTabs ? noticeText.title : iosNoticeTitles[notice!] ?? noticeText.title} description={noticeText.description}
       action={noticeText.retry ? { title: materialTabs ? 'Try again' : 'Try Again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } }
         // Nothing of this kind, so a button searches every kind for the same words.
@@ -824,9 +840,11 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" /> : <Delayed><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></Delayed>}
       </View>
         : notice === 'catalogNote' && <RetryNote message={catalogNoteText} retrying={Boolean(list.retrying)} onRetry={retry} />}
-  </> : undefined;
+  </> : localScope ? <ScopeHeading title={localScope} /> : undefined;
   const footer = listActive ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
     : end === 'loading' ? <BusyIndicator style={styles.more} color={colors.muted} /> : undefined)
+    // iOS: while the field has the keyboard, the recently viewed alone, as Apple Music's recent searches.
+    : focused && !materialTabs ? undefined
     // Without genres or recently viewed results, the page still says what it is for rather than stand empty.
     : genreNames.length === 0 ? shown.length ? undefined : genres.data
       ? <EmptyState icon="magnifyingglass" title={materialTabs ? 'Search your music' : 'Search Your Music'} description="Find songs, albums, artists and playlists by name." />
@@ -867,7 +885,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
 
   // The navigation bar's large title and the system's search field (`SystemSearchBar`), over the results.
   return <View style={styles.page}>
-    <SystemSearchBar inputRef={searchInput} placeholder={searchPlaceholders[filter]} onChangeText={setQuery} color={colors.text}
+    <SystemSearchBar inputRef={searchInput} placeholder={searchPlaceholders[filter]} onChangeText={setQuery} onFocusChange={setFocused} color={colors.text} accent={colors.accent}
       scopes={searchScopes} scope={filter} all="all" label={searchMenuLabel} onScope={setFilter} />
     <UnderSearchBar>{searchList}</UnderSearchBar>
   </View>;

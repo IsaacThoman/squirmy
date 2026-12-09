@@ -70,6 +70,19 @@ export function collectionTile(item: Collection, cover: CoverArt, { menu, mark }
   };
 }
 
+/**
+ * A tile where its place already says what it says twice: no "Artist" under an artist's circle
+ * (the circle says it) and no pin before its subtitle under a Pinned heading. Search's rows keep
+ * the kind, where kinds mix in one run of rows.
+ */
+export function plainTile(tile: TileSpec, { pinnedSection = false }: { pinnedSection?: boolean } = {}): TileSpec {
+  const { pinned, ...rest } = tile;
+  // An empty subtitle keeps its line, so the tiles of a grid row keep one baseline.
+  const subtitle = tile.cover.round && tile.subtitle === artistCaption ? '' : tile.subtitle;
+  return { ...rest, subtitle, ...pinned && !pinnedSection ? { pinned } : {} };
+}
+const artistCaption = 'Artist';
+
 type Built = { sections: ListSection[]; items: Record<string, ListItem> };
 
 /**

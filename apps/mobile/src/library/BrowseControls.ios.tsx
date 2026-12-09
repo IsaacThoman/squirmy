@@ -16,9 +16,9 @@ import type {
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { type LibraryViewOption } from './gridLayout';
+import { libraryViewTitles, type LibraryViewOption } from './gridLayout';
 import { headingTitle } from './headingTitle';
-import { tileLines } from './tileLines';
+import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { NavGroup } from './NavGroup';
 import { ZoomLink, ZoomSource } from './ZoomLink';
@@ -37,8 +37,8 @@ const titleSpacing = 2;
 const typicalText = 54;
 /** The system's large title, in points at the default text size. */
 const largeTitleSize = 34;
-/** iOS's names for the views, with their symbols: Apple names a grid by its tiles' size. */
-const viewLabels: Record<LibraryViewOption, string> = { large: 'Large Grid', medium: 'Grid', small: 'Small Grid', list: 'List' };
+/** iOS's names for the views, with their symbols. */
+const viewLabels = libraryViewTitles;
 const viewIcons: Record<LibraryViewOption, string> = { large: 'square.grid.2x2', medium: 'square.grid.3x3', small: 'square.grid.4x3.fill', list: 'list.bullet' };
 
 /**
@@ -204,12 +204,12 @@ function Subtitle({ subtitle, pinned, lines }: { subtitle: string; pinned?: bool
 }
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
-  const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
+  const lines = iosTileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={titleSpacing}>
-        {/* Cut at the end, as Apple's titles are, once it has wrapped as far as it may (`tileLines`). */}
+        {/* Cut at the end, as Apple's titles are, once it has wrapped as far as it may (`iosTileLines`). */}
         <Text modifiers={[labelFont, lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
         <Subtitle subtitle={subtitle} pinned={pinned} lines={lines.subtitle} />
       </VStack>

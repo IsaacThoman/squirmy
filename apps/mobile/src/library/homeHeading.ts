@@ -14,3 +14,12 @@ export function homeRailHeading(section: Pick<HomeSection, 'id' | 'title'>): { t
   }
   return { title: section.title };
 }
+
+/** Home's rail of the server's newest music, which opens the server's music (`LibraryScreen`'s `server`). */
+export const recentlyAddedSection = 'recently-added';
+
+/**
+ * iOS's name for that rail and the page it opens: short enough for one line of large title
+ * ("New on This Server" wrapped), in Apple Music's words for the newest music in a library.
+ */
+export const serverPageTitle = 'Recently Added';

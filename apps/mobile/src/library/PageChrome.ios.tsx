@@ -194,14 +194,14 @@ function DetailPageContent({
   const [leadingWidth, setLeadingWidth] = useState(albumNavSize);
   // The page fills the window: starting there, its layout changes nothing and draws the page no second time.
   const [pageHeight, setPageHeight] = useState(() => Math.round(windowHeight));
-  // Where the header's first content is at rest, and the foot of the page's own title.
+  // Where the header's first content is at rest, and the top of the page's own title.
   const restTop = hero ? top + navSpace + 18 : top + navSpace + (beside || columns ? 18 : 12 + 8);
-  const titleBottom = banner ? bannerHeight : hero ? restTop + 48 : beside && !under ? restTop + 28 : restTop + artSize + 21 + 28;
+  const titleTop = banner ? bannerHeight - heroNameHeight : hero || beside && !under ? restTop : restTop + artSize + 21;
   // A banner is under the bar at rest: the bar comes in as the name, at its foot, reaches it.
   const band = bandReveal(restTop, barHeight, banner ? bannerHeight - heroNameHeight - barHeight : undefined);
   // Beside a header column (a wide window) the title stays in view; in the iPad's tab row the tabs are in the middle.
   const inlineTitle = !columns && !inTabBar
-    ? { title, rowTop: navTop, leading: leadingWidth, trailing: navPlan.done ? doneWidth : actionsWidth, at: titleReveal(titleBottom, barHeight, band) }
+    ? { title, rowTop: navTop, leading: leadingWidth, trailing: navPlan.done ? doneWidth : actionsWidth, at: titleReveal(titleTop, barHeight, band) }
     : undefined;
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
@@ -585,7 +585,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
       ListFooterComponent={!loading && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     {topBar
       ? <ScrolledTopBar scrollOffset={scrollOffset} height={barHeight} band={band} title={floatingNav.inTabBar ? undefined
-        : { title, rowTop: floatingNav.top, leading: leadingWidth, trailing: 0, at: titleReveal(titleTop + 41, barHeight, band) }} />
+        : { title, rowTop: floatingNav.top, leading: leadingWidth, trailing: 0, at: titleReveal(titleTop, barHeight, band) }} />
       : <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />}
     <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>

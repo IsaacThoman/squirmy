@@ -4,7 +4,7 @@ import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type 
 import { useArtworkSources } from '../data/artwork';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, rowsSection, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, plainTile, rowsSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
@@ -27,6 +27,9 @@ const ids = { header: 'header', controls: 'controls', songsTitle: 'songs-title',
 /** Room above a section's title among the collections (Pinned, Made for You). */
 const groupTop = 14;
 const songSection = `section:${ids.songs}`;
+
+/** The Library's group of pinned collections (`LibraryScreen`'s groups). */
+const pinnedGroup = 'pinned';
 
 /**
  * The Library's list on iOS: one native list (`modules/lists`, list mode). Its collections are a
@@ -52,9 +55,11 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
   const groups: readonly LibraryGroup[] = useMemo(() => anyGroups ?? [{ id: 'all', items }], [anyGroups, items]);
   // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
   const collections = useMemo(() => groups.map(group => {
+    // Under the Pinned heading a tile needs no pin of its own.
+    const plain = { pinnedSection: group.id === pinnedGroup };
     const section = mode === 'grid'
-      ? gridSection(`grid:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item) })), { columns, size: tileSize, inset: gutter })
-      : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) })), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+      ? gridSection(`grid:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item) }), plain)), { columns, size: tileSize, inset: gutter })
+      : rowsSection(`rows:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) }), plain)), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
     return { group, section };
   }), [columns, groups, markOf, mode, source, tileSize, width]);
   const songRows = rows.ids.get(ids.songs);

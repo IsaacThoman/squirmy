@@ -69,6 +69,8 @@ export type LibraryView = { list: boolean; size: GridSize };
 export type LibraryViewOption = GridSize | 'list';
 
 export const libraryViewLabels: Record<LibraryViewOption, string> = { large: 'Large', medium: 'Medium', small: 'Small', list: 'List' };
+/** iOS's names for the views: Apple names a grid by its tiles' size. */
+export const libraryViewTitles: Record<LibraryViewOption, string> = { large: 'Large Grid', medium: 'Grid', small: 'Small Grid', list: 'List' };
 
 /**
  * The menu's entry for `view` in a window of this width. A size the window doesn't offer (small,

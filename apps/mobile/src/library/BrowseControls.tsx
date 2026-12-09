@@ -1,3 +1,4 @@
+import type { AlbumNavProps } from './AlbumButtons';
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
@@ -110,7 +111,8 @@ export function BrowseButton({ label, icon, title, tonal, onPress }: BrowseButto
 }
 
 /** iOS: a tab's buttons in its top bar, as one glass group. Android's tabs have their app bar's actions instead. */
-export type BarButtonsProps = { buttons: readonly { icon: string; label: string; onPress: () => void }[] };
+/** Each button runs `onPress`, or opens its `choices` as a menu (iOS: sort and view under ⋯). */
+export type BarButtonsProps = { buttons: readonly Pick<AlbumNavProps, 'icon' | 'label' | 'onPress' | 'choices'>[] };
 export function BarButtons(_props: BarButtonsProps) {
   return null;
 }

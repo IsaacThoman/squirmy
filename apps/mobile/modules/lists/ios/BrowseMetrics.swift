@@ -103,8 +103,11 @@ enum BrowseMetrics {
 
   // MARK: Tiles (`TileButton`)
 
-  /** Two lines of title and one of subtitle, one more of each from XXXL on. */
-  static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
+  /**
+   * One line of title and one of subtitle, as Apple Music's grids and rails, so the titles of a row
+   * keep one baseline; one more of each from XXXL on (`tileLines.ts`'s `iosTileLines`).
+   */
+  static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
   static func subtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
   /** A small tile's (`compact`): one line of title, two at the accessibility sizes, and no subtitle. */
   static func compactTitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }

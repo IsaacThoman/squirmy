@@ -7,7 +7,7 @@ import { useArtworkSources } from '../data/artwork';
 import { useRealtime } from '../data/realtime';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, playableFirst, railSection, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, plainTile, playableFirst, railSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { usePlaybackActions } from '../playback';
@@ -16,6 +16,7 @@ import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
 import { useContentWidth } from './contentWidth';
 import { headingTitle } from './headingTitle';
+import { homeRailHeading, recentlyAddedSection, serverPageTitle } from './homeHeading';
 import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
@@ -97,17 +98,20 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         // It has no title: it leads the page, and its tiles say what they are.
         const recent = recentGrid(width, fontScale);
         const tiles = (rails.get(section.id) ?? []).slice(0, recent.limit).map(item =>
-          collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item) }));
+          plainTile(collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item) })));
         parts.push(gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
         continue;
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
-      // The server's titles are sentence case; iOS labels its headers in title case.
-      const title = headingTitle(section.title);
+      // The server's titles are sentence case; iOS labels its headers in title case, on one line:
+      // "Because You Listened To" with the artist under it (`homeRailHeading`), and the server's new
+      // music as the page it opens is named (`serverPageTitle`).
+      const heading = homeRailHeading(section);
+      const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(heading.title);
       // A list of songs' title ends where its rows do, so See All stays over them in a wide window.
       const titleEnd = section.kind === 'tracks' ? readableTrailing(width, songListInset, songListInset) + gutter - songListInset : gutter;
       parts.push(titleSection(`title:${section.id}`, {
-        title, top: sectionTop,
+        title, top: sectionTop, ...heading.subtitle ? { detail: heading.subtitle } : {},
         ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
       }, gutter, titleEnd));
       const songs = rows.ids.get(section.id);
@@ -125,7 +129,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       }
       const size = railSize(width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item =>
-        collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
+        plainTile(collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) })));
       parts.push(railSection(`rail:${section.id}`, tiles, size));
     }
     const built = joinSections(parts);
