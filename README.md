@@ -1,9 +1,9 @@
 # Squirmy
 
-Squirmy is a self-hosted music server with a web app and an iOS app. Point it at your music and it:
+Squirmy is a self-hosted music server with apps for the web, iPhone, iPad, Android, Apple TV and Apple Watch. Point it at your music and it:
 
 - **identifies and organizes your files**: tags are read, albums are matched against MusicBrainz, covers and lyrics are filled in, and managed folders can be renamed into a clean layout, with a preview and undo;
-- **searches all music**: your library comes first, everything else shows gray and can go on an optional wantlist;
+- **searches all music**: search your files and the wider catalog together. Music you can play on demand appears alongside local tracks. Unavailable music is dimmed and can go on an optional wantlist;
 - **keeps one playback session across your devices**: start an album in the browser, continue on your phone, or use one as a remote for the other;
 - **works with Subsonic apps** through an OpenSubsonic API.
 
@@ -20,7 +20,8 @@ You need Docker with Compose. The image is published as `ghcr.io/isaacthoman/squ
 ```sh
 mkdir squirmy && cd squirmy
 curl -fsSLO https://raw.githubusercontent.com/IsaacThoman/squirmy/main/compose.yaml
-MUSIC_DIR=/path/to/your/music docker compose up -d
+echo 'MUSIC_DIR=/path/to/your/music' > .env
+docker compose up -d
 ```
 
 Open http://localhost:4747 and create the admin account. At the folder step your music folder is already listed: it is mounted at `/music`, added read-only and scanning, so choose **Continue**. The image contains the API, the worker, the web app, ffmpeg and fpcalc; `compose.yaml` adds PostgreSQL. Set `read_only: true` on the music volume in `compose.yaml` if the server must never change your files.
@@ -29,12 +30,12 @@ To build the image from the source instead, clone this repository and run `docke
 
 ## Documentation
 
-The documentation lives in [`docs/`](docs/) and builds into a site with `npm run docs:dev`.
+The documentation lives in [`docs/`](docs/) and can be previewed with `npm run docs:dev`.
 
 - **Running a server:** [quick start](docs/server/quick-start.md), [configuration](docs/server/configuration.md), [reverse proxies and HTTPS](docs/server/reverse-proxy.md), [backup and moving](docs/server/backup.md), [troubleshooting](docs/server/troubleshooting.md)
 - **Your music:** [library](docs/server/library.md), [organizing files](docs/server/organizing.md), [adding music](docs/server/adding-music.md), [metadata and privacy](docs/server/metadata-and-privacy.md), [playback](docs/server/playback.md)
 - **People and apps:** [users and access](docs/server/users.md), [Subsonic clients](docs/server/subsonic.md), [scrobbling](docs/server/scrobbling.md), [acquisition providers](docs/server/acquisition.md)
-- **Using it:** [web app](docs/use/web.md), [iOS app](docs/use/ios.md), [keyboard shortcuts](docs/use/keyboard-shortcuts.md), [wantlist](docs/use/wantlist.md)
+- **Using it:** [web app](docs/use/web.md), [iOS app](docs/use/ios.md), [Android app](docs/use/android.md), [Apple TV](docs/use/apple-tv.md), [Apple Watch](docs/use/watch.md), [Squirmy speaker](docs/server/speaker.md), [keyboard shortcuts](docs/use/keyboard-shortcuts.md), [wantlist](docs/use/wantlist.md)
 - **Development:** [docs/plan.md](docs/plan.md) (what the product does), [docs/architecture.md](docs/architecture.md) (how the code is organized), [docs/provider-protocol.md](docs/provider-protocol.md)
 
 ## Development
@@ -42,7 +43,9 @@ The documentation lives in [`docs/`](docs/) and builds into a site with `npm run
 ```
 apps/server            API, worker and realtime server
 apps/web               web app
-apps/mobile            Expo app
+apps/mobile            Expo app for iOS, Android and tvOS
+apps/watch             watchOS app and complications
+apps/speaker           headless Linux playback device
 packages/contracts     schemas shared by server and clients
 packages/client-core   logic shared by the clients
 adapters/              reference acquisition providers
@@ -81,14 +84,15 @@ Vite serves the app on port 5173 and proxies `/api`, `/rest` and `/socket.io` to
 
 ### Mobile app
 
-The iOS app is in `apps/mobile`. Start Expo from there:
+The mobile app uses native modules for playback. With Xcode or the Android SDK installed, run the matching command from `apps/mobile`:
 
 ```sh
-cd apps/mobile
-npx expo start --go
+npm run ios       # iPhone or iPad
+npm run android   # Android
+npm run tv        # Apple TV, in a separate checkout from the iOS build
 ```
 
-With an SDK 58-compatible Expo Go installed, press `i` in the Expo terminal to preview on an iOS simulator. To build the standalone app in Xcode, run `npm run ios` in `apps/mobile`. The system Liquid Glass tab bar and mini-player accessory require iOS 26 or later. [docs/use/ios.md](docs/use/ios.md) covers installing it on a phone and using it.
+See the [iOS](docs/use/ios.md), [Android](docs/use/android.md) and [Apple TV](docs/use/apple-tv.md) guides for setup and playback.
 
 #### Development build on an iPhone
 

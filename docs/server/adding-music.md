@@ -19,14 +19,14 @@ receiving → extracting → moving → identifying → filing → completed
 ```
 
 1. **Receiving.** Files arrive in the data folder's `staging/` area. Accepted are audio files, `cover.*` and `folder.*` images, `.lrc`, `.ttml`, `.cue` and `.log` files, and `.zip` archives. Paths are checked: nothing absolute, no `..`, at most 8 levels deep counting the file name.
-2. **Extracting.** Zip archives are unpacked. An archive with an unsafe path, a symbolic link, encryption, more than 10,000 entries, more data than the import may hold, or contents more than 20 times its own size is refused whole. Zips inside zips are skipped.
+2. **Extracting.** Zip archives are unpacked. An archive with an unsafe path, a symbolic link, encryption, more than 10,000 entries, more data than the import may hold, or contents over the expansion limit below is refused whole. Zips inside zips are skipped.
 3. **Moving.** The files move into `<managed folder>/_Incoming/<import id>/`.
 4. **Identifying.** That folder is scanned. Once every file's audio has been hashed, duplicates are deleted and counted under `duplicatesSkipped`: a file is a **duplicate** when the library already has its audio, when an earlier import that is still processing has it, or when another file in the same import does. Retagged copies count as duplicates too, because the comparison is on the audio, not the tags. The rest is then identified like any other music. This step waits until every file is identified, or for an hour at most.
 5. **Filing.** Albums identified with confidence are moved to their place under the [naming template](./organizing.md#the-naming-template). The `_Incoming/<import id>/` folder is removed once no audio is left in it.
 
 ### Where unidentified music stays
 
-Albums that were not identified confidently stay in `<managed folder>/_Incoming/<import id>/`. They are in the library, browsable and playable, and the import's `reviewFolder` names the folder. Fix them in **Admin → Review queue** or with **Fix match**, then file them from **Admin → Organize**. Organize leaves `_Incoming` out of its plans unless the preview asks for it with `includeIncoming` (an API option of `POST /api/v1/admin/organize/preview`; the screen does not offer it yet).
+Albums that were not identified confidently stay in `<managed folder>/_Incoming/<import id>/`. They are in the library, browsable and playable, and the import's `reviewFolder` names the folder. Fix them in **Admin → Review queue** or with **Fix match**, then create an organize preview through the API. Send `{"rootId":"<folder id>","albumIds":["<album id>"],"includeIncoming":true}` to `POST /api/v1/admin/organize/preview`. Check the proposed paths, then apply that batch in **Admin → Organize**. Previews created in the web app skip `_Incoming`.
 
 ### Limits
 
@@ -65,7 +65,7 @@ Admins can always upload; members need **Can upload music** (see [Users and acce
 2. Press **Upload**. Each file shows its progress, and the bar above shows all of it. **Pause** stops sending and **Resume** carries on where it stopped; **Cancel** throws away what was sent. Keep the tab open until the upload finishes; other pages of the app can be used meanwhile.
 3. Once everything is sent, the page follows the import through its steps to the result: files received, duplicates skipped, albums filed (each linking to its page), and what was left for review, with a link to the review queue for admins. Files the server refused are listed with the reason.
 
-Below, **Recent imports** lists your imports (an admin sees everyone's, inbox and provider imports included), updating as they move. Open one for its details, or cancel one that is still receiving.
+Below, **Recent imports** lists your imports (an admin sees everyone’s uploads and inbox imports), updating as they move. Open one for its details, or cancel one that is still receiving.
 
 What you upload is on the server for everyone: they find it in search and on Home and can play it. It joins your own library (its albums are hearted for you when the import finishes), and nobody else's unless they heart it or include all of the server's music in their library.
 
@@ -82,7 +82,7 @@ Through the API: `GET /api/v1/me/uploads`, `GET /api/v1/me/uploads/albums/$ALBUM
 
 ### Through the API
 
-With `curl` and `jq`:
+With `curl` and `jq`, sign in and create an import. If your account uses two-factor authentication, [complete the second sign-in step](./authentication.md#two-factor-authentication) to get your token.
 
 ```sh
 SERVER=https://music.example.com

@@ -100,7 +100,7 @@ The web app shows "Reconnecting to the server…" when its live connection is do
 - **Other devices do not follow, or "Reconnecting…" stays**: WebSockets are not reaching `/socket.io`.
 - **Plays in the browser after a click only**: browsers block audio until you interact with the page; press play, or use **Enable audio** in the notice.
 
-Test the stream path from outside with `curl -I https://music.example.com/health`, then play a track with the browser's network panel open: the stream request should answer `206 Partial Content`.
+Check the proxy with `curl -I https://music.example.com/health`. Then use the browser’s network panel to inspect a song request. An original file or completed transcode answers a valid byte range with `206 Partial Content`. A request for the whole file can return `200 OK`.
 
 ## Uploads fail on size
 
@@ -127,4 +127,4 @@ A song can reach an album from several sources: MusicBrainz's track list, Deezer
 
 ## The first open of an artist page is slow
 
-Opening an artist or album the server knows little about fetches its details on the spot: discography, images, biography, top songs. The page waits at most four seconds and then shows what it has; the rest fills in the next time. The second visit is fast.
+A page that already has songs or releases opens with what the server knows. On a first visit to an artist or album with no details yet, the server allows about 1.5 seconds for a lookup. Leave the page open and the songs or releases fill in as they arrive.

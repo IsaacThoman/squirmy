@@ -1,6 +1,6 @@
 # Sonic analysis
 
-Squirmy listens to every song on your server and measures how it sounds: its tempo and beat, its key, how energetic and danceable it is, where it really starts and ends, and a description of its sound. Autoplay, your daily mixes and **Similar songs** mixes use these measurements to choose songs that sound alike, and to order them so tempo, key and energy flow from one song to the next; crossfades use them to skip silence and fit the fade to the songs. The analysis runs on your server; no audio and nothing measured from it leaves the server.
+Squirmy listens to every song on your server and measures how it sounds: its tempo and beat, its key, how energetic and danceable it is, where it really starts and ends, and a description of its sound. Autoplay, your daily mixes and **Similar songs** mixes use these measurements to choose songs that sound alike, and to order them so tempo, key and energy flow from one song to the next; crossfades use them to skip silence and fit the fade to the songs. The analysis runs on your server. Your apps can display the results without sending audio to an outside analysis service.
 
 ## What it measures
 
@@ -40,13 +40,13 @@ On an Apple Silicon Mac a four-minute song takes about 0.6 seconds: 0.4 seconds 
 **Admin → Server settings → Library → Sonic analysis** switches it off and on. It is on by default.
 
 - **Off** stops new analysis. Songs already measured keep their measurements, and mixes and autoplay still use them. Tempo, key and mood tags are still read, and Deezer's tempo is still used for songs nothing else describes (with Deezer on).
-- **On again** carries on where it stopped, starting within a minute.
+- **On again** queues a check for unanalysed files immediately. Analysis resumes as the worker gets to them.
 
 ## How autoplay and Similar songs use it
 
 - **Sounds alike.** Songs are compared by their place in your library: the song nearest the seed scores highest, a typical song much less. The few songs closest to the seed count as related to it, so autoplay and mixes hold together even when your tags have few genres and Deezer is off.
 - **Flow.** Each next song is chosen with a small penalty for a jump in tempo (more than about 3%, but double or half time is fine), a key that clashes on the Camelot wheel, or a jump in energy. These weights are small: they reorder songs that were close anyway, and never override who the seeds are.
-- **Similar songs.** A song's or an album's menu opens a mix of up to 50 songs: the song (or the album's best-known song), then songs picked by the ranking with sound weighing much more than artist and genre, kept to the seed's genres. Like the mixes on Home, it is made once a day and stays the same all day. A song that is not analysed yet gets songs by artist and genre alone, and its analysis is queued at once, so the next day's mix can use it.
+- **Similar songs.** A song, album or artist menu opens a mix of up to 50 songs. It starts with the song you chose or a leading song by that artist or from that album, then songs picked by the ranking with sound weighing much more than artist and genre, kept to the seed's genres. Like the mixes on Home, it is made once a day and stays the same all day. A song that is not analysed yet gets songs by artist and genre alone, and its analysis is queued at once, so the next day's mix can use it.
 - Songs the server would fetch through a [provider](./acquisition.md) have no file to analyse. In Autoplay they count as average, so analysis never favours songs you own. In Similar songs they rank below songs known to sound alike.
 
 ## How mixes use it

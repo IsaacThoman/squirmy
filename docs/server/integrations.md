@@ -30,7 +30,7 @@ To control that device, publish non-retained JSON to the same topic with `/comma
 
 ## Scoped API tokens
 
-Open **Settings → App passwords → Create**, turn on **Scoped API token**, choose permissions and optionally set an expiry date. Enter your account password to create it and copy the token when it appears. Use it as `Authorization: Bearer <token>` on supported `/api/v1` routes.
+Open **Settings → App passwords → Create**, turn on **Scoped API token**, choose permissions and optionally set an expiry date. Confirm with your account password, or a sign-in within the last ten minutes for a passwordless account. Copy the token when it appears. Use it as `Authorization: Bearer <token>` on supported `/api/v1` routes.
 
 | Scope | Access |
 | --- | --- |

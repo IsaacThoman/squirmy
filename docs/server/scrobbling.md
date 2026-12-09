@@ -29,7 +29,7 @@ The token is checked with ListenBrainz before it is saved, and stored encrypted.
 2. Open **Admin → Server settings → API keys → Last.fm**, choose **Add key**, enter both, and choose **Save key**.
 3. Set [`PUBLIC_URL`](./configuration.md#environment-variables) to the address people use. After approving access on Last.fm, the browser is sent back to `<PUBLIC_URL>/api/v1/scrobbling/lastfm/callback`. Without `PUBLIC_URL`, the server uses the address of the request, which is wrong behind a reverse proxy that is not trusted (`TRUST_PROXY`), and unreachable when the app connected through a local address.
 
-Until the key is set, users see "An admin of this server has to add a Last.fm API key first."
+Until the key is set, the web app explains that Last.fm needs an API key. On the phone, only admins see the setup note.
 
 **Each user:**
 
