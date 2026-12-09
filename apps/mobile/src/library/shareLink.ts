@@ -13,11 +13,6 @@ import { requestShareLink } from './shareLinkRequest';
  */
 export type ShareLinkTarget = { kind: ShareKind; id: string; albumId?: string | null; title: string; by?: string | null; artwork?: Artwork | null };
 
-/** iPhone and iPad: the share sheet with the item's name and artwork in its header (`modules/menus`), else null. */
-const shareNatively = Platform.OS === 'ios' && !Platform.isTV
-  ? (require('../../modules/menus') as typeof import('../../modules/menus')).shareLinkNatively
-  : null;
-
 export { shareExpiryChoices, sheetChoice };
 
 export const shareLinkMessage = 'Anyone with the link can see it and listen, as this server allows, without an account. How long should it work?';
@@ -43,6 +38,8 @@ export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget, 
   const make = async (expiry: ShareExpiry) => {
     try {
       const url = await create(expiry);
+      const shareNatively = Platform.OS === 'ios' && !Platform.isTV
+        ? (await import('../../modules/menus')).shareLinkNatively : null;
       if (shareNatively) {
         // The link alone, its preview naming the item and showing its art, as Apple Music shares.
         const image = target.artwork ? artworkUrl(serverUrl, target.artwork, 300) : null;

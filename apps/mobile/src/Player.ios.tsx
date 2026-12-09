@@ -1,7 +1,7 @@
 import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { BackHandler, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { formatDuration, formatPillAlpha, formatRemaining, streamFormat } from '@squirmy/client-core';
+import { formatDuration, formatRemaining } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
@@ -20,10 +20,9 @@ import {
 } from './player/transition';
 import {
   useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
-  usePlaybackSignal, usePosition, usePositionClock, useSlowLoading,
+  usePosition, usePositionClock, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
-import { useCanPlay } from './downloads/DownloadsProvider';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
@@ -36,7 +35,7 @@ import { coversScreen } from './player/covers';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
-import { FormatPill } from './FormatPill';
+import { StreamFormat } from './player/StreamFormat.ios';
 import { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
 import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
@@ -927,34 +926,6 @@ function Scrubber({ large }: { large: boolean }) {
   );
 }
 
-/**
- * What plays, in the pill between the times: drawn again when that changes, not with each tick of
- * the clock. Offline, a song that isn't on the phone says so there instead, in a pill of the same
- * kind, rather than over its artist.
- */
-const StreamFormat = memo(function StreamFormat() {
-  const router = useRouter();
-  const styles = useStyles();
-  const signal = usePlaybackSignal();
-  const { aside } = useStatusLines();
-  // Said when playback paused on a song that isn't on the phone, the aside stays until playback
-  // resumes: it shows only while it is still true, not over another song or once back online.
-  const playable = useCanPlay(useCurrentTrack());
-  const format = useMemo(() => streamFormat(signal), [signal]);
-  if (aside && !playable) {
-    return <View accessible accessibilityLabel={aside.message} style={styles.asidePill}>
-      <Icon name="wifi.slash" size={10} color={styles.asideLabel.color} />
-      {/* At the largest sizes it shrinks a little to fit between the times, then is cut short. */}
-      <Text maxFontSizeMultiplier={secondaryFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}
-        style={styles.asideLabel}>{offlineAside}</Text>
-    </View>;
-  }
-  return <FormatPill format={format} onPress={() => router.push('/track-info')} />;
-});
-
-/** The short form of the offline aside, for the pill; VoiceOver reads the whole sentence. */
-const offlineAside = 'Not Available Offline';
-
 function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggle, onDevices }: {
   /** The current entry: a new one starts the scrubber afresh, forgetting a drag's landing. */
   entryId: string | null;
@@ -1091,12 +1062,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Over the row's padding, as the times drawn with text sit.
   nativeTimes: { position: 'absolute', top: 0, bottom: 0, left: 1, right: 1 },
   timeEnd: { transformOrigin: 'right top' },
-  // As the format pill (`FormatPill`): the text's colour, translucent, with a symbol.
-  asidePill: {
-    flexDirection: 'row', alignItems: 'center', gap: 4, maxWidth: '100%', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 9,
-    backgroundColor: `${colors.text}${formatPillAlpha.fill}`,
-  },
-  asideLabel: { flexShrink: 1, color: `${colors.text}${formatPillAlpha.label}`, fontSize: 11, lineHeight: 14, fontWeight: '600' },
   // The format pill, a little taller than the times, centred on their line.
   timeCenter: { position: 'absolute', left: 0, right: 0, top: -2, alignItems: 'center' },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-evenly' },

@@ -46,9 +46,21 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
   // Names of the artists, albums and songs picked as seeds, from the search that found them.
   const [seedNames, setSeedNames] = useState<ReadonlyMap<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<MixDetail | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   // Whether anything was changed since the editor opened (or since a starting point was picked).
   const [changed, setChanged] = useState(false);
+
+  // Closing can consult the rendered discard guard. Notify the caller after the clean draft commits.
+  useEffect(() => {
+    if (!saved) return;
+    setSaved(null);
+    try {
+      onSaved(saved, !mix);
+    } catch (error) {
+      setFailure(loadFailure(error).description);
+    }
+  }, [saved, onSaved, mix]);
 
   const problem = recipeProblem(draft);
   const config = useMemo(() => toConfig(draft), [draft]);
@@ -111,10 +123,10 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
       setFailure(null);
       try {
         const request = toRequest(draft);
-        const saved = mix ? await actions.update(mix.id, request) : await actions.create(request);
+        const result = mix ? await actions.update(mix.id, request) : await actions.create(request);
         // Saved, nothing is lost by closing.
         setChanged(false);
-        onSaved(saved, !mix);
+        setSaved(result);
       } catch (error) {
         setFailure(loadFailure(error).description);
       } finally {

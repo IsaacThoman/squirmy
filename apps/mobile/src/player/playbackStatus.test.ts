@@ -7,6 +7,20 @@ afterEach(() => vi.useRealTimers());
 const message = (store: PlaybackStatusStore) => store.current()?.message ?? null;
 
 describe('PlaybackStatusStore', () => {
+  it('retains a newer event over a reconnect and drops only the offline explanation below it', () => {
+    const store = new PlaybackStatusStore();
+    store.report({ message: 'Only downloads play' }, { lasting: true, aside: true });
+    store.report({ message: 'Added to queue' });
+    store.reconnected();
+    expect(store.current()?.message).toBe('Added to queue');
+    vi.advanceTimersByTime(eventShownMs);
+    expect(store.current()).toBeNull();
+
+    store.report({ message: 'The server could not fetch music' }, { lasting: true });
+    store.reconnected();
+    expect(store.current()?.message).toBe('The server could not fetch music');
+  });
+
   it('shows a one-off event for a few seconds, and announces it', () => {
     const announce = vi.fn();
     const store = new PlaybackStatusStore(announce);
