@@ -9,3 +9,8 @@ export function frontScreen(state: { routes: readonly { key: string; state?: unk
   if (!stack?.routes?.length) return undefined;
   return stack.routes[stack.index ?? stack.routes.length - 1]?.key;
 }
+
+/** Home and Library keep their lists current while a detail covers their root. */
+export function keepsCollectionOrder(tab: string, screen: string): boolean {
+  return screen === 'index' && (tab === '(home)' || tab === '(library)');
+}

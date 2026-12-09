@@ -3,7 +3,7 @@ import {
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useFollowPending } from '@/api/follow-pending'
 import { useUserSettings } from '@/api/queries'
@@ -88,11 +88,12 @@ function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, 
  * The session client of this tab. Downloads play from their blobs, and server streams
  * resolve at the current adaptive quality.
  */
-function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined) {
+function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined, queryClient: QueryClient) {
   const abr = new AdaptiveBitrate(settings?.qualityWifi ?? 'original', settings?.adaptiveQuality ?? true)
   const client: SessionClient = new SessionClient({
     transport: createSocketTransport(socket),
     device,
+    onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
     onJamEvent: event => {
       if (event.type === 'jam.invite') return invites.set({ jamId: event.jamId, hostName: event.hostName })
       status.show({
@@ -217,7 +218,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
   const [invites] = useState(() => new InviteBox())
-  const [{ client, setQuality, resetQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites, offlinePlayback, settings))
+  const [{ client, setQuality, resetQuality }] = useState(() => createSession(api, socket!, tab.device, engine, store, status, picked, invites, offlinePlayback, settings, queryClient))
   const jamInvite = useSyncExternalStore(invites.subscribe, invites.get)
   const [listening] = useState(() => new Listening(client, engine))
   const [clock] = useState(() => new PositionClock(() => listening.position()))
@@ -341,11 +342,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   })
 
   const controls = useMemo<PlayerControls>(() => {
-    const dispatch = (command: SessionCommand) => {
-      const id = client.dispatch(command)
-      if (id && (command.type === 'playTracks' || command.type === 'continueFrom')) markPlayedOptimistically(queryClient, command.context)
-      return id
-    }
+    const dispatch = (command: SessionCommand) => client.dispatch(command)
     const latest = () => client.getSnapshot()
     const shown = (entries: readonly QueueEntry[]) => entries.filter(entry => store.get(entry.trackId, entry.albumId))
     const playable = (track: TrackSummary) => navigator.onLine
@@ -562,7 +559,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, queryClient, retryQueueSummaries])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, retryQueueSummaries])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket!)

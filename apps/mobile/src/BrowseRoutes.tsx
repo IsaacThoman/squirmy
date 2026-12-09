@@ -9,7 +9,7 @@ import { useAvailabilityFlags } from './downloads/DownloadsProvider';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
-import { frontScreen } from './frontScreen';
+import { frontScreen, keepsCollectionOrder } from './frontScreen';
 import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
@@ -35,10 +35,8 @@ type StackState = { index: number; routes: readonly { key: string }[] };
 const isFront = (state: StackState, key: string | undefined) => state.routes[state.index]?.key === key;
 
 /**
- * A tab's stack. Only its front screen in the selected tab runs: the others are frozen
- * (react-native-screens keeps showing their last frame, so the swipe back and the zoom back
- * still show them) and do not render until they are in front again. Store changes, query
- * answers and the clock reach only what is on screen; a screen catches up as it comes back.
+ * Keep Home and Library's roots rendered for interactive back gestures. A local play can
+ * change the list behind a detail before the gesture reveals it. Other screens can freeze.
  */
 export function BrowseStack() {
   const colors = useColors();
@@ -53,7 +51,7 @@ export function BrowseStack() {
   const mounted = useTabMounted(visible);
   const thawed = useThawOnSchemeChange(colors.background);
   const left = useJustLeft(front);
-  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string }; navigation: { getState: () => StackState } }) => ({
+  const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string; name: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
     contentStyle: { backgroundColor: colors.background },
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
@@ -61,9 +59,10 @@ export function BrowseStack() {
     // expo-router's native stack turns freezing off; a tab's first screen freezes only once it has drawn.
     unstable_nativeProps: {
       freezeOnBlur: true,
-      shouldFreeze: mounted && !thawed && screen.key !== left && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
+      shouldFreeze: mounted && !keepsCollectionOrder(route.name, screen.name) && !thawed && screen.key !== left
+        && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
     },
-  }), [colors.background, front, left, mounted, thawed, visible]);
+  }), [colors.background, front, left, mounted, route.name, thawed, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
 }

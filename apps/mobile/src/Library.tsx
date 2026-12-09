@@ -298,20 +298,23 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const items = useMemo(() => {
     const found = (item: Collection) => !filtering || matches(query, item.title, item.subtitle);
     if (showSongs) return [];
+    const playedOrder = sort === 'played' && (playlistScope || mixScope)
+      ? new Map(allItems.map((item, index) => [item.key, index]))
+      : undefined;
     if (playlistScope) {
       if (offline && !playlists.data && !currentFolder) {
         return allItems.filter(item => (item.kind === 'playlist' || item.kind === 'liked') && found(item)).map(collectionDim);
       }
       const nested = playlistsShown(playlists.items, { folder: currentFolder, folders: folders.data, searching: filtering });
       const pins = new Set(allItems.filter(item => item.pinned && (item.kind === 'playlist' || item.kind === 'liked')).map(item => item.key));
-      return pinnedFirst([...(currentFolder ? [] : [liked]), ...nested.map(playlistItem)].filter(found).map(collectionDim), pins);
+      return pinnedFirst([...(currentFolder ? [] : [liked]), ...nested.map(playlistItem)].filter(found).map(collectionDim), pins, playedOrder);
     }
     if (mixScope) {
       if (offline && !likedMixes.data) {
         return allItems.filter(item => item.kind === 'mix' && found(item)).map(collectionDim);
       }
       const pins = new Set(allItems.filter(item => item.pinned && item.kind === 'mix').map(item => item.key));
-      return pinnedFirst(likedMixes.items.map(mix => ({ ...mixItem(mix), pinned: pins.has(mix.id) })).filter(found).map(collectionDim), pins);
+      return pinnedFirst(likedMixes.items.map(mix => mixItem(mix)).filter(found).map(collectionDim), pins, playedOrder);
     }
     const categoryMatches = (item: Collection) => category === 'Library' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
     if (!searching) return allItems.filter(item => categoryMatches(item) && found(item)).map(collectionDim);
@@ -324,7 +327,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       ...(matched?.artists ?? []).map(artistItem),
     ].filter(categoryMatches).map(collectionDim);
   }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, likedMixes.data, likedMixes.items,
-    matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs]);
+    matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs, sort]);
   const tracks = useMemo(() => {
     if (searching) return category === 'Library' || showSongs ? matched?.tracks ?? [] : [];
     if (!showSongs) return [];
