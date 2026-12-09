@@ -4,6 +4,7 @@ import { Platform, Share } from 'react-native';
 import { useServerUrl, useSharingEnabled, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { showAlert } from '../dialog';
+import { titleCase } from '../dialogButtons';
 import { requestShareLink } from './shareLinkRequest';
 
 /** What a public link is made for: an album, a playlist, or a song with the album it is shown from. */
@@ -19,6 +20,14 @@ export const shareExpiryChoices: { label: string; expiresIn: ShareExpiry }[] = [
 
 export const shareLinkMessage = 'Anyone with the link can see it and listen, as this server allows, without an account. How long should it work?';
 
+/** The iPhone's confirmation dialog says it shorter; its choices say the rest ("For 7 Days"). */
+const shareSheetMessage = 'Anyone with the link can listen, without an account, until it expires.';
+
+/** A choice in the iPhone's dialog, in title case: "For 7 Days", "Until I Revoke It". */
+export function sheetChoice(choice: { label: string; expiresIn: ShareExpiry }): string {
+  return titleCase(choice.expiresIn === 'never' ? choice.label : `For ${choice.label}`);
+}
+
 /** Why a link could not be made, in a sentence. */
 export function shareLinkFailure(error: unknown): string {
   return error instanceof ApiError && error.status !== 0 ? error.message : 'Check your connection and try again.';
@@ -27,7 +36,7 @@ export function shareLinkFailure(error: unknown): string {
 /**
  * Share from a menu, as web's Share…: asks how long the link should work, makes it on the
  * server, then opens the share sheet with it. The link is shown only there; the server keeps
- * only its hash, and the web app's settings list and revoke it. iOS asks in the system alert;
+ * only its hash, and the web app's settings list and revoke it. iOS asks in a confirmation dialog;
  * Android asks in a Material dialog of its own (`ShareLinkDialogHost`), which lists the choices
  * and shows a failure in place to try again.
  */
@@ -49,10 +58,15 @@ export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget) 
       showAlert('Couldn’t make a share link', shareLinkFailure(error));
     }
   };
+  const sheet = Platform.OS === 'ios' && !Platform.isTV;
   showAlert(
     `Share “${target.title}”`,
-    shareLinkMessage,
-    [...shareExpiryChoices.map(choice => ({ text: choice.label, onPress: () => void make(choice.expiresIn) })), { text: 'Cancel', style: 'cancel' as const }],
+    sheet ? shareSheetMessage : shareLinkMessage,
+    [
+      ...shareExpiryChoices.map(choice => ({ text: sheet ? sheetChoice(choice) : choice.label, onPress: () => void make(choice.expiresIn) })),
+      { text: 'Cancel', style: 'cancel' as const },
+    ],
+    { sheet },
   );
 }
 
