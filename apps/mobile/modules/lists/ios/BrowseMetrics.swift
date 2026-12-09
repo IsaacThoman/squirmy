@@ -107,7 +107,7 @@ enum BrowseMetrics {
   static func titleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 3 : 2 }
   static func subtitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
   /** A small tile's (`compact`): one line of title, two at the accessibility sizes, and no subtitle. */
-  static func compactTitleLines(_ category: UIContentSizeCategory) -> Int { category.isAccessibilityCategory ? 2 : 1 }
+  static func compactTitleLines(_ category: UIContentSizeCategory) -> Int { large(category) ? 2 : 1 }
 
   /** A tile's titles under its cover. */
   static func tileTextHeight(_ tile: TileSpec, width: CGFloat, compact: Bool = false, category: UIContentSizeCategory) -> CGFloat {

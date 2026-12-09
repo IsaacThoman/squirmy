@@ -6,7 +6,9 @@ describe('recentGrid', () => {
     expect(recentGrid(393, 1)).toEqual({ columns: 3, size: 108, limit: 6 });
   });
 
-  it('shows two wider columns at accessibility sizes', () => {
+  it('shows two wider columns from xxxLarge, so titles wrap', () => {
+    expect(recentGrid(393, 1.24)).toMatchObject({ columns: 3 });
+    expect(recentGrid(393, 1.353)).toMatchObject({ columns: 2, limit: 4 });
     expect(recentGrid(393, 1.8)).toMatchObject({ columns: 2, limit: 4 });
   });
 
