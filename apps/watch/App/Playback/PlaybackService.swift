@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import Observation
 import UIKit
 
 /**
@@ -23,12 +24,50 @@ final class PlaybackService {
   /// The watch could not start audio (no headphones picked, or the route was refused).
   var onNoRoute: (() -> Void)?
 
+  private struct NowPlayingPayload {
+    var entryId: String
+    var trackId: String
+    var title: String
+    var artist: String
+    var album: String?
+    var durationMs: Int
+    var effectiveRate: Double
+    var artworkId: String?
+    var hasArtwork: Bool
+    var positionMs: Double
+    var anchorDate: Date
+
+    func semanticallyMatches(_ other: NowPlayingPayload) -> Bool {
+      guard entryId == other.entryId,
+            trackId == other.trackId,
+            title == other.title,
+            artist == other.artist,
+            album == other.album,
+            durationMs == other.durationMs,
+            effectiveRate == other.effectiveRate,
+            artworkId == other.artworkId,
+            hasArtwork == other.hasArtwork
+      else { return false }
+      let elapsedMs = effectiveRate > 0 ? max(0, other.anchorDate.timeIntervalSince(anchorDate)) * 1000 * effectiveRate : 0
+      let expectedMs = positionMs + elapsedMs
+      return abs(expectedMs - other.positionMs) <= 1500
+    }
+  }
+
   private var sessionActive = false
+  private var audioSessionConfigured = false
+  private var remoteCommandsConfigured = false
   private var activating: Task<Bool, Never>?
   private var deactivating: Task<Void, Never>?
   private var activationGeneration = 0
   private var pausedByInterruption = false
-  private var shownArtworkId: String?
+  private var lastNowPlaying: NowPlayingPayload?
+  private var lastLiked: Bool?
+  private var loadedArtwork: (id: String, artwork: MPMediaItemArtwork)?
+  private var artworkTask: (id: String, task: Task<Void, Never>)?
+  private var summaryObservation: (ref: TrackRef, task: Task<Void, Never>)? {
+    didSet { oldValue?.task.cancel() }
+  }
   private var cancellables: [Cancellable] = []
   private var tokens: [NSObjectProtocol] = []
 
@@ -40,9 +79,14 @@ final class PlaybackService {
       if self.client?.snapshot.isActiveDevice == true { self.client?.dispatch(.pause) }
       self.onNoRoute?()
     }
-    configureSession()
-    observeSystem()
-    configureRemoteCommands()
+  }
+
+  isolated deinit {
+    summaryObservation?.task.cancel()
+    artworkTask?.task.cancel()
+    let center = NotificationCenter.default
+    for token in tokens { center.removeObserver(token) }
+    tokens.removeAll()
   }
 
   /// Follows a signed-in account's session client.
@@ -54,7 +98,9 @@ final class PlaybackService {
     cancellables.append(client.subscribe { [weak self] _ in self?.updateNowPlaying() })
     cancellables.append(engine.subscribe { [weak self] event in
       guard let self else { return }
-      if case .status(let status) = event, status.state == .idle { self.deactivate() }
+      if case .status(let status) = event {
+        if status.state == .idle { self.deactivate() } else { self.ensureAudioSessionConfigured() }
+      }
       self.updateNowPlaying()
     })
     updateNowPlaying()
@@ -63,14 +109,36 @@ final class PlaybackService {
   func detach() {
     for item in cancellables { item.cancel() }
     cancellables = []
+    summaryObservation = nil
+    artworkTask?.task.cancel()
+    artworkTask = nil
+    loadedArtwork = nil
     client = nil
     tracks = nil
+    baseURL = nil
     engine.stop()
-    MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    if lastNowPlaying != nil {
+      MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+      lastNowPlaying = nil
+    }
+    lastLiked = nil
     deactivate()
   }
 
   // MARK: Audio session
+
+  private func ensureAudioSessionConfigured() {
+    guard !audioSessionConfigured else { return }
+    audioSessionConfigured = true
+    configureSession()
+    observeSystem()
+  }
+
+  private func ensureRemoteCommandsConfigured() {
+    guard !remoteCommandsConfigured else { return }
+    remoteCommandsConfigured = true
+    configureRemoteCommands()
+  }
 
   private func configureSession() {
     // Long-form audio routes to headphones (or the speaker where the watch allows it), as Music does.
@@ -79,6 +147,8 @@ final class PlaybackService {
 
   /// Activates the session before sound starts. On a watch this may show the route picker.
   func activate() async -> Bool {
+    ensureAudioSessionConfigured()
+    ensureRemoteCommandsConfigured()
     if sessionActive { return true }
     if let activating { return await activating.value }
     let generation = activationGeneration
@@ -100,10 +170,12 @@ final class PlaybackService {
     guard sessionActive || activating != nil else { return }
     sessionActive = false
     activationGeneration += 1
+    let generation = activationGeneration
     let pendingActivation = activating
     activating = nil
-    deactivating = Task {
+    deactivating = Task { [weak self] in
       _ = await pendingActivation?.value
+      guard self?.activationGeneration == generation else { return }
       if #available(watchOS 27.0, *) {
         _ = try? await AVAudioSession.sharedInstance().deactivate(options: [.notifyOthersOnDeactivation])
       } else {
@@ -128,16 +200,26 @@ final class PlaybackService {
       MainActor.assumeIsolated { self?.routeChanged(reason) }
     })
     tokens.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        // Every player object is gone: set the session up again and load the current song afresh.
-        self.sessionActive = false
-        self.configureSession()
-        self.engine.stop()
-        self.client?.forgetPlayback()
-        if self.client?.snapshot.isActiveDevice == true, self.client?.snapshot.session.playing == true { self.client?.dispatch(.seek(positionMs: self.client?.positionMs() ?? 0)) }
-      }
+      MainActor.assumeIsolated { self?.handleMediaServicesReset() }
     })
+  }
+
+  private func handleMediaServicesReset() {
+    // Every audio object is orphaned after a media services reset: reconfigure the session,
+    // pause if this watch was actively playing (preserving session position without dispatching a
+    // seek that could unexpectedly restart playback), rebuild the player, and let the user resume.
+    sessionActive = false
+    activationGeneration += 1
+    // Keep deactivating so activate() waits for any call already inside AVAudioSession.
+    activating = nil
+    pausedByInterruption = false
+    configureSession()
+    if client?.snapshot.isActiveDevice == true, client?.snapshot.session.playing == true {
+      client?.dispatch(.pause)
+    }
+    engine.resetPlayer()
+    client?.forgetPlayback()
+    updateNowPlaying()
   }
 
   private func interrupted(_ type: AVAudioSession.InterruptionType?, resume: Bool) {
@@ -218,45 +300,109 @@ final class PlaybackService {
     return tracks?.summary(of: current)
   }
 
+  private func observedSummary(of entry: QueueEntry) -> TrackSummary? {
+    guard let tracks else { return nil }
+    let summary = tracks.summary(of: entry)
+    let ref = TrackRef(trackId: entry.trackId, albumId: entry.albumId)
+    guard summaryObservation?.ref != ref else { return summary }
+    let changes = Observations { tracks.summary(ref.trackId, ref.albumId) }
+    let task = Task { [weak self] in
+      var previous = summary
+      for await value in changes {
+        guard !Task.isCancelled else { return }
+        if value != previous {
+          previous = value
+          self?.updateNowPlaying()
+        }
+      }
+    }
+    summaryObservation = (ref, task)
+    return summary
+  }
+
   /// The system's Now Playing, while this watch plays. Other devices' playback shows in the app only.
   func updateNowPlaying() {
-    let center = MPNowPlayingInfoCenter.default()
     guard let client, client.snapshot.isActiveDevice, let current = client.snapshot.session.current else {
-      if center.nowPlayingInfo != nil { center.nowPlayingInfo = nil }
-      shownArtworkId = nil
+      summaryObservation = nil
+      artworkTask?.task.cancel()
+      artworkTask = nil
+      loadedArtwork = nil
+      if lastNowPlaying != nil {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        lastNowPlaying = nil
+      }
+      lastLiked = nil
       return
     }
-    let summary = tracks?.summary(of: current)
+    ensureRemoteCommandsConfigured()
+    let summary = observedSummary(of: current)
+    let liked = summary?.liked ?? false
+    if lastLiked != liked {
+      lastLiked = liked
+      MPRemoteCommandCenter.shared().likeCommand.isActive = liked
+    }
+    let artwork = summary?.album?.artwork
+    if artwork?.id == loadedArtwork?.id {
+      if artworkTask != nil {
+        artworkTask?.task.cancel()
+        artworkTask = nil
+      }
+    } else if let artwork {
+      loadArtwork(artwork)
+    } else {
+      artworkTask?.task.cancel()
+      artworkTask = nil
+      loadedArtwork = nil
+    }
     let snapshot = client.snapshot
+    let enginePlaying = engine.status.entryId == current.id && engine.status.state == .playing
+    let effectiveRate = (snapshot.session.playing && !snapshot.session.stalled && enginePlaying) ? snapshot.session.rate : 0
+    let mediaArtwork = artwork.flatMap { loadedArtwork?.id == $0.id ? loadedArtwork?.artwork : nil }
+    let payload = NowPlayingPayload(
+      entryId: current.id,
+      trackId: current.trackId,
+      title: summary?.title ?? "",
+      artist: summary?.artistCredit ?? "",
+      album: summary?.album?.title,
+      durationMs: summary?.durationMs ?? current.durationMs,
+      effectiveRate: effectiveRate,
+      artworkId: artwork?.id,
+      hasArtwork: mediaArtwork != nil,
+      positionMs: client.positionMs(),
+      anchorDate: Date()
+    )
+    if let lastNowPlaying, lastNowPlaying.semanticallyMatches(payload) { return }
+    lastNowPlaying = payload
     var info: [String: Any] = [
-      MPMediaItemPropertyTitle: summary?.title ?? "",
-      MPMediaItemPropertyArtist: summary?.artistCredit ?? "",
-      MPMediaItemPropertyPlaybackDuration: Double(summary?.durationMs ?? current.durationMs) / 1000,
-      MPNowPlayingInfoPropertyElapsedPlaybackTime: client.positionMs() / 1000,
-      MPNowPlayingInfoPropertyPlaybackRate: snapshot.session.playing ? snapshot.session.rate : 0,
+      MPMediaItemPropertyTitle: payload.title,
+      MPMediaItemPropertyArtist: payload.artist,
+      MPMediaItemPropertyPlaybackDuration: Double(payload.durationMs) / 1000,
+      MPNowPlayingInfoPropertyElapsedPlaybackTime: payload.positionMs / 1000,
+      MPNowPlayingInfoPropertyPlaybackRate: payload.effectiveRate,
       MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
       MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
     ]
-    if let album = summary?.album?.title { info[MPMediaItemPropertyAlbumTitle] = album }
-    // Keep the cover already shown while the new one loads.
-    if let artwork = center.nowPlayingInfo?[MPMediaItemPropertyArtwork], shownArtworkId == summary?.album?.artwork?.id { info[MPMediaItemPropertyArtwork] = artwork }
-    center.nowPlayingInfo = info
-    MPRemoteCommandCenter.shared().likeCommand.isActive = summary?.liked ?? false
-    loadArtwork(summary)
+    if let album = payload.album { info[MPMediaItemPropertyAlbumTitle] = album }
+    if let mediaArtwork { info[MPMediaItemPropertyArtwork] = mediaArtwork }
+    MPNowPlayingInfoCenter.default().nowPlayingInfo = info
   }
 
-  private func loadArtwork(_ summary: TrackSummary?) {
-    let artwork = summary?.album?.artwork
-    guard let artwork, artwork.id != shownArtworkId, let baseURL else { return }
-    shownArtworkId = artwork.id
-    Task { [weak self] in
-      guard let image = await ArtworkLoader.shared.image(artwork, pixels: 300, base: baseURL) else { return }
+  private func loadArtwork(_ artwork: Artwork) {
+    guard artworkTask?.id != artwork.id, let baseURL else { return }
+    artworkTask?.task.cancel()
+    let artworkId = artwork.id
+    let task = Task { [weak self] in
+      let image = await ArtworkLoader.shared.image(artwork, pixels: 300, base: baseURL)
+      guard !Task.isCancelled else { return }
       await MainActor.run {
-        guard let self, self.shownArtworkId == artwork.id, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
-        info[MPMediaItemPropertyArtwork] = Self.mediaArtwork(image)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        guard let self, self.artworkTask?.id == artworkId else { return }
+        self.artworkTask = nil
+        guard let image else { return }
+        self.loadedArtwork = (artworkId, Self.mediaArtwork(image))
+        self.updateNowPlaying()
       }
     }
+    artworkTask = (artworkId, task)
   }
 
   /// MediaPlayer asks for the image on its own queue: a closure made on the main actor would trap there.

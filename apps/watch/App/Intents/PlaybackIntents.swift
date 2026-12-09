@@ -31,11 +31,14 @@ struct PlayMusicIntent: AudioPlaybackIntent {
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
-    try await app.playForIntent(item, shuffle: shuffle)
-    MusicMemory.remember([item])
+    let session = try await app.confirmedForIntent()
+    try app.validateIntentSession(session)
+    guard let accountKey = app.account?.key else { throw SquirmyIntentError.signedOut }
+    try await app.playForIntent(item, shuffle: shuffle, on: session)
+    try app.validateIntentSession(session)
+    MusicMemory.remember([item], forAccount: accountKey)
     let destination = app.intentDestination
-    await app.settleIntent()
+    try await app.settleIntent(session)
     return .result(dialog: "Playing \(item.title)\(destination).")
   }
 }
@@ -50,10 +53,10 @@ struct PlayLikedSongsIntent: AudioPlaybackIntent {
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
-    try await app.playForIntent(.liked, shuffle: shuffle)
+    let session = try await app.confirmedForIntent()
+    try await app.playForIntent(.liked, shuffle: shuffle, on: session)
     let destination = app.intentDestination
-    await app.settleIntent()
+    try await app.settleIntent(session)
     return .result(dialog: "Playing your Liked Songs\(destination).")
   }
 }
@@ -65,11 +68,11 @@ struct ShuffleLibraryIntent: AudioPlaybackIntent {
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
+    let session = try await app.confirmedForIntent()
     let songs = try await app.intentFetch(.libraryTracks(limit: 200)).items
-    guard app.play(songs, context: PlaybackContext(type: .other, title: "Songs"), shuffle: true) else { throw SquirmyIntentError.nothingToPlay }
+    try app.playTracksForIntent(songs, context: PlaybackContext(type: .other, title: "Songs"), shuffle: true, on: session)
     let destination = app.intentDestination
-    await app.settleIntent()
+    try await app.settleIntent(session)
     return .result(dialog: "Shuffling your library\(destination).")
   }
 }
@@ -81,10 +84,9 @@ struct PauseIntent: AudioPlaybackIntent {
   @MainActor
   func perform() async throws -> some IntentResult {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
-    await app.confirmedForIntent()
-    app.pauseForIntent()
-    await app.settleIntent()
+    let session = try await app.confirmedForIntent()
+    try app.pauseForIntent(session)
+    try await app.settleIntent(session)
     return .result()
   }
 }
@@ -96,10 +98,9 @@ struct ResumeIntent: AudioPlaybackIntent {
   @MainActor
   func perform() async throws -> some IntentResult {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
-    await app.confirmedForIntent()
-    try app.resumeForIntent()
-    await app.settleIntent()
+    let session = try await app.confirmedForIntent()
+    try app.resumeForIntent(session)
+    try await app.settleIntent(session)
     return .result()
   }
 }
@@ -111,11 +112,11 @@ struct NextTrackIntent: AudioPlaybackIntent {
   @MainActor
   func perform() async throws -> some IntentResult {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
-    await app.confirmedForIntent()
-    guard app.snapshot.session.current != nil else { throw SquirmyIntentError.nothingPlaying }
-    app.session?.dispatch(.next)
-    await app.settleIntent()
+    let session = try await app.confirmedForIntent()
+    try app.validateIntentSession(session)
+    guard session.snapshot.session.current != nil else { throw SquirmyIntentError.nothingPlaying }
+    session.dispatch(.next)
+    try await app.settleIntent(session)
     return .result()
   }
 }
@@ -128,41 +129,60 @@ struct HeartSongIntent: AppIntent {
   @MainActor
   func perform() async throws -> some IntentResult & ProvidesDialog {
     let app = try IntentHost.model()
-    try await app.readyForIntent()
-    await app.confirmedForIntent()
+    let session = try await app.confirmedForIntent()
+    try app.validateIntentSession(session)
     guard let song = app.intentCurrentSong else { throw SquirmyIntentError.nothingPlaying }
-    guard await app.setLiked(.track, song.id, true) else { throw SquirmyIntentError.server("Squirmy couldn’t save it. Try again in a moment.") }
+    let saved = await app.setLiked(.track, song.id, true, for: session)
+    try app.validateIntentSession(session)
+    guard saved else { throw SquirmyIntentError.server("Squirmy couldn’t save it. Try again in a moment.") }
     return .result(dialog: song.title.map { "Saved \($0) to your library." } ?? "Saved to your library.")
   }
 }
 
 extension AppModel {
   /// Plays an item Siri named: an album, a playlist, a mix, an artist's top songs, a song, or Liked Songs.
-  func playForIntent(_ item: MusicEntity, shuffle: Bool) async throws {
+  func playForIntent(_ item: MusicEntity, shuffle: Bool, on session: SessionClient) async throws {
+    try validateIntentSession(session)
     guard let kind = item.kind else { throw SquirmyIntentError.notFound }
     let id = item.itemId ?? ""
-    let played: Bool
     switch kind {
     case .liked:
       let songs = try await intentFetch(.likedTracks(limit: 200)).items
       guard !songs.isEmpty else { throw SquirmyIntentError.server("You haven’t hearted any songs yet.") }
-      played = play(songs, context: .liked, shuffle: shuffle)
+      try playTracksForIntent(songs, context: .liked, shuffle: shuffle, on: session)
     case .album:
       let album = try await intentFetch(.album(id))
-      played = play(album.tracks, context: .album(album.summary), shuffle: shuffle)
+      try playTracksForIntent(album.tracks, context: .album(album.summary), shuffle: shuffle, on: session)
     case .playlist:
       let playlist = try await intentFetch(.playlist(id))
-      played = play(playlist.tracks, context: .playlist(playlist.summary), shuffle: shuffle)
+      try playTracksForIntent(playlist.tracks, context: .playlist(playlist.summary), shuffle: shuffle, on: session)
     case .mix:
       let mix = try await intentFetch(.mix(id))
-      played = play(mix.tracks, context: .mix(mix.summary), shuffle: shuffle)
+      try playTracksForIntent(mix.tracks, context: .mix(mix.summary), shuffle: shuffle, on: session)
     case .artist:
       let artist = try await intentFetch(.artist(id))
-      played = play(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle)
+      try playTracksForIntent(artist.topTracks, context: .artist(artist.summary), shuffle: shuffle, on: session)
     case .song:
       let song = try await intentFetch(.track(id))
-      played = play([song], context: nil)
+      try playTracksForIntent([song], context: nil, shuffle: false, on: session)
     }
-    if !played { throw SquirmyIntentError.nothingToPlay }
+  }
+
+  /// Starts playback for a Siri/Shortcuts intent without firing UI-only side effects (toasts,
+  /// haptics, or forcing a navigation route change while running headlessly).
+  func playTracksForIntent(_ tracks: [TrackSummary], context: PlaybackContext?, shuffle: Bool, on session: SessionClient) throws {
+    try validateIntentSession(session)
+    if tracks.count == 1, let only = tracks.first, let reason = grayReason(only) {
+      throw SquirmyIntentError.server(reason)
+    }
+    let playable = tracks.filter(canPlay)
+    guard !playable.isEmpty else { throw SquirmyIntentError.nothingToPlay }
+    self.tracks?.prime(tracks)
+    let seeds = playable.prefix(commandTrackLimit).map(QueueSeed.init(track:))
+    let sent = session.dispatch(.playTracks(
+      tracks: Array(seeds), startIndex: shuffle ? nil : 0, shuffle: shuffle ? true : nil, seed: randomSeed(), context: context,
+      startedFrom: tracks.count == 1 ? .song : .collection, playHere: shouldPlayHere
+    )) != nil
+    guard sent else { throw SquirmyIntentError.nothingToPlay }
   }
 }

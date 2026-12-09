@@ -35,8 +35,23 @@ final class PhoneLink: NSObject {
   @ObservationIgnored private var inbox = PhoneLink.savedInbox()
   /// The latest `watch.status`: sent again when the session activates, in case it was not yet.
   @ObservationIgnored private var status: [String: Any]?
+  /// Serialized semantic snapshot of the last `watch.status` sent (before `sentAt`).
+  @ObservationIgnored private var lastPublishedStatus: Data?
   /// The sign-in last told the phone by message (see `publishStatus`).
   @ObservationIgnored private var toldSignIn: String?
+  @ObservationIgnored private var pendingObservation: NSKeyValueObservation?
+  @ObservationIgnored private var waiters: [UUID: Waiter] = [:]
+
+  private final class Waiter {
+    let id = UUID()
+    let condition: @MainActor () -> Bool
+    var continuation: CheckedContinuation<Void, Never>?
+    var timeoutTask: Task<Void, Never>?
+
+    init(condition: @escaping @MainActor () -> Bool) {
+      self.condition = condition
+    }
+  }
 
   private static let inboxKey = "phoneInbox"
   fileprivate nonisolated static let logger = Logger(subsystem: "squirmy", category: "phone")
@@ -64,9 +79,21 @@ final class PhoneLink: NSObject {
     var displayName: String?
   }
 
+  isolated deinit {
+    pendingObservation?.invalidate()
+    pendingObservation = nil
+    let remaining = Array(waiters.keys)
+    for id in remaining { finishWaiter(id) }
+  }
+
   func start() {
     guard let session else { return }
     session.delegate = self
+    if pendingObservation == nil {
+      pendingObservation = session.observe(\.hasContentPending, options: [.new]) { @Sendable [weak self] _, _ in
+        Task { @MainActor [weak self] in self?.wakeWaiters() }
+      }
+    }
     session.activate()
   }
 
@@ -120,20 +147,33 @@ final class PhoneLink: NSObject {
    */
   private func publishStatus() {
     guard let session, session.activationState == .activated, var status else { return }
-    status["sentAt"] = Date().timeIntervalSince1970
-    do {
-      try session.updateApplicationContext(status)
-    } catch {
-      Self.logger.error("couldn’t send watch.status: \(error.localizedDescription, privacy: .public)")
-    }
     // Only a change while the app runs: a launch alone does not wake the phone app.
     let signIn = "\(status["signedIn"] as? Bool == true)|\(status["accountKey"] as? String ?? "")"
     let previous = toldSignIn
+    let signInChanged = previous != nil && previous != signIn
+    // Compare semantic content before stamping `sentAt` so identical snapshots are not re-sent.
+    let fingerprint = statusFingerprint(status)
+    if !signInChanged, let fingerprint, fingerprint == lastPublishedStatus { return }
+    status["sentAt"] = Date().timeIntervalSince1970
+    do {
+      try session.updateApplicationContext(status)
+      lastPublishedStatus = fingerprint
+    } catch {
+      Self.logger.error("couldn’t send watch.status: \(error.localizedDescription, privacy: .public)")
+    }
     toldSignIn = signIn
-    guard let previous, previous != signIn, session.isReachable else { return }
+    guard signInChanged, session.isReachable else { return }
     session.sendMessage(status, replyHandler: nil) { @Sendable error in
       PhoneLink.logger.notice("watch.status message not taken: \(error.localizedDescription, privacy: .public)")
     }
+  }
+
+  private func statusFingerprint(_ status: [String: Any]) -> Data? {
+    if JSONSerialization.isValidJSONObject(status),
+       let data = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]) {
+      return data
+    }
+    return try? PropertyListSerialization.data(fromPropertyList: status, format: .binary, options: 0)
   }
 
   /// Just launched, the session may still be activating or not have found the phone yet: on a
@@ -196,9 +236,41 @@ final class PhoneLink: NSObject {
     await wait(upTo: limit) { session.activationState == .activated && !session.hasContentPending }
   }
 
-  private func wait(upTo limit: Duration, until condition: () -> Bool) async {
-    let deadline = ContinuousClock.now + limit
-    while !condition(), ContinuousClock.now < deadline, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+  private func wait(upTo limit: Duration, until condition: @escaping @MainActor () -> Bool) async {
+    if condition() || Task.isCancelled { return }
+    let waiter = Waiter(condition: condition)
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        if condition() || Task.isCancelled {
+          continuation.resume()
+          return
+        }
+        waiter.continuation = continuation
+        self.waiters[waiter.id] = waiter
+        waiter.timeoutTask = Task { @MainActor [weak self, id = waiter.id] in
+          try? await Task.sleep(for: limit)
+          self?.finishWaiter(id)
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self, id = waiter.id] in
+        self?.finishWaiter(id)
+      }
+    }
+  }
+
+  private func finishWaiter(_ id: UUID) {
+    guard let waiter = waiters.removeValue(forKey: id) else { return }
+    waiter.timeoutTask?.cancel()
+    waiter.timeoutTask = nil
+    let continuation = waiter.continuation
+    waiter.continuation = nil
+    continuation?.resume()
+  }
+
+  fileprivate func wakeWaiters() {
+    let ready = waiters.values.filter { $0.condition() }.map(\.id)
+    for id in ready { finishWaiter(id) }
   }
 
   // MARK: Commands waiting for a sign-in
@@ -236,12 +308,14 @@ final class PhoneLink: NSObject {
   /// Forgets what waited and what was taken (the DEBUG `SQUIRMY_RESET`).
   func reset() {
     inbox = PhoneInbox()
+    lastPublishedStatus = nil
     UserDefaults.standard.removeObject(forKey: Self.inboxKey)
   }
 
   // MARK: Phone → watch
 
   fileprivate func received(_ message: [String: Any]) {
+    defer { wakeWaiters() }
     let type = message["t"] as? String ?? ""
     if type == "phone.context" {
       context = PhoneContext(
@@ -271,14 +345,19 @@ extension PhoneLink: WCSessionDelegate {
     let context = session.receivedApplicationContext as [String: Any]
     let sendable = SendableDictionary(context)
     Task { @MainActor [weak self] in
-      self?.refresh()
-      self?.publishStatus()
-      if !sendable.value.isEmpty { self?.received(sendable.value) }
+      guard let self else { return }
+      self.refresh()
+      self.publishStatus()
+      if !sendable.value.isEmpty { self.received(sendable.value) }
+      self.wakeWaiters()
     }
   }
 
   nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-    Task { @MainActor [weak self] in self?.refresh() }
+    Task { @MainActor [weak self] in
+      self?.refresh()
+      self?.wakeWaiters()
+    }
   }
 
   nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
