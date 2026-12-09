@@ -10,6 +10,7 @@ import {
 import { useAccountKey, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { heartFailure } from '../library/heart';
+import { moveInTurn, restoreMoves } from '../library/reorder';
 import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
 import { forgetSavedPages } from './cache';
@@ -433,6 +434,16 @@ export function usePlaylistActions() {
   };
   const cached = (id: string) => queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
   const run = <T,>(work: (api: Api) => Promise<T>) => api ? work(api) : Promise.reject(new Error('Signed out'));
+  // Each playlist's moves still on their way, resolving whether all were made: reordering's ✕ waits for them.
+  // Once they are all answered the entry goes: a refusal has put its move back by then.
+  const moving = useRef(new Map<string, Promise<boolean>>());
+  const track = (id: string, pending: Promise<boolean>) => {
+    moving.current.set(id, pending);
+    void pending.then(() => {
+      if (moving.current.get(id) === pending) moving.current.delete(id);
+    });
+    return pending;
+  };
 
   const create = useMutation({
     mutationFn: (name: string) => run(api => api.userdata.createPlaylist({ name })),
@@ -526,10 +537,26 @@ export function usePlaylistActions() {
       // The answer is the whole playlist, so fewer new items than songs sent is how a skipped duplicate shows.
       return { skipped: !options.anyway && before !== undefined && answer.items.length < before + tracks.length };
     },
-    move: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) => edit.mutate({ id, itemId, toIndex, anchor }),
-    /** A move, resolving once the server has answered (a refusal resolves too, shown as `move`'s is): moves that depend on each other go one at a time. */
-    moveInTurn: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) =>
-      edit.mutateAsync({ id, itemId, toIndex, anchor }).then(() => undefined, () => undefined),
+    move: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) => {
+      const before = moving.current.get(id);
+      const sent = edit.mutateAsync({ id, itemId, toIndex, anchor }).then(() => true, () => false);
+      track(id, before ? Promise.all([before, sent]).then(([earlier, now]) => earlier && now) : sent);
+    },
+    /**
+     * Puts the playlist back in `original`'s order (iOS reordering's ✕) with the fewest moves, once
+     * the moves still on their way have been answered, one move at a time. Stops at the first
+     * refusal, whose message stays on the page; makes none when one of the moves it waited for was
+     * refused, since the order is then not the one they left; and stops before any move once `stop`
+     * says so (reordering started again).
+     */
+    restoreOrder: async (id: string, original: readonly string[], stop?: () => boolean) => {
+      const dragged = await moving.current.get(id);
+      if (dragged === false || stop?.()) return;
+      const current = cached(id)?.items.map(item => item.itemId);
+      if (!current) return;
+      // A later ✕ waits for these too.
+      await track(id, moveInTurn(restoreMoves(original, current), move => edit.mutateAsync({ id, ...move }), stop));
+    },
     /** Removes the item at once, with no Undo: the song can be added again from its menu. */
     removeItem: (id: string, itemId: string) => edit.mutate({ id, itemId }),
   };

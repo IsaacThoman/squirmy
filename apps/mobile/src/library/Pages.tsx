@@ -39,7 +39,6 @@ import { releasesId, songsId, splitId } from './pageIds';
 import { albumFooter, discHeading } from './pageText';
 import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
-import { restoreMoves } from './reorder';
 import { songCount, songCountSentence } from './songCount';
 import { useOverdue } from './useOverdue';
 import { headingTitle } from './headingTitle';
@@ -556,13 +555,14 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
           reorderStart.current = editing ? null : currentIds.current;
           setEditing(!editing);
         },
-        // iOS: ✕ leaves reordering with the order it started with, each drag undone in turn.
+        // iOS: ✕ leaves reordering with the order it started with, once the drags have been saved.
+        // Starting again stops the moves that put it back.
         cancel: { label: 'Cancel reordering', onPress: () => {
           tapFeedback();
-          const moves = reorderStart.current ? restoreMoves(reorderStart.current, currentIds.current) : [];
+          const original = reorderStart.current;
           reorderStart.current = null;
           setEditing(false);
-          void moves.reduce((done, move) => done.then(() => edits.moveInTurn(id, move.itemId, move.toIndex, move.anchor)), Promise.resolve());
+          if (original) void edits.restoreOrder(id, original, () => reorderStart.current !== null);
         } } },
       // While the playlist is deleted the button waits for the server, with nothing to choose.
       deleting ? { icon: 'ellipsis', label: `Deleting ${data.name}`, busy: true, onPress: () => undefined }
