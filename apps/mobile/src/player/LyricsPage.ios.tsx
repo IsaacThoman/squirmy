@@ -22,6 +22,8 @@ import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
 import { usePlayerShown } from './visibility';
 import { withBreaks } from './lyricBreaks';
+import { lyricText } from './lyricText';
+import { displayFontScale } from '../fontScale';
 import { LyricBreaks } from '../../modules/now-playing';
 
 /** The lines' margins: the leading one on the header's artwork, a narrower trailing one, so a line runs nearly the page's width. */
@@ -85,17 +87,18 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // at a phrase's end (`LyricBreaks`), rather than leave a character or two alone on the second.
   const [pageWidth, setPageWidth] = useState(0);
   const lineWidth = Math.min(lineMax, pageWidth - leading - trailing);
+  // The lines' type as drawn (`lyricText.line`, at the reader's text size up to its cap).
+  const lineSize = lyricText.line.fontSize * Math.min(fontScale, displayFontScale);
   const lines = useMemo(() => {
     const breaker = LyricBreaks;
     if (!breaker || lineWidth <= 0) return given;
     return given.map(line => {
-      const breaks = breaker.balanced(line.text, lineWidth);
+      const breaks = breaker.balanced(line.text, lineWidth, lineSize);
       if (!breaks.length) return line;
       const set = withBreaks(line.text, line.words, breaks);
       return { ...line, text: set.text, ...set.words ? { words: set.words as typeof line.words } : {} };
     });
-    // The type grows with the text size, so the breaks are found again when it changes.
-  }, [given, lineWidth, fontScale]);
+  }, [given, lineWidth, lineSize]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [ownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });

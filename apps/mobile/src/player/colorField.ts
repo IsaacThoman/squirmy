@@ -23,6 +23,11 @@ export type Band = {
   spotChroma: number;
   /** How far each pixel is pulled toward the field's mean, 0 to 1. */
   calm: number;
+  /**
+   * How much the cover's chroma is raised before the cap: a pastel cover (mint, peach) has little
+   * chroma, and that little at a deep lightness reads as black. Grey stays grey (0 × anything).
+   */
+  gain: number;
 };
 
 /**
@@ -32,8 +37,8 @@ export type Band = {
  * red and teal teal, not a tinted grey. Increase Contrast holds it darker and takes out colour.
  */
 export const fieldBands: Readonly<Record<'normal' | 'contrast', Band>> = {
-  normal: { from: 0.19, to: 0.32, chroma: 0.1, spotChroma: 0.14, calm: 0.25 },
-  contrast: { from: 0.15, to: 0.24, chroma: 0.06, spotChroma: 0.08, calm: 0.45 },
+  normal: { from: 0.22, to: 0.32, chroma: 0.1, spotChroma: 0.14, calm: 0.25, gain: 1.8 },
+  contrast: { from: 0.15, to: 0.24, chroma: 0.06, spotChroma: 0.08, calm: 0.45, gain: 1.2 },
 };
 
 const bandFor = (increaseContrast: boolean) => fieldBands[increaseContrast ? 'contrast' : 'normal'];
@@ -80,19 +85,25 @@ const luminance = ([r, g, b]: [number, number, number]) => 0.2126 * r + 0.7152 *
  * lightness is reduced further rather than clipped per channel, which would shift the hue.
  */
 function inBand(lab: Lab, band: Band): [number, number, number] {
-  return atLightness(lab, band.from + (band.to - band.from) * Math.min(1, Math.max(0, lab[0])), band.chroma);
+  return atLightness(lab, band.from + (band.to - band.from) * Math.min(1, Math.max(0, lab[0])), band.chroma, band.gain);
 }
 
-/** `lab`'s hue at `lightness`, its chroma capped at `cap` and then to what sRGB can show there. */
-function atLightness([, a, b]: Lab, lightness: number, cap: number): [number, number, number] {
+/** `lab`'s hue at `lightness`, its chroma raised by `gain`, capped at `cap` and then to what sRGB can show there. */
+function atLightness([, a, b]: Lab, lightness: number, cap: number, gain = 1): [number, number, number] {
   const chroma = Math.hypot(a, b);
-  let keep = chroma > cap ? cap / chroma : 1;
-  let rgb = toLinearRgb([lightness, a * keep, b * keep]);
-  for (let tries = 0; tries < 8 && rgb.some(c => c < 0 || c > 1); tries++) {
-    keep *= 0.7;
-    rgb = toLinearRgb([lightness, a * keep, b * keep]);
+  let keep = chroma * gain > cap ? cap / chroma : gain;
+  const inGamut = (scale: number) => toLinearRgb([lightness, a * scale, b * scale]).every(c => c >= 0 && c <= 1);
+  // The most of that chroma sRGB shows at this lightness, found by halving.
+  if (!inGamut(keep)) {
+    let low = 0;
+    for (let step = 0; step < 12; step++) {
+      const middle = (low + keep) / 2;
+      if (inGamut(middle)) low = middle;
+      else keep = middle;
+    }
+    keep = low;
   }
-  return rgb.map(toByte) as [number, number, number];
+  return toLinearRgb([lightness, a * keep, b * keep]).map(toByte) as [number, number, number];
 }
 
 /** RGBA pixels (a decoded ThumbHash) made Now Playing's field, in place. */
@@ -202,9 +213,9 @@ export function spotsOf(w: number, h: number, rgba: Uint8Array | Uint8ClampedArr
     .sort((a, b) => a.lab[0] - b.lab[0] || a.corner - b.corner);
   const spots = new Array<string>(4);
   order.forEach(({ lab, corner }, rank) => {
-    spots[corner] = toHex(atLightness(lab, band.from + (band.to - band.from) * rank / 3, band.spotChroma));
+    spots[corner] = toHex(atLightness(lab, band.from + (band.to - band.from) * rank / 3, band.spotChroma, band.gain));
   });
-  return { base: toHex(atLightness(mean, (band.from + band.to) / 2, band.spotChroma)), spots: spots as FieldSpots['spots'] };
+  return { base: toHex(atLightness(mean, (band.from + band.to) / 2, band.spotChroma, band.gain)), spots: spots as FieldSpots['spots'] };
 }
 
 type Cluster = { lab: Lab; x: number; y: number };

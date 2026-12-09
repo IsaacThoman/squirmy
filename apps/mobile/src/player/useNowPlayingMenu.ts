@@ -9,7 +9,7 @@ import { PLAYBACK_SPEEDS } from './speed';
 /**
  * Now Playing's ⋯ as menu entries and what choosing one does: the song's actions
  * (`nowPlayingMenuEntries`) with the player's Playback Speed and Sleep Timer, each a submenu
- * with its value under its name. The same menu opens from Now Playing and from the queue's song playing.
+ * with its value under its name while one is set (a speed other than 1×, a timer). The same menu opens from Now Playing and from the queue's song playing.
  */
 export function useNowPlayingMenu(track: TrackSummary | null | undefined) {
   const actions = useTrackActions(track ?? undefined);
@@ -19,7 +19,7 @@ export function useNowPlayingMenu(track: TrackSummary | null | undefined) {
   const playback = usePlaybackActions();
   const playerEntries = [
     ...speed.available ? [{
-      id: 'speed:menu', title: 'Playback Speed', subtitle: `${speed.rate}×`, icon: 'gauge.with.dots.needle.67percent',
+      id: 'speed:menu', title: 'Playback Speed', ...speed.rate !== 1 ? { subtitle: `${speed.rate}×` } : {}, icon: 'gauge.with.dots.needle.67percent',
       children: PLAYBACK_SPEEDS.map(value => ({ id: `speed:${value}`, title: `${value}×`, ...value === speed.rate ? { icon: 'checkmark' } : {} })),
     }] : [],
     ...sleep.canSet ? [{

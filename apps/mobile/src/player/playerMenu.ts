@@ -120,6 +120,8 @@ const paletteMax = 4;
 /** The list's order: where the song leads, then what plays from it, then the rest of what keeps it (Rating, the wantlist). */
 const listOrder: readonly TrackActionId[] = ['album', 'artist', 'credits', 'info', 'similarSongs', 'next', 'last'];
 const blockIds: ReadonlySet<TrackActionId> = new Set(['blockTrack', 'blockArtist', 'unblockTrack', 'unblockArtist']);
+/** What Now Playing's own controls already do: its play button plays and resumes the song. */
+const onScreen: ReadonlySet<TrackActionId> = new Set(['play', 'resume']);
 
 /**
  * Now Playing's ⋯ in three groups, as Apple's menus are: a row of symbols for what keeps the song or
@@ -133,7 +135,7 @@ const blockIds: ReadonlySet<TrackActionId> = new Set(['blockTrack', 'blockArtist
  */
 export function nowPlayingMenuSections(actions: readonly TrackAction[]): NowPlayingMenuSection[] {
   // Share is a submenu of how long its link works, as in every song menu.
-  const made = withShareChoices(actions).map(item);
+  const made = withShareChoices(actions.filter(action => !onScreen.has(action.id))).map(item);
   const artists = made.filter(entry => entry.action.id === 'artist').length;
   const fitsRow = (entry: PlayerMenuItem) => paletteOrder.includes(entry.action.id) && Boolean(entry.icon) && entry.icon !== failure
     && (!entry.children || entry.action.id === 'share');

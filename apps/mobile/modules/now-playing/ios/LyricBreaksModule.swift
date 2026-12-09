@@ -9,8 +9,8 @@ public class LyricBreaksModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SquirmyLyricBreaks")
 
-    Function("balanced") { (text: String, width: Double) -> [Int] in
-      LyricBreaks.balanced(text, width: CGFloat(width))
+    Function("balanced") { (text: String, width: Double, size: Double) -> [Int] in
+      LyricBreaks.balanced(text, width: CGFloat(width), size: CGFloat(size))
     }
   }
 }
@@ -19,17 +19,17 @@ public class LyricBreaksModule: Module {
  * A line of lyrics set without spaces breaks where it runs out of room, which can leave one or
  * two characters alone on the next line ("まだ帰らないひとの" / "ため"). Apple Music sets such a
  * line in two lines of about the same length, each ending where a phrase may (`candidates`). This
- * finds that break, measured in the lyrics' own type (Large Title, bold, at the reader's text
- * size), so the page can set the line there. Lines that fit on one line, lines without such
+ * finds that break, measured in the lyrics' own type (heavy, at the size the page draws it), so the page can set the line there. Lines that fit on one line, lines without such
  * text, and lines too long for two are left to the system.
  */
 enum LyricBreaks {
   /** Room left at the end of each line, so a line measured to fit is never wrapped again when drawn. */
   private static let slack: CGFloat = 0.97
 
-  static func balanced(_ text: String, width: CGFloat) -> [Int] {
-    guard width > 0, text.unicodeScalars.contains(where: isCJK) else { return [] }
-    let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .largeTitle).pointSize, weight: .bold)
+  static func balanced(_ text: String, width: CGFloat, size: CGFloat) -> [Int] {
+    guard width > 0, size > 0, text.unicodeScalars.contains(where: isCJK) else { return [] }
+    // The lyrics' type (`lyricText.line`: the system font, weight 800), at the size the page draws it.
+    let font = UIFont.systemFont(ofSize: size, weight: .heavy)
     let room = width * slack
     let whole = measure(text, font: font)
     // One line, or more than two even at the best break: nothing to balance.
