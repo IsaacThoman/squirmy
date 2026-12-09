@@ -1,14 +1,14 @@
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
 import { PanelLeftOpen } from 'lucide-react'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { createPortal } from 'react-dom'
 import { Outlet, useLocation } from 'react-router'
 import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
 import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
 import { ListenTogetherProvider } from '@/components/player/ListenTogether'
 import { MiniPlayer, PlayerBar } from '@/components/player/PlayerBar'
 import { canPopOut, usePopOut } from '@/components/player/pop-out'
-import { PopOutPlayer } from '@/components/player/PopOutPlayer'
 import { toggleMute } from '@/components/player/mute'
 import { QueuePanel } from '@/components/player/Queue'
 import { usePreloadNextArtwork } from '@/components/player/use-next-artwork'
@@ -17,20 +17,23 @@ import { useAppearance } from '@/lib/appearance'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
-import { hostControls, usePlayer } from '@/player/player-context'
+import { hostControls, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { BackBreadcrumb } from './BackBreadcrumb'
-import { ErrorBoundary } from './ErrorBoundary'
+import { ErrorBoundary, ErrorMessage } from './ErrorBoundary'
+import { LazyDialog } from './LazyDialog'
 import { PageBackdropContext, type BackdropClaim } from './page-backdrop'
 import { ScrollContainerContext } from './scroll-context'
 import { useScrollMemory } from './scroll-memory'
 import { ShellNotices } from './ShellNotices'
-import { ShortcutsDialog } from './ShortcutsDialog'
 import { Sidebar, type SidebarFolders } from './Sidebar'
 import { SidebarResizeHandle } from './SidebarResizeHandle'
 import {
   applySidebarWidth, clampSidebarWidth, MOBILE_QUERY, readSidebarCollapsed, readSidebarWidth, SIDEBAR_MIN_WIDTH, sidebarMaxWidth, writeSidebarCollapsed, writeSidebarWidth,
 } from './sidebar-state'
+
+const PopOutPlayer = lazy(() => import('@/components/player/PopOutPlayer').then(module => ({ default: module.PopOutPlayer })))
+const ShortcutsDialog = lazy(() => import('./ShortcutsDialog').then(module => ({ default: module.ShortcutsDialog })))
 
 /** `lastFm`: what Last.fm answered, while the dialog it opened stays open. */
 export type SettingsDialogState = { open: boolean; section: SettingsSection; lastFm?: string; sso?: string; onOpenChange: (open: boolean) => void; onSectionChange: (section: SettingsSection) => void }
@@ -399,7 +402,8 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
             />
           )}
 
-          {/* Everything behind the open drawer is inert. */}
+          {/* Everything behind the open drawer is inert, and covered while Now Playing fills the viewport. */}
+          <PlaybackVisibilityContext value={!nowPlaying.open}>
           <div className="flex min-w-0 flex-1 flex-col" inert={drawerShown}>
             <div className="relative flex min-h-0 flex-1">
               {/*
@@ -458,19 +462,33 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
               <ShellPlayer mobile={mobile} queueOpen={queueOpen} setQueueOpen={setQueueOpen} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
             </div>
           </div>
+          </PlaybackVisibilityContext>
 
           <ShellNowPlaying nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} />
           <ShellNotices />
         </div>
         <ShellShortcuts commands={commands} onSearch={openSearch} />
-        <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-        {popOut.popped && <PopOutPlayer target={popOut.popped} />}
+        <LazyDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard shortcuts">
+          <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        </LazyDialog>
+        {popOut.popped && <PopOutMount target={popOut.popped} />}
         {renderSearch({ open: searchOpen, onOpenChange: onSearchOpenChange, commands })}
         {renderSettings({ open: settings.open, section: settings.section, lastFm: settings.lastFm, sso: settings.sso, onOpenChange: onSettingsOpenChange, onSectionChange: onSettingsSectionChange })}
       </ListenTogetherProvider>
     </SettingsDialogContext>
   )
 })
+
+function PopOutMount({ target }: { target: Window }) {
+  return (
+    <ErrorBoundary resetKey={target} fallback={({ error, retry }) => createPortal(
+      <ErrorMessage error={error} onRetry={retry} className="px-3 py-6" headingLevel={1} />,
+      target.document.body,
+    )}>
+      <Suspense fallback={null}><PopOutPlayer target={target} /></Suspense>
+    </ErrorBoundary>
+  )
+}
 
 /** The heart for the track playing now. */
 function useCurrentLike() {
@@ -658,15 +676,15 @@ function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
       onAnimationEnd={event => { if (!open && event.target === event.currentTarget) setPresent(false) }}
       className="absolute inset-y-2 right-2 z-40 hidden w-[22rem] animate-enter overflow-hidden rounded-lg border bg-background shadow-lg data-[state=closed]:animate-exit md:block xl:static xl:z-auto xl:w-[21rem] xl:animate-none xl:rounded-none xl:border-y-0 xl:border-r-0 xl:shadow-none xl:data-[state=closed]:animate-none"
     >
-      <ShellQueue onClose={onClose} />
+      <ShellQueue shown={open} onClose={onClose} />
     </aside>
     </>
   )
 }
 
 /** Reads the session only while the queue shows. */
-function ShellQueue({ onClose }: { onClose: () => void }) {
-  return <QueuePanel player={usePlayer()} onClose={onClose} />
+function ShellQueue({ shown, onClose }: { shown: boolean; onClose: () => void }) {
+  return <QueuePanel player={usePlayer()} shown={shown} onClose={onClose} />
 }
 
 function ShellNowPlaying({ nowPlaying, setNowPlaying }: Pick<ShellPlayerProps, 'nowPlaying' | 'setNowPlaying'>) {

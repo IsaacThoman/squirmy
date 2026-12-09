@@ -4,7 +4,7 @@ Squirmy for Apple Watch plays your server's music on the watch's speaker or Blue
 
 ## Getting the app
 
-The watch app comes with the iOS app. It needs watchOS 26 or later.
+Install an iOS build that includes the watch app. For TestFlight, the release build includes it when the project has enabled `SQUIRMY_IOS_WATCH=1`. It needs watchOS 26 or later.
 
 - If the **Watch** app on your iPhone is set to install apps automatically, Squirmy appears on the watch once the iOS app is installed.
 - Otherwise open **Watch** on the iPhone, find Squirmy under **Available Apps**, and choose **Install**.
@@ -35,9 +35,13 @@ The ⋯ menu keeps its first screen short. Less common actions, such as **Simila
 
 Squirmy's complications show the song playing, with a play/pause button on the rectangular one. The Smart Stack suggests the now playing card (once) while music plays, when headphones connect and during a workout. **Play/pause** can be added to Control Center or the Action button.
 
+On the watch you can also ask Siri to “Play my liked songs in Squirmy”, “Shuffle my library in Squirmy” or “Heart this song in Squirmy”. The same actions are available in Shortcuts.
+
 ## Downloading on the watch
 
 A download starts from an album's, playlist's or mix's ⋯ menu. While it downloads, the page's header shows its progress ("3 of 12", or why it waits: "Wi-Fi needed", "No room"). **Downloads** shows how much the downloads take against the watch's real free space, and warns when less than a gigabyte is left. Before a download starts, the watch checks that it will fit; if not, nothing starts and a notice says how much room it needs ("Needs 14 MB", with the free space under it) and offers **Free up space**, which opens Downloads.
+
+On the watch, **Settings → Downloads** sets the download quality and whether to **Use cellular**. **Storage** opens Downloads. **Clear cached pages** removes saved browsing pages and keeps your downloaded music.
 
 ## Continuing from a list
 

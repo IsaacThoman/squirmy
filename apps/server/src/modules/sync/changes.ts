@@ -9,7 +9,7 @@ import { savedMixTrackRefs } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { currentSeq } from './log.js'
 import { changeLimit, readLog } from './read.js'
-import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylist, uniqueTracks } from './rows.js'
+import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylists, uniqueTracks } from './rows.js'
 
 type Entry = NonNullable<Awaited<ReturnType<typeof readLog>>['entries']>[number]
 
@@ -150,9 +150,10 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
   const presentMixIds = new Set(mixRows.mixes.map(({ id }) => id))
   response.mixes = mixRows.mixes
   response.removedMixes = mixIds.filter((id) => !presentMixIds.has(id))
-  const [albumRows, artistRows] = await Promise.all([
+  const [albumRows, artistRows, playlistRows] = await Promise.all([
     syncAlbums(userId, albumMembers.ids),
     syncArtists(userId, artistMembers.ids),
+    syncPlaylists(userId, [...playlistIds]),
   ])
   const trackRows = await changedTracks(userId, entries, albumRows.albums.map(({ id }) => id))
   response.albums = albumRows.albums
@@ -161,7 +162,7 @@ export async function changes(userId: string, query: SyncChangesQuery): Promise<
   response.likes = trackRows.likes
 
   for (const id of playlistIds) {
-    const row = await syncPlaylist(userId, id)
+    const row = playlistRows.get(id)
     if (row) response.playlists.push(row.playlist)
     else response.removedPlaylists.push(id)
   }

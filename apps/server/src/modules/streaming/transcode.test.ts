@@ -1,6 +1,6 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -235,6 +235,23 @@ describe('transcodes', () => {
     expect(one!.rawPayload.length).toBeGreaterThan(400_000)
   })
 
+  it('follows a source filed between the initial lookup and the encoder opening it', async () => {
+    const file = await addFile('a/tone.flac')
+    const moved = `copies/${newId()}.flac`
+    const original = await vi.importActual<typeof import('./files.js')>('./files.js')
+    vi.mocked(withLibraryFile).mockImplementationOnce(async (source, attempt) => {
+      const result = await original.withLibraryFile(source, attempt)
+      await rename(path.join(root, file.relPath), path.join(root, moved))
+      await db.update(mediaFiles).set({ relPath: moved }).where(eq(mediaFiles.id, file.id))
+      return result
+    })
+
+    const encoded = await fetch(file.id, 'mp3_192')
+    expect(encoded.statusCode).toBe(200)
+    expect(encoded.rawPayload.length).toBeGreaterThan(0)
+    expect(await row(file.id, 'mp3_192')).toMatchObject({ status: 'ready', bytes: encoded.rawPayload.length })
+  })
+
   it('rechecks the cache if an encoder finishes after another request missed it', async () => {
     const file = await addFile('a/tone.flac')
     const profile = 'mp3_192'
@@ -286,11 +303,12 @@ describe('transcodes', () => {
     await mkdir(path.join(root, 'b'), { recursive: true })
     await writeFile(path.join(root, 'b/broken.flac'), Buffer.alloc(4096, 7))
     const file = await addFile('b/broken.flac', { copy: false })
+    const logStart = logLines.length
     const failed = await fetch(file.id, 'opus_128')
     expect(failed.statusCode).toBe(500)
     expect(failed.json().error.code).toBe('transcode_failed')
     // ffmpeg's own words reach the log, so a 500 in production says why.
-    const logged = logLines.map((line) => JSON.parse(line) as { level: number; err?: { message: string } })
+    const logged = logLines.slice(logStart).map((line) => JSON.parse(line) as { level: number; err?: { message: string } })
       .find((entry) => entry.level === 50 && entry.err?.message.includes('ffmpeg exited with'))
     expect(logged?.err?.message).toMatch(/The file could not be transcoded: ffmpeg exited with \d+: .*Invalid data found/s)
     expect(await row(file.id, 'opus_128')).toMatchObject({ status: 'failed' })

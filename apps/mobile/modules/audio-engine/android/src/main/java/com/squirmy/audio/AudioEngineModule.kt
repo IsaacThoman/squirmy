@@ -3,6 +3,10 @@ package com.squirmy.audio
 import android.media.MediaCodecList
 import android.os.Handler
 import android.os.Looper
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.functions.Queues
@@ -124,6 +128,36 @@ class AudioEngineModule : Module() {
     Function("probeCodecs") { codecs }
     Function("prefetch") { key: String, url: String -> onMain { engine().prefetch(key, url) } }
     Function("cancelPrefetch") { key: String -> onMain { engine().cancelPrefetch(key) } }
+
+    Function("startMediaResumeTask") { onMain {
+      val context = appContext.reactContext as ReactContext
+      HeadlessJsTaskContext.getInstance(context).startTask(
+        HeadlessJsTaskConfig("SquirmyMediaResume", Arguments.createMap(), 0, true))
+      Unit
+    } }
+    Function("attachMediaSession") { account: String -> onMain { engine().attachSession(account) } }
+    Function("detachMediaSession") { onMain { engine().detachSession() } }
+    Function("forgetMediaSession") { onMain {
+      val context = requireNotNull(appContext.reactContext)
+      if (attached != null) attached?.forgetSession() else RecentSession(context).select(null)
+      Unit
+    } }
+    Function("setRecentItem") { account: String, id: String?, item: NowPlayingItem?, positionMs: Double ->
+      onMain {
+        val engine = engine()
+        if (engine.sessionAttached && engine.recent.account == account) {
+          engine.recent.update(id, item, positionMs.toLong())
+          engine.service?.refreshPlayer()
+        }
+      }
+    }
+    Function("takeActivityResume") { onMain {
+      AndroidAudioEngine.existing()?.let { engine ->
+        engine.service?.handOffToActivity()
+        engine.activityResume.also { engine.activityResume = null }
+      }
+    } }
+    OnActivityEntersForeground { onMain { AndroidAudioEngine.existing()?.service?.handOffToActivity() } }
 
     AsyncFunction("setNowPlayingItem") { entryId: String, item: NowPlayingItem ->
       engine().setMetadata(entryId, item)

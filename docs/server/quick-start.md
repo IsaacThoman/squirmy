@@ -2,11 +2,15 @@
 
 By the end of this page you will have Squirmy and its database running in Docker, your music scanning, and an admin account to sign in with.
 
+::: tip Prefer not to use Docker?
+Install the [Desktop app](./desktop.md) on macOS, Windows or Linux to run Squirmy with PostgreSQL, Node, FFmpeg and `fpcalc` bundled. If you want remote HTTPS access without setting up a reverse proxy or port forwarding, see [Remote access relay](./relay.md).
+:::
+
 ## What you need
 
 - A Linux, macOS or Windows machine with **Docker Engine and Docker Compose v2** (`docker compose version` prints a version). The image is published as `ghcr.io/isaacthoman/squirmy` for amd64 and arm64.
 - Your music in a folder the machine can read. Squirmy reads MP3, FLAC, M4A/MP4/AAC, Ogg Vorbis, Opus, WAV, AIFF, WavPack, APE, WMA and DSF files.
-- Disk space for the database and the data folder (artwork, transcodes and uploads in progress). Plan on a few GB plus the transcode cache, which is capped at 10 GB by default.
+- Disk space for the database and the data folder (artwork, transcodes and uploads in progress). Plan on a few GB plus the transcode cache, which is capped at 10 GiB by default.
 
 The image contains the API, the background worker, the web app, `ffmpeg` and `fpcalc`. `compose.yaml` adds PostgreSQL 17.
 
@@ -53,7 +57,7 @@ To guarantee the server can never write to your music, make the mount read-only 
 docker compose up -d
 ```
 
-The first start pulls the images (Squirmy's takes about 1 GB of disk), creates the database, runs the migrations, adds `/music` as a read-only library folder and starts scanning it. Check that it is up:
+The first start pulls the images, creates the database, runs the migrations, adds `/music` as a read-only library folder and starts scanning it. Check that it is up:
 
 ```sh
 docker compose ps
@@ -87,7 +91,7 @@ Open **Admin → Library** to watch it. Each folder shows what it is doing ("Fin
 
 Reading tags runs at disk speed. Identification is limited by MusicBrainz: its public server allows one request per second from each client, and Squirmy keeps to that. An album needs several requests (a search, a few candidate releases, then its release group and artist for the details).
 
-On the demo library that ships with the repository, 12 albums took about two and a half minutes and 80 MusicBrainz requests. That is roughly 10 to 15 seconds per album, so plan on:
+On a demo library generated with the server workspace’s `demo:library` script, 12 albums took about two and a half minutes and 80 MusicBrainz requests. That is roughly 10 to 15 seconds per album, so plan on:
 
 | Library | Identification |
 |---|---|
@@ -142,4 +146,4 @@ Your music folder is never deleted. Files in a managed folder stay where the las
 - Put Squirmy behind HTTPS: [Reverse proxies and HTTPS](./reverse-proxy.md).
 - Deploying with Coolify: run the database separately, as [Deploying on Coolify](./coolify.md) explains.
 - See every option: [Configuration](./configuration.md).
-- Connect your phone: [The iOS app](../use/ios.md), or a [Subsonic client](./subsonic.md).
+- Connect your phone with the [iOS app](../use/ios.md), [Android app](../use/android.md) or a [Subsonic client](./subsonic.md).

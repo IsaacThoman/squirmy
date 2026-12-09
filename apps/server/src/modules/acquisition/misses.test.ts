@@ -69,12 +69,15 @@ describe('provider misses', () => {
     expect(await onDemandRecordings([one, two])).toEqual(new Set())
 
     const events = await listenRealtime()
-    mock.settings.version = '1.0.1'
-    await checkProviders()
-    await events.stop()
+    try {
+      mock.settings.version = '1.0.1'
+      await checkProviders()
+      await vi.waitFor(() => expect(events.availability.get(one)).toBe('on_demand'))
+    } finally {
+      await events.stop()
+    }
     expect(await onDemandRecordings([one, two])).toEqual(new Set([one, two]))
     expect(await listed(providerId)).toMatchObject({ unavailableTracks: 0, capabilities: { version: '1.0.1' } })
-    expect(events.availability.get(one)).toBe('on_demand')
     const history = await db.select().from(acquisitionMisses).where(eq(acquisitionMisses.providerId, providerId))
     expect(history).toHaveLength(2)
     expect(history[0]!.providerIdentity).toMatch(/^1\.0\.0#[0-9a-f]{16}$/)

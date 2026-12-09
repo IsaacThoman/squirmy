@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-The web app's shortcuts, from `apps/web/src/player/shortcuts.ts`, the app shell (`apps/web/src/components/layout/AppShell.tsx`) and its components. Press **?** anywhere in the app for the same list, and **Settings → About** lists the main ones.
+The web app's shortcuts, from `apps/web/src/player/shortcuts.ts`, the app shell (`apps/web/src/components/layout/AppShell.tsx`) and its components. Press **?** outside a field, menu or dialog to open the shortcut list, and **Settings → About** lists the main ones.
 
 ## Anywhere
 
@@ -27,7 +27,7 @@ These work anywhere in the app, as long as the focused element does not use the 
 | ↑ | Volume up (5%) on the device that is playing |
 | ↓ | Volume down (5%) on the device that is playing |
 
-Play, pause, seeking and skipping need something in the session. The volume keys change the volume of whichever device plays, so they work as a remote too. Browsers and operating systems with media keys also control the player through the Media Session API while this tab plays.
+Play, pause, seeking and skipping need something in the session. While you follow someone else’s [listening session](./web.md#listening-together), the host controls playback. Your volume, mute and view shortcuts still work. The volume keys change the volume of whichever device plays, so they work as a remote too. Browsers and operating systems with media keys also control the player through the Media Session API while this tab plays.
 
 ## Letter keys
 

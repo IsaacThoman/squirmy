@@ -1,4 +1,4 @@
-import type { Artwork } from '@squirmy/contracts'
+import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { AudioLines, Heart, ListMusic } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
@@ -7,9 +7,9 @@ import { Cover } from './Cover'
 const edge = 'pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-foreground/10'
 
 /** Up to four covers in a grid; one cover alone fills the square. */
-export function PlaylistCover({ artworks, className }: { artworks: Artwork[]; className?: string }) {
+export function PlaylistCover({ artworks, size = 300, className }: { artworks: Artwork[]; size?: ArtSize; className?: string }) {
   return (
-    <Mosaic artworks={artworks} className={className}>
+    <Mosaic artworks={artworks} size={size} className={className}>
       {/* PLAYLIST_GRADIENT (lib/backdrop.ts): its page's backdrop is made of the same colors. */}
       <GradientArt className={className} colors="from-[#49665F] via-[#324747] to-[#212F3B]">
         <ListMusic aria-hidden strokeWidth={1.8} />
@@ -24,9 +24,9 @@ export function PlaylistCover({ artworks, className }: { artworks: Artwork[]; cl
  * scale with the cover, from a card to the page header. Without a label (a custom mix, whose name
  * is always beside its cover, or a sidebar row's tiny cover) the covers show alone.
  */
-export function MixCover({ artworks, label, className }: { artworks: Artwork[]; label?: string; className?: string }) {
+export function MixCover({ artworks, label, size = 300, className }: { artworks: Artwork[]; label?: string; size?: ArtSize; className?: string }) {
   const art = (artClass?: string) => (
-    <Mosaic artworks={artworks} className={artClass}>
+    <Mosaic artworks={artworks} size={size} className={artClass}>
       {/* MIX_GRADIENT (lib/backdrop.ts). */}
       <GradientArt colors="from-[#5E5A7A] via-[#3D3A56] to-[#252338]" className={artClass}>
         <AudioLines aria-hidden strokeWidth={1.8} />
@@ -45,17 +45,17 @@ export function MixCover({ artworks, label, className }: { artworks: Artwork[]; 
 }
 
 /** Four covers or more in a grid, one alone filling the square, none the fallback (`children`). */
-function Mosaic({ artworks, className, children }: { artworks: Artwork[]; className?: string; children: ReactNode }) {
+function Mosaic({ artworks, size = 300, className, children }: { artworks: Artwork[]; size?: ArtSize; className?: string; children: ReactNode }) {
   if (artworks.length >= 4) {
     return (
       // One hairline around the mosaic instead of one around each of its covers.
       <div className={cn('relative grid aspect-square shrink-0 grid-cols-2 overflow-hidden rounded-cover [&>*>[data-edge]]:hidden', className)}>
-        {artworks.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={300} className="rounded-none" />)}
+        {artworks.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={size} className="rounded-none" />)}
         <span aria-hidden className={edge} />
       </div>
     )
   }
-  if (artworks.length) return <Cover artwork={artworks[0]} className={className} />
+  if (artworks.length) return <Cover artwork={artworks[0]} size={size} className={className} />
   return children
 }
 

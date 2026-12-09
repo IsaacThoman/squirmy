@@ -2,13 +2,13 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { AlbumDetail, HomeResponse, MixDetail, PlaybackDescriptor, SearchResponse, User, UserList, UserSettings } from '@squirmy/contracts'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { homePicks, mediaFiles, recordingCredits } from '../../database/schema.js'
+import { homePicks, mediaFiles, recordingCredits, recordings } from '../../database/schema.js'
 import { clearReadCache } from '../../lib/read-cache.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
@@ -135,6 +135,29 @@ describe('explicit content controls', () => {
       const versions = await cleanVersions([loud.tracks[0]!.recordingId, curses.tracks[0]!.recordingId])
       expect(versions.get(loud.tracks[0]!.recordingId)).toEqual([clean.tracks[0]!.recordingId])
       expect(versions.has(curses.tracks[0]!.recordingId)).toBe(false)
+    })
+
+    it('ranks clean versions in a batch beyond the bind parameter limit', async () => {
+      const artist = await createArtist()
+      const explicit = await createAlbum({ artist, tracks: [{ title: 'Crystalline Orbit', explicit: true }] })
+      const unowned = await createAlbum({ artist, tracks: [{ title: 'Crystalline Orbit (Clean)', explicit: false }] })
+      const owned = await createAlbum({ artist, owned: true, tracks: [{ title: 'Crystalline Orbit (Edited)', explicit: false }] })
+      const explicitId = explicit.tracks[0]!.recordingId
+      const unownedId = unowned.tracks[0]!.recordingId
+      await db.update(recordings).set({ durationMs: null, popularity: 1 }).where(eq(recordings.id, unownedId))
+
+      await db.execute(sql`
+        insert into artists (id, name, name_key)
+        select md5('batch artist ' || n)::uuid, 'Batch Artist ' || n, 'batch artist ' || n
+        from generate_series(0, 255) as n`)
+      const rows = await db.execute<{ id: string }>(sql`
+        insert into recordings (id, title, title_key, artist_credit, primary_artist_id, match_key, explicit)
+        select md5('batch recording ' || n)::uuid, 'Batch Song', 'batch song', 'Batch Artist ' || (n % 256),
+          md5('batch artist ' || (n % 256))::uuid, 'batch artist ' || (n % 256) || '|batch song', true
+        from generate_series(1, 16383) as n returning id`)
+
+      const versions = await cleanVersions([...rows.map(({ id }) => id), explicitId])
+      expect([...versions]).toEqual([[explicitId, [owned.tracks[0]!.recordingId, unownedId]]])
     })
 
     it('takes no version whose flag is unknown: it may be the explicit recording under another row', async () => {

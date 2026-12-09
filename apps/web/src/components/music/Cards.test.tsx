@@ -54,6 +54,7 @@ describe('AlbumCard', () => {
   it('says an album row that would not play is not available, beyond its gray', () => {
     renderWithApp(<OnDemandContext value={{ viewer: member }}><AlbumRow album={summary(album('live-glasshouse'))} onPlay={() => {}} /></OnDemandContext>)
     const link = screen.getByRole('link', { name: /^Live at the Glasshouse \(Not available\)/ })
+    expect(link.closest('.group\\/card')).toHaveClass('[-webkit-touch-callout:none]')
     expect(link).toHaveTextContent(/Not available · Album/)
     expect(screen.queryByRole('button', { name: /^Play/ })).toBeNull()
   })
@@ -73,7 +74,9 @@ describe('card menus and drags', () => {
     const artist = artists[0]!
     renderWithApp(<ArtistCard artist={artist} />)
     expect(screen.queryByRole('button', { name: `More options for ${artist.name}` })).toBeNull()
-    fireEvent.contextMenu(screen.getByRole('link', { name: artist.name }))
+    const link = screen.getByRole('link', { name: artist.name })
+    expect(link.closest('.group\\/card')).toHaveClass('[-webkit-touch-callout:none]')
+    fireEvent.contextMenu(link)
     expect(await screen.findByRole('menuitem', { name: 'Go to artist' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Block artist' })).toBeInTheDocument()
   })

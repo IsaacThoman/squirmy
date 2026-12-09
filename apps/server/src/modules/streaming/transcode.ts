@@ -13,7 +13,7 @@ import { randomToken } from '../../lib/crypto.js'
 import { AppError, badRequest } from '../../lib/errors.js'
 import { audioInput } from '../../lib/ffmpeg.js'
 import { newId } from '../../lib/ids.js'
-import { libraryPath, serveFile, withLibraryFile, type StreamRequest, type StreamResponse } from './files.js'
+import { serveFile, withLibraryFile, type StreamRequest, type StreamResponse } from './files.js'
 import { fragmentedSourceFrames } from './gapless.js'
 import { rewritePacketDurations } from './mp4.js'
 import { codecFamily, fragmentedEncoder, mp4Options, outputBitDepth, outputSampleRate, profiles, sourceSampleRate, stereoDownmix, type MediaFile, type TranscodeProfile } from './profiles.js'
@@ -154,9 +154,6 @@ class Transcode {
     await this.started.promise
     try {
       signal.throwIfAborted()
-      const input = await libraryPath(this.file)
-      const frames = fragmentedEncoder(this.profile) ? await fragmentedSourceFrames(this.file, input) : null
-      signal.throwIfAborted()
       const target = path.join(cacheRoot(), storagePath)
       if (!this.seek) {
         await db.insert(transcodes).values({ id: newId(), fileId: this.file.id, profile: this.profile, storagePath, status: 'pending' })
@@ -167,56 +164,23 @@ class Transcode {
 
       // A unique name, so a second process encoding the same profile cannot interleave writes.
       const temp = path.join(path.dirname(target), `.${this.profile}.${randomToken(6)}.part`)
-      handle = await createIn(temp)
+      const output = await createIn(temp)
+      handle = output
       this.tempPath = temp
       signal.throwIfAborted()
 
-      const remuxSeek = this.profile === 'copy_mp4' && this.seek
-      const trimAt = frames !== null && frames !== this.file.decodedFrames ? frames : undefined
-      const child = spawn(getConfig().FFMPEG_PATH, ffmpegArgs(input, this.file, this.profile, this.seek, trimAt), {
-        stdio: remuxSeek ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
-      })
-      this.child = child
-      let processError: Error | undefined
-      child.once('error', (error) => { processError = error })
-      const exited = new Promise<number | null>((resolve) => child.once('close', resolve))
-      let stderr = ''
-      createInterface({ input: child.stderr! }).on('line', (line) => {
-        if (line.startsWith('out_time_us=')) {
-          const microseconds = Number(line.slice('out_time_us='.length))
-          if (Number.isFinite(microseconds)) this.encodedMs = Math.max(this.encodedMs, microseconds / 1000)
-        } else if (!/^\w+=/.test(line)) {
-          stderr = `${stderr}
-${line}`.slice(-2000)
-        }
-      })
-      try {
-        const packetFrames = fragmentedEncoder(this.profile)?.packetFrames
-          ?? (this.profile === 'copy_mp4' && codecFamily(this.file) === 'aac' ? 'source' : undefined)
-        const pipe = child.stdout as AsyncIterable<Buffer>
-        const output = packetFrames ? rewritePacketDurations(pipe, packetFrames) : pipe
-        const packetStart = remuxSeek ? firstPacketFrame(child.stdio[3] as Readable) : undefined
-        for await (const chunk of output) {
+      await withLibraryFile(this.file, async (input) => {
+        try {
+          await this.encode(input, output)
+          return true
+        } catch (error) {
           signal.throwIfAborted()
-          if (packetStart && this.written === 0) {
-            this.startFrame = await packetStart
-            if (this.startFrame === undefined) throw new Error('FFmpeg did not report a remux start frame')
-          }
-          await handle.write(chunk)
-          this.written += chunk.length
-          this.ready.resolve()
-          this.notify()
+          // Organize can move the source between selection and FFmpeg opening it.
+          // Follow the move only while readers have received no bytes from this attempt.
+          if (this.written || await sourceExists(input)) throw error
+          return null
         }
-        const code = await exited
-        signal.throwIfAborted()
-        if (processError) throw processError
-        if (code !== 0) throw new Error(`ffmpeg exited with ${code ?? 'a signal'}: ${stderr.trim()}`)
-      } finally {
-        // Wait for process exit before handing the slot to another encoder.
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-        await exited
-        this.child = undefined
-      }
+      })
       signal.throwIfAborted()
       this.publishing = true
       await handle.close()
@@ -247,6 +211,58 @@ ${line}`.slice(-2000)
       this.ready.resolve()
       this.notify()
       scheduleEncoders()
+    }
+  }
+
+  private async encode(input: string, handle: FileHandle) {
+    const signal = this.controller.signal
+    signal.throwIfAborted()
+    const frames = fragmentedEncoder(this.profile) ? await fragmentedSourceFrames(this.file, input) : null
+    signal.throwIfAborted()
+    const remuxSeek = this.profile === 'copy_mp4' && this.seek
+    const trimAt = frames !== null && frames !== this.file.decodedFrames ? frames : undefined
+    const child = spawn(getConfig().FFMPEG_PATH, ffmpegArgs(input, this.file, this.profile, this.seek, trimAt), {
+      stdio: remuxSeek ? ['ignore', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+    })
+    this.child = child
+    let processError: Error | undefined
+    child.once('error', (error) => { processError = error })
+    const exited = new Promise<number | null>((resolve) => child.once('close', resolve))
+    let stderr = ''
+    createInterface({ input: child.stderr! }).on('line', (line) => {
+      if (line.startsWith('out_time_us=')) {
+        const microseconds = Number(line.slice('out_time_us='.length))
+        if (Number.isFinite(microseconds)) this.encodedMs = Math.max(this.encodedMs, microseconds / 1000)
+      } else if (!/^\w+=/.test(line)) {
+        stderr = `${stderr}\n${line}`.slice(-2000)
+      }
+    })
+    try {
+      const packetFrames = fragmentedEncoder(this.profile)?.packetFrames
+        ?? (this.profile === 'copy_mp4' && codecFamily(this.file) === 'aac' ? 'source' : undefined)
+      const pipe = child.stdout as AsyncIterable<Buffer>
+      const output = packetFrames ? rewritePacketDurations(pipe, packetFrames) : pipe
+      const packetStart = remuxSeek ? firstPacketFrame(child.stdio[3] as Readable) : undefined
+      for await (const chunk of output) {
+        signal.throwIfAborted()
+        if (packetStart && this.written === 0) {
+          this.startFrame = await packetStart
+          if (this.startFrame === undefined) throw new Error('FFmpeg did not report a remux start frame')
+        }
+        await handle.write(chunk)
+        this.written += chunk.length
+        this.ready.resolve()
+        this.notify()
+      }
+      const code = await exited
+      signal.throwIfAborted()
+      if (processError) throw processError
+      if (code !== 0) throw new Error(`ffmpeg exited with ${code ?? 'a signal'}: ${stderr.trim()}`)
+    } finally {
+      // Wait for process exit before handing the slot to another encoder.
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exited
+      this.child = undefined
     }
   }
 }
@@ -550,15 +566,19 @@ async function serveCached(file: MediaFile, profile: TranscodeProfile, request: 
   return response
 }
 
+async function sourceExists(absolutePath: string): Promise<boolean> {
+  return stat(absolutePath).then(() => true, (error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
+    throw error
+  })
+}
+
 /**
  * The file with the path its source is at now (it may be in the middle of a move). Fails
  * with 404, and marks the file missing, when the source is gone from disk.
  */
 function requireSource(file: MediaFile): Promise<MediaFile> {
-  return withLibraryFile(file, async (absolutePath, at) => (await stat(absolutePath).then(() => true, (error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error
-    return false
-  })) ? at : null)
+  return withLibraryFile(file, async (absolutePath, at) => await sourceExists(absolutePath) ? at : null)
 }
 
 function gcd(a: number, b: number): number {

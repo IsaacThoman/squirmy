@@ -44,7 +44,7 @@ The first time it starts, the speaker finds the server (the one in `SQUIRMY_SERV
 Approve it from any device signed in to Squirmy:
 
 - **Web:** **Settings → Security → Add a speaker**, then enter the code. Or open the link, or scan the QR code with a phone.
-- **iOS:** **Account → Sign in a Device…**, then enter the code.
+- **Phone:** **Account → Sign in a Device…** on iOS or **Account → Sign in a device…** on Android, then enter the code.
 
 Check that the code matches before you approve: approving signs the speaker in to your account. It appears in **Settings → Security → Where you're signed in** as a Squirmy speaker, where you can sign it out. A code lasts ten minutes; the speaker shows a new one when it expires. Pairing works as [Apple TV pairing](./authentication.md#apple-tv-pairing) does, with the same limits.
 
@@ -52,12 +52,12 @@ A speaker that is signed out (from that list, or because the account's password 
 
 ## Settings
 
-Everything is set with environment variables. None is required.
+The speaker reads these environment variables at startup. The supplied Compose file passes through the server address, speaker name, device and mixer. To use another variable in Docker, add it under the speaker service’s `environment:`.
 
 | Variable | Default | What it does |
 |---|---|---|
 | `SQUIRMY_SERVER` | the paired server, else found on the LAN | The server's address, such as `http://music.local:4747` or `https://music.example.com`. |
-| `SQUIRMY_SPEAKER_NAME` | `Speaker (<hostname>)` | The name in device lists. |
+| `SQUIRMY_SPEAKER_NAME` | `Speaker (<hostname>)` (Compose: `Living room`) | The name in device lists. |
 | `SQUIRMY_SPEAKER_OUTPUT` | `alsa` | `alsa` plays through `aplay`, `pulse` through `pacat` (PulseAudio, or PipeWire with `pipewire-pulse`), `null` discards the sound, for trying it out. |
 | `SQUIRMY_SPEAKER_DEVICE` | the system default | The ALSA device (`hw:CARD=DAC,DEV=0`, `plughw:1,0`) or the PulseAudio sink name. |
 | `SQUIRMY_SPEAKER_RATE` | `source` | `source` plays each song at its own sample rate. A number, such as `48000`, resamples everything to it. |
@@ -70,6 +70,8 @@ Everything is set with environment variables. None is required.
 | `SQUIRMY_SPEAKER_STATUS_PORT` | `4790` | The status page's port. `0` turns the page and the mDNS advertisement off. |
 | `SQUIRMY_SPEAKER_MDNS` | `true` | Find servers, and advertise the speaker as `_squirmy-speaker._tcp`, on the LAN. |
 | `SQUIRMY_SPEAKER_STATE_DIR` | `~/.local/state/squirmy-speaker` | Where the device id and sign-in are kept (`/data` in Docker; systemd's `StateDirectory`). |
+| `SQUIRMY_DISCORD_RPC` | off | Show the song, artist, album and playback time in the local Discord desktop app while this speaker plays. The process needs access to Discord’s IPC socket. |
+| `SQUIRMY_DISCORD_CLIENT_ID` | unset | Discord application ID required for Rich Presence. Enable it with `SQUIRMY_DISCORD_RPC=true` or the speaker’s `--discord` option. |
 | `FFMPEG_PATH` | `ffmpeg` | The ffmpeg to decode with. |
 
 ## Picking the output device

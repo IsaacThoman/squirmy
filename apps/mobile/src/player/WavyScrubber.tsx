@@ -16,14 +16,13 @@ const AnimatedWavyBar = WavyBar && Animated.createAnimatedComponent(WavyBar);
  * thread, which moves the bar's handle (`held`) without waiting for JavaScript. React hears of a
  * drag as it starts and ends, and of the value once per `previewStep`, for the times beside it.
  */
-export function WavyScrubber({ clock, running, playing, label, valueText, accessibilityStep, onChange, onPreview, onScrubbing, previewStep = 1000 }: {
+export function WavyScrubber({ clock, running, playing, label, accessibilityStep, onChange, onPreview, onScrubbing, previewStep = 1000 }: {
   clock: Clock;
   /** False while nothing can see the bar (Now Playing closed): it holds still. */
   running: boolean;
   /** The song moves: the part played waves. */
   playing: boolean;
   label: string;
-  valueText: string;
   accessibilityStep: number;
   onChange: (positionMs: number) => void;
   onPreview?: (positionMs: number | null) => void;
@@ -119,12 +118,10 @@ export function WavyScrubber({ clock, running, playing, label, valueText, access
 
   const barProps = useAnimatedProps(() => ({ held: held.value, active: dragging.value }));
   const now = () => clockPosition(clock, Date.now());
-  const fraction = clock.durationMs > 0 ? Math.min(1, clockPosition(clock, clock.at) / clock.durationMs) : 0;
 
   return <GestureDetector gesture={gesture} touchAction="pan-y">
     <View style={styles.touch} onLayout={({ nativeEvent: { layout } }) => width.set(layout.width)}
       accessible accessibilityRole="adjustable" accessibilityLabel={label}
-      accessibilityValue={{ min: 0, max: 100, now: Math.round(fraction * 100), text: valueText }}
       accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
         if (actionName === 'increment') onChange(Math.min(clock.durationMs, now() + accessibilityStep));

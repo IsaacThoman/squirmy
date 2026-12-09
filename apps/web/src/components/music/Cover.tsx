@@ -1,7 +1,7 @@
 import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { Music2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { doubleSize, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
+import { useCallback, useEffect, useState } from 'react'
+import { doubleSize, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
 import { cn } from '@/lib/utils'
 import { useCrossfade } from './use-crossfade'
 
@@ -84,23 +84,27 @@ function CrossfadeImages({ artwork, size, url, alt }: { artwork: Artwork | null;
 }
 
 function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId: string; src: string; srcSet: string; alt: string; slow?: boolean; onShown?: () => void }) {
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>('loading')
-  if (status === 'failed') return <Fallback onShown={onShown} />
-  const shown = (image: HTMLImageElement) => {
-    rememberLoadedArt(artworkId, image.currentSrc)
+  // Non-crossfading covers whose rendition already loaded paint immediately, skipping a commit-time state flip.
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>(() => (!slow && !onShown && isArtUrlLoaded(artworkId, src) ? 'loaded' : 'loading'))
+  const shown = useCallback((image: HTMLImageElement) => {
+    rememberLoadedArt(artworkId, image.currentSrc || src)
     setStatus('loaded')
     onShown?.()
-  }
+  }, [artworkId, src, onShown])
+  const onRef = useCallback((image: HTMLImageElement | null) => {
+    if (status === 'loading' && image?.complete && image.naturalWidth) shown(image)
+  }, [status, shown])
+  if (status === 'failed') return <Fallback onShown={onShown} />
   return (
     <img
-      ref={image => { if (image?.complete && image.naturalWidth) shown(image) }}
+      ref={onRef}
       src={src}
       srcSet={srcSet}
       alt={alt}
       loading="lazy"
       decoding="async"
       draggable={false}
-      onLoad={event => shown(event.currentTarget)}
+      onLoad={event => { if (status === 'loading') shown(event.currentTarget) }}
       onError={() => setStatus('failed')}
       className={cn('absolute inset-0 size-full object-cover transition-opacity', slow ? 'duration-[360ms] ease-out' : 'duration-200', status === 'loaded' ? 'opacity-100' : 'opacity-0')}
     />

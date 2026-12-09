@@ -34,6 +34,7 @@ import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
 import { sessionsModule } from '../sessions/index.js'
 import { acquireAndWait, requestRecording } from './coverage.js'
+import * as delivery from './delivery.js'
 import { acquisitionModule } from './index.js'
 import { configureEviction, deleteCachedFile, evictCache } from './evict.js'
 import { configureAcquisition, finishJob, providerFailed, sweepJobs } from './jobs.js'
@@ -250,38 +251,35 @@ describe('acquisition end to end', () => {
     }
   })
 
-  /**
-   * Turns MusicBrainz on and answers its requests (with nothing found) only once the
-   * returned function is called, so identification of a delivery waits until then.
-   */
-  async function holdIdentification(): Promise<() => Promise<void>> {
+  /** Hold the import after it checks and places the delivery, before it can file it. */
+  function holdIdentification() {
     let open!: () => void
-    const gate = new Promise<void>((resolve) => {
-      open = resolve
-    })
-    const realFetch = globalThis.fetch
-    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const target = input instanceof Request ? input.url : String(input)
-      if (!new URL(target).hostname.endsWith('musicbrainz.org')) return realFetch(input, init)
+    let arrived!: () => void
+    const gate = new Promise<void>((resolve) => { open = resolve })
+    const placed = new Promise<void>((resolve) => { arrived = resolve })
+    const settle = delivery.settleDelivery
+    const spy = vi.spyOn(delivery, 'settleDelivery').mockImplementation(async (...args) => {
+      await settle(...args)
+      arrived()
       await gate
-      return Response.json({})
     })
-    await updateServerSettings({ musicBrainzEnabled: true })
-    return async () => {
-      open()
-      try {
-        await drainJobs()
-      } finally {
-        spy.mockRestore()
-        await updateServerSettings({ musicBrainzEnabled: false })
-      }
+    return {
+      placed,
+      async release() {
+        open()
+        try {
+          await drainJobs()
+        } finally {
+          spy.mockRestore()
+        }
+      },
     }
   }
 
   it('plays an on-demand track as soon as its file is usable, while identification is still running', async () => {
     const album = await createAlbum({ title: 'Slow To Identify', tracks: [{ title: 'Early Bird', durationMs: 4000 }] })
     const wanted = album.tracks[0]!.recordingId
-    const release = await holdIdentification()
+    const identification = holdIdentification()
     let elapsed: number
     try {
       // A user of their own: the fan's session still names the first test's device as active.
@@ -299,7 +297,7 @@ describe('acquisition end to end', () => {
       expect(identifying).toMatchObject({ status: 'processing', step: 'identifying' })
       expect((await summaryOf(wanted)).availability).toBe('server')
     } finally {
-      await release()
+      await identification.release()
     }
     await settle(wanted)
     expect((await jobsFor(wanted))[0]).toMatchObject({ status: 'completed', error: null })
@@ -312,7 +310,7 @@ describe('acquisition end to end', () => {
     const [other] = await db.insert(recordings).values({
       id: newId(), mbid: crypto.randomUUID(), title: 'Lookalike (Live)', artistCredit: album.artist.name, titleKey: 'lookalike live', matchKey: 'x|lookalike live',
     }).returning()
-    const release = await holdIdentification()
+    const identification = holdIdentification()
     let phone: Device
     try {
       phone = await device(await signIn({ canAcquire: true }))
@@ -321,6 +319,7 @@ describe('acquisition end to end', () => {
       await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'ready' }), 20_000)
       await eventually(() => expect(phone.engine.getStatus().state).toBe('playing'), 5000)
       const [job] = await jobsFor(wanted)
+      await identification.placed
       const delivered = () => db.select().from(mediaFiles).where(sql`starts_with(${mediaFiles.relPath}, ${`_Incoming/${job!.importId}/`})`)
       // A delivery of one file is placed on its album while it is identified. Relinking it
       // while that runs would be overwritten by the placement, so wait for it to be done.
@@ -330,7 +329,7 @@ describe('acquisition end to end', () => {
         .where(sql`starts_with(${mediaFiles.relPath}, ${`_Incoming/${job!.importId}/`})`).returning()
       expect(linked).toHaveLength(1)
     } finally {
-      await release()
+      await identification.release()
     }
     await settle(wanted)
     const [job] = await jobsFor(wanted)

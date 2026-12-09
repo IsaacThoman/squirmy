@@ -16,9 +16,9 @@ import { specialPurposeArtists } from '../metadata/musicbrainz.js'
 import { similarArtists } from '../radio/index.js'
 import { editionFreeTitle, labelFreeKey, prefixEnd, printedTitleKey, releaseKey } from '../search/keys.js'
 import { canonicalRelease, collectionCounts, collectionFile } from './availability.js'
-import { cleanTrackList } from './explicit.js'
-import { editionOf, shownVersion } from './versions.js'
-import { resolveOne } from './redirects.js'
+import { cleanTrackList, cleanTrackLists } from './explicit.js'
+import { editionOf, shownVersion, shownVersions } from './versions.js'
+import { resolveMerged, resolveOne } from './redirects.js'
 import { uuidArray } from './sql.js'
 import { alignedTrackSummaries, albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
@@ -205,6 +205,119 @@ export async function albumDetail(userId: string, id: string, options: DetailOpt
 /** Sync reads the same page without starting enrichment or acquisition. */
 export async function syncAlbumDetail(userId: string, id: string): Promise<AlbumDetail> {
   return albumPage(userId, id, { online: false, settled: true })
+}
+
+/**
+ * Batched `syncAlbumDetail` for sync snapshots and row fetches: resolves every live,
+ * non-redirected album in `ids` in a fixed number of queries instead of per-album loops.
+ */
+export async function syncAlbumDetails(userId: string, ids: readonly string[]): Promise<AlbumDetail[]> {
+  if (ids.length === 0) return []
+  const unique = [...new Set(ids)]
+  const resolved = await resolveMerged('albums', unique)
+  const liveIds = unique.filter((id) => resolved.get(id) === id)
+  if (liveIds.length === 0) return []
+
+  const shownByAlbum = await shownVersions(userId, liveIds)
+  const idArray = uuidArray(liveIds)
+  const editionArray = uuidArray(liveIds.map((id) => shownByAlbum.get(id)?.editionId ?? null))
+  const releaseIds = [...new Set(liveIds.flatMap((id) => {
+    const editionId = shownByAlbum.get(id)?.editionId
+    return editionId ? [editionId] : []
+  }))]
+
+  const [summaries, extras, canonicalTracks, { wantlistEnabled }] = await Promise.all([
+    albumSummaries(liveIds),
+    db.execute<{
+      id: string; releaseDate: string | null; genres: string[]; description: string | null; label: string | null
+      liked: boolean; wanted: boolean; library: 'collection' | 'saved' | null
+    }>(sql`
+      select a.id, coalesce(rl.release_date, a.release_date) as "releaseDate", a.genres, a.description, rl.label,
+        exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'album' and l.entity_id = a.id) as liked,
+        exists (select 1 from wants w where w.user_id = ${userId} and w.entity_type = 'album' and w.entity_id = a.id and w.fulfilled_at is null) as wanted,
+        case
+          when ${collectionCounts(userId)} and exists (select 1 from media_files f where f.album_id = a.id and ${collectionFile('f')}) then 'collection'
+          when exists (select 1 from likes li where li.user_id = ${userId} and li.entity_type = 'album' and li.entity_id = a.id) then 'saved'
+        end as library
+      from unnest(${idArray}, ${editionArray}) as req(id, edition_id)
+      join albums a on a.id = req.id
+      left join releases rl on rl.id = coalesce(req.edition_id, ${canonicalRelease('a')})
+      where a.id = any(${idArray})`),
+    releaseIds.length === 0
+      ? []
+      : db.execute<AlbumTrack & { releaseId: string }>(sql`
+          select rt.release_id as "releaseId", rt.recording_id as "recordingId", rt.disc, rt.position, rt.disc_title as "discTitle"
+          from release_tracks rt
+          where rt.release_id = any(${uuidArray(releaseIds)})
+          order by rt.release_id, rt.disc, rt.position, rt.recording_id`),
+    getServerSettings(),
+  ])
+
+  const summaryById = new Map(summaries.map((summary) => [summary.id, summary]))
+  const extraById = new Map(extras.map(({ id: albumId, ...details }) => [albumId, details]))
+  const tracksByRelease = new Map<string, AlbumTrack[]>()
+  for (const { releaseId, ...track } of canonicalTracks) {
+    const list = tracksByRelease.get(releaseId)
+    if (list) list.push(track)
+    else tracksByRelease.set(releaseId, [track])
+  }
+  const tracksByAlbum = new Map<string, AlbumTrack[]>()
+  for (const albumId of liveIds) {
+    const shown = shownByAlbum.get(albumId)
+    if (!shown) continue
+    const canonical = shown.editionId ? tracksByRelease.get(shown.editionId) ?? [] : []
+    const canonicalIds = new Set(canonical.map((track) => track.recordingId))
+    const maxDisc = canonical.reduce((max, track) => Math.max(max, track.disc), 1)
+    const seenExtra = new Set<string>()
+    const bonus: AlbumTrack[] = []
+    for (const recordingId of shown.editionRecordings) {
+      if (canonicalIds.has(recordingId) || seenExtra.has(recordingId)) continue
+      seenExtra.add(recordingId)
+      bonus.push({ recordingId, disc: maxDisc, position: null, discTitle: null })
+    }
+    tracksByAlbum.set(albumId, bonus.length ? [...canonical, ...bonus] : canonical)
+  }
+
+  const readyIds = liveIds.filter((id) => summaryById.has(id) && extraById.has(id) && shownByAlbum.has(id))
+  const refs: { id: string; albumId: string }[] = []
+  const ranges: { albumId: string; start: number; count: number }[] = []
+  for (const albumId of readyIds) {
+    const list = tracksByAlbum.get(albumId) ?? []
+    ranges.push({ albumId, start: refs.length, count: list.length })
+    for (const track of list) refs.push({ id: track.recordingId, albumId })
+  }
+  const allSummaries = await alignedTrackSummaries(userId, refs)
+  const cleaned = await cleanTrackLists(userId, ranges.map(({ albumId, start, count }) => ({
+    albumId,
+    tracks: allSummaries.slice(start, start + count),
+  })))
+
+  const detailById = new Map<string, AlbumDetail>()
+  for (const [albumIndex, { albumId }] of ranges.entries()) {
+    const summary = summaryById.get(albumId)!
+    const details = extraById.get(albumId)!
+    const shown = shownByAlbum.get(albumId)!
+    const tracks = tracksByAlbum.get(albumId) ?? []
+    const trackRows = cleaned[albumIndex]!
+    const discs: AlbumDisc[] = []
+    for (const [index, track] of tracks.entries()) {
+      const row = trackRows[index]
+      if (!row) continue
+      let disc = discs.at(-1)
+      if (disc?.disc !== track.disc) {
+        disc = { disc: track.disc, title: null, tracks: [] }
+        discs.push(disc)
+      }
+      disc.title ??= track.discTitle
+      disc.tracks.push({ ...row, disc: track.disc, position: track.position })
+    }
+    const durationMs = discs.reduce((total, disc) => total + disc.tracks.reduce((sum, track) => sum + track.durationMs, 0), 0)
+    detailById.set(albumId, {
+      ...summary, ...details, wanted: wantlistEnabled && details.wanted, durationMs, discs,
+      versions: [], moreBy: null, ownedVersions: shown.versions, versionId: shown.pickedId,
+    })
+  }
+  return ids.flatMap((id) => detailById.get(id) ?? [])
 }
 
 async function albumPage(userId: string, id: string, { online, settled }: { online: boolean; settled: boolean }): Promise<AlbumDetail> {

@@ -1,78 +1,23 @@
 import { CreateLibraryRootRequest, LoginRequest, SecondFactorCode, SetupRequest, SignupRequest, UpdateLibraryRootRequest, type DirectoryListing, type LibraryRoot, type NewAccounts } from '@squirmy/contracts'
-import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, RotateCw, ServerCrash, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, Trash2 } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { z } from 'zod'
 import { errorMessage, useFormSubmit, type FormErrors } from '@/api/errors'
 import { rootPathErrors } from '@/api/folders'
 import { ManagedConfirmation, ManagedSwitch } from '@/components/admin/ManagedSwitch'
-import { Logo } from '@/components/layout/Logo'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Badge, Skeleton, Spinner } from '@/components/ui/feedback'
 import { Field, FormError, Input } from '@/components/ui/input'
 import { formatRelative, plural } from '@/lib/format'
 import { cn } from '@/lib/utils'
+import { AuthFrame, SplashView, UnreachableView } from './AuthShell'
 import { FolderPicker } from './FolderPicker'
 
+export { AuthFrame, SplashView, UnreachableView }
+
 const quietLinkClass = 'rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring'
-
-type AuthFrameProps = {
-  title: string
-  description?: ReactNode
-  /** A strip across the top of the card: the wizard's steps. */
-  header?: ReactNode
-  /** Under the form, inside the card: the way to the other form. */
-  footer?: ReactNode
-  /** The server's version, shown under the card. */
-  version?: string
-  /** For steps with more than a couple of fields. */
-  wide?: boolean
-  children: ReactNode
-}
-
-/** The logo over a centered card, for every page shown before the app itself. */
-export function AuthFrame({ title, description, header, footer, version, wide, children }: AuthFrameProps) {
-  return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10">
-      <Logo className="mb-8" />
-      <main className={cn('w-full animate-slide-in overflow-hidden rounded-xl border bg-card shadow-xs', wide ? 'max-w-lg' : 'max-w-sm')}>
-        {header}
-        <div className="p-6">
-          <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-          {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
-          <div className="mt-6">{children}</div>
-          {footer && <p className="mt-6 text-center text-sm text-muted-foreground">{footer}</p>}
-        </div>
-      </main>
-      {version && <p className="mt-6 text-xs text-muted-foreground">Squirmy {version}</p>}
-    </div>
-  )
-}
-
-/** While the app asks the server who you are. */
-export function SplashView() {
-  return (
-    <div className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-background">
-      <Logo />
-      <Spinner label="Connecting" />
-    </div>
-  )
-}
-
-export function UnreachableView({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <AuthFrame title="Can’t reach the server" description={message}>
-      <div className="flex flex-col gap-4">
-        <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm text-muted-foreground">
-          <ServerCrash aria-hidden className="size-4 shrink-0" />
-          <span>Check that the server is running and that this device can reach it.</span>
-        </div>
-        <Button variant="primary" className="w-full" onClick={onRetry}><RotateCw />Try again</Button>
-      </div>
-    </AuthFrame>
-  )
-}
 
 type Credentials = { username: string; password: string }
 
@@ -326,13 +271,15 @@ type SetupLibraryProps = {
   listing: DirectoryListing | undefined
   listingError: string | undefined
   onBrowse: (path: string) => void
+  onPickNative?: () => Promise<void> | void
+  pickingNative?: boolean
   onAddFolder: (folder: CreateLibraryRootRequest) => Promise<unknown>
   onMakeManaged: (rootId: string, patch: UpdateLibraryRootRequest) => Promise<unknown>
   onContinue: () => void
 }
 
 /** Step two: the folders the server already scans, and another one picked by browsing the server. */
-export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
+export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingError, onBrowse, onPickNative, pickingNative, onAddFolder, onMakeManaged, onContinue }: SetupLibraryProps) {
   const [adding, setAdding] = useState(false)
   const [managing, setManaging] = useState<LibraryRoot | null>(null)
   const hasRoots = !!roots?.length
@@ -361,7 +308,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
             {roots.map(root => <SetupFolder key={root.id} root={root} alreadyAdded={root.id === alreadyAdded} onMakeManaged={() => setManaging(root)} />)}
           </ul>
           {adding
-            ? <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onAddFolder={onAddFolder} onCancel={() => setAdding(false)} onAdded={() => setAdding(false)} />
+            ? <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} onAddFolder={onAddFolder} onCancel={() => setAdding(false)} onAdded={() => setAdding(false)} />
             : (
               <div className="flex flex-col-reverse gap-2 sm:flex-row">
                 <Button variant="outline" onClick={() => setAdding(true)}><FolderPlus />Add another</Button>
@@ -370,7 +317,7 @@ export function SetupLibraryView({ roots, alreadyAdded, path, listing, listingEr
             )}
         </div>
       )}
-      {roots?.length === 0 && <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onAddFolder={onAddFolder} onCancel={onContinue} />}
+      {roots?.length === 0 && <AddFolderForm path={path} listing={listing} listingError={listingError} onBrowse={onBrowse} onPickNative={onPickNative} pickingNative={pickingNative} onAddFolder={onAddFolder} onCancel={onContinue} />}
       <Dialog open={!!managing} onOpenChange={open => { if (!open) setManaging(null) }}>
         {managing && <MakeManaged root={managing} onMakeManaged={onMakeManaged} onDone={() => setManaging(null)} />}
       </Dialog>
@@ -407,13 +354,13 @@ function MakeManaged({ root, onMakeManaged, onDone }: { root: LibraryRoot; onMak
   return <ManagedConfirmation name={root.name} errors={form.errors} pending={form.pending} onConfirm={() => void confirm()} />
 }
 
-type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError' | 'onBrowse' | 'onAddFolder'> & {
+type AddFolderProps = Pick<SetupLibraryProps, 'path' | 'listing' | 'listingError' | 'onBrowse' | 'onPickNative' | 'pickingNative' | 'onAddFolder'> & {
   /** "Skip for now" when the server has no folder yet, else back to the list. */
   onCancel: () => void
   onAdded?: () => void
 }
 
-function AddFolderForm({ path, listing, listingError, onBrowse, onAddFolder, onCancel, onAdded }: AddFolderProps) {
+function AddFolderForm({ path, listing, listingError, onBrowse, onPickNative, pickingNative, onAddFolder, onCancel, onAdded }: AddFolderProps) {
   const [name, setName] = useState('Music')
   const [managed, setManaged] = useState(false)
   const form = useFormSubmit(CreateLibraryRootRequest, onAddFolder, rootPathErrors)
@@ -428,7 +375,7 @@ function AddFolderForm({ path, listing, listingError, onBrowse, onAddFolder, onC
       </Field>
       <div className="flex flex-col gap-2">
         <span className="text-sm font-medium leading-none">Folder</span>
-        <FolderPicker path={path} listing={listing} error={listingError ?? form.errors.path} onBrowse={next => { form.reset(); onBrowse(next) }} />
+        <FolderPicker path={path} listing={listing} error={listingError ?? form.errors.path} onBrowse={next => { form.reset(); onBrowse(next) }} onPickNative={onPickNative} pickingNative={pickingNative} />
       </div>
       <ManagedSwitch checked={managed} onChange={setManaged} />
       <FormError message={form.errors.form} />

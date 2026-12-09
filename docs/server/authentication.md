@@ -2,16 +2,16 @@
 
 How people sign in to a Squirmy server, and what an admin can do when something goes wrong. For accounts, roles and approving new ones, see [Users and access](./users.md).
 
-| Way to sign in | Web app | iOS and Apple TV apps | Subsonic apps |
-|---|---|---|---|
-| Username and password | yes | yes | no |
-| Password and an authenticator code ([two-factor](#two-factor-authentication)) | yes | yes | no |
-| [Passkey](#passkeys) | yes | [associated iOS build](#ios-associated-domains) | no |
-| [Single sign-on](#single-sign-on-openid-connect) (OpenID Connect) | yes | iOS: yes; Apple TV: no | no |
-| [TV pairing](#apple-tv-pairing) | approve | iOS: approve, Apple TV: sign in | no |
-| [Speaker pairing](./speaker.md#pairing) | approve | iOS: approve | no |
-| [Apple Watch pairing](../use/watch.md#signing-in) | approve | iOS: approve | no |
-| [App password](./users.md#app-passwords) | no | no | yes |
+| Way to sign in | Web app | iOS and Android apps | Apple TV app | Subsonic apps |
+|---|---|---|---|---|
+| Username and password | yes | yes | yes | no |
+| Password and an authenticator code ([two-factor](#two-factor-authentication)) | yes | yes | yes | no |
+| [Passkey](#passkeys) | yes | [Associated iOS builds](#ios-associated-domains) only | no | no |
+| [Single sign-on](#single-sign-on-openid-connect) (OpenID Connect) | yes | yes | no | no |
+| [TV pairing](#apple-tv-pairing) | approve | approve | sign in | no |
+| [Speaker pairing](./speaker.md#pairing) | approve | approve | no | no |
+| [Apple Watch pairing](../use/watch.md#signing-in) | approve | approve | no | no |
+| [App password](./users.md#app-passwords) | no | no | no | yes |
 
 ## Sessions
 
@@ -25,13 +25,13 @@ An admin can do the same for anyone, from **Admin → Users → Manage → Sign-
 
 ## Apple TV pairing
 
-Connect the TV to a server. It shows a QR code and an eight-character code that expire in ten minutes. The QR uses `PUBLIC_URL` when configured, or the server address the TV used. Squirmy draws the QR locally. Approve from an existing Squirmy session in your phone’s browser or iOS app. Password, authenticator, passkey, and single sign-on sessions can approve a TV. API tokens and Subsonic app passwords cannot approve one.
+Connect the TV to a server. It shows a QR code and an eight-character code that expire in ten minutes. The QR uses `PUBLIC_URL` when configured, or the server address the TV used. Squirmy draws the QR locally. Approve from an existing Squirmy session in your browser or in the iOS or Android app under **Account → Sign in a device**. Password, authenticator, passkey, and single sign-on sessions can approve a TV. API tokens and Subsonic app passwords cannot approve one.
 
 Only approve a request you started. Check the code against the TV screen and review the TV name, IP address seen by the server, and the account to be signed in. Approval and redemption each work once. Ending the approving session before the TV redeems the code cancels the approval. The TV appears in **Settings → Security → Where you're signed in**, where you can sign it out independently.
 
 A [Squirmy speaker](./speaker.md) pairs the same way. It shows its code in its log and on its status page, and the web app also takes it in **Settings → Security → Add a speaker**. The approval page says it is a speaker, and the speaker is listed as a Squirmy speaker, signed in by pairing.
 
-The [Apple Watch app](../use/watch.md) pairs the same way too. Its iPhone approves the code by itself when Squirmy is signed in there; otherwise the watch shows the code and a QR code for **Account → Sign in a Device…** on any iPhone or the `/pair` page in a browser.
+The [Apple Watch app](../use/watch.md) pairs the same way too. Its iPhone approves the code by itself when Squirmy is signed in there; otherwise the watch shows the code and a QR code for **Account → Sign in a Device…** on an iPhone or Android phone, or the `/pair` page in a browser.
 
 ### LAN discovery
 
@@ -51,24 +51,26 @@ With two-factor authentication on, signing in with a password also asks for a si
 4. Enter the code the app shows, and choose **Turn on**.
 5. Save the ten **recovery codes**. Each one signs you in once in place of a code, if you lose your phone. They are shown only this once; **New recovery codes** (with your password and a current code) replaces the whole set.
 
-From then on, the web app, the iOS app and the Apple TV app ask for a code after the password. A code works once, and a code from just before or after the current one is accepted, for a phone clock that is a little off.
+From then on, the web, iOS, Android and Apple TV apps ask for a code after the password. A code works once, and a code from just before or after the current one is accepted, for a phone clock that is a little off.
 
 ### Turning it off
 
 **Settings → Security → Turn off** takes your password and a current code (or an unused recovery code), so neither someone who borrowed a signed-in browser nor someone who only knows your password can turn it off.
 
-If you lost both your phone and your recovery codes, ask an admin: **Admin → Users → Manage → Sign-ins and security… → Turn off** removes the second factor from that account. Admins cannot do this for their own account from there; another admin can. A server with a single admin who lost both should keep the recovery codes somewhere safe, because the only other way back is the database (delete the admin's row from the `totp_credentials` table).
+If you lost both your phone and your recovery codes, ask an admin: **Admin → Users → Manage → Sign-ins and security… → Turn off** removes the second factor from that account. Admins cannot do this for their own account from there; another admin can. A sole admin with a registered passkey or connected single sign-on account can still sign in that way. If password sign-in is the only option and all recovery codes are lost, an operator can remove the admin’s row from the `totp_credentials` table to restore access.
 
 ### What it covers
 
 The code is asked for when someone signs in with a password. It does not apply to:
 
-- **App passwords** for Subsonic apps. They are random passwords for one app each, made while signed in with your password; Subsonic's sign-in has no room for a second step. Revoke one under **Settings → App passwords** if a device is lost.
+- **App passwords** for Subsonic apps. They are random passwords for one app each, created in Settings after confirming your password or, for a passwordless account, signing in within the last ten minutes; Subsonic's sign-in has no room for a second step. Revoke one under **Settings → App passwords** if a device is lost.
 - **Sessions already open** when you turn it on. Use **Sign out everywhere else** if you want every device to sign in again with a code.
 
 ### Limits
 
-After a right password, the server waits 5 minutes for the code, and 5 wrong codes end that attempt: the password has to be entered again. Wrong codes are also counted per account, wherever they come from: after 10 in an hour, the account waits out the rest of the hour before another code is checked. Someone trying codes already has the password, so change it if this happens and you did not do it. Secrets are stored encrypted with the server secret, and recovery codes only as keyed hashes. Like the sign-in limits, the counters live in the server's memory and start again when it restarts.
+For API clients, `POST /api/v1/auth/login` returns `two_factor_required` with `error.details.challenge` when a second factor is needed. Send that challenge and the authenticator or recovery code as `{"challenge":"…","code":"…"}` to `POST /api/v1/auth/login/two-factor` to receive the session token.
+
+After a right password, the server waits 5 minutes for the code, and 5 wrong codes end that attempt: the password has to be entered again. Wrong codes are also counted per account, wherever they come from: after 10 in an hour, the account waits out the rest of the hour before another code is checked. Someone trying codes already has the password, so change it if this happens and you did not do it. Secrets are stored encrypted with the server secret, and recovery codes only as keyed hashes. The per-account rate limit is held in memory. Each challenge and its attempt count are stored in the database.
 
 ## Passkeys
 
@@ -83,7 +85,7 @@ The relying party ID is `PUBLIC_URL`'s host name. **Changing the host name** mak
 ### Adding and using one
 
 1. Open **Settings → Security** and choose **Add passkey**.
-2. Enter your password (a passkey outlives the session it is added from, as an app password does), and name it; the name defaults to the browser's.
+2. Name the passkey and confirm with your account password. If your account has no password, sign in again if your session is more than ten minutes old. The name defaults to the browser’s.
 3. Follow the browser's prompt.
 
 On the sign-in page, **Sign in with a passkey** lets the browser offer the passkeys it has for the server; no username is needed. A passkey sign-in skips the authenticator code: the device already checked who you are (user verification is required). **Rename** and **Remove** are next to each passkey; an account can hold 20.
@@ -138,9 +140,9 @@ Signing in with the provider skips Squirmy's two-factor step: the provider decid
 
 In **Settings → Security**, **Connect** (with your password) sends you to the provider and back; you can then sign in either way. **Disconnect** removes the link; an account without a password cannot remove its only way in. One provider account can be connected to one Squirmy account.
 
-### The iOS app
+### The iOS and Android apps
 
-The iOS app's sign-in shows **Sign In with …** and opens the provider in the system's sign-in sheet, which returns to the app with a one-time code (valid for two minutes, used once) that the app trades for a session. Only the app's own `squirmy://` address is accepted as a return address. To sign in on Apple TV with that account, use [TV pairing](#apple-tv-pairing) from an iOS or web session that signed in through the provider.
+The iOS and Android apps show **Sign In with …** and open the provider in a system browser, which returns to the app with a one-time code (valid for two minutes, used once) that the app trades for a session. The return address is `squirmy://auth/sso` (or `squirmy-dev://auth/sso` for a development build). To sign in on Apple TV with that account, use [TV pairing](#apple-tv-pairing) from a phone or browser signed in through the provider.
 
 ### Turning password sign-in off
 

@@ -17,6 +17,7 @@ describe('audio engine Android config plugin', () => {
     const application: {
       $: Record<string, string>;
       service: { $: Record<string, string>; 'intent-filter'?: { action: { $: Record<string, string> }[] }[] }[];
+      receiver?: { $: Record<string, string>; 'intent-filter': { action: { $: Record<string, string> }[] }[] }[];
       'meta-data'?: { $: Record<string, string> }[];
     } = { $: { 'android:name': '.MainApplication' }, service: [{ $: { 'android:name': '.ExistingService' } }] };
     const modResults = { manifest: { 'uses-permission': permissions, application: [application] } };
@@ -44,6 +45,10 @@ describe('audio engine Android config plugin', () => {
       'androidx.media3.session.MediaLibraryService', 'androidx.media3.session.MediaSessionService',
       'android.media.browse.MediaBrowserService',
     ]);
+    expect(application.receiver).toEqual([{
+      $: { 'android:name': 'androidx.media3.session.MediaButtonReceiver', 'android:exported': 'true' },
+      'intent-filter': [{ action: [{ $: { 'android:name': 'android.intent.action.MEDIA_BUTTON' } }] }],
+    }]);
     expect(application['meta-data']).toEqual([{
       $: { 'android:name': 'com.google.android.gms.car.application', 'android:resource': '@xml/squirmy_automotive_app_desc' },
     }]);

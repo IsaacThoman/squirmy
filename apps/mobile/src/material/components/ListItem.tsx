@@ -35,6 +35,8 @@ export type ListItemProps = {
   supportingColor?: string;
   accessibilityLabel?: string;
   accessibilityHint?: string;
+  /** Run when TalkBack moves to the row, leaving the native focus action intact. */
+  onAccessibilityFocus?: () => void;
   style?: StyleProp<ViewStyle>;
   /** Set by `ListGroup`. */
   segment?: Segment;
@@ -49,7 +51,7 @@ export type ListItemProps = {
  */
 export const ListItem = memo(function ListItem({
   headline, headlineLines = 1, supporting, overline, leading, trailing, onPress, onLongPress, supportingLines = 1, selected = false,
-  disabled = false, headlineColor, supportingColor, accessibilityLabel, accessibilityHint, style, segment, testID,
+  disabled = false, headlineColor, supportingColor, accessibilityLabel, accessibilityHint, onAccessibilityFocus, style, segment, testID,
 }: ListItemProps) {
   const colors = useM3Colors();
   // Wrapping freely (0), it starts at two lines' height and grows with its text.
@@ -89,6 +91,10 @@ export const ListItem = memo(function ListItem({
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
         accessibilityHint={accessibilityHint}
+        accessibilityActions={onAccessibilityFocus ? [{ name: 'accessibilityFocus' }] : undefined}
+        onAccessibilityAction={onAccessibilityFocus && (event => {
+          if (event.nativeEvent.actionName === 'accessibilityFocus') onAccessibilityFocus();
+        })}
         accessibilityState={{ selected, disabled }}
         style={rowStyle}>
         {body}

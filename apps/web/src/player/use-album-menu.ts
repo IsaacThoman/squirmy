@@ -17,7 +17,7 @@ import { usePlayCollections } from './use-play-collections'
  * songs loads the album first (from the cache when the card was hovered); whether it is saved
  * is read from the album once the menu opens.
  */
-export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
+export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void, initialOpen = false) {
   const api = useApi()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -25,7 +25,7 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void) {
   const viewer = useViewer()
   const controls = usePlayerControls()
   const { playAlbum } = usePlayCollections()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(initialOpen)
   const detail = useQuery({ ...albumQuery(api, album.id), enabled: open }).data
   const dimmed = albumPresentation(album, viewer) === 'dimmed'
 

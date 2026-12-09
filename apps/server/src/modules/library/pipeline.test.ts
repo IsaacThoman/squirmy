@@ -265,6 +265,7 @@ describe('library pipeline', () => {
     const after = (await fileAt(relPath))!
     expect(after.id).toBe(before.id)
     expect(after.recordingId).toBe(before.recordingId)
+    expect(after).toMatchObject({ probeStage: 2, probeError: null, audioHash: expect.any(String) })
     expect(after.audioHash).not.toBe(before.audioHash)
     expect(after).toMatchObject({
       loudnessLufs: null, truePeakDb: null, decodedFrames: null, decodedRate: null, primingFrames: null, paddingFrames: null,

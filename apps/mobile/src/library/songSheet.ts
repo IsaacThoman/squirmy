@@ -1,5 +1,10 @@
 import type { TrackAction, TrackActionId } from './trackActionList';
 
+/** A Now Playing sheet belongs to the specific queue entry that opened it, including repeats. */
+export function leftSheetEntry(opened: string | undefined, current: string | undefined): boolean {
+  return opened !== undefined && opened !== current;
+}
+
 /** One button of the quick row: an action the song can do here. */
 export type SongQuickSlot = { id: TrackActionId; title: string; icon: string; action: TrackAction };
 
@@ -133,8 +138,8 @@ export const detentPeek = 24;
  */
 export function halfDetent({ screen, above, rowEnds, bottomInset }: {
   screen: number; above: number; rowEnds: readonly number[]; bottomInset: number;
-}): { partialHeight: number; bottomFade: number } | null {
+}): { partialHeight: number; bottomFade: number; lastRowEnd: number } | null {
   const bottomFade = bottomInset + detentPeek;
   const end = [...rowEnds].sort((a, b) => a - b).find(rowEnd => above + rowEnd + bottomFade >= screen / 2);
-  return end === undefined ? null : { partialHeight: above + end + bottomFade, bottomFade };
+  return end === undefined ? null : { partialHeight: above + end + bottomFade, bottomFade, lastRowEnd: end };
 }

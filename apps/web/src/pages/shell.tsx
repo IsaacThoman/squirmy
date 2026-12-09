@@ -15,9 +15,9 @@ import { useApi } from '@/api/services'
 import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
-import { ImportPlaylistDialog, NewPlaylistFolderDialog } from '@/components/layout/PlaylistTools'
 import { AppShell, type SearchDialogState, type SettingsDialogState } from '@/components/layout/AppShell'
 import { ErrorBoundary, ErrorMessage } from '@/components/layout/ErrorBoundary'
+import { LazyDialog } from '@/components/layout/LazyDialog'
 import { usePaletteCommands } from '@/components/layout/palette-commands'
 import { SearchDialog, type SearchChoice, type SearchDestination } from '@/components/layout/SearchDialog'
 import { isSettingsSection, useSettingsDialog } from '@/components/settings/settings-dialog'
@@ -31,9 +31,11 @@ import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
 
-// Settings are a separate download; most visits never open them, so it waits until the page is idle.
+// Settings and playlist tools are separate downloads; settings waits until the page is idle.
 const loadSettings = () => import('@/pages/settings')
 const SettingsDialogHost = lazy(() => loadSettings().then(module => ({ default: module.SettingsDialogHost })))
+const NewPlaylistFolderDialog = lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module.NewPlaylistFolderDialog })))
+const ImportPlaylistDialog = lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module.ImportPlaylistDialog })))
 
 const likedLabel = (count: number, more: boolean) => (more ? `${count.toLocaleString()}+` : plural(count, 'song'))
 const noPlaylists: PlaylistSummary[] = []
@@ -57,6 +59,11 @@ export function ShellPage() {
     void playLoaded(liked, 5000, tracks => controls.playTracks(tracks, 0, { type: 'liked', id: null, title: 'Liked Songs' }, { collection: true }))
   })
   const onLogout = useEventCallback(logout)
+  const openFolderDialog = useEventCallback(() => setPlaylistDialog('folder'))
+  const openImportDialog = useEventCallback(() => setPlaylistDialog('import'))
+  const folderProps = useMemo(() => (
+    folders ? { items: folders, onMove: moveFolder, onCreate: openFolderDialog, onImport: openImportDialog } : undefined
+  ), [folders, moveFolder, openFolderDialog, openImportDialog])
 
   useEffect(() => {
     // The first ⌘, then opens at once; without it a slow connection shows nothing until the download ends.
@@ -76,15 +83,19 @@ export function ShellPage() {
       user={user}
       onLogout={onLogout}
       playlists={playlists}
-      folders={folders && { items: folders, onMove: moveFolder, onCreate: () => setPlaylistDialog('folder'), onImport: () => setPlaylistDialog('import') }}
+      folders={folderProps}
       likedCount={liked.data ? likedLabel(itemsOf(liked.data).length, liked.hasNextPage) : ''}
       onPlayPlaylist={onPlayPlaylist}
       onPlayLiked={onPlayLiked}
       renderSearch={renderSearch}
       renderSettings={renderSettings}
     />
-    {playlistDialog === 'folder' && <NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} />}
-    {playlistDialog === 'import' && <ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} />}
+    <LazyDialog open={playlistDialog === 'folder'} onClose={() => setPlaylistDialog(null)} title="New playlist folder">
+      {playlistDialog === 'folder' && <NewPlaylistFolderDialog onClose={() => setPlaylistDialog(null)} />}
+    </LazyDialog>
+    <LazyDialog open={playlistDialog === 'import'} onClose={() => setPlaylistDialog(null)} title="Import playlist">
+      {playlistDialog === 'import' && <ImportPlaylistDialog onClose={() => setPlaylistDialog(null)} />}
+    </LazyDialog>
     </>
   )
 }

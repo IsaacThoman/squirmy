@@ -84,6 +84,12 @@ export default defineConfig({
             // zod-config.ts goes with the schemas: in a chunk of its own, the app's, it would run after them.
             { name: 'schemas', test: /node_modules[\\/]zod[\\/]|packages[\\/]contracts[\\/]|src[\\/]zod-config\.ts$/ },
             { name: 'ui', test: /node_modules[\\/](radix-ui|@radix-ui|@floating-ui|@tanstack|lucide-react|socket\.io-client|engine\.io-client|socket\.io-parser)[\\/]/ },
+            // Group eager shared app primitives so route/dialog splits do not fragment into dozens of tiny chunks.
+            {
+              name: 'app',
+              includeDependenciesRecursively: false,
+              test: /packages[\\/]client-core[\\/]|apps[\\/]web[\\/]src[\\/](api[\\/](errors|queries|query-client|services|prefetch|persist|playlist-folders)|auth[\\/](session|actions)|components[\\/]ui[\\/]|components[\\/]auth[\\/]AuthShell|components[\\/]layout[\\/](Logo|Page|FolderTarget)|components[\\/]music[\\/](Cover|CollectionArt)|components[\\/]player[\\/](ListenTogether|pop-out)|lib[\\/](?!(sso|passkeys|mix-recipe|file-download)\.)|player[\\/](player-context|library-context|on-demand-context|engine[\\/]engine-context)|realtime[\\/]realtime-context)/,
+            },
           ],
         },
       },

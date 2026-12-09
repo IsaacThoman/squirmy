@@ -131,6 +131,51 @@ export async function getPlaylist(userId: string, id: string): Promise<PlaylistD
   }
 }
 
+/** Batched `getPlaylist` for sync: hydrates every visible playlist in `ids` in one pass. */
+export async function getPlaylists(userId: string, ids: readonly string[]): Promise<Map<string, PlaylistDetail>> {
+  const unique = [...new Set(ids)]
+  const result = new Map<string, PlaylistDetail>()
+  if (unique.length === 0) return result
+  const idArray = uuidArray(unique)
+  const [visible, summaries, items] = await Promise.all([
+    db.execute<{ id: string; collaborative: boolean }>(sql`
+      select p.id, exists (select 1 from playlist_collaborators c where c.playlist_id = p.id) as collaborative
+      from playlists p where p.id = any(${idArray}) and ${playlistVisibleTo(userId)}`),
+    playlistSummaries(unique, userId),
+    db.execute<{ playlistId: string; id: string; recordingId: string; albumId: string | null; addedAt: string; addedByName: string | null }>(sql`
+      select i.playlist_id as "playlistId", i.id, i.recording_id as "recordingId", i.album_id as "albumId",
+        ${isoTime('i.added_at')} as "addedAt", coalesce(u.display_name, u.username) as "addedByName"
+      from playlist_items i
+      join playlists p on p.id = i.playlist_id
+      left join users u on u.id = i.added_by
+      where i.playlist_id = any(${idArray}) and ${playlistVisibleTo(userId)}
+      order by i.playlist_id, i.position, i.id`),
+  ])
+  if (visible.length === 0) return result
+  const summaryById = new Map(summaries.map((summary) => [summary.id, summary]))
+  const collaborativeById = new Map(visible.map((row) => [row.id, row.collaborative]))
+  const tracks = await alignedTrackSummaries(userId, items.map((item) => ({ id: item.recordingId, albumId: item.albumId })))
+  const itemsByPlaylist = new Map<string, PlaylistDetail['items']>()
+  for (const [index, item] of items.entries()) {
+    const track = tracks[index]
+    if (!track) continue
+    const list = itemsByPlaylist.get(item.playlistId)
+    const entry = { itemId: item.id, addedAt: item.addedAt, addedByName: item.addedByName, track }
+    if (list) list.push(entry)
+    else itemsByPlaylist.set(item.playlistId, [entry])
+  }
+  for (const { id } of visible) {
+    const summary = summaryById.get(id)
+    if (!summary) continue
+    result.set(id, {
+      ...summary,
+      collaborative: collaborativeById.get(id) ?? false,
+      items: itemsByPlaylist.get(id) ?? [],
+    })
+  }
+  return result
+}
+
 /**
  * Locks a playlist for a change by `userId`. A playlist the user cannot see is 404; a
  * visible one they do not own is 403.

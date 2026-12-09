@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, playlistSummaries, searchFixtures } from '@/fixtures/catalog'
+import { album, albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, playlistSummaries, searchFixtures, summary } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -50,6 +50,19 @@ const search = () => screen.getByRole('searchbox', { name: 'Find in your library
 const ownPlaylists = { items: playlistSummaries.map(playlist => ({ ...playlist, ownerId: currentUser.id })), nextCursor: null }
 
 describe('Library', () => {
+  it('updates an unavailable album’s bookmark in the grid', async () => {
+    const unavailable = summary(album('live-glasshouse'))
+    const fake = fakeServices()
+    fake.api.catalog.albums.mockResolvedValue({ items: [unavailable], nextCursor: null })
+    fake.api.userdata.wants.mockResolvedValue({ items: [], nextCursor: null })
+    await renderLibrary('/library?filter=albums', fake)
+
+    const bookmark = await main().findByRole('button', { name: `Add ${unavailable.title} to Wantlist` })
+    await userEvent.click(bookmark)
+    expect(await main().findByRole('button', { name: `Remove ${unavailable.title} from Wantlist` })).toBe(bookmark)
+    expect(bookmark).toHaveAttribute('aria-pressed', 'true')
+  })
+
   it('has one set of filter chips and no genre menu', async () => {
     await renderLibrary('/library?filter=all')
     await main().findByRole('list', { name: 'Library' })

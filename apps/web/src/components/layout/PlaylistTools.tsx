@@ -2,7 +2,7 @@ import { useMovePlaylistToFolder, usePlaylistFolders } from '@/api/playlist-fold
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { API_PREFIX, PlaylistFolderRequest, queryKeys, type PlaylistCollaboratorRole, type PlaylistDetail, type PlaylistFolder, type PlaylistImportResult } from '@squirmy/contracts'
 import { Folder, Trash2 } from 'lucide-react'
-import { useState, type ComponentProps } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { errorMessage, useFormSubmit } from '@/api/errors'
 import { useApi } from '@/api/services'
@@ -12,47 +12,10 @@ import { IconButton } from '@/components/ui/icon-button'
 import { Field, FormError, Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { draggedMusic } from '@/lib/drag'
 import { plural } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { FolderTarget } from './FolderTarget'
 
-type FolderTargetProps = ComponentProps<'button'> & {
-  folderId: string | null
-  canMove: (id: string) => boolean
-  onMove: (id: string, folderId: string | null) => Promise<unknown>
-}
-
-/** The same drop target works with playlist cards and with the sidebar's links. */
-export function FolderTarget({ folderId, canMove, onMove, className, children, ...button }: FolderTargetProps) {
-  const [over, setOver] = useState(false)
-  const [failure, setFailure] = useState<string>()
-  const candidate = (event: Parameters<NonNullable<ComponentProps<'button'>['onDrop']>>[0]) => {
-    const drag = draggedMusic(event)
-    return drag?.kind === 'collection' && drag.collection.kind === 'playlist' && canMove(drag.collection.id) ? drag.collection.id : null
-  }
-  return <div className="min-w-0">
-    <button type="button" {...button} className={cn(className, over && 'bg-accent ring-2 ring-primary')}
-      onDragOver={event => {
-        if (!candidate(event)) return
-        event.preventDefault()
-        // Playlist drags also work as copies onto the queue and other playlists.
-        event.dataTransfer.dropEffect = 'copy'
-        setOver(true)
-      }}
-      onDragLeave={event => {
-        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setOver(false)
-      }}
-      onDrop={event => {
-        setOver(false)
-        const id = candidate(event)
-        if (!id) return
-        event.preventDefault()
-        setFailure(undefined)
-        void onMove(id, folderId).catch(error => setFailure(errorMessage(error)))
-      }}>{children}</button>
-    <FormError message={failure} />
-  </div>
-}
+export { FolderTarget }
 
 export function NewPlaylistFolderDialog({ onClose }: { onClose: () => void }) {
   const api = useApi()

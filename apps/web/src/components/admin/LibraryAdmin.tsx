@@ -32,6 +32,8 @@ export type FolderBrowser = {
   listing: DirectoryListing | undefined
   error: string | undefined
   onBrowse: (path: string) => void
+  onPickNative?: () => Promise<void> | void
+  pickingNative?: boolean
 }
 
 type LibraryAdminProps = {
@@ -328,7 +330,14 @@ function AddRootDialog({ open, onOpenChange, folders, onAdd }: { open: boolean; 
           </Field>
           <div className="flex flex-col gap-2">
             <span className="text-sm font-medium leading-none">Folder</span>
-            <FolderPicker path={folders.path} listing={folders.listing} error={folders.error ?? form.errors.path} onBrowse={path => { form.reset(); folders.onBrowse(path) }} />
+            <FolderPicker
+              path={folders.path}
+              listing={folders.listing}
+              error={folders.error ?? form.errors.path}
+              onBrowse={path => { form.reset(); folders.onBrowse(path) }}
+              onPickNative={folders.onPickNative}
+              pickingNative={folders.pickingNative}
+            />
           </div>
           <OptionGroup>
             <ManagedSwitchRow checked={value.managed} onChange={managed => setValue({ ...value, managed })} />

@@ -144,7 +144,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
   const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
   const { quick, rest } = splitQuick(actions);
-  return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
+  return <BottomSheet title={title} sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.sheetHeader}>
       {item && <CollectionCover item={item} size={56} radius={item.round ? 28 : 12} />}
       <View style={styles.flex}>
@@ -179,7 +179,7 @@ function ChoiceSheet({ title, groups, onClose }: {
   const { height } = useWindowDimensions();
   const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
-  return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
+  return <BottomSheet title="Audio format" sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.sheetTitle}>
       <Icon name="square.stack" size={24} color={colors.onSurfaceVariant} />
       <Text variant="titleMediumEmphasized" accessibilityRole="header" style={styles.flex} numberOfLines={2}>Audio format</Text>

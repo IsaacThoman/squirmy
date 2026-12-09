@@ -1,11 +1,10 @@
 import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
 import { albumFormat, albumNeedsPreparing, songCountLabel } from '@squirmy/client-core'
 import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { TRACK_LIST_FOLLOW_MS } from '@/api/queries'
 import { useCurrentUser } from '@/auth/session'
-import { TagEditor } from '@/components/admin/TagEditor'
 import { FixMatch } from '@/components/admin/FixMatch'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
@@ -29,6 +28,8 @@ import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
+
+const TagEditor = lazy(() => import('@/components/admin/TagEditor').then(module => ({ default: module.TagEditor })))
 
 /**
  * How long a track list may stay "loading" before the page stops waiting on screen: as long as
@@ -187,7 +188,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
           </div>
         )}
       </div>
-      {editingTags && <TagEditor key={album.id} albumId={album.id} onClose={() => setEditingTags(false)} />}
+      {editingTags && <Suspense fallback={null}><TagEditor key={album.id} albumId={album.id} onClose={() => setEditingTags(false)} /></Suspense>}
       {fixing && (
         <FixMatch
           albumId={album.id}
