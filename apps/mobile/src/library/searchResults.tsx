@@ -1,4 +1,4 @@
-import type { SearchItem } from '@squirmy/client-core';
+import type { SearchFilter, SearchItem } from '@squirmy/client-core';
 import type { Href } from 'expo-router';
 import type { ReactElement } from 'react';
 import type { SharedValue } from 'react-native-reanimated';
@@ -39,6 +39,10 @@ export type SearchListProps = {
   onOpen: (href: Href) => void;
   /** Android: where the list is scrolled, for the header over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
+  /** iOS: everything found, shown as a Top Result and a section of each kind (`resultGroups`). */
+  grouped?: boolean;
+  /** iOS: a kind's See All, which searches only that kind. */
+  onSeeAll?: (filter: SearchFilter) => void;
 };
 
 /** The soft edge where Search results meet the field pinned above them. */
@@ -56,11 +60,11 @@ export function resultCollection(item: CollectionResult, link: SearchListProps['
 }
 
 /** Recently viewed, over what was opened or played from Search lately, with Clear all. */
-export function RecentHeading({ stacked, onClear }: { stacked: boolean; onClear: () => void }) {
+export function RecentHeading({ stacked, titleCase, onClear }: { stacked: boolean; titleCase?: boolean; onClear: () => void }) {
   const styles = useStyles();
   return <View style={[styles.recentHeading, stacked && styles.recentHeadingStacked]}>
-    <Text accessibilityRole="header" style={[styles.recentTitle, !stacked && styles.flex]}>Recently viewed</Text>
-    <BrowseButton label="Clear all recently viewed" title="Clear all" onPress={() => { tapFeedback(); onClear(); }} />
+    <Text accessibilityRole="header" style={[styles.recentTitle, titleCase && styles.sectionTitle, !stacked && styles.flex]}>{titleCase ? 'Recently Viewed' : 'Recently viewed'}</Text>
+    <BrowseButton label="Clear all recently viewed" title={titleCase ? 'Clear' : 'Clear all'} onPress={() => { tapFeedback(); onClear(); }} />
   </View>;
 }
 
@@ -69,4 +73,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   recentHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 44, marginTop: 6 },
   recentHeadingStacked: { flexDirection: 'column', alignItems: 'flex-start' },
   recentTitle: { color: colors.text, fontSize: 20, fontWeight: '700', letterSpacing: -0.4 },
+  // iOS: Title 2, as the native list's section titles (`BrowseMetrics.sectionFont`).
+  sectionTitle: { fontSize: 22, letterSpacing: 0 },
 }));

@@ -37,7 +37,18 @@ export type LibraryListProps = {
   onOpen: (href: Href) => void;
   /** Android: where the list is scrolled, for the top app bar over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
+  /**
+   * iOS: `items` in sections, each under its title when it has one (Pinned, Made for You), in
+   * place of one run of them; and `controls` (the sort and view), drawn before the section
+   * `controlsBefore` names, so they sit over the collections they sort.
+   */
+  groups?: readonly LibraryGroup[];
+  controls?: ReactElement;
+  controlsBefore?: string;
 };
+
+/** iOS: a section of the Library's collections, under its title when it has one. */
+export type LibraryGroup = { id: string; title?: string; items: readonly Collection[] };
 
 /** Rows drawn per batch, and screens' worth kept around the visible part. */
 const libraryBatch = 12;
