@@ -2,6 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 're
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
 import { coverArt, collectionTile, gridSection, joinSections, rowsSection, titleSection } from '../native/browseList';
@@ -40,6 +41,7 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
   const listId = useListId('library');
   const theme = useListTheme();
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const markOf = useCollectionMarks();
   const width = useContentWidth();
@@ -53,8 +55,8 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
   // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
   const collections = useMemo(() => groups.map(group => {
     const section = mode === 'grid'
-      ? gridSection(`grid:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item) })), { columns, size: tileSize, inset: gutter })
-      : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) })), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+      ? gridSection(`grid:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId })), { columns, size: tileSize, inset: gutter })
+      : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId })), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
     return { group, section };
   }), [columns, groups, markOf, mode, source, tileSize, width]);
   const songRows = rows.ids.get(ids.songs);

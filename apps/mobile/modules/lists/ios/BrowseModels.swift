@@ -77,5 +77,8 @@ struct CoverArt: Decodable, Equatable {
   var icon: String?
   /** A symbol in a dark circle at the cover's corner: a station's. */
   var mark: String?
+  /** A made cover (a mix's, Top Songs'): this name in white on `tone`, over `covers` in a row. */
+  var name: String?
+  var tone: String?
 }
 #endif

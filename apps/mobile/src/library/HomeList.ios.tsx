@@ -4,6 +4,7 @@ import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
 import { useRealtime } from '../data/realtime';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
@@ -60,6 +61,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const listId = useListId('home');
   const theme = useListTheme();
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
   const { offline } = useRealtime();
@@ -97,7 +99,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         // It has no title: it leads the page, and its tiles say what they are.
         const recent = recentGrid(width, fontScale);
         const tiles = (rails.get(section.id) ?? []).slice(0, recent.limit).map(item =>
-          collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item) }));
+          collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item), viewerId }));
         parts.push(gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
         continue;
       }
@@ -125,7 +127,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       }
       const size = railSize(width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item =>
-        collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
+        collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item), viewerId }));
       parts.push(railSection(`rail:${section.id}`, tiles, size));
     }
     const built = joinSections(parts);
