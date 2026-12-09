@@ -1179,6 +1179,10 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
       record.requested.delete(next.current.trackId)
     }
     const change = commit(record, next)
+    // The issuing client holds its optimistic order until a fresh read can see this play.
+    const tellPlayed = change && (command.type === 'playTracks' || command.type === 'continueFrom')
+      ? await recordCollectionPlay(userId, command.context, now).catch(report)
+      : undefined
     ack({ ok: true, version: record.version })
     if (!change) {
       if (command.type === 'play' && record.session.current?.state === 'preparing') requestUpcoming(record)
@@ -1186,8 +1190,7 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     }
     broadcast(record, change)
     afterChange(record)
-    // Starting a collection, or going on from it, is a play of it, for the Library's Recently played.
-    if (command.type === 'playTracks' || command.type === 'continueFrom') trackBackground(recordCollectionPlay(userId, command.context, settings.now()))
+    if (tellPlayed) trackBackground(tellPlayed())
   }).catch(error => {
     report(error)
     ack({ ok: false, error: 'internal_error' })

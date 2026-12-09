@@ -358,10 +358,13 @@ describe('LibraryStore', () => {
     store.stop();
   });
 
-  it('optimistically reorders Recently played on markPlayed and reconciles on the next pull', async () => {
+  it('keeps a local play above a stale sync response and reconciles after acknowledgment', async () => {
+    const at = '2026-12-01T00:00:00.000Z';
+    const confirmedAt = '2026-12-01T00:00:01.000Z';
     const { api } = fakeApi([firstPage, secondPage], [
       changes({ seq: '10' }),
-      changes({ seq: '11', library: { hash: 'h-played', order: { played: [id('pl1'), id('al1'), LIKED_SONGS_ID] } } }),
+      changes({ seq: '11', library: { hash: 'h-before', order: { played: [LIKED_SONGS_ID, id('al1'), id('pl1')] } } }),
+      changes({ seq: '12', library: { hash: 'h-played', order: { played: [id('pl1'), LIKED_SONGS_ID, id('al1')] }, playedAt: { [id('pl1')]: confirmedAt } } }),
     ]);
     const store = new LibraryStore(api, memoryStorage().storage, timings);
     await store.start();
@@ -369,14 +372,21 @@ describe('LibraryStore', () => {
     let emits = 0;
     store.subscribe(() => { emits += 1; });
 
-    store.markPlayed({ type: 'playlist', id: id('pl1'), title: 'pl1' });
+    const stale = store.pull();
+    const settle = store.markPlayed({ context: { type: 'playlist', id: id('pl1'), title: 'pl1' }, at });
     expect(emits).toBe(1);
     expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'liked']);
 
-    // Server hash was preserved, so the next pull sends it and reconciles to the server's order.
+    settle?.(true);
+    await stale;
+    expect(store.index.library!.hash).toBe('h-before');
+    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'liked', 'album']);
+    expect(store.index.libraryItems('played')?.[0]?.playedAt).toBe(at);
+
     await store.pull();
     expect(store.index.library!.hash).toBe('h-played');
-    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'liked']);
+    expect(store.index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'liked', 'album']);
+    expect(store.index.libraryItems('played')?.[0]?.playedAt).toBe(confirmedAt);
     store.stop();
   });
 });

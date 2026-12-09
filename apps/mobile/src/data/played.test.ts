@@ -5,7 +5,7 @@ import {
 import { QueryClient, type InfiniteData } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { attachLibraryStore } from '../library-store/registry';
-import { markPlayedOptimistically } from './played';
+import { installPlayedOrdering, markPlayedOptimistically } from './played';
 
 const album = (id: string): AlbumSummary => ({
   id, mbid: null, title: `Album ${id}`, artistCredit: 'Artist', artists: [], year: 2024, type: 'album',
@@ -54,7 +54,7 @@ describe('markPlayedOptimistically (mobile)', () => {
     const context = { type: 'album' as const, id: 'a3', title: 'Album a3' };
     markPlayedOptimistically(queryClient, context, () => Date.UTC(2026, 11, 8));
 
-    expect(markPlayed).toHaveBeenCalledWith(context);
+    expect(markPlayed).toHaveBeenCalledWith({ context, at: '2026-12-08T00:00:00.000Z' });
     const library = queryClient.getQueryData<InfiniteData<Page<LibraryItem>>>(libraryKey)!;
     expect(library.pages[0]!.items.map(item => (item.kind === 'album' ? item.album.id : item.kind === 'playlist' ? item.playlist.id : item.kind)))
       .toEqual(['p-pin', 'a3', 'a1']);
@@ -87,5 +87,46 @@ describe('markPlayedOptimistically (mobile)', () => {
     const first = home.sections[0]!.kind === 'items' ? home.sections[0]!.items[0] : undefined;
     expect(first).toEqual({ kind: 'album', album: { ...album('a9'), liked: false } });
     expect(first && first.kind === 'album' && 'discs' in first.album).toBe(false);
+  });
+
+  it('keeps the covered Home and HTTP fallback Library ordered through older reads and the server echo', async () => {
+    const client = new QueryClient();
+    installPlayedOrdering(client);
+    const libraryKey = [...queryKeys.libraryItems(), 'played'];
+    const homeKey = queryKeys.home();
+    const first = { kind: 'album' as const, album: album('a1') };
+    const second = { kind: 'album' as const, album: album('a2') };
+    const library = (items: typeof first[], at: string | null = null): InfiniteData<Page<LibraryItem>> => ({
+      pages: [{ items: items.map(item => ({ ...item, pinned: false, playedAt: item === second ? at : null })), nextCursor: null }],
+      pageParams: [undefined],
+    });
+    const home = (items: typeof first[]): HomeResponse => ({ sections: [{ kind: 'items', id: JUMP_BACK_IN, title: 'Jump back in', items }] });
+    const oldLibrary = library([first, second]);
+    const oldHome = home([first, second]);
+    client.setQueryData(libraryKey, oldLibrary);
+    client.setQueryData(homeKey, oldHome);
+    const pendingHome = Promise.withResolvers<HomeResponse>();
+    const pendingLibrary = Promise.withResolvers<InfiniteData<Page<LibraryItem>>>();
+    const homeRead = client.fetchQuery({ queryKey: homeKey, queryFn: () => pendingHome.promise });
+    const libraryRead = client.fetchQuery({ queryKey: libraryKey, queryFn: () => pendingLibrary.promise });
+
+    const at = '2026-12-08T00:00:00.000Z';
+    const settle = markPlayedOptimistically(client, { type: 'album', id: second.album.id, title: second.album.title }, () => Date.parse(at))!;
+    expect(client.getQueryData(libraryKey)).toEqual(library([second, first], at));
+    expect(client.getQueryData(homeKey)).toEqual(home([second, first]));
+    pendingHome.resolve(oldHome);
+    pendingLibrary.resolve(oldLibrary);
+    await Promise.all([homeRead, libraryRead]);
+    expect(client.getQueryData(libraryKey)).toEqual(library([second, first], at));
+    expect(client.getQueryData(homeKey)).toEqual(home([second, first]));
+
+    settle(true);
+    const confirmedAt = '2026-12-09T00:00:00.000Z';
+    await Promise.all([
+      client.fetchQuery({ queryKey: libraryKey, queryFn: async () => library([second, first], confirmedAt) }),
+      client.fetchQuery({ queryKey: homeKey, queryFn: async () => home([second, first]) }),
+    ]);
+    expect(client.getQueryData(libraryKey)).toEqual(library([second, first], confirmedAt));
+    expect(client.getQueryData(homeKey)).toEqual(home([second, first]));
   });
 });

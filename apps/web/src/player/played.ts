@@ -1,19 +1,42 @@
 import {
   albumSummaryOf, artistSummaryOf, mixSummaryOf, playedCollection, playlistSummaryOf,
-  reorderJumpBackIn, reorderLibraryItems, type PlayedCollection,
+  reorderJumpBackIn, reorderLibraryItems, type OptimisticCollectionPlay, type PlayedCollection,
 } from '@squirmy/client-core'
 import {
   queryKeys, type AlbumDetail, type ArtistDetail, type HomeItem, type HomeResponse,
   type LibraryItem, type MixDetail, type Page, type PlaybackContext, type PlaylistDetail,
 } from '@squirmy/contracts'
-import type { InfiniteData, QueryClient } from '@tanstack/react-query'
+import { replaceEqualDeep, type InfiniteData, type QueryClient } from '@tanstack/react-query'
 
 const isPagedLibraryItems = (data: unknown): data is InfiniteData<Page<LibraryItem>> =>
   Boolean(data && typeof data === 'object' && Array.isArray((data as InfiniteData<Page<LibraryItem>>).pages))
+const isHome = (data: unknown): data is HomeResponse =>
+  Boolean(data && typeof data === 'object' && Array.isArray((data as HomeResponse).sections))
 
-const isPlayedLibraryItemsQuery = (queryKey: readonly unknown[]): boolean => {
-  const filter = queryKey[2]
-  return Boolean(filter && typeof filter === 'object' && (filter as { sort?: unknown }).sort === 'played')
+const libraryKey = [...queryKeys.libraryItems(), { sort: 'played' }]
+const pending = new WeakMap<QueryClient, Set<OptimisticCollectionPlay>>()
+
+/** Merge local starts into reads made while the server is still handling those commands. */
+export function installPlayedOrdering(queryClient: QueryClient): void {
+  queryClient.setQueryDefaults(libraryKey, {
+    structuralSharing: (previous, next) => replaceEqualDeep(previous,
+      isPagedLibraryItems(next) ? withLibraryPlays(next, pending.get(queryClient) ?? []) : next),
+  })
+  queryClient.setQueryDefaults(queryKeys.home(), {
+    structuralSharing: (previous, next) => replaceEqualDeep(previous,
+      isHome(next) ? withHomePlays(queryClient, next, pending.get(queryClient) ?? []) : next),
+  })
+}
+
+function withLibraryPlays(data: InfiniteData<Page<LibraryItem>>, plays: Iterable<OptimisticCollectionPlay>) {
+  let pages: readonly Page<LibraryItem>[] = data.pages
+  for (const { context, at } of plays) pages = reorderLibraryItems(pages, context, at)
+  return pages === data.pages ? data : { ...data, pages: [...pages] }
+}
+
+function withHomePlays(queryClient: QueryClient, home: HomeResponse, plays: Iterable<OptimisticCollectionPlay>) {
+  for (const { context } of plays) home = reorderJumpBackIn(home, context, played => resolveHomeItem(queryClient, played))
+  return home
 }
 
 function homeItemFromLibraryItem(item: LibraryItem): HomeItem {
@@ -75,28 +98,38 @@ export function markPlayedOptimistically(
   queryClient: QueryClient,
   context: PlaybackContext | null | undefined,
   now: () => number = Date.now,
-): void {
-  if (!playedCollection(context)) return
-  const playedAtIso = new Date(now()).toISOString()
+): ((ok: boolean) => void) | undefined {
+  if (!context || !playedCollection(context)) return
+  const play = { context, at: new Date(now()).toISOString() }
+  const plays = pending.get(queryClient) ?? new Set()
+  pending.set(queryClient, plays)
+  plays.add(play)
 
-  for (const query of queryClient.getQueryCache().findAll({ queryKey: queryKeys.libraryItems() })) {
-    if (!isPlayedLibraryItemsQuery(query.queryKey) || !isPagedLibraryItems(query.state.data)) continue
-    const nextPages = reorderLibraryItems(query.state.data.pages, context, playedAtIso)
-    if (nextPages !== query.state.data.pages) {
-      queryClient.setQueryData<InfiniteData<Page<LibraryItem>>>(
-        query.queryKey,
-        { ...query.state.data, pages: [...nextPages] },
-        { updatedAt: query.state.dataUpdatedAt },
-      )
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: libraryKey })) {
+    if (!isPagedLibraryItems(query.state.data)) continue
+    const next = withLibraryPlays(query.state.data, [play])
+    if (next !== query.state.data) {
+      queryClient.setQueryData(query.queryKey, next, { updatedAt: query.state.dataUpdatedAt })
     }
   }
 
   const homeQuery = queryClient.getQueryCache().find({ queryKey: queryKeys.home(), exact: true })
   const home = homeQuery?.state.data as HomeResponse | undefined
   if (homeQuery && home) {
-    const nextHome = reorderJumpBackIn(home, context, played => resolveHomeItem(queryClient, played))
+    const nextHome = withHomePlays(queryClient, home, [play])
     if (nextHome !== home) {
       queryClient.setQueryData<HomeResponse>(homeQuery.queryKey, nextHome, { updatedAt: homeQuery.state.dataUpdatedAt })
     }
+  }
+  return () => {
+    plays.delete(play)
+    // Drop responses that may precede the acknowledgment. Cancelling reverts to the last
+    // cache write (including the optimistic order), which stays visible while the query refreshes.
+    const library = { queryKey: libraryKey }
+    const home = { queryKey: queryKeys.home(), exact: true }
+    void queryClient.cancelQueries(library)
+    void queryClient.cancelQueries(home)
+    void queryClient.invalidateQueries(library)
+    void queryClient.invalidateQueries(home)
   }
 }

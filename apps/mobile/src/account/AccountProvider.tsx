@@ -9,6 +9,7 @@ import Constants from 'expo-constants';
 import { AppState, Keyboard, Platform } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
 import { clearHandoffs } from '../data/handoff';
+import { installPlayedOrdering } from '../data/played';
 import {
   cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
@@ -44,6 +45,7 @@ export function createQueryClient() {
   queryClient.setQueryDefaults(['playlists', 'list'], { gcTime: cacheMaxAgeMs });
   queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMemoryMs });
   queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMemoryMs });
+  installPlayedOrdering(queryClient);
   return queryClient;
 }
 

@@ -44,7 +44,19 @@ export async function publish(target: Targets, event: ServerEvent) {
 
 /** Tells the target's clients to refetch these query keys. Works from any process. */
 export async function invalidate(target: Targets, keys: readonly QueryKey[]) {
-  await send(target, keys, await related(keys))
+  const send = await prepareInvalidation(target, keys)
+  await send()
+}
+
+/**
+ * Makes fresh reads see the write now. The caller can send the socket invalidation after its
+ * own ordered messages, such as a session acknowledgment followed by queue and state.
+ */
+export async function prepareInvalidation(target: Targets, keys: readonly QueryKey[]): Promise<() => Promise<void>> {
+  const reads = await related(keys)
+  dropFor(target, keys, reads)
+  const seq = await syncSeq(target, entriesForKeys(keys))
+  return () => sendInvalidation(target, keys, seq, reads)
 }
 
 async function syncSeq(target: Targets, entries: SyncEntry[]): Promise<string | undefined> {
@@ -98,13 +110,9 @@ export function whenInvalidated(key: QueryKey): { promise: Promise<void>; cancel
   return { promise, cancel: () => void watchers.delete(watcher!) }
 }
 
-async function send(target: Targets, keys: readonly QueryKey[], related: RelatedReads | null = null) {
-  // At once in this process, so a client that refetches right after its own change never
-  // gets the cached answer; other processes drop theirs when the NOTIFY arrives.
-  dropFor(target, keys, related)
+async function sendInvalidation(target: Targets, keys: readonly QueryKey[], seq: string | undefined, related: RelatedReads | null) {
   // Keys that do not fit in one notification are split across several; the first carries `related`.
   if (related) await notify({ kind: 'invalidate', target, keys: [], related })
-  const seq = await syncSeq(target, entriesForKeys(keys))
   const base = Buffer.byteLength(JSON.stringify({ kind: 'invalidate', target, keys: [], seq }))
   let batch: QueryKey[] = []
   let size = base

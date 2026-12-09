@@ -1,6 +1,7 @@
 import { ApiError } from '@squirmy/client-core'
 import { MutationCache, notifyManager, QueryCache, QueryClient } from '@tanstack/react-query'
 import { signedOut } from '@/auth/session'
+import { installPlayedOrdering } from '@/player/played'
 
 // The cache tells its observers about a change in a microtask, not the library's default
 // zero-delay timeout. An optimistic update (the heart, a playlist change) then reaches the
@@ -37,5 +38,6 @@ export function createQueryClient(): QueryClient {
       mutations: { retry: false },
     },
   })
+  installPlayedOrdering(client)
   return client
 }

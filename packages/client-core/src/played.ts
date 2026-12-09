@@ -14,6 +14,8 @@ export type PlayedCollection = {
   id: string
 }
 
+export type OptimisticCollectionPlay = { context: PlaybackContext; at: string }
+
 /** The library or Home collection a playback context names, matching the server's `playedCollection`. */
 export function playedCollection(context: PlaybackContext | null | undefined): PlayedCollection | null {
   if (!context) return null
@@ -81,7 +83,7 @@ function matchesItem(item: LibraryItem | HomeItem, played: PlayedCollection): bo
 /**
  * Optimistically moves a played library collection to the first unpinned slot of a cached
  * `GET /library/items?sort=played` page list. Never adds items outside the library, keeps
- * pinned items in place, and returns `pages` unchanged when nothing moves.
+ * pinned items in place, and updates the played item's timestamp even when it stays put.
  */
 export function reorderLibraryItems<P extends Page<LibraryItem>>(
   pages: readonly P[],
@@ -111,10 +113,14 @@ export function reorderLibraryItems<P extends Page<LibraryItem>>(
     }
   }
 
-  if (foundPage === -1 || insertPage === -1) return pages
+  if (foundPage === -1) return pages
   const target = pages[foundPage]!.items[foundIndex]!
-  // Pinned items stay in pin order at the top; an item already first unpinned does not move.
-  if (target.pinned || (foundPage === insertPage && foundIndex === insertIndex)) return pages
+  if (target.pinned || (foundPage === insertPage && foundIndex === insertIndex)) {
+    if (target.playedAt === playedAtIso) return pages
+    return pages.map((page, p) => p === foundPage
+      ? { ...page, items: page.items.map((item, i) => i === foundIndex ? { ...item, playedAt: playedAtIso } : item) }
+      : page)
+  }
 
   const moved: LibraryItem = { ...target, playedAt: playedAtIso }
   return pages.map((page, p) => {
@@ -171,26 +177,26 @@ export function reorderJumpBackIn(
   const played = playedCollection(context)
   if (!played) return home
   const sectionIndex = home.sections.findIndex(section => section.id === JUMP_BACK_IN && section.kind === 'items')
-  if (sectionIndex === -1) return home
-  const section = home.sections[sectionIndex]!
-  if (section.kind !== 'items') return home
-
-  const existingIndex = section.items.findIndex(item => matchesItem(item, played))
+  const section = home.sections[sectionIndex]
+  const items = section?.kind === 'items' ? section.items : []
+  const existingIndex = items.findIndex(item => matchesItem(item, played))
   if (existingIndex === 0) return home
 
   let nextItems: HomeItem[]
   if (existingIndex > 0) {
-    const moved = section.items[existingIndex]!
-    nextItems = [moved, ...section.items.slice(0, existingIndex), ...section.items.slice(existingIndex + 1)]
+    const moved = items[existingIndex]!
+    nextItems = [moved, ...items.slice(0, existingIndex), ...items.slice(existingIndex + 1)]
   } else {
     const item = homeItemFromSections(home.sections, played) ?? resolveItem?.(played)
     if (!item) return home
     if (item.kind === 'album' && item.album.availability === 'none') return home
-    nextItems = [item, ...section.items].slice(0, JUMP_BACK_IN_LIMIT)
+    nextItems = [item, ...items].slice(0, JUMP_BACK_IN_LIMIT)
   }
 
+  const nextSection = { id: JUMP_BACK_IN, title: section?.title ?? 'Jump back in', kind: 'items' as const, items: nextItems }
   return {
     ...home,
-    sections: home.sections.map((entry, index) => (index === sectionIndex ? { ...section, items: nextItems } : entry)),
+    sections: sectionIndex === -1 ? [nextSection, ...home.sections]
+      : home.sections.map((entry, index) => (index === sectionIndex ? nextSection : entry)),
   }
 }
