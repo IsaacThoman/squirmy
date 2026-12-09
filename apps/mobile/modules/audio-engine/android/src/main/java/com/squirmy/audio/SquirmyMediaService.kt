@@ -2,6 +2,8 @@ package com.squirmy.audio
 
 import android.app.PendingIntent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
@@ -18,6 +20,8 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.facebook.react.ReactApplication
+import com.facebook.react.interfaces.fabric.ReactSurface
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -30,6 +34,31 @@ class SquirmyMediaService : MediaLibraryService() {
   private lateinit var engine: AndroidAudioEngine
   private lateinit var session: MediaLibrarySession
   private lateinit var player: SessionPlayer
+
+  private var resumeRoot: ReactSurface? = null
+
+  private val main = Handler(Looper.getMainLooper())
+  private val cancelResume = Runnable { if (engine.resuming) stopResumeRoot() }
+
+  // The Activity mounts its own session client. Preserve the user's active Play request
+  // across that handoff only; opening the app after a pause must stay paused.
+  internal fun handOffToActivity() {
+    if (resumeRoot == null) return
+    val account = engine.recent.account
+    val id = engine.shownEntryId()
+    if (account != null && id != null && (engine.resuming || engine.player.playWhenReady)) {
+      engine.activityResume = mapOf("account" to account, "entryId" to id)
+    }
+    stopResumeRoot()
+  }
+
+  internal fun stopResumeRoot() {
+    main.removeCallbacks(cancelResume)
+    engine.resuming = false
+    resumeRoot?.stop()
+    resumeRoot = null
+    player.refresh()
+  }
 
   override fun onCreate() {
     super.onCreate()
@@ -50,6 +79,7 @@ class SquirmyMediaService : MediaLibraryService() {
     if (controllerInfo.isTrusted || controllerInfo.packageName == packageName) session else null
 
   override fun onDestroy() {
+    stopResumeRoot()
     engine.service = null
     session.release()
     player.detach()
@@ -86,6 +116,7 @@ class SquirmyMediaService : MediaLibraryService() {
     override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
       mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
       val item = if (mediaId == QUEUE) root else engine.browseItems().find { it.mediaId == mediaId }
+        ?: engine.recent.item()?.takeIf { it.mediaId == mediaId }
       return Futures.immediateFuture(if (item == null) LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
       else LibraryResult.ofItem(item, null))
     }
@@ -102,8 +133,31 @@ class SquirmyMediaService : MediaLibraryService() {
       mediaItems: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
       val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId
       val item = engine.browseItems().find { it.mediaId == id }
-        ?: return Futures.immediateFailedFuture(IllegalArgumentException("Unknown queue entry"))
+      if (item == null) {
+        return if (id != null && id == engine.recent.entryId) onPlaybackResumption(mediaSession, controller, true)
+        else Futures.immediateFailedFuture(IllegalArgumentException("Unknown queue entry"))
+      }
       return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, startPositionMs))
+    }
+
+    // Media3 maps the system browser's EXTRA_RECENT root to this callback on a cold start.
+    override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+      isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+      val item = engine.recent.browserItem()
+        ?: return Futures.immediateFailedFuture(IllegalStateException("No recent session"))
+      if (isForPlayback && !engine.sessionAttached && resumeRoot == null) {
+        val host = (application as ReactApplication).reactHost
+          ?: return Futures.immediateFailedFuture(IllegalStateException("No playback host"))
+        val request = Bundle().apply {
+          putString("account", engine.recent.account)
+          putString("entryId", item.mediaId)
+        }
+        engine.resuming = true
+        player.refresh()
+        main.postDelayed(cancelResume, 30_000)
+        resumeRoot = host.createSurface(this@SquirmyMediaService, "SquirmyMediaResume", request).also { it.start() }
+      }
+      return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, engine.recent.positionMs))
     }
 
     override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
@@ -148,6 +202,21 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
     }
     val builder = state.buildUpon().setAvailableCommands(commands.build())
     val player = getPlayer()
+    // Before a decoder is ready, publish the saved track and its clock together. A held
+    // silence source has its own zero-based timeline, unrelated to the song being restored.
+    val recent = if ((engine.sessionAttached || engine.resuming) && (player.currentMediaItem == null ||
+      player.currentMediaItem?.mediaId != engine.shownEntryId())) engine.recent.item() else null
+    if (recent != null && recent.mediaId == engine.shownEntryId()) {
+      val data = MediaItemData.Builder(recent.mediaId).setMediaItem(recent)
+        .setDurationUs(recent.mediaMetadata.durationMs?.times(1000) ?: C.TIME_UNSET)
+        .setIsSeekable(true).build()
+      val buffering = engine.resuming || player.playWhenReady
+      return State.Builder().setAvailableCommands(commands.build())
+        .setPlaylist(listOf(data)).setCurrentMediaItemIndex(0)
+        .setContentPositionMs(engine.recent.positionMs)
+        .setPlaybackState(if (buffering) Player.STATE_BUFFERING else Player.STATE_READY)
+        .setPlayWhenReady(buffering, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build()
+    }
     val held = engine.heldMetadata
     if (held != null) {
       builder.setPlaylist(player.currentTimeline, Tracks.EMPTY, held)
@@ -158,7 +227,9 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
   }
 
   override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-    engine.remote(if (playWhenReady) "play" else "pause")
+    if (engine.resuming) {
+      if (!playWhenReady) engine.service?.stopResumeRoot()
+    } else engine.remote(if (playWhenReady) "play" else "pause")
     return Futures.immediateVoidFuture()
   }
 
@@ -171,6 +242,7 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
 
   override fun handleSetMediaItems(mediaItems: List<MediaItem>, startIndex: Int,
     startPositionMs: Long): ListenableFuture<*> {
+    if (engine.resuming) return Futures.immediateVoidFuture()
     val id = mediaItems.getOrNull(startIndex.coerceAtLeast(0))?.mediaId
     if (id != null && id != engine.shownEntryId() && engine.browseItems().any { it.mediaId == id }) {
       engine.remote("next")
@@ -181,15 +253,14 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
   }
 
   override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-    val player = getPlayer()
     when (seekCommand) {
       Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> engine.remote("next")
       Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> engine.remote("previous")
-      Player.COMMAND_SEEK_BACK -> engine.remote("seek", (player.currentPosition - player.seekBackIncrement).coerceAtLeast(0))
-      Player.COMMAND_SEEK_FORWARD -> engine.remote("seek", player.currentPosition + player.seekForwardIncrement)
+      Player.COMMAND_SEEK_BACK -> engine.remote("seek", (currentPosition - seekBackIncrement).coerceAtLeast(0))
+      Player.COMMAND_SEEK_FORWARD -> engine.remote("seek", currentPosition + seekForwardIncrement)
       Player.COMMAND_SEEK_TO_MEDIA_ITEM -> {
-        if (mediaItemIndex == player.currentMediaItemIndex) engine.remote("seek", positionMs.coerceAtLeast(0))
-        else if (mediaItemIndex > player.currentMediaItemIndex) engine.remote("next")
+        if (mediaItemIndex == currentMediaItemIndex) engine.remote("seek", positionMs.coerceAtLeast(0))
+        else if (mediaItemIndex > currentMediaItemIndex) engine.remote("next")
         else if (mediaItemIndex >= 0) engine.remote("previous")
       }
       else -> engine.remote("seek", positionMs.coerceAtLeast(0))

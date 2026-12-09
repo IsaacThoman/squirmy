@@ -14,6 +14,7 @@ export type AppEngine = PlayerEngine & {
   readonly canBoost: boolean;
   /** It limits true peaks after the gain (`SessionPlayer.limiter`). */
   readonly limiter: boolean;
+  readonly androidNowPlaying?: NativeEngine['androidNowPlaying'];
   holdAudioSession(hold: boolean): void;
   isTryingToPlay(): boolean;
   dispose?(): void;

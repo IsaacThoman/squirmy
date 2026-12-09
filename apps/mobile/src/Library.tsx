@@ -37,7 +37,7 @@ import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions'
 import { albumActions, libraryEntry } from './library/albumActions';
 import { similarSongsId } from './library/similarSongs';
 import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption } from './library/gridLayout';
-import { setLibraryView, useLibraryView } from './library/libraryView';
+import { libraryCategories, setLibraryView, useLibraryCategory, useLibraryView, type LibraryCategory } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
   albumCollection, artistCollection, BusyIndicator, EmptyState, gutter, largeTextScale, likedCollection, matches,
@@ -198,9 +198,6 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
 }
 
 
-// What the Library shows, chosen from its title. 'Library' is everything.
-const libraryCategories = ['Library', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'] as const;
-type LibraryCategory = typeof libraryCategories[number];
 const librarySections = [{ options: libraryCategories }];
 /** Android's filter chips: every category but Library, which is none of them chosen. */
 const libraryChips: readonly ChipGroup<LibraryCategory>[] = [{ options: libraryCategories.filter(category => category !== 'Library') }];
@@ -234,7 +231,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   useTabRetap(() => list.current?.scrollToTop(true));
   const [sortName, setSortName] = useState<SortName>(server ? serverDefaultSort : defaultSort);
   const [songSortName, setSongSortName] = useState<SortName>(serverDefaultSort);
-  const [category, setCategory] = useState<LibraryCategory>('Library');
+  const [category, setCategory] = useLibraryCategory(materialTabs && !server);
   const showSongs = category === 'Songs';
   const view = useLibraryView();
   const grid = !view.list;

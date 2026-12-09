@@ -13,7 +13,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { AppState, Platform } from 'react-native';
-import { useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
+import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { clientDevice } from './account/storage';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
@@ -21,6 +21,8 @@ import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
+import NativeAudio from '../modules/audio-engine';
+import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
@@ -108,6 +110,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const account = useAccountKey();
+  const { state: auth } = useAccount();
+  useEffect(() => {
+    if (Platform.OS === 'android' && auth.status !== 'restoring' && !account) NativeAudio?.forgetMediaSession?.();
+  }, [account, auth.status]);
   const serverUrl = useServerUrl();
   const { socket, offline, setPlayingHere } = useRealtime();
   const tracks = useTrackStore();
@@ -264,6 +270,16 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const { session } = client.getSnapshot();
         return !getCarPlayState().connected || !session.activeDeviceId || session.activeDeviceId === device.id;
       };
+      const describe = (entry: QueueEntry, track: TrackSummary) => ({
+        title: track.title,
+        artist: track.artistCredit,
+        album: track.album?.title,
+        artworkUrl: (track.album?.artwork
+          && (live.current.downloads?.artworkUri(track.album.artwork.id) ?? live.current.cache?.artworkUri(track.album.artwork.id)))
+          || (artworkUrl(serverUrl, track.album?.artwork, lockScreenArtSize) ?? undefined),
+        durationMs: entry.durationMs || track.durationMs,
+      });
+
       const nowPlaying = connectNowPlaying(engine, entryId => {
         const { session, queue } = client.getSnapshot();
         const entry = findEntry({ ...session, ...queue }, entryId);
@@ -271,18 +287,14 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         waitingForItem = !track;
         shown = track ? { entryId, track } : null;
         if (!track) return null;
-        return {
-          title: track.title,
-          artist: track.artistCredit,
-          album: track.album?.title,
-          artworkUrl: (track.album?.artwork
-            && (live.current.downloads?.artworkUri(track.album.artwork.id) ?? live.current.cache?.artworkUri(track.album.artwork.id)))
-            || (artworkUrl(serverUrl, track.album?.artwork, lockScreenArtSize) ?? undefined),
-          durationMs: entry.durationMs || track.durationMs,
-        };
+        return describe(entry, track);
       }, {
         onPlay: () => {
           const snapshot = client.getSnapshot();
+          if (engine.androidNowPlaying) {
+            if (snapshot.isActiveDevice || !snapshot.session.activeDeviceId) send({ type: 'play', playHere: true });
+            return;
+          }
           if (!getCarPlayState().connected) return send({ type: 'play' });
           // Resuming this phone (or an unowned session) can wake a parked or reconnecting socket.
           if (canCarPlayPlay(snapshot, live.current.offline)) {
@@ -490,7 +502,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const stopFollowing = client.subscribe(followPlaying);
       const stopFollowingEngine = engine.subscribe(followPlaying);
 
+      const android = engine.androidNowPlaying;
+      android?.attachMediaSession(account);
       client.start();
+      const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
       followPlaying();
       holdWhilePlaying();
       setRuntime({
@@ -532,6 +547,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopQueueMetadata();
         stopQueueEngine();
         void NowPlaying?.setCarPlayConnected(false);
+        stopRecent?.();
+        android?.detachMediaSession();
         nowPlaying.disconnect();
         client.dispose();
         engine.dispose?.();

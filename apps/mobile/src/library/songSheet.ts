@@ -1,5 +1,10 @@
 import type { TrackAction, TrackActionId } from './trackActionList';
 
+/** A Now Playing sheet belongs to the specific queue entry that opened it, including repeats. */
+export function leftSheetEntry(opened: string | undefined, current: string | undefined): boolean {
+  return opened !== undefined && opened !== current;
+}
+
 /** One button of the quick row: an action the song can do here. */
 export type SongQuickSlot = { id: TrackActionId; title: string; icon: string; action: TrackAction };
 

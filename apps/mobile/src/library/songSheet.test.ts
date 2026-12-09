@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { halfDetent, songSheet } from './songSheet';
+import { halfDetent, leftSheetEntry, songSheet } from './songSheet';
 import type { TrackAction, TrackActionId } from './trackActionList';
 
 const actions = (...ids: TrackActionId[]): TrackAction[] => ids.map(id => ({ id, title: id, icon: 'circle' }));
@@ -92,4 +92,11 @@ describe('halfDetent', () => {
     expect(halfDetent({ screen: 900, above: 208, rowEnds: [232, 64, 176], bottomInset: 24 })?.partialHeight).toBe(488);
     expect(halfDetent({ screen: 900, above: 208, rowEnds: [64, 120], bottomInset: 24 })).toBeNull();
   });
+});
+
+it('closes the Now Playing menu when its queue entry leaves, keeping ordinary song menus open', () => {
+  expect(leftSheetEntry('first play', 'first play')).toBe(false);
+  expect(leftSheetEntry('first play', 'second play of the same song')).toBe(true);
+  expect(leftSheetEntry('first play', undefined)).toBe(true);
+  expect(leftSheetEntry(undefined, 'another song')).toBe(false);
 });
