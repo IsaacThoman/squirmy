@@ -151,7 +151,7 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   // While reordering, the list doesn't claim the touch as it scrolls under a held row (React Native's
   // responder would, and that cancels the row's drag).
   return <Animated.FlatList ref={list} disableScrollViewPanResponder={editing} onContentSizeChange={onContentSizeChange} data={editing ? noRows : items.data} renderItem={renderItem}
-    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail}
+    keyExtractor={items.keyExtractor} strictMode ListHeaderComponent={header} ListFooterComponent={tail}
     initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
     contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
     contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false} />;

@@ -616,21 +616,25 @@ function GridPage({ title, detail, genre, sections, header, footer, onBack, onEn
     }))} />, [actionsFor, size]);
   // The big title is the first thing in the list, so it scrolls into the bar at no cost.
   const titleHeight = (detail ? 136 : 112) - appBar.small;
+  const listHeader = useMemo(() => <>
+    {genre !== undefined ? <GenreHero title={title} artwork={genre} width={width - gutter * 2} />
+      : <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
+        {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
+        <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
+      </View>}
+    {header}
+  </>, [colors.onSurfaceVariant, detail, genre, header, title, titleHeight, width]);
+  const listFooter = useMemo(() => (footer || loadingMore
+    ? <>{footer}{loadingMore && <View style={styles.more}><LoadingIndicator size={40} /></View>}</>
+    : undefined), [footer, loadingMore]);
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
-    <Animated.FlatList ref={list} data={entries} renderItem={renderEntry} keyExtractor={gridEntryKey}
+    <Animated.FlatList ref={list} data={entries} renderItem={renderEntry} keyExtractor={gridEntryKey} strictMode
       initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
       contentContainerStyle={[styles.gridBody, { paddingTop: top + appBar.small, paddingBottom: bottomInset }]}
       showsVerticalScrollIndicator={false}
       onEndReached={onEndReached} onEndReachedThreshold={1.5}
-      ListHeaderComponent={<>
-        {genre !== undefined ? <GenreHero title={title} artwork={genre} width={width - gutter * 2} />
-          : <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
-            {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
-            <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
-          </View>}
-        {header}
-      </>}
-      ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <View style={styles.more}><LoadingIndicator size={40} /></View>}</> : undefined} />
+      ListHeaderComponent={listHeader}
+      ListFooterComponent={listFooter} />
     {/* Under a genre's card, the bar's title shows once the card's has gone under it. */}
     <TopAppBar title={title} variant={genre !== undefined ? 'small' : 'medium'} collapseAt={genre !== undefined ? genreHeroHeight - 40 : undefined}
       scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled />} />

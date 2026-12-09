@@ -76,10 +76,16 @@ type Shown = { owner: object; seed: string; chrome: boolean };
 type PageSchemes = {
   shown: readonly Shown[];
   readonly listeners: Set<() => void>;
+  readonly subscribe: (listener: () => void) => () => void;
 };
 
 function createPageSchemes(): PageSchemes {
-  return { shown: [], listeners: new Set() };
+  const listeners = new Set<() => void>();
+  return {
+    shown: [],
+    listeners,
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  };
 }
 
 const PageSchemesContext = createContext<PageSchemes | null>(null);
@@ -136,7 +142,7 @@ const noPages = () => () => undefined;
 export function useShownPageSeed(sheets = false): string | null {
   const pages = use(PageSchemesContext);
   return useSyncExternalStore(
-    pages ? listener => { pages.listeners.add(listener); return () => { pages.listeners.delete(listener); }; } : noPages,
+    pages?.subscribe ?? noPages,
     () => (sheets ? pages?.shown : pages?.shown.filter(entry => entry.chrome))?.at(-1)?.seed ?? null,
   );
 }
@@ -179,10 +185,23 @@ function SchemeLayer({ pair, children }: { pair: SchemePair; children: ReactNode
  * front (`ChromeChange`) sets how the chrome's colours follow its transition (`chromeRecolour`).
  */
 type ChromePage = { seed: string | null; ground: string | null };
-type Chrome = { front: string | null; change: ChromeChange; readonly pages: Map<string, ChromePage>; readonly listeners: Set<() => void> };
+type Chrome = {
+  front: string | null;
+  change: ChromeChange;
+  readonly pages: Map<string, ChromePage>;
+  readonly listeners: Set<() => void>;
+  readonly subscribe: (listener: () => void) => () => void;
+};
 
 function createChrome(): Chrome {
-  return { front: null, change: 'tab', pages: new Map(), listeners: new Set() };
+  const listeners = new Set<() => void>();
+  return {
+    front: null,
+    change: 'tab',
+    pages: new Map(),
+    listeners,
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  };
 }
 
 const ChromeContext = createContext<Chrome | null>(null);
@@ -244,7 +263,7 @@ export function useChromePage(key: string | null, seed: string | null, ground: s
 const noChrome = () => () => undefined;
 
 function subscribeChrome(chrome: Chrome | null) {
-  return chrome ? (listener: () => void) => { chrome.listeners.add(listener); return () => { chrome.listeners.delete(listener); }; } : noChrome;
+  return chrome?.subscribe ?? noChrome;
 }
 
 function useChromePageInFront(): ChromePage | null {
