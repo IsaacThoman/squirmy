@@ -4,7 +4,7 @@ import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { ListSlot } from '../../modules/lists';
 import { ArtworkBackdrop } from '../ArtworkBackdrop';
-import { createThemedStyles } from '../theme';
+import { createThemedStyles, useAccessibilityLook } from '../theme';
 import { useContentWidth } from './contentWidth';
 import { gutter } from './shared';
 import { barRowHeight, estimateTitleWidth, titleSides } from './topBarLayout';
@@ -17,7 +17,11 @@ import { barRowHeight, estimateTitleWidth, titleSides } from './topBarLayout';
  * `ScrolledTopBar`.
  */
 
-/** The band from the top of the screen to `height`. Over a cover's backdrop it is the backdrop itself, cut at its foot. */
+/**
+ * The band from the top of the screen to `height`. Over a cover's backdrop it is the backdrop
+ * itself, cut at its foot. With Increase Contrast or Reduce Transparency a hairline marks the
+ * foot, as an opaque navigation bar's shadow line does; otherwise the page's colour runs on.
+ */
 export function TopBarBand({ height, backdrop, pageHeight }: {
   height: number;
   /** The page's backdrop (`ArtworkBackdrop`): the band draws the same, still and in the same place, so it matches what is under it. */
@@ -27,7 +31,8 @@ export function TopBarBand({ height, backdrop, pageHeight }: {
 }) {
   const styles = useStyles();
   const window = useWindowDimensions();
-  return <View pointerEvents="none" style={[styles.band, { height }]}>
+  const { contrast, reduceTransparency } = useAccessibilityLook();
+  return <View pointerEvents="none" style={[styles.band, { height }, (contrast || reduceTransparency) && styles.edge]}>
     {backdrop !== undefined && <View style={[styles.backdrop, { height: pageHeight ?? window.height }]}><ArtworkBackdrop artwork={backdrop} /></View>}
   </View>;
 }
@@ -114,6 +119,7 @@ const fixed = StyleSheet.create({
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   band: { position: 'absolute', top: 0, left: 0, right: 0, overflow: 'hidden', backgroundColor: colors.background },
   backdrop: { position: 'absolute', top: 0, left: 0, right: 0 },
+  edge: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.stroke },
   titleRow: { position: 'absolute', height: barRowHeight, justifyContent: 'center' },
   // Headline: the system's inline navigation title.
   title: { color: colors.text, fontSize: 17, fontWeight: '600', textAlign: 'center' },

@@ -1,7 +1,7 @@
 import { Button, Host, HStack, Image, Menu, ProgressView, Section, Text, Toggle } from '@expo/ui/swift-ui';
 import {
   accessibilityHidden, accessibilityLabel, background, buttonBorderShape, buttonStyle, clipShape, contentShape, controlSize,
-  dynamicTypeSize, frame, glassEffect, menuIndicator, menuOrder, progressViewStyle, shapes, tint,
+  dynamicTypeSize, frame, glassEffect, menuIndicator, menuOrder, progressViewStyle, shapes, strokeBorder, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
@@ -9,7 +9,7 @@ import { View } from 'react-native';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { findRowAction, rowMenuEntries, type MenuEntry } from '../native/menuEntries';
 import { prominentTint } from '../SheetStack';
-import { useAppearance, useColors } from '../theme';
+import { useAccessibilityLook, useAppearance, useColors } from '../theme';
 import type { AlbumNavProps } from './AlbumButtons';
 
 /*
@@ -54,6 +54,17 @@ export function navSymbolColor(button: Pick<AlbumNavProps, 'icon' | 'failed' | '
   return button.selected || button.progress !== undefined ? colors.accent : colors.text;
 }
 
+/**
+ * The edge Increase Contrast and Reduce Transparency give the system's bar buttons: a hairline
+ * round a top-bar capsule or circle drawn by hand, so it stands off what is under it. None
+ * otherwise, where the glass's own rim is the edge.
+ */
+export function useGlassEdge(shape: 'capsule' | 'circle') {
+  const colors = useColors();
+  const { contrast, reduceTransparency } = useAccessibilityLook();
+  return contrast || reduceTransparency ? [strokeBorder({ content: colors.stroke, style: { lineWidth: 1 }, shape })] : [];
+}
+
 /** How wide each button of a group is: 44, Apple's least target, the glass around them drawn as one capsule. */
 export const navGroupSlot = 44;
 
@@ -66,6 +77,7 @@ export const navGroupSlot = 44;
 export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
   const colors = useColors();
   const glass = isLiquidGlassAvailable();
+  const edge = useGlassEdge('capsule');
   const fixedSize = dynamicTypeSize({ max: 'large' });
   const slot = frame({ width: navGroupSlot, height: navGroupSlot });
   const width = buttons.length * navGroupSlot;
@@ -73,7 +85,7 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
     <Host ignoreSafeArea="container" style={{ width, height: navGroupSlot }}>
       <HStack spacing={0} modifiers={[fixedSize, ...glass
         ? [glassEffect({ glass: { variant: 'regular', interactive: true }, shape: 'capsule' })]
-        : [background(colors.surface), clipShape('capsule')]]}>
+        : [background(colors.surface), clipShape('capsule')], ...edge]}>
         {buttons.map(button => {
           const content = button.busy
             ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), slot, hitShape]} />

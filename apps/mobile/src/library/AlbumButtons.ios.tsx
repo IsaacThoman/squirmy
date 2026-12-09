@@ -11,7 +11,7 @@ import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import { useColors } from '../theme';
 import { useBrowseBackLabel } from './links';
 import { findRowAction, rowMenuEntries } from '../native/menuEntries';
-import { NavChoices, navSymbolColor, PageMenuEntries } from './NavGroup';
+import { NavChoices, navSymbolColor, PageMenuEntries, useGlassEdge } from './NavGroup';
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
@@ -25,9 +25,10 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
   // The host is 44 square whatever the text size. Left to grow with it, the spinner and the
   // glass around it drew 57 across at the largest size, over the buttons beside it.
   const fixedSize = dynamicTypeSize({ max: 'large' });
+  const edge = useGlassEdge('circle');
   const look = glass
-    ? [buttonStyle('glass'), buttonBorderShape('circle'), fixedSize, accessibilityLabel(label)]
-    : [buttonStyle('plain'), background(colors.surface), clipShape('circle'), fixedSize, accessibilityLabel(label)];
+    ? [buttonStyle('glass'), buttonBorderShape('circle'), fixedSize, accessibilityLabel(label), ...edge]
+    : [buttonStyle('plain'), background(colors.surface), clipShape('circle'), fixedSize, accessibilityLabel(label), ...edge];
   const content = busy
     ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), size, hitShape]} />
     // The button carries the label; left alone, the image would announce its symbol's name.

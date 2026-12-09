@@ -34,7 +34,7 @@ import { useRecentSearches, useSearchList } from './library/useSearchList';
 import { LoadingIndicator } from './material';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
-import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
+import { BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions';
 import { albumActions, libraryEntry } from './library/albumActions';
 import { similarSongsId } from './library/similarSongs';
@@ -125,38 +125,32 @@ function useTabRetap(onRetap: () => void) {
 
 /** The height of a tab's title row (`pageHeader`). */
 const titleRowHeight = 48;
-/** The width a tab's title needs beside the tabs at the default text size: the widest title, and a little air. */
-const tabTitleWidth = 190;
+/** The room a tab's buttons need beside the iPad's tabs: the Library's four, the offline mark, and a little air. */
+const tabRowButtonsWidth = 190;
 
 /**
- * Where a tab's title row goes. On iPad it shares the tab bar's row, as a pushed page's buttons
- * do, with the title before the tabs and its buttons after them: `titleRoom` is the width the
- * title has there. Elsewhere, and where the title would not fit before the tabs, the row is `gap`
- * under the safe area. `top` is the safe area's, which the status bar's edge covers.
+ * Where a tab's title row goes: `rowTop`, under `top`, the safe area's, which the status bar's
+ * edge covers. iOS: a navigation bar's large-title layout. The buttons are in a bar row
+ * (`BarRow`, at `barTop`), where they stay as the page scrolls, and the large title is under that
+ * row. On iPad that row is the tab bar's (`inTabBar`), the buttons after the tabs, and the large
+ * title goes `gap` under the tabs, where iPadOS puts it, as Search's does.
  */
-function useTitleRow(gap: number): { top: number; rowTop: number; titleRoom?: number; barRow?: boolean } {
+function useTitleRow(gap: number): { top: number; rowTop: number; barRow?: boolean; barTop: number; inTabBar?: boolean } {
   const nav = useFloatingNav(gap);
-  const { fontScale } = useWindowDimensions();
-  const room = nav.side - gutter;
-  if (!nav.inTabBar || room < tabTitleWidth * Math.min(fontScale, displayFontScale)) {
-    // iOS: a navigation bar's large-title layout. The buttons are in a bar row under the status
-    // bar (`BarRow`), where they stay as the page scrolls, and the large title is under that row.
-    if (iosTopBar) return { top: nav.contentTop, rowTop: nav.contentTop + barRowHeight + 2, barRow: true };
-    return { top: nav.contentTop, rowTop: nav.contentTop + gap };
-  }
-  // The row is a little taller than the tabs, and centred on them.
-  return { top: nav.contentTop, rowTop: nav.top - (titleRowHeight - navButtonHeight) / 2, titleRoom: room };
+  const top = nav.contentTop;
+  if (!iosTopBar) return { top, rowTop: top + gap, barTop: top };
+  if (nav.inTabBar && nav.side - gutter >= tabRowButtonsWidth) return { top, rowTop: top + gap, barRow: true, barTop: nav.top, inTabBar: true };
+  return { top, rowTop: top + barRowHeight + 2, barRow: true, barTop: top };
 }
 
 /**
  * iOS: a tab's own page's top bar (`topBar.tsx`), which comes in as its large title, at `rowTop`,
- * goes under it, and shows the title inline. Where the title shares the iPad's tab row
- * (`titleRoom`), the bar covers that row and has no title of its own: the tabs are in its middle.
+ * goes under it, and shows the title inline. Under the iPad's tabs (`inTabBar`) the bar covers
+ * their row and has no title of its own: the tabs are in its middle.
  */
-function rootTopBar(title: string, { top, rowTop, titleRoom }: Pick<ReturnType<typeof useTitleRow>, 'top' | 'rowTop' | 'titleRoom'>, trailing: number): ListTopBar | undefined {
+function rootTopBar(title: string, { top, rowTop, inTabBar }: Pick<ReturnType<typeof useTitleRow>, 'top' | 'rowTop' | 'inTabBar'>, trailing: number): ListTopBar | undefined {
   if (!iosTopBar) return undefined;
-  // The title is in the bar's own row there, so the band comes in only once the title has gone up past the screen's top.
-  if (titleRoom !== undefined) return listTopBar({ height: top, band: bandReveal(0, top, rowTop + titleRowHeight) });
+  if (inTabBar) return listTopBar({ height: top, band: bandReveal(rowTop, top) });
   const height = rootBarHeight(top);
   // The large title's text starts a little inside its row.
   const band = bandReveal(rowTop + 4, height);
@@ -180,20 +174,19 @@ function BarRow({ top, onWidth, children }: PropsWithChildren<{ top: number; onW
   </View>;
 }
 
-/** A tab's title, then the offline mark and the buttons. With `titleRoom` (`useTitleRow`) the tabs are between them. */
-function TitleRow({ title, titleRoom, offlineLabel, barRow, style, children }: PropsWithChildren<{
-  title: ReactNode; titleRoom?: number; offlineLabel?: boolean; style?: ViewStyle;
+/** A tab's title, then the offline mark and the buttons. */
+function TitleRow({ title, barRow, style, children }: PropsWithChildren<{
+  title: ReactNode; style?: ViewStyle;
   /** The offline mark and the buttons are in the top bar's row (`BarRow`) instead: the title alone. */
   barRow?: boolean;
 }>) {
   const styles = useStyles();
   if (barRow) return <View style={[styles.pageHeader, style]}><View style={[styles.titleSlot, styles.flex]}>{title}</View></View>;
-  // In the tab bar's row a title that wraps, such as a long folder name, grows downward and leaves the buttons beside the tabs.
-  return <View style={[styles.pageHeader, titleRoom !== undefined && styles.tabRowHeader, style]}>
-    <View style={[styles.titleSlot, titleRoom === undefined ? styles.flex : { width: titleRoom }]}>{title}</View>
+  return <View style={[styles.pageHeader, style]}>
+    <View style={[styles.titleSlot, styles.flex]}>{title}</View>
     <View style={styles.titleEnd}>
-      {/* The symbol alone where the title is long or the text large: with the word beside it, a title such as Playlists broke apart. */}
-      <OfflineBadge iconOnly={!offlineLabel} />
+      {/* The symbol alone: with the word beside it, a title such as Playlists broke apart. */}
+      <OfflineBadge iconOnly />
       {children}
     </View>
   </View>;
@@ -207,10 +200,9 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   latest.current = { onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu };
   const onOpen = useCallback((href: Href) => latest.current.onOpen(href), []);
   const onTrackMenu = useCallback<BrowseProps['onTrackMenu']>((track, playlist) => latest.current.onTrackMenu(track, playlist), []);
-  const { top, rowTop, titleRoom, barRow } = useTitleRow(12);
+  const { top, rowTop, barRow, barTop, inTabBar } = useTitleRow(12);
   const [barEnd, setBarEnd] = useState(0);
-  const bar = useMemo(() => rootTopBar('Home', { top, rowTop, titleRoom }, barEnd), [barEnd, rowTop, titleRoom, top]);
-  const { fontScale } = useWindowDimensions();
+  const bar = useMemo(() => rootTopBar('Home', { top, rowTop, inTabBar }, barEnd), [barEnd, inTabBar, rowTop, top]);
   const { state } = useAccount();
   const home = useHome();
   const wantlist = useWantlistEnabled();
@@ -239,16 +231,15 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
       <TabTitle title="Listen now" inline endRoom={tabBarEnd(0, Boolean(onOpenAccount))} />
       {states}
     </> : <>
-      {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
-      {/* Home's short title leaves room to say Offline in words, not only its symbol. */}
-      <TitleRow titleRoom={titleRoom} barRow={barRow} offlineLabel={titleRoom === undefined && !isAccessibilitySize(fontScale)} style={styles.homeHeader}
+      {/* With large text on a narrow phone the title shrinks to stay on one line. */}
+      <TitleRow barRow={barRow} style={styles.homeHeader}
         title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
           style={[styles.pageTitle, styles.flex]}>Home</Text>}>
         {!barRow && accountButton}
       </TitleRow>
       {states}
     </>} />
-    {barRow && <BarRow top={top} onWidth={setBarEnd}>{accountButton}</BarRow>}
+    {barRow && <BarRow top={barTop} onWidth={setBarEnd}>{accountButton}</BarRow>}
     {materialTabs && <TabAppBar title="Listen now" scrollY={scrollY} account={onOpenAccount} />}
   </View>;
 }
@@ -282,12 +273,12 @@ export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpe
   ];
   return <View style={styles.page}>
     <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>
-      <TitleRow titleRoom={titleRow.titleRoom} barRow={titleRow.barRow} style={styles.libraryHeader}
+      <TitleRow barRow={titleRow.barRow} style={styles.libraryHeader}
         title={<TitleMenu title="Library" hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value="Library" onChange={() => undefined} />}>
         {!titleRow.barRow && <BarButtons buttons={buttons} />}
       </TitleRow>
     </View>
-    {titleRow.barRow && <BarRow top={titleRow.top}><BarButtons buttons={buttons} /></BarRow>}
+    {titleRow.barRow && <BarRow top={titleRow.barTop}><BarButtons buttons={buttons} /></BarRow>}
   </View>;
 }
 
@@ -473,18 +464,6 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
   // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
   const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
-  // A pushed page's bar reaches under its back button, as a collection page's does.
-  const pushedBarTop = floatingNav.top;
-  const pushedInTabBar = floatingNav.inTabBar;
-  const bar = useMemo(() => {
-    if (!onBack) return rootTopBar(title, { top: titleRow.top, rowTop: titleRow.rowTop, titleRoom: titleRow.titleRoom }, barEnd);
-    if (materialTabs || Platform.isTV) return undefined;
-    const height = pushedBarHeight(pushedBarTop);
-    const band = bandReveal(contentTop, height);
-    return listTopBar({ height, band, title: pushedInTabBar ? undefined
-      : { title, rowTop: pushedBarTop, leading: navButtonHeight, trailing: navButtonHeight, at: titleReveal(contentTop + 4, height, band) } });
-  }, [barEnd, contentTop, onBack, pushedBarTop, pushedInTabBar, title, titleRow.rowTop, titleRow.titleRoom, titleRow.top]);
-
   const newPlaylist = () => {
     tapFeedback();
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
@@ -494,9 +473,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     onOpen({ pathname: '/custom-mix' });
   };
 
-  // iOS: a pushed page's search button is in the row of its Back, at the other end (past the tabs
-  // where that row is the tab bar's), not beside the large title.
-  const searchInTabBar = onBack !== undefined && !materialTabs;
+  // iOS: a pushed page's buttons (the search and the ⋯) are one glass group in the row of its Back,
+  // at the other end (past the tabs where that row is the tab bar's), not beside the large title.
+  const inBackRow = onBack !== undefined && !materialTabs;
   const searchButton = {
     icon: showSearch ? 'xmark' : 'magnifyingglass',
     label: showSearch ? `Close ${server ? 'search of this server' : 'library search'}` : server ? 'Search this server' : 'Search library',
@@ -504,7 +483,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       tapFeedback();
       if (showSearch) setQuery('');
       // The field opens at the top of the page, which the floating button may be far from.
-      else if (searchInTabBar) scrollToTop();
+      else if (inBackRow) scrollToTop();
       setShowSearch(!showSearch);
     },
   };
@@ -534,9 +513,22 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const barButtons = materialTabs ? [] : [
     ...newButton ? [newButton] : [],
     ...onOpenDownloads && !server ? [{ icon: 'arrow.down', label: 'Downloads', onPress: () => { tapFeedback(); onOpenDownloads(); } }] : [],
-    ...!searchInTabBar ? [searchButton] : [],
+    searchButton,
     ...arrangeChoices.length ? [{ icon: 'ellipsis', label: sortChoice && viewChoice ? 'Sort and view' : sortChoice ? 'Sort' : 'View', choices: arrangeChoices }] : [],
   ];
+  // A pushed page's bar reaches under its back button, as a collection page's does.
+  const pushedBarTop = floatingNav.top;
+  const pushedInTabBar = floatingNav.inTabBar;
+  // The inline title keeps clear of the group of buttons at the Back's other end.
+  const pushedButtons = barButtons.length;
+  const bar = useMemo(() => {
+    if (!onBack) return rootTopBar(title, { top: titleRow.top, rowTop: titleRow.rowTop, inTabBar: titleRow.inTabBar }, barEnd);
+    if (materialTabs || Platform.isTV) return undefined;
+    const height = pushedBarHeight(pushedBarTop);
+    const band = bandReveal(contentTop, height);
+    return listTopBar({ height, band, title: pushedInTabBar ? undefined
+      : { title, rowTop: pushedBarTop, leading: navButtonHeight, trailing: pushedButtons * navButtonHeight, at: titleReveal(contentTop + 4, height, band) } });
+  }, [barEnd, contentTop, onBack, pushedBarTop, pushedButtons, pushedInTabBar, title, titleRow.inTabBar, titleRow.rowTop, titleRow.top]);
 
   // What says why there is nothing to show, or that it is loading.
   const states = <>
@@ -610,7 +602,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>
         {states}
       </> : <>
-        <TitleRow titleRoom={onBack ? undefined : titleRow.titleRoom} barRow={inBarRow} style={styles.libraryHeader} title={server
+        <TitleRow barRow={inBarRow} style={styles.libraryHeader} title={server
           ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
           : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value={category} onChange={next => {
             tapFeedback();
@@ -618,7 +610,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
             setFolderId(null);
             scrollToTop();
           }} />}>
-          {!inBarRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
+          {!inBarRow && !inBackRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
         </TitleRow>
         {folderRows}
         {states}
@@ -631,10 +623,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
-    {inBarRow && <BarRow top={top} onWidth={setBarEnd}><BarButtons buttons={barButtons} /></BarRow>}
+    {inBarRow && <BarRow top={titleRow.barTop} onWidth={setBarEnd}><BarButtons buttons={barButtons} /></BarRow>}
     {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
-      {searchInTabBar && <View style={styles.navEnd}><AlbumNavButton {...searchButton} /></View>}
+      {barButtons.length > 0 && <View style={styles.navEnd}><BarButtons buttons={barButtons} /></View>}
     </View>}
     {materialTabs && <TabAppBar title={title} scrollY={scrollY} onBack={onBack} actions={barActions} />}
   </View>;
@@ -916,7 +908,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // iOS's large title: 34 points, bold, as the navigation bar's and the Library's title menu.
   pageTitle: { color: colors.text, fontSize: 34, fontWeight: '700' },
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight, gap: 12 },
-  tabRowHeader: { alignItems: 'flex-start' },
   titleSlot: { flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight },
   titleEnd: { flexDirection: 'row', alignItems: 'center', gap: 12, marginLeft: 'auto', minHeight: titleRowHeight },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
