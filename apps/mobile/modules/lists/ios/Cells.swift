@@ -408,12 +408,17 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
   func close(animated: Bool, velocity: CGFloat = 0) {
     if Self.open === self { Self.open = nil }
     pastFull = false
+    if !animated {
+      // A spring can still be presenting its last frames even after the model offset reached zero.
+      row.layer.removeAllAnimations()
+      removeButton.layer.removeAllAnimations()
+    }
     guard swipeOffset != 0 || !removeButton.isHidden else { return }
     if animated {
       settle(to: 0, velocity: velocity)
     } else {
       swipeOffset = 0
-      placeSwipe()
+      UIView.performWithoutAnimation { placeSwipe() }
     }
   }
 
@@ -719,8 +724,7 @@ final class TogglesView: UICollectionReusableView {
    */
   private var host: UIViewController?
   private var symbols: [UIImageView] = []
-  private var waiting: CADisplayLink?
-  private var waitingSince: CFTimeInterval = 0
+  private var visibilityObservation: NSKeyValueObservation?
   /**
    * What takes the glass toggles' taps: SwiftUI's buttons get none inside the app's list, so the
    * glass only draws and a clear control over each capsule takes the touch and shows the press.
@@ -728,8 +732,6 @@ final class TogglesView: UICollectionReusableView {
   private var hits: [UIControl] = []
   private var row: ToggleRow?
   private var pressed: String?
-
-  deinit { waiting?.invalidate() }
 
   func configure(id: String, content: ItemContent?, colors: ListColors) {
     itemId = id
@@ -777,7 +779,6 @@ final class TogglesView: UICollectionReusableView {
           symbol.image = UIImage(systemName: toggle.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
             .withTintColor(toggle.active ? colors.text : colors.text.withAlphaComponent(ToggleRow.offOpacity), renderingMode: .alwaysOriginal)
         }
-        hostWhenSettled()
       }
       self.toggles = toggles
       setNeedsLayout()
@@ -804,31 +805,27 @@ final class TogglesView: UICollectionReusableView {
     setNeedsLayout()
   }
 
-  /** Laid out in a window, shown, and in no view being faded in or out. */
-  private var settled: Bool {
-    guard window != nil, bounds.width > 0 else { return false }
-    var view: UIView? = self
-    while let current = view {
-      if current.isHidden || current.alpha < 0.99 { return false }
-      view = current.superview
-    }
-    return true
-  }
-
-  /** Makes the glass host once the row is settled on screen, checking each frame until then. */
+  /** Wait for the ancestor hiding the row to become visible. A closed queue can stay mounted indefinitely. */
   @available(iOS 26.0, *)
-  private func hostWhenSettled() {
-    guard host == nil, let row else { return stopWaiting() }
-    guard settled else {
-      if window != nil, waiting == nil {
-        let link = CADisplayLink(target: TogglesTick(self), selector: #selector(TogglesTick.tick))
-        link.add(to: .main, forMode: .common)
-        waiting = link
-        waitingSince = CACurrentMediaTime()
+  private func hostWhenSettled(frame: CGRect) {
+    guard host == nil, let row, window != nil, bounds.width > 0 else { return }
+    visibilityObservation = nil
+    var ancestor: UIView? = self
+    while let view = ancestor {
+      if view.layer.isHidden {
+        visibilityObservation = view.layer.observe(\.isHidden) { [weak self] layer, _ in
+          if !layer.isHidden { self?.setNeedsLayout() }
+        }
+        return
       }
-      return
+      if view.layer.opacity < 0.99 {
+        visibilityObservation = view.layer.observe(\.opacity) { [weak self] layer, _ in
+          if layer.opacity >= 0.99 { self?.setNeedsLayout() }
+        }
+        return
+      }
+      ancestor = view.superview
     }
-    stopWaiting()
     // Kept for as long as the row: released, its view would go on drawing but never update.
     let controller = UIHostingController(rootView: GlassToggles(row: row, pressed: pressed))
     controller.view.backgroundColor = .clear
@@ -836,9 +833,9 @@ final class TogglesView: UICollectionReusableView {
     controller.view.accessibilityElementsHidden = true
     controller.safeAreaRegions = []
     controller.view.alpha = 0
+    controller.view.frame = frame
     insertSubview(controller.view, at: 0)
     host = controller
-    layoutSubviews()
     // The glass fades in under the symbols, which then hand over to the host's own.
     let symbols = self.symbols
     self.symbols = []
@@ -847,23 +844,18 @@ final class TogglesView: UICollectionReusableView {
     })
   }
 
-  fileprivate func tick() {
-    guard let waiting, window != nil else { return stopWaiting() }
-    // Each frame through an opening's fade; a queue left hidden is checked a few times a second.
-    if CACurrentMediaTime() - waitingSince > 1, waiting.preferredFrameRateRange.maximum != 6 {
-      waiting.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 6, preferred: 5)
-    }
-    if #available(iOS 26.0, *) { hostWhenSettled() }
-  }
-
-  private func stopWaiting() {
-    waiting?.invalidate()
-    waiting = nil
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    visibilityObservation = nil
+    if #available(iOS 26.0, *) { press(nil) }
+    row = nil
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { stopWaiting() } else if #available(iOS 26.0, *) { hostWhenSettled() }
+    visibilityObservation = nil
+    if window == nil, #available(iOS 26.0, *) { press(nil) }
+    setNeedsLayout()
   }
 
   @available(iOS 26.0, *)
@@ -877,7 +869,8 @@ final class TogglesView: UICollectionReusableView {
     super.layoutSubviews()
     // 44 pt to touch, 36 pt drawn, 6 pt below the row; centred in the band.
     let top = ((bounds.height - 50) / 2).rounded()
-    host?.view.frame = CGRect(x: 0, y: top, width: bounds.width, height: 44)
+    let frame = CGRect(x: 0, y: top, width: bounds.width, height: 44)
+    host?.view.frame = frame
     let spacing: CGFloat = 10
     if !symbols.isEmpty {
       let width = (bounds.width - spacing * CGFloat(symbols.count - 1)) / CGFloat(symbols.count)
@@ -891,14 +884,8 @@ final class TogglesView: UICollectionReusableView {
         control.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top, width: width, height: 44)
       }
     }
+    if #available(iOS 26.0, *) { hostWhenSettled(frame: frame) }
   }
-}
-
-/** Holds the toggles weakly for their display link, which would otherwise keep them alive. */
-private final class TogglesTick: NSObject {
-  weak var toggles: TogglesView?
-  init(_ toggles: TogglesView) { self.toggles = toggles }
-  @objc func tick() { toggles?.tick() }
 }
 
 /** What the glass toggles draw: the toggles and the palette. */

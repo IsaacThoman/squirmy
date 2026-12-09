@@ -185,6 +185,13 @@ final class CollectionCoverView: UIView {
   /** The view the zoom grows out of: the artwork itself, which is what the page's header shows. */
   var zoomView: UIView { self }
 
+  /** A row without content or a tile outside its row releases every cover it was loading or showing. */
+  func clear() {
+    single.setCover(nil)
+    for tile in tiles { tile.setCover(nil) }
+    made?.clear()
+  }
+
   func configure(_ art: CoverArt, size: CGFloat, colors: ListColors, dim: Bool) {
     self.size = size
     baseAlpha = dim ? colors.fadedOpacity : 1
@@ -243,7 +250,9 @@ final class CollectionCoverView: UIView {
         tile.isHidden = true
         tile.setCover(nil)
       }
-      if !isGradient {
+      if isGradient {
+        single.setCover(nil)
+      } else {
         single.setIcon(art.icon ?? "music.note", size: max(14, size * 0.34), color: colors.quiet, surface: colors.surface)
         single.setCover(covers.first)
       }
