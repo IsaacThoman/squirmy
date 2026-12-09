@@ -157,13 +157,13 @@ final class CollectionTitles {
     let scale = title.traitCollection.displayScale > 0 ? title.traitCollection.displayScale : UIScreen.main.scale
     title.numberOfLines = titleLines
     title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: titleFont,
-      spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: dim ? colors.fadedTitle : .label),
+      spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: .label),
       font: titleFont, colors: colors, faded: dim, scale: scale)
     // Cut at the end of its last line, as Apple's titles are: it has wrapped as far as it may first.
     title.lineBreakMode = .byTruncatingTail
     subtitle.numberOfLines = subtitleLines
     subtitle.attributedText = BrowseMetrics.lines(tile.subtitle, font: subtitleFont, spacing: BrowseMetrics.lineSpacing(.footnote, category, font: subtitleFont),
-                                                  color: dim ? colors.fadedCredit : colors.muted)
+                                                  color: colors.muted)
     subtitle.lineBreakMode = .byTruncatingTail
     pin.isHidden = tile.pinned != true
     if tile.pinned == true {

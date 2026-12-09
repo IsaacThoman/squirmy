@@ -146,8 +146,8 @@ export function TitleMenu<T extends string>({ title, hint, sections, value, onCh
 
 /**
  * A React Native cover inside SwiftUI. With `zoom`, the linked page grows out of it. A `dim`
- * cover fades, as a gray song's does; the text beside it takes `fadedTitle` and `fadedCredit`
- * instead, which stay readable (3:1).
+ * cover fades; the title and subtitle beside it keep their colours, so what can't play now is
+ * still read at a glance (as the native list's tiles do).
  */
 function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; size: number; zoom?: boolean; dim?: boolean }) {
   const frame = { width: size, height: size, opacity: dim ? unavailableOpacity : 1 };
@@ -197,22 +197,21 @@ function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
 }
 
 /** A collection's subtitle; a pinned one's starts with a pin. */
-function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?: boolean; dim?: boolean; lines: number }) {
+function Subtitle({ subtitle, pinned, lines }: { subtitle: string; pinned?: boolean; lines: number }) {
   const colors = useColors();
-  const text = <Text modifiers={[footnote, foregroundStyle(dim ? colors.fadedCredit : colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
+  const text = <Text modifiers={[footnote, foregroundStyle(colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
   return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.muted} />{text}</HStack> : text;
 }
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
-  const colors = useColors();
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={titleSpacing}>
         {/* Cut at the end, as Apple's titles are, once it has wrapped as far as it may (`tileLines`). */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
+        <Text modifiers={[labelFont, lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} lines={lines.subtitle} />
       </VStack>
     </VStack>
   </Button>;

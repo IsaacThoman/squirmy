@@ -1,7 +1,7 @@
 import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
-import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, railSection, rowsSection, titleSection, zoomHref } from './browseList';
+import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);
 const source = (artwork: Artwork, size: number) => ({ uri: `https://music.test/art/${artwork.id}/${size}.webp`, key: `${artwork.id}:${size}` });
@@ -91,5 +91,19 @@ describe('zoom', () => {
     expect(zoomHref('/(tabs)/(library)/collection?x=1' as Collection['href'], 'z')).toEqual({
       pathname: '/(tabs)/(library)/collection', params: { x: '1', __internal_expo_router_zoom_transition_source_id: 'z' },
     });
+  });
+});
+
+describe('playableFirst', () => {
+  const item = (id: string, dim?: boolean) => ({ id, dim });
+  it('moves what is dimmed after the rest, each part in its order', () => {
+    const items = [item('a', true), item('b'), item('c', true), item('d')];
+    expect(playableFirst(items).map(entry => entry.id)).toEqual(['b', 'd', 'a', 'c']);
+  });
+  it('keeps the same array when nothing moves', () => {
+    const lit = [item('a'), item('b')];
+    const tail = [item('a'), item('b', true)];
+    expect(playableFirst(lit)).toBe(lit);
+    expect(playableFirst(tail)).toBe(tail);
   });
 });

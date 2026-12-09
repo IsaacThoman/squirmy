@@ -130,3 +130,13 @@ export function joinSections(parts: readonly Built[]): Built {
   }
   return built;
 }
+
+/**
+ * Offline, what plays before what can't: `items` with the dimmed ones moved after the rest, each
+ * part in its order. The same array when nothing moves.
+ */
+export function playableFirst<T extends { dim?: boolean }>(items: readonly T[]): readonly T[] {
+  const firstDim = items.findIndex(item => item.dim);
+  if (firstDim < 0 || items.slice(firstDim).every(item => item.dim)) return items;
+  return [...items.filter(item => !item.dim), ...items.filter(item => item.dim)];
+}
