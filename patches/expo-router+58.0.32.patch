@@ -1,5 +1,5 @@
 diff --git a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
-index d4ea49f..8ca6615 100644
+index d4ea49f..b5f5b2a 100644
 --- a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 +++ b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 @@ -14,6 +14,16 @@ class LinkSourceInfo {
@@ -33,3 +33,12 @@ index d4ea49f..8ca6615 100644
    }
  
    func updateIdentifier(
+@@ -347,6 +360,8 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
+         // If dismissalBoundsRect is nil, don't set the callback - iOS uses default behavior
+         if let rect = self.dismissalBoundsRect {
+           options.interactiveDismissShouldBegin = { context in
++            // Squirmy: the bounds limit where a pull down may begin; a swipe sideways (back) begins anywhere.
++            if abs(context.velocity.dx) > abs(context.velocity.dy) { return true }
+             let location = context.location
+             // Check each optional bound independently
+             if let minX = rect.minX, location.x < minX { return false }

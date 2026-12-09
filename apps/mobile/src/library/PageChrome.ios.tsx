@@ -6,7 +6,7 @@ import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactE
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import type { Href } from 'expo-router';
+import { usePreventZoomTransitionDismissal, type Href } from 'expo-router';
 import { useArtworkImage } from '../data/artwork';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
@@ -254,14 +254,28 @@ function DetailPageContent({
       {navPlan.done ? <View style={styles.navActions}><NavDone label="Done" onPress={navPlan.done.onPress ?? noop} /></View>
         : navPlan.group.length > 0 && <View style={styles.navActions}><NavGroup buttons={navPlan.group} /></View>}
     </View>
+    {banner && <BannerKeepsPage height={bannerHeight} />}
     {viewer}
   </View>;
+}
+
+/**
+ * A pull down that starts on an artist's picture stretches it and never closes the page: the
+ * zoom closes the page only from a pull below the banner (a swipe from the edge still goes back).
+ * A page pushed without the zoom knows the banner by its `testID` (the screens patch).
+ */
+function BannerKeepsPage({ height }: { height: number }) {
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: height } });
+  return null;
 }
 
 /** A banner's height: a little taller than wide on a phone, so a portrait is framed from the shoulders up; a wide strip on iPad. */
 function heroBannerHeight(width: number): number {
   return Math.round(Math.min(width * 1.12, 480));
 }
+
+/** What the screens patch looks for under a pull down that should stretch the banner, not close the page. */
+const pullStretches = 'squirmy-pull-stretches';
 
 /** The banner's picture fades out over its lower part, onto the page's blurred colours. */
 const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'], locations: [0, 0.52, 0.8, 1] } as const;
@@ -285,7 +299,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
-  return <View style={{ width, height }}>
+  return <View testID={pullStretches} collapsable={false} style={{ width, height }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
     <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
       accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />
@@ -432,7 +446,7 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
  * A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one
  * discography heading. Its sections follow one another in the same grid, each under its heading.
  */
-export function CollectionGridPage({ title, detail, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: {
+export function CollectionGridPage({ title, detail, sections, header, footer, loading = false, onBack, onEndReached, loadingMore = false, bottomInset }: {
   title: string;
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
@@ -443,6 +457,8 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
   header?: ReactNode;
   /** Under the tiles: the loading state of the last section, under the ones that have loaded. */
   footer?: ReactNode;
+  /** Nothing has loaded yet: tiles stand in, in the grid's shape, and `footer` waits. */
+  loading?: boolean;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;
@@ -479,12 +495,29 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
         {detail && <Text style={styles.gridDetail} numberOfLines={1}>{detail}</Text>}
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.genreTitle, detail ? styles.gridTitleUnderDetail : null]}>{title}</Text>
         {header}
+        {loading && <SkeletonGrid columns={columns} size={size} />}
       </>}
-      ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
+      ListFooterComponent={!loading && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
     <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
     </View>
+  </View>;
+}
+
+/** Tiles standing in for a grid's while its first page loads: the covers' squares and two lines each, a screen of them. */
+function SkeletonGrid({ columns, size }: { columns: number; size: number }) {
+  const styles = useStyles();
+  const { height } = useWindowDimensions();
+  const rows = Math.max(1, Math.ceil(height / (size + 60)));
+  return <View accessible accessibilityRole="progressbar" accessibilityLabel="Loading albums">
+    {Array.from({ length: rows }, (_, row) => <View key={row} style={styles.skeletonRow}>
+      {Array.from({ length: columns }, (_, column) => <View key={column} style={{ width: size }}>
+        <View style={[styles.skeletonCover, { height: size }]} />
+        <View style={[styles.skeletonLine, { width: `${[72, 58, 80, 64][(row + column) % 4]}%` }]} />
+        <View style={[styles.skeletonLine, styles.skeletonSubtitle]} />
+      </View>)}
+    </View>)}
   </View>;
 }
 
@@ -605,6 +638,11 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
+  // As `CollectionGridRow`'s tiles: 12 between, 19 under each row.
+  skeletonRow: { flexDirection: 'row', gap: 12, marginBottom: 19 },
+  skeletonCover: { borderRadius: radii.tile, backgroundColor: colors.surface },
+  skeletonLine: { height: 12, borderRadius: 6, marginTop: 9, backgroundColor: colors.surface },
+  skeletonSubtitle: { width: '40%', height: 10, marginTop: 7 },
   nextPage: { position: 'absolute', top: 20, alignSelf: 'center' },
   blockedBanner: {
     marginHorizontal: gutter, marginTop: 18, padding: 16, borderRadius: radii.card,

@@ -585,6 +585,8 @@ type CollectionGridProps = {
   sections: readonly GridSection<Collection>[];
   header?: ReactNode;
   footer?: ReactNode;
+  /** Nothing has loaded yet. iOS stands tiles in; Android's `footer` says it. */
+  loading?: boolean;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;

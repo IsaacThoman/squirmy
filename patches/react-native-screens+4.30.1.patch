@@ -1384,7 +1384,7 @@ index 0000000..880ea04
 +        android:duration="400" />
 +</set>
 diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.mm b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-index 5da1196..12ddbdc 100644
+index 5da1196..b2069b6 100644
 --- a/node_modules/react-native-screens/ios/RNSScreenStack.mm
 +++ b/node_modules/react-native-screens/ios/RNSScreenStack.mm
 @@ -258,6 +258,7 @@ @implementation RNSScreenStackView {
@@ -1570,7 +1570,7 @@ index 5da1196..12ddbdc 100644
    RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];
    RNSScreenView *toView = [_controller.transitionCoordinator viewForKey:UITransitionContextToViewKey];
    // we can intercept clicking back button here, we check reactSuperview since this method also fires when
-@@ -1142,6 +1210,114 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+@@ -1142,6 +1210,121 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
  
  #if !TARGET_OS_TV && !TARGET_OS_VISION
  
@@ -1665,6 +1665,13 @@ index 5da1196..12ddbdc 100644
 +  if (fromEdge < RNSBackSwipeEdgeWidth) {
 +    return NO;
 +  }
++  // Squirmy: a pull that starts on a view marked to stretch (an artist's picture, `testID`
++  // "squirmy-pull-stretches") stretches it, as the page's scroll view bounces, and never closes the page.
++  for (UIView *hit = [view hitTest:start withEvent:nil]; hit != nil && hit != view; hit = hit.superview) {
++    if ([hit.accessibilityIdentifier isEqualToString:@"squirmy-pull-stretches"]) {
++      return NO;
++    }
++  }
 +  UIScrollView *scrollView = [self verticalScrollViewAtPoint:start];
 +  if (scrollView != nil) {
 +    if (scrollView.refreshControl != nil || [self showsSwipeActions:scrollView depth:3]) {
@@ -1685,7 +1692,7 @@ index 5da1196..12ddbdc 100644
  - (BOOL)isScrollViewPanGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  {
    // NOTE: This hack is required to restore native behavior of edge swipe (interactive pop gesture)
-@@ -1187,18 +1363,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+@@ -1187,18 +1370,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
    BOOL customAnimationOnSwipePropSetAndSelectedAnimationIsCustom =
        topScreen.customAnimationOnSwipe && [RNSScreenStackAnimator isCustomAnimation:topScreen.stackAnimation];
  
@@ -1721,7 +1728,7 @@ index 5da1196..12ddbdc 100644
      }
    } else {
      // We want to pass events to RNSPanGestureRecognizer iff full screen swipe is enabled.
-@@ -1233,8 +1422,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1233,8 +1429,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]] &&
        [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
      RNSPanGestureRecognizer *panGestureRecognizer = (RNSPanGestureRecognizer *)gestureRecognizer;
@@ -1732,7 +1739,7 @@ index 5da1196..12ddbdc 100644
  
      if (otherGestureRecognizer.state == UIGestureRecognizerStateBegan ||
          gestureRecognizer.state == UIGestureRecognizerStateBegan || isBackGesture) {
-@@ -1251,6 +1440,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1251,6 +1447,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
      shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
  {
@@ -1744,7 +1751,7 @@ index 5da1196..12ddbdc 100644
    if (@available(iOS 26, *)) {
      if (gestureRecognizer == _controller.interactiveContentPopGestureRecognizer &&
          [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
-@@ -1280,6 +1474,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1280,6 +1481,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    }
  #endif // check for iOS >= 26
  

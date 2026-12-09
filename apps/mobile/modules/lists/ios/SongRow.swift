@@ -539,7 +539,7 @@ final class SongRowCell: UICollectionViewListCell {
         return button
       }()
       button.isHidden = false
-      button.set(symbol: "arrow.turn.down.right", points: 17, color: colors.muted, scale: scale,
+      button.set(symbol: "arrow.turn.down.right", points: 17, color: unavailable ? colors.fadedCredit : colors.muted, scale: scale,
                  size: CGSize(width: SongRowLayout.continueWidth, height: SongRowLayout.buttonHeight))
       button.accessibilityLabel = label
     } else {
@@ -547,7 +547,9 @@ final class SongRowCell: UICollectionViewListCell {
     }
     if let heart = song?.heart {
       heartButton.isHidden = false
-      heartButton.set(symbol: heart.icon, points: 18, color: heart.tone == nil ? colors.muted : colors.heart(heart.tone),
+      // A song that cannot play is dimmed whole, its buttons with its text; a liked one keeps its colour, faded.
+      let tone = heart.tone == nil ? colors.muted : colors.heart(heart.tone)
+      heartButton.set(symbol: heart.icon, points: 18, color: unavailable ? tone.withAlphaComponent(colors.fadedOpacity) : tone,
                       scale: scale, size: CGSize(width: SongRowLayout.heartWidth, height: SongRowLayout.buttonHeight))
       heartButton.accessibilityLabel = heart.label
       heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
@@ -555,7 +557,7 @@ final class SongRowCell: UICollectionViewListCell {
       heartButton.isHidden = true
     }
     menuButton.isHidden = song == nil
-    menuButton.set(symbol: "ellipsis", points: 19, color: colors.text, scale: scale, size: CGSize(width: SongRowLayout.menuWidth, height: SongRowLayout.buttonHeight))
+    menuButton.set(symbol: "ellipsis", points: 19, color: unavailable ? colors.fadedCredit : colors.text, scale: scale, size: CGSize(width: SongRowLayout.menuWidth, height: SongRowLayout.buttonHeight))
     menuButton.accessibilityLabel = song?.menuLabel
     separator.backgroundColor = colors.stroke
     separator.isHidden = song?.separator == false

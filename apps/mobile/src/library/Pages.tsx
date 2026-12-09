@@ -57,8 +57,8 @@ import { showAlert } from '../dialog';
 import type { WatchTarget } from '../watch/model';
 import { useWatchActions } from '../watch/useWatchActions';
 
-/** iPhone and iPad say a list's count and length under its songs, as Apple Music does; Android keeps them in the header. */
-const iosFooterCount = Platform.OS === 'ios' && !Platform.isTV;
+/** iPhone and iPad, whose pages differ from Android's in places: a list's count goes under its songs, as Apple Music's does. */
+const onIos = Platform.OS === 'ios' && !Platform.isTV;
 
 /** Room between an album's header and its first song. */
 const albumSongsGap = 22;
@@ -229,8 +229,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const note = albumNote(data, viewer);
   const footerMeta = albumFooter(data);
   // iOS says the count and length under the songs, as a record's back does (`role: 'count'` keeps it out of the header).
-  const footerCount = tracks.length > 0 ? (iosFooterCount ? songCountSentence(tracks.length, data.durationMs) : songCount(tracks, data.durationMs)) : null;
-  const hasFooter = Boolean(footerMeta.date || footerMeta.label || data.description || (iosFooterCount && footerCount));
+  const footerCount = tracks.length > 0 ? (onIos ? songCountSentence(tracks.length, data.durationMs) : songCount(tracks, data.durationMs)) : null;
+  const hasFooter = Boolean(footerMeta.date || footerMeta.label || data.description || (onIos && footerCount));
   const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
     context,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
@@ -372,7 +372,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
-    details={iosFooterCount
+    details={onIos
       // iOS: the facts (when a mix was made, when it refreshes) in the header, the count under the songs.
       ? [Boolean(meta?.length) && { text: meta!.join(' · ') }, tracks.length > 0 && { text: songCount(tracks, undefined, complete), role: 'count' }]
       : [(tracks.length > 0 || Boolean(meta?.length)) && { text: [tracks.length > 0 && songCount(tracks, undefined, complete), ...meta ?? []].filter(Boolean).join(' · ') }]}
@@ -388,7 +388,7 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
     // The spinner for the next page hangs under the last song, in the room left for the mini-player:
     // the footer keeps its height, so the list never lays its songs out again for it.
     songs={tracks.length ? { sections: [{ id: 'songs', songs }], footer: <NextPageFooter loading={loadingMore}
-      count={iosFooterCount ? songCountSentence(tracks.length, tracks.reduce((sum, track) => sum + track.durationMs, 0), complete) : null} /> } : undefined}>
+      count={onIos ? songCountSentence(tracks.length, tracks.reduce((sum, track) => sum + track.durationMs, 0), complete) : null} /> } : undefined}>
     {/* The header counts the songs, as an album's does. */}
     {tracks.length ? null
       : <PageEmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
@@ -538,7 +538,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       (mine || data.isPublic) && { icon: 'square.and.arrow.up', role: 'share', label: `Share ${data.name}`, onPress: () => sharePlaylist({ kind: 'playlist', id: data.id, title: data.name }, data.name) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
-      footer: iosFooterCount && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
+      footer: onIos && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
       : <PageEmptyState icon="music.note.list" {...emptyPlaylist} />}
@@ -821,7 +821,7 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
   // Android: its cover, the first album's, which Search's card showed (cached there) and the page is coloured from. iOS's page is plain.
   const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
   return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined}
-    onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage}
+    onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} loading={onIos && albums.isPending}
     footer={!albums.data ? <QueryState query={albums} what={id} />
       : !albums.items.length && !picks.length && <PageEmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;
 }
