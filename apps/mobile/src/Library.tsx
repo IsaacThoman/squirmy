@@ -28,7 +28,7 @@ import { shownMatches } from './library/librarySearch';
 import { localResults } from './library/localSearch';
 import { useLocalSearch } from './library/useLocalSearch';
 import {
-  catalogNoteText, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
+  catalogNoteText, firstSearch, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
 } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
 import { LoadingIndicator } from './material';
@@ -271,9 +271,14 @@ const categoryIcon = (category: LibraryCategory) => categoryIcons[category];
 export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpenDownloads'>) {
   const styles = useStyles();
   const titleRow = useTitleRow(12);
+  const { offline } = useRealtime();
+  // The page's own buttons in their places (`LibraryScreen`'s `barButtons` for Library), so the glass
+  // keeps its width as the page takes over.
   const buttons = [
+    ...offline ? [] : [{ icon: 'plus', label: 'New Playlist', onPress: () => undefined }],
     ...onOpenDownloads ? [{ icon: 'arrow.down', label: 'Downloads', onPress: onOpenDownloads }] : [],
     { icon: 'magnifyingglass', label: 'Search library', onPress: () => undefined },
+    { icon: 'ellipsis', label: 'Sort and view', onPress: () => undefined },
   ];
   return <View style={styles.page}>
     <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>
@@ -508,24 +513,25 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // Library: + where it makes something, Downloads, the search, and ⋯ with the sort and the view.
   const inBarRow = !onBack && Boolean(titleRow.barRow);
   const newPlaylistShown = !offline && !server;
-  const newButton = !newPlaylistShown ? null : mixScope ? { icon: 'plus', label: 'New Mix', onPress: newMix }
+  const newButton = materialTabs || !newPlaylistShown ? null : mixScope ? { icon: 'plus', label: 'New Mix', onPress: newMix }
     : category === 'Library' || playlistScope ? { icon: 'plus', label: 'New Playlist', onPress: newPlaylist } : null;
   const choose = <T,>(set: (value: T) => void, value: T) => () => { tapFeedback(); set(value); };
   const sortChoices = <T extends string>(options: readonly T[], value: T, set: (value: T) => void) =>
     ({ heading: 'Sort By', options: options.map(option => ({ id: `sort:${option}`, title: headingTitle(option), checked: option === value, onPress: choose(set, option) })) });
   // Matches from the server come best first, whatever the sort.
-  const sortChoice = playlistScope || mixScope || searching ? null : showSongs ? sortChoices(songSorts, songSortName, setSongSortName)
+  const sortChoice = materialTabs || playlistScope || mixScope || searching ? null : showSongs ? sortChoices(songSorts, songSortName, setSongSortName)
     : server ? sortChoices<ServerSortName>(serverSortNames, sortName === 'Recently played' ? serverDefaultSort : sortName, setSortName)
     : sortChoices(sortNames, sortName, setSortName);
   const viewOption = libraryViewOption(view, width);
-  const viewChoice = showSongs || rowsOnly ? null : {
+  const viewChoice = materialTabs || showSongs || rowsOnly ? null : {
     heading: 'View As',
     options: [...gridSizesFor(width), 'list' as const].map(option => ({
       id: `view:${option}`, title: libraryViewTitles[option], checked: option === viewOption, onPress: choose(next => setLibraryView(chooseLibraryView(view, next)), option),
     })),
   };
   const arrangeChoices = [sortChoice, viewChoice].filter(choice => choice !== null);
-  const barButtons = [
+  // Android draws its own app bar (`barActions`).
+  const barButtons = materialTabs ? [] : [
     ...newButton ? [newButton] : [],
     ...onOpenDownloads && !server ? [{ icon: 'arrow.down', label: 'Downloads', onPress: () => { tapFeedback(); onOpenDownloads(); } }] : [],
     ...!searchInTabBar ? [searchButton] : [],
@@ -562,13 +568,13 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       <SearchField value={query} onChange={setQuery} placeholder={server ? 'Find on this server' : 'Find in your library'} autoFocus />
     </View>}
   </>;
-  /* Matches from the server come best first, whatever the sort. */
-  const sortControl = !playlistScope && !mixScope && !searching && (showSongs
+  /* Android's sort and view, over the list (iOS's are in the bar's ⋯). Matches from the server come best first, whatever the sort. */
+  const sortControl = materialTabs && !playlistScope && !mixScope && !searching && (showSongs
     ? <LibrarySort options={songSorts} value={songSortName} onChange={setSongSortName} />
     : server
     ? <LibrarySort<ServerSortName> options={serverSortNames} value={sortName === 'Recently played' ? serverDefaultSort : sortName} onChange={setSortName} />
     : <LibrarySort options={sortNames} value={sortName} onChange={setSortName} />);
-  const viewControl = !showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={libraryViewOption(view, width)}
+  const viewControl = materialTabs && !showSongs && <LibraryViewMenu sizes={gridSizesFor(width)} value={viewOption}
     onChange={option => { tapFeedback(); setLibraryView(chooseLibraryView(view, option)); }} />;
   // Android's app bar: Downloads, then the search of the library.
   const barActions = materialTabs ? [
@@ -750,11 +756,11 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
   const found = useReusedItems(active ? list.items : null);
   // iOS: a search typed from the landing page keeps that page until its first results are in, or
-  // until a moment has passed (then the results' own spinner shows), so the page never blanks
-  // between the two. Later searches keep their results meanwhile (`useSearchList`'s `acrossScopes`).
-  const firstWait = !materialTabs && active && list.items === null && !list.failed;
-  const waited = useAfter(firstWait, spinnerDelay);
-  const listActive = active && (!firstWait || waited);
+  // until a moment has passed (`firstSearch`). Later searches keep their results meanwhile
+  // (`useSearchList`'s `acrossScopes`).
+  const waiting = { ios: !materialTabs, active, answered: list.items !== null, failed: Boolean(list.failed) };
+  const waited = useAfter(firstSearch({ ...waiting, waited: false }).firstWait, spinnerDelay);
+  const { listActive, spinnerAtOnce } = firstSearch({ ...waiting, waited });
   const shown: readonly SearchItem[] = listActive ? found ?? [] : viewed;
   // Android: while what is typed has no answer of its own yet, the last results for the query it
   // continues stay as they are, the linear progress bar under the search bar saying more is on its
@@ -778,9 +784,10 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
       const track = tracks[index]!;
       recents.add({ type: 'track', track });
       // The song on its own: when it ends, autoplay goes on with music like it, not the rest of what was found.
-      actions.playTracks([track], { start: 0, context: searchContext(active ? term : '') });
+      // A recent one played while a first search is awaited was not found by it.
+      actions.playTracks([track], { start: 0, context: searchContext(listActive ? term : '') });
     },
-  }), [actions, active, link, onOpen, onTrackMenu, recents, term, tracks]);
+  }), [actions, link, listActive, onOpen, onTrackMenu, recents, term, tracks]);
 
   // What a row's menu does, reached through here so the menus need not change with every render.
   const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });
@@ -829,6 +836,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   // iOS, offline: Search finds only what this device holds, and says so over the landing page and the results.
   const localScope = !materialTabs && offline ? `On This ${deviceNoun()}` : null;
   const narrowedTitle = localScope ? `${searchMenuLabel(filter)} on This ${deviceNoun()}` : searchMenuLabel(filter);
+  const searchSpinner = <BusyIndicator color={colors.muted} accessibilityLabel="Searching" />;
   const header = listActive ? <>
     {/* iOS: the kind the search is narrowed to, named over its results (the bar's filter button shows selected). */}
     {!materialTabs && filter !== 'all' ? <ScopeHeading title={narrowedTitle}
@@ -839,7 +847,9 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         // Nothing of this kind, so a button searches every kind for the same words.
         : notice === 'noResults' && filter !== 'all' ? { title: materialTabs ? 'Search everything' : 'Search Everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
       : loading || notice === 'searching' ? <View style={styles.searching}>
-        {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" /> : <Delayed><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></Delayed>}
+        {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" />
+          // A first search kept the landing page for the moment already: its spinner shows at once.
+          : spinnerAtOnce ? searchSpinner : <Delayed>{searchSpinner}</Delayed>}
       </View>
         : notice === 'catalogNote' && <RetryNote message={catalogNoteText} retrying={Boolean(list.retrying)} onRetry={retry} />}
   </> : localScope ? <ScopeHeading title={localScope} /> : undefined;
@@ -866,7 +876,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
 
   const searchList = <SearchList shown={listItems} active={listActive} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
     stale={list.stale && !materialTabs} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
-    onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen}
+    onEndReached={listActive ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen}
     grouped={filter === 'all'} onSeeAll={next => { tapFeedback(); setFilter(next); }} />;
 
   if (materialTabs) {

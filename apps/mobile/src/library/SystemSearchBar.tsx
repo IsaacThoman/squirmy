@@ -1,6 +1,6 @@
 import { Stack } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
-import { useImperativeHandle, useMemo, useRef, type PropsWithChildren, type Ref } from 'react';
+import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type PropsWithChildren, type Ref } from 'react';
 import { View } from 'react-native';
 import type { SearchBarCommands } from 'react-native-screens';
 import type { SearchHandle } from './BrowseControls';
@@ -55,8 +55,16 @@ export function SystemSearchBar<T extends string>({ placeholder, onChangeText, o
     blur: () => bar.current?.blur(),
     setText: (text: string) => bar.current?.setText(text),
   }), []);
-  // The same options while the colour holds: new ones set the bar again on every keystroke.
+  // The same options and handlers while the colour holds: new ones set the bar again on every keystroke.
   const options = useMemo(() => ({ headerShown: true, title: 'Search', headerLargeTitle: true, headerShadowVisible: false, headerTintColor: color }), [color]);
+  const handlers = useRef({ onChangeText, onFocusChange });
+  useLayoutEffect(() => {
+    handlers.current = { onChangeText, onFocusChange };
+  });
+  const changeText = useCallback((event: { nativeEvent: { text: string } }) => handlers.current.onChangeText(event.nativeEvent.text), []);
+  const cancel = useCallback(() => handlers.current.onChangeText(''), []);
+  const focus = useCallback(() => handlers.current.onFocusChange?.(true), []);
+  const blur = useCallback(() => handlers.current.onFocusChange?.(false), []);
   const choose = (next: T) => {
     tapFeedback();
     onScope(next);
@@ -64,8 +72,7 @@ export function SystemSearchBar<T extends string>({ placeholder, onChangeText, o
   return <>
     <Stack.Screen options={options} />
     <Stack.SearchBar ref={bar} placeholder={placeholder} placement="stacked" hideWhenScrolling={false} hideNavigationBar={false} obscureBackground={false}
-      autoCapitalize="none" tintColor={color} onChangeText={event => onChangeText(event.nativeEvent.text)} onCancelButtonPress={() => onChangeText('')}
-      onFocus={() => onFocusChange?.(true)} onBlur={() => onFocusChange?.(false)} />
+      autoCapitalize="none" tintColor={color} onChangeText={changeText} onCancelButtonPress={cancel} onFocus={focus} onBlur={blur} />
     <Stack.Toolbar placement="right">
       {/* Narrowed, the button is selected (the prominent, tinted glass), not a filled circle inside the glass one. */}
       <Stack.Toolbar.Menu icon="line.3.horizontal.decrease" variant={scope === all ? 'plain' : 'prominent'} tintColor={scope === all ? undefined : accent}

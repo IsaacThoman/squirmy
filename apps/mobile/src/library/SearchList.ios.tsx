@@ -166,7 +166,8 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   return <View style={styles.page}>
     <ScrollEdge solid={0} fade={underSearchField} />
     <NativeList style={[styles.page, faded && styles.stale]} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
-      accessibilityElementsHidden={stale} importantForAccessibility={stale ? 'no-hide-descendants' : 'auto'}
+      // VoiceOver loses the results only once they fade: a quick answer keeps its place in them.
+      accessibilityElementsHidden={faded} importantForAccessibility={faded ? 'no-hide-descendants' : 'auto'}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}>
         <View style={styles.body}>{active ? header : <>{header}{shown.length ? <RecentHeading stacked={stackHeading} titleCase onClear={onClearRecents} /> : null}</>}</View>
