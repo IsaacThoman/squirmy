@@ -665,8 +665,8 @@ final class SongRowCell: UICollectionViewListCell {
     let scale = displayScale
     let layout = rowLayout(width: bounds.width)
     // The reorder handle came or went after the row was measured, and its text wraps differently
-    // at the width left: the list measures it again.
-    if editing, category >= .extraLarge, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
+    // at the width left (a long title wraps at any size): the list measures it again.
+    if editing, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
     // While the list is editing the row is its song beside the reorder handle: no heart, ⋯ or Continue.
     for button in [heartButton, menuButton, continueButton].compactMap({ $0 }) { button.alpha = editing ? 0 : 1; button.isUserInteractionEnabled = !editing }
     songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: layout.song.height == layout.height ? bounds.height : layout.song.height)
@@ -712,7 +712,7 @@ final class SongRowCell: UICollectionViewListCell {
 
   /**
    * The width the row's content is laid out at: the cell's, less the reorder handle's room while
-   * the list is editing. Only at accessibility sizes, where lines wrap, does it change the height.
+   * the list is editing. Only where lines wrap (a long title, or any at accessibility sizes) does it change the height.
    */
   private func contentWidth(cellWidth: CGFloat) -> CGFloat {
     guard configurationState.isEditing, !accessories.isEmpty else { return cellWidth }
@@ -748,7 +748,7 @@ final class SongRowCell: UICollectionViewListCell {
       cachedLayout = nil
       setNeedsLayout()
       // Out of editing, wrapped text has its buttons' room back: the list measures the row again.
-      if !editing, category >= .extraLarge { invalidateIntrinsicContentSize() }
+      if !editing { invalidateIntrinsicContentSize() }
     }
     if state.isReordering != reordering {
       reordering = state.isReordering

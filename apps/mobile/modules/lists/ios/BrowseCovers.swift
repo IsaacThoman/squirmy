@@ -143,7 +143,8 @@ final class CoverImageView: UIView {
 final class CollectionCoverView: UIView {
   private let single = CoverImageView()
   private var tiles: [CoverImageView] = []
-  private lazy var made = MadeCoverView()
+  /** Made only for a made cover, so the other tiles carry none. */
+  private var made: MadeCoverView?
   /** A built-in list's fill, clipped to its corners. */
   private let gradient = CAGradientLayer()
   private let symbolView = UIImageView()
@@ -191,7 +192,11 @@ final class CollectionCoverView: UIView {
     let radius = art.round == true ? size / 2 : CGFloat(art.radius ?? 8)
     if let name = art.name {
       // A made cover draws everything itself; the rest stands aside.
-      if made.superview == nil { insertSubview(made, at: 0) }
+      let made = self.made ?? MadeCoverView()
+      if self.made == nil {
+        self.made = made
+        insertSubview(made, at: 0)
+      }
       made.isHidden = false
       made.configure(name: name, tone: UIColor(hex: art.tone ?? "#2E2C33"), covers: art.covers ?? [], radius: radius, colors: colors)
       single.isHidden = true
@@ -207,7 +212,11 @@ final class CollectionCoverView: UIView {
       setNeedsLayout()
       return
     }
-    if made.superview != nil { made.isHidden = true }
+    // A reused tile lets go of the made cover's covers, as it does its own below.
+    if let made, !made.isHidden {
+      made.isHidden = true
+      made.clear()
+    }
     let covers = art.covers ?? []
     let isMosaic = covers.count >= 4
     let isGradient = !isMosaic && covers.isEmpty && art.gradient != nil
@@ -262,7 +271,7 @@ final class CollectionCoverView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     single.frame = bounds
-    if made.superview != nil { made.frame = bounds }
+    made?.frame = bounds
     // Two covers a side, split on a whole pixel as React Native lays them out.
     let half = onPixels(bounds.width / 2)
     let edges = [0, half, bounds.width]
@@ -290,7 +299,6 @@ final class MadeCoverView: UIView {
   private let label = UILabel()
   private var tiles: [CoverImageView] = []
   private var count = 0
-  private var radius: CGFloat = 8
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -307,7 +315,6 @@ final class MadeCoverView: UIView {
 
   func configure(name: String, tone: UIColor, covers: [CoverSpec], radius: CGFloat, colors: ListColors) {
     backgroundColor = tone
-    self.radius = radius
     layer.cornerRadius = radius
     label.text = name
     count = min(3, covers.count)
@@ -326,6 +333,11 @@ final class MadeCoverView: UIView {
       }
     }
     setNeedsLayout()
+  }
+
+  /** Stops its covers' loads and lets go of their images, while another kind of cover shows. */
+  func clear() {
+    for tile in tiles { tile.setCover(nil) }
   }
 
   override func layoutSubviews() {
