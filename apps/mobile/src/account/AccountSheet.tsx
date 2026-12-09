@@ -1,59 +1,104 @@
+import { Button, ConfirmationDialog, HStack, Section, Spacer, Text, VStack } from '@expo/ui/swift-ui';
+import {
+  accessibilityElement, accessibilityLabel, background, clipShape, font, foregroundStyle, frame, lineLimit, minimumScaleFactor, truncationMode,
+} from '@expo/ui/swift-ui/modifiers';
+import * as Haptics from 'expo-haptics';
+import { useState } from 'react';
 import { Platform } from 'react-native';
-import { SheetFrame, SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
+import { plainButton } from '../native/Controls';
+import { SheetInfo, SheetNote, SheetRow, SheetRows } from '../SheetUI';
+import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
+import { useColors } from '../theme';
 import { displayAddress, serverVersion } from './address';
 import { unsavedSignIn } from './AccountProvider';
+import { AccountPagesSheet } from './AccountPages';
 import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 import { materialGalleryEnabled } from '../dev/gallery';
 
-/** The account sheet on iOS and the Apple TV (Android's is AccountSheet.android.tsx). */
+/**
+ * The account sheet on iOS (Android's is AccountSheet.android.tsx), as Apple's account sheets
+ * are: a card with who and where, then the other accounts, then what the account has (Settings,
+ * Downloads, Your Uploads, Sign in a Device), each pushed inside this sheet, so one close leaves
+ * it. Sign Out asks from its own row.
+ */
 export function AccountSheet() {
+  const colors = useColors();
   const sheet = useAccountSheet();
-  const { router, state, unsaved, others, kept, keptLine } = sheet;
-  const showUploads = useShowsUploads(Platform.OS === 'ios');
+  const { router, state, unsaved, others, keptSongs } = sheet;
+  const showUploads = useShowsUploads(true);
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
+  const name = user.displayName ?? user.username;
 
-  return (
-    <SheetFrame title="Account" onClose={sheet.close}>
-      <SheetInfo icon="person.crop.circle.fill" title={user.displayName ?? user.username}
-        subtitle={[user.displayName && user.username, user.role === 'admin' ? 'Admin' : 'Member'].filter(Boolean).join(' · ')} />
-      <SheetInfo icon="server.rack" title={server.name} subtitle={displayAddress(server.url)} address />
+  return <AccountPagesSheet>
+    <SheetPage title="Account" onClose={sheet.close}>
+      <Section>
+        <HStack spacing={14} modifiers={[accessibilityElement('combine')]}>
+          <Text modifiers={[font({ textStyle: 'title2', weight: 'semibold' }), foregroundStyle('#FFFFFF'), frame({ width: 56, height: 56 }),
+            background(colors.muted), clipShape('circle')]}>{initial(name)}</Text>
+          <VStack alignment="leading" spacing={2}>
+            <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), lineLimit(1)]}>{name}</Text>
+            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1)]}>{server.name}</Text>
+            {/* On one line, shrunk then shortened in the middle: wrapped, SwiftUI hyphenates a host name. */}
+            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1), minimumScaleFactor(0.7),
+              truncationMode('middle')]}>{displayAddress(server.url)}</Text>
+          </VStack>
+          <Spacer minLength={0} />
+        </HStack>
+      </Section>
       {unsaved && <SheetNote error>{unsavedSignIn}</SheetNote>}
       {/* The other accounts saved on this phone, to open without signing in again. */}
       <SheetRows>
         {others.map(account => <SheetRow key={account.key} title={accountTitle(account)} icon="person.crop.circle"
-          subtitle={account.signedIn ? account.server.name : `${account.server.name} · Signed out`}
+          subtitle={account.signedIn ? account.server.name : `${account.server.name} · Signed Out`}
           onPress={sheet.switchTo(account.key)} />)}
-        <SheetRow title="Add Account" subtitle="Another server, or someone else on this one" icon="person.crop.circle.badge.plus"
-          onPress={sheet.addAccount} />
+        <SheetRow title="Add Account" icon="person.crop.circle.badge.plus" onPress={sheet.addAccount} />
       </SheetRows>
-      <SheetRows>
-        {/* Opened over this sheet, so closing them comes back here. */}
-        <SheetRow title="Settings" subtitle="Volume, streaming quality, scrobbling" icon="gearshape" onPress={() => router.push('/settings')} />
-        {Platform.OS === 'ios' && <SheetRow title="Sign in a Device…" subtitle="Approve a code from an Apple TV, Apple Watch or speaker"
-          icon="appletv" onPress={() => router.push('/pair')} />}
-        <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
-          onPress={() => router.push('/downloads')} />
-        {showUploads && <SheetRow title="Your Uploads" subtitle="Manage the music you uploaded to this server" icon="square.and.arrow.up"
-          onPress={() => router.push('/your-uploads')} />}
-        {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
-          onPress={() => router.push('/dev/engine')} />}
-        {materialGalleryEnabled && <SheetRow title="Material gallery" subtitle="Android components and tokens" icon="square.grid.2x2"
-          onPress={() => router.push('/dev/material')} />}
-        <SheetRow title="Sign Out" icon="rectangle.portrait.and.arrow.right" destructive onPress={sheet.confirmSignOut} />
-      </SheetRows>
-      {Platform.OS === 'ios' && !Platform.isTV && <ListeningNow />}
+      <Section>
+        <SheetLink page="settings" title="Settings" icon="gearshape" />
+        <SheetLink page="downloads" title="Downloads" icon="arrow.down.circle" value={keptSongs} />
+        {showUploads && <SheetLink page="uploads" title="Your Uploads" icon="square.and.arrow.up" />}
+        <SheetLink page="pair" title="Sign In a Device" icon="appletv" />
+        {__DEV__ && <SheetRow title="Engine Test Bench" icon="waveform" onPress={() => router.push('/dev/engine')} />}
+        {materialGalleryEnabled && <SheetRow title="Material Gallery" icon="square.grid.2x2" onPress={() => router.push('/dev/material')} />}
+      </Section>
+      <Section><SignOutRow prompt={sheet.signOutPrompt()} /></Section>
+      {!Platform.isTV && <ListeningNow />}
       <SheetNote mark>{`${appLine()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
-    </SheetFrame>
-  );
+    </SheetPage>
+  </AccountPagesSheet>;
+}
+
+/** The first letter of a name, for its monogram. */
+function initial(name: string): string {
+  return [...name.trim()][0]?.toLocaleUpperCase() ?? '?';
+}
+
+/** Sign Out, which asks in a confirmation dialog that grows from the row (no Cancel: a tap outside cancels). */
+function SignOutRow({ prompt }: { prompt: ReturnType<ReturnType<typeof useAccountSheet>['signOutPrompt']> }) {
+  const [asking, setAsking] = useState(false);
+  if (!prompt) return null;
+  return <ConfirmationDialog title={prompt.title} titleVisibility="visible" isPresented={asking} onIsPresentedChange={setAsking}>
+    <ConfirmationDialog.Trigger>
+      <Button onPress={() => { void Haptics.selectionAsync(); setAsking(true); }} modifiers={[plainButton, accessibilityLabel('Sign Out')]}>
+        <SheetRowLabel title="Sign Out" icon="rectangle.portrait.and.arrow.right" destructive />
+      </Button>
+    </ConfirmationDialog.Trigger>
+    <ConfirmationDialog.Actions>
+      <Button label="Sign Out" role="destructive" onPress={prompt.signOut} />
+    </ConfirmationDialog.Actions>
+    <ConfirmationDialog.Message>
+      <Text>{prompt.message}</Text>
+    </ConfirmationDialog.Message>
+  </ConfirmationDialog>;
 }
 
 function ListeningNow() {
   const items = useListeningNow();
   if (!items.length) return null;
-  return <SheetRows title="Listening now">
+  return <SheetRows title="Listening Now">
     {items.map(({ username, displayName, track, albumTitle }) => <SheetInfo key={username} icon="headphones"
       title={displayName ?? username} subtitle={[track.title, track.artistCredit, albumTitle].filter(Boolean).join(' · ')} />)}
   </SheetRows>;

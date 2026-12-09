@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dialogButtons, sentenceCase } from './dialogButtons';
+import { confirmationLayout, dialogButtons, sentenceCase, titleCase } from './dialogButtons';
 
 describe('sentenceCase', () => {
   it('lowers the title-case words after the first', () => {
@@ -37,6 +37,19 @@ describe('sentenceCase', () => {
       .toBe('Fills out the bass. Late night is quieter. Data saver: Album rules.');
     expect(sentenceCase('Remove “Late Night Album” From This Download?')).toBe('Remove “Late Night Album” From This download?');
     expect(sentenceCase('Delete “Night”?')).toBe('Delete “Night”?');
+  });
+});
+
+describe('titleCase', () => {
+  it('capitalises each word but the short ones inside a label', () => {
+    expect(titleCase('Add to playlist')).toBe('Add to Playlist');
+    expect(titleCase('Play separately on this iPhone')).toBe('Play Separately on This iPhone');
+    expect(titleCase('Start listening together')).toBe('Start Listening Together');
+  });
+
+  it('keeps a short word first or last, and capitals already there', () => {
+    expect(titleCase('on and on')).toBe('On and On');
+    expect(titleCase('Bluetooth and other outputs')).toBe('Bluetooth and Other Outputs');
   });
 });
 
@@ -79,5 +92,25 @@ describe('dialogButtons', () => {
     const layout = dialogButtons([cancel]);
     expect(layout.confirm).toBe(cancel);
     expect(layout.dismiss).toBeUndefined();
+  });
+});
+
+describe('confirmationLayout', () => {
+  it('moves Cancel last and marks destructive actions', () => {
+    const layout = confirmationLayout([
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive' },
+      { text: 'Keep' },
+    ]);
+    expect(layout.labels).toEqual(['Remove', 'Keep', 'Cancel']);
+    expect(layout.order).toEqual([1, 2, 0]);
+    expect(layout.cancelIndex).toBe(2);
+    expect(layout.destructiveIndexes).toEqual([0]);
+  });
+
+  it('has no cancel index without a Cancel button', () => {
+    const layout = confirmationLayout([{ text: 'For 1 Day' }, { text: 'For 7 Days' }]);
+    expect(layout.cancelIndex).toBeUndefined();
+    expect(layout.labels).toEqual(['For 1 Day', 'For 7 Days']);
   });
 });
