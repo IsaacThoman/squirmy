@@ -39,16 +39,35 @@ final class ShareLinkItem: NSObject, UIActivityItemSource {
 
   /** The top of what is presented, which the sheet goes over: Now Playing or a sheet when one is up. */
   static func presenter() -> UIViewController? {
-    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let windows = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.windows ?? []
     var top = (windows.first { $0.isKeyWindow } ?? windows.first)?.rootViewController
     while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
     return top
   }
 
-  /** Shows the share sheet for `url`; `done` once it closes, with whether something was shared. */
-  static func share(url: URL, title: String, image: URL?, done: @escaping (Bool) -> Void) {
+  /**
+   * Shows the share sheet for `url`; `done` once it closes, with whether something was shared.
+   * While something is still going away (a menu, an alert, the sheet a moment ago) UIKit would drop
+   * the sheet without a word, so it waits for that to finish, a few times at most, and otherwise
+   * says nothing was shared: `done` is always called.
+   */
+  static func share(url: URL, title: String, image: URL?, attempts: Int = 3, done: @escaping (Bool) -> Void) {
     guard let presenter = presenter() else {
       done(false)
+      return
+    }
+    if let leaving = presenter.presentedViewController {
+      guard attempts > 0, leaving.isBeingDismissed else {
+        done(false)
+        return
+      }
+      let retry = { share(url: url, title: title, image: image, attempts: attempts - 1, done: done) }
+      if let coordinator = leaving.transitionCoordinator {
+        coordinator.animate(alongsideTransition: nil) { _ in DispatchQueue.main.async(execute: retry) }
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: retry)
+      }
       return
     }
     let sheet = UIActivityViewController(activityItems: [ShareLinkItem(url: url, title: title, image: image)], applicationActivities: nil)
