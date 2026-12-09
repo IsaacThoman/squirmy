@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { TrackAction, TrackActionId } from '../library/trackActionList';
-import { titleCase } from './menuTitle';
 import { playerMenuEntries, playerMenuSections } from './playerMenu';
 
 const action = (id: TrackActionId, title: string, extra: Partial<TrackAction> = {}): TrackAction => ({ id, title, icon: 'circle', ...extra });
@@ -20,27 +19,6 @@ const actions: TrackAction[] = [
   action('playlist', 'Add to a playlist'),
 ];
 
-describe('titleCase', () => {
-  it('capitalises every word but the minor ones inside the label, as Apple does', () => {
-    expect(titleCase('Add to queue')).toBe('Add to Queue');
-    expect(titleCase('Go to album')).toBe('Go to Album');
-    expect(titleCase('Remove from library')).toBe('Remove from Library');
-    expect(titleCase('Add to a playlist')).toBe('Add to a Playlist');
-    expect(titleCase('Turn off timer')).toBe('Turn Off Timer');
-  });
-
-  it('capitalises a minor word at either end', () => {
-    expect(titleCase('the end')).toBe('The End');
-    expect(titleCase('Play from')).toBe('Play From');
-  });
-
-  it('leaves names and numbers as they are spelled', () => {
-    expect(titleCase('Block artist iDKHOW')).toBe('Block Artist iDKHOW');
-    expect(titleCase('Unblock Pale Fruit')).toBe('Unblock Pale Fruit');
-    expect(titleCase('Speed 1.5×')).toBe('Speed 1.5×');
-  });
-});
-
 describe('playerMenuSections', () => {
   it('groups the actions in a fixed order, Play first, whatever order they come in', () => {
     const sections = playerMenuSections(actions);
@@ -49,7 +27,7 @@ describe('playerMenuSections', () => {
       ['library', ['Add to Library', 'Add to a Playlist']],
       ['share', ['Share Song']],
       ['goTo', ['Go to Album']],
-      ['hide', ['Unblock Pale Fruit', 'Block Artist', 'Remove Download', 'Block Song']],
+      ['destructive', ['Unblock Pale Fruit', 'Block Artist', 'Remove Download', 'Block Song']],
     ]);
     expect(playerMenuSections([...actions].reverse()).map(section => section.group)).toEqual(sections.map(section => section.group));
   });
@@ -62,11 +40,10 @@ describe('playerMenuSections', () => {
     expect(items.filter(item => item.destructive).map(item => item.key)).toEqual(['blockArtist', 'removeDownload', 'blockTrack']);
   });
 
-  it('gives Block artist a symbol of its own, apart from Block song', () => {
-    const hide = playerMenuSections(actions).find(section => section.group === 'hide')!.items;
-    const icons = hide.map(item => item.icon);
-    expect(new Set(icons.filter(icon => icon !== 'circle')).size).toBe(icons.filter(icon => icon !== 'circle').length);
-    expect(hide.find(item => item.key === 'blockArtist')!.icon).toBe('person.crop.circle.badge.minus');
+  it('uses the song menus\' symbols, so Block artist has one apart from Block song', () => {
+    const last = playerMenuSections(actions).find(section => section.group === 'destructive')!.items;
+    expect(last.find(item => item.key === 'blockArtist')!.icon).toBe('person.slash');
+    expect(last.find(item => item.key === 'blockTrack')!.icon).toBe('circle');
   });
 
   it('keeps a subtitle', () => {
@@ -81,6 +58,8 @@ describe('playerMenuEntries', () => {
       extra: [{ id: 'queue:up', title: 'Move up' }, { id: 'queue:remove', title: 'Remove from queue', destructive: true }],
     });
     expect(entries.every(entry => entry.inline && entry.title === '')).toBe(true);
+    // Play, Play Next and Add to Queue are a row across the top, as on a song's menu in a list.
+    expect(entries.filter(entry => entry.row).map(entry => entry.id)).toEqual(['section:play']);
     expect(entries.map(entry => [entry.id, entry.children!.map(child => child.title)])).toEqual([
       ['section:play', ['Play', 'Play Next', 'Add to Queue']],
       ['section:playback', ['Playback Speed', 'Sleep Timer']],
@@ -88,7 +67,7 @@ describe('playerMenuEntries', () => {
       ['section:share', ['Share Song']],
       ['section:goTo', ['Go to Album']],
       ['section:queue', ['Move Up']],
-      ['section:hide', ['Unblock Pale Fruit', 'Remove from Queue', 'Block Artist', 'Remove Download', 'Block Song']],
+      ['section:destructive', ['Unblock Pale Fruit', 'Remove from Queue', 'Block Artist', 'Remove Download', 'Block Song']],
     ]);
   });
 

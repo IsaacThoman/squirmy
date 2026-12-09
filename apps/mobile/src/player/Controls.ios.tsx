@@ -10,7 +10,7 @@ import { useRunTrackAction, useTrackActions } from '../library/trackActions';
 import { usePlaybackActions, usePlaybackSpeed, useSleepTimer } from '../playback';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import { playerMenuSections, type PlayerMenuItem } from './playerMenu';
-import { titleCase } from './menuTitle';
+import { titleCase } from '../dialogButtons';
 import type { DeviceButtonProps, LyricButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps } from './Controls';
 import { useColors } from '../theme';
 import { PLAYBACK_SPEEDS } from './speed';

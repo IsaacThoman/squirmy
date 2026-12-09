@@ -26,7 +26,7 @@ import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
 import { listHeart } from './liked';
 import { useLikedColor } from './contrast';
-import { titleCase } from './menuTitle';
+import { titleCase } from '../dialogButtons';
 import { playerMenuEntries } from './playerMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
