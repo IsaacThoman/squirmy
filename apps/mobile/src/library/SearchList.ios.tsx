@@ -100,7 +100,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     }
     sections.push({ id: 'footer', kind: 'collection', items: [], slot: 'footer' });
     return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, data: items };
-  }, [bottomInset, collectionDim, link, markOf, menuFor, onSeeAll, parts, rows.ids, rows.items, rowsEnd, source, stale]);
+  }, [bottomInset, collectionDim, link, markOf, menuFor, onSeeAll, parts, rows.ids, rows.items, rowsEnd, source, stale, viewerId]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => {

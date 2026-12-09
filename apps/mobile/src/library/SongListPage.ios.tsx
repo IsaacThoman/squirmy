@@ -62,7 +62,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
       parts.push(railSection(`rail:${rail.id}`, tiles, size));
     }
     return joinSections(parts);
-  }, [dimmedRails, fontScale, markOf, source, width]);
+  }, [dimmedRails, fontScale, markOf, source, viewerId, width]);
 
   const targets = useMemo(() => {
     const map = new Map<string, BrowseTarget>();

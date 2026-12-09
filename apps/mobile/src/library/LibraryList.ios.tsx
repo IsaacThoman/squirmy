@@ -58,7 +58,7 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, controls, 
       ? gridSection(`grid:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId })), { columns, size: tileSize, inset: gutter })
       : rowsSection(`rows:${group.id}`, group.items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId })), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
     return { group, section };
-  }), [columns, groups, markOf, mode, source, tileSize, width]);
+  }), [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];

@@ -135,7 +135,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
       data: { ...built.items, ...rows.items },
     };
-  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, width]);
+  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, viewerId, width]);
   useListData(listId, snapshot, data);
 
   // What a key names: a collection on a rail.

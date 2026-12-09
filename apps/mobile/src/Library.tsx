@@ -336,7 +336,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // huge tile; from the largest standard size the grid has fewer, wider columns, so titles wrap.
   const rowsOnly = !materialTabs && isAccessibilitySize(fontScale);
   const { columns, tileSize } = gridLayout(width, materialTabs ? fontScale : wrapGridScale(fontScale), view.size, tabGutter);
-  // iOS: the day's mixes (Home's Made for You) head the Mixes, above the ones saved.
+  // iOS: the day's mixes (Home's Made for You), under the ones made or saved in Mixes.
   const home = useHome(!materialTabs && mixScope && !server);
   const scrollY = useTabScroll();
   const libraryItems = useLibraryItems(sort, !server);
