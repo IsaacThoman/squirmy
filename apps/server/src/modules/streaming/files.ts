@@ -7,13 +7,14 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { fileMoves, libraryRoots, mediaFiles, organizeBatches } from '../../database/schema.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
+import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import type { MediaFile } from './profiles.js'
 
 /** A response ready to send: status, headers and a body (null for HEAD, 416 and similar). */
 export type StreamResponse = { status: number; headers: Record<string, string>; body: Readable | null }
 
 /** What the client sent that affects the response. */
-export type StreamRequest = { range?: string; ifRange?: string; head?: boolean; startMs?: number; intent?: StreamIntent; userId?: string; signal?: AbortSignal }
+export type StreamRequest = { range?: string; ifRange?: string; head?: boolean; startMs?: number; intent?: StreamIntent; userId?: string; signal?: AbortSignal; rootPath?: string | null }
 
 /** The response can close before the encoder has sent even its first byte. */
 export function streamSignal(response: ServerResponse): AbortSignal {
@@ -24,18 +25,14 @@ export function streamSignal(response: ServerResponse): AbortSignal {
   return controller.signal
 }
 
-/**
- * Absolute path of a library file, with its links resolved. `rel_path` comes from the
- * scanner, but a value that climbs out of its root is refused rather than trusted, and so
- * is a file whose real path is outside the root's: whoever can write in a library folder
- * could otherwise link a file there to anything the server can read, after the scan. Links
- * that stay inside the root are followed. A file that does not exist keeps its lexical path,
- * so callers report it missing as before.
- */
-export async function libraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>): Promise<string> {
-  const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, file.rootId))
-  if (!root) throw notFound('The file is not available', 'not_available')
-  const base = path.resolve(root.path)
+async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, rootPath?: string | null): Promise<string> {
+  let rootLocation = rootPath
+  if (rootLocation === undefined) {
+    const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, file.rootId))
+    rootLocation = root?.path ?? null
+  }
+  if (!rootLocation) throw notFound('The file is not available', 'not_available')
+  const base = path.resolve(rootLocation)
   const full = path.resolve(base, file.relPath)
   if (!full.startsWith(base + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
   const real = await realpath(full).catch((error: NodeJS.ErrnoException) => {
@@ -49,12 +46,26 @@ export async function libraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>): 
 }
 
 /**
+ * Absolute path of a library file, with its links resolved. `rel_path` comes from the
+ * scanner, but a value that climbs out of its root is refused rather than trusted, and so
+ * is a file whose real path is outside the root's: whoever can write in a library folder
+ * could otherwise link a file there to anything the server can read, after the scan. Links
+ * that stay inside the root are followed. A file that does not exist keeps its lexical path,
+ * so callers report it missing as before.
+ */
+export async function libraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>): Promise<string> {
+  return resolveLibraryPath(file)
+}
+
+/**
  * Records that a file has vanished from disk; the scanner clears it if the file returns.
  * Only while its row still has the path that was tried: a row that moved on was not missing.
  */
 export async function markMissing(fileId: string, relPath: string) {
-  await db.update(mediaFiles).set({ missingSince: new Date(), updatedAt: new Date() })
+  const [marked] = await db.update(mediaFiles).set({ missingSince: new Date(), updatedAt: new Date() })
     .where(and(eq(mediaFiles.id, fileId), eq(mediaFiles.relPath, relPath), isNull(mediaFiles.missingSince)))
+    .returning({ cached: mediaFiles.cached })
+  if (marked && !marked.cached) invalidateLibraryMedianGain()
 }
 
 /**
@@ -92,12 +103,16 @@ async function rootAvailable(rootId: string): Promise<boolean> {
  * marks the file missing, when it is nowhere; 503 `root_unavailable`, marking nothing,
  * when its whole library folder is gone.
  */
-export async function withLibraryFile<T>(file: MediaFile, attempt: (absolutePath: string, file: MediaFile) => Promise<T | null>): Promise<T> {
-  const found = await attempt(await libraryPath(file), file)
+export async function withLibraryFile<T>(
+  file: MediaFile,
+  attempt: (absolutePath: string, file: MediaFile) => Promise<T | null>,
+  rootPath?: string | null,
+): Promise<T> {
+  const found = await attempt(await resolveLibraryPath(file, rootPath), file)
   if (found !== null) return found
   for (const relPath of await otherPaths(file)) {
     const moved = { ...file, relPath }
-    const result = await attempt(await libraryPath(moved), moved)
+    const result = await attempt(await resolveLibraryPath(moved, rootPath), moved)
     if (result !== null) return result
   }
   if (!await rootAvailable(file.rootId)) throw new AppError(503, 'root_unavailable', 'The library folder holding this file is not available')

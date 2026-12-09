@@ -79,17 +79,18 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
   const result = new Map<string, string[]>()
   if (!unique.length) return result
   const songKey = (title: string) => matchKey(editionFreeTitle(title))
-  const originals = await db.execute<{ id: string; title: string; artistId: string | null; durationMs: number | null }>(sql`
+  const originals = await db.execute<{ id: string; title: string; artistId: string; durationMs: number | null }>(sql`
     select id, title, primary_artist_id as "artistId", duration_ms as "durationMs" from recordings
     where id = any(${uuidArray(unique)}) and primary_artist_id is not null`)
-  const wanted = originals.filter((row) => row.artistId && songKey(row.title))
+  const wanted = originals.map((row) => ({ ...row, key: songKey(row.title) })).filter((row) => row.key)
   if (!wanted.length) return result
-  // Title keys hold letters, digits and spaces only, so a key is a safe LIKE prefix.
-  const values = sql.join(wanted.map((row) =>
-    sql`(${row.id}::uuid, ${row.artistId}::uuid, ${`${songKey(row.title)}%`}, ${row.durationMs}::int)`), sql`, `)
+  // Title keys hold letters, digits and spaces only, safe in an array literal and as LIKE prefixes.
+  const prefixes = `{${wanted.map(({ key }) => `${key}%`).join(',')}}`
+  const durations = `{${wanted.map(({ durationMs }) => durationMs ?? 'NULL').join(',')}}`
   const rows = await db.execute<{ explicitId: string; cleanId: string; cleanTitle: string; owned: boolean; popularity: number | null }>(sql`
     select v.id as "explicitId", c.id as "cleanId", c.title as "cleanTitle", c.owned, c.popularity
-    from (values ${values}) v(id, artist_id, prefix, duration_ms)
+    from unnest(${uuidArray(wanted.map((row) => row.id))}, ${uuidArray(wanted.map((row) => row.artistId))},
+      ${prefixes}::text[], ${durations}::int[]) v(id, artist_id, prefix, duration_ms)
     cross join lateral (
       select c.id, c.title, c.popularity,
         exists (select 1 from media_files f where f.recording_id = c.id and f.missing_since is null) as owned
@@ -102,7 +103,7 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
       order by length(c.title_key), c.id
       limit 20
     ) c`)
-  const titles = new Map(wanted.map((row) => [row.id, songKey(row.title)]))
+  const titles = new Map(wanted.map(({ id, key }) => [id, key]))
   const ranked = rows
     .filter((row) => songKey(row.cleanTitle) === titles.get(row.explicitId))
     .sort((a, b) => Number(b.owned) - Number(a.owned) || (b.popularity ?? -1) - (a.popularity ?? -1) || a.cleanId.localeCompare(b.cleanId))
@@ -156,4 +157,41 @@ export async function cleanTrackList(userId: string, tracks: readonly (TrackSumm
     const clean = track?.explicit ? versions.get(track.id)?.map((id) => byId.get(id)).find((one) => one && plays(one)) : undefined
     return clean ?? track
   })
+}
+
+/** Batched `cleanTrackList` across several albums for a single viewer. */
+export async function cleanTrackLists(
+  userId: string,
+  entries: readonly { albumId: string; tracks: readonly (TrackSummary | null)[] }[],
+): Promise<(TrackSummary | null)[][]> {
+  const explicit = entries.flatMap(({ tracks }) => tracks.flatMap((track) => (track?.explicit ? [track.id] : [])))
+  if (!explicit.length || await explicitAllowed(userId)) return entries.map(({ tracks }) => [...tracks])
+  const versions = await cleanVersions(explicit)
+  if (!versions.size) return entries.map(({ tracks }) => [...tracks])
+  const refs: { id: string; albumId: string }[] = []
+  const seen = new Set<string>()
+  for (const { albumId, tracks } of entries) {
+    for (const track of tracks) {
+      if (!track?.explicit) continue
+      for (const id of versions.get(track.id) ?? []) {
+        const key = `${id}|${albumId}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        refs.push({ id, albumId })
+      }
+    }
+  }
+  const [[user], summaries] = await Promise.all([
+    db.select({ role: users.role, canAcquire: users.canAcquire }).from(users).where(eq(users.id, userId)),
+    trackSummaries(userId, refs),
+  ])
+  const byPair = new Map(summaries.map((summary) => [`${summary.id}|${summary.album?.id ?? ''}`, summary]))
+  const byId = new Map(summaries.map((summary) => [summary.id, summary]))
+  const plays = (track: TrackSummary) => track.explicit !== true && isPlayable(track, user ?? null)
+  return entries.map(({ albumId, tracks }) => tracks.map((track) => {
+    const clean = track?.explicit
+      ? versions.get(track.id)?.map((id) => byPair.get(`${id}|${albumId}`) ?? byId.get(id)).find((one) => one && plays(one))
+      : undefined
+    return clean ?? track
+  }))
 }

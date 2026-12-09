@@ -231,6 +231,99 @@ export async function shownVersion(userId: string, albumId: string, options: { c
   return { ...held, pickedId: null, editionId: best ? parseVersionId(best.id).releaseId : held.displayReleaseId }
 }
 
+export type ShownVersionWithFiles = ShownVersion & {
+  /** Present recording ids on the chosen edition, ordered by `rel_path collate "C", recording_id`. */
+  editionRecordings: string[]
+}
+
+/**
+ * Batched `shownVersion` for sync (`canAcquire: false`): resolves held versions, viewer
+ * picks, display editions, and ordered edition files for every album in `albumIds` in a
+ * fixed number of queries. Every id must already be redirect-resolved.
+ */
+export async function shownVersions(userId: string, albumIds: readonly string[]): Promise<Map<string, ShownVersionWithFiles>> {
+  const unique = [...new Set(albumIds)]
+  const result = new Map<string, ShownVersionWithFiles>()
+  if (unique.length === 0) return result
+  const idArray = uuidArray(unique)
+  const [albums, files, picks] = await Promise.all([
+    db.execute<{ id: string; displayReleaseId: string | null }>(sql`
+      select a.id, ${canonicalRelease('a')} as "displayReleaseId" from albums a where a.id = any(${idArray})`),
+    db.execute<Omit<HeldFile, 'edition'> & { ownEdition: string | null }>(sql`
+      select ${heldFileColumns}, own.id as "ownEdition", ${tierOf('f')} as tier
+      from media_files f
+      left join releases own on own.id = f.release_id and own.mbid is not null and own.album_id = f.album_id
+      where f.album_id = any(${idArray}) and f.missing_since is null
+      order by f.album_id, f.rel_path collate "C", f.recording_id`),
+    db.execute<{ albumId: string; releaseId: string; tier: AudioTier }>(sql`
+      select entity_id as "albumId", release_id as "releaseId", tier from version_picks
+      where user_id = ${userId} and entity_type = 'album' and entity_id = any(${idArray})`),
+  ])
+  const displayByAlbum = new Map(albums.map((album) => [album.id, album.displayReleaseId]))
+  const groupsByAlbum = new Map<string, Map<string, { edition: string; tier: AudioTier; files: HeldFile[] }>>()
+  const recordingsByAlbumEdition = new Map<string, string[]>()
+  const allEditions = new Set<string>()
+  for (const row of files) {
+    if (!row.albumId) continue
+    const edition = row.ownEdition ?? displayByAlbum.get(row.albumId) ?? null
+    if (!edition) continue
+    const file: HeldFile = { ...row, edition }
+    allEditions.add(edition)
+    if (file.recordingId) {
+      const key = `${row.albumId}|${edition}`
+      const list = recordingsByAlbumEdition.get(key)
+      if (list) list.push(file.recordingId)
+      else recordingsByAlbumEdition.set(key, [file.recordingId])
+    }
+    let groups = groupsByAlbum.get(row.albumId)
+    if (!groups) {
+      groups = new Map()
+      groupsByAlbum.set(row.albumId, groups)
+    }
+    const key = versionId(edition, file.tier)
+    const group = groups.get(key) ?? { edition, tier: file.tier, files: [] }
+    group.files.push(file)
+    groups.set(key, group)
+  }
+  const editions = await editionRows([...allEditions])
+  const pickByAlbum = new Map(picks.map((row) => [row.albumId, versionId(row.releaseId, row.tier)]))
+  for (const album of albums) {
+    const groups = groupsByAlbum.get(album.id)
+    const versions = groups
+      ? [...groups.values()].flatMap(({ edition, tier, files: held }) => {
+          const row = editions.get(edition)
+          if (!row) return []
+          const owned = new Set(held.flatMap((file) => (file.recordingId && row.recordings.has(file.recordingId) ? [file.recordingId] : [])))
+          return [{ ...facts(row, held, tier), trackCount: row.trackCount, ownedTrackCount: owned.size, date: row.releaseDate }]
+        })
+      : []
+    versions.sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999')
+      || parseVersionId(a.id).releaseId.localeCompare(parseVersionId(b.id).releaseId)
+      || tierRank[a.quality.tier] - tierRank[b.quality.tier])
+    const cleanVersions = versions.map(({ date: _date, ...version }) => version)
+    const picked = pickByAlbum.get(album.id) ?? null
+    const pick = cleanVersions.find((version) => version.id === picked)
+    let pickedId: string | null = null
+    let editionId: string | null
+    if (pick) {
+      pickedId = pick.id
+      editionId = parseVersionId(pick.id).releaseId
+    } else {
+      const displayHeld = cleanVersions.some((version) => parseVersionId(version.id).releaseId === album.displayReleaseId)
+      const best = displayHeld || cleanVersions.length === 0 ? null : [...cleanVersions].sort(betterVersion)[0]!
+      editionId = best ? parseVersionId(best.id).releaseId : album.displayReleaseId
+    }
+    result.set(album.id, {
+      versions: cleanVersions,
+      displayReleaseId: album.displayReleaseId,
+      pickedId,
+      editionId,
+      editionRecordings: editionId ? recordingsByAlbumEdition.get(`${album.id}|${editionId}`) ?? [] : [],
+    })
+  }
+  return result
+}
+
 /**
  * The versions of one song the server holds: an edition of an album it is on, in a tier,
  * described by the best file of it. The requested album's first, then best tier, then

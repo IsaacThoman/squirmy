@@ -14,7 +14,7 @@ import { fileMoves, mediaFiles, organizeBatches, recordings, releaseLoudness, so
 import { enqueue, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
-import { body } from '../../test/api.js'
+import { body, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
@@ -308,6 +308,18 @@ describe('streaming originals', () => {
     expect(await status(`${signed.pathname}/flac_9000`, admin)).toBe(404)
   })
 
+  it('honors the approved signer before a pending session', async () => {
+    const { headers } = await signIn({ role: 'pending' })
+    const { url } = signStreamUrl(flac.fileId, 'original', memberId)
+    const response = await call({ url, headers: { ...headers, range: 'bytes=0-9' } })
+    expect(response.statusCode).toBe(206)
+    expect(response.rawPayload).toEqual(flac.bytes.subarray(0, 10))
+
+    const missing = signStreamUrl(newId(), 'original', memberId)
+    expect(errorCode(await call({ url: missing.url, headers }), 404)).toBe('not_available')
+    expect(errorCode(await call({ url: `/api/v1/stream/${flac.fileId}`, headers }), 403)).toBe('pending_approval')
+  })
+
   it('marks downloads as attachments', async () => {
     const { url } = await descriptor('?download=1')
     const response = await call({ url })
@@ -413,6 +425,27 @@ describe('streaming originals', () => {
     } finally {
       await rm(outside, { force: true })
     }
+  })
+
+  it('serves the file under the current target of a linked root', async () => {
+    const mount = path.join(root, 'current')
+    const first = path.join(root, 'first')
+    const second = path.join(root, 'second')
+    const relPath = 'song.flac'
+    await makeTone(first, { path: relPath, frequency: 300 })
+    const nextFile = await makeTone(second, { path: relPath, frequency: 400 })
+    await symlink(first, mount)
+    const library = await createLibraryRoot({ path: mount })
+    const fileId = newId()
+    await db.insert(mediaFiles).values({ id: fileId, rootId: library.id, relPath, size: 1, mtime: new Date(), container: 'flac', codec: 'flac' })
+    const { url } = signStreamUrl(fileId, 'original', memberId, { download: true })
+    expect((await call({ method: 'HEAD', url })).statusCode).toBe(200)
+
+    await rm(mount)
+    await symlink(second, mount)
+    const response = await call({ url })
+    expect(response.statusCode, response.body).toBe(200)
+    expect(response.rawPayload).toEqual(await readFile(nextFile))
   })
 
   it('keeps serving a file that organize is moving, at either end of the move', async () => {

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { link, mkdtemp, rm, stat, truncate, writeFile } from 'node:fs/promises'
+import { link, mkdtemp, rename, rm, stat, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -11,13 +11,17 @@ import { drainJobs, enqueue, jobs, startJobs, stopJobs } from '../../jobs/index.
 import { makeTone, writeHostileInputs } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
+import { deleteLibraryFile } from '../library/delete.js'
+import { probeFile } from '../library/probe.js'
+import { scanRoot } from '../library/scan.js'
 import { loudnessModule } from './index.js'
 import { measureAlbumLoudness, measureLoudness, measureRelease, parseEbur128 } from './measure.js'
-import { normalizationFor, normalizationValues, SILENT_LUFS } from './normalization.js'
+import { invalidateLibraryMedianGain, normalizationFor, normalizationValues, setMedianCacheInTests, SILENT_LUFS } from './normalization.js'
 
 vi.mock(import('./measure.js'), { spy: true })
 
 const run = promisify(execFile)
+const unmeasured = { releaseId: null, loudnessLufs: null, truePeakDb: null, tagTrackGainDb: null, tagTrackPeak: null, tagAlbumGainDb: null, tagAlbumPeak: null }
 
 /** What the ffmpeg command line prints for a file, read with a separate, plain parser. */
 async function cliLoudness(file: string) {
@@ -242,6 +246,64 @@ describe('loudness', () => {
     await db.insert(releaseLoudness).values({ releaseId, loudnessLufs: -14, truePeakDb: -6, fileCount: 1 })
     expect(await normalizationFor({ ...tagged, releaseId, loudnessLufs: -12, truePeakDb: 0 }))
       .toEqual({ trackGainDb: -6, trackPeak: 1, albumGainDb: -4, albumPeak: 0.501187 })
+  })
+
+  it('refreshes the median after invalidation or 30 seconds and does not cache an unknown gain', async () => {
+    const { tracks } = await createAlbum({ owned: true, tracks: [{ title: 'Measured' }, { title: 'Unmeasured' }] })
+    const measuredId = tracks[0]!.fileId!
+    await db.update(mediaFiles).set({ loudnessLufs: null, truePeakDb: null, tagTrackGainDb: null }).where(sql`true`)
+    const setGain = (tagTrackGainDb: number) => db.update(mediaFiles).set({ tagTrackGainDb }).where(eq(mediaFiles.id, measuredId))
+
+    setMedianCacheInTests(true)
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      expect(await normalizationFor(unmeasured)).toBeNull()
+      await setGain(-4)
+      expect(await normalizationFor(unmeasured)).toEqual({ trackGainDb: -4, trackPeak: null, albumGainDb: null, albumPeak: null, estimated: true })
+      await setGain(-10)
+      expect((await normalizationFor(unmeasured))?.trackGainDb).toBe(-4)
+      clock.mockReturnValue(Date.now() + 30_001)
+      expect((await normalizationFor(unmeasured))?.trackGainDb).toBe(-10)
+      await setGain(-6)
+      invalidateLibraryMedianGain()
+      expect((await normalizationFor(unmeasured))?.trackGainDb).toBe(-6)
+    } finally {
+      clock.mockRestore()
+      setMedianCacheInTests(false)
+    }
+  })
+
+  it('invalidates the median when a file gains a tag, goes missing, returns, or is deleted', async () => {
+    await db.update(mediaFiles).set({ loudnessLufs: null, truePeakDb: null, tagTrackGainDb: null }).where(sql`true`)
+    const baseline = await createAlbum({ owned: true })
+    await db.update(mediaFiles).set({ tagTrackGainDb: -4 }).where(eq(mediaFiles.id, baseline.tracks[0]!.fileId!))
+
+    const libraryPath = path.join(root, 'median')
+    const relPath = 'tagged.flac'
+    const file = await makeTone(libraryPath, { path: relPath, tags: { REPLAYGAIN_TRACK_GAIN: '-12 dB' } })
+    const parked = `${file}.parked`
+    const library = await createLibraryRoot({ path: libraryPath, mode: 'managed' })
+    const scan = () => scanRoot({ rootId: library.id, paths: [relPath] })
+    await scan()
+    const [row] = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(eq(mediaFiles.rootId, library.id))
+    const gain = async () => (await normalizationFor(unmeasured))?.trackGainDb
+
+    setMedianCacheInTests(true)
+    try {
+      expect(await gain()).toBe(-4)
+      await probeFile({ fileId: row!.id })
+      expect(await gain()).toBe(-8)
+      await rename(file, parked)
+      await scan()
+      expect(await gain()).toBe(-4)
+      await rename(parked, file)
+      await scan()
+      expect(await gain()).toBe(-8)
+      await deleteLibraryFile(row!.id)
+      expect(await gain()).toBe(-4)
+    } finally {
+      setMedianCacheInTests(false)
+    }
   })
 
   it('backfills exact decoded lengths and source trim for every fixture format', async () => {

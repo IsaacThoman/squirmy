@@ -20,6 +20,7 @@ import { getConfig } from '../../config.js'
 import { db, type Transaction } from '../../database/client.js'
 import { libraryRoots, mediaFiles } from '../../database/schema.js'
 import { fileKind } from '../imports/paths.js'
+import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
 
 export type DeletedFile = typeof mediaFiles.$inferSelect
@@ -63,6 +64,7 @@ export async function deleteLibraryFile(fileId: string, options: DeleteOptions =
     return row
   })
   if (!removed) return null
+  if (!removed.file.cached) invalidateLibraryMedianGain()
   if (options.tidy !== false) await tidyFolder(removed.file.rootId, removed.rootPath, removed.file.relPath, options.tidy ?? 'staging').catch(report)
   return removed.file
 }

@@ -14,6 +14,7 @@ import { lockCatalog } from '../library/cleanup.js'
 import { albumFolder } from '../library/grouping.js'
 import { collectionFile, revision, unchangedFile, type FileRow } from '../library/hygiene-files.js'
 import { probeTagEdit } from '../library/probe.js'
+import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import { coverart, deezer } from '../metadata/index.js'
 import { externalIdOf } from '../enrichment/rows.js'
 import { fsyncPath, removeIfExists, renameWithRetry } from './files.js'
@@ -183,6 +184,7 @@ export async function editAlbumTags(albumId: string, edit: TagEdit): Promise<Tag
         if (error) result.errors.push({ path: paths.get(id)!, reason: error })
       }
     })
+    if (result.written.length) invalidateLibraryMedianGain()
   } finally {
     for (const lock of locks.reverse()) await lock.release()
   }
