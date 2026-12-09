@@ -7,7 +7,7 @@ import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
 import { View } from 'react-native';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
-import { rowMenuEntries, type MenuEntry } from '../native/menuEntries';
+import { findRowAction, rowMenuEntries, type MenuEntry } from '../native/menuEntries';
 import { prominentTint } from '../SheetStack';
 import { useAppearance, useColors } from '../theme';
 import type { AlbumNavProps } from './AlbumButtons';
@@ -21,12 +21,14 @@ import type { AlbumNavProps } from './AlbumButtons';
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
 
-/** A page's ⋯ entries (`rowMenuEntries`): its sections, then buttons, destructive ones red. */
+/** A page's ⋯ entries (`rowMenuEntries`): its sections, submenus (Share's link lifetimes), then buttons, destructive ones red. */
 export function PageMenuEntries({ entries, run }: { entries: readonly MenuEntry[]; run: (id: string) => void }) {
-  return entries.map(entry => (entry.children
+  return entries.map(entry => (entry.children && entry.inline
     ? <Section key={entry.id}><PageMenuEntries entries={entry.children} run={run} /></Section>
-    : <Button key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}
-      role={entry.destructive ? 'destructive' : undefined} onPress={() => run(entry.id)} />));
+    : entry.children
+      ? <Menu key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}><PageMenuEntries entries={entry.children} run={run} /></Menu>
+      : <Button key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}
+        role={entry.destructive ? 'destructive' : undefined} onPress={() => run(entry.id)} />));
 }
 
 /**
@@ -79,7 +81,7 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
               modifiers={[slot, hitShape, accessibilityHidden(true)]} />;
           const look = [buttonStyle('plain'), accessibilityLabel(button.label)];
           const items = button.menu
-            ? <PageMenuEntries entries={rowMenuEntries(button.menu)} run={title => button.menu!.find(action => action.title === title)?.onPress()} />
+            ? <PageMenuEntries entries={rowMenuEntries(button.menu)} run={title => findRowAction(button.menu!, title)?.onPress()} />
             : button.choices && <NavChoices choices={button.choices} />;
           return items
             ? <Menu key={button.label} label={content} modifiers={[...look, menuIndicator('hidden'), menuOrder('fixed')]}>{items}</Menu>

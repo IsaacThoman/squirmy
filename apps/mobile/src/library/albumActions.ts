@@ -33,6 +33,8 @@ export type AlbumMenuRunners = {
   setWanted?: (wanted: boolean) => void;
   goToArtist: (index: number) => void;
   share?: () => void;
+  /** iOS: Share as a submenu of how long its link works (`useShareChoices`), in place of `share`. */
+  shareChoices?: readonly RowAction[];
 };
 
 /**
@@ -53,7 +55,8 @@ export function albumActions(state: AlbumMenuState, run: AlbumMenuRunners): RowA
     ...artists.map((artist, index) => ({
       title: artists.length > 1 || named ? `Go to ${artist.name}` : 'Go to artist', icon: 'music.mic', onPress: () => run.goToArtist(index),
     })),
-    share === true && run.share !== undefined && { title: 'Share', icon: 'square.and.arrow.up', onPress: run.share },
+    share === true && run.share !== undefined
+      && { title: 'Share', icon: 'square.and.arrow.up', onPress: run.share, ...run.shareChoices ? { children: run.shareChoices } : {} },
   ];
   return items.filter((item): item is RowAction => Boolean(item));
 }
