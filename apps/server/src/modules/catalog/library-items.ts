@@ -79,6 +79,12 @@ function playlistIsVisible(playlist: string, userId: string): SQL {
   return sql`exists (select 1 from playlists visible where visible.id = ${sql.raw(playlist)} and ${playlistVisibleTo(userId, 'visible')})`
 }
 
+function mixIsSaved(id: string, userId: string): SQL {
+  return sql`exists (
+    select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'mix' and saved.entity_id = ${sql.raw(id)}
+  ) and ${mixOwnedByUser(sql.raw(id), userId)}`
+}
+
 /** Artists by name (`title`), as creators (`artist`, ahead of their albums) or without a year (`year`). */
 function artistsByName(userId: string, sort: 'title' | 'artist' | 'year', cursor: string | undefined, limit: number, shape: LibraryShape): SQL {
   const name = sortKeys.name('ar')
@@ -206,9 +212,7 @@ export function listsEntry(alias: string, userId: string, genre?: string): SQL {
         when 'album' then ${albumIsMember(id, userId)}
         when 'artist' then ${artistIsMember(id, userId)}
         when 'playlist' then ${playlistIsVisible(id, userId)}
-        when 'mix' then exists (
-          select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'mix' and saved.entity_id = ${sql.raw(id)}
-        ) and ${mixOwnedByUser(sql.raw(id), userId)}
+        when 'mix' then ${mixIsSaved(id, userId)}
         else ${type} = 'liked'
       end`
 }
@@ -354,29 +358,35 @@ export async function libraryItemOrders(userId: string) {
         select v.kind, v.id, v.at, v.title, v.creator, v.title, 0
         from (values ${collectionRows}) v(kind, id, title, creator, at)
       ),
+      item_plays as materialized (
+        select i.kind, i.id, p.played_at,
+          case when i.kind = 'mix' then ${mixIsSaved('i.id', userId)} else true end as listed
+        from items i join collection_plays p on p.user_id = ${userId} and p.entity_type = i.kind and p.entity_id = i.id
+      ),
       unpinned as materialized (
         select i.id,
           coalesce(p.played_at, '-infinity'::timestamptz) as played_at,
           case when p.played_at is not null then '-infinity'::timestamptz else i.recent_at end as played_recent_at,
+          coalesce(p.listed, true) as shows_in_played,
           i.recent_at, i.k_title, i.k_artist, i.k_artist_sub, i.k_year
         from items i
-        left join collection_plays p on p.user_id = ${userId} and p.entity_type = i.kind and p.entity_id = i.id
+        left join item_plays p on p.kind = i.kind and p.id = i.id
         left join library_pins pin on pin.user_id = ${userId} and pin.entity_type = i.kind and pin.entity_id = i.id
         where pin.entity_id is null
       )
     select
-      array(select id from unpinned order by played_at desc, played_recent_at desc, id desc) as played,
+      array(select id from unpinned where shows_in_played order by played_at desc, played_recent_at desc, id desc) as played,
       array(select id from unpinned order by recent_at desc, id desc) as recent,
       array(select id from unpinned order by k_title asc, id asc) as title,
       array(select id from unpinned order by k_artist asc, k_artist_sub asc, id asc) as artist,
       array(select id from unpinned order by k_year desc, k_title asc, id asc) as year,
       coalesce((
-        select json_object_agg(i.id, ${isoTime('p.played_at')} order by i.id)
-        from items i join collection_plays p on p.user_id = ${userId} and p.entity_type = i.kind and p.entity_id = i.id
+        select json_object_agg(p.id, ${isoTime('p.played_at')} order by p.id) from item_plays p where p.listed
       ), '{}'::json) as "playedAt",
       array(
         select pin.entity_id from library_pins pin
         where pin.user_id = ${userId} and exists (select 1 from items i where i.kind = pin.entity_type and i.id = pin.entity_id)
+          and case when pin.entity_type = 'mix' then ${mixIsSaved('pin.entity_id', userId)} else true end
         order by pin.pinned_at desc, pin.entity_id desc
       ) as pins`)
   return {
