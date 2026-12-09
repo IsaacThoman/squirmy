@@ -228,6 +228,7 @@ export function usePlayerControls() {
  */
 export class PositionClock {
   private position: number
+  private running = false
   private frame: number | null = null
   private readonly listeners = new Set<() => void>()
   private readonly read: () => number
@@ -241,7 +242,14 @@ export class PositionClock {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
+    if (this.running) {
+      this.sync()
+      this.schedule()
+    }
+    return () => {
+      this.listeners.delete(listener)
+      if (this.listeners.size === 0) this.stop()
+    }
   }
 
   /** Reads the position now, for changes that happen while the clock is not running. */
@@ -252,23 +260,35 @@ export class PositionClock {
     for (const listener of [...this.listeners]) listener()
   }
 
-  /** Runs the clock on animation frames while `running`. */
+  /** Runs the clock on animation frames while `running` and at least one subscriber is active. */
   setRunning(running: boolean): void {
-    if (running === (this.frame !== null)) return
-    if (!running) {
-      cancelAnimationFrame(this.frame!)
-      this.frame = null
-      return
-    }
+    if (this.running === running) return
+    this.running = running
+    if (running) this.schedule()
+    else this.stop()
+  }
+
+  private schedule(): void {
+    if (!this.running || this.listeners.size === 0 || this.frame !== null) return
     const tick = () => {
+      this.frame = null
       this.sync()
-      this.frame = requestAnimationFrame(tick)
+      if (this.running && this.listeners.size > 0) this.frame = requestAnimationFrame(tick)
     }
     this.frame = requestAnimationFrame(tick)
+  }
+
+  private stop(): void {
+    if (this.frame === null) return
+    cancelAnimationFrame(this.frame)
+    this.frame = null
   }
 }
 
 export const PositionContext = createContext(new PositionClock(() => 0))
+
+/** False for regions completely covered by an overlay (such as the page behind Now Playing), pausing hidden clocks and equalizers. */
+export const PlaybackVisibilityContext = createContext(true)
 
 /**
  * The session's current track as a song row shows it. `loading`: its music is on its way (a
@@ -373,7 +393,9 @@ export function usePosition(): number
 export function usePosition<T>(select: (positionMs: number) => T, visible?: boolean): T
 export function usePosition<T>(select?: (positionMs: number) => T, visible = true): T | number {
   const clock = useContext(PositionContext)
-  return useSyncExternalStore(visible ? clock.subscribe : ignorePosition, () => (select ? select(clock.get()) : clock.get()))
+  const contextVisible = useContext(PlaybackVisibilityContext)
+  const active = visible && contextVisible
+  return useSyncExternalStore(active ? clock.subscribe : ignorePosition, () => (select ? select(clock.get()) : clock.get()))
 }
 
 const ignorePosition = () => () => {}

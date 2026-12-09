@@ -1,12 +1,18 @@
-import { useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { cn } from '@/lib/utils'
 import { useEngine } from '@/player/engine/engine-context'
 import type { BrowserEngine } from '@/player/engine/types'
+import { PlaybackVisibilityContext } from '@/player/player-context'
 import { bandLevels, BAR_COUNT, PlayingBarsMotion, RESTING_LEVELS, type BarsInput } from '@/player/visualizer'
 
 /** A bar's width, as a share of the bars' height: at its lowest a bar is a dot this wide. */
 const DOT = 0.18
 const reducedMotion = '(prefers-reduced-motion: reduce)'
+
+function subscribeToVisibility(listener: () => void) {
+  document.addEventListener('visibilitychange', listener)
+  return () => document.removeEventListener('visibilitychange', listener)
+}
 
 /**
  * Six capsules beside the track that is playing, dancing to the music (`player/visualizer.ts`):
@@ -17,11 +23,29 @@ const reducedMotion = '(prefers-reduced-motion: reduce)'
  */
 export function Equalizer({ playing, className }: { playing: boolean; className?: string }) {
   const engine = useEngine()
+  const contextVisible = useContext(PlaybackVisibilityContext)
+  const hidden = useSyncExternalStore(subscribeToVisibility, () => document.hidden, () => false)
+  const [inView, setInView] = useState(true)
+  const root = useRef<HTMLSpanElement>(null)
   const bars = useRef<(HTMLSpanElement | null)[]>([])
   // Kept across a pause, so the bars settle from where they were.
   const motion = useRef<PlayingBarsMotion>(null)
 
   useEffect(() => {
+    const element = root.current
+    if (!element || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries[entries.length - 1]
+      if (entry) setInView(entry.isIntersecting)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  const active = contextVisible && !hidden && inView
+
+  useEffect(() => {
+    if (!active) return
     const still = typeof matchMedia === 'function' && matchMedia(reducedMotion).matches
     const state = (motion.current ??= new PlayingBarsMotion())
     let frame = 0
@@ -38,10 +62,10 @@ export function Equalizer({ playing, className }: { playing: boolean; className?
     }
     frame = requestAnimationFrame(draw)
     return () => cancelAnimationFrame(frame)
-  }, [engine, playing])
+  }, [engine, playing, active])
 
   return (
-    <span role="img" aria-label={playing ? 'Playing' : 'Paused'}
+    <span ref={root} role="img" aria-label={playing ? 'Playing' : 'Paused'}
       className={cn('flex aspect-[25/14] h-3.5 shrink-0 items-center justify-between text-primary [contain:strict]', className)}>
       {RESTING_LEVELS.map((level, index) => (
         <span key={index} ref={bar => { bars.current[index] = bar }} data-slot="equalizer-bar"

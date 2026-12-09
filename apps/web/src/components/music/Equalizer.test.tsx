@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EngineContext } from '@/player/engine/engine-context'
 import type { BrowserEngine } from '@/player/engine/types'
+import { PlaybackVisibilityContext, PositionClock } from '@/player/player-context'
 import { Equalizer } from './Equalizer'
 
 const bars = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-slot="equalizer-bar"]')]
@@ -82,5 +83,51 @@ describe('Equalizer', () => {
     const still = heights(container)
     advance(400)
     expect(heights(container)).toEqual(still)
+  })
+
+  it('pauses animation frames while covered and resumes when visible again', () => {
+    const { container, rerender } = render(
+      withEngine(engine('playing', 3), (
+        <PlaybackVisibilityContext value={false}>
+          <Equalizer playing />
+        </PlaybackVisibilityContext>
+      )),
+    )
+    expect(frames).toHaveLength(0)
+    const still = heights(container)
+    advance(400)
+    expect(heights(container)).toEqual(still)
+
+    rerender(
+      withEngine(engine('playing', 3), (
+        <PlaybackVisibilityContext value={true}>
+          <Equalizer playing />
+        </PlaybackVisibilityContext>
+      )),
+    )
+    expect(frames.length).toBeGreaterThan(0)
+    advance(400)
+    expect(parseFloat(heights(container)[0]!)).toBe(100)
+  })
+
+  it('only schedules PositionClock frames while listeners are subscribed', () => {
+    let pos = 100
+    const positionClock = new PositionClock(() => pos)
+    positionClock.setRunning(true)
+    expect(frames).toHaveLength(0)
+
+    const listener = vi.fn()
+    const unsubscribe = positionClock.subscribe(listener)
+    expect(frames).toHaveLength(1)
+    pos = 250
+    advance(16)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(positionClock.get()).toBe(250)
+
+    unsubscribe()
+    frames = []
+    pos = 500
+    advance(64)
+    expect(listener).toHaveBeenCalledTimes(1)
   })
 })

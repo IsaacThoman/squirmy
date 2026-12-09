@@ -16,7 +16,7 @@ import { useAppearance } from '@/lib/appearance'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
-import { hostControls, usePlayer } from '@/player/player-context'
+import { hostControls, PlaybackVisibilityContext, usePlayer } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { BackBreadcrumb } from './BackBreadcrumb'
 import { ErrorBoundary } from './ErrorBoundary'
@@ -407,7 +407,8 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
             />
           )}
 
-          {/* Everything behind the open drawer is inert. */}
+          {/* Everything behind the open drawer is inert, and covered while Now Playing fills the viewport. */}
+          <PlaybackVisibilityContext value={!nowPlaying.open}>
           <div className="flex min-w-0 flex-1 flex-col" inert={drawerShown}>
             <div className="relative flex min-h-0 flex-1">
               {/*
@@ -466,6 +467,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
               <ShellPlayer mobile={mobile} queueOpen={queueOpen} setQueueOpen={setQueueOpen} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
             </div>
           </div>
+          </PlaybackVisibilityContext>
 
           <ShellNowPlaying nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} />
           <ShellNotices />
