@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListItem, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { coverArt, collectionTile, noteSection, rowsSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
@@ -37,6 +38,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const faded = useAfter(stale, staleFadeDelay);
   const theme = useListTheme();
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const markOf = useCollectionMarks();
   // In a wide window (an iPad's) the results stop at a readable width, as the Library's rows do,
   // so a title stays near its heart and ⋯; on a phone they end on the gutter.
@@ -95,7 +97,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
         const size = title?.id === topGroup ? featuredCover : resultCover;
         const tiles = run.items.map(item => {
           const collection = collectionDim(resultCollection(item, link));
-          const tile = collectionTile(collection, coverArt(collection, size, size === featuredCover ? 12 : 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection) });
+          const tile = collectionTile(collection, coverArt(collection, size, size === featuredCover ? 12 : 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection), viewerId });
           return stale ? { ...tile, disabled: true } : tile;
         });
         const built = rowsSection(run.id, tiles, { size, inset: gutter, trailing: rowsEnd });
@@ -105,7 +107,7 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
     }
     sections.push({ id: 'footer', kind: 'collection', items: [], slot: 'footer' });
     return { snapshot: { sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot, data: items };
-  }, [bottomInset, collectionDim, link, markOf, menuFor, onSeeAll, parts, rows.ids, rows.items, rowsEnd, source, stale]);
+  }, [bottomInset, collectionDim, link, markOf, menuFor, onSeeAll, parts, rows.ids, rows.items, rowsEnd, source, stale, viewerId]);
   useListData(listId, snapshot, data);
 
   const byKey = useMemo(() => {

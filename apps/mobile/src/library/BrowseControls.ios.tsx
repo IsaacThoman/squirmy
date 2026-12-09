@@ -6,6 +6,7 @@ import {
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Pressable, StyleSheet, Text as RNText, useWindowDimensions, View } from 'react-native';
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
+import { artTone } from '../backdrop';
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { ActionMenu } from '../native/ActionMenu';
@@ -284,9 +285,10 @@ export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
   const colors = useColors();
   const source = useArtworkSources();
   // The cover fills the card, so it is asked for at the card's width.
-  const cards = useMemo(() => items.map(({ id, title, color, width, artwork, dim }) => {
+  const cards = useMemo(() => items.map(({ id, title, width, artwork, dim }) => {
     const cover = artwork ? source(artwork, width) : undefined;
-    return { id, title, color, width, ...cover ? { cover } : {}, ...dim ? { dim } : {} };
+    // The name's band takes one colour of the art, deep enough for white text (`artTone`).
+    return { id, title, color: artTone(artwork), width, ...cover ? { cover } : {}, ...dim ? { dim } : {} };
   }), [items, source]);
   const press = useMemo(() => new Map(items.map(item => [item.id, item.onPress])), [items]);
   return <Host alignment="topLeading" ignoreSafeArea="container" matchContents={{ vertical: true }}>

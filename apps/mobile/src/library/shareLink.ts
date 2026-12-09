@@ -1,5 +1,5 @@
-import { ApiError, streamUrl } from '@squirmy/client-core';
-import type { ShareExpiry, ShareKind } from '@squirmy/contracts';
+import { ApiError, artworkUrl, streamUrl } from '@squirmy/client-core';
+import type { Artwork, ShareExpiry, ShareKind } from '@squirmy/contracts';
 import { Platform, Share } from 'react-native';
 import { useServerUrl, useSharingEnabled, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
@@ -7,8 +7,16 @@ import { showAlert } from '../dialog';
 import { shareExpiryChoices, sheetChoice } from './shareChoices';
 import { requestShareLink } from './shareLinkRequest';
 
-/** What a public link is made for: an album, a playlist, or a song with the album it is shown from. */
-export type ShareLinkTarget = { kind: ShareKind; id: string; albumId?: string | null; title: string };
+/**
+ * What a public link is made for: an album, a playlist, or a song with the album it is shown from.
+ * iPhone and iPad show `title`, `by` and `artwork` at the top of the share sheet.
+ */
+export type ShareLinkTarget = { kind: ShareKind; id: string; albumId?: string | null; title: string; by?: string | null; artwork?: Artwork | null };
+
+/** iPhone and iPad: the share sheet with the item's name and artwork in its header (`modules/menus`), else null. */
+const shareNatively = Platform.OS === 'ios' && !Platform.isTV
+  ? (require('../../modules/menus') as typeof import('../../modules/menus')).shareLinkNatively
+  : null;
 
 export { shareExpiryChoices, sheetChoice };
 
@@ -35,6 +43,12 @@ export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget, 
   const make = async (expiry: ShareExpiry) => {
     try {
       const url = await create(expiry);
+      if (shareNatively) {
+        // The link alone, its preview naming the item and showing its art, as Apple Music shares.
+        const image = target.artwork ? artworkUrl(serverUrl, target.artwork, 300) : null;
+        await shareNatively(url, target.by ? `${target.title} · ${target.by}` : target.title, image);
+        return;
+      }
       // iOS shares the title beside the link; elsewhere there is only the message.
       await Share.share(Platform.OS === 'ios' ? { url, message: target.title } : { message: url });
     } catch (error) {

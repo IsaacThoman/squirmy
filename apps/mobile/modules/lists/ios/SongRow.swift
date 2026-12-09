@@ -63,7 +63,7 @@ struct SongRowLayout {
    * the row shows only its song beside the handle, without its buttons, as Apple's edit mode does.
    *
    * Larger text wraps before it truncates: from the extra large size the title and the second
-   * line take two lines each; at the accessibility sizes the text takes the row's whole width, up
+   * line take two lines each (a title too long for its line takes two at any size); at the accessibility sizes the text takes the row's whole width, up
    * to four lines, and the buttons go under it, at its trailing edge (wrap, then stack).
    */
   init(_ content: SongContent?, width: CGFloat, category: UIContentSizeCategory, scale: CGFloat, trailing trailingRoom: CGFloat = 0,
@@ -87,7 +87,12 @@ struct SongRowLayout {
     let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.size.width + Self.badgeGap } ?? 0)
     let titleRoom = max(0, textWidth - after)
     let titleText = content?.title ?? ""
-    let titleLines = large ? 4 : wraps ? 2 : 1
+    // A title too long for its line beside the heart and ⋯ takes a second one, as Apple Music's
+    // rows do, rather than lose its end. Measured only when it could be too long: no glyph is
+    // wider than the font's size, so a title that short fits.
+    let longTitle = !wraps && CGFloat(titleText.count) * titleFont.pointSize > titleRoom
+      && Self.textWidth(titleText, font: titleFont, scale: scale) > titleRoom
+    let titleLines = large ? 4 : wraps || longTitle ? 2 : 1
     let titleHeight = titleLines > 1 ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: titleLines, scale: scale) : Self.line(titleFont, scale)
     let titleWraps = titleHeight > Self.line(titleFont, scale) + 0.5
     // The title's own width places what follows it; without either the label takes the room. A
@@ -98,7 +103,7 @@ struct SongRowLayout {
     let detailHeight = detailText.map { detailLines > 1 ? Self.wrappedHeight($0, font: detailFont, width: textWidth, lines: detailLines, scale: scale) : Self.line(detailFont, scale) } ?? 0
     let block = titleHeight + (detailText != nil ? Self.lineGap + detailHeight : 0)
     let contentHeight = max(leadingSize.height, block)
-    let padding = large ? Self.largePadding : wraps && block > Self.minHeight - 12 ? Self.wrapPadding : 0
+    let padding = large ? Self.largePadding : (wraps || longTitle) && block > Self.minHeight - 12 ? Self.wrapPadding : 0
     let songHeight = max(Self.minHeight, contentHeight + padding * 2)
     height = stacked ? songHeight + Self.buttonHeight - Self.largePadding : songHeight
     // The song's middle: the row's, or with the buttons under it the middle of what is above them.
@@ -504,7 +509,8 @@ final class SongRowCell: UICollectionViewListCell {
     let large = category.isAccessibilityCategory
     let wraps = large || category >= .extraLarge
     titleLabel.font = SongRowLayout.titleFont(category)
-    titleLabel.numberOfLines = large ? 4 : wraps ? 2 : 1
+    // Two lines at most below the accessibility sizes; the layout's frame says whether it takes them (`SongRowLayout`).
+    titleLabel.numberOfLines = large ? 4 : 2
     titleLabel.text = song?.title ?? ""
     titleLabel.textColor = unavailable ? colors.fadedTitle : colors.text
     if song?.explicit == true {
@@ -659,8 +665,8 @@ final class SongRowCell: UICollectionViewListCell {
     let scale = displayScale
     let layout = rowLayout(width: bounds.width)
     // The reorder handle came or went after the row was measured, and its text wraps differently
-    // at the width left: the list measures it again.
-    if editing, category >= .extraLarge, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
+    // at the width left (a long title wraps at any size): the list measures it again.
+    if editing, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
     // While the list is editing the row is its song beside the reorder handle: no heart, ⋯ or Continue.
     for button in [heartButton, menuButton, continueButton].compactMap({ $0 }) { button.alpha = editing ? 0 : 1; button.isUserInteractionEnabled = !editing }
     songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: layout.song.height == layout.height ? bounds.height : layout.song.height)
@@ -675,10 +681,12 @@ final class SongRowCell: UICollectionViewListCell {
                           width: size.width, height: size.height)
     }
     leading.spinnerView?.center = centre
-    titleLabel.frame = layout.title
+    // A little taller than the lines, about the same middle: UILabel wants a touch more than two
+    // rounded line heights for a second line, and without it truncates on the first instead.
+    titleLabel.frame = layout.title.insetBy(dx: 0, dy: -2)
     badge?.frame = layout.badge ?? .zero
     markView?.frame = layout.mark ?? .zero
-    detailLabel.frame = layout.detail ?? .zero
+    detailLabel.frame = (layout.detail ?? .zero).insetBy(dx: 0, dy: layout.detail == nil ? 0 : -2)
     if let frame = layout.continueButton { continueButton?.frame = frame }
     heartButton.frame = layout.heart
     menuButton.frame = layout.menu
@@ -704,7 +712,7 @@ final class SongRowCell: UICollectionViewListCell {
 
   /**
    * The width the row's content is laid out at: the cell's, less the reorder handle's room while
-   * the list is editing. Only at accessibility sizes, where lines wrap, does it change the height.
+   * the list is editing. Only where lines wrap (a long title, or any at accessibility sizes) does it change the height.
    */
   private func contentWidth(cellWidth: CGFloat) -> CGFloat {
     guard configurationState.isEditing, !accessories.isEmpty else { return cellWidth }
@@ -740,7 +748,7 @@ final class SongRowCell: UICollectionViewListCell {
       cachedLayout = nil
       setNeedsLayout()
       // Out of editing, wrapped text has its buttons' room back: the list measures the row again.
-      if !editing, category >= .extraLarge { invalidateIntrinsicContentSize() }
+      if !editing { invalidateIntrinsicContentSize() }
     }
     if state.isReordering != reordering {
       reordering = state.isReordering

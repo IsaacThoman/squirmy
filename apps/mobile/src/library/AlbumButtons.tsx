@@ -33,6 +33,11 @@ export type AlbumNavProps = {
    * reordering, sharing and the audio format into the page's ⋮ menu (`PageChrome.tsx`).
    */
   role?: 'reorder' | 'share' | 'versions';
+  /**
+   * iOS: while a mode this button started is on (reordering), the ✕ that leaves it undoing what
+   * was done, in place of Back.
+   */
+  cancel?: { label: string; onPress: () => void };
 };
 
 /** The buttons under a collection's title. The first is the prominent one. */

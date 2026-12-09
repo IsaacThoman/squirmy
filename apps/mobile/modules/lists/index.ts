@@ -115,6 +115,9 @@ export type CoverArt = {
   radius?: number;
   icon?: string;
   mark?: string;
+  /** A made cover (`madeCover`): `name` in white on `tone`, over `covers` in a row. */
+  name?: string;
+  tone?: string;
 };
 
 /**

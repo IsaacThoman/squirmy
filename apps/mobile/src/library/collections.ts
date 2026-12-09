@@ -37,6 +37,11 @@ export type Collection = {
   preview?: PagePreview;
   /** A mix the user made (a custom mix), which its menu can refresh, edit and delete. */
   custom?: boolean;
+  /**
+   * A list made from songs rather than drawn (Top Songs, a Home section): iOS makes it a cover
+   * of its name and art (`madeCover`), as it does every mix's.
+   */
+  made?: boolean;
 };
 
 type Link = (page: Page, id: string) => Href;
