@@ -197,6 +197,55 @@ struct OfflineIndexTests {
     #expect(index.orderedCollections.isEmpty)
   }
 
+  @Test func batchesALargeManifestInOrderAndOverlaysOnlyActiveTransfers() throws {
+    var index = OfflineIndex()
+    let count = 5000
+    index.put(album("large", Array(0..<count)))
+    index.put(album("shared", [1, 33, 33]))
+    let first = ref(0)
+    index.failed(first, message: "retry later", refusal: false, now: .now)
+    let source = descriptor(1)
+    for start in stride(from: 1, to: 4993, by: 32) {
+      let batch = index.nextToDownload(now: .distantPast, limit: 32)
+      #expect(batch == (start..<start + 32).map { ref($0) })
+      for track in batch { index.finished(DownloadedFile(ref: track, fileName: track.key, bytes: 10, descriptor: source)) }
+    }
+    #expect(index.progress(of: "album:shared")?.bytes == 20)
+    #expect(index.nextToDownload(now: .distantFuture, limit: 2, inFlight: [ref(4993).key]) == [first, ref(4994)])
+    index.started(first, expected: 10)
+    let serialized = try JSONEncoder().encode(index)
+    let restored = try JSONDecoder().decode(OfflineIndex.self, from: serialized)
+    #expect(restored == index)
+    let overlay = [first.key: TrackDownloadState.downloading(received: 5, expected: 10)]
+    let active = try #require(restored.progress(of: "album:large", activeTransfers: overlay))
+    #expect(active.done == 4992)
+    #expect(active.fraction == 4992.5 / 5000)
+    #expect(restored.progress(of: "album:large")?.fraction == 4992.0 / 5000)
+    #expect(restored.progress(of: "album:shared", activeTransfers: overlay)?.fraction == 1)
+  }
+
+  @Test func keepsEditionLookupAndTotalsInSyncAcrossReplacementAndRemoval() throws {
+    var index = OfflineIndex()
+    let a = ref(1), b = ref(1, album: "second")
+    index.put(DownloadCollection(kind: .album, entityId: "a", title: "A", tracks: [a, b]))
+    index.put(DownloadCollection(kind: .playlist, entityId: "p", title: "P", tracks: [b]))
+    index.finished(file(1))
+    index.finished(DownloadedFile(ref: b, fileName: "second", bytes: 200, descriptor: descriptor(1)))
+    index.finished(DownloadedFile(ref: b, fileName: "second", bytes: 300, descriptor: descriptor(1)))
+    #expect(index.progress(of: "album:a")?.bytes == 400)
+    #expect(index.progress(of: "playlist:p")?.bytes == 300)
+    index = try JSONDecoder().decode(OfflineIndex.self, from: JSONEncoder().encode(index))
+    index.requeueMissingFiles(present: ["second"])
+    #expect(index.file(trackId: a.trackId, albumId: a.albumId)?.fileName == "second")
+    #expect(index.progress(of: "album:a")?.done == 1)
+    #expect(index.totalBytes == 300)
+    index.remove(.album, "a")
+    #expect(index.file(trackId: a.trackId, albumId: nil)?.ref == b)
+    #expect(index.remove(.playlist, "p") == ["second"])
+    #expect(index.file(trackId: a.trackId, albumId: nil) == nil)
+    #expect(index.totalBytes == 0)
+  }
+
   @Test func playsAFileWithoutItsSignedURL() throws {
     let saved = file(1)
     #expect(saved.source.url == "")

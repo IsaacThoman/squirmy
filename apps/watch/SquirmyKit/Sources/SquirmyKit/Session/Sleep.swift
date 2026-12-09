@@ -41,20 +41,30 @@ public func sleepTimerChoiceId(_ timer: SleepTimer?) -> String? {
 
 /// Milliseconds until the sleep timer stops playback; nil when not known or none is set.
 public func sleepRemainingMs(_ session: Session, now: Double, positionMs: Double? = nil) -> Double? {
+  remainingSleepTime(session, now: now, positionMs: positionMs, queuedDuration: sleepQueueDuration(session.queue))
+}
+
+/// Duration after the current song, reused until the queue changes.
+func sleepQueueDuration(_ queue: SessionQueue) -> Double? {
+  var total = 0.0
+  for list in [queue.manual, queue.queue] {
+    for entry in list where entry.state != .failed {
+      guard entry.durationMs > 0 else { return nil }
+      total += Double(entry.durationMs)
+    }
+  }
+  return total
+}
+
+func remainingSleepTime(_ session: Session, now: Double, positionMs: Double?, queuedDuration: @autoclosure () -> Double?) -> Double? {
   guard let timer = session.sleepTimer else { return nil }
   if case .time(let endsAt, _) = timer { return max(0, endsAt - now) }
   guard let current = session.current, current.durationMs > 0, current.state != .failed else { return nil }
   let position = positionMs ?? positionAt(session, now)
   let left = max(0, Double(current.durationMs) - position)
   if timer == .track { return left / session.rate }
-  if session.repeat == .one { return nil }
-  var total = left
-  for entry in session.manual + session.upcoming {
-    if entry.state == .failed { continue }
-    if entry.durationMs <= 0 { return nil }
-    total += Double(entry.durationMs)
-  }
-  return total / session.rate
+  guard session.repeat != .one, let queued = queuedDuration() else { return nil }
+  return (left + queued) / session.rate
 }
 
 /// How loud the playing device should be because of the sleep timer: 1 until the last `sleepFadeMs`, then down to 0.

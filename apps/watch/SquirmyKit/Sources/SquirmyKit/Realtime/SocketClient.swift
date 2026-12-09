@@ -41,11 +41,17 @@ public final class SocketClient: SessionTransport {
   private var pingInterval: Double = 25_000
   private var pingTimeout: Double = 20_000
   private var maxPayload = 1_000_000
-  private var outbox: [Data] = []
+  private var outbox = FIFO<Data>()
+  private let decoder = SocketDecoder()
+  private var getTask: Task<Void, Never>?
+  private var postTask: Task<Void, Never>?
+  private var closeTask: URLSessionDataTask?
+  private var networkAvailable = true
+  private var lastPing: Double = 0
   private var posting = false
   private var polling = false
   private var nextAckId = 0
-  private var acks: [Int: (callback: @MainActor (Result<SocketArguments, TransportError>) -> Void, timer: Cancellable)] = [:]
+  private var acks: [Int: (event: String, callback: @MainActor (Result<SocketArguments, TransportError>) -> Void, timer: Cancellable)] = [:]
   private var watchdog: Cancellable?
   private var retry: Cancellable?
   private var failures = 0
@@ -72,7 +78,7 @@ public final class SocketClient: SessionTransport {
   /// Connects, and keeps reconnecting until `stop`.
   public func start() {
     guard status == .stopped else { return }
-    open()
+    if networkAvailable { open() } else { status = .waiting }
   }
 
   /// Disconnects and stays disconnected.
@@ -93,6 +99,7 @@ public final class SocketClient: SessionTransport {
    * to the foreground). When connected, checks the connection is still alive by its heartbeat.
    */
   public func reconnectNow() {
+    guard networkAvailable else { return }
     switch status {
     case .stopped, .connecting: return
     case .waiting:
@@ -101,8 +108,19 @@ public final class SocketClient: SessionTransport {
       failures = 0
       open()
     case .connected:
-      armWatchdog()
+      if scheduler.now() - lastPing >= heartbeatLimit {
+        fail()
+        reconnectNow()
+      }
     }
+  }
+
+  /// Suspend attempts while offline and resume immediately on the next usable path.
+  public func setNetworkAvailable(_ available: Bool) {
+    guard networkAvailable != available else { return }
+    networkAvailable = available
+    guard status != .stopped else { return }
+    if available { reconnectNow() } else { fail() }
   }
 
   // MARK: SessionTransport
@@ -118,12 +136,12 @@ public final class SocketClient: SessionTransport {
   }
 
   public func emit(_ event: String, _ payload: any Encodable & Sendable) {
-    guard isConnected, let packet = try? SocketPacket.encodeEvent(event, payload, ackId: nil) else { return }
+    guard isConnected, sid != nil, let packet = try? SocketPacket.encodeEvent(event, payload, ackId: nil) else { return }
     send(packet)
   }
 
   public func request(_ event: String, _ payload: any Encodable & Sendable, timeoutMs: Double, _ callback: @escaping @MainActor (Result<SocketArguments, TransportError>) -> Void) {
-    guard isConnected else {
+    guard isConnected, sid != nil else {
       scheduler.after(0) { callback(.failure(.disconnected)) }
       return
     }
@@ -137,7 +155,7 @@ public final class SocketClient: SessionTransport {
       guard let self, let pending = self.acks.removeValue(forKey: id) else { return }
       pending.callback(.failure(.timeout))
     }
-    acks[id] = (callback, timer)
+    acks[id] = (event, callback, timer)
     send(packet)
   }
 
@@ -162,21 +180,22 @@ public final class SocketClient: SessionTransport {
     let generation = self.generation
     var request = URLRequest(url: url(sid: nil), timeoutInterval: 15)
     request.httpMethod = "GET"
-    Task { @MainActor [weak self] in
+    getTask = Task { @MainActor [weak self] in
       guard let self else { return }
       let result = await self.exchange(request)
       guard generation == self.generation else { return }
       guard case .success(let body) = result else { return self.fail() }
-      let packets = EnginePacket.decodePayload(body)
-      guard case .open(let handshake) = packets.first else { return self.fail() }
+      let packets = await self.decoder.decode(body, requests: [:])
+      guard generation == self.generation else { return }
+      guard case .open(let handshake) = packets.first?.engine else { return self.fail() }
       self.sid = handshake.sid
       self.pingInterval = handshake.pingInterval
       self.pingTimeout = handshake.pingTimeout
-      self.maxPayload = handshake.maxPayload ?? self.maxPayload
-      self.armWatchdog()
+      self.maxPayload = max(1, handshake.maxPayload ?? 1_000_000)
+      self.receivedHeartbeat()
       guard let connect = try? SocketPacket.encodeConnect(token: token) else { return self.fail() }
       self.send(connect)
-      self.handle(Array(packets.dropFirst()), generation: generation)
+      self.handle(packets.dropFirst(), generation: generation)
       self.poll()
     }
   }
@@ -185,7 +204,13 @@ public final class SocketClient: SessionTransport {
   private func reset() {
     generation += 1
     sid = nil
-    outbox = []
+    getTask?.cancel()
+    getTask = nil
+    postTask?.cancel()
+    postTask = nil
+    closeTask?.cancel()
+    closeTask = nil
+    outbox = FIFO()
     posting = false
     polling = false
     watchdog?.cancel()
@@ -208,18 +233,23 @@ public final class SocketClient: SessionTransport {
     // 0.5 s, 1 s, 2 s, 4 s, then every 5 s, with jitter so devices do not reconnect in step.
     let delay = min(5000, 500 * pow(2, Double(min(failures - 1, 4)))) * Double.random(in: 0.8...1.2)
     retry?.cancel()
+    retry = nil
+    if wasConnected { connectionListeners.emit(false) }
+    guard networkAvailable else { return }
     retry = scheduler.after(delay) { [weak self] in
       guard let self, self.status == .waiting else { return }
       self.retry = nil
       self.open()
     }
-    if wasConnected { connectionListeners.emit(false) }
   }
 
-  private func armWatchdog() {
+  private var heartbeatLimit: Double { pingInterval + pingTimeout + 1000 }
+
+  private func receivedHeartbeat() {
+    lastPing = scheduler.now()
     watchdog?.cancel()
     let generation = self.generation
-    watchdog = scheduler.after(pingInterval + pingTimeout + 1000) { [weak self] in
+    watchdog = scheduler.after(heartbeatLimit) { [weak self] in
       guard let self, generation == self.generation else { return }
       self.fail()
     }
@@ -231,13 +261,15 @@ public final class SocketClient: SessionTransport {
     let generation = self.generation
     var request = URLRequest(url: url(sid: sid), timeoutInterval: (pingInterval + pingTimeout) / 1000 + 5)
     request.httpMethod = "GET"
-    Task { @MainActor [weak self] in
+    getTask = Task { @MainActor [weak self] in
       guard let self else { return }
       let result = await self.exchange(request)
       guard generation == self.generation else { return }
-      self.polling = false
       guard case .success(let body) = result else { return self.fail() }
-      self.handle(EnginePacket.decodePayload(body), generation: generation)
+      let packets = await self.decoder.decode(body, requests: self.acks.mapValues(\.event))
+      guard generation == self.generation else { return }
+      self.polling = false
+      self.handle(packets[...], generation: generation)
       if generation == self.generation { self.poll() }
     }
   }
@@ -248,22 +280,25 @@ public final class SocketClient: SessionTransport {
   }
 
   private func flush() {
-    guard let sid, !posting, !outbox.isEmpty else { return }
+    guard let sid, !posting, outbox.count > 0 else { return }
     // As many packets as fit in the server's payload limit; a single larger one goes alone.
     var batch: [Data] = []
     var size = 0
-    while let next = outbox.first, batch.isEmpty || size + next.count + 1 <= maxPayload {
+    while let next = outbox.first {
+      let separator = batch.isEmpty ? 0 : 1
+      if !batch.isEmpty && next.count >= maxPayload - size { break }
       batch.append(next)
-      size += next.count + 1
-      outbox.removeFirst()
+      size += next.count + separator
+      outbox.pop()
     }
     posting = true
     let generation = self.generation
     var request = URLRequest(url: url(sid: sid), timeoutInterval: 20)
     request.httpMethod = "POST"
     request.setValue("text/plain;charset=UTF-8", forHTTPHeaderField: "Content-Type")
-    request.httpBody = EnginePacket.encodePayload(batch)
-    Task { @MainActor [weak self] in
+    postTask = Task { @MainActor [weak self] in
+      request.httpBody = await SocketDecoder.encode(batch)
+      guard !Task.isCancelled else { return }
       guard let self else { return }
       let result = await self.exchange(request)
       guard generation == self.generation else { return }
@@ -278,8 +313,8 @@ public final class SocketClient: SessionTransport {
     request.httpMethod = "POST"
     request.setValue("text/plain;charset=UTF-8", forHTTPHeaderField: "Content-Type")
     request.httpBody = Data("1".utf8)
-    let session = urlSession
-    Task { _ = try? await session.data(for: request) }
+    closeTask = urlSession.dataTask(with: request)
+    closeTask?.resume()
   }
 
   private func exchange(_ request: URLRequest) async -> Result<Data, Error> {
@@ -294,25 +329,25 @@ public final class SocketClient: SessionTransport {
 
   // MARK: Packets
 
-  private func handle(_ packets: [EnginePacket], generation: Int) {
+  private func handle(_ packets: ArraySlice<SocketDecoder.Packet>, generation: Int) {
     for packet in packets {
       // A packet may have closed the connection; the rest belong to it.
       guard generation == self.generation else { return }
-      switch packet {
+      switch packet.engine {
       case .ping:
-        armWatchdog()
+        receivedHeartbeat()
         send(Data("3".utf8))
       case .close:
         fail()
       case .message(let message):
-        handle(message)
+        handle(message, arguments: packet.arguments)
       case .open, .pong, .noop, .unsupported:
         break
       }
     }
   }
 
-  private func handle(_ packet: SocketPacket) {
+  private func handle(_ packet: SocketPacket, arguments: SocketArguments?) {
     switch packet {
     case .connect:
       guard status == .connecting else { return }
@@ -332,9 +367,9 @@ public final class SocketClient: SessionTransport {
     case .ack(let id, let json):
       guard let pending = acks.removeValue(forKey: id) else { return }
       pending.timer.cancel()
-      pending.callback(.success(SocketArguments(json: json)))
+      pending.callback(.success(arguments ?? SocketArguments(json: json)))
     case .event(let name, let json, _):
-      eventListeners[name]?.emit(SocketArguments(json: json, offset: 1))
+      eventListeners[name]?.emit(arguments ?? SocketArguments(json: json, offset: 1))
     }
   }
 }

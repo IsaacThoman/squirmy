@@ -131,3 +131,24 @@ public final class ManualScheduler: Scheduler {
     time = end
   }
 }
+
+/// A FIFO with amortized constant-time pops. Compact occasionally to release consumed storage.
+struct FIFO<Element> {
+  private var elements: [Element] = []
+  private var head = 0
+  var count: Int { elements.count - head }
+  var first: Element? { head < elements.count ? elements[head] : nil }
+  var remaining: ArraySlice<Element> { elements[head...] }
+
+  mutating func append(_ value: Element) { elements.append(value) }
+
+  @discardableResult mutating func pop() -> Element? {
+    guard let value = first else { return nil }
+    head += 1
+    if head == elements.count || (head >= 64 && head >= elements.count / 2) {
+      elements.removeFirst(head)
+      head = 0
+    }
+    return value
+  }
+}

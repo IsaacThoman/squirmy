@@ -9,6 +9,12 @@ public struct SocketArguments: Sendable {
   public let json: Data
   /// Elements of the array before the first argument (1 for an event, whose name comes first).
   public let offset: Int
+  private var prepared: (type: ObjectIdentifier, result: Result<any Sendable, Error>)?
+
+  mutating func prepare<T: Decodable & Sendable>(_ type: T.Type) {
+    let result = Result<any Sendable, Error> { try decode(type) }
+    prepared = (ObjectIdentifier(type), result)
+  }
 
   public init(json: Data, offset: Int = 0) {
     self.json = json
@@ -21,14 +27,20 @@ public struct SocketArguments: Sendable {
   }
 
   public func decode<T: Decodable>(_ type: T.Type, at index: Int = 0) throws -> T {
+    if index == 0, let prepared, prepared.type == ObjectIdentifier(type), let value = try prepared.result.get() as? T { return value }
     let decoder = SquirmyJSON.decoder()
     decoder.userInfo[ArgumentAt<T>.indexKey] = offset + index
     return try decoder.decode(ArgumentAt<T>.self, from: json).value
   }
 
   public var count: Int {
-    ((try? JSONSerialization.jsonObject(with: json) as? [Any])?.count ?? 0) - offset
+    ((try? JSONDecoder().decode(ArgumentCount.self, from: json).value) ?? 0) - offset
   }
+}
+
+private struct ArgumentCount: Decodable {
+  let value: Int
+  init(from decoder: Decoder) throws { value = try decoder.unkeyedContainer().count ?? 0 }
 }
 
 private struct ArgumentAt<T: Decodable>: Decodable {
@@ -38,15 +50,8 @@ private struct ArgumentAt<T: Decodable>: Decodable {
   init(from decoder: Decoder) throws {
     var container = try decoder.unkeyedContainer()
     let index = decoder.userInfo[Self.indexKey] as? Int ?? 0
-    for _ in 0..<index { _ = try container.decode(Skip.self) }
+    for _ in 0..<index { _ = try container.decode(SkippedValue.self) }
     value = try container.decode(T.self)
-  }
-}
-
-/// Decodes any JSON value and drops it.
-private struct Skip: Decodable {
-  init(from decoder: Decoder) throws {
-    _ = try JSONValue(from: decoder)
   }
 }
 

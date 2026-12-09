@@ -428,7 +428,8 @@ private func advance(_ s: Session, _ context: ReduceContext, _ reason: AdvanceRe
     next.positionMs = 0
     next.anchorAt = now
     next.stalled = isPreparing(again)
-    next.history = Array((s.history + [current]).suffix(historyLimit))
+    next.queue.history.append(current)
+    if next.history.count > historyLimit { next.queue.history.removeFirst(next.history.count - historyLimit) }
     return next
   }
 
