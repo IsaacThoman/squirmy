@@ -131,6 +131,7 @@ final class QueueRowCell: UICollectionViewListCell {
     contentView.addSubview(song)
     contentView.addSubview(menuButton)
     menuButton.showsMenuAsPrimaryAction = true
+    menuButton.preferredMenuElementOrder = .fixed
     song.onTap = { [weak self] in
       guard let self else { return }
       self.delegate?.cellDidPlay(self.itemId)
@@ -301,6 +302,7 @@ final class NowPlayingCell: UICollectionViewCell {
     linksButton.showsMenuAsPrimaryAction = true
     linksButton.preferredMenuElementOrder = .fixed
     menuButton.showsMenuAsPrimaryAction = true
+    menuButton.preferredMenuElementOrder = .fixed
     heartButton.addAction(UIAction { [weak self] _ in
       guard let self else { return }
       self.delegate?.cellDidHeart(self.itemId)

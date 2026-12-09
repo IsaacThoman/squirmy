@@ -9,9 +9,13 @@ export type ListMenuEntry = {
   subtitle?: string;
   icon?: string;
   destructive?: boolean;
+  /** The current choice of a submenu, shown with a checkmark. */
+  checked?: boolean;
   /** A submenu, or with `inline` a section of the menu set apart by lines (SwiftUI's `Divider`). */
   children?: readonly ListMenuEntry[];
   inline?: boolean;
+  /** With `inline`: its entries in a row across the menu (UIKit's medium elements). */
+  row?: boolean;
   /** What VoiceOver reads, when the title is not enough. */
   label?: string;
 };

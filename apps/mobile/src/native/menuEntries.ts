@@ -1,12 +1,20 @@
-import { trackActionKey, type TrackAction } from '../library/trackActionList';
+import { trackActionKey, type TrackAction, type TrackActionId } from '../library/trackActionList';
 
-/** One entry of an `ActionMenu`: a button, or a submenu of `children`. `icon` is an SF Symbol name. */
+/**
+ * One entry of an `ActionMenu` (and of the native lists' menus): a button, a submenu of
+ * `children`, or with `inline` a section of the menu, its entries set apart by dividers under an
+ * optional `title`, and with `row` too a row of up to three across the menu's top (UIKit's medium
+ * elements). `icon` is an SF Symbol name; `checked` marks the current choice of a submenu.
+ */
 export type MenuEntry = {
   id: string;
   title: string;
   icon?: string;
   destructive?: boolean;
+  checked?: boolean;
   children?: readonly MenuEntry[];
+  inline?: boolean;
+  row?: boolean;
 };
 
 /** The entries as the native menu reads them. Only what it draws, so equal menus give equal strings. */
@@ -14,11 +22,14 @@ export function menuEntriesJson(entries: readonly MenuEntry[]): string {
   return JSON.stringify(entries.map(plain));
 }
 
-function plain({ id, title, icon, destructive, children }: MenuEntry): MenuEntry {
+function plain({ id, title, icon, destructive, checked, children, inline, row }: MenuEntry): MenuEntry {
   return {
     id, title,
     ...icon ? { icon } : {},
     ...destructive ? { destructive } : {},
+    ...checked ? { checked } : {},
+    ...inline ? { inline } : {},
+    ...row ? { row } : {},
     ...children ? { children: children.map(plain) } : {},
   };
 }
@@ -33,16 +44,129 @@ export function findEntry<T extends { children?: readonly T[] }>(items: readonly
   return undefined;
 }
 
-/** A track's actions as `ActionMenu` entries, each named by its `trackActionKey`. */
-export function trackMenuEntries(actions: readonly TrackAction[]): MenuEntry[] {
-  return actions.map(action => ({
-    id: trackActionKey(action), title: action.title, icon: action.icon, destructive: action.destructive,
-    children: action.children && trackMenuEntries(action.children),
+/**
+ * The sections of an iOS menu, in the order every menu keeps (`docs/ios-design.md`, Menus): what
+ * plays, what keeps it (library, playlists, downloads, pins), sharing, where it leads, what edits
+ * it, and last whatever removes or blocks, in red. A menu never reorders them: it opens with
+ * `menuOrder(.fixed)` wherever it is on the screen.
+ */
+export const menuGroups = ['play', 'library', 'share', 'goTo', 'edit', 'destructive'] as const;
+export type MenuGroup = (typeof menuGroups)[number];
+
+/**
+ * `entries` cut into `menuGroups` sections (inline entries, so dividers set them apart), each
+ * section keeping the order its entries came in. A destructive entry always goes to the last.
+ * A menu of one section stays flat. What plays, two or three entries with a symbol each, is a row
+ * across the top, as in Apple Music, so a song's menu fits without scrolling.
+ */
+export function menuSections<T extends MenuEntry>(entries: readonly T[], groupOf: (entry: T) => MenuGroup): MenuEntry[] {
+  const groups = new Map<MenuGroup, T[]>();
+  for (const entry of entries) {
+    const group = entry.destructive ? 'destructive' : groupOf(entry);
+    groups.set(group, [...groups.get(group) ?? [], entry]);
+  }
+  const sections = menuGroups.flatMap(group => {
+    const items = groups.get(group);
+    return items?.length ? [{ group, items }] : [];
+  });
+  if (sections.length <= 1) return [...entries];
+  return sections.map(({ group, items }) => ({
+    id: `section:${group}`, title: '', inline: true, children: items,
+    ...group === 'play' && items.length >= 2 && items.length <= 3 && items.every(item => item.icon && !item.children) ? { row: true } : {},
   }));
+}
+
+const trackGroups: Record<TrackActionId, MenuGroup> = {
+  continue: 'play', play: 'play', resume: 'play', next: 'play', last: 'play',
+  like: 'library', unlike: 'library', rating: 'library', rate: 'library', download: 'library', retryDownload: 'library',
+  removeDownload: 'library', playlist: 'library', want: 'library', unwant: 'library',
+  share: 'share',
+  album: 'goTo', artist: 'goTo', similarSongs: 'goTo', credits: 'goTo', info: 'goTo',
+  unblockTrack: 'destructive', unblockArtist: 'destructive', blockTrack: 'destructive', blockArtist: 'destructive', remove: 'destructive',
+};
+
+/**
+ * How iOS names a song's actions, title case as the system's menus are (`menuTitle`), with one
+ * symbol each: Block song and Block artist no longer share ⊘, nor Rating and the wantlist ☆.
+ */
+const trackSymbols: Partial<Record<TrackActionId, string>> = {
+  blockArtist: 'person.slash', unblockArtist: 'person', unblockTrack: 'checkmark.circle',
+  want: 'bookmark', unwant: 'bookmark.slash',
+};
+
+/**
+ * A track's actions as `ActionMenu` entries in sections (`menuSections`), each named by its
+ * `trackActionKey`. Blocking is red: it hides music everywhere. A rating's stars are a checked
+ * choice, without a symbol each.
+ */
+export function trackMenuEntries(actions: readonly TrackAction[]): MenuEntry[] {
+  return menuSections(actions.map(trackEntry), entry => trackGroups[entry.action]).map(plain);
+}
+
+function trackEntry(action: TrackAction): MenuEntry & { action: TrackActionId } {
+  const rate = action.id === 'rate';
+  return {
+    action: action.id, id: trackActionKey(action), title: menuTitle(action.title),
+    ...rate ? {} : { icon: trackSymbols[action.id] ?? action.icon },
+    ...action.destructive || action.id === 'blockTrack' || action.id === 'blockArtist' ? { destructive: true } : {},
+    ...action.checked ? { checked: true } : {},
+    ...action.children ? { children: action.children.map(child => plain(trackEntry(child))) } : {},
+  };
 }
 
 /** Runs the action of an `ActionMenu` entry made by `trackMenuEntries`. */
 export function runTrackEntry(actions: readonly TrackAction[], id: string, onRun: (action: TrackAction) => void) {
   const action = findEntry(actions, id, trackActionKey);
   if (action) onRun(action);
+}
+
+/** A collection's action (`RowAction`), as far as its menu is concerned. */
+type RowEntry = { title: string; icon?: string; destructive?: boolean };
+
+/** Where a collection's action goes, by its symbol: the actions share one vocabulary of symbols. */
+const rowGroups: Record<string, MenuGroup> = {
+  'play.fill': 'play', 'shuffle': 'play', 'text.line.first.and.arrowtriangle.forward': 'play',
+  'text.line.last.and.arrowtriangle.forward': 'play', 'arrow.turn.down.right': 'play',
+  'heart': 'library', 'heart.slash': 'library', 'star': 'library', 'star.slash': 'library', 'text.badge.plus': 'library',
+  'arrow.down.circle': 'library', 'pin': 'library', 'pin.slash': 'library', 'applewatch': 'library', 'applewatch.slash': 'library',
+  'exclamationmark.circle': 'library',
+  'square.and.arrow.up': 'share',
+  'music.note.list': 'goTo', 'music.mic': 'goTo', 'square.stack': 'goTo', 'waveform': 'goTo', 'person.2': 'goTo', 'info.circle': 'goTo',
+  'pencil': 'edit', 'arrow.up.arrow.down': 'edit', 'slider.horizontal.3': 'edit', 'arrow.clockwise': 'edit', 'clock.arrow.circlepath': 'edit',
+  'nosign': 'destructive', 'trash': 'destructive', 'minus.circle': 'destructive',
+};
+
+/** The symbols iOS swaps in for a collection's actions, so related entries don't repeat one (the wantlist's ☆). */
+const rowSymbols: Record<string, string> = { 'star': 'bookmark', 'star.slash': 'bookmark.slash' };
+
+/**
+ * A collection's actions (an album, playlist, artist or mix: its page's ⋯, its tile's and its
+ * row's menus) as menu entries in sections, each named by its title as given, which is unique in
+ * a menu; the title shown is the title-case one. Block artist is red, as a song's is.
+ */
+export function rowMenuEntries(actions: readonly RowEntry[]): MenuEntry[] {
+  return menuSections(actions.map(action => ({
+    group: (action.icon && rowGroups[action.icon]) || 'goTo', id: action.title, title: menuTitle(action.title),
+    ...action.icon ? { icon: rowSymbols[action.icon] ?? action.icon } : {},
+    ...action.destructive || action.title.startsWith('Block ') ? { destructive: true } : {},
+  })), entry => entry.group).map(plain);
+}
+
+/**
+ * The words the app's menus use, as title case gives them: the shared actions are named in
+ * sentence case (Android's menus), iOS's menus in title case. A title with any other word in it
+ * names something ("Go to deadmau5", "More by Björk") and is left as it is.
+ */
+const titleWords = new Set([
+  'next', 'queue', 'playlist', 'library', 'wantlist', 'songs', 'song', 'artist', 'album', 'mix', 'top', 'download', 'info',
+  'here', 'runs', 'rating', 'similar', 'track', 'again', 'versions', 'stars', 'star', 'format', 'songs',
+]);
+const smallWords = new Set(['to', 'from', 'by', 'of', 'in', 'on', 'for', 'a', 'an', 'the', 'and', 'or', 'at']);
+
+/** `title` in title case (`titleWords`); a failure's "Couldn’t save to library. Try again" stays a sentence. */
+export function menuTitle(title: string): string {
+  if (title === 'Play now') return 'Play';
+  const [first, ...rest] = title.split(' ');
+  if (title.includes('.') || !rest.every(word => titleWords.has(word) || smallWords.has(word) || /^\d+$/.test(word))) return title;
+  return [first, ...rest.map(word => (titleWords.has(word) ? word[0]!.toUpperCase() + word.slice(1) : word))].join(' ');
 }

@@ -2,7 +2,7 @@ import { albumPresentation, canFetch, searchContext, searchFilters, type SearchF
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
@@ -21,6 +21,7 @@ import {
 } from './library/MaterialTab';
 import { LibraryList, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
+import { SystemSearchBar, UnderSearchBar } from './library/SystemSearchBar';
 import { emptyServer } from './library/libraryEmpty';
 import { shownMatches } from './library/librarySearch';
 import { localResults } from './library/localSearch';
@@ -116,7 +117,7 @@ function useTabRetap(onRetap: () => void) {
 
 /** The height of a tab's title row (`pageHeader`). */
 const titleRowHeight = 48;
-/** The width a tab's title needs beside the tabs at the default text size: "Listen now", the widest, and a little air. */
+/** The width a tab's title needs beside the tabs at the default text size: the widest title, and a little air. */
 const tabTitleWidth = 190;
 
 /**
@@ -188,7 +189,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
       {/* With large text on a narrow phone, beside the offline mark, the title shrinks to stay on one line. */}
       <TitleRow titleRoom={titleRoom} style={styles.homeHeader}
         title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
-          style={[styles.pageTitle, styles.flex]}>Listen now</Text>}>
+          style={[styles.pageTitle, styles.flex]}>Home</Text>}>
         {onOpenAccount && <BrowseButton label="Account" icon="person.crop.circle" glass onPress={onOpenAccount} />}
       </TitleRow>
       {states}
@@ -487,6 +488,8 @@ const searchSections = [
   { options: searchFilters.filter(filter => filter !== 'lyrics' && filter !== 'credits') },
   { title: 'Words in songs', options: ['lyrics', 'credits'] as const },
 ];
+/** iOS's menu of the same choices: its section titles are title case, as the system's are. */
+const searchScopes = searchSections.map(section => section.title ? { ...section, title: 'Words in Songs' } : section);
 const searchMenuLabel = (filter: SearchFilter) => filter === 'all' ? 'Everything' : searchFilterLabels[filter];
 const recentItems = 10;
 const noItems: readonly SearchItem[] = [];
@@ -525,7 +528,6 @@ function useReusedItems(items: readonly SearchItem[] | null): readonly SearchIte
 export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
   const colors = useColors();
   const styles = useStyles();
-  const { rowTop, titleRoom } = useTitleRow(12);
   const { width, fontScale } = useWindowDimensions();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
@@ -689,13 +691,11 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     </View>;
   }
 
-  return <View style={[styles.page, { paddingTop: rowTop }]}>
-    <TitleRow titleRoom={titleRoom} title={<TitleMenu title={filter === 'all' ? 'Search' : searchFilterLabels[filter]} hint="Chooses what Search finds"
-      sections={searchSections} value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />}>
-      {active && list.pending && !offline && <ActivityIndicator color={colors.muted} />}
-    </TitleRow>
-    <View style={styles.searchHeader}><SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} /></View>
-    {searchList}
+  // The navigation bar's large title and the system's search field (`SystemSearchBar`), over the results.
+  return <View style={styles.page}>
+    <SystemSearchBar inputRef={searchInput} placeholder={searchPlaceholders[filter]} onChangeText={setQuery} color={colors.text}
+      scopes={searchScopes} scope={filter} all="all" label={searchMenuLabel} onScope={setFilter} />
+    <UnderSearchBar>{searchList}</UnderSearchBar>
   </View>;
 }
 
@@ -721,7 +721,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryNoteText: { color: colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 18 },
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
-  searchHeader: { marginHorizontal: gutter, marginTop: 13 },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
   // Android's (`materialTabs`).

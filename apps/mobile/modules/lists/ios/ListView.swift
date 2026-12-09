@@ -1096,13 +1096,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     guard !collectionView.isEditing, indexPaths.count == 1, let indexPath = indexPaths.first, let id = dataSource.itemIdentifier(for: indexPath),
           store?.items[id]?.song != nil, let cell = collectionView.cellForItem(at: indexPath) as? SongRowCell,
           cell.songContains(cell.convert(point, from: collectionView)) else { return nil }
-    return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+    return ListMenus.fixed(UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { id, number in
         self?.onMenuRequest(["request": number, "item": id, "menu": "row"])
       }, select: { id, entry in
         self?.onAction(["type": "select", "item": id, "id": entry])
       })
-    }
+    })
   }
 
   // MARK: Reordering
