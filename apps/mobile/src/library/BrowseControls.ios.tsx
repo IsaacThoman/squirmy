@@ -1,4 +1,4 @@
-import { useImperativeHandle, useMemo, useState } from 'react';
+import { memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Divider, Host, HStack, Image, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
@@ -77,8 +77,35 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
  * A tab's buttons in its top bar: plain symbols on one glass capsule, as a navigation bar groups
  * neighbouring items (`NavGroup`).
  */
+/**
+ * The page's bar buttons as one glass group. The page builds them afresh each render, so the group
+ * (its menus' SwiftUI entries among them) redraws only when what it shows changes; its buttons and
+ * choices run the page's latest handlers.
+ */
 export function BarButtons({ buttons }: BarButtonsProps) {
-  return <NavGroup buttons={buttons} />;
+  const latest = useRef(buttons);
+  useLayoutEffect(() => { latest.current = buttons; });
+  const shown = barButtonsShown(buttons);
+  const stable = useMemo(() => buttons.map((button, index) => ({
+    icon: button.icon, label: button.label,
+    onPress: button.onPress && (() => latest.current[index]?.onPress?.()),
+    choices: button.choices?.map((group, groupIndex) => ({
+      heading: group.heading,
+      options: group.options.map((option, optionIndex) => ({
+        ...option, onPress: () => latest.current[index]?.choices?.[groupIndex]?.options[optionIndex]?.onPress(),
+      })),
+    })),
+  // `shown` stands for everything the group draws from `buttons`.
+  })), [shown]);
+  return <StillNavGroup buttons={stable} />;
+}
+
+const StillNavGroup = memo(NavGroup);
+
+/** What a group of bar buttons draws: their symbols, labels and choices, not their handlers. */
+function barButtonsShown(buttons: BarButtonsProps['buttons']): string {
+  return JSON.stringify(buttons.map(button => [button.icon, button.label, Boolean(button.onPress),
+    button.choices?.map(group => [group.heading, group.options.map(option => [option.id, option.title, option.subtitle, option.checked])])]));
 }
 
 /**
