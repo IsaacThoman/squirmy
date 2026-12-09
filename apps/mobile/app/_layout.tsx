@@ -187,10 +187,11 @@ const iosSheetOptions = {
 
 /**
  * Account, Settings and the other long forms: the system's page sheet, full height on iPhone
- * and a centred form on iPad, as Apple's account and settings sheets are.
+ * and centred on iPad, as Apple's account and settings sheets are. Not react-native-screens'
+ * form sheet on iPad: it leaves its content its own height, so a form's end drew past the sheet.
  */
 const iosFullSheetOptions = {
-  presentation: Platform.OS === 'ios' && Platform.isPad ? 'formSheet' as const : 'modal' as const,
+  presentation: 'modal' as const,
   contentStyle: { backgroundColor: 'transparent' },
 };
 

@@ -6,7 +6,8 @@ import {
   toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { createContext, useContext, useState, type ReactNode } from 'react';
-import { KeyboardAvoidingView, StyleSheet } from 'react-native';
+import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
+import { isAccessibilitySize } from './fontScale';
 import { hitShape, Symbol } from './native/Controls';
 import { useAppearance, useColors, type Palette } from './theme';
 
@@ -109,6 +110,10 @@ export function SheetRowLabel({ title, subtitle, icon, destructive, value, trail
   title: string; subtitle?: string; icon?: string; destructive?: boolean; value?: string; trailing?: ReactNode;
 }) {
   const colors = useColors();
+  // At accessibility sizes a title and its value side by side squeeze the title until it breaks
+  // mid-word ("Normaliza-tion"), so the value goes under the title, as Apple's Settings do.
+  const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
+  const valueText = value && <Text modifiers={[foregroundStyle(colors.muted), ...(stacked ? [] : [lineLimit(1)])]}>{value}</Text>;
   return <HStack spacing={14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
     {icon && <HStack modifiers={[frame({ width: 26 })]}>
       <Symbol name={icon} size={19} color={destructive ? colors.danger : colors.muted} />
@@ -116,9 +121,10 @@ export function SheetRowLabel({ title, subtitle, icon, destructive, value, trail
     <VStack alignment="leading" spacing={2}>
       <Text modifiers={[font({ textStyle: 'body' }), foregroundStyle(destructive ? colors.danger : colors.text)]}>{title}</Text>
       {subtitle && <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted)]}>{subtitle}</Text>}
+      {stacked && valueText}
     </VStack>
     <Spacer minLength={8} />
-    {value && <Text modifiers={[foregroundStyle(colors.muted), lineLimit(1)]}>{value}</Text>}
+    {!stacked && valueText}
     {trailing}
   </HStack>;
 }
