@@ -19,6 +19,10 @@ type Wanted = { id: string; albumId: string | null }
  */
 export class TrackStore {
   private readonly cache = new Map<string, TrackSummary>()
+  /** Cache keys indexed by entity id (track, album, artist), so `patch` visits only matching entries. */
+  private readonly byEntity = new Map<string, Set<string>>()
+  /** Cache and missing keys indexed by requested track id, so `refreshTrack` is O(1). */
+  private readonly byTrack = new Map<string, Set<string>>()
   /** Keys the server returned nothing for; never re-requested. */
   private readonly missing = new Set<string>()
   private readonly inFlight = new Set<string>()
@@ -72,9 +76,12 @@ export class TrackStore {
 
   /** `refresh` for every album the track is cached under: what an invalidation of the track asks for. */
   refreshTrack(trackId: string): void {
-    const prefix = keyOf(trackId, null)
-    const keys = new Set([...this.cache.keys(), ...this.missing].filter(key => key.startsWith(prefix)))
-    for (const key of keys) this.refresh(trackId, key.slice(prefix.length) || null)
+    const keys = this.byTrack.get(trackId)
+    if (!keys) return
+    const prefixLength = trackId.length + 1
+    for (const key of [...keys]) {
+      if (this.cache.has(key) || this.missing.has(key)) this.refresh(trackId, key.slice(prefixLength) || null)
+    }
   }
 
   /**
@@ -88,8 +95,14 @@ export class TrackStore {
 
   /** Adds summaries the caller already has (album pages, search results), keyed by their album. */
   prime(tracks: readonly TrackSummary[]): void {
-    for (const track of tracks) this.cache.set(keyOf(track.id, track.album?.id ?? null), track)
-    if (tracks.length) this.notify()
+    let changed = false
+    for (const track of tracks) {
+      const key = keyOf(track.id, track.album?.id ?? null)
+      if (this.cache.get(key) === track) continue
+      this.setCached(key, track.id, track)
+      changed = true
+    }
+    if (changed) this.notify()
   }
 
   /**
@@ -99,13 +112,29 @@ export class TrackStore {
    */
   patch(patches: EntityPatches): void {
     if (patches.size === 0) return
+    let candidate: string | null = null
+    let candidates: Set<string> | null = null
+    for (const id of patches.keys()) {
+      const keys = this.byEntity.get(id)
+      if (!keys) continue
+      for (const key of keys) {
+        if (candidate === null) candidate = key
+        else if (candidates) candidates.add(key)
+        else if (candidate !== key) candidates = new Set([candidate, key])
+      }
+    }
+    if (candidate === null) return
     let changed = false
-    for (const [key, summary] of this.cache) {
+    const applyKey = (key: string) => {
+      const summary = this.cache.get(key)
+      if (!summary) return
       const next = patchEntities(summary, patches)
-      if (next === summary) continue
-      this.cache.set(key, next)
+      if (next === summary) return
+      this.setCached(key, trackIdOf(key), next)
       changed = true
     }
+    if (candidates) for (const key of candidates) applyKey(key)
+    else applyKey(candidate)
     if (changed) this.notify()
   }
 
@@ -113,6 +142,39 @@ export class TrackStore {
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  private link(map: Map<string, Set<string>>, id: string, key: string): void {
+    let set = map.get(id)
+    if (!set) map.set(id, set = new Set())
+    set.add(key)
+  }
+
+  private unlink(map: Map<string, Set<string>>, id: string, key: string): void {
+    const set = map.get(id)
+    if (!set) return
+    set.delete(key)
+    if (set.size === 0) map.delete(id)
+  }
+
+  private setCached(key: string, requestedTrackId: string, summary: TrackSummary): void {
+    const previous = this.cache.get(key)
+    if (previous) {
+      this.unlink(this.byEntity, previous.id, key)
+      if (previous.album) {
+        this.unlink(this.byEntity, previous.album.id, key)
+        if (previous.album.artwork) this.unlink(this.byEntity, previous.album.artwork.id, key)
+      }
+      for (const artist of previous.artists) this.unlink(this.byEntity, artist.id, key)
+    }
+    this.cache.set(key, summary)
+    this.link(this.byTrack, requestedTrackId, key)
+    this.link(this.byEntity, summary.id, key)
+    if (summary.album) {
+      this.link(this.byEntity, summary.album.id, key)
+      if (summary.album.artwork) this.link(this.byEntity, summary.album.artwork.id, key)
+    }
+    for (const artist of summary.artists) this.link(this.byEntity, artist.id, key)
   }
 
   private queue(key: string, wanted: Wanted): void {
@@ -138,13 +200,23 @@ export class TrackStore {
       const { tracks, requestedIds } = await this.fetchSummaries({ tracks: batch.map(([, wanted]) => wanted) })
       // A merged track comes back under the id it was merged into; `requestedIds` names the
       // id each summary answers, so it is filed under the one we hold.
-      const answers = tracks.map((track, index) => ({ track, asked: requestedIds[index]! }))
+      const byExact = new Map<string, TrackSummary>()
+      const byId = new Map<string, TrackSummary>()
+      for (let index = 0; index < tracks.length; index++) {
+        const track = tracks[index]!
+        const asked = requestedIds[index]!
+        const exactKey = keyOf(asked, track.album?.id ?? null)
+        if (!byExact.has(exactKey)) byExact.set(exactKey, track)
+        if (!byId.has(asked)) byId.set(asked, track)
+      }
       for (const [key, wanted] of batch) {
         // The server may present a track in a different album than asked; fall back to any.
-        const found = answers.find(({ track, asked }) => asked === wanted.id && (track.album?.id ?? null) === wanted.albumId)?.track
-          ?? answers.find(({ asked }) => asked === wanted.id)?.track
-        if (found) this.cache.set(key, found)
-        else this.missing.add(key)
+        const found = byExact.get(key) ?? byId.get(wanted.id)
+        if (found) this.setCached(key, wanted.id, found)
+        else {
+          this.missing.add(key)
+          this.link(this.byTrack, wanted.id, key)
+        }
       }
       this.notify()
     } catch {
@@ -164,4 +236,9 @@ export class TrackStore {
 
 function keyOf(trackId: string, albumId: string | null): string {
   return `${trackId}:${albumId ?? ''}`
+}
+
+function trackIdOf(key: string): string {
+  const sep = key.indexOf(':')
+  return sep === -1 ? key : key.slice(0, sep)
 }

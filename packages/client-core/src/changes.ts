@@ -7,6 +7,9 @@ type QueryKey = readonly unknown[]
 export type EntityPatches = ReadonlyMap<string, Readonly<Record<string, unknown>>>
 
 const indexed = new WeakMap<object, ReadonlySet<string>>()
+/** For large arrays inside cached answers, maps each nested entity id to the index(es) holding it. */
+const arrayIndex = new WeakMap<unknown[], Map<string, number | number[]>>()
+const arrayIndexMinLength = 64
 const noIds: ReadonlySet<string> = new Set()
 
 /**
@@ -27,14 +30,48 @@ export function entityIds(data: unknown): ReadonlySet<string> {
   return ids
 }
 
-function collectIds(data: object, into: Set<string>) {
+function recordIndex(map: Map<string, number | number[]>, id: string, index: number) {
+  const existing = map.get(id)
+  if (existing === undefined) {
+    map.set(id, index)
+  } else if (typeof existing === 'number') {
+    if (existing !== index) map.set(id, [existing, index])
+  } else if (existing[existing.length - 1] !== index) {
+    existing.push(index)
+  }
+}
+
+function collectIds(data: object, into: Set<string>, idxMap?: Map<string, number | number[]>, atIndex = -1) {
   if (Array.isArray(data)) {
-    for (const item of data) if (item && typeof item === 'object') collectIds(item as object, into)
+    if (!idxMap && data.length >= arrayIndexMinLength) {
+      let ownMap = arrayIndex.get(data)
+      if (!ownMap) {
+        ownMap = new Map<string, number | number[]>()
+        for (let i = 0; i < data.length; i++) {
+          const item: unknown = data[i]
+          if (item && typeof item === 'object') collectIds(item as object, into, ownMap, i)
+        }
+        arrayIndex.set(data, ownMap)
+        return
+      }
+      for (const id of ownMap.keys()) into.add(id)
+      return
+    }
+    for (let i = 0; i < data.length; i++) {
+      const item: unknown = data[i]
+      if (item && typeof item === 'object') collectIds(item as object, into, idxMap, atIndex)
+    }
     return
   }
   const record = data as Record<string, unknown>
-  if (typeof record.id === 'string') into.add(record.id)
-  for (const value of Object.values(record)) if (value && typeof value === 'object') collectIds(value, into)
+  if (typeof record.id === 'string') {
+    into.add(record.id)
+    if (idxMap) recordIndex(idxMap, record.id, atIndex)
+  }
+  for (const key in record) {
+    const value = record[key]
+    if (value && typeof value === 'object') collectIds(value as object, into, idxMap, atIndex)
+  }
 }
 
 /** Whether `data` names any of `ids` (`entityIds`). */
@@ -55,16 +92,64 @@ export function mentionsAny(data: unknown, ids: Iterable<string>): boolean {
  */
 export function patchEntities<T>(data: T, patches: EntityPatches): T {
   if (patches.size === 0 || !mentionsAny(data, patches.keys())) return data
-  return walk(data, patches)
+  let changesId = false
+  for (const patch of patches.values()) {
+    if ('id' in patch) {
+      changesId = true
+      break
+    }
+  }
+  return walk(data, patches, changesId)
 }
 
-function walk<T>(data: T, patches: EntityPatches): T {
+function walk<T>(data: T, patches: EntityPatches, changesId: boolean): T {
   if (Array.isArray(data)) {
+    const idxMap = arrayIndex.get(data)
+    if (idxMap) {
+      let single = -1
+      let matched: Set<number> | null = null
+      for (const id of patches.keys()) {
+        const hit = idxMap.get(id)
+        if (hit === undefined) continue
+        if (typeof hit === 'number') {
+          if (single === -1) single = hit
+          else if (matched) matched.add(hit)
+          else if (single !== hit) matched = new Set([single, hit])
+        } else {
+          if (!matched) matched = single === -1 ? new Set<number>() : new Set([single])
+          for (let i = 0; i < hit.length; i++) matched.add(hit[i]!)
+        }
+      }
+      if (single === -1 && !matched) return data
+      let next: unknown[] | null = null
+      if (matched) {
+        for (const index of matched) {
+          const item: unknown = data[index]
+          const patched = walk(item, patches, changesId)
+          if (patched !== item) (next ??= [...data])[index] = patched
+        }
+      } else {
+        const item: unknown = data[single]
+        const patched = walk(item, patches, changesId)
+        if (patched !== item) (next ??= [...data])[single] = patched
+      }
+      if (next && !changesId) {
+        arrayIndex.set(next, idxMap)
+        const ids = indexed.get(data)
+        if (ids) indexed.set(next, ids)
+      }
+      return (next ?? data) as T
+    }
     let next: unknown[] | null = null
     for (let index = 0; index < data.length; index++) {
       const item: unknown = data[index]
-      const patched = walk(item, patches)
+      if (!item || typeof item !== 'object') continue
+      const patched = walk(item, patches, changesId)
       if (patched !== item) (next ??= [...data])[index] = patched
+    }
+    if (next && !changesId) {
+      const ids = indexed.get(data)
+      if (ids) indexed.set(next, ids)
     }
     return (next ?? data) as T
   }
@@ -73,14 +158,20 @@ function walk<T>(data: T, patches: EntityPatches): T {
   let next: Record<string, unknown> | null = null
   const patch = typeof record.id === 'string' ? patches.get(record.id) : undefined
   if (patch) {
-    for (const [key, value] of Object.entries(patch)) {
+    for (const key in patch) {
+      const value = patch[key]
       if (key in record && record[key] !== value) (next ??= { ...record })[key] = value
     }
   }
-  for (const [key, value] of Object.entries(record)) {
+  for (const key in record) {
+    const value = record[key]
     if (!value || typeof value !== 'object') continue
-    const patched = walk(value, patches)
+    const patched = walk(value, patches, changesId)
     if (patched !== value) (next ??= { ...record })[key] = patched
+  }
+  if (next && !changesId) {
+    const ids = indexed.get(data)
+    if (ids) indexed.set(next, ids)
   }
   return (next ?? data) as T
 }
@@ -135,13 +226,17 @@ export function planChanges(changes: readonly EntityChange[]): ChangePlan {
  * (keys match by prefix, so `['library']` covers `['library', 'albums']`).
  */
 export function coverKeys(keys: readonly QueryKey[]): QueryKey[] {
-  const unique = new Map(keys.map((key) => [JSON.stringify(key), key]))
-  const sorted = [...unique.values()].sort((a, b) => a.length - b.length)
-  const kept: QueryKey[] = []
-  for (const key of sorted) {
-    if (!kept.some((shorter) => shorter.every((part, index) => JSON.stringify(part) === JSON.stringify(key[index])))) kept.push(key)
+  const unique = new Map<string, { key: QueryKey; parts: string[] }>()
+  for (const key of keys) {
+    const hash = JSON.stringify(key)
+    if (!unique.has(hash)) unique.set(hash, { key, parts: key.map(part => JSON.stringify(part)) })
   }
-  return kept
+  const sorted = [...unique.values()].sort((a, b) => a.parts.length - b.parts.length)
+  const kept: { key: QueryKey; parts: string[] }[] = []
+  for (const entry of sorted) {
+    if (!kept.some((shorter) => shorter.parts.every((part, index) => part === entry.parts[index]))) kept.push(entry)
+  }
+  return kept.map((entry) => entry.key)
 }
 
 /**

@@ -204,4 +204,19 @@ describe('TrackStore', () => {
     expect(api).toHaveBeenCalledOnce()
     expect(api.mock.calls[0]![0].tracks).toEqual([{ id: uuid(1), albumId: null }, { id: uuid(1), albumId: uuid(8) }])
   })
+
+  it('does not notify when priming identical track objects and patches tracks via nested album/artist ids', () => {
+    const store = new TrackStore(fakeApi())
+    const track = { ...summary(1, uuid(90)), artists: [{ id: uuid(50), name: 'Artist' }] }
+    store.prime([track])
+    const listener = vi.fn()
+    store.subscribe(listener)
+    store.prime([track])
+    expect(listener).not.toHaveBeenCalled()
+
+    store.patch(new Map([[uuid(90), { title: 'Renamed Album' }], [uuid(50), { name: 'Renamed Artist' }]]))
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(store.peek(uuid(1), uuid(90))?.album?.title).toBe('Renamed Album')
+    expect(store.peek(uuid(1), uuid(90))?.artists[0]?.name).toBe('Renamed Artist')
+  })
 })
