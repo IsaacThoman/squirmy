@@ -28,17 +28,18 @@ const StreamQuery = z.object({
   start: z.coerce.number().nonnegative().max(Number.MAX_SAFE_INTEGER / 1000).optional(),
 })
 
+function streamSessionUser(request: FastifyRequest, signature: string | undefined): string {
+  if (request.user) return requireUser(request).id
+  throw signature ? forbidden('This link is invalid or has expired', 'invalid_signature') : unauthorized()
+}
+
 /**
  * Resolves stream authorization, file metadata, library root path, and block/explicit
  * guards in a single database query on the hot Range-request path.
  */
 async function resolveStreamAccess(request: FastifyRequest, fileId: string, profile: StreamProfile, query: z.infer<typeof StreamQuery>) {
   const signedUid = query.sig ? verifyStreamToken(fileId, profile, query) : null
-  const sessionUserId = request.user ? requireUser(request).id : null
-  const checkUserId = signedUid ?? sessionUserId
-  if (!checkUserId) {
-    throw query.sig ? forbidden('This link is invalid or has expired', 'invalid_signature') : unauthorized()
-  }
+  const checkUserId = signedUid ?? streamSessionUser(request, query.sig)
   const [row] = await db.select({
     file: mediaFiles,
     rootPath: libraryRoots.path,
@@ -82,16 +83,13 @@ async function resolveStreamAccess(request: FastifyRequest, fileId: string, prof
     .where(eq(mediaFiles.id, fileId))
 
   if (!row) {
-    if (signedUid && !sessionUserId && !await verifyStreamSignature(fileId, profile, query)) {
-      throw forbidden('This link is invalid or has expired', 'invalid_signature')
-    }
+    if (signedUid && !await verifyStreamSignature(fileId, profile, query)) streamSessionUser(request, query.sig)
     throw notFound('No such file', 'not_available')
   }
 
   let userId = checkUserId
   if (signedUid && !row.signedUserValid) {
-    if (!sessionUserId) throw forbidden('This link is invalid or has expired', 'invalid_signature')
-    userId = sessionUserId
+    userId = streamSessionUser(request, query.sig)
     await assertFileAllowed(userId, row.file)
   } else {
     if (row.artistBlocked) throw forbidden('You have blocked this artist', 'artist_blocked')

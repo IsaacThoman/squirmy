@@ -24,18 +24,6 @@ export function streamSignal(response: ServerResponse): AbortSignal {
   return controller.signal
 }
 
-const REAL_BASE_TTL_MS = 10_000
-const realBaseCache = new Map<string, { path: string; expiresAt: number }>()
-
-async function resolvedBase(base: string): Promise<string> {
-  const now = Date.now()
-  const cached = realBaseCache.get(base)
-  if (cached && now < cached.expiresAt) return cached.path
-  const resolved = await realpath(base)
-  realBaseCache.set(base, { path: resolved, expiresAt: now + REAL_BASE_TTL_MS })
-  return resolved
-}
-
 async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, rootPath?: string | null): Promise<string> {
   let rootLocation = rootPath
   if (rootLocation === undefined) {
@@ -51,7 +39,7 @@ async function resolveLibraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>, r
     throw error
   })
   if (real === null) return full
-  const realBase = await resolvedBase(base)
+  const realBase = await realpath(base)
   if (!real.startsWith(realBase + path.sep)) throw forbidden('The file is outside its library root', 'path_outside_root')
   return real
 }
