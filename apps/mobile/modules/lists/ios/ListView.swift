@@ -1252,6 +1252,8 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    // UIKit can keep the old song's cell in the window until it needs it again.
+    (cell as? SongRowCell)?.setCovered(true)
     (cell as? NowPlayingCell)?.stopWaitingForGlass()
   }
 

@@ -582,6 +582,7 @@ final class SongRowCell: UICollectionViewListCell {
     if accessories.isEmpty == reorders {
       accessories = reorders ? [.reorder(displayed: .whenEditing)] : []
     }
+    updateAccessibilityElements()
     setNeedsLayout()
   }
 
@@ -625,10 +626,16 @@ final class SongRowCell: UICollectionViewListCell {
     }
     if state == "playing" || state == "paused" {
       leading.bars.isHidden = false
+      updateBars()
     } else {
-      leading.barsView?.isHidden = true
+      hideBars()
     }
-    updateBars()
+  }
+
+  private func hideBars() {
+    guard let bars = leading.barsView, !bars.isHidden else { return }
+    bars.isHidden = true
+    bars.update(moving: false, covered: true, color: .clear, scale: 1)
   }
 
   private func updateBars() {
@@ -722,13 +729,15 @@ final class SongRowCell: UICollectionViewListCell {
 
   private var measuring = false
 
-  override var accessibilityElements: [Any]? {
-    get { editing ? [songArea] : [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden } }
-    set {}
+  private func updateAccessibilityElements() {
+    // Keep the song's controls in reading order. UIKit owns the reorder accessory outside contentView.
+    contentView.accessibilityElements = editing ? [songArea] : [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden }
   }
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    hideBars()
+    leading.spinnerView?.stopAnimating()
     if reordering {
       reordering = false
       delegate?.cell(itemId, reordering: false)
@@ -744,6 +753,7 @@ final class SongRowCell: UICollectionViewListCell {
     let editing = state.isEditing && !accessories.isEmpty
     if editing != self.editing {
       self.editing = editing
+      updateAccessibilityElements()
       directionalLayoutMargins.trailing = editing ? Self.editingRoom : 0
       cachedLayout = nil
       setNeedsLayout()

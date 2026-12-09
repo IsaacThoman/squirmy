@@ -135,7 +135,8 @@ class ColorFieldView: ExpoView {
     }
     animating = run
     for (index, spot) in spotLayers.enumerated() {
-      spot.removeAllAnimations()
+      spot.removeAnimation(forKey: "drift")
+      spot.removeAnimation(forKey: "breath")
       guard run else {
         continue
       }
@@ -145,11 +146,12 @@ class ColorFieldView: ExpoView {
       // Every other spot goes the other way round. The loop's centre is beside the rest point, so the
       // loop starts there, at its far side.
       let turn: CGFloat = index % 2 == 0 ? 1 : -1
+      let start: CGFloat = turn > 0 ? .pi : 0
       let centre = CGPoint(x: from.x + turn * radius.width, y: from.y)
       let path = CGMutablePath()
       let steps = 48
       for step in 0...steps {
-        let angle = CGFloat.pi + turn * 2 * CGFloat.pi * CGFloat(step) / CGFloat(steps)
+        let angle = start + turn * 2 * CGFloat.pi * CGFloat(step) / CGFloat(steps)
         let point = CGPoint(x: centre.x + radius.width * cos(angle), y: centre.y + radius.height * sin(angle))
         if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
       }

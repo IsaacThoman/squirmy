@@ -291,8 +291,9 @@ final class TileRowCell: UICollectionViewCell {
       if index < specs.count {
         tile.isHidden = false
         tile.configure(specs[index], size: size, item: id, colors: colors, category: category, compact: compact)
-      } else {
+      } else if !tile.isHidden {
         tile.isHidden = true
+        tile.cover.clear()
       }
     }
     setNeedsLayout()
@@ -375,7 +376,12 @@ final class CollectionRowCell: UICollectionViewCell {
     itemId = id
     self.content = content
     self.category = category
-    guard let row = content?.browse?.row else { return }
+    guard let row = content?.browse?.row else {
+      contentView.isHidden = true
+      cover.clear()
+      return
+    }
+    contentView.isHidden = false
     size = CGFloat(content?.browse?.size ?? 50)
     cover.configure(row.cover, size: size, colors: colors, dim: row.dim == true)
     titles.configure(row, colors: colors, category: category, titleLines: BrowseMetrics.rowTitleLines(category), subtitleLines: BrowseMetrics.rowSubtitleLines(category))
