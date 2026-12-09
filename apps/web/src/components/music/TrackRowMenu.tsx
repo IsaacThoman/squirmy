@@ -14,6 +14,8 @@ type Opening = {
 /** Props passed to `AnchoredMenu` once a lazy menu opens. */
 export type AnchoredMenuState = {
   id: string
+  triggerId?: string
+  opener: HTMLElement | null
   open: boolean
   onOpenChange: (open: boolean) => void
   anchor: { getBoundingClientRect: () => DOMRect }
@@ -28,6 +30,7 @@ export type AnchoredMenuState = {
  */
 export function useTrackRowMenu({ longPress = true, enabled = true }: { longPress?: boolean; enabled?: boolean } = {}) {
   const id = useId()
+  const triggerId = `${id}-trigger`
   const button = useRef<HTMLButtonElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const [opening, setOpening] = useState<Opening | null>(null)
@@ -88,6 +91,7 @@ export function useTrackRowMenu({ longPress = true, enabled = true }: { longPres
   const trigger = (title: string, className: string) => (
     <IconButton
       ref={button}
+      id={triggerId}
       label={`More options for ${title}`}
       tooltip={false}
       size="sm"
@@ -121,6 +125,8 @@ export function useTrackRowMenu({ longPress = true, enabled = true }: { longPres
 
   const menuProps: AnchoredMenuState | null = opening && {
     id,
+    triggerId: opening.context ? undefined : triggerId,
+    opener: opening.opener,
     open,
     onOpenChange: setOpen,
     anchor: opening.anchor,
