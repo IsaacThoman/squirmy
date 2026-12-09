@@ -47,7 +47,7 @@ public struct Lossy<Element: Codable & Sendable>: Codable, Sendable {
         items.append(item)
       } else {
         // Step past the element that failed.
-        _ = try? container.decode(JSONValue.self)
+        _ = try container.decode(SkippedValue.self)
       }
     }
     wrappedValue = items
@@ -56,6 +56,11 @@ public struct Lossy<Element: Codable & Sendable>: Codable, Sendable {
   public func encode(to encoder: Encoder) throws {
     try wrappedValue.encode(to: encoder)
   }
+}
+
+/// The unkeyed container advances without materializing the discarded value.
+struct SkippedValue: Decodable {
+  init(from decoder: Decoder) {}
 }
 
 extension Lossy: Equatable where Element: Equatable {}

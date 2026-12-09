@@ -18,6 +18,7 @@ import Foundation
 final class AudioEngine: PlayerEngine {
   private struct Slot {
     let entryId: String
+    let url: URL
     let item: AVPlayerItem
     var gain: Double
     let media: EngineMedia
@@ -28,12 +29,14 @@ final class AudioEngine: PlayerEngine {
   var prepareToPlay: (@MainActor () async -> Bool)?
   var onActivationFailed: (@MainActor () -> Void)?
 
-  private let player = AVQueuePlayer()
+  private var player = AVQueuePlayer()
   private let listeners = Listeners<EngineEvent>()
   private var current: Slot?
   private var next: Slot?
   private var state: EngineState = .idle
   private var wantsPlay = false
+  /// The loaded item finished preparing (status ready and any initial seek done).
+  private var itemPrepared = false
   /// A seek asked for before the item could take it.
   private var pendingSeekMs: Double?
   private var endedAtMs: Double = 0
@@ -44,8 +47,37 @@ final class AudioEngine: PlayerEngine {
   private var notificationTokens: [NSObjectProtocol] = []
 
   init() {
+    configurePlayer()
+  }
+
+  isolated deinit {
+    clearSlots()
+    detachObservers()
+    player.pause()
+    player.removeAllItems()
+  }
+
+  /// Replaces the underlying `AVQueuePlayer` after `mediaServicesWereResetNotification`,
+  /// tearing down all observers and item state on the orphaned player first.
+  func resetPlayer() {
+    invalidateActivation()
+    wantsPlay = false
+    itemPrepared = false
+    pendingSeekMs = nil
+    endedAtMs = 0
+    clearSlots()
+    detachObservers()
+    player.pause()
+    player.removeAllItems()
+    player = AVQueuePlayer()
+    configurePlayer()
+    set(.idle)
+  }
+
+  private func configurePlayer() {
     player.actionAtItemEnd = .pause
     player.automaticallyWaitsToMinimizeStalling = true
+    player.defaultRate = Float(rate)
     // KVO calls these on whatever thread changed the value; they only hop to the main actor.
     observations.append(player.observe(\.timeControlStatus, options: [.new]) { @Sendable [weak self] _, _ in
       Task { @MainActor [weak self] in self?.followPlayer() }
@@ -61,6 +93,21 @@ final class AudioEngine: PlayerEngine {
       let message = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription ?? "Playback failed"
       MainActor.assumeIsolated { self?.itemFailed(id, message: message) }
     })
+  }
+
+  private func detachObservers() {
+    for observation in observations { observation.invalidate() }
+    observations.removeAll()
+    let center = NotificationCenter.default
+    for token in notificationTokens { center.removeObserver(token) }
+    notificationTokens.removeAll()
+  }
+
+  private func clearSlots() {
+    current?.statusObservation?.invalidate()
+    next?.statusObservation?.invalidate()
+    current = nil
+    next = nil
   }
 
   // MARK: PlayerEngine
@@ -82,18 +129,20 @@ final class AudioEngine: PlayerEngine {
   func load(_ request: EngineLoad) {
     invalidateActivation()
     wantsPlay = request.autoplay
+    itemPrepared = false
     pendingSeekMs = request.startMs > 0 ? request.startMs : nil
-    if let next, next.entryId == request.entryId, player.items().contains(next.item) {
+    if let next, next.entryId == request.entryId, next.url == request.url, player.items().contains(next.item) {
       // The preloaded item (a takeover, or a song chosen just as it was preloaded): its buffer is ready.
+      current?.statusObservation?.invalidate()
       if let current, player.currentItem === current.item { player.advanceToNextItem() }
       self.current = next
       self.current?.gain = request.gain
       self.next = nil
     } else {
+      clearSlots()
       player.removeAllItems()
-      next = nil
       let item = makeItem(request.url, request.media)
-      current = Slot(entryId: request.entryId, item: item, gain: request.gain, media: request.media)
+      current = Slot(entryId: request.entryId, url: request.url, item: item, gain: request.gain, media: request.media)
       observe(item, isCurrent: true)
       player.insert(item, after: nil)
     }
@@ -105,13 +154,13 @@ final class AudioEngine: PlayerEngine {
 
   func preload(_ request: EnginePreload?) {
     guard let request else { return dropNext() }
-    if let next, next.entryId == request.entryId {
+    if let next, next.entryId == request.entryId, next.url == request.url {
       self.next?.gain = request.gain
       return
     }
     dropNext()
     let item = makeItem(request.url, request.media)
-    next = Slot(entryId: request.entryId, item: item, gain: request.gain, media: request.media)
+    next = Slot(entryId: request.entryId, url: request.url, item: item, gain: request.gain, media: request.media)
     observe(item, isCurrent: false)
     if let current, player.items().contains(current.item), state != .ended {
       player.insert(item, after: current.item)
@@ -124,15 +173,19 @@ final class AudioEngine: PlayerEngine {
 
   func play() {
     wantsPlay = true
-    guard current != nil, state != .loading, state != .playing else { return }
+    guard current != nil, state != .playing else { return }
+    if state == .loading, !itemPrepared { return }
     start()
   }
 
   func pause() {
+    // An activation can be in flight while the prepared item still reports paused.
     wantsPlay = false
-    guard current != nil else { return }
+    let wasActivating = activating
+    if wasActivating { invalidateActivation() }
+    guard current != nil, state != .paused || player.timeControlStatus != .paused else { return }
     player.pause()
-    if state != .loading && state != .error { set(.paused) }
+    if state != .error && (state != .loading || itemPrepared || wasActivating) { set(.paused) }
   }
 
   func seek(_ positionMs: Double) {
@@ -157,11 +210,12 @@ final class AudioEngine: PlayerEngine {
   func stop() {
     invalidateActivation()
     wantsPlay = false
+    itemPrepared = false
+    pendingSeekMs = nil
+    endedAtMs = 0
     player.pause()
     player.removeAllItems()
-    current = nil
-    next = nil
-    pendingSeekMs = nil
+    clearSlots()
     set(.idle)
   }
 
@@ -217,6 +271,7 @@ final class AudioEngine: PlayerEngine {
   }
 
   private func ready() {
+    itemPrepared = true
     if wantsPlay { start() } else { set(.paused) }
   }
 
@@ -229,12 +284,18 @@ final class AudioEngine: PlayerEngine {
     guard !activating else { return }
     guard let prepareToPlay else { return beginPlaying() }
     activating = true
+    activationAttempt += 1
     let attempt = activationAttempt
     Task { @MainActor [weak self] in
+      guard self?.activationAttempt == attempt else { return }
       let activated = await prepareToPlay()
       guard let self, self.activationAttempt == attempt else { return }
       self.activating = false
-      guard self.wantsPlay, self.current != nil else { return }
+      guard self.current != nil else { return }
+      guard self.wantsPlay else {
+        if self.itemPrepared, self.state == .loading || self.state == .buffering { self.set(.paused) }
+        return
+      }
       if activated {
         self.beginPlaying()
       } else {
@@ -268,8 +329,10 @@ final class AudioEngine: PlayerEngine {
     let endedId = current.entryId
     if let next, player.items().contains(next.item) {
       // AVQueuePlayer moves on to the queued item by itself.
+      current.statusObservation?.invalidate()
       self.current = next
       self.next = nil
+      self.itemPrepared = true
       player.actionAtItemEnd = .pause
       applyGain()
       state = wantsPlay ? .playing : .paused
@@ -289,6 +352,7 @@ final class AudioEngine: PlayerEngine {
 
   private func fail(_ entryId: String, message: String) {
     guard state != .error else { return }
+    invalidateActivation()
     player.pause()
     state = .error
     listeners.emit(.error(entryId: entryId, message: message))
@@ -297,6 +361,7 @@ final class AudioEngine: PlayerEngine {
 
   private func dropNext() {
     guard let next else { return }
+    next.statusObservation?.invalidate()
     if player.items().contains(next.item) { player.remove(next.item) }
     self.next = nil
     player.actionAtItemEnd = .pause

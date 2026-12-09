@@ -23,7 +23,7 @@ public enum EnginePacket: Equatable, Sendable {
 
   /// The packets of a polling response body.
   public static func decodePayload(_ data: Data) -> [EnginePacket] {
-    data.split(separator: separator, omittingEmptySubsequences: true).map { decode(Data($0)) }
+    data.split(separator: separator, omittingEmptySubsequences: true).map(decode)
   }
 
   /// A polling request body for these packets.
@@ -41,12 +41,12 @@ public enum EnginePacket: Equatable, Sendable {
     let rest = data.dropFirst()
     switch type {
     case UInt8(ascii: "0"):
-      guard let handshake = try? JSONDecoder().decode(EngineHandshake.self, from: Data(rest)) else { return .unsupported }
+      guard let handshake = try? JSONDecoder().decode(EngineHandshake.self, from: rest) else { return .unsupported }
       return .open(handshake)
     case UInt8(ascii: "1"): return .close
     case UInt8(ascii: "2"): return .ping
     case UInt8(ascii: "3"): return .pong
-    case UInt8(ascii: "4"): return SocketPacket.decode(Data(rest)).map(EnginePacket.message) ?? .unsupported
+    case UInt8(ascii: "4"): return SocketPacket.decode(rest).map(EnginePacket.message) ?? .unsupported
     case UInt8(ascii: "6"): return .noop
     default: return .unsupported
     }
@@ -84,11 +84,13 @@ public enum SocketPacket: Equatable, Sendable {
     var id: Int?
     var digits = 0
     while let byte = rest.first, byte >= UInt8(ascii: "0"), byte <= UInt8(ascii: "9"), digits < 16 {
-      id = (id ?? 0) * 10 + Int(byte - UInt8(ascii: "0"))
+      let digit = Int(byte - UInt8(ascii: "0"))
+      guard (id ?? 0) <= (Int.max - digit) / 10 else { return nil }
+      id = (id ?? 0) * 10 + digit
       rest = rest.dropFirst()
       digits += 1
     }
-    let json = Data(rest)
+    let json = rest
     switch type {
     case UInt8(ascii: "0"): return .connect
     case UInt8(ascii: "1"): return .disconnect
@@ -109,11 +111,7 @@ public enum SocketPacket: Equatable, Sendable {
   public static func encodeEvent(_ name: String, _ payload: any Encodable, ackId: Int?) throws -> Data {
     var data = Data("42".utf8)
     if let ackId { data.append(contentsOf: String(ackId).utf8) }
-    data.append(contentsOf: "[".utf8)
-    data.append(try SquirmyJSON.encoder().encode(name))
-    data.append(contentsOf: ",".utf8)
-    data.append(try SquirmyJSON.encoder().encode(AnyEncodable(payload)))
-    data.append(contentsOf: "]".utf8)
+    data.append(try SquirmyJSON.encoder().encode([AnyEncodable(name), AnyEncodable(payload)]))
     return data
   }
 
@@ -140,7 +138,7 @@ public enum SocketPacket: Equatable, Sendable {
     while end < json.endIndex, json[end] != UInt8(ascii: "\"") {
       // An escaped name: let the JSON decoder read it.
       if json[end] == UInt8(ascii: "\\") {
-        return (try? JSONDecoder().decode([JSONValue].self, from: json))?.first?.string
+        return try? SocketArguments(json: json).decode(String.self)
       }
       end = json.index(after: end)
     }
@@ -153,4 +151,47 @@ struct AnyEncodable: Encodable {
   let value: any Encodable
   init(_ value: any Encodable) { self.value = value }
   func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
+}
+
+/// One decoder per connection owner. The poll loop awaits delivery before issuing another GET.
+actor SocketDecoder {
+  struct Packet: Sendable {
+    var engine: EnginePacket
+    var arguments: SocketArguments?
+  }
+
+  func decode(_ data: Data, requests: [Int: String]) -> [Packet] {
+    EnginePacket.decodePayload(data).map { packet in
+      var args: SocketArguments?
+      switch packet {
+      case .message(.event(let name, let json, _)):
+        var value = SocketArguments(json: json, offset: 1)
+        switch name {
+        case "session:state": value.prepare(StateUpdate.self)
+        case "session:queue": value.prepare(QueueUpdate.self)
+        case "session:queueOps": value.prepare(SessionQueueOps.self)
+        case "session:moved": value.prepare(SessionHelloAck.self)
+        case "devices": value.prepare(Lossy<DeviceInfo>.self)
+        case "changes": value.prepare(EntityChanges.self)
+        case "invalidate": value.prepare(Invalidation.self)
+        case "event": value.prepare(ServerEvent.self)
+        default: break
+        }
+        args = value
+      case .message(.ack(let id, let json)):
+        var value = SocketArguments(json: json)
+        switch requests[id] {
+        case "session:hello": value.prepare(SessionHelloAck.self)
+        case "session:sync": value.prepare(SessionSyncAck.self)
+        case "session:attach", "session:detach": value.prepare(SessionMoveAck.self)
+        default: break
+        }
+        args = value
+      default: break
+      }
+      return Packet(engine: packet, arguments: args)
+    }
+  }
+
+  @concurrent static func encode(_ batch: [Data]) async -> Data { EnginePacket.encodePayload(batch) }
 }

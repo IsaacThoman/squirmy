@@ -21,7 +21,8 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
   private(set) var error: APIError?
   /// The first page is on its way and nothing is shown yet.
   private(set) var isLoading = false
-  private(set) var isLoadingMore = false
+  private var nextPageTask: Task<Void, Never>?
+  var isLoadingMore: Bool { nextPageTask != nil }
   /// A later page failed; the end of the list offers to try again.
   private(set) var moreFailed = false
   /// The first answer (saved or the server's) has come.
@@ -32,6 +33,7 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
   /// Bumped when the list starts again (a new sort), so answers for the old one are dropped.
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var firstPageCount = 0
+  private var prefetchWindow: Int { 12 }
 
   init(_ page: @escaping (String?) -> Endpoint<Page<Item>>) {
     self.page = page
@@ -52,6 +54,9 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
 
   private func load(_ app: AppModel, refresh: Bool, replacing: Bool) async {
     generation += 1
+    nextPageTask?.cancel()
+    nextPageTask = nil
+    if replacing { nextCursor = nil }
     let run = generation
     isLoading = items.isEmpty
     moreFailed = false
@@ -81,41 +86,51 @@ final class PagedLoader<Item: Codable & Sendable & Identifiable> where Item.ID: 
     firstPageCount = first.items.count
   }
 
-  /// The next page, once; a page already on its way is not asked for again.
+  /// Row prefetch, Load more and Shuffle all await the same in-flight page.
   func loadMore(_ app: AppModel) async {
-    guard let cursor = nextCursor, !isLoadingMore else { return }
+    guard !Task.isCancelled else { return }
+    if let nextPageTask { return await nextPageTask.value }
+    guard let cursor = nextCursor else { return }
     let run = generation
-    isLoadingMore = true
     moreFailed = false
-    defer { if run == generation { isLoadingMore = false } }
-    do {
-      for try await cached in app.load(page(cursor), maxAge: 300) {
-        guard run == generation else { return }
-        let known = Set(items.map(\.id))
-        items += unique(cached.value.items.filter { !known.contains($0.id) })
-        nextCursor = cached.value.nextCursor
-        break
+    let task = Task {
+      defer { if generation == run { nextPageTask = nil } }
+      guard !Task.isCancelled else { return }
+      do {
+        for try await cached in app.load(page(cursor), maxAge: 300) {
+          guard generation == run, nextCursor == cursor, !Task.isCancelled else { return }
+          var known = Set(items.map(\.id))
+          items += cached.value.items.filter { known.insert($0.id).inserted }
+          nextCursor = cached.value.nextCursor
+          break
+        }
+      } catch {
+        if generation == run, nextCursor == cursor, !Task.isCancelled { moreFailed = true }
       }
-    } catch {
-      if run == generation { moreFailed = true }
     }
+    nextPageTask = task
+    await task.value
   }
 
   /// Reads pages until there are no more or `limit` items are in (Shuffle on a long list wants more than the first page).
   func loadAll(_ app: AppModel, upTo limit: Int) async {
-    while hasMore, items.count < limit, !moreFailed {
-      let before = items.count
+    let run = generation
+    while let cursor = nextCursor, generation == run, items.count < limit, !moreFailed, !Task.isCancelled {
       await loadMore(app)
-      if items.count == before && !isLoadingMore { break }
-      while isLoadingMore { try? await Task.sleep(for: .milliseconds(50)) }
+      if nextCursor == cursor { break }
     }
   }
 
   /// Call as a row appears: the next page starts a little before the end, so the crown never waits.
-  func appeared(_ item: Item, _ app: AppModel) {
-    guard hasMore, !isLoadingMore, !moreFailed else { return }
-    guard let index = items.lastIndex(where: { $0.id == item.id }), index >= items.count - 12 else { return }
+  func appeared(index: Int, _ app: AppModel) {
+    guard hasMore, !isLoadingMore, !moreFailed, items.indices.contains(index), index >= items.count - prefetchWindow else { return }
     Task { await loadMore(app) }
+  }
+
+  /// Rows without an index need only check the last few items.
+  func appeared(_ item: Item, _ app: AppModel) {
+    guard hasMore, let index = items.suffix(prefetchWindow).firstIndex(where: { $0.id == item.id }) else { return }
+    appeared(index: index, app)
   }
 
   /// An optimistic edit of the items shown.

@@ -225,6 +225,21 @@ struct SessionClientEngineTests {
     #expect(c.engine.calls.isEmpty)
   }
 
+  @Test("pausing a prepared item cancels play while audio activation still reports paused")
+  func pausesDuringActivation() async {
+    let c = await playingHere()
+    c.client.dispatch(.pause)
+    await c.settle()
+    c.engine.holdActivation = true
+    c.client.dispatch(.play())
+    #expect(c.engine.status.state == .paused)
+    let pauses = c.calls("pause").count
+    c.client.dispatch(.pause)
+    #expect(c.calls("pause").count == pauses + 1)
+    c.engine.finishActivation()
+    #expect(c.engine.status.state == .paused)
+  }
+
   @Test("follows pause, play and remote seeks")
   func followsPlayPauseSeek() async {
     let c = await playingHere()
@@ -309,6 +324,23 @@ struct SessionClientEngineTests {
     #expect(c.loads.count == 1)
     c.transport.flush()
     #expect(c.server.session.current!.id == preloaded.entryId)
+  }
+
+  @Test("resuming after selecting repeat one while paused preloads the repeated entry")
+  func resumesRepeatOne() async throws {
+    let c = await playingHere()
+    c.client.dispatch(.pause)
+    c.client.dispatch(.setRepeat(.one))
+    await c.settle()
+    #expect(c.engine.preloaded == nil)
+    c.client.dispatch(.play())
+    await c.settle()
+    let next = try #require(c.engine.preloaded)
+    #expect(next.url == c.engine.loaded?.url)
+    #expect(next.entryId != c.snapshot.session.current?.id)
+    c.engine.finish()
+    #expect(c.engine.status.entryId == next.entryId)
+    #expect(c.loads.count == 1)
   }
 
   @Test("stops at the end of the queue and restarts on play")
@@ -740,6 +772,7 @@ struct SessionClientEngineTests {
       return described
     }
     c.client.forgetPlayback(trackId: track(2))
+    #expect(c.engine.preloaded == nil)
     await c.advance(0)
     #expect(c.resolver.calls.count == resolved + 1)
     #expect(c.engine.preloaded?.url == url("file:///cache/\(track(2)).flac"))
@@ -831,6 +864,64 @@ struct SessionClientEngineTests {
     #expect(c.loads.first?.autoplay == true)
     // Resolved once for the takeover; the load took the same answer.
     #expect(c.resolver.calls.filter { $0.id == current.id }.count == 1)
+  }
+
+  @Test("invalidating a takeover drops its buffer and excludes late resolutions for the same entry")
+  func invalidatesTakeover() async throws {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1, 2), seed: 1), webId)
+    await c.settle()
+    let current = try #require(c.snapshot.session.current)
+    c.client.prepareTakeover()
+    await c.settle()
+    #expect(c.engine.preloaded?.entryId == current.id)
+    c.client.invalidateDescriptors(forTrackIds: [current.trackId])
+    #expect(c.engine.preloaded == nil)
+
+    let clock = c.clock
+    let late = Box<CheckedContinuation<Void, Never>?>(nil)
+    c.resolver.once = [{ entry in
+      await withCheckedContinuation { late.value = $0 }
+      return descriptor(entry, now: clock.now())
+    }]
+    c.client.prepareTakeover()
+    await flushTasks()
+    let pending = try #require(late.value)
+    c.client.invalidateAllDescriptors()
+    let localURL = "file:///cache/local.flac"
+    c.resolver.implementation = { entry in
+      var file = descriptor(entry, now: clock.now())
+      file.url = localURL
+      return file
+    }
+    c.client.prepareTakeover()
+    await c.settle()
+    pending.resume()
+    await c.settle()
+    #expect(c.engine.preloaded?.url == url(localURL))
+  }
+
+  @Test("a transfer resolving an invalidated takeover loads the new file")
+  func transferDuringDescriptorInvalidation() async throws {
+    let c = setup()
+    c.server.apply(.playTracks(tracks: seeds(1), seed: 1), webId)
+    await c.settle()
+    c.client.prepareTakeover()
+    await c.settle()
+    let current = try #require(c.engine.preloaded)
+    let clock = c.clock
+    let file = "file:///cache/download.flac"
+    c.resolver.implementation = { entry in
+      var local = descriptor(entry, now: clock.now())
+      local.url = file
+      return local
+    }
+    c.client.dispatch(.transfer(deviceId: phoneId))
+    c.client.forgetPlayback(trackId: track(1))
+    #expect(c.engine.preloaded == nil)
+    await c.settle()
+    #expect(c.loads.map(\.entryId) == [current.entryId])
+    #expect(c.loads.first?.url == url(file))
   }
 
   @Test("drops what it buffered for a takeover once another song plays elsewhere")

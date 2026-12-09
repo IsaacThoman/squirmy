@@ -11,11 +11,11 @@ import SwiftUI
  */
 enum Motion {
   /// Controls answering a tap (play/pause, a toggle).
-  static func snappy(_ reduceMotion: Bool) -> Animation { reduceMotion ? .easeInOut(duration: 0.15) : .snappy(duration: 0.28) }
-  /// Layout changes (Now Playing's idle layout, a card growing).
-  static func spring(_ reduceMotion: Bool) -> Animation { reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.5, dampingFraction: 0.86) }
+  static func snappy(_ reduceMotion: Bool) -> Animation? { reduceMotion ? .linear(duration: 0.15) : .snappy(duration: 0.28) }
+  /// Layout changes (Now Playing's idle layout, a card growing). Still with Reduce Motion.
+  static func spring(_ reduceMotion: Bool) -> Animation? { reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.86) }
   /// Something arriving (a toast, a loaded image).
-  static func arrive(_ reduceMotion: Bool) -> Animation { reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.78) }
+  static func arrive(_ reduceMotion: Bool) -> Animation? { reduceMotion ? .linear(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.78) }
   /// Fading between states that do not move.
   static let fade = Animation.easeInOut(duration: 0.25)
 }
@@ -37,7 +37,6 @@ private struct EdgeScaling: ViewModifier {
       view
         .scaleEffect(still || phase.isIdentity ? 1 : 0.86, anchor: phase.value < 0 ? .bottom : .top)
         .opacity(phase.isIdentity ? 1 : 0.45)
-        .blur(radius: still || phase.isIdentity ? 0 : 1.5)
     }
   }
 }

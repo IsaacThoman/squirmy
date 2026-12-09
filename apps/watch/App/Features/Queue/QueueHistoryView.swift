@@ -12,12 +12,11 @@ struct QueueHistoryView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dismiss) private var dismiss
   @State private var confirmClear = false
+  @State private var behind: (history: [QueueEntry], previous: [QueueEntry]) = ([], [])
 
   var body: some View {
-    let snapshot = app.snapshot
-    let behind = queueBehind(history: snapshot.queue.history, playedInCycle: snapshot.queue.playedInCycle)
-    let previous = Array(behind.previous.reversed())
-    let history = Array(behind.history.suffix(150).reversed())
+    let previous = behind.previous.reversed()
+    let history = behind.history.suffix(150).reversed()
 
     List {
       if previous.isEmpty && history.isEmpty {
@@ -25,7 +24,7 @@ struct QueueHistoryView: View {
           .listRowBackground(Color.clear)
       }
       if !previous.isEmpty {
-        QueueHeader(title: QueuePart.previous.title(snapshot.session.context))
+        QueueHeader(title: QueuePart.previous.title(app.snapshot.session.context))
           .listRowBackground(Color.clear)
           .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 0, trailing: 8))
         rows(previous, part: .previous)
@@ -48,11 +47,17 @@ struct QueueHistoryView: View {
       }
     }
     .listStyle(.plain)
+    .environment(\.queuePalette, app.playerPalette)
     .environment(\.defaultMinListRowHeight, 10)
     .navigationTitle("History")
     .toolbarForegroundStyle(Theme.text, for: .navigationBar)
     .largeTextScrollEdge()
-    .animation(Motion.snappy(reduceMotion), value: history.map(\.id))
+    .onChange(of: app.queueRevision, initial: true) { previous, revision in
+      let queue = app.snapshot.queue
+      withAnimation(previous == revision ? nil : Motion.snappy(reduceMotion)) {
+        behind = queueBehind(history: queue.history, playedInCycle: queue.playedInCycle)
+      }
+    }
     .confirmationDialog("Clear your listening history?", isPresented: $confirmClear, titleVisibility: .visible) {
       Button("Clear history", role: .destructive) {
         app.clearHistory()
@@ -63,18 +68,19 @@ struct QueueHistoryView: View {
     .accessibilityIdentifier("queue-history-page")
   }
 
-  private func rows(_ entries: [QueueEntry], part: QueuePart) -> some View {
-    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+  private func rows<Entries: RandomAccessCollection>(_ entries: Entries, part: QueuePart) -> some View where Entries.Element == QueueEntry {
+    ForEach(entries.enumerated(), id: \.element.id) { index, entry in
       let summary = app.summary(of: entry)
+      let playable = app.canPlay(entry, summary: summary)
       TapRow(action: {
-        guard summary.map({ app.canPlay($0) }) ?? entry.isPlayable else { return Haptics.failure() }
+        guard playable else { return Haptics.failure() }
         app.jump(to: entry.id)
         Haptics.start()
         // Back from History to Now Playing, which plays it.
         dismiss()
         navigator.showNowPlaying()
       }) {
-        QueueRow(entry: entry, summary: summary, current: false, playing: false)
+        QueueRow(entry: entry, summary: summary, current: false, playing: false, playable: playable)
       }
       .listRowBackground(QueueRowBackground(current: false))
       .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))

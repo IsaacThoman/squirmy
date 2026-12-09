@@ -282,7 +282,7 @@ stays first. In UI tests, `app.openMenuMore()` and `app.rareMenuItem(id)` (`UITe
 
 | Component | Use |
 |---|---|
-| `Theme` | colours (`accent` #CBC1FF, `surface`, `secondary`, `danger`…) and radii; `ScreenSize.isCompact` for 40–42 mm |
+| `Theme` | colours (`accent` #CBC1FF, `surface`, `secondary`, `danger`…) and radii; `ScreenSize` (`isCompact` 40–41 mm, `isRegular` 42–44 mm, `isSmallOrRegular` 40–44 mm, `isLarge` 45–49 mm, `isShort` `height < 230`) |
 | `CoverView(artwork:points:cornerRadius:circle:symbol:)` | a cover from `app.artwork`, with its ThumbHash or colour while it loads and a glyph tile when there is none |
 | `ArtworkPalette.of(artwork)` | a cover's colours from SquirmyKit's `CoverPalette`: `mesh` (muted), `tint` (artist lines, small labels; 4.5:1 over the mesh), `secondary` (white at the opacity that reaches 4.5:1), `glass` (controls over it) |
 | `CoverPlatter`, `CoverPlatterStyle` | a flat translucent fill for rows and pills over a cover backdrop (solid with Reduce Transparency) |

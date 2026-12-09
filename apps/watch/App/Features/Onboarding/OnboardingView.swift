@@ -7,10 +7,16 @@ import SwiftUI
  * address, username and password (and two-factor). The worm keeps you company throughout.
  * Shown in the root's stack while signed out; the other ways push from here.
  */
+private enum OnboardingDestination: Hashable {
+  case code
+  case password
+}
+
 struct OnboardingView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var destination: OnboardingDestination?
 
   var body: some View {
     ScrollView {
@@ -28,14 +34,33 @@ struct OnboardingView: View {
     }
     .scrollBounceBehavior(.basedOnSize)
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
+    .navigationDestination(item: $destination) { route in
+      switch route {
+      case .code: CodeSignInView()
+      case .password: PasswordSignInView()
+      }
+    }
+    .onChange(of: destination) { old, new in
+      // Cancel in-flight pairing or two-factor only when actually popping back to Welcome,
+      // not when watchOS fires `.onDisappear` to present full-screen keyboard/Scribble input.
+      guard old != nil, new == nil else { return }
+      switch app.signIn {
+      case .pairing(let info) where !info.viaPhone:
+        app.cancelSignIn()
+      case .twoFactor, .twoFactorFailed, .working:
+        app.cancelSignIn()
+      default:
+        break
+      }
+    }
   }
 
-  /// Accessibility text on 40 and 41 mm: the worm beside the name and no tagline, so the first
-  /// way in shows whole without scrolling.
-  private var tight: Bool { typeSize.isAccessibilitySize && ScreenSize.isCompact }
+  /// Accessibility text on 40–44 mm (or short screens): the worm beside the name and no tagline,
+  /// so the first way in shows whole without scrolling.
+  private var tight: Bool { typeSize.isAccessibilitySize && (ScreenSize.isSmallOrRegular || ScreenSize.isShort) }
 
   private var welcome: some View {
-    VStack(spacing: ScreenSize.isCompact ? 3 : 6) {
+    VStack(spacing: tight || ScreenSize.isCompact ? 3 : 6) {
       if tight {
         HStack(spacing: 6) {
           WormMark(size: 26, bobbing: true)
@@ -88,8 +113,8 @@ struct OnboardingView: View {
         .buttonStyle(OnboardingButtonStyle(prominent: true))
         .accessibilityIdentifier("signInWithPhone")
       }
-      NavigationLink {
-        CodeSignInView()
+      Button {
+        destination = .code
       } label: {
         Label("Use a code", systemImage: "qrcode")
           .frame(maxWidth: .infinity)
@@ -97,8 +122,8 @@ struct OnboardingView: View {
       .buttonStyle(OnboardingButtonStyle(prominent: !phoneAvailable))
       .accessibilityIdentifier("signInWithCode")
       // A button as large as the others: the way in for a watch that has no iPhone near and no second device to approve a code.
-      NavigationLink {
-        PasswordSignInView()
+      Button {
+        destination = .password
       } label: {
         Label("Sign in manually", systemImage: "keyboard")
           .frame(maxWidth: .infinity)
@@ -190,11 +215,7 @@ struct CodeSignInView: View {
       if !editedServer { server = OnboardingMemory.suggestion(context) }
     }
     .onAppear { discovery.start() }
-    .onDisappear { discovery.stop() }
-    .onDisappear {
-      // Back to the start: a code left waiting is no use.
-      if case .pairing(let info) = app.signIn, !info.viaPhone { app.cancelSignIn() }
-    }
+    .onDisappear { discovery.stop(clear: false) }
   }
 }
 
@@ -202,6 +223,8 @@ struct CodeSignInView: View {
 struct PairingCodeView: View {
   let info: PairingInfo
   @Environment(AppModel.self) private var app
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     VStack(spacing: 8) {
@@ -233,7 +256,7 @@ struct PairingCodeView: View {
         // Two short centred lines: a spinner beside long words wraps them into a column on a watch.
         VStack(spacing: 1) {
           Label(left > 0 ? "Waiting for approval" : "Expired", systemImage: left > 0 ? "hourglass" : "clock.badge.xmark")
-            .symbolEffect(.pulse, options: .repeating, isActive: left > 0)
+            .symbolEffect(.pulse, options: .repeating, isActive: left > 0 && !reduceMotion)
             .font(.caption.weight(.semibold))
           if left > 0 {
             Text("Expires in \(formatDuration(left * 1000))")
@@ -245,24 +268,52 @@ struct PairingCodeView: View {
         .foregroundStyle(left < 30 ? Theme.danger : Theme.quiet)
         .accessibilityElement(children: .combine)
       }
-      HStack(spacing: 8) {
-        Button {
-          Task { await app.startPairing(server: info.server.absoluteString) }
-        } label: {
-          Label("New code", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+      Group {
+        if typeSize.isAccessibilitySize {
+          VStack(spacing: 8) {
+            Button {
+              Task { await app.startPairing(server: info.server.absoluteString) }
+            } label: {
+              Label("New code", systemImage: "arrow.clockwise")
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(OnboardingButtonStyle())
+            .accessibilityIdentifier("newCode")
+            Button {
+              app.cancelSignIn()
+            } label: {
+              Text("Cancel").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(OnboardingButtonStyle())
+            .accessibilityIdentifier("cancelPairing")
+          }
+        } else {
+          HStack(spacing: 8) {
+            Button {
+              Task { await app.startPairing(server: info.server.absoluteString) }
+            } label: {
+              Label("New code", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+            }
+            .buttonStyle(OnboardingButtonStyle())
+            .accessibilityLabel("New code")
+            .accessibilityIdentifier("newCode")
+            Button {
+              app.cancelSignIn()
+            } label: {
+              Text("Cancel").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(OnboardingButtonStyle())
+            .accessibilityIdentifier("cancelPairing")
+          }
         }
-        .buttonStyle(OnboardingButtonStyle())
-        .accessibilityLabel("New code")
-        .accessibilityIdentifier("newCode")
-        Button("Cancel") { app.cancelSignIn() }
-          .buttonStyle(OnboardingButtonStyle())
-          .accessibilityIdentifier("cancelPairing")
       }
       .padding(.top, 2)
     }
   }
 
-  private var qrSide: CGFloat { ScreenSize.isCompact ? 96 : 116 }
+  private var qrSide: CGFloat {
+    min(116, max(76, floor(min(ScreenSize.width * 0.56, ScreenSize.height * 0.44))))
+  }
 
   /// `music.example.com/pair`, without the scheme.
   private var approvalAddress: String {
@@ -276,14 +327,30 @@ struct QRCodeView: View {
 
   var body: some View {
     Canvas { context, size in
-      let module = size.width / CGFloat(matrix.size)
+      guard matrix.size > 0 else { return }
+      let count = matrix.size
+      let module = min(size.width, size.height) / CGFloat(count)
       context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.white))
-      for row in 0..<matrix.size {
-        for column in 0..<matrix.size where matrix.isDark(row: row, column: column) {
-          // A hair wider than a module, so neighbours join without seams.
-          context.fill(Path(CGRect(x: CGFloat(column) * module, y: CGFloat(row) * module, width: module + 0.3, height: module + 0.3)), with: .color(.black))
+      var modules = Path()
+      // A tiny overlap prevents hairline seams without bloating quiet gaps.
+      let overlap: CGFloat = 0.05
+      for row in 0..<count {
+        let y = CGFloat(row) * module
+        let height = CGFloat(row + 1) * module - y + overlap
+        var column = 0
+        while column < count {
+          guard matrix.isDark(row: row, column: column) else {
+            column += 1
+            continue
+          }
+          let start = column
+          while column < count && matrix.isDark(row: row, column: column) { column += 1 }
+          let x = CGFloat(start) * module
+          let width = CGFloat(column) * module - x + overlap
+          modules.addRect(CGRect(x: x, y: y, width: width, height: height))
         }
       }
+      context.fill(modules, with: .color(.black))
     }
     .accessibilityLabel("QR code")
   }
@@ -307,10 +374,12 @@ struct PasswordSignInView: View {
       VStack(spacing: 8) {
         switch app.signIn {
         case .twoFactor, .twoFactorFailed:
+          ContentTitle("Two-factor")
           twoFactor
         case .working(let text):
           SignInProgress(text: text) { app.cancelSignIn() }
         default:
+          ContentTitle("Sign in")
           if case .failed(let message) = app.signIn { SignInError(message: message) }
           ServerChoices(discovery: discovery, current: server) { server = $0; editedServer = true }
           OnboardingField(title: "Server", prompt: "music.example.com", text: Binding(get: { server }, set: { server = $0; editedServer = true }), kind: .server)
@@ -332,17 +401,13 @@ struct PasswordSignInView: View {
       .padding(.horizontal, 4)
       .animation(Motion.spring(reduceMotion), value: app.signIn)
     }
-    .navigationTitle(isTwoFactor ? "Two-factor" : "Sign in")
-    .toolbarForegroundStyle(Theme.text, for: .navigationBar)
+    .pageTitle(isTwoFactor ? "Two-factor" : "Sign in")
     .containerBackground(for: .navigation) { OnboardingBackdrop() }
     .onChange(of: app.phone.context, initial: true) { _, context in
       if !editedServer { server = OnboardingMemory.suggestion(context) }
     }
     .onAppear { discovery.start() }
-    .onDisappear { discovery.stop() }
-    .onDisappear {
-      if isTwoFactor { app.cancelSignIn() }
-    }
+    .onDisappear { discovery.stop(clear: false) }
   }
 
   private var isTwoFactor: Bool {
@@ -366,8 +431,9 @@ struct PasswordSignInView: View {
     OnboardingField(title: "Code", prompt: "123456", text: $code, kind: .code)
       .accessibilityIdentifier("code")
     Button {
-      Task { await app.submitTwoFactor(code: code) }
+      let submitted = code
       code = ""
+      Task { await app.submitTwoFactor(code: submitted) }
     } label: {
       Text("Verify").frame(maxWidth: .infinity)
     }
@@ -584,19 +650,37 @@ private struct SignInError: View {
 /// Lavender for the main way in, glass for the others.
 private struct OnboardingButtonStyle: ButtonStyle {
   var prominent = false
-  @Environment(\.isEnabled) private var enabled
 
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .font(.body.weight(.semibold))
-      .foregroundStyle(prominent ? Theme.onAccent : .white)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 4)
-      .frame(minHeight: 44)
-      .glassEffect(prominent ? .regular.tint(Theme.accent).interactive() : .regular.interactive(), in: Capsule())
+    BodyView(configuration: configuration, prominent: prominent)
+  }
+
+  private struct BodyView: View {
+    let configuration: Configuration
+    let prominent: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+      let glass: Glass = prominent ? .regular.tint(Theme.accent).interactive() : .regular.interactive()
+      let label = configuration.label
+        .font(.body.weight(.semibold))
+        .foregroundStyle(prominent ? Theme.onAccent : .white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, typeSize.isAccessibilitySize ? 8 : 4)
+        .frame(minHeight: 44)
+      Group {
+        if typeSize.isAccessibilitySize {
+          label.glassEffect(glass, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        } else {
+          label.glassEffect(glass, in: Capsule())
+        }
+      }
       .opacity(enabled ? 1 : 0.45)
-      .scaleEffect(configuration.isPressed ? 0.96 : 1)
-      .animation(.snappy(duration: 0.15), value: configuration.isPressed)
+      .scaleEffect(!reduceMotion && configuration.isPressed ? 0.96 : 1)
+      .animation(Motion.snappy(reduceMotion), value: configuration.isPressed)
+    }
   }
 }
 
@@ -605,7 +689,7 @@ private struct OnboardingBackdrop: View {
   var body: some View {
     ZStack {
       Color.black
-      RadialGradient(colors: [Theme.violet.opacity(0.42), .clear], center: .top, startRadius: 4, endRadius: 190)
+      RadialGradient(colors: [Theme.violet.opacity(0.42), .clear], center: .top, startRadius: 4, endRadius: ScreenSize.height * 0.9)
     }
     .ignoresSafeArea()
   }

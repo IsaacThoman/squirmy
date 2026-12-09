@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import Observation
 
 /**
  * What the App Intents (Siri, Shortcuts, the Smart Stack's play button) need from the app. The
@@ -13,56 +14,87 @@ extension AppModel {
     IntentHost.app = self
     PlayPauseIntent.handler = { [weak self] play in
       guard let self else { return }
-      try await self.readyForIntent()
-      await self.confirmedForIntent()
-      if play { try self.resumeForIntent() } else { self.pauseForIntent() }
-      await self.settleIntent()
+      let session = try await self.confirmedForIntent()
+      if play { try self.resumeForIntent(session) } else { try self.pauseForIntent(session) }
+      try await self.settleIntent(session)
     }
   }
 
   /// Signed in, with a session: else the intent fails with a reason Siri reads out.
   @discardableResult
   func readyForIntent() async throws -> SessionClient {
+    let original = session
+    let generation = account == nil ? nil : accountGeneration
+    try Task.checkCancellation()
     await launch()
+    try Task.checkCancellation()
+    guard generation == nil || generation == accountGeneration,
+          original == nil || original === session else { throw SquirmyIntentError.signedOut }
     guard phase == .ready, let session else { throw SquirmyIntentError.signedOut }
     return session
   }
 
   /// Waits (up to 4 s) for the server's word on what plays, so a session restored from disk
   /// does not decide what Pause or Resume does (see `playingNow`).
-  func confirmedForIntent() async {
-    for _ in 0..<20 where !sessionConfirmed && network.isOnline {
-      try? await Task.sleep(for: .milliseconds(200))
+  func confirmedForIntent() async throws -> SessionClient {
+    let session = try await readyForIntent()
+    if !sessionConfirmed, network.isOnline {
+      let ready = Observations { self.session !== session || self.sessionConfirmed || !self.network.isOnline }
+      await waitUntil(for: .seconds(4), observing: ready) { $0 }
     }
+    try validateIntentSession(session)
+    return session
+  }
+
+  func validateIntentSession(_ session: SessionClient) throws {
+    try Task.checkCancellation()
+    guard self.session === session else { throw SquirmyIntentError.signedOut }
   }
 
   /// Gives the server up to 8 s to acknowledge the commands just sent.
-  func settleIntent() async {
-    for _ in 0..<40 {
-      guard let session, network.isOnline else { return }
-      if session.save().pending.isEmpty { return }
-      try? await Task.sleep(for: .milliseconds(200))
-    }
+  func settleIntent(_ session: SessionClient) async throws {
+    try validateIntentSession(session)
+    guard session.hasPendingCommands, network.isOnline else { return }
+    let settled = Observations { self.session !== session || !session.hasPendingCommands || !self.network.isOnline }
+    await waitUntil(for: .seconds(8), observing: settled) { $0 }
+    try validateIntentSession(session)
   }
 
-  func pauseForIntent() {
-    if playingNow { session?.dispatch(.pause) }
+  func pauseForIntent(_ session: SessionClient) throws {
+    try validateIntentSession(session)
+    if playingNow { session.dispatch(.pause) }
   }
 
-  func resumeForIntent() throws {
+  func resumeForIntent(_ session: SessionClient) throws {
+    try validateIntentSession(session)
     guard snapshot.session.current != nil else { throw SquirmyIntentError.nothingPlaying }
     guard !playingNow else { return }
-    session?.dispatch(.play(playHere: shouldPlayHere && snapshot.session.activeDeviceId == nil))
+    session.dispatch(.play(playHere: shouldPlayHere && snapshot.session.activeDeviceId == nil))
   }
 
   /// A page from the cache when fresh enough (and offline), else from the server; errors become Siri's words.
   func intentFetch<T>(_ endpoint: Endpoint<T>, maxAge: TimeInterval = 300) async throws -> T {
+    let generation = accountGeneration
+    var fallback: T?
     do {
-      for try await cached in load(endpoint, maxAge: maxAge) { return cached.value }
+      for try await cached in load(endpoint, maxAge: maxAge) {
+        try Task.checkCancellation()
+        guard generation == accountGeneration else { throw SquirmyIntentError.signedOut }
+        if cached.isFresh || isOffline || (cached.savedAt != .distantPast && Date().timeIntervalSince(cached.savedAt) <= maxAge) {
+          return cached.value
+        }
+        fallback = cached.value
+      }
     } catch {
+      try Task.checkCancellation()
+      guard generation == accountGeneration else { throw SquirmyIntentError.signedOut }
+      if let fallback { return fallback }
       let apiError = error.asAPIError
       throw apiError.status == 404 ? SquirmyIntentError.notFound : SquirmyIntentError.server(apiError.userMessage)
     }
+    try Task.checkCancellation()
+    guard generation == accountGeneration else { throw SquirmyIntentError.signedOut }
+    if let fallback { return fallback }
     throw SquirmyIntentError.notFound
   }
 

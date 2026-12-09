@@ -330,10 +330,14 @@ struct PresentationLayer: ViewModifier {
       .overlay(alignment: .bottom) {
         // What lies in the toast's band (a list's last rows) fades under the scrim rather than
         // showing through the pill or being cut off.
-        ToastScrim(band: toastHeight + bottom + 4)
-          .opacity(scrim ? 1 : 0)
-          .animation(Motion.arrive(reduceMotion), value: scrim)
-          .ignoresSafeArea(edges: .bottom)
+        ZStack {
+          if scrim {
+            ToastScrim(band: toastHeight + bottom + 4)
+              .ignoresSafeArea(edges: .bottom)
+              .transition(.opacity)
+          }
+        }
+        .animation(Motion.arrive(reduceMotion), value: scrim)
       }
       .overlay(alignment: .bottom) {
         if onTop && !ownToasts {

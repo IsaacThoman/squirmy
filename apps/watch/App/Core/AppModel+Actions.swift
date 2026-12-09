@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import UIKit
 import WatchKit
 
@@ -27,12 +28,9 @@ extension AppModel {
   /// The session's state for screens: what plays, where, the queue, devices. Empty while signed out.
   var snapshot: SessionClientSnapshot { session?.snapshot ?? .empty }
 
-  /// This watch plays the audio.
-  var playsHere: Bool { snapshot.isActiveDevice }
-
   /// This watch can verify its own playback. Remote playback needs a live connection and output.
   var playingNow: Bool {
-    snapshot.session.playing && (playsHere || (connection == .online && snapshot.away == nil && disconnectedOutput == nil))
+    isSessionPlaying && (playsHere || (connection == .online && !outputIsAway && disconnectedOutput == nil))
   }
 
   /// The device playing, when it is another one.
@@ -55,24 +53,40 @@ extension AppModel {
       Haptics.failure()
       return false
     }
-    let playable = tracks.enumerated().filter { canPlay($0.element) }
-    guard !playable.isEmpty else {
+    let (window, start) = playbackWindow(tracks, selecting: index)
+    guard !window.isEmpty else {
       notice = Notice("None of these songs can play.", kind: .error)
       Haptics.failure()
       return false
     }
-    self.tracks?.prime(tracks)
-    // The index into the playable songs of the one tapped (or the first that plays).
-    let start = playable.firstIndex { $0.offset >= (index ?? 0) } ?? 0
-    let seeds = playable.prefix(commandTrackLimit).map { QueueSeed(track: $0.element) }
+    self.tracks?.prime(window)
+    let seeds = window.map(QueueSeed.init(track:))
     let playHere = here ?? shouldPlayHere
     let sent = session?.dispatch(.playTracks(
-      tracks: Array(seeds), startIndex: shuffle ? nil : start, shuffle: shuffle ? true : nil, seed: randomSeed(), context: context,
+      tracks: seeds, startIndex: shuffle ? nil : start, shuffle: shuffle ? true : nil, seed: randomSeed(), context: context,
       startedFrom: tracks.count == 1 ? .song : .collection, playHere: playHere
     )) != nil
     if sent { Haptics.start() } else { Haptics.failure() }
     if sent && settings.autoOpenNowPlaying { route = .nowPlaying }
     return sent
+  }
+
+  /// Keep the first playable songs when the selection fits. For a later selection, keep the
+  /// songs following it, filling any space at the end with the nearest preceding songs.
+  private func playbackWindow(_ tracks: [TrackSummary], selecting index: Int?) -> ([TrackSummary], Int) {
+    let split = index.flatMap { tracks.indices.contains($0) ? $0 : nil } ?? 0
+    let earlier = tracks[..<split]
+    let later = tracks[split...].lazy.filter { self.canPlay($0) }
+    var before = Array(earlier.lazy.filter { self.canPlay($0) }.prefix(commandTrackLimit))
+    if before.count < commandTrackLimit {
+      let start = before.count
+      before.append(contentsOf: later.prefix(commandTrackLimit - start))
+      return (before, start)
+    }
+    let after = Array(later.prefix(commandTrackLimit))
+    let previous = earlier.reversed().lazy.filter { self.canPlay($0) }.prefix(commandTrackLimit - after.count)
+    let window = Array(previous.reversed()) + after
+    return (window, window.count - after.count)
   }
 
   /// Nothing plays on another device the user can see, so a new list plays on the watch.
@@ -127,10 +141,10 @@ extension AppModel {
   func addToQueue(_ tracks: [TrackSummary]) { enqueue(tracks, .last, "Added to queue") }
 
   private func enqueue(_ tracks: [TrackSummary], _ placement: EnqueuePlacement, _ message: String) {
-    let playable = tracks.filter(canPlay)
+    let playable = Array(tracks.lazy.filter { self.canPlay($0) }.prefix(commandTrackLimit))
     guard !playable.isEmpty else { return }
     self.tracks?.prime(playable)
-    if session?.dispatch(.enqueue(tracks: playable.prefix(commandTrackLimit).map(QueueSeed.init(track:)), placement: placement)) != nil {
+    if session?.dispatch(.enqueue(tracks: playable.map(QueueSeed.init(track:)), placement: placement)) != nil {
       notice = Notice(message, kind: .success)
       Haptics.success()
     }
@@ -188,21 +202,38 @@ extension AppModel {
   /// Wakes the paired iPhone's session over WatchConnectivity and moves playback there once it shows up.
   func playOnPhone(resuming entryId: String? = nil) async -> SessionMoveResult {
     do {
-      let currentSession = session
+      guard let currentSession = session else { return .failed("offline") }
       let phone = try await self.phone.wakePhone()
-      for _ in 0..<40 where !snapshot.devices.contains(where: { $0.id == phone.deviceId }) {
-        try await Task.sleep(for: .milliseconds(250))
+      let deviceChanges = Observations { self.session === currentSession ? currentSession.devicesRevision : -1 }
+      await waitUntil(for: .seconds(10), observing: deviceChanges) { _ in
+        self.session !== currentSession || currentSession.snapshot.devices.contains { $0.id == phone.deviceId }
       }
+      try Task.checkCancellation()
       guard session === currentSession, snapshot.devices.contains(where: { $0.id == phone.deviceId }) else {
         return .failed("phone_unreachable")
       }
-      if Task.isCancelled { return .failed("cancelled") }
       if entryId != nil, disconnectedOutput == nil { return .ok }
       let result = await transfer(to: phone.deviceId)
-      if result == .ok, let entryId, let currentSession { resume(entryId: entryId, on: phone.deviceId, in: currentSession) }
+      if result == .ok, let entryId { resume(entryId: entryId, on: phone.deviceId, in: currentSession) }
       return result
     } catch {
       return .failed(Task.isCancelled ? "cancelled" : "phone_unreachable")
+    }
+  }
+
+  /// The first matching observation, the deadline or caller cancellation ends both tasks.
+  func waitUntil<Value>(for timeout: Duration, observing values: Observations<Value, Never>,
+                        until matches: @escaping @MainActor @Sendable (Value) -> Bool) async {
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask {
+        for await value in values {
+          if Task.isCancelled { return }
+          if await matches(value) { return }
+        }
+      }
+      group.addTask { try? await Task.sleep(for: timeout) }
+      await group.next()
+      group.cancelAll()
     }
   }
 
@@ -218,18 +249,26 @@ extension AppModel {
 
   /// Hearts or un-hearts a song, album, artist or mix. Updates kept summaries at once.
   @discardableResult
-  func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool) async -> Bool {
+  func setLiked(_ type: LikeEntityType, _ id: String, _ liked: Bool, for expectedSession: SessionClient? = nil) async -> Bool {
+    if let expectedSession, session !== expectedSession || Task.isCancelled { return false }
     guard let api else { return false }
+    let generation = accountGeneration
     let key = "\(type.rawValue):\(id)"
     let before = likeChanges[key]
+    let attempt = UUID()
+    likeAttempts[key] = attempt
+    defer { if likeAttempts[key] == attempt { likeAttempts[key] = nil } }
     if type == .track { tracks?.setLiked(id, liked) } else { likeChanges[key] = liked }
     do {
       if liked { _ = try await api.call(.like(type, id)) } else { _ = try await api.call(.unlike(type, id)) }
+      guard generation == accountGeneration else { return false }
       await cache?.invalidate(prefixes: ["/me/likes/\(type.rawValue)", "/library/", "/home"] + cachePrefixes(forEntity: type.rawValue, id: id))
+      guard generation == accountGeneration, likeAttempts[key] == attempt else { return false }
       if liked { Haptics.success() }
-      if type == .track, downloads.isDownloaded(.liked, likedSongsId) { Task { await downloads.sync(force: true) } }
+      if type == .track, downloads.isDownloaded(.liked, likedSongsId) { syncDownloads(force: true) }
       return true
     } catch {
+      guard generation == accountGeneration, likeAttempts[key] == attempt else { return false }
       if type == .track { tracks?.setLiked(id, !liked) } else { likeChanges[key] = before }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
@@ -240,12 +279,15 @@ extension AppModel {
   @discardableResult
   func setPinned(_ kind: LibraryPinKind, _ id: String, _ pinned: Bool) async -> Bool {
     guard let api else { return false }
+    let generation = accountGeneration
     do {
       _ = try await api.call(pinned ? .pin(kind, id) : .unpin(kind, id))
+      guard generation == accountGeneration else { return false }
       pinBook?.set(MenuBuilder.pinKey(kind, id), pinned: pinned)
       await cache?.invalidate(prefixes: ["/library/items"])
-      return true
+      return generation == accountGeneration
     } catch {
+      guard generation == accountGeneration else { return false }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
       return false
@@ -256,12 +298,15 @@ extension AppModel {
   @discardableResult
   func setBlocked(_ track: TrackSummary, _ blocked: Bool) async -> Bool {
     guard let api else { return false }
+    let generation = accountGeneration
     do {
       _ = try await api.call(blocked ? .blockTrack(track.id) : .unblockTrack(track.id))
+      guard generation == accountGeneration else { return false }
       tracks?.refreshInvalidated([[.string("track"), .string(track.id)]])
       await cache?.invalidate(prefixes: ["/library/", "/home", "/me/likes/track"] + cachePrefixes(forEntity: "track", id: track.id))
-      return true
+      return generation == accountGeneration
     } catch {
+      guard generation == accountGeneration else { return false }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
       return false
@@ -272,13 +317,17 @@ extension AppModel {
   @discardableResult
   func createPlaylist(named name: String, adding tracks: [TrackSummary]) async -> Bool {
     guard let api else { return false }
+    let generation = accountGeneration
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return false }
     do {
       let playlist = try await api.call(.createPlaylist(name: trimmed))
+      guard generation == accountGeneration else { return false }
       await cache?.invalidate(prefixes: ["/playlists", "/library/items"])
-      return tracks.isEmpty ? true : await addToPlaylist(playlist.id, tracks)
+      guard generation == accountGeneration else { return false }
+      return tracks.isEmpty ? true : await addToPlaylist(playlist.id, tracks, forAccountGeneration: generation)
     } catch {
+      guard generation == accountGeneration else { return false }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
       return false
@@ -287,9 +336,11 @@ extension AppModel {
 
   /// A screen's data once: the cached answer when there is one (offline too), else the server's.
   func fetch<T>(_ endpoint: Endpoint<T>) async -> T? {
+    let generation = accountGeneration
     do {
-      for try await cached in load(endpoint) { return cached.value }
+      for try await cached in load(endpoint) { return generation == accountGeneration ? cached.value : nil }
     } catch {
+      guard generation == accountGeneration else { return nil }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
     }
     return nil
@@ -297,16 +348,20 @@ extension AppModel {
 
   /// Adds songs to a playlist the user may edit.
   @discardableResult
-  func addToPlaylist(_ playlistId: String, _ tracks: [TrackSummary]) async -> Bool {
-    guard let api else { return false }
+  func addToPlaylist(_ playlistId: String, _ tracks: [TrackSummary], forAccountGeneration expected: Int? = nil) async -> Bool {
+    let generation = expected ?? accountGeneration
+    guard generation == accountGeneration, let api else { return false }
     do {
       let playlist = try await api.call(.addToPlaylist(playlistId, tracks: tracks.map { ($0.id, $0.album?.id) }, skipDuplicates: true))
+      guard generation == accountGeneration else { return false }
       await cache?.invalidate(prefixes: ["/playlists", "/library/items"])
+      guard generation == accountGeneration else { return false }
       notice = Notice("Added to \(playlist.summary.name)", kind: .success)
       Haptics.success()
-      if downloads.isDownloaded(.playlist, playlistId) { Task { await downloads.sync(force: true) } }
+      if downloads.isDownloaded(.playlist, playlistId) { syncDownloads(force: true) }
       return true
     } catch {
+      guard generation == accountGeneration else { return false }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
       return false
@@ -315,17 +370,37 @@ extension AppModel {
 
   /// The playlists a song can be added to: the user's own and those they collaborate on.
   func editablePlaylists() async -> [PlaylistSummary] {
-    guard let cache, let userId = account?.userId else { return [] }
-    let page = try? await cache.fetch(.playlists(limit: 200))
-    return (page?.items ?? []).filter { $0.canAdd(userId: userId) }
+    (try? await loadEditablePlaylists()) ?? []
+  }
+
+  func loadEditablePlaylists() async throws -> [PlaylistSummary] {
+    guard let cache, let userId = account?.userId else { throw APIError.signedOut }
+    let generation = accountGeneration
+    var playlists: [PlaylistSummary] = []
+    var ids = Set<String>()
+    var cursors = Set<String>()
+    var cursor: String?
+    for _ in 0..<20 {
+      try Task.checkCancellation()
+      let page = try await cache.fetch(.playlists(limit: 200, cursor: cursor))
+      try Task.checkCancellation()
+      guard generation == accountGeneration else { throw APIError.cancelled }
+      playlists += page.items.filter { $0.canAdd(userId: userId) && ids.insert($0.id).inserted }
+      guard let next = page.nextCursor, cursors.insert(next).inserted else { break }
+      cursor = next
+    }
+    return playlists
   }
 
   /// A public link to a song, album or playlist, for the share sheet.
   func shareLink(_ kind: ShareKind, _ id: String, albumId: String? = nil) async -> URL? {
     guard let api, let account else { return nil }
+    let generation = accountGeneration
     do {
-      return try await api.call(.share(CreateShareRequest(kind: kind, id: id, albumId: albumId))).link(base: account.serverURL)
+      let link = try await api.call(.share(CreateShareRequest(kind: kind, id: id, albumId: albumId))).link(base: account.serverURL)
+      return generation == accountGeneration ? link : nil
     } catch {
+      guard generation == accountGeneration else { return nil }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       return nil
     }
@@ -335,10 +410,13 @@ extension AppModel {
 
   /// `announce: false` where the page shows the download's progress itself (an album's header).
   func download(_ kind: DownloadKind, _ id: String, title: String? = nil, announce: Bool = true) async {
+    let generation = accountGeneration
     do {
       try await downloads.add(kind, id, title: title)
+      guard generation == accountGeneration else { return }
       if announce, !downloads.showsProgressOnItsPage(kind, id) { notice = Notice("Downloading", kind: .success) }
     } catch let wontFit as DownloadWontFit {
+      guard generation == accountGeneration else { return }
       // Short enough to sit beside its button on the larger watches; the free space is the
       // quieter second line, and VoiceOver hears the whole of it.
       let needed = formatBytes(wontFit.needed)
@@ -350,7 +428,7 @@ extension AppModel {
       )
       Haptics.failure()
     } catch {
-      guard error.asAPIError != .cancelled else { return }
+      guard generation == accountGeneration, error.asAPIError != .cancelled else { return }
       notice = Notice(error.asAPIError.userMessage, kind: .error)
       Haptics.failure()
     }
@@ -358,7 +436,6 @@ extension AppModel {
 
   func removeDownload(_ kind: DownloadKind, _ id: String) {
     downloads.remove(kind, id)
-    session?.forgetPlayback()
   }
 
   // MARK: Data

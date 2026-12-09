@@ -15,14 +15,14 @@ struct SquirmyWatchApp: App {
     .onChange(of: scenePhase) { _, phase in
       switch phase {
       case .active: app.becameActive()
-      case .background: app.enteredBackground()
+      case .background: Task { await app.enteredBackground() }
       default: break
       }
     }
-    .backgroundTask(.urlSession(DownloadService.sessionIdentifier)) { @MainActor _ in
-      // The system relaunched the app for finished downloads: the account's session picks them up.
+    .backgroundTask(.urlSession(DownloadService.sessionIdentifier)) { @MainActor in
       await app.launch()
-      app.downloads.pump()
+      guard !Task.isCancelled else { return }
+      await app.downloads.handleBackgroundEvents(for: DownloadService.sessionIdentifier)
     }
     .backgroundTask(.watchConnectivity) { @MainActor in
       await app.receiveFromPhone()

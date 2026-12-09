@@ -1,4 +1,5 @@
 import AppIntents
+import ImageIO
 import RelevanceKit
 import SwiftUI
 import WidgetKit
@@ -14,13 +15,15 @@ struct SquirmyWidgetBundle: WidgetBundle {
 
 /// When what Squirmy plays matters most: while a song plays, with headphones on, during a workout.
 enum NowPlayingRelevance {
-  static func contexts() -> [RelevantContext] {
+  static func contexts(for song: SharedNowPlaying, at date: Date = .now) -> [RelevantContext] {
     var contexts: [RelevantContext] = [.hardware(headphones: .connected), .fitness(.workoutActive)]
-    if let song = SquirmyShared.readNowPlaying() {
-      // Until the song ends while it plays; for a quarter of an hour once paused.
-      let end = song.interval.map { max($0.upperBound, .now.addingTimeInterval(60)) } ?? .now.addingTimeInterval(15 * 60)
-      contexts.append(.date(interval: DateInterval(start: .now, end: end), kind: .default))
+    let end: Date
+    switch song.displayState(at: date) {
+    case .playing(let interval, _): end = interval.upperBound
+    case .paused, .playingUnknownDuration: end = date.addingTimeInterval(15 * 60)
+    case .idle, .expiredRemote: return contexts
     }
+    contexts.append(.date(interval: DateInterval(start: date, end: end), kind: .default))
     return contexts
   }
 }
@@ -47,21 +50,41 @@ struct NowPlayingProvider: TimelineProvider {
   func placeholder(in context: Context) -> NowPlayingWidgetEntry { .sample }
 
   func getSnapshot(in context: Context, completion: @escaping @Sendable (NowPlayingWidgetEntry) -> Void) {
-    let entry = NowPlayingWidgetEntry.current()
+    let entry = currentEntry(for: context.family)
     // The gallery shows a song even before anything played.
     completion(context.isPreview && entry.nowPlaying == nil ? .sample : entry)
   }
 
   func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<NowPlayingWidgetEntry>) -> Void) {
-    let entry = NowPlayingWidgetEntry.current()
-    guard let end = entry.nowPlaying?.interval?.upperBound else {
-      return completion(Timeline(entries: [entry], policy: .never))
+    let entry = currentEntry(for: context.family)
+    switch entry.displayState {
+    case .playing(let interval, _):
+      let end = interval.upperBound
+      let next = NowPlayingWidgetEntry(date: end, nowPlaying: entry.nowPlaying, artwork: entry.artwork)
+      let policy: TimelineReloadPolicy = entry.nowPlaying?.playsHere == true ? .never : .after(end.addingTimeInterval(60))
+      completion(Timeline(entries: [entry, next], policy: policy))
+    case .expiredRemote:
+      completion(Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(60))))
+    case .idle, .paused, .playingUnknownDuration:
+      completion(Timeline(entries: [entry], policy: .never))
     }
-    // The app reloads on every change while it runs. If it said nothing by the song's end, the
-    // widget stops claiming a position, and looks again a little later.
-    var ended = NowPlayingWidgetEntry(date: max(end, .now), nowPlaying: entry.nowPlaying, artwork: entry.artwork)
-    ended.markEnded()
-    completion(Timeline(entries: [entry, ended], policy: .after(end.addingTimeInterval(60))))
+  }
+
+  private func currentEntry(for family: WidgetFamily) -> NowPlayingWidgetEntry {
+    let song = SquirmyShared.readNowPlaying()
+    let drawsCover = family == .accessoryCircular || family == .accessoryRectangular
+    let artwork = drawsCover && song?.hasArtwork == true ? SquirmyShared.nowPlayingArtworkURL.flatMap(thumbnail) : nil
+    return NowPlayingWidgetEntry(date: .now, nowPlaying: song, artwork: artwork)
+  }
+
+  /// Decode just the complication-sized thumbnail, once for the whole timeline.
+  private func thumbnail(at url: URL) -> CGImage? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 100,
+      kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
   }
 
   /**
@@ -70,8 +93,8 @@ struct NowPlayingProvider: TimelineProvider {
    * relevance, so the stack never offers Squirmy twice. Nothing before anything has played.
    */
   func relevance() async -> WidgetRelevance<Void> {
-    guard SquirmyShared.readNowPlaying() != nil else { return WidgetRelevance([]) }
-    return WidgetRelevance(NowPlayingRelevance.contexts().map { WidgetRelevanceAttribute(context: $0) })
+    guard let song = SquirmyShared.readNowPlaying() else { return WidgetRelevance([]) }
+    return WidgetRelevance(NowPlayingRelevance.contexts(for: song).map { WidgetRelevanceAttribute(context: $0) })
   }
 }
 
@@ -100,7 +123,7 @@ struct PlayPauseControl: ControlWidget {
 
   struct Provider: ControlValueProvider {
     var previewValue: Bool { false }
-    func currentValue() async throws -> Bool { SquirmyShared.readNowPlaying()?.playing ?? false }
+    func currentValue() async throws -> Bool { SquirmyShared.readNowPlaying()?.displayState(at: .now).isPlaying ?? false }
   }
 }
 

@@ -2,7 +2,39 @@ import SwiftUI
 
 struct DevicesView: View {
   @Environment(AppModel.self) private var app
+  var body: some View {
+    let snapshot = app.snapshot
+    let activeId = snapshot.session.activeDeviceId
+    let remote = app.remoteDevice ?? snapshot.away?.device
+    DevicesPage(activeId: activeId, remote: remote, awayId: snapshot.away?.id,
+                targetsKey: DeviceListInputs(revision: app.devicesRevision, local: app.deviceId,
+                                             active: activeId ?? app.deviceId, detached: snapshot.detached, phone: wakeablePhone))
+  }
+
+  private var wakeablePhone: DeviceTarget? {
+    guard !app.isOffline, app.phone.isReachable, let context = app.phone.context, context.signedIn,
+          let id = context.deviceId, context.accountKey == nil || context.accountKey == app.account?.key
+    else { return nil }
+    return DeviceTarget(id: id, name: context.deviceName ?? "iPhone", kind: .ios, needsWaking: true)
+  }
+}
+
+private struct DeviceListInputs: Equatable {
+  let revision: Int
+  let local: String
+  let active: String
+  let detached: Bool
+  let phone: DeviceTarget?
+}
+
+private struct DevicesPage: View {
+  let activeId: String?
+  let remote: DeviceInfo?
+  let awayId: String?
+  let targetsKey: DeviceListInputs
+  @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
+  @State private var devices: [DeviceTarget] = []
   @State private var output = AudioOutput.shared
   @State private var moving: DeviceTarget?
   @State private var moveTask: Task<Void, Never>?
@@ -11,9 +43,6 @@ struct DevicesView: View {
   @AccessibilityFocusState private var failureFocused: Bool
 
   var body: some View {
-    let activeId = app.snapshot.session.activeDeviceId
-    let remote = app.remoteDevice ?? app.snapshot.away?.device
-    let devices = targets(excluding: activeId ?? app.deviceId)
     ScrollViewReader { scroll in
       ScrollView {
         // Not lazy: a handful of rows, and "Connecting…" with its Cancel, inserted at the top while
@@ -70,13 +99,15 @@ struct DevicesView: View {
               Text(failure.message)
                 .font(.footnote)
                 .foregroundStyle(Theme.text)
-                .accessibilityFocused($failureFocused)
                 .accessibilityIdentifier("devices-failure")
               Button("Try again") { pick(failure.target, resume: failure.resume) }
                 .buttonStyle(.glass)
+                .accessibilityValue(failure.message)
+                .accessibilityFocused($failureFocused)
                 .accessibilityHint("Tries moving playback to \(failure.target.name)")
                 .accessibilityIdentifier("devices-retry")
             }
+            .id("devices-failure-anchor")
           }
           if !devices.isEmpty {
             section("Squirmy Connect")
@@ -89,7 +120,7 @@ struct DevicesView: View {
               .foregroundStyle(Theme.secondary)
               .padding(.vertical, 3)
           }
-          if let remote, app.snapshot.away?.id != remote.id {
+          if let remote, awayId != remote.id {
             section("Connect volume")
             DeviceVolume(device: remote).disabled(moving != nil)
           }
@@ -100,13 +131,17 @@ struct DevicesView: View {
         .padding(.bottom, 8)
       }
       .onChange(of: moving?.id) { _, id in
+        guard failure == nil else { return }
         scroll.scrollTo(id == nil ? "devices-top" : "devices-progress", anchor: .top)
       }
       .onChange(of: failure?.message) { _, message in
         guard message != nil else { return }
-        scroll.scrollTo("devices-top", anchor: .top)
+        scroll.scrollTo("devices-failure-anchor", anchor: .bottom)
         failureFocused = true
       }
+    }
+    .onChange(of: targetsKey, initial: true) { _, key in
+      devices = targets(key, available: app.snapshot.devices)
     }
     .background { Color.black.opacity(0.23).ignoresSafeArea() }
     .onAppear {
@@ -129,27 +164,22 @@ struct DevicesView: View {
       .accessibilityAddTraits(.isHeader)
   }
 
-  private func targets(excluding active: String) -> [DeviceTarget] {
-    let snapshot = app.snapshot
-    guard !snapshot.detached else { return [] }
+  private func targets(_ key: DeviceListInputs, available: [DeviceInfo]) -> [DeviceTarget] {
+    guard !key.detached else { return [] }
     var targets: [DeviceTarget] = []
-    if active != app.deviceId {
-      targets.append(DeviceTarget(id: app.deviceId, name: DeviceIdentity.localName, kind: .watch))
+    if key.active != key.local {
+      targets.append(DeviceTarget(id: key.local, name: DeviceIdentity.localName, kind: .watch))
     }
-    if let phone = wakeablePhone(snapshot), phone.id != active { targets.append(phone) }
-    let others = snapshot.devices
-      .filter { $0.id != app.deviceId && $0.id != active }
-      .sorted { ($0.detached != nil ? 1 : 0, $0.name.localizedLowercase, $0.id) < ($1.detached != nil ? 1 : 0, $1.name.localizedLowercase, $1.id) }
-    targets += others.map { DeviceTarget(id: $0.id, name: $0.name, kind: $0.kind, canPlay: $0.canPlay, detached: $0.detached) }
+    if let phone = key.phone, phone.id != key.active, !available.contains(where: { $0.id == phone.id }) {
+      targets.append(phone)
+    }
+    let others = available.filter { $0.id != key.local && $0.id != key.active }.sorted { lhs, rhs in
+      if (lhs.detached == nil) != (rhs.detached == nil) { return lhs.detached == nil }
+      let order = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+      return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+    }
+    targets.append(contentsOf: others.map { DeviceTarget(id: $0.id, name: $0.name, kind: $0.kind, canPlay: $0.canPlay, detached: $0.detached) })
     return targets
-  }
-
-  private func wakeablePhone(_ snapshot: SessionClientSnapshot) -> DeviceTarget? {
-    guard !app.isOffline, app.phone.isReachable, let context = app.phone.context, context.signedIn,
-          let id = context.deviceId, context.accountKey == nil || context.accountKey == app.account?.key,
-          !snapshot.devices.contains(where: { $0.id == id })
-    else { return nil }
-    return DeviceTarget(id: id, name: context.deviceName ?? "iPhone", kind: .ios, needsWaking: true)
   }
 
   @ViewBuilder private func targetRow(_ device: DeviceTarget) -> some View {
@@ -217,7 +247,7 @@ struct DevicesView: View {
   }
 }
 
-private struct DeviceTarget: Identifiable {
+private struct DeviceTarget: Identifiable, Equatable {
   let id: String
   let name: String
   let kind: DeviceKind
@@ -282,7 +312,7 @@ private struct DeviceCard: View {
       .accessibilityHidden(true)
       Text(name)
         .font(.footnote.weight(.semibold))
-        .deviceNameFit(name, typeSize)
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
         .fixedSize(horizontal: false, vertical: true)
       Text(detail)
         .font(.caption2)
@@ -448,7 +478,7 @@ private struct DeviceVolume: View {
       Image(systemName: symbol)
         .font(.system(size: 13, weight: .semibold))
         .foregroundStyle(.white.opacity(0.8))
-        .frame(width: 30, height: 36)
+        .frame(width: 40, height: 44)
         .contentShape(Rectangle())
     }
     .buttonStyle(PlainRowStyle())
@@ -472,18 +502,5 @@ private struct DeviceVolume: View {
       guard !Task.isCancelled else { return }
       crown = false
     }
-  }
-}
-
-extension View {
-  /**
-   * A device's name in its row: a short one ("Living Room TV") stays on one line, a little
-   * smaller where the small watches need it; a long one wraps to a second line rather than
-   * losing its middle; at accessibility sizes it takes the lines it needs.
-   */
-  func deviceNameFit(_ name: String, _ typeSize: DynamicTypeSize) -> some View {
-    let short = name.count <= 16
-    return lineLimit(typeSize.isAccessibilitySize ? nil : short ? 1 : 2)
-      .minimumScaleFactor(short && !typeSize.isAccessibilitySize ? 0.82 : 1)
   }
 }

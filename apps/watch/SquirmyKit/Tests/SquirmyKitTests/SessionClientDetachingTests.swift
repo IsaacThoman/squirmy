@@ -453,6 +453,65 @@ struct SessionClientDetachingTests {
     #expect(client.save().pending.isEmpty)
   }
 
+  @Test("a detach follows throttled commands and holds later commands until its reply")
+  func throttledCommandsAroundDetach() async {
+    let phone = setup()
+    await phone.settle()
+    for n in 1...8 { phone.client.dispatch(.setVolume(deviceId: phoneId, value: Double(n) / 10)) }
+    phone.client.dispatch(.setRepeat(.all))
+    let done = await start { await phone.client.detach() }
+    phone.client.dispatch(.setRepeat(.one))
+    phone.transport.flushToServer()
+    #expect(phone.server.commands.count == 8)
+    #expect(phone.server.own[phoneId] == nil)
+
+    await phone.advance(500)
+    phone.transport.flushToServer()
+    #expect(phone.server.session.repeat == .all)
+    #expect(phone.server.own[phoneId]?.session.repeat == .all)
+    #expect(phone.server.commands.count == 9)
+
+    await phone.settle()
+    #expect(await done.value == .ok)
+    #expect(phone.server.session.repeat == .all)
+    #expect(phone.server.own[phoneId]?.session.repeat == .one)
+    #expect(phone.client.save().pending.isEmpty)
+  }
+
+  @Test("a refused attach releases held commands to the detached session")
+  func refusedAttachReleasesCommands() async {
+    let phone = setup()
+    await phone.settle()
+    await detached(phone)
+    phone.server.rejecting = true
+    let done = await start { await phone.client.attach() }
+    phone.client.dispatch(.setRepeat(.one))
+    phone.transport.flushToServer()
+    #expect(phone.server.commands.isEmpty)
+    phone.server.rejecting = false
+    await phone.settle()
+    #expect(await done.value == .failed("rejected"))
+    #expect(phone.server.own[phoneId]?.session.repeat == .one)
+    #expect(phone.server.session.repeat == .off)
+  }
+
+  @Test("a fresh hello while commands are throttled keeps the queued move in order")
+  func queuedMoveSurvivesRename() async {
+    let phone = setup()
+    await phone.settle()
+    for n in 1...8 { phone.client.dispatch(.setVolume(deviceId: phoneId, value: Double(n) / 10)) }
+    phone.client.dispatch(.setRepeat(.all))
+    let done = await start { await phone.client.detach() }
+    phone.client.rename("Watch")
+    phone.client.dispatch(.setRepeat(.one))
+    await phone.settle()
+    await phone.advance(500)
+    await phone.settle()
+    #expect(await done.value == .ok)
+    #expect(phone.server.session.repeat == .all)
+    #expect(phone.server.own[phoneId]?.session.repeat == .one)
+  }
+
   @Test("learns from the next hello that a detach whose answer was lost did happen")
   func lostAnswer() async {
     let phone = await playingHere()

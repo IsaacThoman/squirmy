@@ -47,6 +47,11 @@ final class TestClock: Scheduler {
 
   func now() -> Double { time }
 
+  var repeatingIntervals: [Double] { timers.filter { !$0.cancelled }.compactMap(\.interval).sorted() }
+
+  /// Simulate a suspended process whose timers could not fire.
+  func elapseWhileSuspended(_ ms: Double) { time += ms }
+
   @discardableResult
   func after(_ ms: Double, _ action: @escaping @MainActor () -> Void) -> Cancellable {
     add(due: time + max(0, ms), interval: nil, action)
@@ -354,6 +359,7 @@ final class FakeTransport: SessionTransport {
   /// Names of the server events pushed to this socket, in order.
   private(set) var pushed: [String] = []
   let server: FakeServer
+  var disconnectNextCommand = false
   private var epoch = 0
   private var toServer: [() -> Void] = []
   private var toClient: [() -> Void] = []
@@ -371,6 +377,12 @@ final class FakeTransport: SessionTransport {
   }
 
   func request(_ event: String, _ payload: any Encodable & Sendable, timeoutMs: Double, _ callback: @escaping @MainActor (Result<SocketArguments, TransportError>) -> Void) {
+    if event == "session:command", disconnectNextCommand {
+      disconnectNextCommand = false
+      callback(.failure(.disconnected))
+      disconnect()
+      return
+    }
     let request = Request()
     let timer = server.clock.after(timeoutMs) {
       if !request.done {
@@ -500,6 +512,8 @@ final class ClockEngine: PlayerEngine {
   var preloadStartMs: Double = 0
   /// Leaves each load `loading` until `ready()`, as a stream that takes a while to start.
   var holdLoads = false
+  var holdActivation = false
+  private var activating = false
   /// Fades everything it plays itself (`setFade`), as the native engine does across a crossfade.
   let fading: Bool
   private(set) var fades: [Double] = []
@@ -545,12 +559,21 @@ final class ClockEngine: PlayerEngine {
   func play() {
     calls.append(.play)
     guard loaded != nil, state != .playing, state != .loading else { return }
+    if holdActivation { activating = true; return }
+    setPosition(position())
+    setState(.playing)
+  }
+
+  func finishActivation() {
+    guard activating else { return }
+    activating = false
     setPosition(position())
     setState(.playing)
   }
 
   func pause() {
     calls.append(.pause)
+    activating = false
     guard loaded != nil else { return }
     setPosition(position())
     setState(.paused)
