@@ -30,6 +30,7 @@ export function Equalizer({ playing, className }: { playing: boolean; className?
   const bars = useRef<(HTMLSpanElement | null)[]>([])
   // Kept across a pause, so the bars settle from where they were.
   const motion = useRef<PlayingBarsMotion>(null)
+  const hiddenAt = useRef<number | null>(null)
 
   useEffect(() => {
     const element = root.current
@@ -45,9 +46,16 @@ export function Equalizer({ playing, className }: { playing: boolean; className?
   const active = contextVisible && !hidden && inView
 
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      hiddenAt.current ??= performance.now()
+      return
+    }
     const still = typeof matchMedia === 'function' && matchMedia(reducedMotion).matches
     const state = (motion.current ??= new PlayingBarsMotion())
+    if (hiddenAt.current !== null) {
+      state.decayEnvelope((performance.now() - hiddenAt.current) / 1000)
+      hiddenAt.current = null
+    }
     let frame = 0
     let last: number | null = null
     const draw = (now: number) => {

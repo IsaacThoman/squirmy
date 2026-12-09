@@ -78,13 +78,19 @@ export class PlayingBarsMotion {
   private ceiling = CEILING_FLOOR_DB
   private readonly target: number[] = Array(BAR_COUNT).fill(0)
 
+  /** Lets the peak envelope fall while frames were suspended, without advancing the bars. */
+  decayEnvelope(seconds: number): void {
+    this.ceiling = Math.max(CEILING_FLOOR_DB, this.ceiling - CEILING_FALL_DB_PER_SECOND * Math.max(seconds, 0))
+  }
+
   /** Moves the bars on by `seconds`. Returns whether they are still moving. */
   step(input: BarsInput, seconds: number): boolean {
     const dt = Math.min(Math.max(seconds, 0), 0.1)
     if (input.kind === 'audio') {
       let loudest = -Infinity
       for (let bar = 0; bar < BAR_COUNT; bar++) loudest = Math.max(loudest, input.levelsDb[bar]! + BAND_OFFSET_DB[bar]!)
-      this.ceiling = Math.max(loudest, this.ceiling - CEILING_FALL_DB_PER_SECOND * dt, CEILING_FLOOR_DB)
+      this.decayEnvelope(dt)
+      this.ceiling = Math.max(loudest, this.ceiling)
       for (let bar = 0; bar < BAR_COUNT; bar++) {
         this.target[bar] = clamp((input.levelsDb[bar]! + BAND_OFFSET_DB[bar]! - this.ceiling + RANGE_DB) / RANGE_DB)
       }
