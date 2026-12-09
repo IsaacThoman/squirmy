@@ -38,16 +38,6 @@ const everyonesArtists = sql`
   select l.entity_id from likes l join artists ar on ar.id = l.entity_id where l.entity_type = 'artist' and ${notPlaceholder('ar')}`
 
 /**
- * One user's artists (product decision 31): credited on an album in their library or saved by them.
- */
-const usersArtists = (userId: string) => sql`
-  select aa.artist_id from album_artists aa join artists ar on ar.id = aa.artist_id
-  where ${notPlaceholder('ar')} and ${albumIsMember('aa.album_id', userId)}
-  union
-  select l.entity_id from likes l join artists ar on ar.id = l.entity_id
-  where l.user_id = ${userId} and l.entity_type = 'artist' and ${notPlaceholder('ar')}`
-
-/**
  * Browses the (cached) discography of every artist in someone's library with an MBID and
  * upserts albums MusicBrainz lists that the catalog lacks. Returns how many were added.
  */
@@ -77,9 +67,17 @@ export async function newReleaseAlbumIds(userId: string, limit: number): Promise
       and length(a.release_date) >= 7
       and a.release_date >= to_char(current_date - ${windowDays}::int, 'YYYY-MM-DD')
       and a.release_date <= to_char(current_date, 'YYYY-MM-DD')
-      and a.primary_artist_id in (${usersArtists(userId)})
+      and ${notPlaceholder('main')}
       and a.title !~* ${COVER_ACT} and main.name !~* ${COVER_ACT}
       and not ${albumIsMember('a.id', userId)}
+      -- Probe per recent candidate instead of materializing every artist in the user's library.
+      and exists (
+        select 1 from album_artists aa
+        where aa.artist_id = a.primary_artist_id and ${albumIsMember('aa.album_id', userId)}
+        union all
+        select 1 from likes l
+        where l.user_id = ${userId} and l.entity_type = 'artist' and l.entity_id = a.primary_artist_id
+      )
     order by a.release_date desc, a.id
     limit ${limit}`)
   return rows.map((row) => row.id)

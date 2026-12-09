@@ -75,10 +75,23 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
 
 /** The user's most played tracks over the last 90 days, with when the most recent play occurred. */
 export const homeMostPlayedQuery = (userId: string) => sql`
-  select recording_id as id, (array_agg(album_id order by started_at desc))[1] as "albumId",
-    max(started_at) as "lastPlayed"
-  from plays p where user_id = ${userId} and ${tastePlay('p')} and started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
-  group by recording_id order by count(*) desc, max(started_at) desc limit ${HOME_MIX_LIMIT}`
+  with top as (
+    select recording_id as id, count(*) as plays, max(started_at) as "lastPlayed"
+    from plays p
+    where user_id = ${userId} and ${tastePlay('p')} and started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
+    group by recording_id
+    order by count(*) desc, max(started_at) desc
+    limit ${HOME_MIX_LIMIT}
+  )
+  select top.id, latest.album_id as "albumId", top."lastPlayed"
+  from top
+  left join lateral (
+    select p.album_id from plays p
+    where p.user_id = ${userId} and ${tastePlay('p')} and p.recording_id = top.id
+      and p.started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
+    order by p.started_at desc limit 1
+  ) latest on true
+  order by top.plays desc, top."lastPlayed" desc`
 
 /** Up to four distinct covers from playable, unblocked tracks in play order. */
 function mosaicArtworks(tracks: readonly TrackSummary[], blockedArtists: ReadonlySet<string>): Artwork[] {
