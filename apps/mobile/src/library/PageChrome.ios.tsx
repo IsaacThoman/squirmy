@@ -470,7 +470,7 @@ export function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
     actions.playTracks(mix.tracks, { start: mix.tracks.indexOf(track), context });
   };
   return <View style={styles.section}>
-    <SectionTitle title="Similar songs" onPress={onOpen} />
+    <SectionTitle title="Similar Songs" onPress={onOpen} />
     <ScrollView horizontal showsHorizontalScrollIndicator={false} decelerationRate="fast" snapToInterval={columnWidth + similarGap}
       contentContainerStyle={styles.similarColumns}>
       {columns.map((column, index) => <View key={index} style={{ width: columnWidth }}>
@@ -512,7 +512,7 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
     <Text style={styles.blockedBannerBody}>{blockedArtistBody(name)}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={`Unblock ${name}`} onPress={() => { tapFeedback(); onUnblock(); }}
       style={({ pressed }) => [styles.blockedBannerButton, pressed && styles.pressed]}>
-      <Text style={styles.blockedBannerButtonText}>Unblock artist</Text>
+      <Text style={styles.blockedBannerButtonText}>Unblock Artist</Text>
     </Pressable>
   </View>;
 }

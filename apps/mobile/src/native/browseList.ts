@@ -1,8 +1,9 @@
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { BrowseContent, CoverArt, ListCover, ListItem, ListMark, ListSection, TileSpec } from '../../modules/lists';
-import { specialCovers, type Collection } from '../library/collections';
+import { likedCoverTone, specialCovers, type Collection } from '../library/collections';
 import { collectionLabel } from '../library/collectionLabel';
+import { mixTitle } from '../library/mixTitle';
 import { mosaicCovers } from '../library/mosaic';
 
 /** A cover's source for a view of `size` points (`useArtworkSources`). */
@@ -30,8 +31,8 @@ export function zoomHref(href: Href, zoomId: string): Href {
 }
 
 /**
- * A collection's cover as `CollectionCover` draws it: four covers as a mosaic, one cover, a
- * built-in list's gradient, or the artwork (an artist's round) with its placeholder symbol.
+ * A collection's cover as `CollectionCover` draws it: four covers as a mosaic, one cover, Liked
+ * Songs' heart on its tone, or the artwork (an artist's round) with its placeholder symbol.
  */
 export function coverArt(item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round'>, size: number, radius: number, source: CoverSource): CoverArt {
   // A cover that has no address shows its placeholder, as `Cover` does.
@@ -39,10 +40,9 @@ export function coverArt(item: Pick<Collection, 'artwork' | 'artworks' | 'specia
   const covers = mosaicCovers(item.artworks ?? []);
   if (covers.length >= 4) return { covers: covers.slice(0, 4).map(artwork => cover(artwork, size / 2)), radius };
   if (covers[0]) return { covers: [cover(covers[0], size)], radius };
-  if (item.special) {
-    const { colors, icon } = specialCovers[item.special];
-    return { gradient: colors, symbol: icon, radius };
-  }
+  // Liked Songs: its heart on one flat tone; another built-in list without covers: the placeholder, its symbol on gray.
+  if (item.special === 'liked') return { gradient: [likedCoverTone, likedCoverTone], symbol: specialCovers.liked.icon, radius };
+  if (item.special) return { covers: [], icon: specialCovers[item.special].icon, radius };
   return {
     covers: item.artwork ? [cover(item.artwork, size)] : [],
     ...item.round ? { round: true } : { radius },
@@ -57,7 +57,8 @@ export function coverArt(item: Pick<Collection, 'artwork' | 'artworks' | 'specia
 export function collectionTile(item: Collection, cover: CoverArt, { menu, mark }: { menu: boolean; mark?: ListMark }): TileSpec {
   return {
     id: item.key,
-    title: item.title,
+    // A daily mix by its label ("Indie Folk Mix"), as iOS titles mixes.
+    title: item.kind === 'mix' ? mixTitle(item.title) : item.title,
     subtitle: item.subtitle,
     cover,
     ...item.dim ? { dim: true } : {},
@@ -65,7 +66,7 @@ export function collectionTile(item: Collection, cover: CoverArt, { menu, mark }
     ...mark ? { mark } : {},
     ...menu ? { menu: true, menuLabel: `More options for ${item.title}` } : {},
     zoom: true,
-    label: collectionLabel(item),
+    label: collectionLabel(item.kind === 'mix' ? { ...item, title: mixTitle(item.title) } : item),
   };
 }
 

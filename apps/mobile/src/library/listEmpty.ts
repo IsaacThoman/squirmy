@@ -18,5 +18,12 @@ export const emptyTopSongs: ListEmpty = { title: 'No top songs', description: 'T
 export const emptyHomeSongs: ListEmpty = { title: 'Nothing here yet', description: 'Play some music and it shows up here.' };
 export const emptyHistory: ListEmpty = { title: 'Nothing played yet', description: 'Play a song and it will appear in your history.' };
 
-/** An empty playlist: songs are added to it from their menus. */
-export const emptyPlaylist: ListEmpty = { title: 'No songs yet', description: 'Add songs from any song’s menu with Add to playlist.' };
+/**
+ * An empty playlist: songs are added to it from their menus. iOS names the menu's entry as the
+ * menu says it (title case); Android and the TV keep their sentence.
+ */
+export function emptyPlaylist(platform: 'ios' | 'other'): ListEmpty {
+  return platform === 'ios'
+    ? { title: 'No songs yet', description: 'Add songs with Add to Playlist in any song’s menu.' }
+    : { title: 'No songs yet', description: 'Add songs from any song’s menu with Add to playlist.' };
+}

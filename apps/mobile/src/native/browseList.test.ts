@@ -22,8 +22,9 @@ describe('coverArt', () => {
     expect(coverArt({ artworks: [art('1'), art('2')] }, 100, 8, source).covers?.map(item => item.key)).toEqual(['1:100']);
   });
 
-  it('draws a built-in list without covers as its gradient and symbol', () => {
-    expect(coverArt({ special: 'liked' }, 100, 8, source)).toEqual({ gradient: ['#C6B4FA', '#7862B4', '#30274A'], symbol: 'heart.fill', radius: 8 });
+  it('draws Liked Songs as its heart on one tone, another built-in list without covers as the placeholder', () => {
+    expect(coverArt({ special: 'liked' }, 100, 8, source)).toEqual({ gradient: ['#7862B4', '#7862B4'], symbol: 'heart.fill', radius: 8 });
+    expect(coverArt({ special: 'playlist', artworks: [] }, 100, 8, source)).toEqual({ covers: [], icon: 'music.note.list', radius: 8 });
   });
 
   it('draws an artist round, with the microphone when there is no image', () => {

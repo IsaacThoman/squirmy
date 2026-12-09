@@ -39,7 +39,7 @@ export function minimizeBehavior(minimizes: boolean): 'onScrollDown' | 'never' {
 
 /** Settings' row and its footer. */
 export const tabBarMinimizeLabel = 'Minimize When Scrolling';
-export const tabBarMinimizeNote = 'The tab bar shrinks as you scroll down a page, so more of it shows.';
+export const tabBarMinimizeNote = 'The tab bar shrinks while you scroll down, leaving more of the page in view.';
 
 /** Whether Settings has the row: only the iPhone's floating tab bar minimizes (the iPad's is at the top). */
 export function tabBarMinimizeAvailable(): boolean {

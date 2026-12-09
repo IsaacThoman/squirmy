@@ -1,7 +1,8 @@
 import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
-import { createThemedStyles } from '../theme';
+import { createThemedStyles, useColors } from '../theme';
+import { Icon } from '../ui';
 
 /**
  * A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its
@@ -53,21 +54,25 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
       menu.open(artist ?? '', artistLinks.map(link => ({ title: link.name, icon: 'music.mic', onPress: link.open })));
     }
   };
+  const colors = useColors();
   const lines = (details ?? []).filter((line): line is DetailLine => Boolean(line) && (line as DetailLine).role !== 'count');
   const facts = [info ? { text: info } : null, ...lines.filter(line => line.role === 'fact')].filter((line): line is DetailLine => Boolean(line));
   const rest = lines.filter(line => line.role !== 'fact');
   return <View style={[styles.metadata, under && styles.under]}>
-    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}
+    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title} lineBreakStrategyIOS="standard"
       accessibilityLabel={explicit ? `${title}, Explicit` : undefined}>
       {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : 28} /></>}
     </Text>}
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
         onPress={openArtist} hitSlop={8} style={({ pressed }) => [styles.artistPress, pressed && styles.pressed]}>
-        <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.link]}>{artist}</Text>
+        {/* A chevron after the name says it opens the artist, where over a cover the link is the text's own white or black. */}
+        <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.link]} numberOfLines={2} lineBreakStrategyIOS="standard">
+          {artist}{'\u2009'}<Icon name="chevron.right" size={12} color={colors.muted} />
+        </Text>
       </Pressable>
-      : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist}>{artist}</Text>)}
-    {facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]}
+      : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist} numberOfLines={2} lineBreakStrategyIOS="standard">{artist}</Text>)}
+    {facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]} numberOfLines={2}
       accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>{facts.map(line => line.text).join(' · ')}</Text>}
     {rest.map((line, index) => {
       const { action } = line;
@@ -119,10 +124,10 @@ export function titleFitsBeside(title: string, artist: string | undefined, { wid
   return titleLines <= 4 && height <= size;
 }
 
-const besideTitleSize = 22;
-const besideTitleLine = 28;
-const besideArtistSize = 17;
-const besideArtistLine = 22;
+const besideTitleSize = 24;
+const besideTitleLine = 29;
+const besideArtistSize = 18;
+const besideArtistLine = 23;
 const besideLine = 20;
 
 // Sizes of the iOS large title and footnote styles. Centered under the cover: any page at
@@ -131,25 +136,27 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { alignSelf: 'stretch', alignItems: 'center', gap: 4 },
   title: { color: colors.text, fontSize: 28, lineHeight: 34, fontWeight: '700', letterSpacing: 0.2, textAlign: 'center' },
   artistPress: { alignSelf: 'center' },
-  artist: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '500', textAlign: 'center' },
+  artist: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '400', textAlign: 'center' },
   // The artist opens their page: a link, in the accent colour (white or black over a cover, as Apple Music's).
   link: { color: colors.accent },
   line: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'center' },
-  factsLine: {},
+  // What the page is (its genre and year, "Playlist", "Mix") small and semibold under who, as Apple Music's album header.
+  factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 2 },
   under: {},
   action: { color: colors.accent, fontWeight: '600' },
   pressed: { opacity: 0.6 },
 }));
 
-// Beside the cover: Apple Music's album header, a bold title 2, the artist as a link under it,
-// then one line of facts in the page's secondary colour.
+// Beside the cover: Apple Music's album header, a bold title, the artist as a link under it in
+// regular weight, then the facts small and semibold in the page's secondary colour. The block
+// sits centred against the cover, so a short one leaves no empty corner under it.
 const useBesideStyles = createThemedStyles(colors => StyleSheet.create({
   // Stretched, so a long title wraps within the column instead of running past the screen's edge.
-  metadata: { flex: 1, alignSelf: 'auto', alignItems: 'stretch', gap: 0 },
+  metadata: { flex: 1, alignSelf: 'center', alignItems: 'stretch', gap: 0 },
   under: { flex: 0, alignSelf: 'stretch', marginTop: 16 },
-  title: { color: colors.text, fontSize: besideTitleSize, lineHeight: besideTitleLine, fontWeight: '700', letterSpacing: -0.26, textAlign: 'left' },
-  artistPress: { alignSelf: 'flex-start', marginTop: 2 },
-  artist: { color: colors.text, fontSize: besideArtistSize, lineHeight: besideArtistLine, fontWeight: '500', textAlign: 'left' },
+  title: { color: colors.text, fontSize: besideTitleSize, lineHeight: besideTitleLine, fontWeight: '700', letterSpacing: -0.4, textAlign: 'left' },
+  artistPress: { alignSelf: 'flex-start', marginTop: 3 },
+  artist: { color: colors.text, fontSize: besideArtistSize, lineHeight: besideArtistLine, fontWeight: '400', textAlign: 'left' },
   line: { color: colors.muted, fontSize: 15, lineHeight: besideLine, textAlign: 'left' },
-  factsLine: { marginTop: 6 },
+  factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 8 },
 }));
