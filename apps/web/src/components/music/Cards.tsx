@@ -153,7 +153,7 @@ function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, rou
       // The card is a link, which the browser lets be dragged; this adds what the app's drop targets read.
       onDragStart={drag && (event => startCollectionDrag(event, drag))}
       onDragEnd={drag && endTrackDrag}
-      className={cn('group/card relative flex min-w-0 flex-col', round && 'items-center text-center')}
+      className={cn('group/card relative flex min-w-0 flex-col', hasMenu && '[-webkit-touch-callout:none]', round && 'items-center text-center')}
     >
       <div className="relative w-full">
         {art}
@@ -407,7 +407,7 @@ export function CollectionRow({ to, title, subtitle, art, dimmed, unavailable, p
   const { rowProps, trigger, menuProps } = useTrackRowMenu({ enabled: hasMenu })
   const unavailableLabel = typeof unavailable === 'string' ? unavailable : UNAVAILABLE_LABEL
   return (
-    <div {...rowProps} className="group/card relative flex h-14 items-center gap-3 rounded-md px-2 transition-colors hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 data-[state=open]:bg-accent/60">
+    <div {...rowProps} className={cn('group/card relative flex h-14 items-center gap-3 rounded-md px-2 transition-colors hover:bg-accent/60 has-[:focus-visible]:bg-accent/60 has-[[data-state=open]]:bg-accent/60 data-[state=open]:bg-accent/60', hasMenu && '[-webkit-touch-callout:none]')}>
       <div className="relative size-11 shrink-0">
         {art}
         {onPlay && <PlayButton title={title} onPlay={onPlay} className="inset-0 m-auto size-8 shadow-md" />}

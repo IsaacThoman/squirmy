@@ -434,7 +434,7 @@ function ResultRow({ item, stale, onChoose, trackMenu, resultMenu, onLike, songI
       title={unavailable ? unavailableText : undefined}
       // Its own size container: the duration shows when the row, not the window, has room for it.
       data-selected={pickedCount > 0 || undefined}
-      className={cn('group/row @container relative', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
+      className={cn('group/row @container relative [-webkit-touch-callout:none]', snippet ? 'min-h-16 py-2' : 'h-14', searchRowClass(false, stale), focusedRow, pickedCount > 0 && 'bg-accent hover:bg-accent')}
     >
       <div className="relative size-10 shrink-0">
         <SearchItemArt item={item} dimmed={dimmed} className="size-10" />
