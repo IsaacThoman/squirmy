@@ -2,7 +2,7 @@
 
 In a managed folder Squirmy can rename and move identified music into a consistent layout, and write the identified tags into the files. This page covers making a folder managed, the naming template, previewing and applying a batch, undoing it, and what tag writing checks before it touches a file.
 
-Nothing in a folder changes until you preview a batch and apply it, and every batch can be undone. Read-only folders are never changed.
+For music already in a managed folder, preview an organize batch before applying it. Undo returns files to their previous paths. Tag edits are permanent. [Imports](./adding-music.md) file newly added music automatically.
 
 ## Make a folder managed
 

@@ -18,9 +18,9 @@ Downloads and the offline app require HTTPS or localhost in a browser that suppo
 
 ## Getting around
 
-The sidebar has **Home**, **Search**, **Library**, the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Playlists**: **Liked Songs** first, then your [custom mixes](#custom-mixes), then your playlists. The **+** next to Playlists makes a **Playlist** or a **Mix**, and the **Playlists** heading opens the page with all of them. Right-click a playlist or mix to **Play** it.
+The sidebar has **Home**, **Search**, **Library**, **Downloads** (when offline storage is available), the **Wantlist** (when your server has the Wantlist turned on) and **Add music** (for admins and people who may upload). Below them are your **Playlists**: **Liked Songs** first, then your [custom mixes](#custom-mixes), then your playlists. The **+** next to Playlists makes a **Playlist** or a **Mix**, and the **Playlists** heading opens the page with all of them. Right-click a playlist or mix to **Play** it.
 
-The button with your name, at the foot of the sidebar, opens the account menu: **Settings**, **Admin panel** (for admins) and **Log out**.
+The button with your name, at the foot of the sidebar, opens the account menu: **Settings**, **Your uploads** (if you may upload), **Admin panel** (for admins) and **Log out**.
 
 The sidebar changes shape, and this browser remembers how you left it:
 
@@ -197,7 +197,7 @@ Your library is what you saved with the heart, the music you uploaded, and your 
 
 To have all of the server's music in your library as well, turn on **Settings → Library → Show all of this server’s music in your library**. It is off unless you turn it on; libraries used to hold all of it, so after this change a library holds only what its owner hearted and uploaded until they turn it on.
 
-- **The heart** is on every song (in lists, search results, the queue and its history, at any window size; a narrow row cuts the title short and drops the album, date added and length before it), in an album's and an artist's header, in the player bar and in **Now Playing**. It saves the song, album or artist to your library at once; if the server refuses, the heart goes back and says **Couldn't save. Try again.** beside itself for a few seconds. A song you save is in **Liked Songs** and under **Songs**; an album under **Albums**, with its songs; an artist under **Artists**. An artist is in your library only when you heart the artist: saving an album or a song doesn't add who made it, and the artist's page says **In your library** only then. When the server can fetch music for you (and **Keep library saves** is on), it fetches anything an album or song is missing behind it; otherwise it fetches it on demand when you play it. Click the heart again to remove it; your playlists and history keep it.
+- **The heart** is on every song (in lists, search results, the queue and its history, at any window size; a narrow row cuts the title short and drops the album, date added and length before it), in an album's and an artist's header, in the player bar and in **Now Playing**. It saves the song, album or artist to your library at once; if the server refuses, the heart goes back and says **Couldn't save. Try again.** beside itself for a few seconds. A song you save is in **Liked Songs** and under **Songs**; an album under **Albums**, with its songs; an artist under **Artists**. An artist is in your library only when you heart the artist: saving an album or a song doesn't add who made it, and the artist's page says **In your library** only then. When the server can fetch music for you (and **Keep saved music in cache** is on), it fetches anything an album or song is missing behind it; otherwise it fetches it on demand when you play it. Click the heart again to remove it; your playlists and history keep it.
 - Menus have **Save to library** or **Remove from library**, which does the same as the heart.
 - With **Show all of this server’s music in your library** on, music on your server is in your library whether or not you heart it, and so are the artists of its albums; a heart shows only your own save.
 
@@ -283,6 +283,7 @@ If the browser refuses to start audio on its own (after a transfer or a reload),
 - **Scrobbling** has [ListenBrainz and Last.fm](../server/scrobbling.md), **Share listening activity** for Squirmy’s **Listening now**, and **Share what I’m listening to with other users on this server** for [Subsonic now playing](../server/subsonic.md#how-it-maps-onto-squirmy). Both sharing switches start off.
 - **Listening history**: import listens from ListenBrainz, Last.fm or Spotify, and export every listen. See [Import or export listening history](#import-or-export-listening-history).
 - **App passwords** for [Subsonic apps](../server/subsonic.md) and [scoped API tokens](../server/integrations.md#scoped-api-tokens).
+- **Share links** lists the public links you made and lets you revoke them. See [Sharing music](./sharing.md).
 - **Webhooks** sends personal playback and library events to [configured destinations](../server/integrations.md#webhooks).
 - **About**: the server's name, version and address, and the main [keyboard shortcuts](./keyboard-shortcuts.md).
 
@@ -307,12 +308,17 @@ Admins manage the server in the admin panel: choose **Admin panel** in the accou
 | Section | Guide |
 |---|---|
 | **Library** | [Your library](../server/library.md) |
+| **Uploads** | [Managing uploads](../server/adding-music.md#managing-uploads) |
+| **Duplicates & quality** | [Comparing copies and bitrate](../server/library.md#duplicates-and-quality) |
+| **File health** | [Checking audio files](../server/library.md#file-health) |
 | **Review queue** | [The review queue and Fix match](../server/library.md#the-review-queue-and-fix-match) |
 | **Organize** | [Organizing files](../server/organizing.md) |
 | **Search index** | [The local search index](../server/metadata-and-privacy.md#the-local-search-index) |
 | **Providers** | [Acquisition providers](../server/acquisition.md) |
 | **Users** | [Users and access](../server/users.md) |
 | **Server settings** | [Configuration](../server/configuration.md#server-settings) |
+| **Sharing** | [Public share links](../server/sharing.md) |
+| **Integrations** | [Webhooks, MQTT and API tokens](../server/integrations.md) |
 | **Jobs** | [Troubleshooting](../server/troubleshooting.md#logs-and-the-jobs-page) |
 
 The server's version is at the bottom of each admin page, in **Settings → About**, and on the sign-in page.

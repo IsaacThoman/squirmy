@@ -18,18 +18,18 @@ The web and iOS apps show or hide it right away. Turning it off keeps everyone's
 
 ## Adding to it
 
-- **Web app.** Albums you do not have show a bookmark on their cards, and album pages and song menus have **Add to Wantlist**. Search results below "your library" and gray albums on artist pages are the usual places to find them.
-- **iOS app.** Album pages for albums you do not fully own have **Add to wantlist**, and song menus for songs you do not have offer **Add to wantlist**. Once an item is on your wantlist, the same button and menu entry read **Remove from wantlist**.
+- **Web app.** Albums you do not have show a bookmark on their cards, and album pages and song menus have **Add to Wantlist**. Look for unavailable albums or songs in the combined search results or on an artist page.
+- **Phone app.** Album pages with no playable songs have **Add to wantlist**, and song menus for songs you do not have offer **Add to wantlist**. Once an item is on your wantlist, the same button and menu entry read **Remove from wantlist**.
 
 Remove an item with **Remove from Wantlist** in the same places, in the web app and the iOS app alike. Each person has their own wantlist.
 
 ## Seeing it
 
 - **Web app:** **Wantlist** in the sidebar lists your albums and songs.
-- **Home** (web and iOS) has a **Wantlist** row while anything on it is still missing.
+- **Home** has a **Wantlist** row for albums you are still waiting for. Individual wanted songs appear in the wantlist itself.
 
 ## How it fills in
 
-A wanted album counts as fulfilled once every track of it is on the server, and a wanted song once it is on the server, however the music arrived: a scan of a library folder, an [upload or the inbox](../server/adding-music.md), or an [acquisition provider](../server/acquisition.md). It has to be identified as the same album or recording to count, so music that stays "From tags only" does not complete a want until it is matched (see [Fix match](../server/library.md#the-review-queue-and-fix-match)).
+A wanted album counts as fulfilled once every track of it is on the server, and a wanted song once it is on the server, however the music arrived: a scan of a library folder, an [upload or the inbox](../server/adding-music.md), or an [acquisition provider](../server/acquisition.md). The file must link to the wanted recording, or to the recordings on the wanted album’s main edition. If a scan created a separate album from tags, [Fix match](../server/library.md#the-review-queue-and-fix-match) can link it to the right entry.
 
 A fulfilled item stays on the list but leaves Home's row. Wanting something does not fetch it: it is a list for you, and for whoever adds music to the server.
