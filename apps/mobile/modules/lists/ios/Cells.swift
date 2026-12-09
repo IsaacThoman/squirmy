@@ -39,26 +39,22 @@ private func applyClip(_ clipTop: CGFloat, to view: UIView) {
   CATransaction.commit()
 }
 
-/** A button that runs on a tap and dims while pressed, as SwiftUI's plain button style does. */
-final class PressArea: UIControl {
+/**
+ * The song part of a queue row: a tap runs it. A tap recognizer on a plain view rather than a
+ * control, as on a song row: a control under the finger keeps the list's press-and-hold menu from
+ * opening, and a press that moves (a scroll, a swipe) does not tap.
+ */
+final class PressArea: UIView {
   var onTap: (() -> Void)?
-  var dims: [UIView] = []
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addTarget(self, action: #selector(tapped), for: .touchUpInside)
+    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
     isAccessibilityElement = true
     accessibilityTraits = .button
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-  override var isHighlighted: Bool {
-    didSet {
-      guard isHighlighted != oldValue else { return }
-      for view in dims { view.alpha = isHighlighted ? 0.55 : 1 }
-    }
-  }
 
   @objc private func tapped() { onTap?() }
 
@@ -146,7 +142,6 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     song.addSubview(cover)
     song.addSubview(titleLabel)
     song.addSubview(detailLabel)
-    song.dims = [cover, titleLabel, detailLabel]
     cover.isUserInteractionEnabled = false
     titleLabel.isUserInteractionEnabled = false
     detailLabel.isUserInteractionEnabled = false
