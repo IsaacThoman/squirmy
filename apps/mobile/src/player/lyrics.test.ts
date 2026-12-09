@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TrackSummary } from '@squirmy/contracts';
 import {
-  activeLine, blurReach, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome,
+  activeLine, blurReach, legibleLook, lyricSpans, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome,
   lyricsPrepareDelayMs, lyricTiming, planLyricsPrepare, scrollRun, scrollTurn, shouldAnimateLyricMove, springRemaining, sungLineTop, waveDuration,
   wordsStarted, type ChromeEvent, type ChromeRules, type LyricsChrome,
 } from './lyrics';
@@ -136,6 +136,54 @@ describe('lineLook', () => {
 
   it('draws plain lyrics, with no sung line, all bright', () => {
     expect(lineLook(null, follow)).toEqual({ opacity: 1, blur: 0 });
+  });
+});
+
+describe('lineLook on iOS (legible)', () => {
+  const legible = { browsing: false, blur: true, legible: { contrast: false } };
+
+  it('keeps the lines to come readable: brighter than the TV\'s, the next one sharp', () => {
+    expect(lineLook(1, legible)).toEqual({ opacity: legibleLook.coming, blur: 0 });
+    expect(lineLook(1, legible).opacity).toBeGreaterThan(lineLook(1, { browsing: false, blur: true }).opacity);
+    expect(lineLook(2, legible).blur).toBeGreaterThan(0);
+    expect(lineLook(2, legible).blur).toBeLessThan(lineLook(2, { browsing: false, blur: true }).blur);
+    expect(Math.max(...[1, 2, 4, 8].map(distance => lineLook(distance, legible).blur))).toBeLessThanOrEqual(legibleLook.blurMax);
+  });
+
+  it('dims lines already sung a little more than those to come', () => {
+    expect(lineLook(-1, legible).opacity).toBeLessThan(lineLook(1, legible).opacity);
+    expect(lineLook(-1, legible).blur).toBeGreaterThan(0);
+  });
+
+  it('with Increase Contrast, draws every line sharp and brighter', () => {
+    const contrast = { ...legible, legible: { contrast: true } };
+    for (const distance of [-2, 1, 3]) expect(lineLook(distance, contrast)).toEqual({ opacity: legibleLook.contrast, blur: 0 });
+    expect(lineLook(3, { ...contrast, browsing: true }).opacity).toBeGreaterThan(lineLook(3, { ...legible, browsing: true }).opacity);
+  });
+
+  it('leaves the sung line and plain lyrics as they are', () => {
+    expect(lineLook(0, legible)).toEqual({ opacity: 1, blur: 0 });
+    expect(lineLook(null, legible)).toEqual({ opacity: 1, blur: 0 });
+  });
+});
+
+describe('lyricSpans', () => {
+  const words = [{ text: '鳥が' }, { text: 'さきに' }, { text: '答えた' }];
+
+  it('draws each line once: its runs join to the line, sung or not', () => {
+    for (const sung of [null, 0, 1, 3]) {
+      const spans = lyricSpans('鳥がさきに答えた', words, sung);
+      expect(spans.map(span => span.text).join('')).toBe('鳥がさきに答えた');
+    }
+  });
+
+  it('is always at least one run, so the text is never given as a plain string and runs at once', () => {
+    expect(lyricSpans('Glass Orchard', undefined, null)).toEqual([{ text: 'Glass Orchard', sung: true }]);
+    expect(lyricSpans('Glass Orchard', [], 2)).toEqual([{ text: 'Glass Orchard', sung: true }]);
+  });
+
+  it('lights the words sung so far', () => {
+    expect(lyricSpans('鳥がさきに答えた', words, 2).map(span => span.sung)).toEqual([true, true, false]);
   });
 });
 

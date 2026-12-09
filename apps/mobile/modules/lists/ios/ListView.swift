@@ -118,8 +118,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private var listLayout: ListModeLayout?
   private let collectionView: ListCollectionView
   private var dataSource: UICollectionViewDiffableDataSource<String, String>!
-  /** A press and hold on a row that reorders picks it up (pinned mode: the queue). */
-  private let hold = UILongPressGestureRecognizer()
   private var store: ListRegistry.Store?
   private var snapshot: ListSnapshot?
   private var specs: [String: SectionSpec] = [:]
@@ -202,7 +200,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         let listLayout = self.listLayout ?? makeListLayout()
         self.listLayout = listLayout
         collectionView.setCollectionViewLayout(listLayout, animated: false)
-        hold.isEnabled = false
         // UIKit prepares cells ahead of the scroll in what it takes for idle time, and in the list
         // layout each one is measured too: on a phone a batch of them ran past the frame (most of
         // the long frames of a flung list). Cells come as they scroll in, and covers are loaded
@@ -210,7 +207,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         collectionView.isPrefetchingEnabled = false
       } else {
         collectionView.setCollectionViewLayout(layout, animated: false)
-        hold.isEnabled = true
         collectionView.isPrefetchingEnabled = true
       }
       if let snapshot { apply(snapshot: snapshot) }
@@ -287,10 +283,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     collectionView.allowsSelection = false
     // A drag puts the keyboard away, as the browse screens' lists did (Find in your library, Search).
     collectionView.keyboardDismissMode = .onDrag
-    // A press and hold anywhere on a row that reorders picks it up, as in SwiftUI's List in edit mode.
-    hold.addTarget(self, action: #selector(held(_:)))
-    hold.minimumPressDuration = 0.5
-    collectionView.addGestureRecognizer(hold)
     collectionView.onMovingEnded = { [weak self] in
       self?.reorderingItems.removeAll()
       self?.movingEnded()
@@ -716,6 +708,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     ListRegistry.shared.setShift(listId, layout.homeY.map { Double($0 - collectionView.contentOffset.y) })
   }
 
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    QueueRowCell.closeOpen()
+  }
+
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     if !isListMode { recordShift() }
     reportVisibleRange(force: false)
@@ -1091,11 +1087,19 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     return configuration
   }
 
-  /** A song row's context menu, from a press and hold on its song (not its buttons): the entries of its ⋯, built as it opens. */
+  /**
+   * A row's context menu, from a press and hold: on a song row's song (not its buttons), the
+   * entries of its ⋯; on a queue row (which has no ⋯; its handle reorders it), its menu. Built as it opens.
+   */
   func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
     guard !collectionView.isEditing, indexPaths.count == 1, let indexPath = indexPaths.first, let id = dataSource.itemIdentifier(for: indexPath),
-          store?.items[id]?.song != nil, let cell = collectionView.cellForItem(at: indexPath) as? SongRowCell,
-          cell.songContains(cell.convert(point, from: collectionView)) else { return nil }
+          let content = store?.items[id], let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+    if let row = cell as? QueueRowCell {
+      guard content.menu == true, row.songContains(row.convert(point, from: collectionView)) else { return nil }
+      QueueRowCell.closeOpen()
+    } else {
+      guard content.song != nil, let row = cell as? SongRowCell, row.songContains(row.convert(point, from: collectionView)) else { return nil }
+    }
     return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { id, number in
         self?.onMenuRequest(["request": number, "item": id, "menu": "row"])
@@ -1106,44 +1110,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   // MARK: Reordering
-
-  private weak var carriedCell: QueueRowCell?
-  /** How far the finger is from the centre of the row it carries, so the row doesn't jump to it. */
-  private var carryOffset: CGFloat = 0
-
-  @objc private func held(_ hold: UILongPressGestureRecognizer) {
-    let point = hold.location(in: collectionView)
-    switch hold.state {
-    case .began:
-      guard let indexPath = collectionView.indexPathForItem(at: point), let id = dataSource.itemIdentifier(for: indexPath),
-            let section = sectionOfItem[id], specs[section]?.reorder == true,
-            let cell = collectionView.cellForItem(at: indexPath) as? QueueRowCell,
-            // The handle picks the row up itself.
-            cell.convert(point, from: collectionView).x < cell.contentView.frame.maxX,
-            collectionView.beginInteractiveMovementForItem(at: indexPath) else {
-        hold.isEnabled = false
-        hold.isEnabled = true
-        return
-      }
-      carriedCell = cell
-      carryOffset = point.y - cell.center.y
-      cell.carried = true
-      UISelectionFeedbackGenerator().selectionChanged()
-    case .changed:
-      guard let cell = carriedCell else { return }
-      collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: cell.center.x, y: point.y - carryOffset))
-    case .ended:
-      guard carriedCell != nil else { return }
-      carriedCell?.carried = false
-      carriedCell = nil
-      collectionView.endInteractiveMovement()
-    default:
-      guard carriedCell != nil else { return }
-      carriedCell?.carried = false
-      carriedCell = nil
-      collectionView.cancelInteractiveMovement()
-    }
-  }
 
   func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
                       atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {

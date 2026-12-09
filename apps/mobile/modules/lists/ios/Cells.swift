@@ -1,4 +1,5 @@
 #if os(iOS)
+import SwiftUI
 import UIKit
 
 /** What a cell sends back to the list: actions only, by item id. */
@@ -100,9 +101,16 @@ final class SymbolButton: UIButton {
   }
 }
 
-/** A song of the queue: cover, title and detail as a button that plays it, and its ⋯ menu. */
-final class QueueRowCell: UICollectionViewListCell {
+/**
+ * A song of the queue, as Apple Music's queue draws one: cover, title and detail as a button that
+ * plays it, the same heart as a song row (outlined, or filled in the liked colour), and the
+ * system's reorder handle. A swipe to the left reveals Remove, and a full swipe removes the song
+ * at once; a press and hold opens the row's menu (`ListView`'s context menu), as the ⋯ did.
+ */
+final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate {
   static let reuseId = "queue"
+  /** The swipe action's id, as `onAction`'s `swipe` sends it. */
+  static let removeAction = "remove"
 
   weak var delegate: ListCellDelegate?
   private(set) var itemId = ""
@@ -110,10 +118,24 @@ final class QueueRowCell: UICollectionViewListCell {
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
   private let song = PressArea()
-  private let menuButton = SymbolButton(size: 19)
+  private let heartButton = IconControl()
+  /** The song and its heart, which a swipe carries: a list cell lays out its own content view, transform and all. */
+  private let row = UIView()
+  /** What a swipe to the left reveals at the row's end: Remove, on the system's red. */
+  private let removeButton = UIButton(type: .custom)
+  private let swipe = UIPanGestureRecognizer()
   private var clipTop: CGFloat = 0
   private(set) var content: ItemContent?
   private var category = UIContentSizeCategory.large
+  private var colors = ListColors(ListTheme())
+
+  /** How far the row is swiped open (0 closed, negative to the left). */
+  private var swipeOffset: CGFloat = 0
+  private var swipeStart: CGFloat = 0
+  /** A full swipe would remove the song once let go: a tick as it crosses, as the system's rows give. */
+  private var pastFull = false
+  /** The one row swiped open in any queue: opening another, or scrolling, closes it. */
+  private static weak var open: QueueRowCell?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -128,21 +150,39 @@ final class QueueRowCell: UICollectionViewListCell {
     cover.isUserInteractionEnabled = false
     titleLabel.isUserInteractionEnabled = false
     detailLabel.isUserInteractionEnabled = false
-    contentView.addSubview(song)
-    contentView.addSubview(menuButton)
-    menuButton.showsMenuAsPrimaryAction = true
+    row.addSubview(song)
+    row.addSubview(heartButton)
+    contentView.addSubview(row)
     song.onTap = { [weak self] in
       guard let self else { return }
+      if self.swipeOffset != 0 { return self.close(animated: true) }
       self.delegate?.cellDidPlay(self.itemId)
     }
+    heartButton.onTap = { [weak self] in
+      guard let self else { return }
+      self.delegate?.cellDidHeart(self.itemId)
+    }
+    removeButton.backgroundColor = .systemRed
+    removeButton.isHidden = true
+    removeButton.clipsToBounds = true
+    removeButton.accessibilityElementsHidden = true
+    removeButton.setImage(UIImage(systemName: "minus.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
+      .withTintColor(.white, renderingMode: .alwaysOriginal), for: .normal)
+    removeButton.addAction(UIAction { [weak self] _ in self?.commitRemove() }, for: .primaryActionTriggered)
+    addSubview(removeButton)
+    swipe.addTarget(self, action: #selector(swiped(_:)))
+    swipe.delegate = self
+    addGestureRecognizer(swipe)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
   func configure(id: String, content: ItemContent?, colors: ListColors, reorders: Bool, category: UIContentSizeCategory) {
+    if id != itemId { close(animated: false) }
     itemId = id
     self.content = content
     self.category = category
+    self.colors = colors
     let wraps = ListMetrics.rowWraps(category)
     titleLabel.font = ListMetrics.font(.body, category)
     detailLabel.font = ListMetrics.font(.subheadline, category)
@@ -163,21 +203,14 @@ final class QueueRowCell: UICollectionViewListCell {
         return self != nil
       }
     }
-    if content?.menu == true {
-      menuButton.isHidden = false
-      menuButton.set(symbol: "ellipsis", color: colors.muted)
-      menuButton.accessibilityLabel = content?.menuLabel
-      if menuButton.menu == nil {
-        // The menu asks for the row the cell shows when it opens, so a recycled cell keeps its menu.
-        menuButton.menu = ListMenus.deferred(item: { [weak self] in self?.itemId ?? "" }, request: { [weak self] id, number in
-          self?.delegate?.cell(id, requestMenu: "row", number: number)
-        }, select: { [weak self] id, entry in
-          self?.delegate?.cell(id, didSelect: entry)
-        })
-      }
+    if let heart = content?.heart {
+      heartButton.isHidden = false
+      heartButton.accessibilityLabel = heart.label
+      heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
     } else {
-      menuButton.isHidden = true
+      heartButton.isHidden = true
     }
+    swipe.isEnabled = content?.removable == true
     // Up next and the suggestions show the system's reorder handle, as Apple Music's queue does,
     // where SwiftUI's List put it: 16 pt further in than a UIKit list cell does, 8 of them the
     // room the layout leaves after the row (`PinnedListLayout.handleMargin`), 8 a margin here.
@@ -188,10 +221,12 @@ final class QueueRowCell: UICollectionViewListCell {
     setNeedsLayout()
   }
 
-
-  /** Picked up by a press and hold on the row (the handle's drag is the system's own). */
-  var carried = false {
-    didSet { if carried != oldValue { setNeedsUpdateConfiguration() } }
+  /** The heart's bitmap, drawn at the display's scale once the cell knows it. */
+  private func drawHeart() {
+    guard let heart = content?.heart else { return }
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    heartButton.set(symbol: heart.icon, points: 18, color: colors.heart(heart.tone, off: colors.muted), scale: scale,
+                    size: CGSize(width: ListMetrics.rowHeartWidth, height: 44))
   }
 
   private var reordering = false
@@ -200,17 +235,15 @@ final class QueueRowCell: UICollectionViewListCell {
     super.updateConfiguration(using: state)
     if state.isReordering != reordering {
       reordering = state.isReordering
+      if reordering { close(animated: false) }
       delegate?.cell(itemId, reordering: reordering)
     }
     // A row picked up to move is drawn on the system's lifted background, as SwiftUI's List draws it.
-    var lifted = state
-    if carried { lifted.isReordering = true }
-    let isCarried = lifted.isReordering || state.cellDragState != .none
-    guard isCarried else {
+    guard state.isReordering || state.cellDragState != .none else {
       backgroundConfiguration = .clear()
       return
     }
-    var background = UIBackgroundConfiguration.listPlainCell().updated(for: lifted)
+    var background = UIBackgroundConfiguration.listPlainCell().updated(for: state)
     // Across the room the layout leaves after the handle (`PinnedListLayout.handleMargin`), as SwiftUI's row is.
     background.backgroundInsets.trailing = -PinnedListLayout.handleMargin
     backgroundConfiguration = background
@@ -219,9 +252,14 @@ final class QueueRowCell: UICollectionViewListCell {
   override func layoutSubviews() {
     super.layoutSubviews()
     let bounds = contentView.bounds
-    let menu = ListMetrics.rowMenuWidth
-    menuButton.frame = CGRect(x: bounds.width - menu, y: (bounds.height - 44) / 2, width: menu, height: 44)
-    let songWidth = bounds.width - (menuButton.isHidden ? 0 : menu)
+    let transform = row.transform
+    row.transform = .identity
+    row.frame = bounds
+    row.transform = transform
+    let heart = ListMetrics.rowHeartWidth
+    heartButton.frame = CGRect(x: bounds.width - heart, y: ((bounds.height - 44) / 2).rounded(), width: heart, height: 44)
+    drawHeart()
+    let songWidth = bounds.width - (heartButton.isHidden ? 0 : heart)
     song.frame = CGRect(x: 0, y: 0, width: songWidth, height: bounds.height)
     let size = ListMetrics.rowCover
     cover.frame = CGRect(x: 0, y: ((bounds.height - size) / 2).rounded(), width: size, height: size)
@@ -237,17 +275,36 @@ final class QueueRowCell: UICollectionViewListCell {
     titleLabel.frame = CGRect(x: textX, y: y, width: textWidth, height: titleHeight)
     y += titleHeight + 2
     detailLabel.frame = CGRect(x: textX, y: y, width: textWidth, height: detailHeight)
-    applyClip(clipTop, to: self)
+    placeSwipe()
+    applyCut()
   }
 
   override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
     super.apply(layoutAttributes)
     clipTop = (layoutAttributes as? ListLayoutAttributes)?.clipTop ?? 0
+    applyCut()
+  }
+
+  /**
+   * Going under a pinned heading, the row is cut at the heading's edge, and its lines of text go
+   * whole once the edge reaches them: only the square cover is ever seen cut, never half a word.
+   */
+  private func applyCut() {
     applyClip(clipTop, to: self)
+    let offset = contentView.frame.minY + row.frame.minY
+    titleLabel.isHidden = clipTop > 0 && clipTop > offset + titleLabel.frame.minY + 1
+    let detailCut = clipTop > 0 && clipTop > offset + detailLabel.frame.minY + 1
+    detailLabel.alpha = detailCut ? 0 : 1
+    heartButton.alpha = clipTop > 0 && clipTop > offset + heartButton.frame.midY ? 0 : 1
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     point.y >= clipTop && super.point(inside: point, with: event)
+  }
+
+  /** Whether `point` (in the cell) is on the song, where a press and hold opens the row's menu (not on the heart or the handle). */
+  func songContains(_ point: CGPoint) -> Bool {
+    swipeOffset == 0 && song.frame.contains(row.convert(point, from: self))
   }
 
   override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
@@ -257,12 +314,114 @@ final class QueueRowCell: UICollectionViewListCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    close(animated: false)
     clipTop = 0
     layer.mask = nil
+    titleLabel.isHidden = false
+    detailLabel.alpha = 1
+    heartButton.alpha = 1
     if reordering {
       reordering = false
       delegate?.cell(itemId, reordering: false)
     }
+  }
+
+  // MARK: Swipe to remove
+
+  /** How wide Remove opens; past `fullSwipe` of the row's width, letting go removes the song. */
+  private static let revealWidth: CGFloat = 74
+  private static let fullSwipe: CGFloat = 0.55
+
+  /** Only a sideways drag swipes; up and down are the list's to scroll. */
+  override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+    guard recognizer === swipe else { return super.gestureRecognizerShouldBegin(recognizer) }
+    let velocity = swipe.velocity(in: self)
+    guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
+    return velocity.x < 0 || swipeOffset < 0
+  }
+
+  @objc private func swiped(_ recognizer: UIPanGestureRecognizer) {
+    let width = bounds.width
+    switch recognizer.state {
+    case .began:
+      if Self.open !== self { Self.open?.close(animated: true) }
+      Self.open = self
+      swipeStart = swipeOffset
+      pastFull = false
+    case .changed:
+      var next = swipeStart + recognizer.translation(in: self).x
+      // Past closed, the row resists, as the system's do.
+      if next > 0 { next = min(12, next / 4) }
+      swipeOffset = next
+      let full = -swipeOffset > width * Self.fullSwipe
+      if full != pastFull {
+        pastFull = full
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+      }
+      placeSwipe()
+    case .ended:
+      let velocity = recognizer.velocity(in: self).x
+      if pastFull || (swipeOffset < -Self.revealWidth && velocity < -1600) {
+        commitRemove()
+      } else if swipeOffset < -Self.revealWidth / 2 && velocity < 400 || velocity < -500 {
+        settle(to: -Self.revealWidth, velocity: velocity)
+      } else {
+        close(animated: true, velocity: velocity)
+      }
+    default:
+      close(animated: true)
+    }
+  }
+
+  /** The content rides the swipe; Remove grows from the row's end under it, over the handle. */
+  private func placeSwipe() {
+    let reveal = max(0, -swipeOffset)
+    row.transform = swipeOffset == 0 ? .identity : CGAffineTransform(translationX: swipeOffset, y: 0)
+    removeButton.isHidden = reveal == 0
+    let width = max(reveal, 0)
+    removeButton.frame = CGRect(x: bounds.width + PinnedListLayout.handleMargin - width, y: 0, width: width + 0.5, height: bounds.height)
+    // A full swipe carries the symbol along to the row's start, as the system's do.
+    removeButton.contentHorizontalAlignment = pastFull ? .left : .center
+    removeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: pastFull ? 24 : 0, bottom: 0, right: 0)
+    bringSubviewToFront(removeButton)
+  }
+
+  private func settle(to offset: CGFloat, velocity: CGFloat = 0) {
+    let distance = offset - swipeOffset
+    swipeOffset = offset
+    let animate = { self.placeSwipe() }
+    guard !UIAccessibility.isReduceMotionEnabled else { return animate() }
+    let speed = distance == 0 ? 0 : velocity / distance
+    UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: min(abs(speed), 8),
+                   options: [.allowUserInteraction, .beginFromCurrentState], animations: animate) { [weak self] _ in
+      guard let self, self.swipeOffset == 0 else { return }
+      self.removeButton.isHidden = true
+    }
+  }
+
+  /** Closes the row swiped open, as scrolling the list does. */
+  static func closeOpen() {
+    open?.close(animated: true)
+  }
+
+  func close(animated: Bool, velocity: CGFloat = 0) {
+    if Self.open === self { Self.open = nil }
+    pastFull = false
+    guard swipeOffset != 0 || !removeButton.isHidden else { return }
+    if animated {
+      settle(to: 0, velocity: velocity)
+    } else {
+      swipeOffset = 0
+      placeSwipe()
+    }
+  }
+
+  private func commitRemove() {
+    let id = itemId
+    pastFull = true
+    settle(to: -bounds.width - 40)
+    if Self.open === self { Self.open = nil }
+    delegate?.cell(id, didSwipe: Self.removeAction)
   }
 }
 
@@ -358,7 +517,7 @@ final class NowPlayingCell: UICollectionViewCell {
     }
     if let heart = content?.heart {
       heartButton.isHidden = false
-      heartButton.set(symbol: heart.icon, color: colors.heart(heart.tone))
+      heartButton.set(symbol: heart.icon, color: colors.heart(heart.tone, off: colors.text))
       heartButton.accessibilityLabel = heart.label
       heartButton.accessibilityTraits = heart.selected ? [.button, .selected] : .button
     } else {
@@ -426,7 +585,11 @@ final class NowPlayingCell: UICollectionViewCell {
   }
 }
 
-/** A section's heading: its title (with a symbol), a quieter line under it, and a text button at the end. */
+/**
+ * A section's heading: its title (with a symbol), a quieter line under it, and a text button at
+ * the end. Pinned over rows, a hairline along its bottom edge is where they go under it, as a
+ * plain list's pinned header has one: rows are cut there, so the cut reads as an edge, not an overlap.
+ */
 final class HeadingView: UICollectionReusableView {
   weak var delegate: ListHeaderDelegate?
   private(set) var itemId = ""
@@ -434,10 +597,14 @@ final class HeadingView: UICollectionReusableView {
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
   private let actionButton = UIButton(type: .system)
+  private let edge = UIView()
   private(set) var content: ItemContent?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    edge.isHidden = true
+    edge.isUserInteractionEnabled = false
+    addSubview(edge)
     addSubview(symbolView)
     addSubview(titleLabel)
     addSubview(detailLabel)
@@ -459,6 +626,7 @@ final class HeadingView: UICollectionReusableView {
     self.content = content
     titleLabel.font = ListMetrics.font(.headline, category, limit: ListMetrics.headingLimit)
     titleLabel.textColor = colors.text
+    edge.backgroundColor = colors.stroke
     titleLabel.text = content?.title
     detailLabel.font = ListMetrics.font(.footnote, category, limit: ListMetrics.headingLimit)
     detailLabel.textColor = colors.muted
@@ -513,21 +681,89 @@ final class HeadingView: UICollectionReusableView {
     if !symbolView.isHidden {
       symbolView.center = CGPoint(x: symbolView.frame.width / 2, y: titleLabel.frame.midY)
     }
+    let hairline = 1 / max(1, traitCollection.displayScale)
+    edge.frame = CGRect(x: 0, y: bounds.height - hairline, width: bounds.width, height: hairline)
+  }
+
+  override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
+    super.apply(layoutAttributes)
+    edge.isHidden = (layoutAttributes as? ListLayoutAttributes)?.pinned != true
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    edge.isHidden = true
   }
 }
 
-/** The row of toggles (Shuffle, Repeat, Autoplay): capsules a third of the width each, filled while on. */
+/**
+ * The row of toggles (Shuffle, Repeat, Autoplay), a third of the width each. On iOS 26 and later
+ * they are Liquid Glass capsules in one glass container, as the system's glass buttons are, tinted
+ * while on; earlier, plain capsules filled while on.
+ */
 final class TogglesView: UICollectionReusableView {
   weak var delegate: ListHeaderDelegate?
   private(set) var itemId = ""
   private var buttons: [CapsuleToggle] = []
   private var toggles: [ToggleSpec] = []
   private(set) var content: ItemContent?
+  /**
+   * On iOS 26 the toggles are SwiftUI's Liquid Glass in one `GlassEffectContainer`, hosted once
+   * for the row (`GlassToggles`); earlier, filled capsules (`CapsuleToggle`).
+   */
+  private var host: UIViewController?
+  /**
+   * What takes the glass toggles' taps: SwiftUI's buttons get none inside the app's list, so the
+   * glass only draws and a clear control over each capsule takes the touch and shows the press.
+   */
+  private var hits: [UIControl] = []
+  private var row: ToggleRow?
+  private var pressed: String?
 
   func configure(id: String, content: ItemContent?, colors: ListColors) {
     itemId = id
     self.content = content
     let toggles = content?.toggles ?? []
+    if #available(iOS 26.0, *) {
+      let row = ToggleRow(toggles: toggles, accent: Color(uiColor: colors.accent), onAccent: Color(uiColor: colors.onAccent),
+                          text: Color(uiColor: colors.text))
+      self.row = row
+      if toggles.map(\.id) != self.toggles.map(\.id) {
+        hits.forEach { $0.removeFromSuperview() }
+        hits = toggles.map { toggle in
+          let hit = UIControl()
+          hit.isAccessibilityElement = true
+          hit.addAction(UIAction { [weak self] _ in self?.press(toggle.id) }, for: [.touchDown, .touchDragEnter])
+          hit.addAction(UIAction { [weak self] _ in self?.press(nil) }, for: [.touchDragExit, .touchCancel, .touchUpOutside])
+          hit.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.press(nil)
+            self.delegate?.header(self.itemId, didToggle: toggle.id)
+          }, for: .touchUpInside)
+          addSubview(hit)
+          return hit
+        }
+      }
+      for (hit, toggle) in zip(hits, toggles) {
+        hit.accessibilityLabel = toggle.label
+        hit.accessibilityTraits = toggle.active ? [.button, .selected] : .button
+      }
+      if let controller = host as? UIHostingController<GlassToggles> {
+        controller.rootView = GlassToggles(row: row, pressed: pressed)
+      } else {
+        // Kept for as long as the row: released, its view would go on drawing but never update.
+        let controller = UIHostingController(rootView: GlassToggles(row: row, pressed: pressed))
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        controller.view.accessibilityElementsHidden = true
+        controller.safeAreaRegions = []
+        insertSubview(controller.view, at: 0)
+        host = controller
+      }
+      self.toggles = toggles
+      setNeedsLayout()
+      return
+    }
     if toggles.map(\.id) != self.toggles.map(\.id) {
       buttons.forEach { $0.removeFromSuperview() }
       buttons = toggles.map { toggle in
@@ -542,27 +778,77 @@ final class TogglesView: UICollectionReusableView {
     }
     self.toggles = toggles
     for (button, toggle) in zip(buttons, toggles) {
-      button.set(symbol: toggle.symbol, fill: toggle.active ? colors.accent : colors.chip, color: toggle.active ? colors.onAccent : colors.text)
+      button.set(symbol: toggle.symbol, on: toggle.active, colors: colors)
       button.accessibilityLabel = toggle.label
       button.accessibilityTraits = toggle.active ? [.button, .selected] : .button
     }
     setNeedsLayout()
   }
 
+  @available(iOS 26.0, *)
+  private func press(_ id: String?) {
+    guard pressed != id, let row else { return }
+    pressed = id
+    (host as? UIHostingController<GlassToggles>)?.rootView = GlassToggles(row: row, pressed: id)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard !buttons.isEmpty else { return }
-    let spacing: CGFloat = 10
-    let width = (bounds.width - spacing * CGFloat(buttons.count - 1)) / CGFloat(buttons.count)
     // 44 pt to touch, 36 pt drawn, 6 pt below the row; centred in the band.
     let top = ((bounds.height - 50) / 2).rounded()
-    for (index, button) in buttons.enumerated() {
-      button.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top, width: width, height: 44)
+    host?.view.frame = CGRect(x: 0, y: top, width: bounds.width, height: 44)
+    let spacing: CGFloat = 10
+    for controls in [buttons as [UIControl], hits] where !controls.isEmpty {
+      let width = (bounds.width - spacing * CGFloat(controls.count - 1)) / CGFloat(controls.count)
+      for (index, control) in controls.enumerated() {
+        control.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top, width: width, height: 44)
+      }
     }
   }
 }
 
-/** One of the row of toggles: 44 pt to touch, a capsule 36 pt tall drawn inside it, filled while on. */
+/** What the glass toggles draw: the toggles and the palette. */
+struct ToggleRow {
+  let toggles: [ToggleSpec]
+  let accent: Color
+  let onAccent: Color
+  let text: Color
+}
+
+/**
+ * Shuffle, Repeat and Autoplay as Apple Music's queue draws them on iOS 26: three capsules of
+ * Liquid Glass sharing one container, tinted with the accent while on (white or black over a
+ * cover) and swelling a little under the finger.
+ */
+@available(iOS 26.0, *)
+struct GlassToggles: View {
+  let row: ToggleRow
+  /** The toggle under the finger, which swells a little as interactive glass does. */
+  let pressed: String?
+
+  var body: some View {
+    GlassEffectContainer(spacing: 8) {
+      HStack(spacing: 10) {
+        ForEach(row.toggles, id: \.id) { toggle in
+          Image(systemName: toggle.symbol)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(toggle.active ? row.onAccent : row.text)
+            .frame(maxWidth: .infinity, minHeight: 36)
+            .glassEffect(toggle.active ? .regular.tint(row.accent) : .regular, in: .capsule)
+            .scaleEffect(pressed == toggle.id ? 1.06 : 1)
+            .animation(.spring(duration: 0.25, bounce: 0.3), value: pressed == toggle.id)
+            .animation(.smooth(duration: 0.2), value: toggle.active)
+            .frame(minHeight: 44)
+        }
+      }
+    }
+  }
+}
+
+/**
+ * One of the row of toggles before iOS 26: 44 pt to touch, a capsule 36 pt tall drawn inside
+ * it, filled with the accent while on, dimming under the finger.
+ */
 final class CapsuleToggle: UIControl {
   private let capsule = UIView()
   private let symbolView = UIImageView()
@@ -579,10 +865,11 @@ final class CapsuleToggle: UIControl {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  func set(symbol: String, fill: UIColor, color: UIColor) {
-    capsule.backgroundColor = fill
-    symbolView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))?
+  func set(symbol: String, on: Bool, colors: ListColors) {
+    let color = on ? colors.onAccent : colors.text
+    symbolView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
       .withTintColor(color, renderingMode: .alwaysOriginal)
+    capsule.backgroundColor = on ? colors.accent : colors.chip
   }
 
   override func layoutSubviews() {

@@ -26,6 +26,23 @@ export function wordsStarted(words: readonly Pick<LyricWord, 'startMs'>[], posit
   return { count, nextAt: words[count]?.startMs ?? null };
 }
 
+/** A run of a lyric line's text, and whether it is drawn lit (`sung`) or still to come. */
+export type LyricSpan = { text: string; sung: boolean };
+
+/**
+ * A line of lyrics as the runs of text the phone draws it in: word by word while the sung line
+ * lights its words (the first `sung` lit), otherwise the whole line as one lit run. Always at
+ * least one run, so the line is always drawn the same way (one SwiftUI text of nested runs). It
+ * is never the line as a plain string in one state and runs in another: Expo UI's native text
+ * keeps a plain string it was given before it was given runs and draws both, which printed a
+ * line twice ("鳥がさきに答えた鳥がさきに答えた") once its romanization was turned on.
+ * The phonetics and the translation are never part of the line: they are drawn under it apart.
+ */
+export function lyricSpans(line: string, words: readonly { text: string }[] | undefined, sung: number | null): LyricSpan[] {
+  if (sung === null || !words?.length) return [{ text: line, sung: true }];
+  return words.map((word, index) => ({ text: word.text, sung: index < sung }));
+}
+
 /** Where a line is drawn on a lyrics page: its top and height, in points. */
 export type LineBox = { top: number; height: number };
 
@@ -97,12 +114,32 @@ const browsed = 0.62;
  * While a reader scrolls (`browsing`) nothing is blurred; without `blur` (Reduce Transparency,
  * Reduce Motion, VoiceOver) the lines are only dimmed. Plain lyrics, with no sung line, are all bright.
  */
-export function lineLook(distance: number | null, { browsing, blur, reach = blurReach }: { browsing: boolean; blur: boolean; reach?: number }): LineLook {
+export function lineLook(distance: number | null, { browsing, blur, reach = blurReach, legible }: {
+  browsing: boolean; blur: boolean; reach?: number;
+  /**
+   * The iPhone and iPad's look (`legibleLook`): the lines to come readable at a glance, as Apple
+   * Music's are, where the TV's and Android's keep the deeper dim. `contrast` is Increase Contrast.
+   */
+  legible?: { contrast: boolean };
+}): LineLook {
   if (distance === null || distance === 0) return { opacity: 1, blur: 0 };
-  if (browsing) return { opacity: browsed, blur: 0 };
+  if (browsing) return { opacity: legible?.contrast ? legibleLook.contrastBrowsed : browsed, blur: 0 };
   const away = Math.abs(distance);
+  if (legible) {
+    const coming = distance > 0;
+    const opacity = legible.contrast ? legibleLook.contrast : coming ? legibleLook.coming : legibleLook.gone;
+    // The next line stays sharp, so it can be read before it is sung; the rest blur half as much.
+    const soft = blur && !legible.contrast && away <= reach && !(coming && away === 1);
+    return { opacity, blur: soft ? Math.min(legibleLook.blurMax, away * blurStep / 2) : 0 };
+  }
   return { opacity: dimmed, blur: blur && away <= reach ? Math.min(blurMax, away * blurStep) : 0 };
 }
+
+/**
+ * The iOS lyrics' dim: lines to come at half, lines sung a little dimmer, blur at most half the
+ * TV's. With Increase Contrast every line is sharp and brighter still.
+ */
+export const legibleLook = { coming: 0.5, gone: 0.38, blurMax: 2.75, contrast: 0.62, contrastBrowsed: 0.75 } as const;
 
 /**
  * How far from the sung line the blur reaches on a page `viewport` points tall: every line that

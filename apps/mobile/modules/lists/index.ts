@@ -167,10 +167,15 @@ export type ListItem =
     faded?: boolean;
     cover?: ListCover;
     label: string;
+    /** A press and hold on the row opens its menu (`onMenuRequest` with `menu: 'row'`). */
     menu?: boolean;
     menuLabel?: string;
     /** VoiceOver's custom actions, each chosen as the menu entry of its id. */
     actions?: readonly { id: string; title: string }[];
+    /** The song's heart, as a song row's: `liked` while saved, drawn in the theme's `liked`. */
+    heart?: ListHeart;
+    /** A swipe to the left reveals Remove; a full swipe removes the song (`onAction` `swipe`, id `remove`). */
+    removable?: boolean;
   }
   | {
     kind: 'nowPlaying';
@@ -182,7 +187,7 @@ export type ListItem =
     status?: string;
     statusAction?: string;
     cover?: ListCover;
-    heart?: { icon: string; label: string; selected: boolean; tone?: 'accent' | 'danger' };
+    heart?: ListHeart;
     menu?: boolean;
     menuLabel?: string;
     /** The title and artist open a menu of links (`onMenuRequest` with `menu: 'links'`). */
@@ -201,6 +206,9 @@ export type ListItem =
   | { kind: 'song'; song: ListSong }
   | { kind: BrowseKind; browse: BrowseContent };
 
+/** A heart: `liked` saved (the theme's `liked`), `accent`, `danger` a change the server refused; otherwise off. */
+export type ListHeart = { icon: string; label: string; selected: boolean; tone?: 'liked' | 'accent' | 'danger' };
+
 /** The palette rows are drawn in (`useColors`), and how far a gray row's cover fades. */
 export type ListTheme = {
   text: string; muted: string; quiet: string; accent: string; onAccent: string; danger: string;
@@ -209,6 +217,8 @@ export type ListTheme = {
   stroke?: string;
   /** The playing bars beside a numbered row. */
   nowPlaying?: string;
+  /** A liked heart (`tone: 'liked'`): the app's purple, kept over a cover where `accent` is white or black. Defaults to `accent`. */
+  liked?: string;
 };
 
 export type ListAction =
