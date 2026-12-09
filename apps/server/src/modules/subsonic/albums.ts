@@ -9,7 +9,8 @@ import { albumCoveredWithoutTracks, onDemandRecordings } from '../acquisition/co
 import { albumTrackListQuery } from '../catalog/pages.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { trackExplicit } from '../catalog/credits.js'
-import { canonicalRelease, inLibraryAlbum } from '../catalog/availability.js'
+import { canonicalRelease } from '../catalog/availability.js'
+import { albumIsMember } from '../catalog/library.js'
 import { isoTime, uuidArray } from '../catalog/sql.js'
 import { albumId, artistId, coverArtId } from './ids.js'
 import type { Payload } from './protocol.js'
@@ -96,7 +97,13 @@ export type AlbumOptions = {
 export async function albums(userId: string, ids: readonly string[], options: AlbumOptions = {}): Promise<Payload[]> {
   const unique = [...new Set(ids)]
   if (unique.length === 0) return []
-  const membership = options.reach === 'server' ? sql`(${inLibraryAlbum('a.id', userId)} or ${inLibraryAlbum('a.id', null)})` : inLibraryAlbum('a.id', userId)
+  const membership = options.reach === 'server'
+    ? sql`exists (
+        select 1 from media_files collected where collected.album_id = a.id and collected.missing_since is null and not collected.cached
+        union all
+        select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'album' and saved.entity_id = a.id
+      )`
+    : albumIsMember('a.id', userId)
   const [rows, playStats, artists, playable] = await Promise.all([
     db.execute<AlbumRow>(sql`
       select a.id, a.mbid, a.title, a.artist_credit as "artistCredit", a.primary_artist_id as "primaryArtistId", a.year,

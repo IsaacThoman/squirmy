@@ -169,7 +169,8 @@ export async function alignedTrackSummaries(userId: string, refs: readonly Track
         select rt.disc, rt.position, rt.duration_ms from release_tracks rt join releases rl on rl.id = rt.release_id
         where rt.recording_id = r.id and rl.album_id = al.id
         order by (rl.id = al.canonical_release_id) is true desc, rt.id limit 1
-      ) place on true`),
+      ) place on true
+      where r.id = any(${idArray})`),
     credits('recording_artists', ids),
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes

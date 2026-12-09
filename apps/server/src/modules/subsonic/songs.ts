@@ -32,11 +32,13 @@ import type { Payload } from './protocol.js'
 import { seconds, servableArt } from './sql.js'
 
 /** The same file supplies metadata, duration and explicit status wherever a Subsonic song appears. */
-export function fileForSong(userId: string, recording: SQL, album: SQL): SQL {
+export function fileForSong(userId: string, recording: SQL, album: SQL, hasPicks = true): SQL {
+  const songPick = hasPicks ? sql`${pickedBy(userId, 'recording', 'candidate', recording)} desc, ` : sql``
+  const albumPick = hasPicks ? sql`${pickedBy(userId, 'album', 'candidate')} desc, ` : sql``
   return sql`select * from media_files candidate
     where candidate.recording_id = ${recording} and candidate.missing_since is null
-    order by ${pickedBy(userId, 'recording', 'candidate', recording)} desc, (candidate.album_id = ${album}) is true desc,
-      ${pickedBy(userId, 'album', 'candidate')} desc, candidate.lossless desc, candidate.bitrate desc nulls last,
+    order by ${songPick}(candidate.album_id = ${album}) is true desc,
+      ${albumPick}candidate.lossless desc, candidate.bitrate desc nulls last,
       candidate.added_at desc, candidate.id
     limit 1`
 }
@@ -153,10 +155,11 @@ function replayGain(row: SongRow): Payload {
  */
 export async function songs(userId: string, refs: readonly SongRef[], includeOnDemand = false): Promise<Payload[]> {
   if (refs.length === 0) return []
-  const [recordingIds, albumIds, allowsExplicit] = await Promise.all([
+  const [recordingIds, albumIds, allowsExplicit, hasPicks] = await Promise.all([
     resolveMerged('recordings', refs.map((ref) => ref.id)),
     resolveMerged('albums', refs.flatMap((ref) => ref.albumId ? [ref.albumId] : [])),
     explicitAllowed(userId),
+    db.execute<{ any: boolean }>(sql`select exists (select 1 from version_picks where user_id = ${userId}) as any`).then(([row]) => Boolean(row?.any)),
   ])
   const resolved = refs.flatMap((ref) => {
     const id = recordingIds.get(ref.id)
@@ -165,42 +168,45 @@ export async function songs(userId: string, refs: readonly SongRef[], includeOnD
   const pairs = [...new Map(resolved.map((ref) => [`${ref.id}|${ref.albumId ?? ''}`, ref])).values()]
   if (pairs.length === 0) return []
 
-  const rows = await db.execute<SongRow>(sql`
-    select req.id as "requestId", req.album_id as "requestAlbumId",
-      r.id, r.mbid, r.title, r.artist_credit as "artistCredit", r.primary_artist_id as "primaryArtistId", r.isrcs,
-      coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)}) as explicit,
-      f.tags ->> 'comment' as comment,
-      coalesce(r.duration_ms, rt.duration_ms) as "recordingDurationMs",
-      f.rel_path as "relPath", f.size, f.lossless, f.bitrate, f.sample_rate as "sampleRate", f.bit_depth as "bitDepth",
-      f.channels, f.duration_ms as "durationMs", ${isoTime('coalesce(f.added_at, r.created_at)')} as created,
-      f.tags -> 'track' as "tagTrack", f.tags -> 'disc' as "tagDisc",
-      f.loudness_lufs as "loudnessLufs", f.true_peak_db as "truePeakDb",
-      f.tag_track_gain_db as "tagTrackGainDb", f.tag_track_peak as "tagTrackPeak",
-      f.tag_album_gain_db as "tagAlbumGainDb", f.tag_album_peak as "tagAlbumPeak",
-      rl.loudness_lufs as "albumLufs", rl.true_peak_db as "albumPeakDb",
-      al.id as "albumId", al.title as "albumTitle", al.artist_credit as "albumCredit", al.primary_artist_id as "albumArtistId",
-      al.year, al.genres, coalesce(${servableArt('al.artwork_asset_id')}, ${servableArt('f.embedded_art_asset_id')}) as "artworkId",
-      rt.disc, rt.position,
-      ${isoTime('lk.created_at')} as starred, rating.rating,
-      coalesce(stats.count, 0)::int as "playCount", ${isoTime('stats.last')} as played
-    from unnest(${uuidArray(pairs.map((pair) => pair.id))}, ${uuidArray(pairs.map((pair) => pair.albumId))}) as req(id, album_id)
-    join recordings r on r.id = req.id
-    ${includeOnDemand ? sql`left join` : sql`join`} lateral (${fileForSong(userId, sql`r.id`, sql`req.album_id`)}) f on true
-    ${includeOnDemand ? sql`left join lateral (${albumForTrack}) catalog on f.id is null` : sql``}
-    left join albums al on al.id = ${includeOnDemand ? sql`coalesce(f.album_id, catalog.album_id)` : sql`f.album_id`}
-    left join release_tracks rt on rt.id = ${includeOnDemand ? sql`coalesce(f.release_track_id, (
-      select place.id from release_tracks place join releases edition on edition.id = place.release_id
-      where f.id is null and place.recording_id = r.id and edition.album_id = al.id
-      order by (edition.id = al.canonical_release_id) is true desc, place.disc, place.position, place.id limit 1
-    ))` : sql`f.release_track_id`}
-    left join release_loudness rl on rl.release_id = f.release_id
-    left join likes lk on lk.user_id = ${userId} and lk.entity_type = 'recording' and lk.entity_id = r.id
-    left join ratings rating on rating.user_id = ${userId} and rating.entity_type = 'recording' and rating.entity_id = r.id
-    left join lateral (
-      select count(*) as count, max(p.started_at) as last from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped
-    ) stats on true`)
-
-  const blocked = await blockedRecordingsFor(userId, rows.map((row) => row.id))
+  const pairIds = [...new Set(pairs.map((pair) => pair.id))]
+  const [rows, blocked] = await Promise.all([
+    db.execute<SongRow>(sql`
+      select req.id as "requestId", req.album_id as "requestAlbumId",
+        r.id, r.mbid, r.title, r.artist_credit as "artistCredit", r.primary_artist_id as "primaryArtistId", r.isrcs,
+        coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`al.id`)}) as explicit,
+        f.tags ->> 'comment' as comment,
+        coalesce(r.duration_ms, rt.duration_ms) as "recordingDurationMs",
+        f.rel_path as "relPath", f.size, f.lossless, f.bitrate, f.sample_rate as "sampleRate", f.bit_depth as "bitDepth",
+        f.channels, f.duration_ms as "durationMs", ${isoTime('coalesce(f.added_at, r.created_at)')} as created,
+        f.tags -> 'track' as "tagTrack", f.tags -> 'disc' as "tagDisc",
+        f.loudness_lufs as "loudnessLufs", f.true_peak_db as "truePeakDb",
+        f.tag_track_gain_db as "tagTrackGainDb", f.tag_track_peak as "tagTrackPeak",
+        f.tag_album_gain_db as "tagAlbumGainDb", f.tag_album_peak as "tagAlbumPeak",
+        rl.loudness_lufs as "albumLufs", rl.true_peak_db as "albumPeakDb",
+        al.id as "albumId", al.title as "albumTitle", al.artist_credit as "albumCredit", al.primary_artist_id as "albumArtistId",
+        al.year, al.genres, coalesce(${servableArt('al.artwork_asset_id')}, ${servableArt('f.embedded_art_asset_id')}) as "artworkId",
+        rt.disc, rt.position,
+        ${isoTime('lk.created_at')} as starred, rating.rating,
+        coalesce(stats.count, 0)::int as "playCount", ${isoTime('stats.last')} as played
+      from unnest(${uuidArray(pairs.map((pair) => pair.id))}, ${uuidArray(pairs.map((pair) => pair.albumId))}) as req(id, album_id)
+      join recordings r on r.id = req.id
+      ${includeOnDemand ? sql`left join` : sql`join`} lateral (${fileForSong(userId, sql`r.id`, sql`req.album_id`, hasPicks)}) f on true
+      ${includeOnDemand ? sql`left join lateral (${albumForTrack}) catalog on f.id is null` : sql``}
+      left join albums al on al.id = ${includeOnDemand ? sql`coalesce(f.album_id, catalog.album_id)` : sql`f.album_id`}
+      left join release_tracks rt on rt.id = ${includeOnDemand ? sql`coalesce(f.release_track_id, (
+        select place.id from release_tracks place join releases edition on edition.id = place.release_id
+        where f.id is null and place.recording_id = r.id and edition.album_id = al.id
+        order by (edition.id = al.canonical_release_id) is true desc, place.disc, place.position, place.id limit 1
+      ))` : sql`f.release_track_id`}
+      left join release_loudness rl on rl.release_id = f.release_id
+      left join likes lk on lk.user_id = ${userId} and lk.entity_type = 'recording' and lk.entity_id = r.id
+      left join ratings rating on rating.user_id = ${userId} and rating.entity_type = 'recording' and rating.entity_id = r.id
+      left join lateral (
+        select count(*) as count, max(p.started_at) as last from plays p where p.recording_id = r.id and p.user_id = ${userId} and not p.skipped
+      ) stats on true
+      where r.id = any(${uuidArray(pairIds)})`),
+    blockedRecordingsFor(userId, pairIds),
+  ])
   const allowed = rows.filter((row) => (allowsExplicit || row.explicit !== true) && !blocked.has(row.id))
   const missing = allowed.filter((row) => !row.relPath).map((row) => row.id)
   const virtual = await virtualFormats(missing)
