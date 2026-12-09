@@ -32,6 +32,11 @@ type TunnelRecord struct {
 	BanReason       string    `json:"banReason,omitempty"`
 	TotalBytesIn    int64     `json:"totalBytesIn"`
 	TotalBytesOut   int64     `json:"totalBytesOut"`
+	// Expired marks a slug the idle reaper retired. The record stays as a tombstone so
+	// the name can only ever go back to the same key: clients of the old server still
+	// hold its address and send their sign-in tokens to it.
+	Expired   bool      `json:"expired,omitempty"`
+	ExpiredAt time.Time `json:"expiredAt,omitempty"`
 }
 
 // Store persists registered tunnels in a pure-Go bbolt database.
@@ -80,6 +85,9 @@ func (s *Store) Get(slug string) (*TunnelRecord, error) {
 		if err := json.Unmarshal(raw, &r); err != nil {
 			return err
 		}
+		if r.Expired {
+			return ErrNotFound
+		}
 		rec = &r
 		return nil
 	})
@@ -87,6 +95,22 @@ func (s *Store) Get(slug string) (*TunnelRecord, error) {
 		return nil, err
 	}
 	return rec, nil
+}
+
+// liveCount counts registrations that are not expired tombstones.
+func liveCount(b *bolt.Bucket) (int, error) {
+	n := 0
+	err := b.ForEach(func(_, v []byte) error {
+		var r TunnelRecord
+		if err := json.Unmarshal(v, &r); err != nil {
+			return err
+		}
+		if !r.Expired {
+			n++
+		}
+		return nil
+	})
+	return n, err
 }
 
 // List returns all registered tunnel records ordered by slug.
@@ -131,6 +155,14 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 			if r.PublicKey != publicKey {
 				return ErrSlugTaken
 			}
+			if r.Expired {
+				if err := checkCapacity(b, maxTunnels); err != nil {
+					return err
+				}
+				r.Expired = false
+				r.ExpiredAt = time.Time{}
+				created = true
+			}
 			r.LastSeenAt = now
 			if requestedDomain != "" {
 				r.RequestedDomain = requestedDomain
@@ -146,8 +178,8 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 			return nil
 		}
 
-		if maxTunnels > 0 && b.Stats().KeyN >= maxTunnels {
-			return ErrMaxTunnelsReached
+		if err := checkCapacity(b, maxTunnels); err != nil {
+			return err
 		}
 
 		r := TunnelRecord{
@@ -174,14 +206,28 @@ func (s *Store) Register(slug, publicKey, requestedDomain string, maxTunnels int
 	return rec, created, nil
 }
 
+func checkCapacity(b *bolt.Bucket, maxTunnels int) error {
+	if maxTunnels <= 0 {
+		return nil
+	}
+	n, err := liveCount(b)
+	if err != nil {
+		return err
+	}
+	if n >= maxTunnels {
+		return ErrMaxTunnelsReached
+	}
+	return nil
+}
+
 // RegisterAuto generates a free slug using gen and registers it atomically.
 func (s *Store) RegisterAuto(publicKey, requestedDomain string, maxTunnels int, now time.Time, gen func() string) (*TunnelRecord, error) {
 	now = now.UTC()
 	var rec *TunnelRecord
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(tunnelsBucket)
-		if maxTunnels > 0 && b.Stats().KeyN >= maxTunnels {
-			return ErrMaxTunnelsReached
+		if err := checkCapacity(b, maxTunnels); err != nil {
+			return err
 		}
 
 		var slug string
@@ -321,19 +367,21 @@ func (s *Store) Delete(slug string) error {
 	})
 }
 
-// ReapIdle removes non-banned, non-active slugs whose last activity is older
-// than cutoff and returns the list of removed slugs.
+// ReapIdle expires non-banned, non-active slugs whose last activity is older than
+// cutoff and returns them. An expired slug stops counting toward capacity and stops
+// routing, but keeps its key: only that key can register it again.
 func (s *Store) ReapIdle(cutoff time.Time, active map[string]bool) ([]string, error) {
 	var reaped []string
+	now := time.Now().UTC()
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(tunnelsBucket)
-		var toDelete [][]byte
+		updates := map[string][]byte{}
 		if err := b.ForEach(func(k, v []byte) error {
 			var r TunnelRecord
 			if err := json.Unmarshal(v, &r); err != nil {
 				return err
 			}
-			if r.Banned || active[r.Slug] {
+			if r.Banned || r.Expired || active[r.Slug] {
 				return nil
 			}
 			last := r.LastSeenAt
@@ -341,17 +389,21 @@ func (s *Store) ReapIdle(cutoff time.Time, active map[string]bool) ([]string, er
 				last = r.CreatedAt
 			}
 			if last.Before(cutoff) {
-				cp := make([]byte, len(k))
-				copy(cp, k)
-				toDelete = append(toDelete, cp)
+				r.Expired = true
+				r.ExpiredAt = now
+				buf, err := json.Marshal(&r)
+				if err != nil {
+					return err
+				}
+				updates[string(k)] = buf
 				reaped = append(reaped, r.Slug)
 			}
 			return nil
 		}); err != nil {
 			return err
 		}
-		for _, k := range toDelete {
-			if err := b.Delete(k); err != nil {
+		for k, buf := range updates {
+			if err := b.Put([]byte(k), buf); err != nil {
 				return err
 			}
 		}

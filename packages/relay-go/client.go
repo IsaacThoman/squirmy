@@ -122,6 +122,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{}
 	}
+	httpClient = noDowngrade(httpClient)
 
 	return &Client{
 		cfg:              cfg,

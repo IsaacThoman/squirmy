@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -128,6 +129,7 @@ func registerWithClient(ctx context.Context, httpClient *http.Client, relayURL s
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
+	httpClient = noDowngrade(httpClient)
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseHTTPURL+"/v1/register", bytes.NewReader(payload))
 	if err != nil {
@@ -169,6 +171,43 @@ func registerWithClient(ctx context.Context, httpClient *http.Client, relayURL s
 	return &out, nil
 }
 
+// errInsecureRelay refuses plain HTTP to a relay on another machine: the registration
+// token and every proxied request would cross the network unencrypted.
+var errInsecureRelay = errors.New("relay URL must use https unless the relay runs on this computer")
+
+// isLoopbackHost reports whether host names this computer, where plain HTTP is allowed
+// for development.
+func isLoopbackHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// noDowngrade stops a redirect from an https relay to a plain http address.
+func noDowngrade(c *http.Client) *http.Client {
+	out := *c
+	next := c.CheckRedirect
+	out.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return errInsecureRelay
+		}
+		if req.URL.Scheme == "http" && !isLoopbackHost(req.URL.Hostname()) {
+			return errInsecureRelay
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &out
+}
+
 func normalizeHTTPBaseURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -184,6 +223,9 @@ func normalizeHTTPBaseURL(raw string) (string, error) {
 	}
 	if u.Host == "" {
 		return "", errors.New("relay URL must include a host")
+	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return "", errInsecureRelay
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawQuery = ""
@@ -206,6 +248,9 @@ func tunnelWSURL(rawRelayURL, slug string) (string, error) {
 	}
 	if u.Host == "" {
 		return "", errors.New("relay URL must include a host")
+	}
+	if u.Scheme == "ws" && !isLoopbackHost(u.Hostname()) {
+		return "", errInsecureRelay
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/v1/tunnel"
 	q := url.Values{}
