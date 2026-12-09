@@ -2,14 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { artistMenu, type ArtistMenuState } from './artistMenu';
 
 const runners = () => ({ play: vi.fn(), enqueue: vi.fn(), similarSongs: vi.fn(), share: vi.fn(), toggleBlocked: vi.fn() });
-const loaded: ArtistMenuState = { android: true, offline: false, placeholder: false, blocked: false, playable: true, topSongs: 10 };
+const loaded: ArtistMenuState = { offline: false, placeholder: false, blocked: false, playable: true, topSongs: 10 };
 
 describe('artistMenu', () => {
-  it('keeps the iOS menu as it was', () => {
-    expect(artistMenu({ ...loaded, android: false }, runners()).map(entry => entry.title)).toEqual(['Similar songs', 'Block artist']);
-  });
-
-  it('leads the Android sheet with the quick row of the top songs, then Share', () => {
+  it('leads with what plays the top songs, then Similar songs, Share and Block', () => {
     const run = runners();
     const menu = artistMenu(loaded, run);
     expect(menu.map(entry => entry.title)).toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Similar songs', 'Share', 'Block artist']);

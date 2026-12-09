@@ -9,7 +9,7 @@ import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMe
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { ActionMenu } from '../native/ActionMenu';
-import { rowMenuEntries } from '../native/menuEntries';
+import { findRowAction, rowMenuEntries } from '../native/menuEntries';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
   AccountButtonProps, BarButtonsProps, BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
@@ -157,7 +157,7 @@ function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; si
 }
 
 function runAction(actions: readonly RowAction[], title: string) {
-  actions.find(action => action.title === title)?.onPress();
+  findRowAction(actions, title)?.onPress();
 }
 
 export function CollectionTile(props: CollectionButtonProps | TileActionProps) {

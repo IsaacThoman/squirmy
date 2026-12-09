@@ -1,6 +1,6 @@
 import { titleCase } from '../dialogButtons';
 import { trackActionKey, type TrackAction } from '../library/trackActionList';
-import { menuGroups, menuTitle, trackGroups, trackSymbols, type MenuGroup } from '../native/menuEntries';
+import { menuGroups, menuTitle, trackGroups, trackSymbols, withShareChoices, type MenuGroup } from '../native/menuEntries';
 
 /**
  * The groups of a song's menu on the iOS player are the song menus' everywhere else
@@ -29,7 +29,7 @@ function item(action: TrackAction): PlayerMenuItem {
     key: trackActionKey(action),
     title: menuTitle(action.title),
     ...action.subtitle ? { subtitle: action.subtitle } : {},
-    ...action.id === 'rate' ? {} : { icon: trackSymbols[action.id] ?? action.icon },
+    ...action.id === 'rate' || action.expiresIn !== undefined ? {} : { icon: trackSymbols[action.id] ?? action.icon },
     // Blocking hides the song or the artist everywhere: red, as a destructive action is.
     ...action.destructive || action.id === 'blockTrack' || action.id === 'blockArtist' ? { destructive: true } : {},
     ...action.checked ? { checked: true } : {},
@@ -45,7 +45,8 @@ function item(action: TrackAction): PlayerMenuItem {
  */
 export function playerMenuSections(actions: readonly TrackAction[]): PlayerMenuSection[] {
   const groups = new Map<PlayerMenuGroup, PlayerMenuItem[]>(menuGroups.map(group => [group, []]));
-  for (const action of actions) {
+  // Share is a submenu of how long its link works, as in every song menu.
+  for (const action of withShareChoices(actions)) {
     const made = item(action);
     groups.get(made.destructive ? 'destructive' : trackGroups[action.id] ?? 'library')!.push(made);
   }

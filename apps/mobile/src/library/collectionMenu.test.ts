@@ -88,4 +88,34 @@ describe('collectionActions', () => {
     expect(pinTarget(album)).toEqual(['album', 'a1']);
     expect(pinTarget({ key: 'recent', kind: 'recent', title: 'Recently Played', subtitle: '', href: '/' })).toBeNull();
   });
+
+  describe('on iOS, as its page’s ⋯', () => {
+    const full = () => ({ play: vi.fn(), enqueue: vi.fn(), share: vi.fn((item: Collection) => ({ title: 'Share', icon: 'square.and.arrow.up', onPress: () => item })) });
+    const playing = ['Play', 'Shuffle', 'Play next', 'Add to queue'];
+
+    it('plays, queues and shares a playlist, and never offers a lone Open', () => {
+      const run = { ...runners(), full: full() };
+      const playlist: Collection = { key: 'p1', kind: 'playlist', title: 'Night Drive', subtitle: 'Playlist', href: '/playlist/p1', pinned: false };
+      const actions = collectionActions(playlist, online, run);
+      expect(actions.map(action => action.title)).toEqual([...playing, 'Share', 'Pin to top']);
+      for (const action of actions.slice(0, 4)) action.onPress();
+      expect(run.full.play.mock.calls).toEqual([[playlist, false], [playlist, true]]);
+      expect(run.full.enqueue.mock.calls).toEqual([[playlist, 'next'], [playlist, 'last']]);
+      expect(actions.map(action => action.title)).not.toContain('Open');
+    });
+
+    it('gives an artist Similar songs and Share after what plays its top songs', () => {
+      const run = { ...runners(), full: full() };
+      const artist = artistCollection({ id: 'r1', mbid: null, name: 'Radiohead', image: null, inLibrary: true, blocked: false }, (page, id) => `/${page}/${id}`);
+      expect(collectionActions(artist, online, run).map(action => action.title)).toEqual([...playing, 'Similar songs', 'Share']);
+    });
+
+    it('leaves Share out where the tile has none, adds it to an album’s, and offers nothing offline', () => {
+      const run = { ...runners(), full: { ...full(), share: vi.fn(() => null) } };
+      const liked: Collection = { key: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist', href: '/playlist/liked' };
+      expect(collectionActions(liked, online, run).map(action => action.title)).toEqual(playing);
+      expect(collectionActions(album, online, { ...runners(), full: full() }).map(action => action.title)).toEqual([...albumEntries, 'Go to artist', 'Share']);
+      expect(collectionActions(liked, { offline: true, viewer: null }, run)).toEqual([]);
+    });
+  });
 });
