@@ -28,10 +28,13 @@ extension UIScrollView {
     exchange(UIScrollView.self, #selector(UIScrollView.setContentOffset(_:animated:)), #selector(UIScrollView.squirmy_setContentOffset(_:animated:)))
   }
 
-  /** A jump straight to the top (not an animated scroll up, which grows the bar on its own). */
+  /**
+   * A jump straight to the top (not an animated scroll up, which grows the bar on its own). Never
+   * under a finger or a fling: a list keeping its place as its insets change sets its offset then.
+   */
   @objc func squirmy_setContentOffset(_ offset: CGPoint, animated: Bool) {
     squirmy_setContentOffset(offset, animated: animated)
-    guard #available(iOS 26, *), !animated, window != nil, squirmy_atTop,
+    guard #available(iOS 26, *), !animated, !isTracking, !isDecelerating, window != nil, squirmy_atTop,
           let (_, tab) = tabPage(of: self), tab.contentScrollView(for: .bottom) === self else { return }
     tab.tabBarController?.squirmy_expandTabBar()
   }

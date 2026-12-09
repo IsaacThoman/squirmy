@@ -192,7 +192,8 @@ function DetailPageContent({
   const barHeight = pushedBarHeight(navTop);
   // The back button, and the Offline badge beside it when there is one.
   const [leadingWidth, setLeadingWidth] = useState(albumNavSize);
-  const [pageHeight, setPageHeight] = useState<number | undefined>(undefined);
+  // The page fills the window: starting there, its layout changes nothing and draws the page no second time.
+  const [pageHeight, setPageHeight] = useState(() => Math.round(windowHeight));
   // Where the header's first content is at rest, and the foot of the page's own title.
   const restTop = hero ? top + navSpace + 18 : top + navSpace + (beside || columns ? 18 : 12 + 8);
   const titleBottom = banner ? bannerHeight : hero ? restTop + 48 : beside && !under ? restTop + 28 : restTop + artSize + 21 + 28;
@@ -291,7 +292,7 @@ function DetailPageContent({
       edge={listEdge} />
   ));
 
-  return <View style={styles.page} onLayout={topBar ? event => setPageHeight(event.nativeEvent.layout.height) : undefined}>
+  return <View style={styles.page} onLayout={topBar ? event => setPageHeight(Math.round(event.nativeEvent.layout.height)) : undefined}>
     {/*
       * Behind the page, still while it scrolls. It comes before the scroll view, which the
       * native stack otherwise finds as the first child: it looks there only to scroll a tab's
@@ -322,7 +323,7 @@ function DetailPageContent({
     <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       {/* Its width keeps the bar's title clear of it. */}
-      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(event.nativeEvent.layout.width) : undefined}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
+      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
       {navPlan.done ? <View style={styles.navActions}><NavDone label="Done" onPress={navPlan.done.onPress ?? noop} /></View>
         : navPlan.group.length > 0 && <View style={styles.navActions}><NavGroup buttons={navPlan.group} /></View>}
     </View>
@@ -587,7 +588,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
         : { title, rowTop: floatingNav.top, leading: leadingWidth, trailing: 0, at: titleReveal(titleTop + 41, barHeight, band) }} />
       : <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />}
     <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
-      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(event.nativeEvent.layout.width) : undefined}>
+      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>
         <BrowseBackButton onPress={onBack} /><OfflineBadge />
       </View>
     </View>
