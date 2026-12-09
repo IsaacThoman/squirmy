@@ -276,7 +276,6 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
   const pinItem = useEventCallback((item: LibraryItem, pinned: boolean) => onPin!(item, pinned))
   const hasPlayMix = Boolean(onPlayMix)
   const hasPin = Boolean(onPin)
-  const albumWants = useEventCallback(wants)
   const renderItem = useCallback((item: LibraryItem) => {
     const pin = hasPin ? itemPin(item, pinItem) : undefined
     if (list) return <ItemRow item={item} pin={pin} likedCount={likedCount} onPlayAlbum={playAlbum} onPlayPlaylist={playPlaylist} onPlayMix={hasPlayMix ? playMix : undefined} onPlayLiked={playLiked} />
@@ -284,10 +283,10 @@ function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAl
       case 'liked': return <LikedCard count={likedCount} onPlay={playLiked} pin={pin} />
       case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => playPlaylist(item.playlist)} pin={pin} />
       case 'mix': return <LibraryMixCard mix={item.mix} onPlay={hasPlayMix ? () => playMix(item.mix) : undefined} pin={pin} />
-      case 'album': return <AlbumCard album={item.album} onPlay={() => playAlbum(item.album)} pin={pin} {...albumWants(item.album)} />
+      case 'album': return <AlbumCard album={item.album} onPlay={() => playAlbum(item.album)} pin={pin} {...wants(item.album)} />
       case 'artist': return <ArtistCard artist={item.artist} pin={pin} />
     }
-  }, [list, likedCount, hasPin, hasPlayMix, playAlbum, playPlaylist, playMix, playLiked, pinItem, albumWants])
+  }, [list, likedCount, hasPin, hasPlayMix, playAlbum, playPlaylist, playMix, playLiked, pinItem, wants])
   return (
     <div className={cn(list && '-mx-2')}>
       <VirtualGrid

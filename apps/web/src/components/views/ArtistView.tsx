@@ -250,16 +250,15 @@ export function ArtistReleasesView({ artist, artistId, section, total, albums, o
   const blocked = Boolean(artist?.blocked) || isArtistBlocked(artistId, viewer)
   const title = artistSectionTitle(section)
   const playAlbum = useEventCallback(onPlayAlbum)
-  const albumWants = useEventCallback(wants)
   const renderAlbum = useCallback((album: AlbumSummary) => (
     <AlbumCard
       album={album}
       subtitle={section === 'appears_on' ? 'artist-year' : 'year'}
       onPlay={blocked ? undefined : () => playAlbum(album)}
       forceDimmed={blocked ? ARTIST_BLOCKED_LABEL : undefined}
-      {...albumWants(album)}
+      {...wants(album)}
     />
-  ), [section, blocked, playAlbum, albumWants])
+  ), [section, blocked, playAlbum, wants])
   return (
     <>
       <PageHeader title={artist ? `${artist.name} · ${title}` : title}>

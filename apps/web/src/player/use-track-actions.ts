@@ -1,5 +1,5 @@
 import type { AlbumSummary, PlaybackContext, TrackSummary } from '@squirmy/contracts'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import type { TrackAction } from '@/components/music/TrackList'
 import type { BatchAction, TrackBatch } from '@/components/music/track-selection'
@@ -120,9 +120,9 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
 export function useAlbumWants() {
   const library = useLibrary()
   const viewer = useViewer()
-  return (album: AlbumSummary): { wanted?: boolean; onWant?: (wanted: boolean) => void } => (!library.wantlistEnabled || artistBlocked(album, viewer) || albumPresentation(album, viewer) !== 'dimmed' ? {} : {
+  return useCallback((album: AlbumSummary): { wanted?: boolean; onWant?: (wanted: boolean) => void } => (!library.wantlistEnabled || artistBlocked(album, viewer) || albumPresentation(album, viewer) !== 'dimmed' ? {} : {
     wanted: library.isWanted(album.id),
     // The bookmark shows the change, and says so beside itself when the server refuses it.
     onWant: (wanted: boolean) => void library.setWanted({ type: 'album', album }, wanted),
-  })
+  }), [library, viewer])
 }
