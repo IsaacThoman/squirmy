@@ -30,13 +30,14 @@ export function wordsStarted(words: readonly Pick<LyricWord, 'startMs'>[], posit
 export type LyricSpan = { text: string; sung: boolean };
 
 /**
- * A line of lyrics as the runs of text the phone draws it in: word by word while the sung line
- * lights its words (the first `sung` lit), otherwise the whole line as one lit run. Always at
- * least one run, so the line is always drawn the same way (one SwiftUI text of nested runs). It
- * is never the line as a plain string in one state and runs in another: Expo UI's native text
- * keeps a plain string it was given before it was given runs and draws both, which printed a
- * line twice ("鳥がさきに答えた鳥がさきに答えた") once its romanization was turned on.
- * The phonetics and the translation are never part of the line: they are drawn under it apart.
+ * A line timed word by word as the runs of text the phone draws it in: word by word while it is
+ * sung (the first `sung` lit), otherwise the whole line as one lit run. Always at least one run,
+ * so such a line is always drawn the same way (one SwiftUI text of nested runs); a line without
+ * word times is only ever its plain string. A line is never a plain string in one state and runs
+ * in another: Expo UI's native text keeps a plain string it was given before it was given runs and
+ * draws both, which printed a line twice ("鳥がさきに答えた鳥がさきに答えた") once its
+ * romanization was turned on. The phonetics and the translation are never part of the line:
+ * they are drawn under it apart.
  */
 export function lyricSpans(line: string, words: readonly { text: string }[] | undefined, sung: number | null): LyricSpan[] {
   if (sung === null || !words?.length) return [{ text: line, sung: true }];

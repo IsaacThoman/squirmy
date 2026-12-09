@@ -186,8 +186,10 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
   const spans = lyricSpans(line, words, spelled ? sung : null);
   // Only the words take a tap, so a tap beside or between lines can bring the controls back without seeking.
   const layout = [hitShape, frame({ maxWidth: Infinity, alignment: 'leading' as const }), padding({ bottom: lineSpacing }), ...look];
-  const runs = spans.map((span, index) => <Text key={index}
-    modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>);
+  // A line timed word by word is always runs, sung or not, so its text never turns from a plain
+  // string into runs (which printed it twice); one without word times is never anything but its string.
+  const runs = words?.length ? spans.map((span, index) => <Text key={index}
+    modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>) : line;
   const lineLook = [
     foregroundStyle(active || shown !== undefined ? colors.text : colors.quiet), font({ textStyle: 'largeTitle', weight: 'bold' }),
     ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), sung)] : []),
