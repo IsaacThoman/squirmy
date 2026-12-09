@@ -4,7 +4,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 1. Foundations
 
-- [x] Monorepo: `apps/mobile`, `apps/server`, `packages/contracts`, `packages/client-core`
+- [x] Monorepo: `apps/mobile`, `apps/server`, `apps/web`, `apps/watch`, `apps/speaker`, `packages/contracts`, `packages/client-core`
 - [x] Contracts for auth, catalog, playback, sessions, search, user data, settings, library
 - Search supports composite catalog queries, fuzzy non-Latin names, visible playlist names, stored lyric excerpts and composer or producer credits. The web results can filter by file quality, release decade and likes.
 - [x] Database schema for every milestone, initial migration, test harness
@@ -48,7 +48,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 - [x] Metadata clients with cache and rate limits
 - [x] Album matching tiers, review queue, fix match, merges
-- [x] Album editions: each owned edition keeps its own release, a Versions control on web and iOS picks which edition and quality plays by default, and Track info switches one song's copy
+- [x] Album editions: each owned edition keeps its own release, the album format picker on web and iOS picks which edition and quality plays by default, and Track info switches one song's copy
 - [x] Enrichment: covers, artist images, bios, lyrics, external ids
 - [x] Managed roots: preview, apply, journal, undo (server and API)
 - [x] Admin screens (web): library folders, review queue, Fix match, Organize, users and approvals, server settings, jobs
@@ -93,7 +93,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 8. Providers and extras
 
-- [x] Acquisition provider protocol, on-demand playback, policy ([provider-protocol.md](./provider-protocol.md)), and on the web the Providers admin screen, "Get this album" and preparing tracks
+- [x] Acquisition provider protocol, on-demand playback, policy ([provider-protocol.md](./provider-protocol.md)), the web Providers admin screen, and fetching the selected format on play
 - [x] Reference adapters: cold storage and mock (`adapters/`)
 - [x] A song the provider doesn't have is skipped with a light notice and playback goes on; only an outage, or nothing left that is available, stops it (server, web and iOS)
 - [x] Gray out songs a provider lacks before they are played: resolve ahead of the queue and on album pages for `assume_available` providers
@@ -107,7 +107,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Tempo and key in Track info on Apple TV
 - [x] Mixes and DJ-style transitions from the sonic analysis: artists that sound alike share a mix, mixes ordered for tempo, key and energy, crossfades past the silence and Smart transitions on the web and the native engine ([Sonic analysis](./architecture.md#sonic-analysis))
 - [x] **Similar songs** from a song, album or artist: a mix led by how the seed sounds, kept to its genres and made at most once a day, in place of **Songs that sound like this** (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
-- [x] Save mixes (**Made for you**, **Most played**, **Rediscover** and **Similar songs**) to the library with the heart, pin them, browse them in **Library → All** and **Mixes**, and sync them offline (server, web, iOS, Apple TV and CarPlay)
+- [x] Save mixes (**Made for you**, **Most played**, **Rediscover** and **Similar songs**) to the library with the heart, pin them, browse them in **Library → All** and **Mixes**, and download them on Apple Watch
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
@@ -173,7 +173,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 
 - [x] Device kind `watch` and Apple Watch pairing, approved from the phone or the web's `/pair`, with a watch icon on every client
 - [x] The watch app embedded in the iOS build from its XcodeGen spec, behind `SQUIRMY_IOS_WATCH` for TestFlight, with the phone's side of WatchConnectivity: one-tap sign-in with the phone's account, waking the phone's session, Download to Apple Watch and Settings → Apple Watch ([watch.md](./use/watch.md))
-- [ ] The watchOS app itself: browsing, Now Playing, Connect, standalone playback and downloads
+- [x] The watchOS app itself: browsing, Now Playing, Connect, standalone playback and downloads
 - [ ] First TestFlight build with the watch app
 
 ## Deferred

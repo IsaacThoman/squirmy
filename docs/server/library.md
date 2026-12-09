@@ -4,14 +4,14 @@ This page covers adding music folders, how Squirmy finds changes in them, how fi
 
 ## Music folders
 
-A library folder is a directory on the server that Squirmy scans. Every user shares the same library; likes, playlists, history and playback are each person's own.
+A library folder is a directory on the server that Squirmy scans. Everyone can play music in these folders. A listener’s personal library holds their saved music, their uploads and their playlists. They can also [include the server’s collection](../use/web.md#your-library).
 
 Each folder is one of two kinds:
 
 | | Read-only (default) | Managed |
 |---|---|---|
 | Squirmy reads tags and plays the files | yes | yes |
-| Squirmy renames and moves files | never | only when you apply an organize batch |
+| Squirmy renames and moves files | never | when you apply a batch or Squirmy files an import |
 | Squirmy writes tags into files | never | when you ask in an organize batch or Edit tags |
 | Uploads and acquired music can be filed into it | no | yes |
 
@@ -70,9 +70,9 @@ Squirmy also recognizes a file by a hash of its audio stream, computed without d
 
 You may have more than one copy of an album: the LP you ripped and the 2011 remaster, or the same edition as FLAC and as MP3. Squirmy keeps them as one album and remembers which edition each folder was matched to. Matching a second edition, or matching a folder again, never changes which edition the album is shown as: the first edition matched stays, as long as files of it are on the server.
 
-The album page then has a **Versions** control. A version is an edition in one quality: **Hi-Res Lossless** (lossless above 48 kHz or 16-bit), **Lossless**, **Dolby Atmos** (multichannel E-AC-3), or lossy (MP3, AAC and the like). Each version shows its year and media (or MusicBrainz's note, such as "2011 remaster"), label, catalogue number, country, how many of its songs you have, and the quality of its files. Copies whose folder was not matched to a MusicBrainz edition (built from tags, or fetched by a provider) count as the album's own edition and say **Unidentified edition**.
+Open the format picker on the album page. On the web, its button shows the current format (such as **FLAC**) or **Format**. A version is an edition in one quality: **Hi-Res Lossless** (lossless above 48 kHz or 16-bit), **Lossless**, **Dolby Atmos** (multichannel E-AC-3), or lossy (MP3, AAC and the like). Each version shows its year and media (or MusicBrainz's note, such as "2011 remaster"), label, catalogue number, country, how many of its songs you have, and the quality of its files. Copies whose folder was not matched to a MusicBrainz edition (built from tags, or fetched by a provider) count as the album's own edition and say **Unidentified edition**.
 
-With fetch permission and an active provider, choose **Get another format…** in the album menu or **Versions**. The picker shows the offered tiers and which are already on the server or being fetched. Select an available tier to fetch its missing songs alongside your existing copies. Admins can enable [**Also fetch Dolby Atmos**](./acquisition.md#policy) to fetch an additional copy when stereo and Dolby Atmos are both offered.
+With fetch permission and an active provider, the same picker includes on-demand formats. Choose one to play the album in that format. Squirmy fetches missing songs as you play them. Admins can enable [**Also fetch Dolby Atmos**](./acquisition.md#policy) to fetch an additional copy when stereo and Dolby Atmos are both offered.
 
 Each user picks which version plays by default, on every device: the web, iOS, downloads and [Subsonic apps](./subsonic.md). **Automatic** lists the album's own edition and plays each song from the best copy the device can play. Picking a version lists that edition's songs (when two editions list different recordings, a remaster MusicBrainz lists as new recordings, each edition shows only its own) and plays its files. **Track info** lists the versions of the playing song, so one song can be set to another copy, including a copy on another album such as the single. A pick stays when its files are missing for a while (an unplugged drive) and applies again when they return. A [share link](./sharing.md) plays the versions its creator picked, and in [Listen together](../use/web.md#listening-together) everyone hears the host's version of each song, so the jam stays in step.
 
@@ -100,7 +100,7 @@ The collection's files are in four states:
 |---|---|
 | **Identified** | Matched to a MusicBrainz release, with a score at or above **Accept matches automatically above** (default 90%), or chosen by an admin. |
 | **In review** | The best candidate scored between 50% and the threshold. It waits in the review queue for an admin. |
-| **From tags only** | Nothing scored 50% or more, MusicBrainz is off, or an admin chose to keep the album as its tags describe it. The album is still browsable and playable, built from its tags, with no MusicBrainz id. |
+| **From tags only** | Nothing scored 50% or more, or an admin chose to keep the album as its tags describe it. The album is still browsable and playable, built from its tags, with no MusicBrainz id. |
 | **Waiting** | Not tried yet. Albums waiting are retried every 10 minutes. |
 
 The matcher tries these steps in order and stops as soon as a candidate qualifies for automatic acceptance.
@@ -140,7 +140,7 @@ Whatever you choose with **Use this release** or **Keep as it is** is locked: la
 - **Match automatically**, to unlock the album and let the matcher try again;
 - **Use the tags**, to keep it as its tags describe it.
 
-Searching uses the public MusicBrainz server, which answers one request a second, so results can take a few seconds.
+Fix match searches the configured MusicBrainz server. On the public service requests are spaced 1.1 seconds apart, so results can take a few seconds.
 
 ## Edit album tags
 
