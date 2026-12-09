@@ -23,6 +23,7 @@ type Phase = Cursor['phase']
 
 const albumLimit = 40
 const itemLimit = 2_000
+const playlistBatchSize = 25
 const phases: Phase[] = ['albums', 'playlists', 'mixes', 'likes']
 
 function decodeCursor(cursor: string): Cursor {
@@ -57,12 +58,61 @@ async function albumIds(userId: string, position: string | null, limit: number) 
     order by a.id limit ${limit}`)
 }
 
-function playlistIds(userId: string, position: string | null, limit: number) {
+function playlistCandidates(userId: string, position: string | null) {
+  return sql`from playlists p where ${playlistVisibleTo(userId)} ${position ? sql`and p.id > ${position}` : sql``}`
+}
+
+function playlistIds(userId: string, position: string | null, limit: number, remainingItems: number) {
   return db.execute<{ id: string; itemCount: number }>(sql`
-    select p.id, (select count(*)::int from playlist_items i where i.playlist_id = p.id) as "itemCount"
-    from playlists p where ${playlistVisibleTo(userId)}
-      and (${position}::uuid is null or p.id > ${position})
+    select p.id, (select count(*)::int from (
+      select 1 from playlist_items i where i.playlist_id = p.id limit ${remainingItems + 1}
+    ) items) as "itemCount"
+    ${playlistCandidates(userId, position)}
     order by p.id limit ${limit}`)
+}
+
+async function snapshotPlaylists(userId: string, position: string | null, page: SyncSnapshotPage): Promise<string | null> {
+  let last = position
+  let items = 0
+  let scanned = 0
+  const next = () => encodeCursor({ seq: page.seq, phase: 'playlists', position: last })
+  // Empty playlists also take space. Cap their number separately from the item budget.
+  while (scanned < itemLimit && items < itemLimit) {
+    const limit = Math.min(playlistBatchSize, itemLimit - scanned)
+    const candidates = await playlistIds(userId, last, limit, itemLimit - items)
+    let index = 0
+    while (index < candidates.length && items < itemLimit) {
+      const batch: string[] = []
+      let projected = items
+      while (index < candidates.length && projected < itemLimit) {
+        const candidate = candidates[index]!
+        // Always leave room for the first playlist, even if it exceeds the item budget.
+        if ((page.playlists.length > 0 || batch.length > 0) && projected + candidate.itemCount > itemLimit) break
+        batch.push(candidate.id)
+        projected += candidate.itemCount
+        index++
+      }
+      if (!batch.length) return next()
+      const hydrated = await syncPlaylists(userId, batch)
+      for (const id of batch) {
+        const row = hydrated.get(id)
+        if (row) {
+          // Item rows may have changed since the lookahead.
+          if (page.playlists.length > 0 && items + row.playlist.items.length > itemLimit) return next()
+          page.playlists.push(row.playlist)
+          page.tracks.push(...row.tracks)
+          items += row.playlist.items.length
+        }
+        last = id
+        if (items >= itemLimit) break
+      }
+    }
+    if (candidates.length && last !== candidates.at(-1)!.id) return next()
+    if (candidates.length < limit) return null
+    scanned += candidates.length
+  }
+  const [more] = await db.execute(sql`select p.id ${playlistCandidates(userId, last)} limit 1`)
+  return more ? next() : null
 }
 
 function savedMixIds(userId: string, position: string | null, limit: number) {
@@ -122,46 +172,7 @@ export async function snapshot(userId: string, cursor: string | undefined): Prom
     Object.assign(page, await syncAlbums(userId, ids))
     if (rows.length > albumLimit) page.nextCursor = encodeCursor({ seq, phase, position: ids.at(-1)! })
   } else if (phase === 'playlists') {
-    // Empty playlists also take space in the response.
-    const rows = await playlistIds(userId, position, itemLimit + 1)
-    const candidates = rows.slice(0, itemLimit)
-    let last = position
-    let items = 0
-    let cursorIndex = 0
-    while (cursorIndex < candidates.length && items < itemLimit) {
-      const batch: string[] = []
-      let projected = items
-      while (cursorIndex < candidates.length && batch.length < 50) {
-        const candidate = candidates[cursorIndex]!
-        if ((page.playlists.length + batch.length) > 0 && projected + candidate.itemCount > itemLimit) break
-        batch.push(candidate.id)
-        projected += candidate.itemCount
-        cursorIndex++
-        if (projected >= itemLimit) break
-      }
-      if (batch.length === 0) break
-      const hydrated = await syncPlaylists(userId, batch)
-      let stopped = false
-      for (const id of batch) {
-        const row = hydrated.get(id)
-        if (row) {
-          if (page.playlists.length > 0 && items + row.playlist.items.length > itemLimit) {
-            stopped = true
-            break
-          }
-          page.playlists.push(row.playlist)
-          page.tracks.push(...row.tracks)
-          items += row.playlist.items.length
-        }
-        last = id
-        if (items >= itemLimit) {
-          stopped = true
-          break
-        }
-      }
-      if (stopped) break
-    }
-    if (rows.length > 0 && last !== rows.at(-1)!.id) page.nextCursor = encodeCursor({ seq, phase, position: last })
+    page.nextCursor = await snapshotPlaylists(userId, position, page)
   } else if (phase === 'mixes') {
     const rows = await savedMixIds(userId, position, albumLimit + 1)
     const ids = rows.slice(0, albumLimit).map(({ id }) => id)

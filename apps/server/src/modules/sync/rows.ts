@@ -119,6 +119,7 @@ export async function libraryMembers(userId: string, entity: 'album' | 'artist',
 
 /** `POST /sync/rows`: the rows the Library's order lists that a client lacks, with their track rows. */
 export async function syncRows(userId: string, request: SyncRowsRequest): Promise<SyncRows> {
+  const playlistIds = request.playlists.map((id) => id.toLowerCase())
   const [albumIds, artistIds] = await Promise.all([
     libraryMembers(userId, 'album', request.albums),
     libraryMembers(userId, 'artist', request.artists),
@@ -127,11 +128,11 @@ export async function syncRows(userId: string, request: SyncRowsRequest): Promis
     syncAlbums(userId, [...albumIds]),
     syncArtists(userId, [...artistIds]),
     syncMixes(userId, request.mixes),
-    syncPlaylists(userId, request.playlists),
+    syncPlaylists(userId, playlistIds),
   ])
   const playlists: SyncPlaylist[] = []
   const tracks = [...albums.tracks, ...mixRows.tracks]
-  for (const id of request.playlists) {
+  for (const id of playlistIds) {
     const row = playlistRows.get(id)
     if (!row) continue
     playlists.push(row.playlist)
