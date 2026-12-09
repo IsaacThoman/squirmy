@@ -452,7 +452,9 @@ final class NowPlayingCell: UICollectionViewCell {
    * screen, as making a host while the queue opens costs frames; the glass then fades in.
    */
   private var glassCircles: [UIView] = []
-  private lazy var glassWaiter = SettledWaiter(view: self) { [weak self] in self?.makeGlass() }
+  private lazy var glassWaiter = SettledWaiter(view: self) { [weak self] in
+    if #available(iOS 26.0, *) { self?.makeGlass() }
+  }
 
   var artworkHidden = false {
     didSet { artwork.imageHidden = artworkHidden }

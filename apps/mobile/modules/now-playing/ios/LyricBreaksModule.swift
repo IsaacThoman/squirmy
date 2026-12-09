@@ -61,7 +61,8 @@ enum LyricBreaks {
   static func candidates(_ text: String) -> [Int] {
     let string = text as NSString
     let range = CFRange(location: 0, length: string.length)
-    let locale = CFLocaleCreate(nil, CFStringTokenizerCopyBestStringLanguage(text as CFString, range) ?? "ja" as CFString)
+    let language = CFStringTokenizerCopyBestStringLanguage(text as CFString, range) ?? ("ja" as CFString)
+    let locale = CFLocaleCreate(nil, CFLocaleIdentifier(rawValue: language))
     let tokenizer = CFStringTokenizerCreate(nil, text as CFString, range, kCFStringTokenizerUnitWordBoundary, locale)
     var breaks: [Int] = []
     while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
