@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,7 +90,7 @@ func Create(ctx context.Context, opts Options) (Entry, Metadata, error) {
 		return Entry{}, Metadata{}, err
 	}
 
-	st, err := os.Stat(destPath)
+	st, err := os.Lstat(destPath)
 	if err != nil {
 		return Entry{}, meta, err
 	}
@@ -443,11 +444,11 @@ func List(backupsDir string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, de := range entries {
-		if de.IsDir() || !strings.HasSuffix(de.Name(), ".tar.gz") {
+		if !de.Type().IsRegular() || !validArchiveName(de.Name()) {
 			continue
 		}
 		info, err := de.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		out = append(out, Entry{
@@ -463,16 +464,130 @@ func List(backupsDir string) ([]Entry, error) {
 	return out, nil
 }
 
+// ErrInvalidArchiveName indicates a name that cannot identify a saved backup.
+var ErrInvalidArchiveName = errors.New("invalid backup filename")
+
+func validArchiveName(name string) bool {
+	return filepath.IsLocal(name) && !strings.ContainsAny(name, `/\:`) &&
+		!strings.Contains(name, "..") && strings.HasSuffix(name, ".tar.gz")
+}
+
+// openArchiveRoot verifies that name is a regular archive directly inside backupsDir.
+// Keeping the directory open prevents a rename from redirecting later operations.
+func openArchiveRoot(backupsDir, name string) (*os.Root, os.FileInfo, error) {
+	if !validArchiveName(name) {
+		return nil, nil, ErrInvalidArchiveName
+	}
+	root, err := os.OpenRoot(backupsDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := root.Lstat(name)
+	if err == nil && info.Mode().IsRegular() {
+		return root, info, nil
+	}
+	_ = root.Close()
+	if err == nil {
+		err = os.ErrNotExist
+	}
+	return nil, nil, err
+}
+
+// Open opens a saved archive for download. Symlinks are never accepted as archives.
+func Open(backupsDir, name string) (*os.File, error) {
+	root, info, err := openArchiveRoot(backupsDir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	current, err := root.Lstat(name)
+	opened, statErr := f.Stat()
+	if err != nil || statErr != nil || !current.Mode().IsRegular() ||
+		!os.SameFile(current, info) || !os.SameFile(opened, info) {
+		_ = f.Close()
+		return nil, os.ErrNotExist
+	}
+	return f, nil
+}
+
+// Delete removes a saved regular archive. Remove unlinks the directory entry itself
+// even if it is replaced with a symlink after the check.
+func Delete(backupsDir, name string) error {
+	root, _, err := openArchiveRoot(backupsDir, name)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.Remove(name)
+}
+
+type pgToolConnection struct {
+	uri         string
+	passwordEnv []string
+}
+
+func parsePGToolConnection(databaseURL string) (pgToolConnection, error) {
+	u, err := url.Parse(databaseURL)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Opaque != "" {
+		return pgToolConnection{}, errors.New("invalid PostgreSQL connection URI")
+	}
+	password, hasPassword := u.User.Password()
+	if hasPassword {
+		u.User = url.User(u.User.Username())
+	}
+
+	// libpq lets query parameters override URI credentials. Preserve the other
+	// parameters verbatim and percent-decode the password as libpq does.
+	params := strings.Split(u.RawQuery, "&")
+	kept := params[:0]
+	for _, param := range params {
+		key, value, _ := strings.Cut(param, "=")
+		key, err = url.PathUnescape(key)
+		if err != nil {
+			return pgToolConnection{}, errors.New("invalid PostgreSQL connection options")
+		}
+		if key != "password" {
+			kept = append(kept, param)
+			continue
+		}
+		password, err = url.PathUnescape(value)
+		if err != nil {
+			return pgToolConnection{}, errors.New("invalid PostgreSQL password encoding")
+		}
+		hasPassword = true
+	}
+	u.RawQuery = strings.Join(kept, "&")
+	conn := pgToolConnection{uri: u.String()}
+	if hasPassword {
+		conn.passwordEnv = []string{"PGPASSWORD=" + password}
+	}
+	return conn, nil
+}
+
+func (c pgToolConnection) command(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, append(args, "--dbname="+c.uri)...)
+	cmd.Env = append(pgToolEnv(path), c.passwordEnv...)
+	proc.ConfigureHidden(cmd)
+	return cmd
+}
+
 func runPGDump(ctx context.Context, pgDumpPath, databaseURL, outPath string) error {
-	cmd := exec.CommandContext(ctx, pgDumpPath,
+	conn, err := parsePGToolConnection(databaseURL)
+	if err != nil {
+		return err
+	}
+	cmd := conn.command(ctx, pgDumpPath,
 		"--format=custom",
 		"--no-owner",
 		"--no-privileges",
 		"--file="+outPath,
-		databaseURL,
+		"--no-password",
 	)
-	cmd.Env = pgToolEnv(pgDumpPath)
-	proc.ConfigureHidden(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("pg_dump failed: %w: %s", err, strings.TrimSpace(string(out)))
@@ -492,12 +607,13 @@ func runPGRestore(ctx context.Context, pgRestorePath, databaseURL, dumpPath stri
 	if psqlPath == "" {
 		return errors.New("psql binary not found next to pg_restore")
 	}
-	env := pgToolEnv(pgRestorePath)
+	conn, err := parsePGToolConnection(databaseURL)
+	if err != nil {
+		return err
+	}
 
-	list := exec.CommandContext(ctx, psqlPath, "-X", "-q", "-tA", "-d", databaseURL, "-c",
+	list := conn.command(ctx, psqlPath, "-X", "-q", "-tA", "--no-password", "-c",
 		`SELECT quote_ident(nspname) FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'`)
-	list.Env = env
-	proc.ConfigureHidden(list)
 	out, err := list.Output()
 	if err != nil {
 		return fmt.Errorf("list schemas before restore: %w: %s", err, stderrOf(err))
@@ -511,7 +627,7 @@ func runPGRestore(ctx context.Context, pgRestorePath, databaseURL, dumpPath stri
 	header.WriteString("CREATE SCHEMA public;\n")
 
 	dump := exec.CommandContext(ctx, pgRestorePath, "--no-owner", "--no-privileges", "--file=-", dumpPath)
-	dump.Env = env
+	dump.Env = pgToolEnv(pgRestorePath)
 	proc.ConfigureHidden(dump)
 	var dumpErr strings.Builder
 	dump.Stderr = &dumpErr
@@ -520,9 +636,7 @@ func runPGRestore(ctx context.Context, pgRestorePath, databaseURL, dumpPath stri
 		return err
 	}
 
-	apply := exec.CommandContext(ctx, psqlPath, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", databaseURL)
-	apply.Env = env
-	proc.ConfigureHidden(apply)
+	apply := conn.command(ctx, psqlPath, "-X", "-q", "--no-password", "-v", "ON_ERROR_STOP=1")
 	var dumpWaitErr error
 	dumpDone := false
 	waitDump := func() error {

@@ -18,6 +18,14 @@ func Start(cmd *exec.Cmd) (*Process, error) {
 	return startManaged(cmd)
 }
 
+// Done is closed when the process exits. A nil process has no exit notification.
+func (p *Process) Done() <-chan struct{} {
+	if p == nil {
+		return nil
+	}
+	return p.doneCh
+}
+
 // TerminateGracefully attempts a polite termination signal and falls back to a
 // forceful kill after timeout if the process has not exited.
 func (p *Process) TerminateGracefully(timeout time.Duration) error {

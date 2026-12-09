@@ -664,6 +664,78 @@ func TestReconnectReplacesStaleSession(t *testing.T) {
 	}
 }
 
+func TestBanDuringAuthenticatedTunnelHandshake(t *testing.T) {
+	var pauseNext atomic.Bool
+	paused, resume := make(chan struct{}), make(chan struct{})
+	unpause := sync.OnceFunc(func() { close(resume) })
+	_, ts := startTestRelay(t, server.Config{
+		RegistrationMode: server.RegistrationModeOpen,
+		AdminToken:       "admin-secret",
+		Now: func() time.Time {
+			if pauseNext.CompareAndSwap(true, false) {
+				close(paused)
+				<-resume
+			}
+			return time.Now()
+		},
+	})
+	defer unpause()
+
+	const slug = "ban-during-handshake"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	id := newTestIdentity(t, "ban-race")
+	if _, err := relay.Register(ctx, ts.URL, id, relay.RegisterRequest{Slug: slug}); err != nil {
+		t.Fatal(err)
+	}
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/tunnel?slug=" + slug
+	ws, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	var challenge relay.TunnelChallenge
+	if err := wsjson.Read(ctx, ws, &challenge); err != nil {
+		t.Fatal(err)
+	}
+	sig, err := id.SignAuth(slug, challenge.Nonce, challenge.Timestamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The next clock read is after signature verification and before the
+	// handler publishes the session. Keep it there until the ban completes.
+	pauseNext.Store(true)
+	if err := wsjson.Write(ctx, ws, relay.TunnelAuthResponse{PublicKey: id.PublicKeyBase64(), Signature: sig}); err != nil {
+		t.Fatal(err)
+	}
+	var result relay.TunnelAuthResult
+	if err := wsjson.Read(ctx, ws, &result); err != nil || !result.OK {
+		t.Fatalf("authentication result = %+v, err = %v", result, err)
+	}
+	select {
+	case <-paused:
+	case <-ctx.Done():
+		t.Fatal("handshake did not reach publication")
+	}
+
+	headers := map[string]string{"Authorization": "Bearer admin-secret"}
+	ban := doHostRequest(t, ts.URL, "relay.test", http.MethodPost, "/v1/admin/tunnels/"+slug+"/ban", nil, headers)
+	_ = ban.Body.Close()
+	if ban.StatusCode != http.StatusOK {
+		t.Fatalf("ban returned %d, want 200", ban.StatusCode)
+	}
+	unpause()
+	if _, _, err := ws.Read(ctx); !errors.Is(err, io.EOF) && websocket.CloseStatus(err) == -1 {
+		t.Fatalf("tunnel stayed open after ban: %v", err)
+	}
+
+	proxy := doHostRequest(t, ts.URL, slug+".relay.test", http.MethodGet, "/", nil, nil)
+	_ = proxy.Body.Close()
+	if proxy.StatusCode != http.StatusForbidden {
+		t.Fatalf("proxy returned %d for a banned slug, want 403", proxy.StatusCode)
+	}
+}
+
 func TestOfflineResponsesAndAdminBanDelete(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("online"))

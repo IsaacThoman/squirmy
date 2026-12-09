@@ -119,7 +119,9 @@ Actions that open native OS dialogs or file-manager windows on the host computer
 
 ## Boot & crash recovery page
 
-`squirmy-tray` serves a minimal loopback-only Boot & Recovery page (`127.0.0.1:<port>`). In normal use you only see it briefly while PostgreSQL and the Node server start up — it streams live state over Server-Sent Events and redirects automatically to Squirmy as soon as `/ready` succeeds (with an **Open Squirmy now** button as a fallback).
+`squirmy-tray` serves a minimal loopback-only Boot & Recovery page (`127.0.0.1:<port>`). It streams live state over Server-Sent Events and redirects after `/ready` confirms database access and `/health` identifies the server as Squirmy. **Open Squirmy now** is available as a fallback.
+
+If the running server or embedded PostgreSQL exits unexpectedly, the tray stops the server and relay as needed and retries after 1, 2, 4, 8 and 16 seconds. A minute of uptime clears the crash count. After repeated crashes, use **Start / Retry** to start again.
 
 If PostgreSQL or Node is stopped or fails to boot, the page stays open in recovery mode and shows:
 
@@ -165,7 +167,9 @@ Squirmy never deletes or reinitializes `pgdata/`. If the folder holds files but 
 In Squirmy, open **Admin → Backups**:
 
 - **Create backup** saves `squirmy-backup-<timestamp>.tar.gz` into the `backups/` folder and lists it for download. A second backup within the same second gets a `-2` suffix.
-- Download any existing backup as a `.tar.gz` archive directly from the list.
+- Download saved `.tar.gz` archives from the list. Only regular files in `backups/` are listed or available for download.
+
+The authenticated local tray API also accepts `DELETE /api/backups/<name>` to remove a saved archive. Symbolic links are refused.
 
 Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 
@@ -197,7 +201,7 @@ Before installing anything, `squirmy-tray` verifies:
 1. The Ed25519 signature over the exact manifest payload bytes using the public key embedded in the binary at build time.
 2. The SHA-256 checksum of the downloaded runtime archive (`.tar.gz` on macOS/Linux, `.zip` on Windows).
 
-Verified updates extract into `<data-dir>/runtime/<version>/`, update `<data-dir>/runtime/active-version`, and restart the server against the new runtime. If the updated server fails to answer `200 OK` on `/ready` within 45 seconds, `squirmy-tray` automatically restores `active-version` to the previous working version and restarts it.
+Verified updates extract into `<data-dir>/runtime/<version>/`, update `<data-dir>/runtime/active-version`, and restart the server against the new runtime. If the updated server fails its `/ready` and `/health` checks, `squirmy-tray` automatically restores `active-version` to the previous working version and restarts it.
 
 ## Logs and diagnostics
 

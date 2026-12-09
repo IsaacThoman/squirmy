@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/proc"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/runtime"
 )
 
@@ -32,8 +35,10 @@ func TestHelperMockServer(t *testing.T) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
+	})
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok","service":"squirmy"}`))
 	})
 	mux.HandleFunc("/api/v1/setup/status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -71,18 +76,21 @@ func freePort(t *testing.T) int {
 	return port
 }
 
-func TestSupervisorLifecycleAndGracefulShutdown(t *testing.T) {
-	tmp := t.TempDir()
-	paths, err := config.ResolvePaths(tmp, "")
+func newMockSupervisor(t *testing.T, embedded bool) *Supervisor {
+	t.Helper()
+	paths, err := config.ResolvePaths(t.TempDir(), "")
 	if err != nil {
 		t.Fatalf("ResolvePaths: %v", err)
 	}
 
-	port := freePort(t)
 	cfg := config.DefaultConfig()
 	cfg.Onboarded = true
-	cfg.ServerPort = port
-	cfg.DatabaseURL = "postgres://user:secretpass@127.0.0.1:5432/squirmy" // skips embedded PG in unit test
+	cfg.ServerPort = freePort(t)
+	if embedded {
+		cfg.PGPort = freePort(t)
+	} else {
+		cfg.DatabaseURL = "postgres://user:secretpass@127.0.0.1:5432/squirmy"
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -103,6 +111,7 @@ func TestSupervisorLifecycleAndGracefulShutdown(t *testing.T) {
 				"SQUIRMY_MOCK_SERVER_HELPER=1",
 				"SQUIRMY_SUPERVISED=1",
 				"PORT="+strconv.Itoa(c.ServerPort),
+				"GORACE=atexit_sleep_ms=0",
 			)
 			return cmd, nil
 		},
@@ -110,8 +119,12 @@ func TestSupervisorLifecycleAndGracefulShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("supervisor.New: %v", err)
 	}
-	defer sup.Close(context.Background())
+	t.Cleanup(func() { sup.Close(context.Background()) })
+	return sup
+}
 
+func TestSupervisorLifecycleAndGracefulShutdown(t *testing.T) {
+	sup := newMockSupervisor(t, false)
 	sub := sup.Subscribe()
 	defer sup.Unsubscribe(sub)
 
@@ -157,6 +170,139 @@ func TestSupervisorLifecycleAndGracefulShutdown(t *testing.T) {
 	}
 	if !foundShutdown {
 		t.Fatalf("expected graceful stdin shutdown log entry, got %+v", sup.Logs().List("server", 50))
+	}
+}
+
+func waitForState(t *testing.T, sub <-chan Snapshot, state State) Snapshot {
+	t.Helper()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case snap := <-sub:
+			if snap.State == state {
+				return snap
+			}
+		case <-timer.C:
+			t.Fatalf("supervisor never reached state %q", state)
+		}
+	}
+}
+
+func serverProcess(sup *Supervisor) *proc.Process {
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
+	return sup.serverProc
+}
+
+func TestCrashBackoffSurvivesAutomaticRestart(t *testing.T) {
+	sup := newMockSupervisor(t, false)
+	sub := sup.Subscribe()
+	defer sup.Unsubscribe(sub)
+	if err := sup.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, sub, StateRunning)
+
+	for i, backoff := range []string{"1s", "2s", "1s"} {
+		if err := serverProcess(sup).Kill(); err != nil {
+			t.Fatal(err)
+		}
+		crashed := waitForState(t, sub, StateStartingServer)
+		if !strings.Contains(crashed.LastError, "restarting in "+backoff) {
+			t.Fatalf("expected %s backoff, got %q", backoff, crashed.LastError)
+		}
+		if i < 2 {
+			waitForState(t, sub, StateRunning)
+		}
+		if i == 1 {
+			sup.mu.Lock()
+			healthySince := time.Now().Add(-time.Minute)
+			sup.startedAt = &healthySince
+			sup.mu.Unlock()
+		}
+	}
+}
+
+func TestStartRejectsAnOccupiedServerPort(t *testing.T) {
+	sup := newMockSupervisor(t, false)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	sup.cfg.ServerPort = listener.Addr().(*net.TCPAddr).Port
+	if err := sup.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "server cannot listen") {
+		t.Fatalf("Start with an occupied port returned %v", err)
+	}
+}
+
+func TestSupervisorRecoversWhenEmbeddedPostgresExits(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("fixture PostgreSQL tools are shell scripts")
+	}
+	dir := t.TempDir()
+	for name, script := range map[string]string{
+		"initdb":     "echo 17 > \"$2/PG_VERSION\"",
+		"pg_isready": "exit 0",
+		"pg_ctl":     "exit 0",
+		"postgres":   "exec sleep 120",
+		"psql":       "echo 1",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("SQUIRMY_PG_BIN_DIR", dir)
+	sup := newMockSupervisor(t, true)
+	sub := sup.Subscribe()
+	defer sup.Unsubscribe(sub)
+	if err := sup.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, sub, StateRunning)
+	oldPG, oldServer := sup.pg.Process(), serverProcess(sup)
+	if err := oldPG.Kill(); err != nil {
+		t.Fatal(err)
+	}
+
+	crashed := waitForState(t, sub, StateStartingServer)
+	if crashed.PostgresRunning || crashed.StartedAt != nil || !strings.Contains(crashed.LastError, "embedded PostgreSQL exited unexpectedly") {
+		t.Fatalf("unexpected state after Postgres exit: %+v", crashed)
+	}
+	running := waitForState(t, sub, StateRunning)
+	if !running.PostgresRunning || sup.pg.Process() == oldPG || serverProcess(sup) == oldServer {
+		t.Fatalf("expected replacement Postgres and server processes, got %+v", running)
+	}
+	select {
+	case <-oldServer.Done():
+	default:
+		t.Fatal("previous server is still running")
+	}
+}
+
+func TestWaitServerReadyChecksSquirmyIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, ready, health string
+		wantReady           bool
+	}{
+		{"generic 200", "OK", "OK", false},
+		{"other service", `{"status":"ready"}`, `{"status":"ok","service":"other"}`, false},
+		{"Squirmy still starting", `{"status":"unavailable"}`, `{"status":"ok","service":"squirmy"}`, false},
+		{"Squirmy ready", `{"status":"ready"}`, `{"status":"ok","service":"squirmy"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.ready)) })
+			mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.health)) })
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			sup := &Supervisor{httpClient: server.Client(), readyTimeout: 250 * time.Millisecond}
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			if err := sup.waitServerReady(t.Context(), port, nil, nil); (err == nil) != tc.wantReady {
+				t.Fatalf("waitServerReady error = %v, want ready = %t", err, tc.wantReady)
+			}
+		})
 	}
 }
 

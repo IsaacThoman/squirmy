@@ -285,6 +285,11 @@ function isSharedLibName(name) {
   )
 }
 
+function isPostgresJitFile(name) {
+  // The tray sets jit = off, and the bundle excludes PostgreSQL's LLVM bitcode.
+  return /^(?:libLLVM|llvmjit)/i.test(name)
+}
+
 function copyDirectoryFiltered(srcDir, destDir, filterFn, dereference = false) {
   if (!existsSync(srcDir)) return
   mkdirSync(destDir, { recursive: true })
@@ -306,7 +311,7 @@ function copyDirectoryFiltered(srcDir, destDir, filterFn, dereference = false) {
   }
 }
 
-function copyPostgresTree(srcRoot, outPgDir, targetInfo, options = {}) {
+export function copyPostgresTree(srcRoot, outPgDir, targetInfo, options = {}) {
   const srcBin = options.binDir ?? path.join(srcRoot, 'bin')
   const srcLib = options.libDir ?? path.join(srcRoot, 'lib')
   const srcShare = options.shareDir ?? path.join(srcRoot, 'share')
@@ -325,7 +330,7 @@ function copyPostgresTree(srcRoot, outPgDir, targetInfo, options = {}) {
     const src = path.join(srcBin, entry.name)
     if (expectedBins.has(entry.name)) {
       copyExecutable(src, path.join(dstBin, entry.name), targetInfo.windows)
-    } else if (isSharedLibName(entry.name)) {
+    } else if (!isPostgresJitFile(entry.name) && isSharedLibName(entry.name)) {
       const target = dereference ? realpathSync(src) : src
       cpSync(target, path.join(dstBin, entry.name), { verbatimSymlinks: !dereference, force: true })
     }
@@ -342,6 +347,7 @@ function copyPostgresTree(srcRoot, outPgDir, targetInfo, options = {}) {
     srcLib,
     dstLib,
     (_src, entry) => {
+      if (isPostgresJitFile(entry.name)) return false
       if (entry.isDirectory()) return !skipLibDirs.has(entry.name)
       if (entry.name.endsWith('.a') || entry.name.endsWith('.lib')) return false
       return isSharedLibName(entry.name)
@@ -826,7 +832,9 @@ async function main() {
   console.log(`Done. Runtime written to ${outDir}`)
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err))
-  process.exitCode = 1
-})
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exitCode = 1
+  })
+}
