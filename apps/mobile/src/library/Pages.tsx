@@ -482,6 +482,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     actions.playTracks(tracks, { start, shuffle, context: { type: 'playlist', id: data.id, title: data.name } });
   };
   const itemIds = useMemo(() => items?.map(item => item.itemId) ?? [], [items]);
+  // The order now, for the bar's buttons: a SwiftUI button can keep the handler it was first given.
+  const currentIds = useRef(itemIds);
+  currentIds.current = itemIds;
   // With fewer than two songs left there is nothing to reorder, and no button to finish with.
   const reorderable = editsItems && tracks.length > 1;
   useEffect(() => {
@@ -550,13 +553,13 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       reorderable && { icon: editing ? 'checkmark' : 'arrow.up.arrow.down', role: 'reorder',
         label: editing ? 'Finish reordering' : 'Reorder songs', selected: editing, onPress: () => {
           tapFeedback();
-          reorderStart.current = editing ? null : itemIds;
+          reorderStart.current = editing ? null : currentIds.current;
           setEditing(!editing);
         },
         // iOS: ✕ leaves reordering with the order it started with, each drag undone in turn.
         cancel: { label: 'Cancel reordering', onPress: () => {
           tapFeedback();
-          const moves = reorderStart.current ? restoreMoves(reorderStart.current, itemIds) : [];
+          const moves = reorderStart.current ? restoreMoves(reorderStart.current, currentIds.current) : [];
           reorderStart.current = null;
           setEditing(false);
           void moves.reduce((done, move) => done.then(() => edits.moveInTurn(id, move.itemId, move.toIndex, move.anchor)), Promise.resolve());

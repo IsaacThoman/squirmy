@@ -681,10 +681,12 @@ final class SongRowCell: UICollectionViewListCell {
                           width: size.width, height: size.height)
     }
     leading.spinnerView?.center = centre
-    titleLabel.frame = layout.title
+    // A little taller than the lines, about the same middle: UILabel wants a touch more than two
+    // rounded line heights for a second line, and without it truncates on the first instead.
+    titleLabel.frame = layout.title.insetBy(dx: 0, dy: -2)
     badge?.frame = layout.badge ?? .zero
     markView?.frame = layout.mark ?? .zero
-    detailLabel.frame = layout.detail ?? .zero
+    detailLabel.frame = (layout.detail ?? .zero).insetBy(dx: 0, dy: layout.detail == nil ? 0 : -2)
     if let frame = layout.continueButton { continueButton?.frame = frame }
     heartButton.frame = layout.heart
     menuButton.frame = layout.menu

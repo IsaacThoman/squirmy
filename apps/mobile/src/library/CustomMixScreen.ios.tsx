@@ -7,7 +7,7 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { MIX_SOURCE_KINDS, sourcePercentages, type MixTemplateId } from '@squirmy/client-core';
 import { CUSTOM_MIX_NAME_MAX_LENGTH, type MixDetail, type MixSource } from '@squirmy/contracts';
-import { useNavigation, usePreventRemove } from 'expo-router/react-navigation';
+import { usePreventRemove } from 'expo-router/react-navigation';
 import { useRef, useState, type ComponentProps } from 'react';
 import { showAlert } from '../dialog';
 import { useGenres } from '../data/queries';
@@ -39,29 +39,24 @@ const titled = <T extends string | number>(options: readonly Choice<T>[]): Choic
 export function CustomMixForm({ mix, template, onClose, onSaved }: {
   mix?: MixDetail; template?: MixTemplateId; onClose: () => void; onSaved: (mix: MixDetail, created: boolean) => void;
 }) {
-  const navigation = useNavigation();
   const fromStart = !mix && !template;
   // Each pick starts the editor's fields over with its name.
   const [round, setRound] = useState(0);
   const [picked, setPicked] = useState(!fromStart);
-  // Once saved, the sheet closes without asking.
-  const saved = useRef(false);
+  // Once saved, the sheet closes without asking (`allowClose`, set below).
+  const allowClose = useRef<() => void>(() => undefined);
   const editor = useCustomMixEditor({
     mix, template, preview: picked, titleNames: true,
     onSaved: (made, created) => {
-      saved.current = true;
+      allowClose.current();
       onSaved(made, created);
     },
   });
   // A swipe down or ✕ with changes made asks first, as Apple's editors do: Discard Changes or keep
   // editing. The system holds the sheet up while it asks (react-native-screens' preventNativeDismiss).
-  usePreventRemove(editor.changed, ({ data }) => {
-    if (saved.current) {
-      navigation.dispatch(data.action);
-      return;
-    }
+  allowClose.current = usePreventRemove(editor.changed, ({ repeat }) => {
     showAlert('Discard Changes?', undefined, [
-      { text: 'Discard Changes', style: 'destructive', onPress: () => navigation.dispatch(data.action) },
+      { text: 'Discard Changes', style: 'destructive', onPress: repeat },
       { text: 'Keep Editing', style: 'cancel' },
     ], { sheet: true });
   });
