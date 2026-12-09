@@ -13,6 +13,7 @@ import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/ar
 import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
+import { useHideTabBarWhile } from '../tabBarHidden';
 import { useShareChoices, useShareItem, type ShareLinkTarget } from './shareLink';
 import { useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
@@ -479,6 +480,8 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   useEffect(() => {
     if (editing && !reorderable) setEditing(false);
   }, [editing, reorderable]);
+  // iPhone: the tab bar and mini-player step aside while reordering, so neither covers a drag handle.
+  useHideTabBarWhile(editing);
   const names = useMemo(() => (data ? addedByNames(data) : undefined), [data]);
   const songListProps: SongListProps = {
     tracks,
