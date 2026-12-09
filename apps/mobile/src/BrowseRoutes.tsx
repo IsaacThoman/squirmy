@@ -4,6 +4,7 @@ import { useNavigation, useNavigationState, useRoute } from 'expo-router/react-n
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
@@ -15,7 +16,7 @@ import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
-import { useSidebarInset, useTabChrome } from './tabChrome';
+import { useSidebarInset, usesNativeTabs, useTabChrome } from './tabChrome';
 import { ContentWidth } from './library/contentWidth';
 import { useColors } from './theme';
 
@@ -68,7 +69,27 @@ export function BrowseStack() {
     },
   }), [colors.background, colors.text, front, mounted, searchRoot, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
-  return <TabContext value={tab}><SidebarClearance><Stack screenOptions={screenOptions} /></SidebarClearance></TabContext>;
+  const stack = <TabContext value={tab}><SidebarClearance><Stack screenOptions={screenOptions} /></SidebarClearance></TabContext>;
+  return usesNativeTabs() ? <SteadyTabInsets>{stack}</SteadyTabInsets> : stack;
+}
+
+/**
+ * The tab's safe area without the tab bar minimizing: its bottom inset shrinks as the bar
+ * minimizes and grows back as it expands, and each change re-rendered every screen in the tab's
+ * stack (the native stack reads the insets) twice in a scroll. Pages make room for the bar
+ * themselves (`useTabChrome`, from the window's insets), so the stack keeps the largest bottom
+ * inset seen at this window size: the expanded bar's, as with a bar that never minimizes.
+ */
+function SteadyTabInsets({ children }: PropsWithChildren) {
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const [held, setHeld] = useState({ width, height, insets });
+  const sameWindow = held.width === width && held.height === height;
+  const bottom = sameWindow ? Math.max(insets.bottom, held.insets.bottom) : insets.bottom;
+  const steady = held.insets.top === insets.top && held.insets.left === insets.left && held.insets.right === insets.right
+    && held.insets.bottom === bottom;
+  if (!sameWindow || !steady) setHeld({ width, height, insets: { ...insets, bottom } });
+  return <SafeAreaInsetsContext value={held.insets}>{children}</SafeAreaInsetsContext>;
 }
 
 /**
