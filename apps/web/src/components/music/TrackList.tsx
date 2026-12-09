@@ -212,13 +212,14 @@ function useWholeLinks(track: TrackSummary, showArtists: boolean, showAlbum: boo
       observer.observe(album)
     }
     return () => {
-      if (credit) {
-        observer.unobserve(credit)
-        observedLinkBoxes.delete(credit)
-      }
-      if (album) {
-        observer.unobserve(album)
-        observedLinkBoxes.delete(album)
+      for (const line of [credit, album]) {
+        if (!line) continue
+        observer.unobserve(line)
+        // React can reuse a cut link after its text changes. Its new observer starts uncut.
+        if (observedLinkBoxes.get(line)?.hasCut) {
+          for (const link of line.querySelectorAll('a[tabindex="-1"]')) link.removeAttribute('tabindex')
+        }
+        observedLinkBoxes.delete(line)
       }
     }
   }, [track.artistCredit, track.artists, track.album?.title, showArtists, showAlbum])
