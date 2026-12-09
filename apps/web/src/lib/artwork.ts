@@ -57,3 +57,9 @@ export function rememberLoadedArt(artworkId: string, url: string) {
 export function loadedArtUrl(artworkId: string): string | undefined {
   return loaded.get(artworkId)
 }
+
+/** Whether a rendition of this artwork (matching `src`) was already loaded in this session. */
+export function isArtUrlLoaded(artworkId: string, src: string): boolean {
+  const existing = loaded.get(artworkId)
+  return Boolean(existing && (existing === src || existing.endsWith(src)))
+}

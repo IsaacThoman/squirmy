@@ -14,6 +14,7 @@ import { isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { dragBadge, draggedTracks, endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { TRACK_ROW_HEIGHT, useDensity } from '@/lib/density'
 import { formatDuration, formatRelative } from '@/lib/format'
+import { useEventCallback } from '@/lib/use-event-callback'
 import { cn } from '@/lib/utils'
 import { useViewer } from '@/player/on-demand-context'
 import { PlayerControlsContext, useCurrentElsewhere, useJamRights, useTrackPlayback } from '@/player/player-context'
@@ -142,43 +143,91 @@ const rule: Record<TrackListVariant, string> = {
 /** The heart and the menu button: a finger's 44 px on touch screens, with no gap between them. */
 const rowAction = 'pointer-coarse:size-11'
 
+type LinkBox = { element: HTMLElement; hasCut: boolean }
+
+let sharedLinkObserver: ResizeObserver | null = null
+let sharedLinkObserverCtor: typeof ResizeObserver | null = null
+const observedLinkBoxes = new WeakMap<Element, LinkBox>()
+
+function getLinkObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === 'undefined') return null
+  if (sharedLinkObserver && sharedLinkObserverCtor === ResizeObserver) return sharedLinkObserver
+  sharedLinkObserverCtor = ResizeObserver
+  sharedLinkObserver = new ResizeObserver(entries => {
+    // Batch all DOM reads across every resized line before writing any attributes.
+    const updates: { link: HTMLAnchorElement; cut: boolean }[] = []
+    for (const { target } of entries) {
+      const box = observedLinkBoxes.get(target)
+      if (!box) continue
+      const element = box.element
+      // Fast path: when a laid-out line does not overflow, every link in it is whole.
+      if (element.clientWidth > 0 && element.scrollWidth <= element.clientWidth + 0.5) {
+        if (box.hasCut) {
+          box.hasCut = false
+          for (const link of element.querySelectorAll('a')) updates.push({ link, cut: false })
+        }
+        continue
+      }
+      const edge = element.getBoundingClientRect().right + 0.5
+      let anyCut = false
+      let cut = false
+      for (const link of element.querySelectorAll('a')) {
+        if (!cut && link.getBoundingClientRect().right > edge) cut = true
+        if (cut) anyCut = true
+        updates.push({ link, cut })
+      }
+      box.hasCut = anyCut
+    }
+    for (const { link, cut } of updates) {
+      if (cut) {
+        if (link.getAttribute('tabindex') !== '-1') link.setAttribute('tabindex', '-1')
+      } else if (link.hasAttribute('tabindex')) {
+        link.removeAttribute('tabindex')
+      }
+    }
+  })
+  return sharedLinkObserver
+}
+
 /**
- * How many of the links in `box`, a line cut short with an ellipsis, are drawn whole: the rest
- * leave the Tab order, stops with nothing to see. It follows the line's width (the row's columns
- * change with the window, the sidebar and the queue) and its words (`text`). The row's menu goes
- * to the album and each artist whatever is cut.
+ * Keeps links cut short by an ellipsis out of the Tab order without forcing a second React
+ * render per row. One shared ResizeObserver watches all mounted lines and skips measurement
+ * whenever a line does not overflow.
  */
 function useWholeLinks(track: TrackSummary, showArtists: boolean, showAlbum: boolean) {
   const creditLine = useRef<HTMLDivElement>(null)
   const albumLine = useRef<HTMLDivElement>(null)
-  const [wholeCredits, setWholeCredits] = useState(Number.POSITIVE_INFINITY)
-  const [albumWhole, setAlbumWhole] = useState(true)
   useLayoutEffect(() => {
     const credit = creditLine.current
     const album = albumLine.current
     if (!credit && !album) return
-    const observer = new ResizeObserver(entries => {
-      for (const { target } of entries) {
-        const edge = target.getBoundingClientRect().right + 0.5
-        let whole = 0
-        for (const link of target.querySelectorAll('a')) {
-          if (link.getBoundingClientRect().right > edge) break
-          whole += 1
-        }
-        if (target === credit) setWholeCredits(whole)
-        else setAlbumWhole(whole > 0)
+    const observer = getLinkObserver()
+    if (!observer) return
+    if (credit) {
+      observedLinkBoxes.set(credit, { element: credit, hasCut: false })
+      observer.observe(credit)
+    }
+    if (album) {
+      observedLinkBoxes.set(album, { element: album, hasCut: false })
+      observer.observe(album)
+    }
+    return () => {
+      if (credit) {
+        observer.unobserve(credit)
+        observedLinkBoxes.delete(credit)
       }
-    })
-    if (credit) observer.observe(credit)
-    if (album) observer.observe(album)
-    return () => observer.disconnect()
+      if (album) {
+        observer.unobserve(album)
+        observedLinkBoxes.delete(album)
+      }
+    }
   }, [track.artistCredit, track.artists, track.album?.title, showArtists, showAlbum])
-  return { creditLine, albumLine, wholeCredits, albumWhole }
+  return { creditLine, albumLine }
 }
 
 /** Where a row dragged within its list would land: before or after the row under the pointer. */
 type DropTarget = { index: number; side: 'before' | 'after' }
-type Reorder = { list: string; count: number; target: DropTarget | null; setTarget: (target: DropTarget | null) => void; onMove: (from: number, to: number) => void }
+type Reorder = { list: string; count: number; targetRef: { current: DropTarget | null }; setTarget: (target: DropTarget | null) => void; onMove: (from: number, to: number) => void }
 
 type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'isCachePinned' | 'onMove' | 'batch'> & {
   track: TrackSummary
@@ -196,11 +245,14 @@ type TrackRowProps = Omit<SharedProps, 'onPlay' | 'isWanted' | 'isCachePinned' |
   /** Owners such as the queue add their own entries to the menu. */
   extraMenu?: MenuEntry[]
   reorder?: Reorder
+  dropSide?: 'before' | 'after'
   style?: CSSProperties
   setSize?: number
   onFocusRow?: (index: number) => void
   onDragRow?: (index: number | undefined) => void
   onMenuRow?: (index: number | undefined) => void
+  /** False inside `TrackList`/`VirtualTrackList`, which share one `@container` wrapper for all rows. */
+  contained?: boolean
 }
 
 type TrackRowMenuHostProps = {
@@ -241,7 +293,7 @@ function TrackRowMenuHost({ menuProps, track, index, selected, picked, unavailab
  * One song. A song that plays looks the same wherever its file is (on the server, or fetched
  * as it plays); one that does not is gray and says "Not available".
  */
-export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow }: TrackRowProps) {
+export function TrackRow({ track, index, selectionKey, number, movementName, addedAt, addedByName, variant = 'album', wanted, cachePinned, onPlay, onAction, playlists, ratings, extraMenu, reorder, dropSide, style, albumCredit, canShare, canDownloadFile, forceUnavailable, context, onContinue, setSize, onFocusRow, onDragRow, onMenuRow, contained = true }: TrackRowProps) {
   const { rowProps, trigger, menuProps, present } = useTrackRowMenu()
   useLayoutEffect(() => {
     if (!present || !onMenuRow) return
@@ -288,7 +340,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     event.dataTransfer.dropEffect = 'move'
     const side = drag.index < index ? 'after' : 'before'
     const target = drag.index === index ? null : { index, side } as const
-    if (target?.index !== reorder.target?.index || target?.side !== reorder.target?.side) reorder.setTarget(target)
+    const currentTarget = reorder.targetRef.current
+    if (target?.index !== currentTarget?.index || target?.side !== currentTarget?.side) reorder.setTarget(target)
   }
   const onDrop = (event: DragEvent) => {
     const drag = draggedTracks(event)
@@ -297,7 +350,6 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
     reorder.setTarget(null)
     if (drag.index !== index) reorder.onMove(drag.index, index)
   }
-  const dropSide = reorder?.target?.index === index ? reorder.target.side : undefined
 
   const album = variant === 'album'
   // Over artwork the button and the markers are white; in the number column they take the text's colors.
@@ -337,12 +389,12 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
   // a column repeating the album's artist on every row says nothing.
   const showArtists = !album || albumCredit === undefined || track.artistCredit !== albumCredit
   const albumColumn = albumColumnOf(variant, addedAt !== undefined)
-  const { creditLine, albumLine, wholeCredits, albumWhole } = useWholeLinks(track, showArtists, Boolean(albumColumn))
+  const { creditLine, albumLine } = useWholeLinks(track, showArtists, Boolean(albumColumn))
   // A link the ellipsis cuts leaves the Tab order (`useWholeLinks`); the tooltip has the whole credit.
   const artists = (
     <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', unavailable ? 'text-faded-foreground' : 'text-muted-foreground')}>
       <div ref={creditLine} title={track.artistCredit} className="min-w-0 truncate">
-        <ArtistLinks credit={track} plain={unavailable} focusable={index => index < wholeCredits} />
+        <ArtistLinks credit={track} plain={unavailable} />
       </div>
       {addedByName && <span title={`Added by ${addedByName}`} className="flex min-w-0 items-center gap-1">
         <MemberAvatar name={addedByName} className="size-3.5 text-[8px]" />
@@ -392,7 +444,8 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       data-drop={dropSide}
       style={style}
       className={cn(
-        'group/row @container relative select-none [-webkit-touch-callout:none] rounded-md px-2 transition-colors data-[state=open]:bg-accent/60',
+        'group/row relative select-none [-webkit-touch-callout:none] rounded-md px-2 transition-colors data-[state=open]:bg-accent/60',
+        contained && '@container',
         rule[variant],
         'data-[drop=after]:shadow-[inset_0_-2px_0_var(--primary)] data-[drop=before]:shadow-[inset_0_2px_0_var(--primary)]',
         // Gray, but at 3:1 or more in every theme (`color-themes.test.ts`), so the song can still be read.
@@ -432,7 +485,7 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 
         {albumColumn && (
           <div ref={albumLine} className={cn('min-w-0 truncate text-sm', unavailable ? 'text-faded-foreground' : 'text-muted-foreground', albumColumn)}>
-            {track.album && <PrefetchLink kind="album" id={track.album.id} to={`/album/${track.album.id}`} title={track.album.title} tabIndex={albumWhole ? undefined : -1} className={cn('hover:underline', !unavailable && 'hover:text-foreground')}>{track.album.title}</PrefetchLink>}
+            {track.album && <PrefetchLink kind="album" id={track.album.id} to={`/album/${track.album.id}`} title={track.album.title} className={cn('hover:underline', !unavailable && 'hover:text-foreground')}>{track.album.title}</PrefetchLink>}
           </div>
         )}
         {variant === 'playlist' && addedAt !== undefined && <div className="hidden truncate text-sm text-muted-foreground @2xl:block">{formatRelative(addedAt)}</div>}
@@ -476,10 +529,10 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
 }
 
 /** The names of the columns, laid out as a row is so that they sit over them. */
-function ListHeader({ variant, dated, continuable }: { variant: TrackListVariant; dated: boolean; continuable: boolean }) {
+function ListHeader({ variant, dated, continuable, className }: { variant: TrackListVariant; dated: boolean; continuable: boolean; className?: string }) {
   const rights = useJamRights()
   return (
-    <div aria-hidden className="@container mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+    <div aria-hidden className={cn('mb-1 border-b px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground', className)}>
       <div className={cn('grid h-8 items-center gap-x-3', columnsOf(variant, dated))}>
         {variant !== 'compact' && <span className="text-center">#</span>}
         <span>Title</span>
@@ -512,11 +565,21 @@ type TrackListProps = SharedProps & {
   label: string
 }
 
-/** Drag state for lists whose rows can be reordered. */
-function useReorder(count: number, onMove: SharedProps['onMove']): Reorder | undefined {
+/** Drag state for lists whose rows can be reordered. Keeps one identity across scroll frames. */
+function useReorder(count: number, onMove: SharedProps['onMove']): { reorder: Reorder; target: DropTarget | null } | undefined {
   const list = useId()
-  const [target, setTarget] = useState<DropTarget | null>(null)
-  return onMove && { list, count, target, setTarget, onMove }
+  const [target, setTargetState] = useState<DropTarget | null>(null)
+  const targetRef = useRef<DropTarget | null>(null)
+  const stableMove = useEventCallback((from: number, to: number) => onMove?.(from, to))
+  const setTarget = useEventCallback((next: DropTarget | null) => {
+    targetRef.current = next
+    setTargetState(next)
+  })
+  const hasMove = Boolean(onMove)
+  const reorder = useMemo<Reorder | undefined>(() => (
+    hasMove ? { list, count, targetRef, setTarget, onMove: stableMove } : undefined
+  ), [hasMove, list, count, setTarget, stableMove])
+  return reorder ? { reorder, target } : undefined
 }
 
 /** A row's key in its list's selection: a playlist's item id, else the song's. */
@@ -525,7 +588,7 @@ function useSelectionKeys(tracks: TrackSummary[], getItemKey?: (index: number) =
 }
 
 export function TrackList({ tracks, discs, addedAt, addedByNames, header = true, label, variant = 'album', isWanted, isCachePinned, onPlay, onMove, batch, ...rest }: TrackListProps) {
-  const reorder = useReorder(tracks.length, onMove)
+  const reorderState = useReorder(tracks.length, onMove)
   const list = useRef<HTMLOListElement>(null)
   const keys = useSelectionKeys(tracks)
   const selection = useTrackSelection({ tracks, keys, batch, list, onAlbumPage: variant === 'album' })
@@ -564,25 +627,29 @@ export function TrackList({ tracks, discs, addedAt, addedByNames, header = true,
           wanted={isWanted?.(track)}
           cachePinned={isCachePinned?.(track)}
           onPlay={() => onPlay(start + i)}
-          reorder={reorder}
+          reorder={reorderState?.reorder}
+          dropSide={reorderState?.target?.index === start + i ? reorderState.target.side : undefined}
+          contained={false}
           {...rest}
         />
       </Fragment>
     )
   })
   return selection.provide(
-    <div>
-      {header && <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} />}
-      <ol ref={list} aria-label={label} onKeyDown={selection.onListKeyDown} className="flex flex-col">
-        {showDiscs
-          ? discs.map((disc, index) => (
-            <Fragment key={disc.disc}>
-              <DiscHeader disc={disc.disc} title={disc.title} />
-              {rows(disc.tracks, starts[index])}
-            </Fragment>
-          ))
-          : rows(tracks, 0)}
-      </ol>
+    <div className="px-2">
+      <div className="@container">
+        {header && <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} className="-mx-2" />}
+        <ol ref={list} aria-label={label} onKeyDown={selection.onListKeyDown} className="-mx-2 flex flex-col">
+          {showDiscs
+            ? discs.map((disc, index) => (
+              <Fragment key={disc.disc}>
+                <DiscHeader disc={disc.disc} title={disc.title} />
+                {rows(disc.tracks, starts[index])}
+              </Fragment>
+            ))
+            : rows(tracks, 0)}
+        </ol>
+      </div>
       {selection.bar}
     </div>,
   )
@@ -601,7 +668,7 @@ type VirtualTrackListProps = Omit<TrackListProps, 'variant' | 'discs' | 'header'
 export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant = 'compact', isWanted, isCachePinned, onPlay, onMove, onEndReached, getItemKey, batch, ...rest }: VirtualTrackListProps) {
   const scroller = useScrollContainer()
   const list = useRef<HTMLOListElement>(null)
-  const reorder = useReorder(tracks.length, onMove)
+  const reorderState = useReorder(tracks.length, onMove)
   const keys = useSelectionKeys(tracks, getItemKey)
   const selection = useTrackSelection({ tracks, keys, batch, list })
   const [focused, setFocused] = useState<number>()
@@ -618,44 +685,48 @@ export function VirtualTrackList({ tracks, label, addedAt, addedByNames, variant
   useEndReached(range ? range.endIndex + virtualizer.options.overscan : -1, tracks.length, onEndReached)
 
   return selection.provide(
-    <div>
-      <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} />
-      <ol
-        ref={list}
-        aria-label={label}
-        className="relative"
-        style={{ height: virtualizer.getTotalSize() }}
-        onKeyDown={selection.onListKeyDown}
-        onBlur={event => {
-          // The browser dispatches blur before focusing the next row. Keep it mounted in between.
-          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
-        }}
-      >
-        {items.map(item => {
-          const track = tracks[item.index]
-          return (
-            <VirtualTrackRow
-              key={item.key}
-              track={track}
-              index={item.index}
-              selectionKey={keys[item.index]}
-              y={item.start - virtualizer.options.scrollMargin}
-              variant={variant}
-              addedAt={addedAt?.[item.index]}
-              addedByName={addedByNames?.[item.index]}
-              wanted={isWanted?.(track)}
-              cachePinned={isCachePinned?.(track)}
-              onPlayAt={onPlay}
-              reorder={reorder}
-              setSize={tracks.length}
-              onFocusRow={setFocused}
-              onDragRow={setDragged}
-              onMenuRow={setMenuRow}
-              {...rest}
-            />
-          )
-        })}
-      </ol>
+    <div className="px-2">
+      <div className="@container">
+        <ListHeader variant={variant} dated={addedAt !== undefined} continuable={rest.onContinue !== undefined} className="-mx-2" />
+        <ol
+          ref={list}
+          aria-label={label}
+          className="relative -mx-2"
+          style={{ height: virtualizer.getTotalSize() }}
+          onKeyDown={selection.onListKeyDown}
+          onBlur={event => {
+            // The browser dispatches blur before focusing the next row. Keep it mounted in between.
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined)
+          }}
+        >
+          {items.map(item => {
+            const track = tracks[item.index]
+            return (
+              <VirtualTrackRow
+                key={item.key}
+                track={track}
+                index={item.index}
+                selectionKey={keys[item.index]}
+                y={item.start - virtualizer.options.scrollMargin}
+                variant={variant}
+                addedAt={addedAt?.[item.index]}
+                addedByName={addedByNames?.[item.index]}
+                wanted={isWanted?.(track)}
+                cachePinned={isCachePinned?.(track)}
+                onPlayAt={onPlay}
+                reorder={reorderState?.reorder}
+                dropSide={reorderState?.target?.index === item.index ? reorderState.target.side : undefined}
+                setSize={tracks.length}
+                onFocusRow={setFocused}
+                onDragRow={setDragged}
+                onMenuRow={setMenuRow}
+                contained={false}
+                {...rest}
+              />
+            )
+          })}
+        </ol>
+      </div>
       {selection.bar}
     </div>,
   )

@@ -55,6 +55,12 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
   const [sort, setSort] = useState<PlaylistSort>('custom')
   const shown = useMemo(() => playlistOrder(playlist.items, query, sort), [playlist.items, query, sort])
   const tracks = useMemo(() => shown.map(index => playlist.items[index].track), [playlist.items, shown])
+  const addedAt = useMemo(() => shown.map(index => playlist.items[index].addedAt), [playlist.items, shown])
+  const addedByNames = useMemo(
+    () => (playlist.collaborative ? shown.map(index => playlist.items[index].addedByName) : undefined),
+    [playlist.collaborative, playlist.items, shown],
+  )
+  const context = useMemo<PlaybackContext>(() => ({ type: 'playlist', id: playlist.id, title: playlist.name }), [playlist.id, playlist.name])
   const getItemKey = useCallback((index: number) => playlist.items[shown[index]].itemId, [playlist.items, shown])
   // A finger cannot drag a song onto the sidebar (on a phone it is a drawer over the songs), so touch screens are told the menu's way.
   const touch = useMediaQuery('(pointer: coarse)')
@@ -82,12 +88,12 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       byline={<><span className="text-muted-foreground">{playlist.ownerName}</span><DownloadedBadge target={target} /></>}
       description={playlist.description}
       tracks={tracks}
-      addedAt={shown.map(index => playlist.items[index].addedAt)}
-      addedByNames={playlist.collaborative ? shown.map(index => playlist.items[index].addedByName) : undefined}
+      addedAt={addedAt}
+      addedByNames={addedByNames}
       count={playlist.items.length ? plural(playlist.items.length, 'song') : undefined}
       getItemKey={getItemKey}
       durationMs={playlist.durationMs}
-      context={{ type: 'playlist', id: playlist.id, title: playlist.name }}
+      context={context}
       onMove={changesItems && asStored ? onMove : undefined}
       onRemove={changesItems ? index => onRemove(shown[index]) : undefined}
       onRemoveMany={changesItems ? indexes => onRemoveMany(indexes.map(index => shown[index])) : undefined}
