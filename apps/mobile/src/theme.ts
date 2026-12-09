@@ -71,10 +71,16 @@ const base = {
 
 export type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] extends string ? string : (typeof base.dark)[K] extends number ? number : never };
 
-/** Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's `artworkText`). */
+/**
+ * Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's
+ * `artworkText`). A liked heart stays the app's purple there, where the accent turns white or
+ * black. In dark mode the pale one, which keeps 4.5:1 or more over any backdrop white text reads
+ * on at 8:1 (`backdropImage`, Now Playing's `colorField`), where the deeper accent fell to 2:1;
+ * in light mode a step deeper than the accent, for 3:1 over any backdrop black text reads on.
+ */
 const artwork = {
-  dark: { ...base.dark, ...artworkText.dark },
-  light: { ...base.light, ...artworkText.light },
+  dark: { ...base.dark, ...artworkText.dark, liked: '#CBC1FF' },
+  light: { ...base.light, ...artworkText.light, liked: '#523C94' },
 } satisfies Record<'dark' | 'light', Palette>;
 
 const palettes: Record<PaletteKey, Palette> = {
@@ -98,8 +104,8 @@ const contrast = {
     muted: '#433C4F', quiet: '#4A4256', stroke: '#30213B4D', sliderTrack: '#5F5869', overlay: '#30213B1A', chip: '#30213B2E',
     grabber: '#30213BA6', accent: '#46308A', liked: '#46308A', selection: '#46308A26', nowPlaying: '#46308A', fadedTitle: '#000000A3', fadedCredit: '#00000099',
   },
-  darkArtwork: { liked: '#A291FF', muted: '#FFFFFFE0', quiet: '#FFFFFFC2', stroke: '#FFFFFF4D', sliderTrack: '#FFFFFF80', chip: '#FFFFFF47', fadedTitle: '#FFFFFFB8', fadedCredit: '#FFFFFFB0' },
-  lightArtwork: { liked: '#46308A', muted: '#000000D1', quiet: '#000000B3', stroke: '#00000038', sliderTrack: '#00000070', chip: '#00000033', fadedTitle: '#000000A8', fadedCredit: '#000000A3' },
+  darkArtwork: { liked: '#DDD6FF', muted: '#FFFFFFE0', quiet: '#FFFFFFC2', stroke: '#FFFFFF4D', sliderTrack: '#FFFFFF80', chip: '#FFFFFF47', fadedTitle: '#FFFFFFB8', fadedCredit: '#FFFFFFB0' },
+  lightArtwork: { liked: '#3A2870', muted: '#000000D1', quiet: '#000000B3', stroke: '#00000038', sliderTrack: '#00000070', chip: '#00000033', fadedTitle: '#000000A8', fadedCredit: '#000000A3' },
 } satisfies Record<PaletteKey, Partial<Palette>>;
 
 /**
@@ -136,7 +142,16 @@ function setAccessibility(next: Partial<Accessibility>) {
   for (const listener of accessibilityListeners) listener();
 }
 
-if (phone) {
+let following = false;
+
+/**
+ * Starts following the two settings the first time anything reads them, not when this module
+ * loads. Once started it follows them for the app's life: the look is read on every screen, so
+ * stopping and starting again as screens come and go would only ask the system over and over.
+ */
+function followAccessibility() {
+  if (following || !phone) return;
+  following = true;
   void AccessibilityInfo.isDarkerSystemColorsEnabled().then(on => setAccessibility({ contrast: on }), () => undefined);
   void AccessibilityInfo.isReduceTransparencyEnabled().then(on => setAccessibility({ reduceTransparency: on }), () => undefined);
   AccessibilityInfo.addEventListener('darkerSystemColorsChanged', on => setAccessibility({ contrast: on }));
@@ -144,6 +159,7 @@ if (phone) {
 }
 
 function subscribeAccessibility(listener: () => void) {
+  followAccessibility();
   accessibilityListeners.add(listener);
   return () => { accessibilityListeners.delete(listener); };
 }

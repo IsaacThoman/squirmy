@@ -26,10 +26,10 @@ import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
-import { useLikedColor } from './player/contrast';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
+import { bubbleShown, playerShown } from './player/openFades';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
@@ -101,24 +101,6 @@ function fill(lead: number) {
 }
 
 /**
- * The mini-player's title and timeline and the player's own never show at once: the bubble's
- * fade out before the player's fade in, opening and closing, so there is never a second title or
- * progress bar on screen. Between the two only the cover is in flight.
- */
-const bubbleFades = [0.16, 0.32] as const;
-const playerFades = [0.38, 0.64] as const;
-
-function bubbleShown(lead: number) {
-  'worklet';
-  return interpolate(lead, [...bubbleFades], [1, 0], clamp);
-}
-
-function shown(lead: number) {
-  'worklet';
-  return interpolate(lead, [...playerFades], [0, 1], clamp);
-}
-
-/**
  * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
  * it is touched. Collapsed, it is invisible and lets every touch through.
  */
@@ -187,7 +169,6 @@ function NowPlaying() {
   const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
-  const liked = useLikedColor();
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
   // The artist stays while a song is slow to start: the play button's spinner says it is loading.
   const subtitle = track?.artistCredit ?? (slowLoading ? STILL_LOADING_LABEL : '');
@@ -342,17 +323,28 @@ function NowPlaying() {
       width: width - left - right,
       // Never shorter than the artwork it carries: collapsing, the glass closes around the cover last.
       // With the player's own title and controls gone, it closes in on the cover, never a tall card
-      // holding only the artwork; it opens out again as they come back.
-      height: Math.max(bubble.height, art.y + art.size + art.margin + (floor - edge - art.y - art.size - art.margin) * shown(lead)),
+      // holding only the artwork; it opens out again as they come back, right under the cover
+      // (`pageStyle`).
+      height: Math.max(bubble.height, art.y + art.size + art.margin + (floor - edge - art.y - art.size - art.margin) * playerShown(lead)),
       borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, cardRadius, screenCorner]),
       opacity: 1,
     };
   });
 
-  // The page keeps its place on screen sideways and rides the panel's top edge.
+  // The page keeps its place on screen sideways and rides the panel's top edge. Until the cover
+  // lands, the page also rides up to it, its title right under the cover in flight: left in its
+  // place, the title and controls were still below the panel's bottom edge as they faded in, and
+  // the card held only the cover for a few frames.
   const pageStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
-    return { transform: [{ translateX: bubble ? -sideInsets(bubble, progress(motion).follow, width).left : 0 }] };
+    if (!bubble) return { transform: [{ translateX: 0 }, { translateY: 0 }] };
+    const { follow } = progress(motion);
+    const placed = placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value);
+    const art = artworkInFlight(bubble, follow, placed);
+    return { transform: [
+      { translateX: -sideInsets(bubble, follow, width).left },
+      { translateY: Math.min(0, art.y + art.size - placed.y - placed.size) },
+    ] };
   });
 
   const glassProps = useAnimatedProps(() => {
@@ -368,7 +360,7 @@ function NowPlaying() {
   });
 
   const contentStyle = useAnimatedStyle(() => ({
-    opacity: motion.bubble.value ? shown(progress(motion).lead) : 1,
+    opacity: motion.bubble.value ? playerShown(progress(motion).lead) : 1,
   }));
 
   // Whatever sits where the bubble's own title rides gives way to it first.
@@ -476,7 +468,7 @@ function NowPlaying() {
         selected={heart.selected}
         onPress={toggleLiked}
         // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
-        color={heart.selected && !heart.failed ? liked : heartColor(heart, colors, colors.text)}
+        color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
       />}
       {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>

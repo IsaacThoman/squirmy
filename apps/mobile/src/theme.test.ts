@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+const addEventListener = vi.fn(() => ({ remove: () => undefined }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios', isTV: false },
   useColorScheme: () => 'dark',
   AccessibilityInfo: {
     isDarkerSystemColorsEnabled: () => Promise.resolve(false),
     isReduceTransparencyEnabled: () => Promise.resolve(false),
-    addEventListener: () => ({ remove: () => undefined }),
+    addEventListener,
   },
 }));
 
@@ -28,6 +29,29 @@ function contrast(a: string, b: string) {
 const alpha = (hex: string) => (hex.length === 9 ? parseInt(hex.slice(7), 16) : 255);
 
 describe('the iPhone palette', () => {
+  it('follows Increase Contrast and Reduce Transparency only once something reads them, not on import', () => {
+    expect(addEventListener).not.toHaveBeenCalled();
+  });
+
+  it('fills a liked heart in purple everywhere, the pale one over a dark cover where the accent turns white', () => {
+    for (const high of [false, true]) {
+      const palettes = palettesFor(high, false);
+      expect(palettes.dark.liked).toBe(palettes.dark.accent);
+      expect(palettes.light.liked).toBe(palettes.light.accent);
+      expect(palettes.lightArtwork.liked).not.toBe(palettes.lightArtwork.accent);
+      // Over the lightest backdrop white text keeps 8:1 on (#505050), and the darkest black text
+      // keeps 8:1 on (#A0A0A0): a heart is a symbol, so 3:1 is its floor (WCAG 1.4.11).
+      expect(contrast(palettes.darkArtwork.liked, '#505050')).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(palettes.lightArtwork.liked, '#A0A0A0')).toBeGreaterThanOrEqual(3);
+    }
+    // The plain dark accent would not do there.
+    expect(contrast(palettesFor(false, false).dark.accent, '#505050')).toBeLessThan(3);
+    for (const high of [false, true]) {
+      expect(palettesFor(high, false).lightArtwork.liked).not.toBe(palettesFor(high, false).light.liked);
+    }
+    expect(palettesFor(true, false).darkArtwork.liked).not.toBe(palettesFor(false, false).darkArtwork.liked);
+  });
+
   it('fills a prominent button in Dark with a purple its white label reads on, and links read on black', () => {
     const { dark, light } = palettesFor(false, false);
     expect(dark.onAccent).toBe('#FFFFFF');

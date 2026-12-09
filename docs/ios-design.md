@@ -35,11 +35,12 @@ Never "See all", icons in chrome, section headers, the mini-player's text, decor
 | `quiet` | `#938B9F` | `#6C627A` | Tertiary text |
 | `accent` | `#8B74F2` | `#5B439E` | See the accent rule |
 | `onAccent` | `#FFFFFF` | `#FFFFFF` | A prominent button's label |
+| `liked` | `#8B74F2` (`#CBC1FF` over a cover) | `#5B439E` (`#523C94` over a cover) | A liked heart, in lists and native cells (the lists' theme) alike |
 | `danger` | `#FF8F87` | `#C42B2B` | Destructive actions, failures |
 | `stroke` | `#FFFFFF22` | `#30213B26` | Separators, outlines |
 | `surface`, `chip`, `overlay` | | | Fills under controls |
 
-Dark's accent is a purple a white bold label reads on (3.6:1) that also reads on black as a link (5.9:1); the lavender it replaced, with dark text, looked like a disabled button. `theme.test.ts` pins these contrasts. Over a cover, `ArtworkSurface` swaps in client-core's `artworkText`.
+Dark's accent is a purple a white bold label reads on (3.6:1) that also reads on black as a link (5.9:1); the lavender it replaced, with dark text, looked like a disabled button. `theme.test.ts` pins these contrasts. Over a cover, `ArtworkSurface` swaps in client-core's `artworkText`, and `liked` takes its cover value: the pale purple keeps 4.5:1 over any backdrop white text reads on, where the plain accent fell to 2:1. Increase Contrast moves every token a step further from its background.
 
 Fixed colours outside the palette are for content, not chrome: genre and collection gradients, swipe actions (`swipeNext`, `swipeQueue`).
 

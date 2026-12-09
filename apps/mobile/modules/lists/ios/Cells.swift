@@ -216,12 +216,18 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     setNeedsLayout()
   }
 
+  /** What the heart shows: a cell laid out again as the list scrolls past it draws no new one. */
+  private var drawnHeart: (icon: String, color: UIColor, scale: CGFloat)?
+
   /** The heart's bitmap, drawn at the display's scale once the cell knows it. */
   private func drawHeart() {
     guard let heart = content?.heart else { return }
     let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
-    heartButton.set(symbol: heart.icon, points: 18, color: colors.heart(heart.tone, off: colors.muted), scale: scale,
-                    size: CGSize(width: ListMetrics.rowHeartWidth, height: 44))
+    let color = colors.heart(heart.tone, off: colors.muted)
+    // A list's colours are made once for its theme, so the same colour is the same object.
+    if let drawn = drawnHeart, drawn.icon == heart.icon, drawn.color === color, drawn.scale == scale { return }
+    drawnHeart = (heart.icon, color, scale)
+    heartButton.set(symbol: heart.icon, points: 18, color: color, scale: scale, size: CGSize(width: ListMetrics.rowHeartWidth, height: 44))
   }
 
   private var reordering = false
