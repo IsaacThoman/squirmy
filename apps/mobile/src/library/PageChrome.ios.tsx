@@ -264,12 +264,14 @@ function DetailPageContent({
 /**
  * On an artist's page, a pull down that starts on the picture stretches it and never closes the
  * page: the zoom closes the page only from a pull below the banner (a swipe from the edge still
- * goes back). Called from the page's first render, before the zoom is set up. A page pushed
- * without the zoom knows the banner by its `testID` (the screens patch). Android: nothing.
+ * goes back). Rendered beside the page, not inside it: the hook follows the screen's focus and
+ * the zoom's setup, and only this re-renders when they change. A page pushed without the zoom
+ * knows the banner by its `testID` (the screens patch). Android: nothing.
  */
-export function useArtistPullStretches() {
+export function ArtistPullStretches() {
   const { width } = useWindowDimensions();
   usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: heroBannerHeight(width) } });
+  return null;
 }
 
 /** A banner's height: a little taller than wide on a phone, so a portrait is framed from the shoulders up; a wide strip on iPad. */

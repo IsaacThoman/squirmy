@@ -667,7 +667,9 @@ export function ReadMoreLink({ onPress }: { onPress: () => void }) {
 }
 
 /** iOS keeps a pull on an artist's picture from closing the page; Android's pages close otherwise. */
-export function useArtistPullStretches() {}
+export function ArtistPullStretches() {
+  return null;
+}
 
 /**
  * Under a long list's last song: Material's loading indicator while its next page loads, in room kept for it.
