@@ -84,9 +84,9 @@ function StartPage({ onPick }: { onPick: (id: MixTemplateId) => void }) {
   const blank = mixTemplates.find(template => template.id === 'blank');
   return <>
     <Section title="Start From">
-      {mixTemplates.filter(template => template !== blank).map(template => row(template.id, template.name, template.description))}
+      {mixTemplates.filter(template => template !== blank).map(template => row(template.id, titleCase(template.name), template.description))}
     </Section>
-    {blank && <Section>{row(blank.id, blank.name, blank.description)}</Section>}
+    {blank && <Section>{row(blank.id, titleCase(blank.name), blank.description)}</Section>}
   </>;
 }
 

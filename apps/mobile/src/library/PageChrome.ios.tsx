@@ -254,19 +254,19 @@ function DetailPageContent({
       {navPlan.done ? <View style={styles.navActions}><NavDone label="Done" onPress={navPlan.done.onPress ?? noop} /></View>
         : navPlan.group.length > 0 && <View style={styles.navActions}><NavGroup buttons={navPlan.group} /></View>}
     </View>
-    {banner && <BannerKeepsPage height={bannerHeight} />}
     {viewer}
   </View>;
 }
 
 /**
- * A pull down that starts on an artist's picture stretches it and never closes the page: the
- * zoom closes the page only from a pull below the banner (a swipe from the edge still goes back).
- * A page pushed without the zoom knows the banner by its `testID` (the screens patch).
+ * On an artist's page, a pull down that starts on the picture stretches it and never closes the
+ * page: the zoom closes the page only from a pull below the banner (a swipe from the edge still
+ * goes back). Called from the page's first render, before the zoom is set up. A page pushed
+ * without the zoom knows the banner by its `testID` (the screens patch). Android: nothing.
  */
-function BannerKeepsPage({ height }: { height: number }) {
-  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: height } });
-  return null;
+export function useArtistPullStretches() {
+  const { width } = useWindowDimensions();
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: heroBannerHeight(width) } });
 }
 
 /** A banner's height: a little taller than wide on a phone, so a portrait is framed from the shoulders up; a wide strip on iPad. */

@@ -59,7 +59,7 @@ enum ListMenus {
                           children: elements(children, select: select))
         if #available(iOS 15.0, *), let subtitle = entry.subtitle { menu.subtitle = subtitle }
         if let label = entry.label { menu.accessibilityLabel = label }
-        if #available(iOS 16.0, *), entry.row == true { menu.preferredElementSize = .medium }
+        if #available(iOS 16.0, *), entry.row == true { menu.preferredElementSize = entry.compact == true ? .small : .medium }
         return menu
       }
       let action = UIAction(title: entry.title, image: image,

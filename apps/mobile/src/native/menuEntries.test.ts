@@ -69,6 +69,22 @@ describe('trackMenuEntries', () => {
     expect(trackMenuEntries(blocking.slice(0, 2))[1]!.children).toEqual([{ id: 'blockTrack', title: 'Block Song', icon: 'nosign', destructive: true }]);
   });
 
+  it('puts what keeps a song in a compact row of symbols, unless one is a submenu or a failure', () => {
+    const library: TrackAction[] = [
+      { id: 'play', title: 'Play now', icon: 'play.fill' },
+      { id: 'like', title: 'Save to library', icon: 'heart' },
+      { id: 'download', title: 'Download', icon: 'arrow.down.circle' },
+      { id: 'playlist', title: 'Add to playlist', icon: 'text.badge.plus' },
+      { id: 'share', title: 'Share', icon: 'square.and.arrow.up' },
+    ];
+    const section = trackMenuEntries(library)[1]!;
+    expect(section).toMatchObject({ id: 'section:library', row: true, compact: true });
+    expect(section.children!.map(entry => entry.title)).toEqual(['Save to Library', 'Download', 'Add to Playlist', 'Share']);
+    expect(trackMenuEntries([...library, ratingAction({ rating: 4 })])[1]!.compact).toBeUndefined();
+    const failure = library.map(action => (action.id === 'like' ? { ...action, title: 'Couldn’t save to library. Try again', icon: 'exclamationmark.circle' } : action));
+    expect(trackMenuEntries(failure)[1]!.compact).toBeUndefined();
+  });
+
   it('keeps a menu of one section flat', () => {
     expect(trackMenuEntries([{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'next', title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward' }]))
       .toEqual([{ id: 'play', title: 'Play', icon: 'play.fill' }, { id: 'next', title: 'Play Next', icon: 'text.line.first.and.arrowtriangle.forward' }]);
