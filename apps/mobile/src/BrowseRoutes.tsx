@@ -3,7 +3,7 @@ import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigation, useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
 import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
@@ -15,7 +15,8 @@ import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
-import { useTabChrome } from './tabChrome';
+import { useSidebarInset, useTabChrome } from './tabChrome';
+import { ContentWidth } from './library/contentWidth';
 import { useColors } from './theme';
 
 /** `visible`: this tab is the selected one. `mounted`: it has been shown, so its first screen draws. */
@@ -67,7 +68,19 @@ export function BrowseStack() {
     },
   }), [colors.background, colors.text, front, mounted, searchRoot, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
-  return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
+  return <TabContext value={tab}><SidebarClearance><Stack screenOptions={screenOptions} /></SidebarClearance></TabContext>;
+}
+
+/**
+ * A tab's pages start where a docked iPad sidebar ends, and lay out in the width left
+ * (`useContentWidth`). The same views with no sidebar, so docking one never remounts the stack.
+ */
+function SidebarClearance({ children }: PropsWithChildren) {
+  const sidebar = useSidebarInset();
+  const { width } = useWindowDimensions();
+  return <ContentWidth value={sidebar ? width - sidebar : null}>
+    <View style={[styles.fill, { paddingLeft: sidebar }]}>{children}</View>
+  </ContentWidth>;
 }
 
 /** The native stack's transition events, which the generic navigation type leaves out. */
@@ -160,5 +173,5 @@ export function PageRoute({ tab, page }: { tab: Tab; page: Page }) {
   </ZoomPageContext></InFront>;
 }
 
-const styles = StyleSheet.create({ page: { flex: 1 } });
+const styles = StyleSheet.create({ page: { flex: 1 }, fill: { flex: 1 } });
 

@@ -33,6 +33,8 @@ import { ZoomTarget } from './ZoomLink';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
+import { ContentWidth, SpreadSongs, useContentWidth } from './contentWidth';
+import { collectionColumns, heroBannerHeight, heroFocus } from './regularLayout';
 
 /**
  * The look of the collection pages on iOS (and tvOS): the page a collection zooms open into,
@@ -129,7 +131,11 @@ function DetailPageContent({
   const styles = useStyles();
   const floatingNav = useFloatingNav(6);
   const { contentTop: top } = floatingNav;
-  const { width, fontScale } = useWindowDimensions();
+  const { height: windowHeight, fontScale } = useWindowDimensions();
+  // The tab's width: the window's, less a docked iPad sidebar.
+  const width = useContentWidth();
+  // In a wide window an album's, playlist's or mix's cover and title take a column of their own beside the songs.
+  const columns = songs && !hero && !Platform.isTV ? collectionColumns(width, fontScale) : null;
   // One glass group in the trailing corner; Done alone while a playlist is reordered.
   const navPlan = planNavGroup(nav);
   const tablet = Platform.OS === 'ios' && Platform.isPad;
@@ -140,7 +146,7 @@ function DetailPageContent({
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
   const banner = hero && Boolean(item.artwork);
-  const bannerHeight = heroBannerHeight(width);
+  const bannerHeight = heroBannerHeight(width, windowHeight);
   // What the header keeps clear over the cover for the floating buttons; none when they are in the tab bar's row.
   // Over a banner, how far the page scrolls before the banner's foot reaches the buttons.
   const navSpace = banner ? bannerHeight - top - albumNavSize : inTabBar ? 0 : tablet ? navHeight : albumNavSize;
@@ -151,7 +157,7 @@ function DetailPageContent({
   const backdropColors = useBackdrop(backdrop);
   // Beside the cover the title block gets a little under half the width; at accessibility
   // text sizes that is too narrow for a word, so the block goes back under the cover.
-  const beside = details !== undefined && !isAccessibilitySize(fontScale);
+  const beside = !columns && details !== undefined && !isAccessibilitySize(fontScale);
   const scrollOffset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler(event => {
     scrollOffset.value = event.contentOffset.y;
@@ -167,12 +173,12 @@ function DetailPageContent({
     const visible = -scrollOffset.value;
     return { transform: [{ translateY: visible > 0 ? visible + 1 : 0 }] };
   });
-  const artSize = beside ? Math.min(220, Math.floor((width - gutter * 2) * 0.46)) : Math.min(238, Math.floor(width * 0.60));
+  const artSize = columns ? columns.cover : beside ? Math.min(220, Math.floor((width - gutter * 2) * 0.46)) : Math.min(238, Math.floor(width * 0.60));
   // A title too long for the column beside the cover goes under it, across the page, the cover
   // still on the left: eight narrow lines beside it read as a column of fragments.
   // The explicit mark takes about two letters' room after the title.
-  const under = beside && !titleFitsBeside(explicit ? `${title} EE` : title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
-  const artRadius = item.round ? artSize / 2 : beside ? radii.largeCover : radii.heroCover;
+  const under = Boolean(columns) || beside && !titleFitsBeside(explicit ? `${title} EE` : title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
+  const artRadius = item.round ? artSize / 2 : beside && !columns ? radii.largeCover : radii.heroCover;
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
   const nativeEdge = Boolean(songs) && songListDrawsEdge;
@@ -189,7 +195,7 @@ function DetailPageContent({
     : { accessible: false, disabled: true } as const;
   // The shadow needs the cover's shape and an opaque fill to be drawn efficiently. While the
   // viewer shows the artwork, the cover is hidden: the viewer's copy grew out of it.
-  const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, beside && styles.besideArt, { borderRadius: artRadius }, viewing?.hidden && styles.hidden])}>
+  const cover = <ZoomTarget style={StyleSheet.flatten([styles.art, (beside || columns) && styles.besideArt, { borderRadius: artRadius }, viewing?.hidden && styles.hidden])}>
     <Pressable ref={coverRef} {...viewerButton}>
       <CollectionCover item={item} size={artSize} radius={artRadius} />
     </Pressable>
@@ -212,6 +218,17 @@ function DetailPageContent({
     {status && <View style={styles.heroStatus}>{status}</View>}
     {started && children}
     {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}
+  </> : columns ? <>
+    {/* The header column: the cover at its top, the title block and anything else under it. */}
+    <View style={[styles.header, styles.columnHeader, { paddingTop: top + navSpace + 18 }]}>
+      {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
+      {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
+        locations={[0, 1]} style={StyleSheet.absoluteFill} />}
+      {cover}{metadata}
+      {buttons && buttons.length > 0 && <AlbumPlaybackButtons title={title} actions={buttons} />}
+      {status}
+    </View>
+    {description ? <ExpandableText text={description} lines={6} /> : null}
   </> : <>
     <View style={[styles.header, { paddingTop: top + navSpace + (beside ? 18 : 12) }]}>
       {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
@@ -228,6 +245,22 @@ function DetailPageContent({
   </>;
   const edge = <ScrollEdge solid={top} fade={scrollEdgeFade} color={onArtwork ? backdropColors.top : undefined} />;
 
+  const songList = songs && (columns ? <View style={[styles.songColumn, { width: columns.list }]}>
+    <ContentWidth.Provider value={columns.list}>
+      {/* The first song level with the top of the cover beside it. */}
+      <SongListPage sections={started ? songs.sections : noSections}
+        header={<View style={{ paddingTop: top + navSpace + 18 }}>{started && children}</View>} footer={started && songs.footer}
+        rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
+        scrollOffset={scrollOffset} bottomInset={bottomInset} inset={songListInset}
+        edge={{ element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] }} />
+    </ContentWidth.Provider>
+  </View> : (
+    <SongListPage sections={started ? songs.sections : noSections} header={header} footer={started && songs.footer}
+      rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
+      scrollOffset={scrollOffset} bottomInset={bottomInset} inset={songListInset}
+      edge={{ element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] }} />
+  ));
+
   return <View style={styles.page}>
     {/*
       * Behind the page, still while it scrolls. It comes before the scroll view, which the
@@ -236,12 +269,17 @@ function DetailPageContent({
       * (tapping its tab goes back instead).
       */}
     {onArtwork && <ArtworkBackdrop artwork={backdrop} />}
-    {songs ? (
-      <SongListPage sections={started ? songs.sections : noSections} header={header} footer={started && songs.footer}
-        rails={started ? songs.rails : undefined} after={started && songs.after} onOpen={onOpen} onEndReached={onEndReached}
-        scrollOffset={scrollOffset} bottomInset={bottomInset} inset={songListInset}
-        edge={{ element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] }} />
-    ) : (
+    {columns ? <View style={styles.columns}>
+      {/* The header column scrolls on its own when it is taller than the window, under its own edge. */}
+      <View style={{ width: columns.side }}>
+        <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16} alwaysBounceVertical={false}
+          contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
+          {header}
+        </Animated.ScrollView>
+        <Animated.View pointerEvents="none" style={[styles.status, { height: top + scrollEdgeFade }, edgeStyle]}>{edge}</Animated.View>
+      </View>
+      {songList}
+    </View> : songs ? songList : (
       <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
         contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
         {header}
@@ -269,14 +307,10 @@ function DetailPageContent({
  * knows the banner by its `testID` (the screens patch). Android: nothing.
  */
 export function ArtistPullStretches() {
-  const { width } = useWindowDimensions();
-  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: heroBannerHeight(width) } });
+  const { height } = useWindowDimensions();
+  const width = useContentWidth();
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: heroBannerHeight(width, height) } });
   return null;
-}
-
-/** A banner's height: a little taller than wide on a phone, so a portrait is framed from the shoulders up; a wide strip on iPad. */
-function heroBannerHeight(width: number): number {
-  return Math.round(Math.min(width * 1.12, 480));
 }
 
 /** What the screens patch looks for under a pull down that should stretch the banner, not close the page. */
@@ -284,6 +318,8 @@ const pullStretches = 'squirmy-pull-stretches';
 
 /** The banner's picture fades out over its lower part, onto the page's blurred colours. */
 const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'], locations: [0, 0.52, 0.8, 1] } as const;
+/** A wide window's banner, a strip, keeps more of the picture clear before it fades. */
+const wideBannerFade = { colors: bannerFade.colors, locations: [0, 0.64, 0.86, 1] } as const;
 
 /**
  * An artist's picture across the page, under the status bar and the floating buttons, with the
@@ -300,6 +336,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
 }) {
   const styles = useStyles();
   const image = useArtworkImage(artwork, Math.max(width, height));
+  const fade = height < width ? wideBannerFade : bannerFade;
   const stretch = useAnimatedStyle(() => {
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
@@ -310,12 +347,12 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
       accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />
     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, stretch, hidden && styles.hidden]}>
       <MaskedView style={StyleSheet.absoluteFill}
-        maskElement={<LinearGradient colors={bannerFade.colors} locations={bannerFade.locations} style={StyleSheet.absoluteFill} />}>
+        maskElement={<LinearGradient colors={fade.colors} locations={fade.locations} style={StyleSheet.absoluteFill} />}>
         {/* The tile's picture zooms into the banner and back. */}
         <ZoomTarget style={StyleSheet.absoluteFill}>
           {image && <Image source={image.source} placeholder={image.placeholder} placeholderContentFit="cover" contentFit="cover"
-            // A portrait's face is usually above its middle.
-            contentPosition={{ top: '30%', left: '50%' }} cachePolicy="memory-disk" recyclingKey={artwork.id} transition={120}
+            // A portrait's face is usually above its middle (`heroFocus`).
+            contentPosition={{ top: `${heroFocus(width, height)}%`, left: '50%' }} cachePolicy="memory-disk" recyclingKey={artwork.id} transition={120}
             accessible={false} style={[StyleSheet.absoluteFill, dim && { opacity: unavailableOpacity }]} />}
         </ZoomTarget>
         <LinearGradient colors={[`${scrim}99`, `${scrim}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
@@ -369,7 +406,8 @@ export function TrackSection({ title, detail, onSeeAll, children }: { title: str
   const styles = useStyles();
   return <View style={styles.section}>
     <SectionTitle title={title} detail={detail} onPress={onSeeAll} style={styles.trackListTitle} />
-    {children && <View style={styles.trackList}>{children}</View>}
+    {/* An artist's top songs spread into columns in a wide window. */}
+    {children && <View style={styles.trackList}><SpreadSongs.Provider value>{children}</SpreadSongs.Provider></View>}
   </View>;
 }
 
@@ -388,7 +426,8 @@ export function SimilarSongs({ mix, albumId, onOpen, onTrackMenu }: {
 }) {
   const styles = useStyles();
   const actions = usePlaybackActions();
-  const { width } = useWindowDimensions();
+  // Beside a collection's header column, the song column's width.
+  const width = useContentWidth();
   const shown = useMemo(() => mix.tracks.filter(track => track.album?.id !== albumId).slice(0, similarRows * similarColumns), [albumId, mix.tracks]);
   if (!shown.length) return null;
   const columns = chunk(shown, similarRows);
@@ -475,7 +514,8 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
   const contentGap = floatingNav.inTabBar ? 12 : 8 + albumNavSize;
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
   // The size chosen in the Library, so its grids and these match.
@@ -599,6 +639,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   headerFill: { position: 'absolute', bottom: '100%', height: 2000, left: 0, right: 0 },
   status: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
   header: { alignItems: 'center', paddingHorizontal: gutter },
+  // Beside the songs: the cover and the lines under it on the leading edge.
+  columnHeader: { alignItems: 'stretch' },
+  columns: { flex: 1, flexDirection: 'row' },
+  songColumn: { flex: 0 },
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
   hidden: { opacity: 0 },
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },

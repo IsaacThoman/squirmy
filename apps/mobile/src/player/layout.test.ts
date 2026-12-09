@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { metadataHeight, rhythm, tabletArtworkSize, tabletPaneWidth } from './layout';
+import { metadataHeight, rhythm, sideBySideArtworkSize, tabletArtworkSize, tabletPaneWidth, tabletSideBySide } from './layout';
 
 describe('metadataHeight', () => {
   it('leaves room for a two-line title and a two-line credit at the default text size', () => {
@@ -52,12 +52,24 @@ describe('tablet Now Playing', () => {
     expect(tabletPaneWidth(834, 1194, 2)).toBeGreaterThanOrEqual(390);
   });
 
-  it('leaves room for metadata and fits larger artwork to either column', () => {
+  it('leaves room for metadata and fits the artwork to its column, up to a size the controls under it stay readable at', () => {
     expect(tabletArtworkSize(1024, 530, 60)).toBe(470);
     expect(tabletArtworkSize(410, 530, 60)).toBe(362);
-    expect(tabletArtworkSize(1366, 820, 60)).toBe(760);
-    expect(tabletArtworkSize(1032, 1200, 60)).toBe(984);
-    expect(tabletArtworkSize(1400, 1300, 60)).toBe(1000);
+    expect(tabletArtworkSize(1366, 820, 60)).toBe(640);
+    expect(tabletArtworkSize(1032, 1200, 60)).toBe(640);
+    expect(tabletArtworkSize(696, 1200, 60)).toBe(640);
     expect(tabletArtworkSize(400, 120, 140)).toBe(1);
+  });
+
+  it('puts the artwork beside the controls in landscape windows only', () => {
+    expect(tabletSideBySide(1376, 1032)).toBe(true);
+    expect(tabletSideBySide(1133, 744)).toBe(true);
+    expect(tabletSideBySide(1032, 1376)).toBe(false);
+    expect(tabletSideBySide(744, 1133)).toBe(false);
+    // Half a landscape 13-inch screen in Split View.
+    expect(tabletSideBySide(683, 1032)).toBe(false);
+    expect(sideBySideArtworkSize(1376, 970)).toBe(616);
+    expect(sideBySideArtworkSize(1133, 680)).toBe(494);
+    expect(sideBySideArtworkSize(2000, 2000)).toBe(640);
   });
 });

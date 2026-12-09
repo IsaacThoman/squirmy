@@ -37,7 +37,9 @@ import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
 import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions';
 import { albumActions, libraryEntry } from './library/albumActions';
 import { similarSongsId } from './library/similarSongs';
+import { useContentWidth } from './library/contentWidth';
 import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption, wrapGridScale } from './library/gridLayout';
+import { genreColumns as wideGenreColumns } from './library/regularLayout';
 import { setLibraryView, useLibraryView } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
@@ -236,7 +238,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const { contentTop: top } = floatingNav;
   const contentGap = 12;
   const titleRow = useTitleRow(contentGap);
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  // Beside the iPad's sidebar, the room it leaves.
+  const width = useContentWidth();
   const actions = usePlaybackActions();
   const list = useRef<LibraryListHandle>(null);
   useTabRetap(() => list.current?.scrollToTop(true));
@@ -586,7 +590,8 @@ function useReusedItems(items: readonly SearchItem[] | null): readonly SearchIte
 export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset = 155 }: BrowseProps) {
   const colors = useColors();
   const styles = useStyles();
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<SearchFilter>('all');
   const searchInput = useRef<SearchHandle>(null);
@@ -594,8 +599,8 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const recents = useRecentSearches();
   const genres = useGenres();
   const link = useStableLink(anyLink);
-  // One genre a row at accessibility text sizes, so its name fits on the tile.
-  const genreColumns = fontScale >= largeTextScale ? 1 : 2;
+  // One genre a row at accessibility text sizes, so its name fits on the tile; on iOS more in a wide window.
+  const genreColumns = materialTabs ? fontScale >= largeTextScale ? 1 : 2 : wideGenreColumns(width, fontScale);
   // At accessibility sizes the history's Clear button goes under its heading, so each word of it keeps a whole line.
   const stackHeading = isAccessibilitySize(fontScale);
   const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
