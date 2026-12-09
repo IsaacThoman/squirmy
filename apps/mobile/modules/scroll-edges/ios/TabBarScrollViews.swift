@@ -11,6 +11,10 @@ import UIKit
  * A scroll view takes the page the first time it lays out in a window (`layoutSubviews`, which
  * UIScrollView implements, so swapping it reaches every scroll view); a page that appears again
  * (going back) hands its own to the tab.
+ *
+ * The tab bar grows back only when a page scrolls up, so a page that appears at its top (pushed,
+ * or gone back to) or jumps there (a new Library section) would keep the bar its previous page
+ * minimized. Those bring it back, as Apple Music's does at a scroll view's top.
  */
 extension UIScrollView {
   private static var following = false
@@ -21,6 +25,20 @@ extension UIScrollView {
     following = true
     exchange(UIScrollView.self, #selector(UIScrollView.layoutSubviews), #selector(UIScrollView.squirmy_layoutSubviews))
     exchange(UIViewController.self, #selector(UIViewController.viewDidAppear(_:)), #selector(UIViewController.squirmy_viewDidAppear(_:)))
+    exchange(UIScrollView.self, #selector(UIScrollView.setContentOffset(_:animated:)), #selector(UIScrollView.squirmy_setContentOffset(_:animated:)))
+  }
+
+  /** A jump straight to the top (not an animated scroll up, which grows the bar on its own). */
+  @objc func squirmy_setContentOffset(_ offset: CGPoint, animated: Bool) {
+    squirmy_setContentOffset(offset, animated: animated)
+    guard #available(iOS 26, *), !animated, window != nil, squirmy_atTop,
+          let (_, tab) = tabPage(of: self), tab.contentScrollView(for: .bottom) === self else { return }
+    tab.tabBarController?.squirmy_expandTabBar()
+  }
+
+  /** Whether this rests at its top. */
+  fileprivate var squirmy_atTop: Bool {
+    contentOffset.y <= -adjustedContentInset.top + 1
   }
 
   private static func exchange(_ type: AnyClass, _ original: Selector, _ replacement: Selector) {
@@ -60,6 +78,9 @@ extension UIViewController {
     squirmy_viewDidAppear(animated)
     guard #available(iOS 26, *), parent is UINavigationController, let tab = tabController(of: self) else { return }
     squirmy_handToTab(tab)
+    if navigationController?.topViewController === self, contentScrollView(for: .bottom)?.squirmy_atTop ?? true {
+      tab.tabBarController?.squirmy_expandTabBar()
+    }
   }
 
   /** The tab follows this page's scroll view while the page is in front of its stack. */
@@ -67,6 +88,20 @@ extension UIViewController {
     guard #available(iOS 26, *), tab !== self, let scrollView = contentScrollView(for: .bottom), scrollView.window != nil else { return }
     if let stack = navigationController, stack.topViewController !== self { return }
     if tab.contentScrollView(for: .bottom) !== scrollView { tab.setContentScrollView(scrollView, for: .bottom) }
+  }
+}
+
+extension UITabBarController {
+  /**
+   * Brings a minimized tab bar back. UIKit has no call for it, but a tab bar that may not minimize
+   * is full, and it keeps that once allowed to again.
+   */
+  fileprivate func squirmy_expandTabBar() {
+    guard #available(iOS 26, *) else { return }
+    let behavior = tabBarMinimizeBehavior
+    guard behavior != .never else { return }
+    tabBarMinimizeBehavior = .never
+    tabBarMinimizeBehavior = behavior
   }
 }
 
