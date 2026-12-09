@@ -7,6 +7,7 @@ final class ColorFieldTests: XCTestCase {
   func testDriftStartsAndFinishesAtRestAndKeepsTheTrackFade() throws {
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 700))
     window.isHidden = false
+    defer { window.isHidden = true }
     let field = ColorFieldView(appContext: nil)
     field.frame = window.bounds
     window.addSubview(field)

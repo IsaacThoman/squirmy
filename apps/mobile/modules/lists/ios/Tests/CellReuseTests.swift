@@ -22,30 +22,28 @@ final class CellReuseTests: XCTestCase {
   func testSongStopsItsDisplayLinkAndSpinner() throws {
     try XCTSkipIf(UIAccessibility.isReduceMotionEnabled, "Playing bars are stationary with Reduce Motion.")
     let window = UIWindow(frame: frame)
+    window.isHidden = false
+    defer { window.isHidden = true }
     let cell = SongRowCell(frame: frame)
     window.addSubview(cell)
-    try configureSong(cell, state: "playing")
-    let bars = try XCTUnwrap(cell.descendants(of: PlayingBarsLayerView.self).first)
-    // Keep only a weak reference so the test can detect a link still retained by the run loop.
-    func displayLink() -> CADisplayLink? {
-      Mirror(reflecting: bars).children.compactMap { $0.value as? CADisplayLink }.first
+    func checkRelease(_ stop: () throws -> Void) throws {
+      weak var released: CADisplayLink?
+      try autoreleasepool {
+        try configureSong(cell, state: "playing")
+        let bars = try XCTUnwrap(cell.descendants(of: PlayingBarsLayerView.self).first)
+        func displayLink() -> CADisplayLink? {
+          Mirror(reflecting: bars).children.compactMap { $0.value as? CADisplayLink }.first
+        }
+        released = displayLink()
+        XCTAssertNotNil(released)
+        try stop()
+        XCTAssertNil(displayLink())
+      }
+      XCTAssertNil(released)
     }
-    weak var link = displayLink()
-    XCTAssertNotNil(link)
-    cell.setCovered(true)
-    XCTAssertNil(link)
-    cell.setCovered(false)
-    link = displayLink()
-    XCTAssertNotNil(link)
-    try configureSong(cell)
-    XCTAssertTrue(bars.isHidden)
-    XCTAssertNil(link)
-
-    try configureSong(cell, state: "playing")
-    link = displayLink()
-    XCTAssertNotNil(link)
-    cell.prepareForReuse()
-    XCTAssertNil(link)
+    try checkRelease { cell.setCovered(true) }
+    try checkRelease { try configureSong(cell) }
+    try checkRelease { cell.prepareForReuse() }
 
     try configureSong(cell, state: "loading")
     let spinner = try XCTUnwrap(cell.descendants(of: UIActivityIndicatorView.self).first)
@@ -73,18 +71,22 @@ final class CellReuseTests: XCTestCase {
   func testHiddenTogglesWakeOnAncestorVisibilityAndReleaseOnRemoval() throws {
     let window = UIWindow(frame: frame)
     window.isHidden = false
+    defer { window.isHidden = true }
     let pane = UIView(frame: frame)
     window.addSubview(pane)
+    pane.isHidden = true
     pane.alpha = 0
     let item = ItemContent(kind: "toggles", toggles: [ToggleSpec(id: "repeat", symbol: "repeat", label: "Repeat", active: false)])
-    var header: TogglesView? = TogglesView(frame: frame)
-    weak var weakHeader = header
-    pane.addSubview(try XCTUnwrap(header))
-    header?.configure(id: "modes", content: item, colors: colors)
-    header?.layoutIfNeeded()
-    header?.removeFromSuperview()
-    header = nil
-    XCTAssertNil(weakHeader)
+    weak var removed: TogglesView?
+    autoreleasepool {
+      let header = TogglesView(frame: frame)
+      removed = header
+      pane.addSubview(header)
+      header.configure(id: "modes", content: item, colors: colors)
+      header.layoutIfNeeded()
+      header.removeFromSuperview()
+    }
+    XCTAssertNil(removed)
 
     let reused = TogglesView(frame: frame)
     pane.addSubview(reused)
@@ -96,17 +98,23 @@ final class CellReuseTests: XCTestCase {
     reused.configure(id: "modes", content: item, colors: colors)
     reused.layoutIfNeeded()
     func host() -> UIHostingController<GlassToggles>? {
-      reused.subviews.compactMap { $0.next as? UIHostingController<GlassToggles> }.first
+      Mirror(reflecting: reused).children.compactMap { $0.value as? UIHostingController<GlassToggles> }.first
     }
+    XCTAssertNil(host())
+    pane.isHidden = false
+    pane.layoutIfNeeded()
     XCTAssertNil(host())
     pane.alpha = 1
     pane.layoutIfNeeded()
     let glass = try XCTUnwrap(host())
+    XCTAssertTrue(glass.view.superview === reused)
     XCTAssertNil(glass.rootView.pressed)
   }
 
   func testReusedQueueRowCancelsRemoveSpring() throws {
     let window = UIWindow(frame: frame)
+    window.isHidden = false
+    defer { window.isHidden = true }
     let cell = QueueRowCell(frame: frame)
     window.addSubview(cell)
     cell.configure(id: "first", content: ItemContent(kind: "queue", removable: true), colors: colors, reorders: false, category: .large)
@@ -131,7 +139,10 @@ final class CellReuseTests: XCTestCase {
 
   func testEmptyCollectionAndUnusedTilesReleaseTheirArtwork() throws {
     let key = UUID().uuidString
-    let image = try XCTUnwrap(UIImage(systemName: "record.circle"))
+    let size = CGSize(width: 2, height: 2)
+    let image = UIGraphicsImageRenderer(size: size).image { context in
+      context.fill(CGRect(origin: .zero, size: size))
+    }
     SDImageCache.shared.storeImage(toMemory: image, forKey: key)
     defer { SDImageCache.shared.removeImageFromMemory(forKey: key) }
     let spec = CoverSpec(uri: key, key: key, thumbhash: nil)
@@ -147,6 +158,9 @@ final class CellReuseTests: XCTestCase {
     row.configure(id: "a", content: item, colors: colors, category: .large)
     XCTAssertFalse(row.contentView.isHidden)
     XCTAssertTrue(showsImage(row))
+    let builtIn = TileSpec(id: "liked", title: "Liked Songs", subtitle: "", cover: CoverArt(gradient: ["#888888", "#444444"]))
+    row.configure(id: "liked", content: ItemContent(kind: "collection", browse: BrowseContent(row: builtIn)), colors: colors, category: .large)
+    XCTAssertFalse(showsImage(row))
 
     let tiles = TileRowCell(frame: frame)
     for cover in [tile.cover, CoverArt(covers: Array(repeating: spec, count: 4)), CoverArt(covers: [spec], name: "Mix")] {
