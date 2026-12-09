@@ -85,7 +85,7 @@ Build menus from data: `trackMenuEntries` for a song's actions and `rowMenuEntri
 One empty, error and offline state: SwiftUI's `ContentUnavailableView` (`EmptyState`, `src/library/States.ios.tsx`), a symbol, a title in title case, one sentence, and at most one prominent button with an optional plain one under it ("Try Again"). The symbol is the system's gray, never the accent. A page that failed (`PageError`, `src/ScreenError.tsx`) is the same view, with its back button.
 
 - **Loading** is one treatment: a skeleton in the destination's shape, as many tiles as are likely (a genre's album count), or the system spinner where there is no shape to show yet. The Library tab, drawn only once first chosen, shows its title and buttons in place until then (`LibraryPlaceholder`), so its first frame is never bare.
-- **Offline**: a crossed-out Wi-Fi symbol beside the page's title or back button (`OfflineBadge`). It is a button: it says what still plays and leads to Downloads. A collection with anything on the device (downloaded, or in the streaming cache) stays lit. One that can't play offline dims its art, never its text, and says "Unavailable Offline" under its title. Home's rails and the Library list what plays first.
+- **Offline**: a crossed-out Wi-Fi symbol beside the page's title or back button (`OfflineBadge`). It is a button: it says what still plays and leads to Downloads. A collection with anything on the device (downloaded, or in the streaming cache) stays lit. One that can't play offline dims its art, never its text, and says "Unavailable" under its title (the offline mark says why). Home's rails and the Library list what plays first.
 
 ## Shape, type and spacing
 

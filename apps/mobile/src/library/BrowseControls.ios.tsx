@@ -235,8 +235,8 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom dim={dim} />
       <VStack alignment="leading" spacing={3}>
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(2), truncationMode('tail')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
+        <Text modifiers={[labelFont, lineLimit(2), truncationMode('tail')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} lines={1} />
       </VStack>
       <Spacer minLength={4} />
       {!menu && <Symbol name="chevron.right" size={12} color={colors.muted} />}

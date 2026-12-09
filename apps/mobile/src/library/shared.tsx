@@ -138,8 +138,8 @@ export function useCollectionDim() {
   }, [kept, offline, viewer]);
 }
 const iosStatus = Platform.OS === 'ios' && !Platform.isTV;
-/** What a collection that can't play offline says under its title (iOS). */
-export const offlineStatus = 'Unavailable Offline';
+/** What a collection that can't play offline says under its title (iOS), short enough for a grid's tiles: the offline mark says why. */
+export const offlineStatus = 'Unavailable';
 
 /**
  * Says the server cannot be reached, beside a page's title or back button. `iconOnly` leaves the
