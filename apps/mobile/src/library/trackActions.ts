@@ -83,7 +83,7 @@ export function useTrackActionRunner(inSheet = false) {
       case 'retryDownload': return void manager?.retry();
       case 'removeDownload': return void manager?.removeTrack(track.id);
       case 'rate': return setRating(track, action.rating ?? 0);
-      case 'share': return api ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title }, action.expiresIn) : undefined;
+      case 'share': return api ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title, by: track.artistCredit, artwork: track.album?.artwork }, action.expiresIn) : undefined;
       case 'want': return setWanted('track', track.id, true, track.title);
       case 'unwant': return setWanted('track', track.id, false, track.title);
       case 'blockTrack': return void setTrackBlocked(track.id, true, track.title);

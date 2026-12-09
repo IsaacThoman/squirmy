@@ -40,6 +40,22 @@ export function displayAddress(url: string): string {
 }
 
 /**
+ * iPhone and iPad: the server's host alone, for the account card (`localhost`,
+ * `music.example.com`): no scheme or port, which are for typing an address, not recognising it.
+ * A path a reverse proxy adds stays, as it tells two servers on one host apart.
+ */
+export function serverHost(url: string): string {
+  const match = /^[a-z][a-z0-9+.-]*:\/\/(\[[^\]]+\]|[^/:]+)(:\d+)?(\/.*)?$/i.exec(url);
+  if (!match) return url;
+  return `${match[1]}${(match[3] ?? '').replace(/\/+$/, '')}`;
+}
+
+/** The server's version as the iPhone and iPad show it: a build from source (`dev+1a2b3c4`) is a development build, its commit left out. */
+export function shownServerVersion(version: string): string {
+  return serverVersion(version.replace(/\+.*$/, ''));
+}
+
+/**
  * The server's version for display, on the phone's sign-in and account sheet and in the TV's
  * Settings: `Version 1.4.0`, or `Development build` for a server built from source, which
  * reports `dev`.

@@ -3,6 +3,7 @@ import type { Href } from 'expo-router';
 import type { BrowseContent, CoverArt, ListCover, ListItem, ListMark, ListSection, TileSpec } from '../../modules/lists';
 import { likedCoverTone, specialCovers, type Collection } from '../library/collections';
 import { collectionLabel } from '../library/collectionLabel';
+import { madeCover, madeCoverLayout } from '../library/madeArt';
 import { mixTitle } from '../library/mixTitle';
 import { mosaicCovers } from '../library/mosaic';
 
@@ -31,12 +32,16 @@ export function zoomHref(href: Href, zoomId: string): Href {
 }
 
 /**
- * A collection's cover as `CollectionCover` draws it: four covers as a mosaic, one cover, Liked
- * Songs' heart on its tone, or the artwork (an artist's round) with its placeholder symbol.
+ * A collection's cover as `CollectionCover` draws it: a made cover (a mix's, `madeCover`), four
+ * covers as a mosaic, one cover, Liked Songs' heart on its tone, or the artwork (an artist's
+ * round) with its placeholder symbol.
  */
-export function coverArt(item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round'>, size: number, radius: number, source: CoverSource): CoverArt {
+export function coverArt(item: Pick<Collection, 'kind' | 'title' | 'artwork' | 'artworks' | 'special' | 'round' | 'made' | 'custom'>, size: number, radius: number, source: CoverSource): CoverArt {
   // A cover that has no address shows its placeholder, as `Cover` does.
   const cover = (artwork: Artwork, points: number): ListCover => source(artwork, points) ?? { uri: '' };
+  // A mix, Top Songs or a list without covers: its name on its art's colour (`madeCover`).
+  const made = madeCover(item);
+  if (made) return { name: made.name, tone: made.tone, covers: made.covers.map(artwork => cover(artwork, madeCoverLayout(size).tile)), radius };
   const covers = mosaicCovers(item.artworks ?? []);
   if (covers.length >= 4) return { covers: covers.slice(0, 4).map(artwork => cover(artwork, size / 2)), radius };
   if (covers[0]) return { covers: [cover(covers[0], size)], radius };
@@ -54,20 +59,30 @@ export function coverArt(item: Pick<Collection, 'artwork' | 'artworks' | 'specia
  * A collection as a tile or row: its titles, cover, whether it is gray or pinned, its download's
  * mark (`useCollectionMarks`), and what pressing it does.
  */
-export function collectionTile(item: Collection, cover: CoverArt, { menu, mark }: { menu: boolean; mark?: ListMark }): TileSpec {
+export function collectionTile(item: Collection, cover: CoverArt, { menu, mark, viewerId }: { menu: boolean; mark?: ListMark; viewerId?: string | null }): TileSpec {
+  // A daily mix by its label ("Indie Folk Mix"), as iOS titles mixes.
+  const shown = { ...item, title: item.kind === 'mix' ? mixTitle(item.title) : item.title, subtitle: tileSubtitle(item, viewerId) };
   return {
     id: item.key,
-    // A daily mix by its label ("Indie Folk Mix"), as iOS titles mixes.
-    title: item.kind === 'mix' ? mixTitle(item.title) : item.title,
-    subtitle: item.subtitle,
+    title: shown.title,
+    subtitle: shown.subtitle,
     cover,
     ...item.dim ? { dim: true } : {},
     ...item.pinned ? { pinned: true } : {},
     ...mark ? { mark } : {},
     ...menu ? { menu: true, menuLabel: `More options for ${item.title}` } : {},
     zoom: true,
-    label: collectionLabel(item.kind === 'mix' ? { ...item, title: mixTitle(item.title) } : item),
+    label: collectionLabel(shown),
   };
+}
+
+/**
+ * A tile's second line. The viewer's own playlist says only that it is one, as Apple Music's do:
+ * their own username after it ("Playlist · demo") read as a label rather than a name.
+ */
+export function tileSubtitle(item: Collection, viewerId?: string | null): string {
+  if (viewerId && item.preview?.kind === 'playlist' && item.preview.summary.ownerId === viewerId) return 'Playlist';
+  return item.subtitle;
 }
 
 type Built = { sections: ListSection[]; items: Record<string, ListItem> };

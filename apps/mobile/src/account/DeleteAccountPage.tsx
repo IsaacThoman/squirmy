@@ -1,21 +1,35 @@
-import { Button, HStack, ProgressView, SecureField, Section, Spacer, Text, TextField, useNativeState } from '@expo/ui/swift-ui';
+import { Button, ContentUnavailableView, HStack, ProgressView, SecureField, Section, Spacer, Text, TextField, useNativeState } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, autocorrectionDisabled, disabled, foregroundStyle, listRowBackground, onSubmit, submitLabel, textContentType,
   textInputAutocapitalization,
 } from '@expo/ui/swift-ui/modifiers';
+import { Linking } from 'react-native';
 import { SheetPage } from '../SheetStack';
 import { useColors } from '../theme';
-import { blockedNotes, useAccountDeletion } from './accountDeletion';
+import { useAccount } from './AccountProvider';
+import { useAccountDeletion } from './accountDeletion';
+
+/**
+ * Why the account can't go, as a content-unavailable state's one line and symbol. The only
+ * admin is offered the web's Users page, where another admin is made.
+ */
+const blocked = {
+  disabled: { icon: 'person.crop.circle.badge.xmark', line: 'This server’s admin has turned this off. Ask them to delete your account.' },
+  last_admin: { icon: 'person.badge.key', line: 'You’re this server’s only admin. Make someone else an admin first.' },
+} as const;
 
 /**
  * Delete Account on iOS, a page in the sheet that shows Settings. When the server won't delete
- * the account (its only admin, or turned off), that is all the page says, with nothing to press.
+ * the account (its only admin, or turned off), that is all the page says, as a content-unavailable
+ * state (the only admin gets a way to the web's Users page).
  * Otherwise what goes, the confirmation the server asks for, and one red button, which asks
  * once more in a system alert (`useAccountDeletion`).
  */
 export function DeleteAccountPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
   const deletion = useAccountDeletion();
+  const { state } = useAccount();
+  const adminUsers = state.status === 'signedIn' ? `${state.server.url.replace(/\/+$/, '')}/admin/users` : null;
   if (!deletion) return <SheetPage title="Delete Account" onClose={onClose} />;
   const { user, info, message, error, ready, submit, busy, retry, fields } = deletion;
   const muted = foregroundStyle(colors.muted);
@@ -26,7 +40,12 @@ export function DeleteAccountPage({ onClose }: { onClose?: () => void }) {
         ? <Section footer={footer(error, 'error')}><Button label="Try Again" onPress={retry} /></Section>
         : <Section modifiers={[listRowBackground('clear')]}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>
       : info.blocked
-        ? <Section title="Can’t Delete This Account"><Text>{blockedNotes[info.blocked]}</Text></Section>
+        // Nothing to fill in: the page is the system's content-unavailable state, as Apple's are.
+        ? <Section modifiers={[listRowBackground('clear')]}>
+          <ContentUnavailableView title="Can’t Delete This Account" systemImage={blocked[info.blocked].icon} description={blocked[info.blocked].line}
+            actions={info.blocked === 'last_admin' && adminUsers
+              ? <Button label="Open Admin on the Web" onPress={() => void Linking.openURL(adminUsers)} /> : undefined} />
+        </Section>
         : <>
           <Section footer={footer(error ?? (info.confirm === 'password' ? 'Enter your password to confirm.' : `Type your username, ${user.username}, to confirm.`),
             error ? 'error' : undefined)}>

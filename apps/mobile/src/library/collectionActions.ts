@@ -177,7 +177,10 @@ function useTileShare() {
   return (item: Collection): RowAction | null => {
     const page = item.kind === 'album' || item.kind === 'playlist' || item.kind === 'artist' ? item.kind : null;
     if (!page) return null;
-    const linked = page !== 'artist' ? choices({ kind: page, id: item.key, title: item.title }) : undefined;
+    const linked = page !== 'artist' ? choices({
+      kind: page, id: item.key, title: item.title, artwork: item.artwork ?? item.artworks?.[0],
+      by: item.kind === 'album' && item.preview?.kind === 'album' ? item.preview.summary.artistCredit : null,
+    }) : undefined;
     const icon = 'square.and.arrow.up';
     if (linked) return { title: 'Share', icon, onPress: () => undefined, children: linked };
     return { title: 'Share', icon, onPress: () => void Share.share({ message: `${item.title}\n${serverUrl}/${page}/${encodeURIComponent(item.key)}` }).catch(() => undefined) };
