@@ -521,7 +521,7 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
  * A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one
  * discography heading. Its sections follow one another in the same grid, each under its heading.
  */
-export function CollectionGridPage({ title, detail, sections, header, footer, loading = false, onBack, onEndReached, loadingMore = false, bottomInset }: {
+export function CollectionGridPage({ title, detail, sections, header, footer, loading = false, expected, onBack, onEndReached, loadingMore = false, bottomInset }: {
   title: string;
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
@@ -534,6 +534,8 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
   footer?: ReactNode;
   /** Nothing has loaded yet: tiles stand in, in the grid's shape, and `footer` waits. */
   loading?: boolean;
+  /** How many tiles are likely, when known: as many stand in, up to a screenful. */
+  expected?: number;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;
@@ -577,7 +579,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
         {detail && <Text style={styles.gridDetail} numberOfLines={1}>{detail}</Text>}
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.genreTitle, detail ? styles.gridTitleUnderDetail : null]}>{title}</Text>
         {header}
-        {loading && <SkeletonGrid columns={columns} size={size} />}
+        {loading && <SkeletonGrid columns={columns} size={size} expected={expected} />}
       </>}
       ListFooterComponent={!loading && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     {topBar
@@ -592,14 +594,19 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
   </View>;
 }
 
-/** Tiles standing in for a grid's while its first page loads: the covers' squares and two lines each, a screen of them. */
-function SkeletonGrid({ columns, size }: { columns: number; size: number }) {
+/**
+ * Tiles standing in for a grid's while its first page loads: the covers' squares and two lines
+ * each, as many as are `expected` (a screen of them when that is not known, or more).
+ */
+function SkeletonGrid({ columns, size, expected }: { columns: number; size: number; expected?: number }) {
   const styles = useStyles();
   const { height } = useWindowDimensions();
-  const rows = Math.max(1, Math.ceil(height / (size + 60)));
+  const screenful = Math.max(1, Math.ceil(height / (size + 60))) * columns;
+  const count = expected ? Math.max(1, Math.min(expected, screenful)) : screenful;
+  const rows = Math.ceil(count / columns);
   return <View accessible accessibilityRole="progressbar" accessibilityLabel="Loading albums">
     {Array.from({ length: rows }, (_, row) => <View key={row} style={styles.skeletonRow}>
-      {Array.from({ length: columns }, (_, column) => <View key={column} style={{ width: size }}>
+      {Array.from({ length: Math.min(columns, count - row * columns) }, (_, column) => <View key={column} style={{ width: size }}>
         <View style={[styles.skeletonCover, { height: size }]} />
         <View style={[styles.skeletonLine, { width: `${[72, 58, 80, 64][(row + column) % 4]}%` }]} />
         <View style={[styles.skeletonLine, styles.skeletonSubtitle]} />

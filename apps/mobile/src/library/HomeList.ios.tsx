@@ -4,9 +4,10 @@ import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useRealtime } from '../data/realtime';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, railSection, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, playableFirst, railSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { usePlaybackActions } from '../playback';
@@ -19,8 +20,8 @@ import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
-import { readableTrailing } from './regularLayout';
-import { gutter, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
+import { readableTrailing, twoColumnWidth } from './regularLayout';
+import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
 import { TopBarSlots } from './topBar';
@@ -34,6 +35,20 @@ const sectionTop = 26;
 const recentTop = 4;
 /** Every rail's tiles, whatever they hold, so the rails line up as Apple Music's do: two and a part across a phone. */
 const railTile = 146;
+/** In a wide window, about how wide a rail's tiles are: as many as fit across the pane, filling it. */
+const wideRailTile = 220;
+const tileGap = 12;
+
+/**
+ * A rail's tiles' side. In a wide window (an iPad's pane) the rails fill it as Apple Music's
+ * shelves do: whole tiles across it, edge to edge, rather than a phone's tiles that end midway.
+ */
+function railSize(width: number, fontScale: number): number {
+  if (width < twoColumnWidth || fontScale >= largeTextScale) return railTileSize(railTile, width, fontScale);
+  const room = width - gutter * 2;
+  const columns = Math.max(3, Math.floor((room + tileGap) / (wideRailTile + tileGap)));
+  return Math.floor((room - tileGap * (columns - 1)) / columns);
+}
 
 /**
  * Home on iOS: one native list (`modules/lists`, list mode). Each section is its title (with See
@@ -47,6 +62,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const source = useArtworkSources();
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
+  const { offline } = useRealtime();
   const markOf = useCollectionMarks();
   const actions = usePlaybackActions();
   const { fontScale } = useWindowDimensions();
@@ -68,9 +84,11 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   }), [actions, onTrackMenu, sections]);
   const rows = useNativeSongRows(songSections);
 
-  /** Each rail's collections, dimmed for the viewer. */
-  const rails = useMemo(() => new Map(sections.filter(section => section.kind !== 'tracks').map(section => [section.id,
-    homeRailItems(section, link).map(collectionDim)])), [collectionDim, link, sections]);
+  /** Each rail's collections, dimmed for the viewer; offline, what plays first. */
+  const rails = useMemo(() => new Map(sections.filter(section => section.kind !== 'tracks').map(section => {
+    const items = homeRailItems(section, link).map(collectionDim);
+    return [section.id, offline ? playableFirst(items) : items];
+  })), [collectionDim, link, offline, sections]);
 
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -105,7 +123,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         }
         continue;
       }
-      const size = railTileSize(railTile, width, fontScale);
+      const size = railSize(width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item =>
         collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
       parts.push(railSection(`rail:${section.id}`, tiles, size));

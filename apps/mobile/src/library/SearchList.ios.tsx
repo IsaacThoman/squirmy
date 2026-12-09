@@ -8,9 +8,7 @@ import { coverArt, collectionTile, noteSection, rowsSection, titleSection } from
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
-import { useContentWidth } from './contentWidth';
 import { useNativeSongRows } from './nativeSongRows';
-import { readableTrailing } from './regularLayout';
 import { RecentHeading, resultCollection, resultCover, underSearchField, type SearchListProps } from './searchResults';
 import { resultGroups } from './searchGroups';
 import { resultRuns, type CollectionResult, type ResultRun } from './searchRuns';
@@ -34,26 +32,27 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const theme = useListTheme();
   const source = useArtworkSources();
   const markOf = useCollectionMarks();
-  // In a wide window the results stop at a readable width, their titles' See All with them, and
-  // song rows end with the others as they do on a phone.
-  const rowsEnd = readableTrailing(useContentWidth(), gutter, gutter);
+  // The results span the pane, as the search field over them does (a wide window's too, as
+  // Apple Music's on iPad), song rows ending with the others on the gutter.
+  const rowsEnd = gutter;
   // Everything found is a Top Result, then a section of each kind under its title; a search of one
   // kind, and the recently viewed, are one run of rows. A run's songs start where those before it end.
-  const parts = useMemo((): { title?: { id: string; text: string; filter?: SearchFilter }; runs: ResultRun[] }[] => {
-    if (!grouped || !active) return [{ runs: resultRuns(shown) }];
+  // Only where kinds mix (the Top Result, the recently viewed) does a row say its kind ("Song ·").
+  const parts = useMemo((): { title?: { id: string; text: string; filter?: SearchFilter }; mixed: boolean; runs: ResultRun[] }[] => {
+    if (!grouped || !active) return [{ mixed: !active, runs: resultRuns(shown) }];
     let start = 0;
     return resultGroups(shown).map(group => {
       const runs = resultRuns(group.items).map(run => run.kind === 'songs' ? { ...run, start: run.start + start } : run);
       start += group.items.filter(item => item.type === 'track').length;
-      return { title: { id: group.id, text: group.title, filter: group.filter }, runs };
+      return { title: { id: group.id, text: group.title, filter: group.filter }, mixed: group.id === topGroup, runs };
     });
   }, [active, grouped, shown]);
-  const runs = useMemo(() => parts.flatMap(part => part.runs), [parts]);
+  const runs = useMemo(() => parts.flatMap(part => part.runs.map(run => ({ ...run, mixed: part.mixed }))), [parts]);
   const songSections = useMemo(() => runs.flatMap(run => run.kind !== 'songs' ? [] : [{
     id: run.id,
     songs: {
       // An earlier search's results, faded, offer no swipe actions.
-      ...songs, tracks: run.tracks, noSwipes: stale,
+      ...songs, tracks: run.tracks, noSwipes: stale, kind: run.mixed ? songs.kind : undefined,
       onPlay: index => songs.onPlay(run.start + index),
       ...songs.onUnavailable ? { onUnavailable: (index: number) => songs.onUnavailable?.(run.start + index) } : {},
       ...songs.onContinue ? { onContinue: (index: number) => songs.onContinue?.(run.start + index) } : {},
@@ -85,12 +84,14 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
           }
           continue;
         }
+        // The Top Result stands out from the rows under it: its cover is twice theirs, as Apple Music's is.
+        const size = title?.id === topGroup ? featuredCover : resultCover;
         const tiles = run.items.map(item => {
           const collection = collectionDim(resultCollection(item, link));
-          const tile = collectionTile(collection, coverArt(collection, resultCover, 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection) });
+          const tile = collectionTile(collection, coverArt(collection, size, size === featuredCover ? 12 : 8, source), { menu: menuFor(item).length > 0, mark: markOf(collection) });
           return stale ? { ...tile, disabled: true } : tile;
         });
-        const built = rowsSection(run.id, tiles, { size: resultCover, inset: gutter, trailing: rowsEnd });
+        const built = rowsSection(run.id, tiles, { size, inset: gutter, trailing: rowsEnd });
         sections.push(...built.sections);
         Object.assign(items, built.items);
       }
@@ -168,6 +169,10 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
 }
 
 type VisibleRanges = Record<string, [number, number]>;
+
+/** The Top Result's group (`resultGroups`), and its cover. */
+const topGroup = 'top';
+const featuredCover = resultCover * 2;
 
 /** Room over each section's title after the first. */
 const sectionTop = 18;

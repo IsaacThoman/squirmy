@@ -589,6 +589,8 @@ type CollectionGridProps = {
   footer?: ReactNode;
   /** Nothing has loaded yet. iOS stands tiles in; Android's `footer` says it. */
   loading?: boolean;
+  /** iOS: how many tiles are likely, when known, so as many stand in (at most a screenful). */
+  expected?: number;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;

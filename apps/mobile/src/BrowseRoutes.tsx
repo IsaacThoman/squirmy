@@ -7,7 +7,7 @@ import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
-import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
+import { HomeScreen, LibraryPlaceholder, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
 import { searchHeaderOptions } from './library/SystemSearchBar';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
@@ -161,8 +161,16 @@ export function ServerMusicRoute({ tab }: { tab: Tab }) {
 
 export function BrowseIndex({ tab }: { tab: Tab }) {
   const { mounted } = use(TabContext);
-  if (!mounted) return null;
+  if (!mounted) return tab === 'library' && iosPlaceholder ? <LibraryIndexPlaceholder /> : null;
   return <InFront><BrowseTab tab={tab} /></InFront>;
+}
+
+/** iOS draws the Library's top in its place until it is first shown (Search's bar is the system's, already there). */
+const iosPlaceholder = Platform.OS === 'ios' && !Platform.isTV;
+
+function LibraryIndexPlaceholder() {
+  const { onOpenDownloads } = useBrowseProps('library');
+  return <LibraryPlaceholder onOpenDownloads={onOpenDownloads} />;
 }
 
 /** Memoized: `BrowseIndex` re-renders when its tab is shown or hidden, the tab's screen need not. */

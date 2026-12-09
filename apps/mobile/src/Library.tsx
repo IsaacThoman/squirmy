@@ -21,6 +21,7 @@ import {
 } from './library/MaterialTab';
 import { LibraryList, type LibraryGroup, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
+import { playableFirst } from './native/browseList';
 import { SystemSearchBar, UnderSearchBar } from './library/SystemSearchBar';
 import { emptyServer } from './library/libraryEmpty';
 import { shownMatches } from './library/librarySearch';
@@ -253,6 +254,29 @@ const categoryIcons: Record<LibraryCategory, string> = {
   Library: 'music.note.house', Playlists: 'music.note.list', Mixes: 'waveform', Albums: 'square.stack', Artists: 'music.mic', Songs: 'music.note',
 };
 const categoryIcon = (category: LibraryCategory) => categoryIcons[category];
+/**
+ * iOS: the Library's title and buttons where its page draws them, shown in place of the page
+ * until the tab is first chosen (`BrowseIndex`), so its first frame is the page's top rather than
+ * a bare one. The page itself draws only once chosen: at launch it would cost Home's first frames.
+ */
+export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpenDownloads'>) {
+  const styles = useStyles();
+  const titleRow = useTitleRow(12);
+  const buttons = [
+    ...onOpenDownloads ? [{ icon: 'arrow.down', label: 'Downloads', onPress: onOpenDownloads }] : [],
+    { icon: 'magnifyingglass', label: 'Search library', onPress: () => undefined },
+  ];
+  return <View style={styles.page}>
+    <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>
+      <TitleRow titleRoom={titleRow.titleRoom} barRow={titleRow.barRow} style={styles.libraryHeader}
+        title={<TitleMenu title="Library" hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value="Library" onChange={() => undefined} />}>
+        {!titleRow.barRow && <BarButtons buttons={buttons} />}
+      </TitleRow>
+    </View>
+    {titleRow.barRow && <BarRow top={titleRow.top}><BarButtons buttons={buttons} /></BarRow>}
+  </View>;
+}
+
 /** Android's filter chips: every category but Library, which is none of them chosen. */
 const libraryChips: readonly ChipGroup<LibraryCategory>[] = [{ options: libraryCategories.filter(category => category !== 'Library') }];
 const songSorts = sortNames.filter(name => name !== 'Recently played' && name !== 'Year');
@@ -360,7 +384,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     [libraryCollection, libraryItems.items, server, serverAlbums.items, serverCollection]);
   // Nothing typed keeps everything: no need to compare each name with it.
   const filtering = Boolean(query.trim());
-  const items = useMemo(() => {
+  const listed = useMemo(() => {
     const found = (item: Collection) => !filtering || matches(query, item.title, item.subtitle);
     if (showSongs) return [];
     if (playlistScope) {
@@ -390,6 +414,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     ].filter(categoryMatches).map(collectionDim);
   }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, likedMixes.data, likedMixes.items,
     matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs]);
+  // iOS: offline, what plays comes before what can't (Android's order stays).
+  const items = useMemo(() => offline && !materialTabs ? playableFirst(listed) : listed, [listed, offline]);
   const tracks = useMemo(() => {
     if (searching) return category === 'Library' || showSongs ? matched?.tracks ?? [] : [];
     if (!showSongs) return [];
@@ -616,6 +642,18 @@ function RetryNote({ message, retrying, onRetry }: { message: string; retrying: 
 }
 
 /**
+ * iOS: Search's scope over its results, as a section's title, with the way back to every kind
+ * (`onClear`; not where the empty state under it offers the same).
+ */
+function ScopeHeading({ title, onClear }: { title: string; onClear?: () => void }) {
+  const styles = useStyles();
+  return <View style={styles.scopeHeading}>
+    <Text accessibilityRole="header" style={[styles.scopeTitle, styles.flex]}>{title}</Text>
+    {onClear && <BrowseButton label="Search everything" title="All Results" onPress={onClear} />}
+  </View>;
+}
+
+/**
  * iOS: `children` once a moment has passed, so a search answered quickly never flashes a spinner
  * on an empty page.
  */
@@ -765,10 +803,13 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const noticeText = searchNoticeText(notice, { term, filter, device: deviceNoun() });
   const end = active ? searchEnd(list) : null;
   const header = listActive ? <>
+    {/* iOS: the kind the search is narrowed to, named over its results (the bar's filter button only fills). */}
+    {!materialTabs && filter !== 'all' && <ScopeHeading title={searchMenuLabel(filter)}
+      onClear={notice === 'noResults' ? undefined : () => { tapFeedback(); setFilter('all'); }} />}
     {noticeText && !loading ? <EmptyState icon={noticeText.icon} title={materialTabs ? noticeText.title : iosNoticeTitles[notice!] ?? noticeText.title} description={noticeText.description}
       action={noticeText.retry ? { title: materialTabs ? 'Try again' : 'Try Again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } }
-        // Android: nothing of this kind, so a button searches every kind for the same words.
-        : materialTabs && notice === 'noResults' && filter !== 'all' ? { title: 'Search everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
+        // Nothing of this kind, so a button searches every kind for the same words.
+        : notice === 'noResults' && filter !== 'all' ? { title: materialTabs ? 'Search everything' : 'Search Everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
       : loading || notice === 'searching' ? <View style={styles.searching}>
         {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" /> : <Delayed><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></Delayed>}
       </View>
@@ -840,6 +881,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
   navEnd: { marginLeft: 'auto' },
   libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
+  // Where the list puts its header (`LibraryList`'s slot): the gutter on each side.
+  placeholderHeader: { paddingHorizontal: gutter },
   librarySearch: { paddingBottom: 8 },
   filters: { paddingHorizontal: gutter, marginTop: 13 },
   sortRow: { flexDirection: 'row', alignItems: 'center', minHeight: 43, marginBottom: 4 },
@@ -850,6 +893,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   retryNoteText: { color: colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 18 },
   retryBusy: { width: 44, height: 44 },
   searching: { paddingVertical: 48, alignItems: 'center' },
+  // As a section title in the native list (`BrowseMetrics.sectionFont`, Title 2), and Recently Viewed's heading.
+  scopeHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 44, marginTop: 6 },
+  scopeTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
   searchGenres: { marginTop: 22, marginHorizontal: -gutter },
   genres: { paddingHorizontal: gutter },
   // Android's (`materialTabs`).
