@@ -16,7 +16,7 @@ import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
 import { MiniPlayerContent } from './MiniPlayer';
 import {
-  grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
+  grab, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
   useCurrentDurationMs, useCurrentEntryId, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackOutput,
@@ -113,7 +113,7 @@ function NowPlaying() {
   const colors = useColors();
   const styles = useStyles();
   const router = useRouter();
-  const { motion, variants, close } = usePlayerTransition();
+  const { motion, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
   const [seenQueue, setSeenQueue] = useState(false);
   // Lyrics left to play untouched hide the transport and take the screen down to its bottom edge.
@@ -565,9 +565,7 @@ function NowPlaying() {
         </Animated.View>
         {/* The mini-player as it grows, over the glass rather than the backdrop: in the mini-player's colours. */}
         <ArtworkSurface on={false}>
-          {variants.map(variant => (
-            <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
-          ))}
+          <Bubbles width={width} />
         </ArtworkSurface>
         <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize }, artworkStyle]}>
           {artworkImage
@@ -675,6 +673,13 @@ function Overlay({ children }: PropsWithChildren) {
       {children}
     </Animated.View>
   );
+}
+
+/** The mini-player's shapes as it grows; on its own so that the tab bar minimizing re-renders only this. */
+function Bubbles({ width }: { width: number }) {
+  return useBubbleVariants().map(variant => (
+    <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+  ));
 }
 
 /** The mini-player's own content, riding the top of the panel until the player has taken shape. */

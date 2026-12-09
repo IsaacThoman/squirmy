@@ -20,7 +20,7 @@ import { trackLinks } from './library/trackActionList';
 import { useRunTrackAction } from './library/trackActions';
 import { MiniPlayerContent } from './MiniPlayer';
 import {
-  grab, progress, settle, sideInsets, travel, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
+  grab, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
   useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentFromManual, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
@@ -150,7 +150,7 @@ function NowPlaying() {
   // The mini-player's scheme (the page's in front, or the app's): Now Playing grows out of it.
   const chromeColors = useChromeColors();
   const router = useRouter();
-  const { motion, variants, close } = usePlayerTransition();
+  const { motion, close } = usePlayerTransition();
   const [page, setPage] = useState<PlayerPage>('player');
   const [seenQueue, setSeenQueue] = useState(false);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -539,9 +539,7 @@ function NowPlaying() {
           </BackdropContext></ContentScheme>
         </Animated.View>
         {/* The mini-player as it grows, in its own colours: the app's (its progress line alone is the song's). */}
-        {variants.map(variant => (
-          <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
-        ))}
+        <Bubbles width={width} />
         {/* The lines turn from the mini-player's colours to the page's as they fly. */}
         <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={chromeColors}
           path={titlePath} full={fullLines} width={width} />
@@ -1028,6 +1026,13 @@ function TitleFlight({ title, subtitle, status, colors, appColors, path, full, w
     <Animated.Text numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}
       style={[typeStyle('bodyLarge'), styles.flight, lineWidth, subtitleStyle]}>{subtitle}</Animated.Text>
   </View>;
+}
+
+/** The mini-player's shapes as it grows; on its own so that the tab bar minimizing re-renders only this. */
+function Bubbles({ width }: { width: number }) {
+  return useBubbleVariants().map(variant => (
+    <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+  ));
 }
 
 /** The mini-player's own content, riding the top of the panel until the player has taken shape. */

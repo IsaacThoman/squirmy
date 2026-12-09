@@ -3,7 +3,7 @@ import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, animation, Animation, blur, dynamicTypeSize, font, foregroundStyle, frame,
   lineLimit, menuIndicator, menuOrder, minimumScaleFactor, opacity, padding,
 } from '@expo/ui/swift-ui/modifiers';
-import type { ComponentProps } from 'react';
+import { memo, type ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction, useTrackActions } from '../library/trackActions';
@@ -47,6 +47,12 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
  * collapsed), so neither opening nor settling open renders them.
  */
 export function TrackMenuButton({ track }: TrackMenuButtonProps) {
+  return <TrackMenu track={track} />;
+}
+
+// Memoized on the song: the player renders its title row twice (full and compact) and re-renders on
+// every page switch, which re-rendered every entry of both menus.
+const TrackMenu = memo(function TrackMenu({ track }: Pick<TrackMenuButtonProps, 'track'>) {
   const colors = useColors();
   return <Host ignoreSafeArea="container" style={styles.icon}>
     <Menu label={<Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
@@ -54,7 +60,7 @@ export function TrackMenuButton({ track }: TrackMenuButtonProps) {
       {track ? <PlayerMenuEntries track={track} /> : null}
     </Menu>
   </Host>;
-}
+});
 
 function PlayerMenuEntries({ track }: { track: NonNullable<TrackMenuButtonProps['track']> }) {
   const actions = useTrackActions(track);
@@ -130,24 +136,29 @@ function PlaybackOptions() {
  * goes, and only for pages that exist. Choosing one closes Now Playing and opens the page.
  */
 export function TrackLinksMenu({ track, accessibilityLabel: label, children }: TrackLinksMenuProps) {
-  const run = useRunTrackAction(false);
-  const links = track ? trackLinks(track) : [];
-  if (!links.length) return <>{children}</>;
+  if (!track || !trackLinks(track).length) return <>{children}</>;
   return <View style={styles.links}>
     <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{children}</View>
-    <Host style={StyleSheet.absoluteFill}>
-      <Menu label={<Rectangle modifiers={[foregroundStyle('transparent'), frame({ maxWidth: Infinity, maxHeight: Infinity }), hitShape]} />}
-        // The album first, then the artists, whichever way the menu opens.
-        modifiers={[plainButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel(label), accessibilityHint('Shows the album and artist')]}>
-        {links.map(link => <Button key={trackActionKey(link)} onPress={() => run(link)}>
-          <Text>{link.id === 'album' ? 'Go to album' : 'Go to artist'}</Text>
-          <Text>{link.subtitle ?? ''}</Text>
-          <Image systemName={link.icon as SymbolName} />
-        </Button>)}
-      </Menu>
-    </Host>
+    <LinksMenu track={track} label={label} />
   </View>;
 }
+
+/** The menu over the title, memoized apart from the title it covers (see `TrackMenu`). */
+const LinksMenu = memo(function LinksMenu({ track, label }: { track: NonNullable<TrackLinksMenuProps['track']>; label: string }) {
+  const run = useRunTrackAction(false);
+  const links = trackLinks(track);
+  return <Host style={StyleSheet.absoluteFill}>
+    <Menu label={<Rectangle modifiers={[foregroundStyle('transparent'), frame({ maxWidth: Infinity, maxHeight: Infinity }), hitShape]} />}
+      // The album first, then the artists, whichever way the menu opens.
+      modifiers={[plainButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel(label), accessibilityHint('Shows the album and artist')]}>
+      {links.map(link => <Button key={trackActionKey(link)} onPress={() => run(link)}>
+        <Text>{link.id === 'album' ? 'Go to album' : 'Go to artist'}</Text>
+        <Text>{link.subtitle ?? ''}</Text>
+        <Image systemName={link.icon as SymbolName} />
+      </Button>)}
+    </Menu>
+  </Host>;
+});
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 

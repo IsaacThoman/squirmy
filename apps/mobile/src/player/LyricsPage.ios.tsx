@@ -26,6 +26,14 @@ import { usePlayerShown } from './visibility';
 const waveReach = 0.6;
 /** Just past the lyrics panel's fade-out, so hiding the page resets browsing only once it is off screen. */
 const hideFadeMs = 250;
+/**
+ * Lines mounted at a time while the page is hidden, and how far apart. Each line is a SwiftUI
+ * host: a song's sixty-odd at once held the main thread for about 95 ms just as Now Playing
+ * settled open (or as a skip landed). A few per step, two frames apart, so each step is mounted
+ * before the next is sent; shown, the page mounts what is left at once.
+ */
+const linesPerStep = 6;
+const lineStepMs = 34;
 
 
 type AccessibilitySetting = 'reduceMotionChanged' | 'screenReaderChanged';
@@ -77,6 +85,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // Blur is motion and transparency both; VoiceOver's users may still read the screen, so it goes too.
   const blurs = !reduceMotion && !reduceTransparency && !screenReader;
   const timed = synced && lines.length > 0;
+  const mountedLines = useStaggeredCount(lines.length, visible);
 
   // Plain lyrics have no sung line to keep up with, so the transport stays for them, and while
   // paused, and while VoiceOver runs: its users find the controls where they left them.
@@ -294,7 +303,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
       >
         {/* The lines and the credits all ride the wave together, so one transform carries them. */}
         <Riding wave={wave}>
-          {lines.map((line, index) => {
+          {lines.slice(0, mountedLines).map((line, index) => {
             // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
             const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach, legible: { contrast } });
             const active = timed && index === sung;
@@ -303,12 +312,25 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
               opacity={look.opacity} blur={look.blur}
               onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
           })}
-          {credits && <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />}
+          {credits && mountedLines >= lines.length && <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />}
         </Riding>
       </Animated.ScrollView>
     </View>
   );
 });
+
+/** How many of `total` lines to mount: all while `all`, otherwise `linesPerStep` more every `lineStepMs`. */
+function useStaggeredCount(total: number, all: boolean): number {
+  const [count, setCount] = useState(() => (all ? total : Math.min(total, linesPerStep)));
+  const target = all ? total : count;
+  if (target !== count) setCount(target);
+  useEffect(() => {
+    if (count >= total) return;
+    const timer = setTimeout(() => setCount(current => Math.min(total, current + linesPerStep)), lineStepMs);
+    return () => clearTimeout(timer);
+  }, [count, total]);
+  return Math.min(count, total);
+}
 
 type LyricRowProps = {
   index: number;

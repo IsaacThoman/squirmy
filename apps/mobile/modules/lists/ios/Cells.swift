@@ -711,9 +711,16 @@ final class TogglesView: UICollectionReusableView {
   private(set) var content: ItemContent?
   /**
    * On iOS 26 the toggles are SwiftUI's Liquid Glass in one `GlassEffectContainer`, hosted once
-   * for the row (`GlassToggles`); earlier, filled capsules (`CapsuleToggle`).
+   * for the row (`GlassToggles`); earlier, filled capsules (`CapsuleToggle`). Making the host is
+   * the costliest part of opening the queue, so it waits until the queue has finished fading in
+   * (`hostWhenSettled`); until then UIKit draws the symbols where the host will (`symbols`), and
+   * the glass fades in under them. (UIKit's own glass, `UIGlassEffect`, draws nothing in the
+   * queue's list, wherever and whenever it is set.)
    */
   private var host: UIViewController?
+  private var symbols: [UIImageView] = []
+  private var waiting: CADisplayLink?
+  private var waitingSince: CFTimeInterval = 0
   /**
    * What takes the glass toggles' taps: SwiftUI's buttons get none inside the app's list, so the
    * glass only draws and a clear control over each capsule takes the touch and shows the press.
@@ -721,6 +728,8 @@ final class TogglesView: UICollectionReusableView {
   private var hits: [UIControl] = []
   private var row: ToggleRow?
   private var pressed: String?
+
+  deinit { waiting?.invalidate() }
 
   func configure(id: String, content: ItemContent?, colors: ListColors) {
     itemId = id
@@ -753,14 +762,22 @@ final class TogglesView: UICollectionReusableView {
       if let controller = host as? UIHostingController<GlassToggles> {
         controller.rootView = GlassToggles(row: row, pressed: pressed)
       } else {
-        // Kept for as long as the row: released, its view would go on drawing but never update.
-        let controller = UIHostingController(rootView: GlassToggles(row: row, pressed: pressed))
-        controller.view.backgroundColor = .clear
-        controller.view.isUserInteractionEnabled = false
-        controller.view.accessibilityElementsHidden = true
-        controller.safeAreaRegions = []
-        insertSubview(controller.view, at: 0)
-        host = controller
+        if symbols.count != toggles.count {
+          symbols.forEach { $0.removeFromSuperview() }
+          symbols = toggles.map { _ in
+            let symbol = UIImageView()
+            symbol.contentMode = .center
+            symbol.isAccessibilityElement = false
+            insertSubview(symbol, at: 0)
+            return symbol
+          }
+        }
+        // As `GlassToggles` draws them: 16 pt semibold, in the accent's foreground while on.
+        for (symbol, toggle) in zip(symbols, toggles) {
+          symbol.image = UIImage(systemName: toggle.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
+            .withTintColor(toggle.active ? colors.onAccent : colors.text, renderingMode: .alwaysOriginal)
+        }
+        hostWhenSettled()
       }
       self.toggles = toggles
       setNeedsLayout()
@@ -787,6 +804,68 @@ final class TogglesView: UICollectionReusableView {
     setNeedsLayout()
   }
 
+  /** Laid out in a window, shown, and in no view being faded in or out. */
+  private var settled: Bool {
+    guard window != nil, bounds.width > 0 else { return false }
+    var view: UIView? = self
+    while let current = view {
+      if current.isHidden || current.alpha < 0.99 { return false }
+      view = current.superview
+    }
+    return true
+  }
+
+  /** Makes the glass host once the row is settled on screen, checking each frame until then. */
+  @available(iOS 26.0, *)
+  private func hostWhenSettled() {
+    guard host == nil, let row else { return stopWaiting() }
+    guard settled else {
+      if window != nil, waiting == nil {
+        let link = CADisplayLink(target: TogglesTick(self), selector: #selector(TogglesTick.tick))
+        link.add(to: .main, forMode: .common)
+        waiting = link
+        waitingSince = CACurrentMediaTime()
+      }
+      return
+    }
+    stopWaiting()
+    // Kept for as long as the row: released, its view would go on drawing but never update.
+    let controller = UIHostingController(rootView: GlassToggles(row: row, pressed: pressed))
+    controller.view.backgroundColor = .clear
+    controller.view.isUserInteractionEnabled = false
+    controller.view.accessibilityElementsHidden = true
+    controller.safeAreaRegions = []
+    controller.view.alpha = 0
+    insertSubview(controller.view, at: 0)
+    host = controller
+    layoutSubviews()
+    // The glass fades in under the symbols, which then hand over to the host's own.
+    let symbols = self.symbols
+    self.symbols = []
+    UIView.animate(withDuration: 0.2, animations: { controller.view.alpha = 1 }, completion: { _ in
+      symbols.forEach { $0.removeFromSuperview() }
+    })
+  }
+
+  fileprivate func tick() {
+    guard let waiting, window != nil else { return stopWaiting() }
+    // Each frame through an opening's fade; a queue left hidden is checked a few times a second.
+    if CACurrentMediaTime() - waitingSince > 1, waiting.preferredFrameRateRange.maximum != 6 {
+      waiting.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 6, preferred: 5)
+    }
+    if #available(iOS 26.0, *) { hostWhenSettled() }
+  }
+
+  private func stopWaiting() {
+    waiting?.invalidate()
+    waiting = nil
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { stopWaiting() } else if #available(iOS 26.0, *) { hostWhenSettled() }
+  }
+
   @available(iOS 26.0, *)
   private func press(_ id: String?) {
     guard pressed != id, let row else { return }
@@ -800,6 +879,12 @@ final class TogglesView: UICollectionReusableView {
     let top = ((bounds.height - 50) / 2).rounded()
     host?.view.frame = CGRect(x: 0, y: top, width: bounds.width, height: 44)
     let spacing: CGFloat = 10
+    if !symbols.isEmpty {
+      let width = (bounds.width - spacing * CGFloat(symbols.count - 1)) / CGFloat(symbols.count)
+      for (index, symbol) in symbols.enumerated() {
+        symbol.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top, width: width, height: 44)
+      }
+    }
     for controls in [buttons as [UIControl], hits] where !controls.isEmpty {
       let width = (bounds.width - spacing * CGFloat(controls.count - 1)) / CGFloat(controls.count)
       for (index, control) in controls.enumerated() {
@@ -807,6 +892,13 @@ final class TogglesView: UICollectionReusableView {
       }
     }
   }
+}
+
+/** Holds the toggles weakly for their display link, which would otherwise keep them alive. */
+private final class TogglesTick: NSObject {
+  weak var toggles: TogglesView?
+  init(_ toggles: TogglesView) { self.toggles = toggles }
+  @objc func tick() { toggles?.tick() }
 }
 
 /** What the glass toggles draw: the toggles and the palette. */
