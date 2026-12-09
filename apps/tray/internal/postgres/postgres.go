@@ -143,6 +143,15 @@ func (m *Manager) Start(ctx context.Context) error {
 		return err
 	}
 
+	// postmaster.pid is Postgres's lock on the data directory. A crash leaves one
+	// behind whose process is gone, and Postgres clears that itself. If the process is
+	// still alive it may be a postmaster in recovery or shutdown (its tray died and macOS
+	// does not kill orphans), so the lock is never removed here and the configuration is
+	// not touched while someone else may own the directory.
+	if pid, _, ok := readPostmasterLock(filepath.Join(m.pgDataDir, "postmaster.pid")); ok && proc.Alive(pid) {
+		return fmt.Errorf("process %d still holds the PostgreSQL lock on %s; quit it and start Squirmy again (if no PostgreSQL is running, delete postmaster.pid in that folder)", pid, m.pgDataDir)
+	}
+
 	port, err := pickPort(m.preferredPort)
 	if err != nil {
 		return fmt.Errorf("select postgres port: %w", err)
@@ -150,21 +159,6 @@ func (m *Manager) Start(ctx context.Context) error {
 
 	if err := m.writeConfigs(port); err != nil {
 		return err
-	}
-
-	// postmaster.pid is Postgres's lock on the data directory. A crash can leave one
-	// behind, but so can a postmaster still running on another port (its tray died and
-	// macOS does not kill orphans), and removing that lock would let a second postmaster
-	// write to the same files. Only a lock whose process is gone is removed.
-	stalePid := filepath.Join(m.pgDataDir, "postmaster.pid")
-	// A live PID that does not answer on the lock's port is one the system reused
-	// (after a reboot, say), not a postmaster.
-	if pid, lockPort, ok := readPostmasterLock(stalePid); ok {
-		if proc.Alive(pid) && lockPort > 0 && m.isReady(ctx, bundle, lockPort) {
-			return fmt.Errorf("another PostgreSQL (pid %d, port %d) is still using %s; stop it and start Squirmy again", pid, lockPort, m.pgDataDir)
-		}
-		m.logger("removing stale postmaster.pid")
-		_ = os.Remove(stalePid)
 	}
 
 	args := []string{
@@ -288,10 +282,18 @@ func (m *Manager) ensureInitialized(ctx context.Context, bundle runtime.Bundle) 
 	if _, err := os.Stat(filepath.Join(m.pgDataDir, "PG_VERSION")); err == nil {
 		return nil
 	}
+	// A data folder with files but no PG_VERSION may be a damaged cluster someone wants
+	// to recover, so it is never removed or initialized over.
+	if entries, err := os.ReadDir(m.pgDataDir); err == nil && len(entries) > 0 {
+		return fmt.Errorf("%s is not empty but holds no PostgreSQL cluster; move its contents elsewhere and start Squirmy again", m.pgDataDir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read pgdata dir: %w", err)
+	}
 
 	m.logger("initializing embedded PostgreSQL cluster")
-	if err := os.MkdirAll(m.pgDataDir, 0o700); err != nil {
-		return fmt.Errorf("create pgdata dir: %w", err)
+	parent := filepath.Dir(m.pgDataDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return fmt.Errorf("create data dir: %w", err)
 	}
 
 	initCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -306,15 +308,15 @@ func (m *Manager) ensureInitialized(ctx context.Context, bundle runtime.Bundle) 
 	}
 	var lastErr error
 	var lastOut string
-	for i, localeArgs := range localeAttempts {
-		if i > 0 {
-			_ = os.RemoveAll(m.pgDataDir)
-			if err := os.MkdirAll(m.pgDataDir, 0o700); err != nil {
-				return fmt.Errorf("recreate pgdata dir: %w", err)
-			}
+	for _, localeArgs := range localeAttempts {
+		// Each attempt gets its own new folder next to pgdata, and only a finished
+		// cluster is moved into place.
+		staging, err := os.MkdirTemp(parent, ".pgdata-init-")
+		if err != nil {
+			return fmt.Errorf("create initdb staging dir: %w", err)
 		}
 		args := append([]string{
-			"-D", m.pgDataDir,
+			"-D", staging,
 			"--username=" + DBUser,
 			"--encoding=UTF8",
 			"--auth=scram-sha-256",
@@ -325,11 +327,23 @@ func (m *Manager) ensureInitialized(ctx context.Context, bundle runtime.Bundle) 
 		cmd.Env = pgEnv(bundle, os.Environ())
 		proc.ConfigureHidden(cmd)
 		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return nil
+		if err != nil {
+			_ = os.RemoveAll(staging)
+			lastErr = err
+			lastOut = strings.TrimSpace(string(out))
+			continue
 		}
-		lastErr = err
-		lastOut = strings.TrimSpace(string(out))
+		// os.Remove only removes an empty folder, so anything that appeared in pgdata
+		// meanwhile stays where it is and the rename fails.
+		if err := os.Remove(m.pgDataDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			_ = os.RemoveAll(staging)
+			return fmt.Errorf("install new cluster: %w", err)
+		}
+		if err := os.Rename(staging, m.pgDataDir); err != nil {
+			_ = os.RemoveAll(staging)
+			return fmt.Errorf("install new cluster: %w", err)
+		}
+		return nil
 	}
 	return fmt.Errorf("initdb failed: %w: %s", lastErr, lastOut)
 }
@@ -346,6 +360,9 @@ unix_socket_directories = ''
 logging_collector = off
 log_min_messages = warning
 password_encryption = 'scram-sha-256'
+# The bundle leaves out LLVM's bitcode files, so a query big enough to be JIT-compiled
+# would fail with "llvmjit_types.bc: No such file or directory".
+jit = off
 `, port)
 
 	hbaConf := `# Managed by squirmy-tray — loopback only
