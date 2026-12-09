@@ -25,7 +25,8 @@ import {
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
-import { ArtworkBackdrop } from './ArtworkBackdrop';
+import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
+import { useLikedColor } from './player/contrast';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
@@ -100,6 +101,24 @@ function fill(lead: number) {
 }
 
 /**
+ * The mini-player's title and timeline and the player's own never show at once: the bubble's
+ * fade out before the player's fade in, opening and closing, so there is never a second title or
+ * progress bar on screen. Between the two only the cover is in flight.
+ */
+const bubbleFades = [0.16, 0.32] as const;
+const playerFades = [0.38, 0.64] as const;
+
+function bubbleShown(lead: number) {
+  'worklet';
+  return interpolate(lead, [...bubbleFades], [1, 0], clamp);
+}
+
+function shown(lead: number) {
+  'worklet';
+  return interpolate(lead, [...playerFades], [0, 1], clamp);
+}
+
+/**
  * Now Playing stays mounted above the tabs so it can grow out of the mini-player the moment
  * it is touched. Collapsed, it is invisible and lets every touch through.
  */
@@ -162,8 +181,10 @@ function NowPlaying() {
   const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
+  const liked = useLikedColor();
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
-  const subtitle = slowLoading ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
+  // The artist stays while a song is slow to start: the play button's spinner says it is loading.
+  const subtitle = track?.artistCredit ?? (slowLoading ? STILL_LOADING_LABEL : '');
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
   // lines for a while, in the room `metadataHeight` keeps for two: its quieter detail goes on the second.
   const status = usePlaybackStatus();
@@ -312,7 +333,9 @@ function NowPlaying() {
       top: edge,
       width: width - left - right,
       // Never shorter than the artwork it carries: collapsing, the glass closes around the cover last.
-      height: Math.max(bubble.height, floor - edge, art.y + art.size + art.margin),
+      // With the player's own title and controls gone, it closes in on the cover, never a tall card
+      // holding only the artwork; it opens out again as they come back.
+      height: Math.max(bubble.height, art.y + art.size + art.margin + (floor - edge - art.y - art.size - art.margin) * shown(lead)),
       borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, cardRadius, screenCorner]),
       opacity: 1,
     };
@@ -337,7 +360,7 @@ function NowPlaying() {
   });
 
   const contentStyle = useAnimatedStyle(() => ({
-    opacity: motion.bubble.value ? interpolate(progress(motion).lead, [0.3, 0.62], [0, 1], clamp) : 1,
+    opacity: motion.bubble.value ? shown(progress(motion).lead) : 1,
   }));
 
   // Whatever sits where the bubble's own title rides gives way to it first.
@@ -429,7 +452,8 @@ function NowPlaying() {
         label={heart.label}
         selected={heart.selected}
         onPress={toggleLiked}
-        color={heartColor(heart, colors, colors.text)}
+        // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
+        color={heart.selected && !heart.failed ? liked : heartColor(heart, colors, colors.text)}
       />}
       {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
@@ -458,7 +482,7 @@ function NowPlaying() {
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
           {/* The cover's colours, as behind its album's page: the text over them takes the artwork palette. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
-            <ArtworkBackdrop artwork={artwork} />
+            <NowPlayingBackdrop artwork={artwork} />
           </Animated.View>
           {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
           <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
@@ -646,7 +670,7 @@ function BubbleContent({ variant, width }: { variant: BubbleVariant; width: numb
     if (!bubble || bubble.compact !== variant.compact) return { opacity: 0, transform: [{ translateX: 0 }] };
     const { lead, follow } = progress(motion);
     return {
-      opacity: interpolate(lead, [0.5, 0.85], [1, 0], clamp),
+      opacity: bubbleShown(lead),
       transform: [{ translateX: bubble.x - sideInsets(bubble, follow, width).left }],
     };
   });

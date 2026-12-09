@@ -82,7 +82,7 @@ export function useSongListView(sections: readonly SongPageSection[], {
   }, [resync, rows]);
 
   const theme = useMemo(() => JSON.stringify({
-    text: colors.text, muted: colors.muted, quiet: colors.quiet, accent: colors.accent, onAccent: colors.onAccent, danger: colors.danger,
+    text: colors.text, muted: colors.muted, quiet: colors.quiet, accent: colors.accent, liked: colors.liked, onAccent: colors.onAccent, danger: colors.danger,
     chip: colors.chip, surface: colors.surface, fadedTitle: colors.fadedTitle, fadedCredit: colors.fadedCredit, fadedOpacity: unavailableOpacity,
     stroke: colors.stroke, nowPlaying: colors.nowPlaying,
   }), [colors]);

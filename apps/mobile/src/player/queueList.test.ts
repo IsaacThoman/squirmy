@@ -76,7 +76,7 @@ describe('queueListSnapshot', () => {
     expect(items['q:q1']).toEqual({
       kind: 'queue', title: 'Song q1', detail: 'Artist',
       cover: { uri: 'https://server/art/art-q1/300.webp', key: 'art-q1:300.webp', thumbhash: 'hash' },
-      label: 'Song q1, Artist', menu: true, menuLabel: 'More options for Song q1',
+      label: 'Song q1, Artist', menu: true, menuLabel: 'More options for Song q1', removable: true,
       actions: [{ id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
     });
     // The middle row moves both ways; history rows have no place to move to.
@@ -84,10 +84,22 @@ describe('queueListSnapshot', () => {
     expect(items['h:h1']).not.toHaveProperty('actions');
   });
 
+  it('gives each row its song\'s heart, filled once liked, and lets queued rows be swiped away but not the history', () => {
+    const heart = (song: TrackSummary) => ({ icon: song.id === 'q2' ? 'heart.fill' as const : 'heart' as const, label: song.title, selected: song.id === 'q2',
+      ...song.id === 'q2' ? { tone: 'liked' as const } : {} });
+    const { items } = queueListSnapshot(input({ heart }));
+    expect(items['q:q2']).toMatchObject({ heart: { icon: 'heart.fill', selected: true, tone: 'liked' }, removable: true });
+    expect(items['q:q1']).toMatchObject({ heart: { icon: 'heart', selected: false } });
+    expect(items['h:h1']).toMatchObject({ heart: { icon: 'heart' } });
+    expect(items['h:h1']).not.toHaveProperty('removable');
+    // A row still loading has no song to like.
+    expect(queueListSnapshot(input({ heart, track: () => undefined })).items['q:q1']).not.toHaveProperty('heart');
+  });
+
   it('says a row is loading until its song arrives, and still lets a queued one be moved or removed', () => {
     const { items } = queueListSnapshot(input({ track: () => undefined }));
     expect(items['q:q1']).toEqual({
-      kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…', menu: true, menuLabel: 'More options for this song',
+      kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…', menu: true, menuLabel: 'More options for this song', removable: true,
       actions: [{ id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
     });
     // A history row without its song has nothing to offer.

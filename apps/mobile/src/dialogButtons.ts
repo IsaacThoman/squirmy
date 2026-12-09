@@ -56,7 +56,7 @@ export function dialogButtons(buttons: readonly AlertButtonSpec[], options?: Ale
 }
 
 // Short words Apple's title case leaves lower case inside a label ("Add to Playlist").
-const minorWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
+const minorWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
 
 /**
  * Apple's title case for a label written in sentence case, for iOS where the shared label is

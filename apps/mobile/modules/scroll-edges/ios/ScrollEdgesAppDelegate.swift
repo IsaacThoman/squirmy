@@ -41,10 +41,15 @@ extension UIScrollView {
 
   @objc private func squirmy_didMoveToWindow() {
     squirmy_didMoveToWindow()
-    guard #available(iOS 26, *), window != nil else { return }
-    topEdgeEffect.isHidden = true
-    bottomEdgeEffect.isHidden = true
-    leftEdgeEffect.isHidden = true
-    rightEdgeEffect.isHidden = true
+    guard window != nil else { return }
+    squirmy_hideEdgeEffects()
+  }
+
+  /// The four edge effects hidden: the system's dimming blur under the bars, iOS 27's uniform top bar included.
+  func squirmy_hideEdgeEffects() {
+    guard #available(iOS 26, *) else { return }
+    for effect in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] where !effect.isHidden {
+      effect.isHidden = true
+    }
   }
 }

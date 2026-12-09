@@ -20,6 +20,7 @@ import {
 import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
 import { usePlayerShown } from './visibility';
+import { useIncreaseContrast } from './contrast';
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
@@ -77,6 +78,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const screenReader = useAccessibilitySetting('screenReaderChanged');
   // Blur is motion and transparency both; VoiceOver's users may still read the screen, so it goes too.
   const blurs = !reduceMotion && !reduceTransparency && !screenReader;
+  const contrast = useIncreaseContrast();
   const timed = synced && lines.length > 0;
 
   // Plain lyrics have no sung line to keep up with, so the transport stays for them, and while
@@ -296,7 +298,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
         <Riding wave={wave}>
           {lines.map((line, index) => {
             // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
-            const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach });
+            const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach, legible: { contrast } });
             const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
               startMs={line.startMs} active={active} live={active && shown}

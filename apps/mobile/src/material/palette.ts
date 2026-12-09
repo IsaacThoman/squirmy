@@ -17,6 +17,7 @@ export function appPalette(m3: M3Colors, dark: boolean): Palette {
     muted: m3.onSurfaceVariant,
     quiet: m3.onSurfaceVariant,
     accent: m3.primary,
+    liked: m3.primary,
     danger: m3.error,
     onAccent: m3.onPrimary,
     stroke: m3.outlineVariant,

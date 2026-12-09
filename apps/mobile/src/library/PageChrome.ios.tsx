@@ -6,14 +6,16 @@ import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactE
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import type { Href } from 'expo-router';
+import { usePreventZoomTransitionDismissal, type Href } from 'expo-router';
 import { useArtworkImage } from '../data/artwork';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
 import { ArtworkSurface, createThemedStyles, radii, unavailableOpacity, useColors } from '../theme';
 import { Icon } from '../ui';
-import { AlbumNavButton, AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
-import { AlbumMetadata, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
+import { AlbumPlaybackButtons, BrowseBackButton, type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
+import { AlbumMetadata, titleFitsBeside, type AlbumMetadataProps, type DetailLine } from './AlbumMetadata';
+import { planNavGroup } from './headerActions';
+import { NavDone, NavGroup, navGroupSlot } from './NavGroup';
 import { CollectionGridRow } from './BrowseControls';
 import { gridLayout } from './gridLayout';
 import { useLibraryView } from './libraryView';
@@ -42,7 +44,8 @@ import { useTransitionStarted } from './useSettled';
 const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
 
 const albumNavSize = 44;
-const navActionGap = 10;
+/** Between the cover and the title block beside it. */
+const besideGap = 16;
 /** Space between Similar songs columns. */
 const similarGap = 14;
 /** Rows drawn per batch, and screens' worth kept around the visible part, by long song lists. */
@@ -50,6 +53,7 @@ const listBatch = 14;
 const listWindow = 7;
 const gridEntryKey = (entry: GridEntry<Collection>) => entry.key;
 const noSections: readonly SongPageSection[] = [];
+const noop = () => undefined;
 /** Room between a page's header and its first song (an album's sets its own). */
 const songsGap = 18;
 
@@ -96,6 +100,8 @@ export type DetailProps = {
   backdrop?: Artwork | null;
   /** Lines under the facts, such as the format and the song count. With them the title block sits beside the cover. */
   details?: AlbumMetadataProps['details'];
+  /** An "E" after the title: an album with an explicit song. */
+  explicit?: boolean;
   /**
    * An artist's page: the picture across the whole width, under the status bar and the buttons,
    * with the name large over its foot and the facts under it. With no picture, the name alone,
@@ -117,19 +123,20 @@ export function DetailPage(props: DetailProps) {
 }
 
 function DetailPageContent({
-  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, download, hero,
+  item, tint, title, artist, artistLinks, info, buttons, nav, status, description, onBack, onOpen, onEndReached, onScrollBegin, bottomInset, children, songs, backdrop, details, explicit, download, hero,
 }: DetailProps) {
   const colors = useColors();
   const styles = useStyles();
   const floatingNav = useFloatingNav(6);
   const { contentTop: top } = floatingNav;
   const { width, fontScale } = useWindowDimensions();
-  const navButtons = nav.filter((button): button is AlbumNavProps => Boolean(button));
+  // One glass group in the trailing corner; Done alone while a playlist is reordered.
+  const navPlan = planNavGroup(nav);
   const tablet = Platform.OS === 'ios' && Platform.isPad;
   const [navHeight, setNavHeight] = useState(albumNavSize);
   // The system tabs take the middle of the top row. Move a wide action group below
   // them if its buttons cannot fit entirely on their side.
-  const actionsWidth = navButtons.length * (albumNavSize + navActionGap) - navActionGap;
+  const actionsWidth = navPlan.done ? albumNavSize : navPlan.group.length * navGroupSlot;
   const inTabBar = floatingNav.inTabBar && actionsWidth <= floatingNav.side - gutter;
   const navTop = inTabBar === floatingNav.inTabBar ? floatingNav.top : top + 6;
   const banner = hero && Boolean(item.artwork);
@@ -161,6 +168,10 @@ function DetailPageContent({
     return { transform: [{ translateY: visible > 0 ? visible + 1 : 0 }] };
   });
   const artSize = beside ? Math.min(220, Math.floor((width - gutter * 2) * 0.46)) : Math.min(238, Math.floor(width * 0.60));
+  // A title too long for the column beside the cover goes under it, across the page, the cover
+  // still on the left: eight narrow lines beside it read as a column of fragments.
+  // The explicit mark takes about two letters' room after the title.
+  const under = beside && !titleFitsBeside(explicit ? `${title} EE` : title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
   const artRadius = item.round ? artSize / 2 : beside ? radii.largeCover : radii.heroCover;
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
@@ -187,7 +198,7 @@ function DetailPageContent({
     originRadius={banner ? 0 : artRadius} originSize={banner ? Math.max(width, bannerHeight) : artSize}
     onShown={() => setViewing(shown => shown && { ...shown, hidden: true })} onClose={() => setViewing(null)} />;
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
-  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside}
+  const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={beside && !under} under={under} explicit={explicit}
     details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
@@ -206,7 +217,7 @@ function DetailPageContent({
       {nativeEdge && !onArtwork && <View pointerEvents="none" style={[styles.headerFill, { backgroundColor: headerColor }]} />}
       {tint && !onArtwork && <LinearGradient pointerEvents="none" colors={[headerColor, colors.background]}
         locations={[0, 1]} style={StyleSheet.absoluteFill} />}
-      {beside ? <View style={styles.besideRow}>{cover}{metadata}</View> : <>{cover}{metadata}</>}
+      {beside ? <><View style={styles.besideRow}>{cover}{!under && metadata}</View>{under && metadata}</> : <>{cover}{metadata}</>}
       {buttons && buttons.length > 0 && <AlbumPlaybackButtons title={title} actions={buttons} />}
       {status}
     </View>
@@ -243,18 +254,33 @@ function DetailPageContent({
     <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
-      {navButtons.length > 0 && <View style={styles.navActions}>
-        {navButtons.map(button => <AlbumNavButton key={button.label} {...button} />)}
-      </View>}
+      {navPlan.done ? <View style={styles.navActions}><NavDone label="Done" onPress={navPlan.done.onPress ?? noop} /></View>
+        : navPlan.group.length > 0 && <View style={styles.navActions}><NavGroup buttons={navPlan.group} /></View>}
     </View>
     {viewer}
   </View>;
+}
+
+/**
+ * On an artist's page, a pull down that starts on the picture stretches it and never closes the
+ * page: the zoom closes the page only from a pull below the banner (a swipe from the edge still
+ * goes back). Rendered beside the page, not inside it: the hook follows the screen's focus and
+ * the zoom's setup, and only this re-renders when they change. A page pushed without the zoom
+ * knows the banner by its `testID` (the screens patch). Android: nothing.
+ */
+export function ArtistPullStretches() {
+  const { width } = useWindowDimensions();
+  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: heroBannerHeight(width) } });
+  return null;
 }
 
 /** A banner's height: a little taller than wide on a phone, so a portrait is framed from the shoulders up; a wide strip on iPad. */
 function heroBannerHeight(width: number): number {
   return Math.round(Math.min(width * 1.12, 480));
 }
+
+/** What the screens patch looks for under a pull down that should stretch the banner, not close the page. */
+const pullStretches = 'squirmy-pull-stretches';
 
 /** The banner's picture fades out over its lower part, onto the page's blurred colours. */
 const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'], locations: [0, 0.52, 0.8, 1] } as const;
@@ -278,7 +304,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
-  return <View style={{ width, height }}>
+  return <View testID={pullStretches} collapsable={false} style={{ width, height }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
     <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
       accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />
@@ -391,14 +417,17 @@ export function DiscHeading({ title }: { title: string }) {
   return <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.discHeader}>{title}</Text>;
 }
 
-/** Under the tracklist, as on a record's back: when it came out, and who put it out. Shown with no songs listed too, as on web. */
-export function AlbumFooter({ album }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'> }) {
+/**
+ * Under the tracklist, as on a record's back: when it came out, how many songs and how long
+ * (`count`, which the header leaves out), and who put it out. Shown with no songs listed too, as on web.
+ */
+export function AlbumFooter({ album, count }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'>; count?: string | null }) {
   const styles = useStyles();
   const { date, label } = albumFooter(album);
-  if (!date && !label) return null;
-  return <View style={styles.albumFooter}>
-    {date && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{date}</Text>}
-    {label && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{label}</Text>}
+  const lines = [date, count, label].filter((line): line is string => Boolean(line));
+  if (!lines.length) return null;
+  return <View style={styles.albumFooter} accessible accessibilityLabel={lines.join(', ')}>
+    {lines.map(line => <Text key={line} maxFontSizeMultiplier={secondaryFontScale} style={styles.albumFooterText}>{line}</Text>)}
   </View>;
 }
 
@@ -422,7 +451,7 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
  * A titled grid of tiles, drawn as it scrolls into view: a genre's albums, or all of one
  * discography heading. Its sections follow one another in the same grid, each under its heading.
  */
-export function CollectionGridPage({ title, detail, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: {
+export function CollectionGridPage({ title, detail, sections, header, footer, loading = false, onBack, onEndReached, loadingMore = false, bottomInset }: {
   title: string;
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
@@ -433,6 +462,8 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
   header?: ReactNode;
   /** Under the tiles: the loading state of the last section, under the ones that have loaded. */
   footer?: ReactNode;
+  /** Nothing has loaded yet: tiles stand in, in the grid's shape, and `footer` waits. */
+  loading?: boolean;
   onBack: () => void;
   onEndReached?: () => void;
   loadingMore?: boolean;
@@ -469,12 +500,29 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
         {detail && <Text style={styles.gridDetail} numberOfLines={1}>{detail}</Text>}
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.genreTitle, detail ? styles.gridTitleUnderDetail : null]}>{title}</Text>
         {header}
+        {loading && <SkeletonGrid columns={columns} size={size} />}
       </>}
-      ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
+      ListFooterComponent={!loading && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
     <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
     </View>
+  </View>;
+}
+
+/** Tiles standing in for a grid's while its first page loads: the covers' squares and two lines each, a screen of them. */
+function SkeletonGrid({ columns, size }: { columns: number; size: number }) {
+  const styles = useStyles();
+  const { height } = useWindowDimensions();
+  const rows = Math.max(1, Math.ceil(height / (size + 60)));
+  return <View accessible accessibilityRole="progressbar" accessibilityLabel="Loading albums">
+    {Array.from({ length: rows }, (_, row) => <View key={row} style={styles.skeletonRow}>
+      {Array.from({ length: columns }, (_, column) => <View key={column} style={{ width: size }}>
+        <View style={[styles.skeletonCover, { height: size }]} />
+        <View style={[styles.skeletonLine, { width: `${[72, 58, 80, 64][(row + column) % 4]}%` }]} />
+        <View style={[styles.skeletonLine, styles.skeletonSubtitle]} />
+      </View>)}
+    </View>)}
   </View>;
 }
 
@@ -498,12 +546,16 @@ export function ReadMoreLink({ onPress }: { onPress: () => void }) {
 }
 
 /**
- * Under a long list's last song: a spinner while its next page loads, in the room left for the
- * mini-player. The footer keeps its height, so the list never lays its songs out again for it.
+ * Under a long list's last song: how many songs and how long (`count`, which the header leaves
+ * out, as an album's footer says it), then a spinner while its next page loads, in the room left
+ * for the mini-player. The footer keeps its height, so the list never lays its songs out again for it.
  */
-export function NextPageFooter({ loading }: { loading: boolean }) {
+export function NextPageFooter({ loading, count }: { loading: boolean; count?: string | null }) {
   const styles = useStyles();
-  return <View>{loading && <ActivityIndicator style={styles.nextPage} />}</View>;
+  return <View>
+    {count ? <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.albumFooterText, styles.listCount]}>{count}</Text> : null}
+    <View>{loading && <ActivityIndicator style={styles.nextPage} />}</View>
+  </View>;
 }
 
 /** Where an album's songs go while it has none to list: rows standing in, or why there are none. */
@@ -538,7 +590,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
     gap: 8, paddingHorizontal: gutter,
   },
   tabletNav: { flexWrap: 'wrap', alignItems: 'flex-start' },
-  navActions: { flexDirection: 'row', gap: navActionGap, marginLeft: 'auto' },
+  navActions: { flexDirection: 'row', marginLeft: 'auto' },
   // The back button, and beside it the Offline badge when the server cannot be reached, as on the tabs' pages.
   navStart: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   fallbackNav: { paddingHorizontal: gutter, alignItems: 'flex-start' },
@@ -550,7 +602,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   // Under the cover, opaque: a shadow over a translucent fill is drawn from the layer's contents, every frame.
   hidden: { opacity: 0 },
   art: { marginTop: 8, marginBottom: 21, backgroundColor: colors.background, shadowColor: '#000', shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.42, shadowRadius: 22 },
-  besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
+  besideRow: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: besideGap },
   besideArt: { marginTop: 0, marginBottom: 0, shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.28, shadowRadius: 14 },
   albumTracks: { marginTop: 22, marginHorizontal: songListInset },
   similarColumns: { paddingHorizontal: songListInset, gap: similarGap },
@@ -572,6 +624,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   discHeader: { color: colors.muted, fontSize: 13, fontWeight: '600', marginTop: 14, marginBottom: 4, marginHorizontal: gutter },
   albumFooter: { marginHorizontal: gutter, marginTop: 18, gap: 3 },
   albumFooterText: { color: colors.quiet, fontSize: 13 },
+  listCount: { marginHorizontal: gutter, marginTop: 18 },
   section: { marginTop: 28 },
   // The name as large as a tab's title, over the banner's foot or, with no picture, where it would be.
   heroTitle: { color: colors.text, fontSize: 40, lineHeight: 44, letterSpacing: -1.2, fontWeight: '800' },
@@ -590,6 +643,11 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   gridDetail: { color: colors.muted, fontSize: 15, fontWeight: '600', marginTop: 10 },
   gridTitleUnderDetail: { marginTop: 2 },
   more: { marginVertical: 20 },
+  // As `CollectionGridRow`'s tiles: 12 between, 19 under each row.
+  skeletonRow: { flexDirection: 'row', gap: 12, marginBottom: 19 },
+  skeletonCover: { borderRadius: radii.tile, backgroundColor: colors.surface },
+  skeletonLine: { height: 12, borderRadius: 6, marginTop: 9, backgroundColor: colors.surface },
+  skeletonSubtitle: { width: '40%', height: 10, marginTop: 7 },
   nextPage: { position: 'absolute', top: 20, alignSelf: 'center' },
   blockedBanner: {
     marginHorizontal: gutter, marginTop: 18, padding: 16, borderRadius: radii.card,

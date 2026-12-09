@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AlbumNavProps } from './AlbumButtons';
 import type { RowAction } from './BrowseControls';
-import { anchoredMenu, overflowMenu, planHeaderActions } from './headerActions';
+import { anchoredMenu, overflowMenu, planHeaderActions, planNavGroup } from './headerActions';
 
 const heart: AlbumNavProps = { icon: 'heart', label: 'Save A to library', onPress: () => undefined };
 const download: AlbumNavProps = { icon: 'arrow.down.circle', label: 'Download A', onPress: () => undefined };
@@ -69,5 +69,29 @@ describe('anchoredMenu', () => {
 
   it('starts with no divider when there is no quick row', () => {
     expect(anchoredMenu([action('Share'), action('Block artist', { destructive: true })])?.map(entry => Boolean(entry.divider))).toEqual([false, true]);
+  });
+});
+
+describe('planNavGroup', () => {
+  const remove: RowAction = { title: 'Delete playlist', icon: 'trash', destructive: true, onPress: () => undefined };
+  const owned: AlbumNavProps = { ...menu, menu: [remove] };
+
+  it('keeps one group of heart, download and ⋯, with reordering and sharing in ⋯ before what is destructive', () => {
+    const { group, done } = planNavGroup([download, reorder, false, owned, share]);
+    expect(done).toBeUndefined();
+    expect(group.map(button => button.icon)).toEqual(['arrow.down.circle', 'ellipsis']);
+    expect(group[1]!.menu!.map(action => action.title)).toEqual(['Reorder songs', 'Share', 'Delete playlist']);
+    expect(planNavGroup([heart, download, menu]).group).toEqual([heart, download, menu]);
+  });
+
+  it('shows Done alone while the songs are reordered', () => {
+    const editing = { ...reorder, selected: true };
+    expect(planNavGroup([download, editing, owned, share])).toEqual({ group: [], done: editing });
+  });
+
+  it('makes a ⋯ when there is none, and leaves a busy one empty', () => {
+    expect(planNavGroup([download, share]).group[1]).toMatchObject({ icon: 'ellipsis', menu: [{ title: 'Share' }] });
+    const busy: AlbumNavProps = { icon: 'ellipsis', label: 'Deleting A', busy: true, onPress: () => undefined };
+    expect(planNavGroup([download, reorder, busy, share]).group).toEqual([download, busy]);
   });
 });
