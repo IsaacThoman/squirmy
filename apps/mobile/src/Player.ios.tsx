@@ -41,10 +41,16 @@ import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
-import { CollapseButton, DeviceButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
+import { CollapseButton, DeviceButton, LyricsAlternatesButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
 import { selectionFeedback } from './player/design';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
-import { metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide, type Rhythm } from './player/layout';
+import {
+  metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide,
+  titleLines, type Rhythm,
+} from './player/layout';
+import { titleAndCredit } from './player/titleCredit';
+import { useAudioRoute } from './player/useAudioRoute';
+import type { LyricAlternate } from '@squirmy/client-core';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock, type Clock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
@@ -67,6 +73,17 @@ const modeMotion = { duration: 360, easing: Easing.inOut(Easing.cubic) };
 const panelMotion = { duration: 210 };
 // Instant under Reduce Motion, as Reanimated's timings are by default.
 const chromeMotion = { duration: 300, easing: Easing.out(Easing.cubic) };
+/**
+ * The lyrics' bottom edge and the transport move in turn, so the lines are never drawn over the
+ * controls: hiding, the transport fades first and the lines then reach down into its room;
+ * showing, the lines give the room back first and the transport fades in after them.
+ */
+const transportFade = { duration: 180, easing: Easing.out(Easing.cubic) };
+const lyricsReach = { duration: 260, easing: Easing.out(Easing.cubic) };
+const lyricsRetreat = { duration: 180, easing: Easing.out(Easing.cubic) };
+/** Paused, the artwork draws back to this share of its size, as Apple Music's does; playing, it springs back out. */
+const pausedArtwork = 0.8;
+const artworkSpring = { damping: 16, stiffness: 170, mass: 1 };
 const clamp = Extrapolation.CLAMP;
 
 const Glass = Animated.createAnimatedComponent(BlurView);
@@ -152,6 +169,11 @@ function NowPlaying() {
   const startFollow = useSharedValue(1);
   const paneProgress = useSharedValue(0);
   const paneDragStart = useSharedValue(0);
+  // The artwork's size while paused (`pausedArtwork`) and playing (1), set by `ArtworkPause`.
+  const artScale = useSharedValue(1);
+  // The lyrics' translation and romanization: the song's (reported by the page) and which show.
+  const [lyricAlternates, setLyricAlternates] = useState<readonly LyricAlternate[]>([]);
+  const [shownAlternates, setShownAlternates] = useState<Record<LyricAlternate, boolean>>({ translation: true, romanized: false });
   const paneOpen = docked && page !== 'player';
   const smallScreen = height < 750;
   const deckHeight = availableHeight || height - (tablet ? 245 : 360);
@@ -167,11 +189,17 @@ function NowPlaying() {
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
   // The side pane starts where the artwork's column does, so its lyrics can hold the sung line level with the cover.
   const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
+  // On a phone the title takes half the height the artwork leaves: it sits nearer the transport,
+  // as Apple Music's does, and the rest stays under it.
+  const titleDrop = tablet ? 0 : Math.max(0, deckHeight - artSize - artworkRoom) / 2;
   const artworkPage = docked || page === 'player';
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
-  const title = track?.title ?? (currentId ? '' : 'Not Playing');
+  // A featured artist named in the title goes on the artist line, so the title fits its one line.
+  const credited = track ? titleAndCredit(track.title, track.artistCredit ?? '') : null;
+  const title = credited?.title ?? (currentId ? '' : 'Not Playing');
   // The artist stays while a song is slow to start: the play button's spinner says it is loading.
-  const subtitle = track?.artistCredit ?? (slowLoading ? STILL_LOADING_LABEL : '');
+  const subtitle = (track?.artistCredit != null ? credited?.credit : null) ?? (slowLoading ? STILL_LOADING_LABEL : '');
+  const lines = titleLines(fontScale);
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
   // lines for a while, in the room `metadataHeight` keeps for two: its quieter detail goes on the second.
   const status = usePlaybackStatus();
@@ -288,12 +316,16 @@ function NowPlaying() {
     'worklet';
     if (!queueShowsNowPlaying) return 0;
     const reach = compactArtworkTop + compactArtworkSize;
-    return Math.max(-reach, Math.min(Math.max(0, availableHeight - reach), shift)) * shown;
+    // Left from the history, where the song playing is below the page, it comes back from its own
+    // place at the top (the compact header's), never out of the history's rows.
+    if (shift > availableHeight - reach) return 0;
+    return Math.max(-reach, shift) * shown;
   };
 
-  // `pane` is the side pane's progress, passed in so each style that places the artwork reads it itself:
-  // a style reruns only for the shared values its own closure reads.
-  const placedArtwork = (d: number, drag: number, shift = 0, pane = 0): ArtworkFrame => {
+  // `pane` is the side pane's progress and `pause` the artwork's paused scale (`artScale`), passed in so
+  // each style that places the artwork reads them itself: a style reruns only for the shared values its
+  // own closure reads.
+  const placedArtwork = (d: number, drag: number, shift = 0, pane = 0, pause = 1): ArtworkFrame => {
     'worklet';
     const fraction = docked ? pane : 0;
     const size = artSize + (artSizeBesidePane - artSize) * fraction;
@@ -301,10 +333,14 @@ function NowPlaying() {
     const side = sideBySide ? 1 - fraction : 0;
     const artX = (contentWidth - paneWidth * fraction - size) / 2 * (1 - side) + (contentWidth / 2 - size) / 2 * side;
     const artY = tablet ? Math.max(0, (deckHeight - size - artworkRoom) / 2) * (1 - side) + Math.max(0, (stageHeight - size) / 2) * side : 0;
+    const placed = size + (compactArtworkSize - size) * d;
+    // Paused, the artwork draws back about its centre on the artwork page; the compact one keeps its size.
+    const shrink = 1 - (1 - pause) * (1 - d);
+    const inset = placed * (1 - shrink) / 2;
     return {
-      x: insets.left + artX + (artworkInset - artX) * d + drag * (1 - d),
-      y: top + headerHeight + artY + (compactArtworkTop - artY) * d + shift,
-      size: size + (compactArtworkSize - size) * d,
+      x: insets.left + artX + (artworkInset - artX) * d + drag * (1 - d) + inset,
+      y: top + headerHeight + artY + (compactArtworkTop - artY) * d + shift + inset,
+      size: placed * shrink,
       radius: artworkRadius + (compactArtworkRadius - artworkRadius) * d,
     };
   };
@@ -314,7 +350,8 @@ function NowPlaying() {
     const { lead, follow } = progress(motion);
     if (!bubble) return { left: 0, top: 0, width, height, borderRadius: 0, opacity: lead };
     const { left, right } = sideInsets(bubble, follow, width);
-    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value));
+    const art = artworkInFlight(bubble, follow, placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
+      artScale.value));
     const edge = bubble.y * (1 - lead);
     const floor = bubble.y + bubble.height + (height - bubble.y - bubble.height) * follow;
     return {
@@ -339,7 +376,7 @@ function NowPlaying() {
     const bubble = motion.bubble.value;
     if (!bubble) return { transform: [{ translateX: 0 }, { translateY: 0 }] };
     const { follow } = progress(motion);
-    const placed = placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value);
+    const placed = placedArtwork(detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value, artScale.value);
     const art = artworkInFlight(bubble, follow, placed);
     return { transform: [
       { translateX: -sideInsets(bubble, follow, width).left },
@@ -372,9 +409,9 @@ function NowPlaying() {
   // decoded once, at full size, and nothing is laid out while it flies. It is drawn from the decoded
   // cover itself: a copy resized to the view (`allowDownscaling`) is made on the main thread, which
   // a skip would wait on mid-swipe.
-  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, drag: number, shift = 0, pane = 0): ArtworkFrame => {
+  const artworkFrame = (bubble: Bubble | null, follow: number, d: number, drag: number, shift = 0, pane = 0, pause = 1): ArtworkFrame => {
     'worklet';
-    const placed = placedArtwork(d, drag, shift, pane);
+    const placed = placedArtwork(d, drag, shift, pane, pause);
     if (!bubble) return placed;
     const art = artworkInFlight(bubble, follow, placed);
     return { ...art, x: art.x - sideInsets(bubble, follow, width).left };
@@ -382,7 +419,8 @@ function NowPlaying() {
   const artworkStyle = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     const follow = progress(motion).follow;
-    const frame = artworkFrame(bubble, follow, detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value);
+    const frame = artworkFrame(bubble, follow, detail.value, trackDrag.value, queueShift(queueShown.value, nowPlayingShift.value), paneProgress.value,
+      artScale.value);
     const hidden = onQueue(detail.value, queueShown.value, bubble ? follow : 1) ? 0 : 1;
     return { ...artworkTransform(frame, artSize), opacity: hidden };
   });
@@ -401,13 +439,16 @@ function NowPlaying() {
   // The queue draws the song playing's artwork itself once the player's has landed there.
   const queueArtworkShown = useDerivedValue((): number => onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0);
   const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
+  // The lines' bottom edge is the transport's top while any of it shows (`transportFade`).
   const lyricsStyle = useAnimatedStyle(() => ({
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
-    bottom: withTiming(controlsHidden ? -(transportHeight + bottom) : 0, chromeMotion),
+    bottom: controlsHidden
+      ? withDelay(transportFade.duration, withTiming(-(transportHeight + bottom), lyricsReach))
+      : withTiming(0, lyricsRetreat),
   }));
   const transportStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(controlsHidden ? 0 : 1, chromeMotion),
-    transform: [{ translateY: withTiming(controlsHidden ? 18 : 0, chromeMotion) }],
+    opacity: controlsHidden ? withTiming(0, transportFade) : withDelay(lyricsRetreat.duration, withTiming(1, chromeMotion)),
+    transform: [{ translateY: controlsHidden ? withTiming(18, chromeMotion) : withDelay(lyricsRetreat.duration, withTiming(0, chromeMotion)) }],
   }));
   // Side by side: where the title's top goes, the title and the transport centred as one block on the stage.
   const sideControlsTop = () => {
@@ -440,21 +481,24 @@ function NowPlaying() {
     setPage(current => current === next ? 'player' : next);
   };
   const openTrackMenu = (id: string, albumId?: string | null) => router.push({ pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
+  const toggleAlternate = (alternate: LyricAlternate) => setShownAlternates(current => ({ ...current, [alternate]: !current[alternate] }));
   const trackDetails = (compact: boolean) => (
     <>
       <View style={styles.trackCopy}>
         <TrackLinksMenu track={track} accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>
-          {/* Two lines, as Apple Music gives a long title; `metadataHeight` keeps room for both. */}
-          <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={displayFontScale}
-            style={compact ? styles.compactTrackTitle : [styles.trackTitle, smallScreen && styles.compactTitle]}>{title}</Text>
-          {/* Two lines too: a featured artist ("feat. Pharrell Williams & Nile Rodgers") is part of the credit. */}
+          {/* One line, as Apple Music sets it (a featured artist has gone to the artist line); from
+              xxLarge on it wraps rather than truncate (`titleLines`), and `metadataHeight` keeps room. */}
+          <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={displayFontScale}
+            style={compact ? styles.compactTrackTitle : styles.trackTitle}>{title}</Text>
+          {/* A status keeps two lines, its detail on the second. */}
           {status
-            ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={secondaryFontScale}
+            ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={compact ? secondaryFontScale : displayFontScale}
               accessibilityLabel={statusLabel}
               style={[compact ? styles.compactTrackArtist : styles.artist, styles.status]}>
               {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
             </Text>
-            : <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={secondaryFontScale} style={compact ? styles.compactTrackArtist : styles.artist}>{subtitle}</Text>}
+            : <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? secondaryFontScale : displayFontScale}
+              style={compact ? styles.compactTrackArtist : styles.artist}>{subtitle}</Text>}
         </TrackLinksMenu>
       </View>
       {/* A queue edit the status line tells can be taken back from here, beside what it says. */}
@@ -462,15 +506,21 @@ function NowPlaying() {
         style={({ pressed }) => [styles.statusAction, pressed && { opacity: 0.5 }]}>
         <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.statusActionLabel}>{status.action.label}</Text>
       </Pressable>}
+      {/* The lyrics' translate button, in the header beside the heart rather than over the lines. */}
+      {compact && page === 'lyrics' && lyricAlternates.length > 0
+        && <LyricsAlternatesButton available={lyricAlternates} shown={shownAlternates} onToggle={toggleAlternate} />}
       {track && <PlayerButton
         icon={heart.icon}
         label={heart.label}
         selected={heart.selected}
         onPress={toggleLiked}
+        // Small glass circles over the artwork page's backdrop, as Apple Music's; the compact header's
+        // match the queue's song playing, which the list draws without glass.
+        glass={!compact}
         // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
         color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
       />}
-      {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
+      {track && <TrackMenuButton track={track} glass={!compact} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
   );
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
@@ -485,13 +535,15 @@ function NowPlaying() {
     importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
     style={[StyleSheet.absoluteFill, lyricsStyle]}>
     <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} keepControls={docked} coverMiddle={coverMiddle}
-      onControlsHidden={setLyricsHideControls} />
+      onControlsHidden={setLyricsHideControls}
+      {...docked ? {} : { alternates: shownAlternates, onAlternates: setLyricAlternates }} />
   </Animated.View>;
 
   return (
     <Overlay>
       {/* Outside the panel, which is laid out again on every frame of the morph. */}
       <ArtworkPrefetch size={artSize} />
+      <ArtworkPause scale={artScale} />
       <Animated.View style={[styles.panel, panelStyle]}>
         <Glass tint="systemThinMaterial" animatedProps={glassProps} style={StyleSheet.absoluteFill} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
@@ -518,7 +570,7 @@ function NowPlaying() {
                       pointerEvents={artworkPage ? 'auto' : 'none'} accessibilityElementsHidden={!artworkPage}
                       importantForAccessibility={artworkPage ? 'auto' : 'no-hide-descendants'}>
                       <Animated.View style={artworkSlotStyle} />
-                      <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(360, artSize) } : { height: metadataHeight }, artworkDetailsStyle]}>
+                      <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(360, artSize) } : { height: metadataHeight, marginTop: titleDrop }, artworkDetailsStyle]}>
                         {/* Its own view for the side-by-side move: the slot's transform follows a swipe to skip. */}
                         <Animated.View style={[styles.metadata, tablet && styles.tabletMetadata, tablet && sideMetadataStyle]}
                           onLayout={tablet ? event => setTabletMetadataHeight(event.nativeEvent.layout.height) : undefined}>
@@ -571,7 +623,7 @@ function NowPlaying() {
           {artworkImage
             ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
               contentFit="cover" cachePolicy="memory-disk" allowDownscaling={false} transition={160} style={StyleSheet.absoluteFill} />
-            : <NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} trackDrag={trackDrag} pane={paneProgress} />}
+            : <NoArtwork base={artSize} frame={artworkFrame} motion={motion} detail={detail} trackDrag={trackDrag} pane={paneProgress} pause={artScale} />}
         </Animated.View>
       </Animated.View>
     </Overlay>
@@ -611,19 +663,39 @@ function FollowingLyrics(props: Omit<LyricsProps, 'track'>) {
   return <LyricsPage key={showing.entryId ?? 'none'} {...props} track={showing.track} />;
 }
 
+/**
+ * Paused, the artwork draws back a little and springs out again on play, as Apple Music's does: a
+ * cue that the music stopped that reaches past the play button. Under Reduce Motion it changes
+ * size without the spring. On its own so play and pause re-render only this.
+ */
+function ArtworkPause({ scale }: { scale: SharedValue<number> }) {
+  const playing = useIsPlaying();
+  const reduceMotion = useReducedMotion();
+  const placed = useRef(false);
+  useEffect(() => {
+    const target = playing ? 1 : pausedArtwork;
+    // Opened already paused, it starts small rather than shrinking in front of the user.
+    if (!placed.current || reduceMotion) scale.set(target);
+    else scale.set(withSpring(target, artworkSpring));
+    placed.current = true;
+  }, [playing, reduceMotion, scale]);
+  return null;
+}
+
 /** The note shown without artwork, kept at its size as the frame around it grows. */
-function NoArtwork({ base, frame, motion, detail, trackDrag, pane }: {
+function NoArtwork({ base, frame, motion, detail, trackDrag, pane, pause }: {
   base: number;
-  frame: (bubble: Bubble | null, follow: number, d: number, drag: number, shift: number, pane: number) => ArtworkFrame;
+  frame: (bubble: Bubble | null, follow: number, d: number, drag: number, shift: number, pane: number, pause: number) => ArtworkFrame;
   motion: Motion;
   detail: SharedValue<number>;
   trackDrag: SharedValue<number>;
   pane: SharedValue<number>;
+  pause: SharedValue<number>;
 }) {
   const colors = useColors();
   const styles = useStyles();
   const style = useAnimatedStyle(() => ({
-    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, trackDrag.value, 0, pane.value).size }],
+    transform: [{ scale: base / frame(motion.bubble.value, progress(motion).follow, detail.value, trackDrag.value, 0, pane.value, pause.value).size }],
   }));
   return <View style={styles.noArtwork}>
     <Animated.View style={style}><Icon name="music.note" size={48} color={colors.quiet} /></Animated.View>
@@ -834,6 +906,12 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
   const styles = useStyles();
   const playing = useIsPlaying();
   const { output, volume, remote, detached } = usePlaybackOutput();
+  // Apple Music's route button: AirPlay's symbol while this phone plays on its own speaker, the
+  // output's own (AirPods, a car, another of the user's devices) and its name once it plays elsewhere.
+  const route = useAudioRoute();
+  const routed = !remote && !detached && route !== null;
+  const outputIcon = detached ? DETACHED_SYMBOL : remote ? output.icon : route ? route.icon : 'airplay.audio';
+  const outputName = detached ? DETACHED_LABEL : routed ? route.name : output.name;
   const hostControls = useHostControls();
   const actions = usePlaybackActions();
   const loading = useLoading();
@@ -884,7 +962,7 @@ function Transport({ entryId, compact, tabletWidth, rhythm, page, onToggle, onDe
             onPress={() => onToggle('lyrics')} />
         </View>
         <View style={styles.output}>
-          <DeviceButton highlighted={remote || detached} icon={detached ? DETACHED_SYMBOL : output.icon} name={detached ? DETACHED_LABEL : output.name}
+          <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
             onPress={() => { selectionFeedback(); onDevices(); }} />
         </View>
         <View style={styles.footerSide}>
@@ -912,7 +990,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   sleepTimer: { position: 'absolute', top: 2, right: artworkInset },
   playerStage: { flex: 1 },
   deckFrame: { flex: 1 },
-  // The artwork at the top, the title's room under it; a tall screen's spare height goes below them.
+  // The artwork at the top, the title's room under it; a tall screen's spare height goes half above the title, half below.
   nowPlaying: { flex: 1, justifyContent: 'flex-start', alignItems: 'center', paddingHorizontal: edgeInset },
   tabletNowPlaying: { justifyContent: 'center', paddingHorizontal: artworkInset },
   tabletPane: { position: 'absolute', right: 12, top: 0, bottom: 12, overflow: 'hidden' },
@@ -922,15 +1000,16 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   detailPanel: { flex: 1 },
   compactMetadata: { alignSelf: 'stretch', width: 'auto', maxWidth: undefined, minHeight: compactArtworkSize,
     marginLeft: artworkInset + compactArtworkSize + 12, marginRight: artworkInset, marginBottom: 9 },
-  compactTrackTitle: { color: colors.text, fontWeight: '700', fontSize: 18 },
-  compactTrackArtist: { color: colors.muted, marginTop: 2, fontSize: 14 },
+  // Headline and Subheadline, as Apple Music's compact header.
+  compactTrackTitle: { color: colors.text, fontWeight: '600', fontSize: 17 },
+  compactTrackArtist: { color: colors.muted, marginTop: 1, fontSize: 15 },
   metadataSlot: { width: '100%', maxWidth: 440, justifyContent: 'center' },
   metadata: { width: '100%', maxWidth: 440, flexDirection: 'row', alignItems: 'center', gap: 5 },
   tabletMetadata: { maxWidth: undefined },
   trackCopy: { minWidth: 0, flex: 1 },
-  trackTitle: { fontSize: 30, fontWeight: '700', letterSpacing: -1, color: colors.text },
-  compactTitle: { fontSize: 25 },
-  artist: { marginTop: 3, color: colors.muted, fontWeight: '500', fontSize: 16 },
+  // Title 3 semibold over the artist in Body, as Apple Music sets them (`metadataHeight` keeps their room).
+  trackTitle: { fontSize: 20, lineHeight: 25, fontWeight: '600', color: colors.text },
+  artist: { marginTop: 2, color: colors.muted, fontSize: 17, lineHeight: 22 },
   status: { color: colors.accent, fontWeight: '600' },
   statusAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
   statusActionLabel: { color: colors.accent, fontSize: 15, fontWeight: '600' },

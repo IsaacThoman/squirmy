@@ -1,5 +1,5 @@
 import { titleCase } from '../dialogButtons';
-import { trackActionKey, type TrackAction } from '../library/trackActionList';
+import { trackActionKey, type TrackAction, type TrackActionId } from '../library/trackActionList';
 import { menuGroups, menuTitle, trackGroups, trackSymbols, type MenuGroup } from '../native/menuEntries';
 
 /**
@@ -96,5 +96,88 @@ export function playerMenuEntries(actions: readonly TrackAction[],
   const hide = sections.find(({ group }) => group === 'destructive')?.items.map(listEntry) ?? [];
   // Red last: what is not red in the last group stays ahead of what is.
   entries.push(...section('destructive', [...hide.filter(entry => !entry.destructive), ...red, ...hide.filter(entry => entry.destructive)]));
+  return entries;
+}
+
+/** Now Playing's sections, in its own order (`nowPlayingMenuSections`). */
+export type NowPlayingMenuGroup = 'goTo' | 'library' | 'play' | 'destructive';
+
+/**
+ * A section of Now Playing's menu. With `row`, its two or three entries go across the menu, each a
+ * symbol over its name (Save, Download, Add to Playlist; Add to Queue, Similar Songs, Share), as the
+ * song menus' rows are. A system menu fits three at that size: a fourth would drop to a line of its own.
+ */
+export type NowPlayingMenuSection = { group: NowPlayingMenuGroup; items: PlayerMenuItem[]; row?: boolean };
+
+const goToOrder: readonly TrackActionId[] = ['album', 'artist', 'credits', 'info'];
+const blockIds: ReadonlySet<TrackActionId> = new Set(['blockTrack', 'blockArtist', 'unblockTrack', 'unblockArtist']);
+
+/**
+ * Now Playing's ⋯, which has to fit an iPhone 17 Pro without scrolling: where the song leads first
+ * (its album, its artists, its credits and Track Info; the album's and artist's names are on screen
+ * already, so they name where they go only when the song has more than one artist), then what keeps
+ * it as one row, then what plays or passes it on (Add to Queue, Similar Songs, Share) as another.
+ * The player's Playback Speed and Sleep Timer follow as a group of their own (drawn by the caller),
+ * and last, in red, Block as one submenu, as the song menus nest it. Fixed order, whichever way
+ * the menu opens.
+ */
+export function nowPlayingMenuSections(actions: readonly TrackAction[]): NowPlayingMenuSection[] {
+  const made = actions.map(item);
+  const groupOf = (entry: PlayerMenuItem): NowPlayingMenuGroup => {
+    if (entry.destructive) return 'destructive';
+    const id = entry.action.id;
+    if (id === 'similarSongs') return 'play';
+    if (id === 'share') return 'play';
+    return (trackGroups[id] ?? 'library') as NowPlayingMenuGroup;
+  };
+  const of = (group: NowPlayingMenuGroup) => made.filter(entry => groupOf(entry) === group);
+  const artists = made.filter(entry => entry.action.id === 'artist').length;
+  const goTo = of('goTo').sort((a, b) => rank(a.action.id) - rank(b.action.id))
+    .map(({ subtitle, ...entry }) => (entry.action.id === 'artist' && artists > 1 && subtitle ? { ...entry, subtitle } : entry) as PlayerMenuItem);
+  const library = of('library');
+  const play = of('play');
+  const row = (entries: readonly PlayerMenuItem[]) => entries.length >= 2 && entries.length <= 3
+    && entries.every(entry => entry.icon && !entry.children && entry.icon !== 'exclamationmark.circle');
+  const last = blockMenu(of('destructive'));
+  const sections: NowPlayingMenuSection[] = [
+    { group: 'goTo', items: goTo },
+    { group: 'library', items: library, ...row(library) ? { row: true } : {} },
+    { group: 'play', items: play, ...row(play) ? { row: true } : {} },
+    { group: 'destructive', items: [...last.filter(entry => !entry.destructive), ...last.filter(entry => entry.destructive)] },
+  ];
+  return sections.filter(section => section.items.length > 0);
+}
+
+const rank = (id: TrackActionId) => {
+  const at = goToOrder.indexOf(id);
+  return at < 0 ? goToOrder.length : at;
+};
+
+/** Blocking the song and its artist (or unblocking them) as one submenu, when there are two or more. */
+function blockMenu(entries: readonly PlayerMenuItem[]): PlayerMenuItem[] {
+  const blocks = entries.filter(entry => blockIds.has(entry.action.id));
+  if (blocks.length < 2) return [...entries];
+  const blocking = blocks.some(entry => entry.action.id === 'blockTrack' || entry.action.id === 'blockArtist');
+  const menu: PlayerMenuItem = {
+    key: 'section:block', title: blocking ? 'Block' : 'Unblock', icon: blocking ? 'nosign' : 'checkmark.circle',
+    ...blocking ? { destructive: true } : {}, children: blocks, action: blocks[0]!.action,
+  };
+  return entries.flatMap(entry => (entry === blocks[0] ? [menu] : blocks.includes(entry) ? [] : [entry]));
+}
+
+/**
+ * Now Playing's menu as entries for the native list's menus (the queue's song playing), in
+ * `nowPlayingMenuSections`' order, with `playback` (Playback Speed, Sleep Timer) after what plays.
+ */
+export function nowPlayingMenuEntries(actions: readonly TrackAction[], playback: readonly ListEntry[] = []): ListEntry[] {
+  const section = (id: string, children: readonly ListEntry[], extra: Partial<ListEntry> = {}): ListEntry[] =>
+    children.length ? [{ id: `section:${id}`, title: '', inline: true, children, ...extra }] : [];
+  const entries: ListEntry[] = [];
+  const sections = nowPlayingMenuSections(actions);
+  for (const { group, items, row } of sections) {
+    if (group === 'destructive') entries.push(...section('playback', playback));
+    entries.push(...section(group, items.map(listEntry), row ? { row: true } : {}));
+  }
+  if (!sections.some(({ group }) => group === 'destructive')) entries.push(...section('playback', playback));
   return entries;
 }

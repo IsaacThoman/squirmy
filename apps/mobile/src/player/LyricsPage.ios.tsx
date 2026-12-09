@@ -65,7 +65,7 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * or scrolling back up, brings it back. Scrolling by hand clears the blur, and a few seconds
  * after the scroll rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle }: LyricsProps) {
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, alternates: headerShown, onAlternates }: LyricsProps) {
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
@@ -75,7 +75,14 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
-  const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
+  const [ownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
+  // In Now Playing's compact header, the translate button is the header's, beside the heart: the page only shows what it chose.
+  const shownAlternates = headerShown ?? ownAlternates;
+  useEffect(() => {
+    if (!onAlternates) return;
+    onAlternates(alternates.map(({ field }) => field));
+    return () => onAlternates([]);
+  }, [alternates, onAlternates]);
   // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
   // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
@@ -256,8 +263,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
       onTouchStart={() => { dragged.current = false; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>
       {/* One translate button, as Apple Music has, only when there is something to show: a system
-          menu of the line's romanization and translation, each on or off, over the lines' corner. */}
-      {alternates.length > 0 && <View style={styles.alternates}>
+          menu of the line's romanization and translation, each on or off. Over the lines' corner only
+          where Now Playing has no compact header to hold it (the iPad's side pane). */}
+      {alternates.length > 0 && !headerShown && <View style={styles.alternates}>
         <AlbumNavButton icon="translate" label="Translation and romanization"
           choices={[{ options: alternates.map(({ field, label }) => ({
             id: field, title: label, checked: shownAlternates[field],

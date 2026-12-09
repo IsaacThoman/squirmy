@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { metadataHeight, rhythm, sideBySideArtworkSize, tabletArtworkSize, tabletPaneWidth, tabletSideBySide } from './layout';
+import { metadataHeight, rhythm, titleLines, sideBySideArtworkSize, tabletArtworkSize, tabletPaneWidth, tabletSideBySide } from './layout';
 
 describe('metadataHeight', () => {
-  it('leaves room for a two-line title and a two-line credit at the default text size', () => {
-    expect(metadataHeight(1)).toBe(115);
+  it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
+    expect(metadataHeight(1)).toBe(71);
+    expect(titleLines(1)).toBe(1);
+    expect(titleLines(1.118)).toBe(1);
   });
 
-  it('grows with larger text', () => {
-    expect(metadataHeight(1.2)).toBeGreaterThan(115);
+  it('wraps the title from xxLarge on, rather than truncate it', () => {
+    expect(titleLines(1.235)).toBe(2);
+    expect(titleLines(1.353)).toBe(2);
+    expect(metadataHeight(1.235)).toBe(Math.ceil(2 * 25 * 1.235 + 2 + 2 * 22 * 1.235));
   });
 
-  it('stops growing once both lines reach their caps', () => {
-    expect(metadataHeight(3.1)).toBe(metadataHeight(1.6));
-    expect(metadataHeight(1.6)).toBe(Math.ceil(2 * 36 * 1.3 + 3 + 2 * 20 * 1.6));
+  it('stops growing once the lines reach their cap', () => {
+    expect(metadataHeight(3.1)).toBe(metadataHeight(1.3));
   });
 });
 
