@@ -164,13 +164,19 @@ function subscribeAccessibility(listener: () => void) {
   return () => { accessibilityListeners.delete(listener); };
 }
 
+const getAccessibility = () => accessibility;
+
 /**
  * Increase Contrast and Reduce Transparency, as iOS has them set (both off elsewhere). `useColors`
  * already follows them; a native view that draws on its own (the lists' cells, a blur) reads them here.
  */
-export function useAccessibilityLook(): Accessibility {
-  return useSyncExternalStore(subscribeAccessibility, () => accessibility);
-}
+export const useAccessibilityLook: () => Accessibility = phone
+  ? function usePhoneAccessibilityLook() {
+      return useSyncExternalStore(subscribeAccessibility, getAccessibility);
+    }
+  : function useDefaultAccessibilityLook() {
+      return accessibility;
+    };
 
 /**
  * Android's Material palettes (`MaterialThemeProvider`, src/material): the wallpaper's scheme, or the

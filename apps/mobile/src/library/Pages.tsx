@@ -880,7 +880,7 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
   // Android: its cover, the first album's, which Search's card showed (cached there) and the page is coloured from. iOS's page is plain.
   const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
   // iOS: as many tiles stand in as the genre has albums, from Search's list of genres.
-  const expected = useGenres().data?.find(genre => genre.name === id)?.albumCount;
+  const expected = useGenres(onIos).data?.find(genre => genre.name === id)?.albumCount;
   return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined} expected={expected}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} loading={onIos && albums.isPending}
     footer={!albums.data ? <QueryState query={albums} what={id} />
