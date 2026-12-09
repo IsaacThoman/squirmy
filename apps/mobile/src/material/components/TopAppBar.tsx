@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { createContext, use, type ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { interpolate, interpolateColor, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import Animated, { interpolate, interpolateColor, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type AnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { displayFontScale } from '../../fontScale';
 import { useM3Colors } from '../MaterialTheme';
@@ -33,7 +33,7 @@ export type AppBarAction = { icon: string; accessibilityLabel: string; onPress: 
  */
 const noActions: readonly AppBarAction[] = [];
 
-export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false, filled = false, fillColor, fillAt, collapseAt: titleAt }: {
+export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigation, actions = noActions, trailing, style, transparent = false, filled = false, fillColor, fillAt, collapseAt: titleAt, overArt = false }: {
   title: string;
   /** A line under a small bar's title: what a contextual bar is working on (the playlist being reordered). */
   subtitle?: string;
@@ -58,6 +58,13 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
    * offset at which that title has gone under the bar, where the bar fills and shows its title.
    */
   collapseAt?: number;
+  /**
+   * Over a picture (an artist's hero): every button is a tonal icon button, a 40 dp circle in
+   * `secondaryContainer` behind it (Back, and each of `actions` and the buttons in `trailing`
+   * through `BarButtonBacking`), opaque so a bright or busy picture never swallows it. The
+   * containers fade as the bar fills, which then backs the buttons itself.
+   */
+  overArt?: boolean;
 }) {
   const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
@@ -69,6 +76,12 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
     const fill = fillColor ?? colors.surfaceContainer;
     return { backgroundColor: transparent ? 'transparent' : interpolateColor(scrolled, [0, 1], [`${fill.slice(0, 7)}00`, fill]) };
   });
+  const backing = useAnimatedStyle(() => {
+    const y = scrollY?.value ?? 0;
+    const at = fillAt ?? collapseAt;
+    return { opacity: filled ? 0 : interpolate(y, [Math.max(0, at - 8), at + 8], [1, 0], 'clamp') };
+  });
+  const backingColor = colors.secondaryContainer;
   const smallTitle = useAnimatedStyle(() => {
     if (filled || (variant === 'small' && titleAt === undefined)) return { opacity: 1 };
     const y = scrollY?.value ?? 0;
@@ -79,7 +92,11 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
   });
   return <Animated.View style={[styles.bar, { paddingTop: top, height: top + appBar.small }, fill, style]}>
     {navigation
-      ? <IconButton icon={navigation.icon ?? 'arrow.left'} accessibilityLabel={navigation.accessibilityLabel} onPress={navigation.onPress} color={colors.onSurface} />
+      ? <View style={styles.slot}>
+        {overArt && <Animated.View pointerEvents="none" style={[styles.circle, { backgroundColor: backingColor }, backing]} />}
+        <IconButton icon={navigation.icon ?? 'arrow.left'} accessibilityLabel={navigation.accessibilityLabel} onPress={navigation.onPress}
+          color={overArt ? colors.onSecondaryContainer : colors.onSurface} />
+      </View>
       : <View style={styles.inset} />}
     <Animated.View style={[styles.titleSlot, smallTitle]}>
       {/* The collapsed form of a page's emphasized title keeps its emphasis; a plain bar's title (and a contextual bar's) is regular. */}
@@ -87,12 +104,35 @@ export function TopAppBar({ title, subtitle, variant = 'small', scrollY, navigat
         accessibilityElementsHidden={!filled && (variant !== 'small' || titleAt !== undefined)} importantForAccessibility={filled || (variant === 'small' && titleAt === undefined) ? 'auto' : 'no-hide-descendants'}>{title}</Text>
       {subtitle ? <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{subtitle}</Text> : null}
     </Animated.View>
-    <View style={styles.actions}>
-      {actions.map(action => <IconButton key={action.icon} icon={action.icon} accessibilityLabel={action.accessibilityLabel}
-        onPress={action.onPress} selected={action.selected} />)}
-      {trailing}
-    </View>
+    <BackingContext value={overArt ? { style: backing, color: backingColor } : null}>
+      <View style={styles.actions}>
+        {actions.map(action => <View key={action.icon} style={styles.slot}>
+          <BarButtonBacking />
+          <IconButton icon={action.icon} accessibilityLabel={action.accessibilityLabel} onPress={action.onPress} selected={action.selected}
+            color={overArt && !action.selected ? colors.onSecondaryContainer : undefined} />
+        </View>)}
+        {trailing}
+      </View>
+    </BackingContext>
   </Animated.View>;
+}
+
+const BackingContext = createContext<{ style: AnimatedStyle<ViewStyle>; color: string } | null>(null);
+
+/**
+ * The tonal container behind one of a top app bar's buttons while the bar is over a picture
+ * (`overArt`), fading as the bar fills; nothing otherwise. A button in the bar's `trailing` puts
+ * it first in its 48 dp slot (centred), under the button.
+ */
+/** Whether the bar's buttons are over a picture, on tonal containers: their glyphs then take `onSecondaryContainer`. */
+export function useBarOverArt(): boolean {
+  return use(BackingContext) !== null;
+}
+
+export function BarButtonBacking() {
+  const backing = use(BackingContext);
+  if (!backing) return null;
+  return <Animated.View pointerEvents="none" style={[styles.circle, { backgroundColor: backing.color }, backing.style]} />;
 }
 
 /**
@@ -123,5 +163,7 @@ const styles = StyleSheet.create({
   inset: { width: gutter - appBar.padding },
   titleSlot: { flex: 1, paddingHorizontal: 4 },
   actions: { flexDirection: 'row', alignItems: 'center' },
+  slot: { alignItems: 'center', justifyContent: 'center' },
+  circle: { position: 'absolute', width: 40, height: 40, borderRadius: 20 },
   expanded: { paddingHorizontal: gutter, justifyContent: 'flex-end', gap: 4 },
 });

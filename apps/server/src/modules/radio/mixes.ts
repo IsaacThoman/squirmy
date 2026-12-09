@@ -29,11 +29,11 @@
 import type { MixDetail, MixSummary, TrackSummary } from '@squirmy/contracts'
 import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { mixes, similarMixes } from '../../database/schema.js'
+import { customMixes, mixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { explicitAllowed } from '../catalog/explicit.js'
-import { completedPlay, isoTime, placeholderArtist, playArtist, uuidArray } from '../catalog/sql.js'
+import { isoTime, placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
 import { homeMixDetail, homeMixDetails, homeMixSlugOf, homeMixSummaries, homeMixTrackRefs } from './home-mixes.js'
@@ -99,7 +99,7 @@ async function listenedArtists(userId: string): Promise<ListenedArtist[]> {
   const listened = sql`
     select p.album_id, p.started_at, ${playArtist('r')} as artist_id
     from plays p join recordings r on r.id = p.recording_id
-    where p.user_id = ${userId} and ${completedPlay('p')}
+    where p.user_id = ${userId} and ${tastePlay('p')}
       and p.started_at > now() - make_interval(days => ${LISTENING_DAYS})`
   const rows = await db.execute<{ id: string; name: string; plays: number; sessions: number; score: number; genres: string[] }>(sql`
     select a.id, a.name, count(*)::int as plays, count(distinct date_trunc('hour', l.started_at))::int as sessions,
@@ -137,7 +137,7 @@ async function playedTogether(userId: string, artists: ListenedArtist[]): Promis
     with sittings as (
       select distinct ${playArtist('r')} as artist_id, date_trunc('hour', p.started_at) as hour
       from plays p join recordings r on r.id = p.recording_id
-      where p.user_id = ${userId} and ${completedPlay('p')}
+      where p.user_id = ${userId} and ${tastePlay('p')}
         and p.started_at > now() - make_interval(days => ${LISTENING_DAYS})
     )
     select x.artist_id as a, y.artist_id as b, count(*)::int as sessions
@@ -228,7 +228,7 @@ async function favourites(userId: string, artistIds: string[]): Promise<{ id: st
   return db.execute<{ id: string; albumId: string | null }>(sql`
     select p.recording_id as id, (array_agg(p.album_id order by p.started_at desc))[1] as "albumId"
     from plays p join recordings r on r.id = p.recording_id
-    where p.user_id = ${userId} and ${completedPlay('p')}
+    where p.user_id = ${userId} and ${tastePlay('p')}
       and p.started_at > now() - make_interval(days => ${FAVOURITE_DAYS})
       and (r.primary_artist_id = any(${uuidArray(artistIds)}) or exists (
         select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${uuidArray(artistIds)})))
@@ -336,59 +336,85 @@ export async function saveMixes(userId: string, made: readonly MadeMix[]): Promi
   })
 }
 
-/** Whether `id` is one of `userId`'s mixes (Home's, built-in Home lists, or Similar songs). */
+/** Whether `id` is one of `userId`'s mixes (Home's, built-in Home lists, Similar songs, or custom mixes). */
 export async function userMixExists(userId: string, id: string): Promise<boolean> {
   if (homeMixSlugOf(userId, id) !== null) return true
   const [row] = await db.execute<{ found: boolean }>(sql`
     select (
       exists (select 1 from mixes where id = ${id} and user_id = ${userId})
       or exists (select 1 from similar_mixes where id = ${id} and user_id = ${userId})
+      or exists (select 1 from custom_mixes where id = ${id} and user_id = ${userId})
     ) as found`)
   return Boolean(row?.found)
 }
 
-/** The user's saved mixes (of any kind) with the sort keys Library's All needs. */
+/** The user's library mixes (saved system mixes plus all custom mixes) with the sort keys Library's All needs. */
 export async function savedMixCollectionRows(userId: string): Promise<{ id: string; name: string; description: string; savedAt: string }[]> {
-  const saved = await db.execute<{ id: string; savedAt: string }>(sql`
-    select entity_id as id, ${isoTime('created_at')} as "savedAt" from likes
-    where user_id = ${userId} and entity_type = 'mix'`)
-  if (saved.length === 0) return []
+  const [saved, custom] = await Promise.all([
+    db.execute<{ id: string; savedAt: string }>(sql`
+      select entity_id as id, ${isoTime('created_at')} as "savedAt" from likes
+      where user_id = ${userId} and entity_type = 'mix'`),
+    db.select().from(customMixes).where(eq(customMixes.userId, userId)),
+  ])
+  if (saved.length === 0 && custom.length === 0) return []
   const ids = saved.map((row) => row.id)
   const savedAtOf = new Map(saved.map((row) => [row.id, row.savedAt]))
-  const [home, similar, builtIn] = await Promise.all([
-    db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
-    db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
-    homeMixSummaries(userId, ids),
-  ])
-  const listed = [...await summaries(userId, [...home, ...similar]), ...builtIn]
-  return listed.map((mix) => ({ id: mix.id, name: mix.name, description: mix.description, savedAt: savedAtOf.get(mix.id)! }))
+  const customCreatedAt = new Map(custom.map((row) => [row.id, row.createdAt.toISOString()]))
+  const [home, similar, builtIn] = ids.length > 0
+    ? await Promise.all([
+        db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
+        db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
+        homeMixSummaries(userId, ids),
+      ])
+    : [[], [], []]
+  const listed = [...await summaries(userId, [...home, ...similar, ...custom]), ...builtIn]
+  const seen = new Set<string>()
+  const result: { id: string; name: string; description: string; savedAt: string }[] = []
+  for (const mix of listed) {
+    if (seen.has(mix.id)) continue
+    seen.add(mix.id)
+    result.push({
+      id: mix.id,
+      name: mix.name,
+      description: mix.description,
+      savedAt: savedAtOf.get(mix.id) ?? customCreatedAt.get(mix.id)!,
+    })
+  }
+  return result
 }
 
 /**
- * Stored details of the user's saved mixes (all of them, or those in `ids`), without
+ * Stored details of the user's library mixes (all of them, or those in `ids`), without
  * regenerating Similar songs mixes, for library sync.
  */
 export async function storedMixDetails(userId: string, ids?: readonly string[]): Promise<MixDetail[]> {
   if (ids && ids.length === 0) return []
-  const saved = await db.execute<{ id: string }>(sql`
-    select entity_id as id from likes
-    where user_id = ${userId} and entity_type = 'mix'
-      ${ids ? sql`and entity_id = any(${uuidArray([...ids])})` : sql``}
-    order by entity_id`)
-  if (saved.length === 0) return []
-  const savedIds = saved.map((row) => row.id)
-  const builtInSlugs = [...new Set(savedIds.flatMap((id) => {
+  const [saved, custom] = await Promise.all([
+    db.execute<{ id: string }>(sql`
+      select entity_id as id from likes
+      where user_id = ${userId} and entity_type = 'mix'
+        ${ids ? sql`and entity_id = any(${uuidArray([...ids])})` : sql``}
+      order by entity_id`),
+    db.select().from(customMixes).where(
+      ids
+        ? and(eq(customMixes.userId, userId), sql`${customMixes.id} = any(${uuidArray([...ids])})`)
+        : eq(customMixes.userId, userId),
+    ),
+  ])
+  const allIds = [...new Set([...saved.map((row) => row.id), ...custom.map((row) => row.id)])].sort()
+  if (allIds.length === 0) return []
+  const builtInSlugs = [...new Set(allIds.flatMap((id) => {
     const slug = homeMixSlugOf(userId, id)
     return slug ? [slug] : []
   }))]
   const [home, similar, builtIn] = await Promise.all([
-    db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(savedIds)})`)),
-    db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(savedIds)})`)),
+    db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(allIds)})`)),
+    db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(allIds)})`)),
     homeMixDetails(userId, builtInSlugs),
   ])
-  const storedById = new Map<string, StoredMix>([...home, ...similar].map((row) => [row.id, row]))
+  const storedById = new Map<string, StoredMix>([...home, ...similar, ...custom].map((row) => [row.id, row]))
   const builtInById = new Map(builtIn.map((detail) => [detail.id, detail]))
-  const results = await Promise.all(savedIds.map(async (id) => {
+  const results = await Promise.all(allIds.map(async (id) => {
     const live = builtInById.get(id)
     if (live) return live
     const row = storedById.get(id)
@@ -397,21 +423,26 @@ export async function storedMixDetails(userId: string, ids?: readonly string[]):
   return results.flatMap((detail) => detail ?? [])
 }
 
-/** Track refs in the user's saved mixes that name any of `recordingIds`, for library sync deltas. */
+/** Track refs in the user's library mixes that name any of `recordingIds`, for library sync deltas. */
 export async function savedMixTrackRefs(userId: string, recordingIds: readonly string[]): Promise<{ id: string; albumId: string | null }[]> {
   if (recordingIds.length === 0) return []
   const wanted = new Set(recordingIds)
-  const saved = await db.execute<{ id: string }>(sql`
-    select entity_id as id from likes where user_id = ${userId} and entity_type = 'mix'`)
-  if (saved.length === 0) return []
-  const ids = saved.map((row) => row.id)
-  const [home, similar, builtInRefs] = await Promise.all([
-    db.select({ tracks: mixes.tracks }).from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
-    db.select({ tracks: similarMixes.tracks }).from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
-    homeMixTrackRefs(userId, ids, wanted),
+  const [saved, custom] = await Promise.all([
+    db.execute<{ id: string }>(sql`
+      select entity_id as id from likes where user_id = ${userId} and entity_type = 'mix'`),
+    db.select({ tracks: customMixes.tracks }).from(customMixes).where(eq(customMixes.userId, userId)),
   ])
+  if (saved.length === 0 && custom.length === 0) return []
+  const ids = saved.map((row) => row.id)
+  const [home, similar, builtInRefs] = ids.length > 0
+    ? await Promise.all([
+        db.select({ tracks: mixes.tracks }).from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
+        db.select({ tracks: similarMixes.tracks }).from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
+        homeMixTrackRefs(userId, ids, wanted),
+      ])
+    : [[], [], []]
   const refs: { id: string; albumId: string | null }[] = [...builtInRefs]
-  for (const row of [...home, ...similar]) {
+  for (const row of [...home, ...similar, ...custom]) {
     for (const track of row.tracks) {
       if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.albumId })
     }
@@ -432,12 +463,13 @@ export async function listMixes(userId: string): Promise<{ mix: MixSummary; arti
  */
 export async function mixSummaries(userId: string, ids: readonly string[]): Promise<MixSummary[]> {
   if (ids.length === 0) return []
-  const [home, similar, builtIn] = await Promise.all([
+  const [home, similar, custom, builtIn] = await Promise.all([
     db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray([...ids])})`)),
     db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray([...ids])})`)),
+    db.select().from(customMixes).where(and(eq(customMixes.userId, userId), sql`${customMixes.id} = any(${uuidArray([...ids])})`)),
     homeMixSummaries(userId, ids),
   ])
-  const listed = [...await summaries(userId, [...home, ...similar]), ...builtIn]
+  const listed = [...await summaries(userId, [...home, ...similar, ...custom]), ...builtIn]
   const byId = new Map(listed.map((mix) => [mix.id, mix]))
   return ids.flatMap((id) => byId.get(id) ?? [])
 }
@@ -450,7 +482,10 @@ export async function mixDetail(userId: string, id: string): Promise<MixDetail> 
   const live = await homeMixDetail(userId, id)
   if (live) return live
   const [row] = await db.select().from(mixes).where(and(eq(mixes.id, id), eq(mixes.userId, userId)))
-  const found = row ?? await openedSimilarMix(userId, id)
+  if (row) return mixDetailOf(userId, row)
+  const [custom] = await db.select().from(customMixes).where(and(eq(customMixes.id, id), eq(customMixes.userId, userId)))
+  if (custom) return mixDetailOf(userId, custom)
+  const found = await openedSimilarMix(userId, id)
   if (!found) throw notFound('No such mix')
   return mixDetailOf(userId, found)
 }

@@ -111,7 +111,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Beat-matched crossfades with Smart transitions when tempos are within 6%
 - [x] Detached playback: web and iOS devices can play their own queue and rejoin the shared session later ([detached-playback-ui.md](./detached-playback-ui.md))
 - [x] Local search index: importer, search and admin routes ([local-search-index.md](./local-search-index.md)), offered as the first search provider, and its admin screen
-- [x] Smart playlists: rules evaluated live on the server, rule editors on the web and iOS, read-only in Subsonic and on Apple TV ([web.md](./use/web.md#smart-playlists))
+- [x] Custom mixes: multi-source recipes (Discover, Library, New releases, Trending, Listening history, Seeds, New on this server), filters and sonic bounds, repeat cooldowns, scheduled refreshes, taste exclusion, past-run restore and snapshot to playlist across web, iOS, Android and Apple TV ([web.md](./use/web.md#custom-mixes))
 - [x] Collaborative playlists with edit or add-only access, personal folders, custom artwork, file import and export, and duplicate removal ([web.md](./use/web.md#organizing-and-sharing-playlists), [ios.md](./use/ios.md#using-it), [subsonic.md](./server/subsonic.md#how-it-maps-onto-squirmy))
 - [x] Documentation site ([docs/](./index.md), built with VitePress)
 - [x] Docker health check on `/ready`, and the image reports its source version
@@ -169,7 +169,14 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] W3. Limiter, equalizer and output device on the web
 - [x] W4. Crossfade on the web
 
-## 11. Desktop tray apps and optional relay
+## 11. Apple Watch
+
+- [x] Device kind `watch` and Apple Watch pairing, approved from the phone or the web's `/pair`, with a watch icon on every client
+- [x] The watch app embedded in the iOS build from its XcodeGen spec, behind `SQUIRMY_IOS_WATCH` for TestFlight, with the phone's side of WatchConnectivity: one-tap sign-in with the phone's account, waking the phone's session, Download to Apple Watch and Settings → Apple Watch ([watch.md](./use/watch.md))
+- [ ] The watchOS app itself: browsing, Now Playing, Connect, standalone playback and downloads
+- [ ] First TestFlight build with the watch app
+
+## 12. Desktop tray apps and optional relay
 
 Designed in [tray-and-relay.md](./tray-and-relay.md); operator guides in [desktop.md](./server/desktop.md) and [relay.md](./server/relay.md).
 

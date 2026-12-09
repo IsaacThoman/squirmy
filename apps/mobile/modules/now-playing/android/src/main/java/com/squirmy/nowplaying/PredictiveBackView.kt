@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -55,6 +57,18 @@ class PredictiveBackView(context: Context, appContext: AppContext) : ExpoView(co
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
   }
 
+  /**
+   * React Native's back callback, and the stacks' (react-native-screens patch), are bound to the
+   * activity's lifecycle: Android adds them again, last, each time the activity starts, which put
+   * them ahead of this one after the app had been in the background. Once the activity has
+   * resumed (every start has run by then), this one goes first again.
+   */
+  private val resumes = object : DefaultLifecycleObserver {
+    override fun onResume(owner: LifecycleOwner) {
+      if (takesBack && added) moveToFront()
+    }
+  }
+
   private fun moveToFront() {
     val activity = appContext.currentActivity as? ComponentActivity ?: return
     callback.remove()
@@ -67,6 +81,7 @@ class PredictiveBackView(context: Context, appContext: AppContext) : ExpoView(co
     if (!added) {
       // Added last, so it is asked first while enabled.
       activity.onBackPressedDispatcher.addCallback(callback)
+      activity.lifecycle.addObserver(resumes)
       added = true
     }
     callback.isEnabled = takesBack
@@ -75,6 +90,7 @@ class PredictiveBackView(context: Context, appContext: AppContext) : ExpoView(co
   override fun onDetachedFromWindow() {
     callback.isEnabled = false
     callback.remove()
+    (appContext.currentActivity as? ComponentActivity)?.lifecycle?.removeObserver(resumes)
     added = false
     super.onDetachedFromWindow()
   }

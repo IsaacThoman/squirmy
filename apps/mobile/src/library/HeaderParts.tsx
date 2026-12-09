@@ -1,15 +1,16 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ComponentRef } from 'react';
 import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
 import { secondaryFontScale } from '../fontScale';
 import {
-  BottomSheet, Button, IconButton, ListItem, LoadingIndicator, QuickActions, SectionHeader, splitQuick, Text, Touchable, useM3Colors,
-  type ModalBottomSheetRef,
+  BarButtonBacking, BottomSheet, Button, DropdownMenu, IconButton, inkTone, ListItem, LoadingIndicator, MenuAnchor, QuickActions, SectionHeader, sheetEnd, sheetSurface, splitQuick, Text, Touchable,
+  useBarOverArt, useM3Colors, useM3Scheme, type ModalBottomSheetRef,
 } from '../material';
 import { Icon } from '../ui';
 import type { AlbumNavProps, AlbumPlaybackProps, NavChoice } from './AlbumButtons';
 import type { RowAction } from './BrowseControls';
-import { overflowMenu, type HeaderActionPlan } from './headerActions';
+import { anchoredMenu, overflowMenu, type HeaderActionPlan } from './headerActions';
 import { CollectionCover, type Collection } from './shared';
 
 /**
@@ -19,16 +20,30 @@ import { CollectionCover, type Collection } from './shared';
 
 const noLinks: readonly { name: string; open: () => void }[] = [];
 
-/** The artist under a title, in `primary` and in full: a link to their page, or to a choice of the credited artists. */
-export function ArtistLine({ artist, artistLinks = noLinks }: { artist: string; artistLinks?: readonly { name: string; open: () => void }[] }) {
+/**
+ * The artist under a title, in `primary` at a deep enough tone to read as type (`inkTone`: a
+ * warm cover's mustard or lime `primary` is too faint on its pale page), at most two lines: a
+ * link to their page, or to a choice of the credited artists. `small` (beside a long title)
+ * steps it down to titleSmall, so the header stays a header.
+ */
+export function ArtistLine({ artist, artistLinks = noLinks, small = false, oneLine = false, size = null }: {
+  artist: string; artistLinks?: readonly { name: string; open: () => void }[]; small?: boolean;
+  /** Under a stacked title: one line across the full width, ending in an ellipsis if it still runs over. */
+  oneLine?: boolean;
+  /** A size in sp to shrink the line to so it fits (`headerTitle.ts`), in place of the variant's. */
+  size?: number | null;
+}) {
   const colors = useM3Colors();
+  const { dark } = useM3Scheme();
   const [choosing, setChoosing] = useState(false);
-  const text = <Text variant="titleMediumEmphasized" color={artistLinks.length ? colors.primary : colors.onSurfaceVariant}
-    maxFontSizeMultiplier={secondaryFontScale}>{artist}</Text>;
+  const ink = inkTone(colors.primary, dark);
+  const text = <Text variant={small ? 'titleSmallEmphasized' : 'titleMediumEmphasized'} color={artistLinks.length ? ink : colors.onSurfaceVariant}
+    numberOfLines={oneLine ? 1 : 2} maxFontSizeMultiplier={secondaryFontScale}
+    style={size ? { fontSize: size, lineHeight: Math.round(size * 1.5) } : undefined}>{artist}</Text>;
   if (!artistLinks.length) return text;
   return <>
     <Touchable onPress={() => (artistLinks.length === 1 ? artistLinks[0]!.open() : setChoosing(true))} accessibilityRole="link"
-      contentColor={colors.primary} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
+      contentColor={ink} radius={8} style={styles.artistTouch} contentStyle={styles.artist}>{text}</Touchable>
     {choosing && <ActionSheet title={artist} actions={artistLinks.map(link => ({ title: link.name, icon: 'music.mic', onPress: link.open }))}
       onClose={() => setChoosing(false)} />}
   </>;
@@ -40,6 +55,8 @@ export function ArtistLine({ artist, artistLinks = noLinks }: { artist: string; 
  * heart and a finished download filled in `primary`. ⋮ opens the collection's menu (playing
  * and shuffling it, the queue and the rest: collections play from it, as the owner decided on
  * 2026-11-25), with reordering, sharing and the audio format moved into it (`headerActions.ts`).
+ * A ⋮ with few actions (an artist's) opens as a menu anchored to it (`anchoredMenu`), on the
+ * page's tinted sheet surface; a longer one is a sheet.
  */
 export function HeaderBarActions({ plan, title, item, subtitle }: {
   plan: HeaderActionPlan;
@@ -47,13 +64,18 @@ export function HeaderBarActions({ plan, title, item, subtitle }: {
   item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>;
   subtitle?: string;
 }) {
+  const { colors, dark } = useM3Scheme();
   const [open, setOpen] = useState<'menu' | AlbumNavProps | null>(null);
+  const anchor = useRef<ComponentRef<typeof View>>(null);
   const { bar, menu, moved } = plan;
   const entries = menu?.menu ? overflowMenu(menu.menu, moved, button => setOpen(button)) : null;
+  const anchored = entries && anchoredMenu(entries);
   return <View style={styles.bar}>
     {bar.map(action => <BarAction key={action.label} action={action} />)}
-    {menu && <BarAction action={entries ? { ...menu, onPress: () => setOpen('menu') } : menu} />}
-    {open === 'menu' && entries && <ActionSheet title={title} subtitle={subtitle} item={item} actions={entries} onClose={() => setOpen(null)} />}
+    {menu && <MenuAnchor anchorRef={anchor}><BarAction action={entries ? { ...menu, onPress: () => setOpen('menu') } : menu} /></MenuAnchor>}
+    {anchored && <DropdownMenu anchor={anchor} visible={open === 'menu'} onDismiss={() => setOpen(null)} entries={anchored}
+      surface={sheetSurface(colors, dark)} />}
+    {open === 'menu' && entries && !anchored && <ActionSheet title={title} subtitle={subtitle} item={item} actions={entries} onClose={() => setOpen(null)} />}
     {open && open !== 'menu' && open.choices && <ChoiceSheet title={open.label} groups={open.choices} onClose={() => setOpen(null)} />}
   </View>;
 }
@@ -61,16 +83,18 @@ export function HeaderBarActions({ plan, title, item, subtitle }: {
 /** One button of the bar: a toggle, a download with its progress, a press, or a menu it opens. */
 function BarAction({ action }: { action: AlbumNavProps }) {
   const colors = useM3Colors();
+  const overArt = useBarOverArt();
   const [open, setOpen] = useState(false);
   const { icon, label, onPress, menu, choices, selected, busy, progress, failed } = action;
   const press = (menu || choices) && !onPress ? () => setOpen(true) : onPress;
   return <View style={styles.slot}>
+    <BarButtonBacking />
     {busy
       ? <View style={styles.slot} accessible accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ busy: true }}>
         <LoadingIndicator size={32} accessibilityLabel={label} />
       </View>
       : <IconButton icon={icon === 'ellipsis' ? 'ellipsis.vertical' : icon} accessibilityLabel={label} onPress={press} selected={selected}
-        color={failed ? colors.error : selected || progress !== undefined ? colors.primary : colors.onSurfaceVariant} />}
+        color={failed ? colors.error : selected || progress !== undefined ? colors.primary : overArt ? colors.onSecondaryContainer : colors.onSurfaceVariant} />}
     {progress !== undefined && <ProgressRing progress={progress} size={40} thickness={2.5} color={colors.primary} track="transparent"
       style={styles.ring} />}
     {open && menu && <ActionSheet title={label} actions={menu} onClose={() => setOpen(false)} />}
@@ -117,6 +141,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
 }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
   const { quick, rest } = splitQuick(actions);
   return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
@@ -129,7 +154,7 @@ export function ActionSheet({ title, subtitle, item, actions, onClose }: {
     </View>
     {quick.length > 0 && <QuickActions actions={quick.map(action => ({ key: action.title, title: action.title, icon: action.icon, onPress: () => choose(action.onPress) }))} />}
     <View style={[styles.divider, { backgroundColor: colors.outlineVariant }]} />
-    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={styles.sheetRows}>
+    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={[styles.sheetRows, { paddingBottom: sheetEnd(bottom) }]}>
       {rest.map((action, index) => {
         const tone = action.destructive ? colors.error : undefined;
         const before = action.destructive && index > 0 && !rest[index - 1]!.destructive;
@@ -152,13 +177,14 @@ function ChoiceSheet({ title, groups, onClose }: {
 }) {
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
+  const { bottom } = useSafeAreaInsets();
   const { sheet, finish, choose } = useCloseThen(onClose);
   return <BottomSheet sheetRef={sheet} onDismiss={() => finish()}>
     <View style={styles.sheetTitle}>
       <Icon name="square.stack" size={24} color={colors.onSurfaceVariant} />
       <Text variant="titleMediumEmphasized" accessibilityRole="header" style={styles.flex} numberOfLines={2}>Audio format</Text>
     </View>
-    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={styles.sheetRows} accessibilityLabel={title}>
+    <ScrollView style={{ maxHeight: height * 0.62 }} contentContainerStyle={[styles.sheetRows, { paddingBottom: sheetEnd(bottom) }]} accessibilityLabel={title}>
       {groups.map((group, index) => <View key={group.heading ?? `group${index}`} style={styles.choiceGroup}>
         {group.heading ? <SectionHeader variant="list" title={group.heading} /> : null}
         {group.options.map(choice => <ListItem key={choice.id} headline={choice.title} supporting={choice.subtitle} supportingLines={2}

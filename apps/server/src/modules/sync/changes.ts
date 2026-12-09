@@ -7,7 +7,6 @@ import { isoTime, uuidArray } from '../catalog/sql.js'
 import { trackSummaries, type TrackRef } from '../catalog/summaries.js'
 import { savedMixTrackRefs } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
-import { playlistTrackRefs } from '../userdata/playlists.js'
 import { currentSeq } from './log.js'
 import { changeLimit, readLog } from './read.js'
 import { libraryChange, libraryMembers, syncAlbums, syncArtists, syncLibrary, syncMixes, syncPlaylist, uniqueTracks } from './rows.js'
@@ -60,30 +59,14 @@ async function changedPlaylistIds(userId: string, entries: Entry[]) {
   return ids
 }
 
-/**
- * The playlist items showing the recordings `ids`. Smart playlists are evaluated only for the
- * user's own changes (`evaluate`): evaluating every one the user can see for each song whose
- * availability changed anywhere on the server would cost every pull of every client.
- */
-async function playlistContexts(userId: string, ids: string[], evaluate: readonly string[]): Promise<TrackRef[]> {
-  const [items, smart] = await Promise.all([
-    db.execute<TrackRef>(sql`
-      select distinct i.recording_id as id, i.album_id as "albumId"
-      from playlist_items i join playlists p on p.id = i.playlist_id
-      where i.recording_id = any(${uuidArray(ids)}) and p.rules is null and ${playlistVisibleTo(userId)}
-      order by id, "albumId"`),
-    db.execute<{ id: string }>(sql`
-      select p.id from playlists p where p.rules is not null and ${playlistVisibleTo(userId)} order by p.id`),
-  ])
-  const changed = new Set(evaluate)
-  const refs = [...items]
-  if (changed.size === 0) return refs
-  for (const { id } of smart) {
-    for (const item of await playlistTrackRefs(id)) {
-      if (changed.has(item.recordingId)) refs.push({ id: item.recordingId, albumId: item.albumId })
-    }
-  }
-  return refs
+/** The playlist items showing the recordings `ids`. */
+async function playlistContexts(userId: string, ids: string[]): Promise<TrackRef[]> {
+  const items = await db.execute<TrackRef>(sql`
+    select distinct i.recording_id as id, i.album_id as "albumId"
+    from playlist_items i join playlists p on p.id = i.playlist_id
+    where i.recording_id = any(${uuidArray(ids)}) and ${playlistVisibleTo(userId)}
+    order by id, "albumId"`)
+  return [...items]
 }
 
 async function albumContexts(userId: string, ids: string[], alreadyRead: string[]): Promise<TrackSummary[]> {
@@ -121,7 +104,7 @@ async function changedTracks(userId: string, entries: Entry[], alreadyRead: stri
     db.execute<{ id: string; at: string }>(sql`
       select entity_id as id, ${isoTime('created_at')} as at from likes
       where user_id = ${userId} and entity_type = 'recording' and entity_id = any(${uuidArray(ids)})`),
-    playlistContexts(userId, ids, changed.flatMap(({ id, userTargeted }) => userTargeted ? [id!] : [])),
+    playlistContexts(userId, ids),
     savedMixTrackRefs(userId, ids),
     albumContexts(userId, ids, alreadyRead),
   ])

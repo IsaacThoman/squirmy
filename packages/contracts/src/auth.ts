@@ -95,12 +95,13 @@ export type SetupStatus = z.infer<typeof SetupStatus>
 /**
  * Identifies the calling install. `id` is generated once per install and kept. `ios` is the
  * iPhone app and `ipad` the same app on an iPad. `speaker` is a headless Squirmy Connect speaker
- * (`apps/speaker`); clients that do not know a kind show it as they show `other`.
+ * (`apps/speaker`) and `watch` the Apple Watch app (`apps/watch`); clients that do not know a kind
+ * show it as they show `other`.
  */
 export const ClientDevice = z.object({
   id: z.string().min(8).max(80),
   name: z.string().min(1).max(80),
-  kind: z.enum(['ios', 'ipad', 'android', 'tv', 'web', 'desktop', 'speaker', 'other']),
+  kind: z.enum(['ios', 'ipad', 'android', 'tv', 'web', 'desktop', 'speaker', 'watch', 'other']),
 })
 export type ClientDevice = z.infer<typeof ClientDevice>
 
@@ -129,11 +130,14 @@ export const PairingUserCode = z.string().trim().toUpperCase()
   .transform(code => code.replace('-', ''))
 const PairingDeviceCode = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
-/** The devices that sign in by pairing: they show a code, and a signed-in phone or browser approves it. */
-export const PairingDeviceKind = z.enum(['tv', 'speaker'])
+/**
+ * The devices that sign in by pairing: they show a code, and a signed-in phone or browser approves it.
+ * The Apple Watch shows its code too, but its iPhone usually approves it without being asked.
+ */
+export const PairingDeviceKind = z.enum(['tv', 'speaker', 'watch'])
 export type PairingDeviceKind = z.infer<typeof PairingDeviceKind>
 
-/** Starts a pairing, for a TV or a speaker. */
+/** Starts a pairing, for a TV, a speaker or an Apple Watch. */
 export const StartTvPairing = z.object({
   device: ClientDevice.extend({ kind: PairingDeviceKind, name: ClientDevice.shape.name.trim().min(1) }),
 })
@@ -247,7 +251,7 @@ export type CreateAppPasswordRequest = z.infer<typeof CreateAppPasswordRequest>
  * How a session was signed in. Null for sessions from before the server recorded it. A value
  * this client does not know reads as null, so the session is still listed.
  */
-export const SignInMethod = z.enum(['password', 'two_factor', 'recovery_code', 'passkey', 'sso', 'tv_pairing', 'speaker_pairing'])
+export const SignInMethod = z.enum(['password', 'two_factor', 'recovery_code', 'passkey', 'sso', 'tv_pairing', 'speaker_pairing', 'watch_pairing'])
 export type SignInMethod = z.infer<typeof SignInMethod>
 
 /** One signed-in browser or app. `current` is the session making the request. */

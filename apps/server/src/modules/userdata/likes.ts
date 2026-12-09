@@ -4,12 +4,12 @@
  * puts something in a user's library, beside the server's collection.
  */
 import {
-  LIKED_SONGS_ID, queryKeys, type AlbumPage, type AlbumSummary, type ArtistPage, type ArtistSummary, type LikeEntityType, type MixPage, type MixSummary, type Page, type PageQuery, type RatingEntityType, type TrackPage, type TrackSummary,
+  LIKED_SONGS_ID, type AlbumPage, type AlbumSummary, type ArtistPage, type ArtistSummary, type LikeEntityType, type MixPage, type MixSummary, type Page, type PageQuery, type RatingEntityType, type TrackPage, type TrackSummary,
 } from '@squirmy/contracts'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { likes, ratings } from '../../database/schema.js'
-import { badRequest } from '../../lib/errors.js'
+import { customMixes, likes, ratings } from '../../database/schema.js'
+import { badRequest, conflict } from '../../lib/errors.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pagination.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { albumSummaries, artistSummaries, trackSummaries } from '../catalog/summaries.js'
@@ -18,8 +18,13 @@ import { recordCollectionAdd } from '../sessions/collection-plays.js'
 import { announceUserChange } from './changes.js'
 import { entityTable, likeStoredType, resolveEntity, resolveLikeEntity, storedType } from './entities.js'
 import { fetchMissingOf } from './library.js'
-import { smartPlaylistInvalidations } from './smart-refresh.js'
-import { invalidate, publishChanges } from '../../realtime/index.js'
+import { publishChanges } from '../../realtime/index.js'
+
+async function isOwnCustomMix(userId: string, id: string): Promise<boolean> {
+  const [row] = await db.select({ id: customMixes.id }).from(customMixes)
+    .where(and(eq(customMixes.id, id), eq(customMixes.userId, userId)))
+  return !!row
+}
 
 /**
  * Saves an entity with the heart (idempotent): the one way into a user's library. Follows
@@ -35,6 +40,7 @@ import { invalidate, publishChanges } from '../../realtime/index.js'
  * played: the album, artist or mix, or Liked Songs for a track.
  */
 export async function likeEntity(userId: string, type: LikeEntityType, id: string, options: { savedAt?: string } = {}): Promise<string> {
+  if (type === 'mix' && await isOwnCustomMix(userId, id)) return id
   const entityId = await resolveLikeEntity(userId, type, id)
   const now = new Date()
   const savedAt = options.savedAt ? new Date(Math.min(new Date(options.savedAt).getTime(), now.getTime())) : now
@@ -54,6 +60,9 @@ export async function likeEntity(userId: string, type: LikeEntityType, id: strin
  * (the earliest, should both ids have had one), for Undo; null when there was none.
  */
 export async function unlikeEntity(userId: string, type: LikeEntityType, id: string): Promise<Date | null> {
+  if (type === 'mix' && await isOwnCustomMix(userId, id)) {
+    throw conflict('Delete a custom mix instead of removing it from your library', 'custom_mix_cannot_unlike')
+  }
   const resolved = type === 'mix' ? id : (await resolveMerged(entityTable[type], [id])).get(id)
   const ids = [...new Set([id, resolved ?? id])]
   const removed = await db.delete(likes)
@@ -80,13 +89,22 @@ export async function listLikes(userId: string, type: 'mix', query: PageQuery): 
 export async function listLikes(userId: string, type: LikeEntityType, query: PageQuery): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary | MixSummary>>
 export async function listLikes(userId: string, type: LikeEntityType, query: PageQuery): Promise<Page<TrackSummary | AlbumSummary | ArtistSummary | MixSummary>> {
   const ordering = likeOrdering(type)
-  const exists = type === 'mix'
-    ? sql`and ${mixOwnedByUser(sql`l.entity_id`, userId)}`
-    : sql``
-  const rows = await db.execute<{ id: string; cursorKeys: string[] }>(sql`
-    select l.entity_id as id, ${cursorKeys(ordering)} from likes l
-    where l.user_id = ${userId} and l.entity_type = ${likeStoredType[type]} ${exists} and ${after(ordering, query.cursor)}
-    order by ${orderBy(ordering)} limit ${query.limit + 1}`)
+  const rows = type === 'mix'
+    ? await db.execute<{ id: string; cursorKeys: string[] }>(sql`
+        select l.entity_id as id, ${cursorKeys(ordering)} from (
+          select l.entity_id, l.created_at from likes l
+          where l.user_id = ${userId} and l.entity_type = 'mix' and ${mixOwnedByUser(sql`l.entity_id`, userId)}
+            and not exists (select 1 from custom_mixes cm where cm.id = l.entity_id and cm.user_id = ${userId})
+          union all
+          select cm.id as entity_id, cm.created_at from custom_mixes cm
+          where cm.user_id = ${userId}
+        ) l
+        where ${after(ordering, query.cursor)}
+        order by ${orderBy(ordering)} limit ${query.limit + 1}`)
+    : await db.execute<{ id: string; cursorKeys: string[] }>(sql`
+        select l.entity_id as id, ${cursorKeys(ordering)} from likes l
+        where l.user_id = ${userId} and l.entity_type = ${likeStoredType[type]} and ${after(ordering, query.cursor)}
+        order by ${orderBy(ordering)} limit ${query.limit + 1}`)
   const ids = rows.slice(0, query.limit).map((row) => row.id)
   const items: (TrackSummary | AlbumSummary | ArtistSummary | MixSummary)[] = type === 'track'
     ? await trackSummaries(userId, ids.map((id) => ({ id })))
@@ -98,8 +116,7 @@ export async function listLikes(userId: string, type: LikeEntityType, query: Pag
 
 /**
  * Sets a 1–5 star rating; 0 removes it. Follows merge redirects; 404 when the entity
- * does not exist. The user's devices get a track's new `rating` as a `patch`, and their smart
- * playlists (which may sort or filter by rating) are refreshed.
+ * does not exist. The user's devices get a track's new `rating` as a `patch`.
  */
 export async function setRating(userId: string, type: RatingEntityType, id: string, rating: number): Promise<void> {
   if (!Number.isInteger(rating) || rating < 0 || rating > 5) throw badRequest('A rating is 0 to 5 stars', 'invalid_rating')
@@ -111,5 +128,4 @@ export async function setRating(userId: string, type: RatingEntityType, id: stri
       .onConflictDoUpdate({ target: [ratings.userId, ratings.entityType, ratings.entityId], set: { rating, updatedAt: new Date() } })
   }
   if (type === 'track') await publishChanges({ user: userId }, [{ kind: 'patch', entity: 'track', id: entityId, fields: { rating: rating || null } }])
-  for (const [target, keys] of await smartPlaylistInvalidations([{ user: userId }], [queryKeys.likes()])) await invalidate(target, keys)
 }

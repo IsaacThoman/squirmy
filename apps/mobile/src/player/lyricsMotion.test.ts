@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { blurReach, lineLook } from './lyrics';
-import { followedLook, lookIndex, lookTable, unsungScale, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
+import { darkDim, farthestScale, followedLook, followedScale, lookIndex, lookTable, sungLineAnchor, sungLineAt, upcoming, wordFade, wordFadeMs, wordLightsUp } from './lyricsMotion';
 
 describe('wordFadeMs', () => {
   const words = [{ startMs: 1000, endMs: 1300 }, { startMs: 1400, endMs: 1400 }, { startMs: 1450 }, { startMs: 3000 }];
@@ -33,14 +33,24 @@ describe('wordLightsUp', () => {
 });
 
 describe('lookTable', () => {
-  it('holds followedLook for every distance, clamping beyond the reach', () => {
+  it('dims the lines around the sung one more in dark, keeping the sung line bright', () => {
+    const light = lookTable(blurReach, { blur: true, timed: true });
+    const dark = lookTable(blurReach, { blur: true, timed: true, dark: true });
+    const sung = lookIndex(light, 0), next = lookIndex(light, 1);
+    expect(dark.opacity[sung]).toBe(1);
+    expect(dark.opacity[next]).toBeCloseTo(upcoming.opacity * darkDim);
+    expect(dark.opacity[next]).toBeLessThan(0.5);
+    expect(dark.browsedOpacity).toEqual(light.browsedOpacity);
+  });
+
+  it('holds followedLook and followedScale for every distance, clamping beyond the reach', () => {
     const table = lookTable(blurReach, { blur: true, timed: true });
     for (const distance of [-30, -9, -3, -1, 0, 1, 2, 8, 9, 40]) {
       const index = lookIndex(table, distance);
       const clamped = Math.max(-blurReach - 1, Math.min(blurReach + 1, distance));
       expect({ opacity: table.opacity[index], blur: table.blur[index] }).toEqual(followedLook(clamped, { blur: true, reach: blurReach }));
       expect(table.browsedOpacity[index]).toBe(lineLook(clamped, { browsing: true, blur: true }).opacity);
-      expect(table.scale[index]).toBe(clamped === 0 ? 1 : unsungScale);
+      expect(table.scale[index]).toBe(followedScale(clamped));
     }
     // Past the reach, lines are only dimmed.
     expect(table.blur[lookIndex(table, 40)]).toBe(0);
@@ -56,12 +66,20 @@ describe('lookTable', () => {
 describe('followedLook', () => {
   const look = (distance: number) => followedLook(distance, { blur: true, reach: blurReach });
 
-  it('leaves the sung line bright and sharp, and the next one sharp and readable', () => {
+  it('leaves the sung line bright and sharp, and only the next one sharp too', () => {
     expect(look(0)).toEqual({ opacity: 1, blur: 0 });
     expect(look(1)).toEqual(upcoming);
+    expect(look(1).opacity).toBeGreaterThanOrEqual(0.6);
+    for (const away of [2, 3, 4]) expect(look(away).blur).toBeGreaterThan(0);
   });
 
-  it('dims and blurs lines in steps as they get farther away, the sung ones sooner', () => {
+  it('fades the line just sung without blurring it', () => {
+    expect(look(-1).blur).toBe(0);
+    expect(look(-1).opacity).toBeLessThan(0.3);
+    expect(look(-2).blur).toBeGreaterThan(0);
+  });
+
+  it('dims and blurs lines progressively as they get farther away, the sung ones sooner', () => {
     for (const side of [1, -1]) {
       for (let away = 1; away < 6; away += 1) {
         expect(look(side * (away + 1)).opacity).toBeLessThanOrEqual(look(side * away).opacity);
@@ -69,7 +87,39 @@ describe('followedLook', () => {
       }
     }
     expect(look(-1).opacity).toBeLessThan(look(1).opacity);
-    expect(look(-1).blur).toBeGreaterThan(0);
-    expect(look(2).blur).toBeLessThan(look(4).blur);
+    expect(look(-2).blur).toBeGreaterThan(look(2).blur);
+    expect(look(2).blur).toBeLessThan(look(3).blur);
+    expect(look(3).blur).toBeLessThan(look(4).blur);
+  });
+
+  it('only dims lines without blur', () => {
+    const flat = (distance: number) => followedLook(distance, { blur: false, reach: blurReach });
+    for (const distance of [-4, -1, 1, 2, 5]) expect(flat(distance)).toEqual({ opacity: look(distance).opacity, blur: 0 });
+  });
+});
+
+describe('followedScale', () => {
+  it('draws the sung line full size and the others smaller the farther they are, either way', () => {
+    expect(followedScale(0)).toBe(1);
+    for (let away = 1; away < 8; away += 1) {
+      expect(followedScale(away)).toBeLessThan(1);
+      expect(followedScale(away)).toBe(followedScale(-away));
+      expect(followedScale(away + 1)).toBeLessThanOrEqual(followedScale(away));
+      expect(followedScale(away)).toBeGreaterThanOrEqual(farthestScale);
+    }
+    expect(followedScale(2)).toBeLessThan(followedScale(1));
+  });
+});
+
+describe('sungLineAnchor', () => {
+  it('puts the sung line about a third of the way down the screen', () => {
+    expect(sungLineAnchor({ page: 820, chrome: 150, fontScale: 1, screen: 915, pageTop: 92 })).toBe(Math.round(915 * sungLineAt - 92));
+  });
+
+  it('keeps room under the chrome for the line before it', () => {
+    // A short screen (landscape, a large text size) with tall chrome: under the chrome, not a third down.
+    expect(sungLineAnchor({ page: 340, chrome: 180, fontScale: 1.3, screen: 420, pageTop: 80 })).toBe(Math.round(180 + 40 + 26 * 1.3));
+    // Before the page is measured.
+    expect(sungLineAnchor({ page: 0, chrome: 150, fontScale: 1, screen: 0, pageTop: 0 })).toBe(216);
   });
 });

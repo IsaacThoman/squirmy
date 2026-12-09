@@ -105,7 +105,8 @@ export type LibraryViewProps = {
   onPlaySong: (index: number) => void
   playlistFolders?: React.ReactNode
   onNewPlaylist: () => void
-  onNewSmartPlaylist: () => void
+  /** Opens the mix builder, from Mixes. */
+  onNewMix: () => void
   /** Pins an item whose `pinned` is known to the top of All, or unpins it; a failure is said on the menu entry. */
   onPin?: (item: LibraryItem, pinned: boolean) => Promise<unknown>
 }
@@ -125,7 +126,7 @@ function itemPin(item: LibraryItem, onPin: LibraryViewProps['onPin']): CardPin |
 const empties = {
   all: { icon: <Disc3 />, title: 'Nothing here yet', description: 'Music you save shows up here.' },
   playlists: { icon: <ListMusic />, title: 'No playlists yet', description: 'Playlists you make or save show up here.' },
-  mixes: { icon: <Sparkles />, title: 'No mixes yet', description: 'Mixes you save from Home or Similar songs show up here.' },
+  mixes: { icon: <Sparkles />, title: 'No mixes yet', description: 'Make one that picks new songs for you, or save one from Home or Similar songs.' },
   albums: { icon: <Disc3 />, title: 'No albums yet', description: 'Albums you save show up here, with the albums you upload.' },
   artists: { icon: <MicVocal />, title: 'No artists yet', description: 'Artists you save, and the artists of albums in your library, show up here.' },
   songs: { icon: <ListMusic />, title: 'No songs yet', description: 'Songs you save, and the songs of albums you save, show up here.' },
@@ -179,12 +180,9 @@ export function LibraryView(props: LibraryViewProps) {
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {count && !searching && <span className="shrink-0 text-xs tabular text-muted-foreground">{count}</span>}
             {filter === 'playlists'
-              ? (
-                  <>
-                    <Button variant="ghost" size="sm" onClick={props.onNewSmartPlaylist}><Sparkles />New smart playlist</Button>
-                    <Button variant="outline" size="sm" onClick={props.onNewPlaylist}><Plus />New playlist</Button>
-                  </>
-                )
+              ? <Button variant="outline" size="sm" onClick={props.onNewPlaylist}><Plus />New playlist</Button>
+              : filter === 'mixes' && !server
+                ? <Button variant="outline" size="sm" onClick={props.onNewMix}><Plus />New mix</Button>
               // Matches from the server come best first, whatever the sort.
               : sorts.length > 0 && !searchesServer(query) && (
                 <Select
@@ -322,7 +320,7 @@ function ArtistRow({ artist, pin }: { artist: ArtistSummary; pin?: CardPin }) {
 }
 
 /** Nothing to list: a search or a genre that matched nothing, or a library with nothing in it yet. */
-function Nothing({ filter, searching, pending, genre, onClearGenre, canAddMusic, server }: LibraryViewProps & { searching: boolean }) {
+function Nothing({ filter, searching, pending, genre, onClearGenre, canAddMusic, server, onNewMix }: LibraryViewProps & { searching: boolean }) {
   if (searching) {
     if (pending) return <TrackRowsSkeleton rows={6} art />
     return <EmptyState icon={<SearchX />} title="Nothing found" description="Try another search or filter." />
@@ -331,6 +329,7 @@ function Nothing({ filter, searching, pending, genre, onClearGenre, canAddMusic,
     return <EmptyState icon={<SearchX />} title={`Nothing tagged “${genre}”`} action={<Button variant="primary" onClick={onClearGenre}>Show every genre</Button>} />
   }
   if (server) return <ServerEmpty canAddMusic={canAddMusic} />
+  if (filter === 'mixes') return <EmptyState {...empties.mixes} action={<Button variant="primary" onClick={onNewMix}><Plus />Create a mix</Button>} />
   return <EmptyState {...empties[filter]} />
 }
 

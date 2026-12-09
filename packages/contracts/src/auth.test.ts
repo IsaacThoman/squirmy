@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AuthSession, PairingUserCode, PollTvPairing, SetupStatus, StartTvPairing, TvPairingPoll, TvPairingPreview } from './auth.js'
+import { AuthSession, PairingUserCode, PollTvPairing, SetupStatus, SignInMethod, StartTvPairing, TvPairingPoll, TvPairingPreview } from './auth.js'
 
 describe('setup status', () => {
   const status = {
@@ -54,6 +54,11 @@ describe('TV pairing', () => {
 describe('speaker pairing', () => {
   it('pairs speakers as well as TVs', () => {
     expect(StartTvPairing.parse({ device: { id: 'speaker-123', name: 'Living room', kind: 'speaker' } }).device.kind).toBe('speaker')
+  })
+
+  it('pairs an Apple Watch, which signs in as a watch', () => {
+    expect(StartTvPairing.parse({ device: { id: 'watch-1234', name: 'Apple Watch', kind: 'watch' } }).device.kind).toBe('watch')
+    expect(SignInMethod.parse('watch_pairing')).toBe('watch_pairing')
   })
 
   it('needs the kind of device a preview is of', () => {

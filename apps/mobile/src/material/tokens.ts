@@ -6,7 +6,7 @@
 
 /** The bundled faces (assets/fonts, registered by the expo-font config plugin on Android only). */
 export const fonts = {
-  /** Google Sans Flex (SIL OFL 1.1), the variable file as released, at weights 400, 500, 600 and 700. */
+  /** Google Sans Flex (SIL OFL 1.1), the variable file as released, at weights 400, 500, 600, 700 and 800. */
   text: 'GoogleSansFlex',
   /** Material Symbols Rounded (Apache 2.0) at weight 400, optical size 24, grade 0: outlined. */
   symbols: 'MaterialSymbolsRounded',
@@ -14,7 +14,7 @@ export const fonts = {
   symbolsFilled: 'MaterialSymbolsRoundedFilled',
 } as const;
 
-type Weight = '400' | '500' | '600' | '700';
+type Weight = '400' | '500' | '600' | '700' | '800';
 export type TypeStyle = { fontFamily: string; fontSize: number; lineHeight: number; letterSpacing: number; fontWeight: Weight };
 
 const style = (fontSize: number, lineHeight: number, letterSpacing: number, fontWeight: Weight): TypeStyle =>
@@ -27,8 +27,11 @@ const style = (fontSize: number, lineHeight: number, letterSpacing: number, font
  * roles, but Google Sans Flex at 500 reads as regular beside its 400 at these sizes, and at 600
  * (measured on a Pixel 7 screenshot: the expo-font plugin instances the variable font's `wght`
  * at each declared weight, so 600 really draws 600) page titles still read as regular next to
- * iOS's bold large titles. React Native scales size and line height with the system font size,
- * as `sp` does.
+ * iOS's bold large titles. The page and hero titles (display, headlineLarge and headlineMedium
+ * emphasized: a tab's title, an artist's name, an album's, Now Playing's song) go a step further,
+ * to extra bold (800) with tracking a little tighter, as Expressive's emphasized display type and
+ * iOS's heavy large titles are: at 700 they read timid beside iOS. React Native scales size and
+ * line height with the system font size, as `sp` does.
  */
 export const type = {
   displayLarge: style(57, 64, -0.25, '400'),
@@ -47,11 +50,11 @@ export const type = {
   labelMedium: style(12, 16, 0.5, '500'),
   labelSmall: style(11, 16, 0.5, '500'),
 
-  displayLargeEmphasized: style(57, 64, -0.25, '700'),
-  displayMediumEmphasized: style(45, 52, 0, '700'),
-  displaySmallEmphasized: style(36, 44, 0, '700'),
-  headlineLargeEmphasized: style(32, 40, 0, '700'),
-  headlineMediumEmphasized: style(28, 36, 0, '700'),
+  displayLargeEmphasized: style(57, 64, -1, '800'),
+  displayMediumEmphasized: style(45, 52, -0.75, '800'),
+  displaySmallEmphasized: style(36, 44, -0.5, '800'),
+  headlineLargeEmphasized: style(32, 40, -0.4, '800'),
+  headlineMediumEmphasized: style(28, 36, -0.3, '800'),
   headlineSmallEmphasized: style(24, 32, 0, '700'),
   titleLargeEmphasized: style(22, 28, 0, '700'),
   titleMediumEmphasized: style(16, 24, 0.15, '700'),
@@ -172,11 +175,13 @@ export const list = {
 export const navigationBar = { height: 64, indicatorWidth: 56, indicatorHeight: 32, icon: 24, indicatorToLabel: 4 } as const;
 
 /**
- * Android's mini-player, docked on the navigation bar as one block of `surfaceContainer`: a
- * `surfaceContainerHighest` card inset by `margin`, its cover `coverInset` from its start edge.
- * Now Playing grows out of exactly this shape.
+ * Android's mini-player: a card floating over the page above the navigation bar, `gap` over the
+ * bar and `margin` in from the sides, with full corners and level-2 elevation, the page fading
+ * under it over `fade` (see `MaterialTabs`). Its cover is `coverInset` from its start edge, and
+ * its progress runs along the straight part of its foot. 56 dp, as Material's other compact rows
+ * over a bar. Now Playing grows out of exactly this shape.
  */
-export const dockedMiniPlayer = { height: 64, margin: 8, radius: 16, coverSize: 48, coverInset: 8, coverRadius: 8 } as const;
+export const floatingMiniPlayer = { height: 56, margin: 12, gap: 8, radius: 28, coverSize: 40, coverInset: 8, coverRadius: 8, progress: 3, progressInset: { side: 20, bottom: 3 }, fade: 56 } as const;
 
 /** Top app bars: collapsed height and the flexible bars' expanded heights. */
 export const appBar = { small: 64, medium: 112, mediumWithSubtitle: 136, large: 120, largeWithSubtitle: 152, padding: 4 } as const;

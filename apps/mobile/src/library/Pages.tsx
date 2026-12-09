@@ -1,15 +1,16 @@
-import type { AlbumDetail, ArtistDetail, HistoryItem, HomeSection, MixSeed, PlaybackContext, TrackSummary, VersionPickRequest } from '@squirmy/contracts';
+import { LIKED_SONGS_ID, queryKeys, type AlbumDetail, type ArtistDetail, type HistoryItem, type HomeSection, type MixSeed, type PlaybackContext, type TrackSummary, type VersionPickRequest } from '@squirmy/contracts';
+import { useQuery } from '@tanstack/react-query';
 import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Share, useWindowDimensions } from 'react-native';
-import { useAccount, useServerUrl, useWantlistEnabled, type Api } from '../account/AccountProvider';
+import { useAccount, useServerUrl, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { awaitsTrackList } from '../data/albums';
 import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useShareItem, type ShareLinkTarget } from './shareLink';
@@ -39,14 +40,22 @@ import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
 import { songCount } from './songCount';
 import { useOverdue } from './useOverdue';
-import { emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
+import { emptyCustomMix, emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
+import { mixInfo, mixMeta } from './customMix';
+import { mixActions, runChoice } from './mixActions';
+import { useMixCommands } from './useMixCommands';
+import { useMenuSheet } from '../MenuSheet';
+import type { RowAction } from './BrowseControls';
 import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
+import { firstScreenRows } from './firstScreen';
 import { useTransitionSettled } from './useSettled';
 import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection } from './PageChrome';
 import { showAlert } from '../dialog';
+import type { WatchTarget } from '../watch/model';
+import { useWatchActions } from '../watch/useWatchActions';
 
 /** Room between an album's header and its first song. */
 const albumSongsGap = 22;
@@ -60,15 +69,9 @@ const songLimit = 5;
 /** Rows standing in for a playlist's or album's songs when its tile did not say how many. */
 const placeholderRows = 8;
 
-/** The least a page's header takes above its first song: the status bar, the buttons and a cover beside the title. */
-const shortestHeader = 260;
-
-/**
- * Song rows the first screen of a page can show under the shortest header, and one more, so the
- * rows a push draws reach past the bottom edge.
- */
+/** Placeholder rows the first screen of a page can show, so the rows a push draws reach past the bottom edge. */
 function useFirstScreenRows(): number {
-  return Math.ceil((useWindowDimensions().height - shortestHeader) / skeletonRowHeight) + 1;
+  return firstScreenRows(useWindowDimensions().height, skeletonRowHeight);
 }
 
 /** Share for an album or playlist page: a public link where the server allows it, else its name. */
@@ -144,6 +147,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     return list;
   }, [link, moreBy, onOpen, versionsShown]);
   const playable = useAnyPlayable(tracks);
+  // Kept on the watch from the server, so only once there is something on it to play.
+  const watchActions = useWatchActions(data && playable && !album.isPlaceholderData ? { kind: 'album', id: data.id, title: data.title } : null);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
   const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
@@ -194,7 +199,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     setWanted: want => setWanted('album', data.id, want, data.title),
     goToArtist: index => onOpen(link('artist', data.artists[index]!.id)),
     share: () => shareAlbum({ kind: 'album', id: data.id, title: data.title }, `${data.title} · ${data.artistCredit}`),
-  });
+  }).concat(watchActions);
   // Which format plays by default, for every song of the album. Picking one updates the album
   // page and plays (and fetches on demand) tracks in that format.
   const versionFailed = versionFailures.failures.has('version');
@@ -250,7 +255,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       sections,
       gap: albumSongsGap,
       footer: hasFooter ? <>
-        <AlbumFooter album={data} />
+        <AlbumFooter album={data} count={tracks.length > 0 ? songCount(tracks, data.durationMs) : null} />
         {data.description ? <ExpandableText text={data.description} lines={6} /> : null}
       </> : false,
       rails,
@@ -310,7 +315,7 @@ const historyPage = (api: Api, cursor: string, limit: number) => api.userdata.hi
 /** Each song once, at its latest play: the page lists songs, not every play of them. */
 const historyTracks = (items: readonly HistoryItem[]) => uniqueTracks(items.map(item => item.track));
 
-function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, props }: {
+function TrackListPage({ item, title, info, tracks, complete = true, playAll, context, empty, loadMore, loadingMore, download, nav, watch, extraMenu, busy, status, meta, props }: {
   item: Collection;
   title: string;
   info: string;
@@ -325,10 +330,21 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   loadingMore: boolean;
   download?: ReturnType<typeof useDownloadControl>;
   nav?: readonly (AlbumNavProps | false)[];
+  /** What the menu offers to keep on the Apple Watch, for a list the watch can download. */
+  watch?: WatchTarget;
+  /** The list's own entries in its ⋯ menu, after what plays it (a mix's Refresh, Edit and Delete). */
+  extraMenu?: readonly RowAction[];
+  /** What the ⋯ button waits for while one of those entries runs, said in place of its label. */
+  busy?: string | null;
+  /** Under the header, beside a failure to play the whole list. */
+  status?: ReactNode;
+  /** Facts after the song count on its line, such as when a custom mix was last made and when it refreshes. */
+  meta?: readonly string[];
   props: PageProps;
 }) {
   const actions = usePlaybackActions();
   const playable = useAnyPlayable(tracks);
+  const watchActions = useWatchActions(watch && playable ? watch : null);
   /** The whole list, loading the rest of it first when it is shown in part. */
   const withAll = (shuffle: boolean, start: number | undefined, run: (all: readonly TrackSummary[]) => void) => {
     if (playAll) playAll.run(start, shuffle, run);
@@ -341,21 +357,25 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
   const songs: SongListProps = { tracks, artist: context.type === 'artist' ? context.id ?? undefined : undefined, context,
     onPlay: start => play(undefined, start), onTrackMenu: track => props.onTrackMenu(track) };
   // The ⋯ menu plays the whole list, as an album's does.
-  const menu = playActions(playable, {
+  const menu = [...playActions(playable, {
     play: shuffle => play(shuffle),
     enqueue: placement => withAll(false, undefined, all => {
       actions.enqueue(all, placement);
       reportQueued(title, placement);
     }),
-  });
+  }).concat(watchActions), ...extraMenu ?? []];
+  const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
   return <DetailPage item={item} tint={null} backdrop={collectionBackdrop(item)} title={title} info={info}
-    details={[tracks.length > 0 && { text: songCount(tracks, undefined, complete) }]}
+    details={[(tracks.length > 0 || Boolean(meta?.length)) && { text: [tracks.length > 0 && songCount(tracks, undefined, complete), ...meta ?? []].filter(Boolean).join(' · ') }]}
     nav={[
       ...nav ?? [],
       download?.nav ?? false,
-      menu.length > 0 && { icon: 'ellipsis', label: playAll?.busy ? `Loading ${title}` : `More options for ${title}`, busy: Boolean(playAll?.busy), menu },
-    ]} download={download?.line} status={playAll?.failed && <FailureLine message={playAllFailure} />}
+      menu.length > 0 && { icon: 'ellipsis', label: waiting || `More options for ${title}`, busy: Boolean(waiting), menu },
+    ]} download={download?.line} status={(playAll?.failed || status) && <>
+      {playAll?.failed && <FailureLine message={playAllFailure} />}
+      {status}
+    </>}
     onBack={props.onBack} onEndReached={loadMore} bottomInset={props.bottomInset ?? 155}
     // The spinner for the next page hangs under the last song, in the room left for the mini-player:
     // the footer keeps its height, so the list never lays its songs out again for it.
@@ -365,6 +385,8 @@ function TrackListPage({ item, title, info, tracks, complete = true, playAll, co
       : <PageEmptyState icon={item.special === 'liked' ? 'heart' : 'clock.arrow.circlepath'} {...empty} />}
   </DetailPage>;
 }
+
+const likedWatch: WatchTarget = { kind: 'liked', id: LIKED_SONGS_ID, title: 'Liked Songs' };
 
 function LikedScreen(props: PageProps) {
   const liked = useLikedTracks();
@@ -385,7 +407,7 @@ function LikedScreen(props: PageProps) {
   // Kept songs stand in when the list can't load; with none, the page says why and offers to try again.
   if (!tracks || (liked.isError && !liked.data && !tracks.length)) return <PageFallback query={liked} what="your liked songs" onBack={props.onBack} />;
   // The songs kept on this device stand in whole; the server's list is whole once its last page is in.
-  return <TrackListPage item={likedCollection(props.link)} title="Liked Songs" info="Playlist" tracks={tracks} download={control}
+  return <TrackListPage item={likedCollection(props.link)} title="Liked Songs" info="Playlist" tracks={tracks} download={control} watch={likedWatch}
     complete={!liked.data || !liked.hasNextPage}
     playAll={liked.data ? playAll : undefined}
     context={{ type: 'liked', id: null, title: 'Liked Songs' }} loadMore={liked.loadMore} loadingMore={liked.isFetchingNextPage}
@@ -427,11 +449,10 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
   const playable = useAnyPlayable(tracks);
+  const watchActions = useWatchActions(data && loaded && playable ? { kind: 'playlist', id: data.id, title: data.name } : null);
   // The kept copy has no item ids, and edits need the server.
   const viewer = state.status === 'signedIn' ? state.user.id : null;
   const mine = Boolean(data) && data!.ownerId === viewer && Boolean(loaded) && !offline;
-  // A smart playlist's songs come from its rules (Edit Rules): none are moved or removed here.
-  const smart = Boolean(data?.smart);
   const editsItems = Boolean(data) && playlistEditsItems(data!, { viewer, loaded: Boolean(loaded), offline });
   const firstScreen = useFirstScreenRows();
   const play = (shuffle?: boolean, start?: number) => {
@@ -473,7 +494,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       edits.remove(data.id).then(onBack, () => setDeleting(false));
     } },
   ]);
-  // The ⋯ menu, as an album's: play the playlist, queue it, and for its owner rename or delete it.
+  // The ⋯ menu, as an album's: play the playlist, queue it, keep it on the Apple Watch, and for its owner rename or delete it.
   const menu = [
     ...playActions(playable, {
       play: shuffle => play(shuffle),
@@ -482,10 +503,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         reportQueued(data.name, placement);
       },
     }),
+    ...watchActions,
     ...mine ? [
-      // A smart playlist's rules, with its name and visibility, are edited in one sheet.
       // Android's menus are sentence case; iOS's title case.
-      ...smart ? [{ title: Platform.OS === 'android' ? 'Edit rules' : 'Edit Rules', icon: 'slider.horizontal.3', featured: true, onPress: () => onOpen({ pathname: '/smart-playlist', params: { id: data.id } }) }] : [],
       { title: 'Rename', icon: 'pencil', onPress: rename },
       { title: Platform.OS === 'android' ? 'Delete playlist' : 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove },
     ] : [],
@@ -511,7 +531,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }] } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
-      : <PageEmptyState icon="music.note.list" {...emptyPlaylist(smart)} />}
+      : <PageEmptyState icon="music.note.list" {...emptyPlaylist} />}
   </DetailPage>;
 }
 
@@ -698,17 +718,47 @@ function SimilarMixScreen({ seed, props }: { seed: MixSeed; props: PageProps }) 
   return <MixScreen mix={useSimilarMix(seed)} props={props} />;
 }
 
-/** A mix made for the user: Play, Shuffle, its songs, and a heart to save it to the library. */
+/**
+ * A mix made for the user: Play, Shuffle, its songs, and Save as playlist. A mix the server made
+ * has a heart to save it to the library; a custom mix is always there, and says when it is made
+ * again instead, with Refresh now, Edit mix, its past runs and Delete mix in its menu.
+ */
 function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: PageProps }) {
   const data = mix.data;
+  const api = useSignedInApi();
+  const { offline } = useRealtime();
   const liked = useLiked('mix', data?.id, data?.liked);
   const likeFailure = useLikeFailure('mix', data?.id);
   const { setLiked } = useLibraryActions();
+  const commands = useMixCommands();
+  const runsSheet = useMenuSheet();
+  const custom = Boolean(data?.custom);
+  const runs = useQuery({
+    queryKey: queryKeys.mixRuns(data?.id ?? ''),
+    queryFn: () => api!.radio.mixRuns(data!.id),
+    enabled: Boolean(api && data) && custom && !offline,
+  });
   if (!data) return <PageFallback query={mix} what="this mix" onBack={props.onBack} />;
-  return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={data.description} tracks={data.tracks}
-    nav={[{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
-    context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={emptyMix} props={props} />;
+  const past = runs.data?.items ?? [];
+  const extraMenu = mixActions(data, { offline, titleCase: Platform.OS === 'ios', featured: true }, {
+    refresh: () => commands.refresh(data),
+    edit: () => props.onOpen({ pathname: '/custom-mix', params: { id: data.id } }),
+    snapshot: () => commands.snapshot(data, playlistId => props.onOpen(props.link('playlist', playlistId))),
+    runs: past.length ? () => runsSheet.open(Platform.OS === 'ios' ? 'Past Runs' : 'Past runs', past.map(run => ({
+      ...runChoice(run), onPress: () => commands.restore(data, run),
+    })), 'Choose a run to put back.') : undefined,
+    remove: () => commands.remove(data, props.onBack),
+  });
+  const busy = commands.busy === data.id ? `Updating ${data.name}` : null;
+  return <TrackListPage item={mixCollection(data, props.link)} title={data.name} info={mixInfo(data)} meta={mixMeta(data)} tracks={data.tracks}
+    nav={custom ? [] : [{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
+    status={<>
+      {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
+      {runsSheet.sheet}
+    </>}
+    extraMenu={extraMenu} busy={busy}
+    context={{ type: 'mix', id: data.id, title: data.name }} loadMore={noop} loadingMore={false} watch={{ kind: 'mix', id: data.id, title: data.name }}
+    empty={custom ? emptyCustomMix : emptyMix} props={props} />;
 }
 
 function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProps }) {
@@ -730,7 +780,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
   if (!section) return <PageFallback query={home} what="these songs" onBack={props.onBack} />;
   if (mix) {
     return <TrackListPage item={mixCollection(mix, props.link)} title={mix.name} info={mix.description} tracks={section.tracks}
-      nav={[{ ...heartButton(liked, mix.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
+      nav={mix.custom ? [] : [{ ...heartButton(liked, mix.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
       context={{ type: 'mix', id: mix.id, title: mix.name }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }
@@ -746,6 +796,8 @@ const noop = () => undefined;
  * One genre, from the genre tiles on Search: albums of it recommended for the user (which may
  * be on demand), then the user's own albums of it.
  */
+const noGenres: readonly string[] = [];
+
 export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) {
   const albums = useGenreAlbums(id);
   const recommended = useGenreRecommendations(id);
@@ -756,7 +808,9 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
     { title: 'Recommended', items: picks },
     { title: picks.length ? 'In your library' : undefined, items },
   ], [items, picks]);
-  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset}
+  // Android: its cover, the first album's, which Search's card showed (cached there) and the page is coloured from. iOS's page is plain.
+  const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
+  return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined}
     onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage}
     footer={!albums.data ? <QueryState query={albums} what={id} />
       : !albums.items.length && !picks.length && <PageEmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;

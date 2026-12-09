@@ -86,7 +86,7 @@ export const catalogue: readonly CatalogueEntry[] = [
   { name: 'sheets.downloads', description: 'Downloads: open, settle, dismiss.', conditions: open },
   { name: 'sheets.listen-together', description: 'Listen together: open, settle, dismiss.', conditions: open },
   { name: 'sheets.your-uploads', description: 'Your uploads: open, settle, dismiss.', conditions: open },
-  { name: 'sheets.smart-playlist', description: 'New smart playlist: open, settle, dismiss.', conditions: open },
+  { name: 'sheets.custom-mix', description: 'New mix: open, settle, dismiss.', conditions: open },
 
   // The app doing nothing
   { name: 'idle.home', description: 'Home settled and untouched for 10 s: background work, timers, re-renders.', conditions: play },

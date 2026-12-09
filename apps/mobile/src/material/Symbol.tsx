@@ -1,5 +1,7 @@
 import { memo } from 'react';
 import { StyleSheet, Text, type ColorValue, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import { useEasedColorValue } from './easedColor';
 import { fonts } from './tokens';
 
 /**
@@ -30,4 +32,27 @@ export const Symbol = memo(function Symbol({ name, size = 24, color, filled = fa
 
 const styles = StyleSheet.create({
   glyph: { textAlign: 'center', includeFontPadding: false, textAlignVertical: 'center', overflow: 'hidden' },
+});
+
+/**
+ * `Symbol` whose colour eases into a new one on the UI thread (`useEasedColorValue`), for the
+ * bottom chrome's icons, which change scheme with the page in front.
+ */
+export const EasedSymbol = memo(function EasedSymbol({ name, size = 24, color, filled = false }: {
+  name: string;
+  size?: number;
+  color: string;
+  filled?: boolean;
+}) {
+  const eased = useEasedColorValue(color);
+  const tint = useAnimatedStyle(() => ({ color: eased.get() }));
+  return <Animated.Text
+    allowFontScaling={false}
+    accessible={false}
+    importantForAccessibility="no"
+    accessibilityElementsHidden
+    numberOfLines={1}
+    style={[styles.glyph, { fontFamily: filled ? fonts.symbolsFilled : fonts.symbols, fontSize: size, lineHeight: size, width: size, height: size }, tint]}>
+    {name}
+  </Animated.Text>;
 });

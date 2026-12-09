@@ -17,7 +17,7 @@ import { offlineAt, type SocketLink } from './reachability';
 import { libraryStoreOf } from '../library-store/registry';
 import { refreshAfterReconnect } from './reconnect';
 import { ChangeRefetch } from './refetchThrottle';
-import { onScreenFront, queryVisibility } from '../screenVisibility';
+import { isShownQuery } from '../screenVisibility';
 import { scanRoots, scanTotal, type ScanProgress, type ScanRoots } from './scanProgress';
 
 type Keys = readonly (readonly unknown[])[];
@@ -124,15 +124,11 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     const next: SquirmySocket = io(origin, {
       path, auth: { token }, transports: socketTransports() ?? ['websocket', 'polling'], tryAllTransports: true, autoConnect: false,
     });
-    // Stale either way, so the next screen to show the data refetches it; front screens refetch at
-    // once and warm hidden root tabs refresh calmly in the background.
-    const changes = new ChangeRefetch(queryClient, queryVisibility);
-    const stopFront = onScreenFront(hashes => changes.promote(hashes));
+    // Stale either way, so the next screen to show the data refetches it; only another
+    // device's change is refetched at once.
+    const changes = new ChangeRefetch(queryClient, isShownQuery);
     const batch = new RealtimeBatch<'own' | 'others'>(({ keys }) => {
-      const own = keys.get('own') ?? [];
-      // An own echo leaves the front screen to its optimistic state, while warm hidden root tabs
-      // (such as Home) still refresh calmly in the background.
-      if (own.length) changes.changedWarm(own);
+      for (const queryKey of keys.get('own') ?? []) void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
       changes.changed(keys.get('others') ?? []);
     }, batchMs);
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
@@ -180,7 +176,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
         batch.clear();
         changes.clear();
         const store = libraryStoreOf(queryClient);
-        void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined, warm => changes.warm(warm));
+        void refreshAfterReconnect(queryClient, store ? key => store.covers(key) : undefined);
       }
       link = { ...link, connected: true, everConnected: true };
       updateOffline();
@@ -267,7 +263,6 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
       clearTimeout(goingOffline);
       setOffline(false);
       answers();
-      stopFront();
       batch.clear();
       changes.clear();
       stopCarPlay();

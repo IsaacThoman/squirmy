@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { homeRailHeading } from './homeHeading';
 
 describe('homeRailHeading', () => {
-  it('puts Because you listened to over the artist', () => {
+  it('titles the rail Because you listened to, the artist under it', () => {
     expect(homeRailHeading({ id: 'because-you-listened', title: 'Because you listened to Glass Orchard' }))
-      .toEqual({ overline: 'Because you listened to', title: 'Glass Orchard' });
+      .toEqual({ title: 'Because you listened to', subtitle: 'Glass Orchard' });
   });
 
   it('keeps other headings whole', () => {

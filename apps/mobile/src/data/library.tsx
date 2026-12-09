@@ -1,7 +1,7 @@
 import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore } from '@squirmy/client-core';
 import {
-  changedEntityKey, queryKeys, type AlbumDetail, type ArtistDetail, type CreatePlaylistRequest, type LikeEntityType, type Page, type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary,
-  type User, type WantEntityType,
+  changedEntityKey, queryKeys, type AlbumDetail, type ArtistDetail, type CreateCustomMixRequest, type LikeEntityType, type MixDetail, type Page,
+  type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary, type UpdateCustomMixRequest, type User, type WantEntityType,
 } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
@@ -19,6 +19,7 @@ import { KeyedValues } from './keyedValues';
 import { findTrack, remembersToDrop, withLikedTrack } from './likePatch';
 import { useRealtime } from './realtime';
 import { useShownSubscription } from '../screenVisibility';
+import { useLibraryStore } from '../library-store/hooks';
 
 type LikeKey = `${LikeEntityType}:${string}`;
 
@@ -444,15 +445,6 @@ export function usePlaylistActions() {
       settle(summary);
     },
   });
-  // A smart playlist's songs come from its rules, so its page loads them again once they change.
-  const saveSmart = useMutation({
-    mutationFn: ({ id, request }: { id: string | null; request: CreatePlaylistRequest }) =>
-      run(api => (id ? api.userdata.updatePlaylist(id, request) : api.userdata.createPlaylist(request))),
-    onSuccess: summary => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.playlist(summary.id) });
-      settle(summary);
-    },
-  });
   const remove = useMutation({
     mutationFn: (id: string) => run(api => api.userdata.deletePlaylist(id)),
     onMutate: id => failPlaylist(id, null),
@@ -501,8 +493,6 @@ export function usePlaylistActions() {
   return {
     create: (name: string) => create.mutateAsync(name),
     rename: (id: string, name: string) => rename.mutateAsync({ id, name }),
-    /** Makes a smart playlist (`id` null) or changes one's name, description, visibility and rules; resolves with it. */
-    saveSmart: (id: string | null, request: CreatePlaylistRequest) => saveSmart.mutateAsync({ id, request }),
     /** Resolves once the server has deleted it; a refusal is shown on the playlist's page. */
     remove: (id: string) => remove.mutateAsync(id),
     /**
@@ -539,5 +529,64 @@ export function usePlaylistActions() {
     move: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) => edit.mutate({ id, itemId, toIndex, anchor }),
     /** Removes the item at once, with no Undo: the song can be added again from its menu. */
     removeItem: (id: string, itemId: string) => edit.mutate({ id, itemId }),
+  };
+}
+
+/**
+ * Custom mix edits. Each answer that carries the mix is cached as its page and handed to the
+ * library store (a custom mix is always in the library), and the lists that show it are read
+ * again: the Library's, its Mixes, Home and Liked. The store also asks the server what changed,
+ * so a new mix shows in the Library at once and a deleted one leaves it.
+ */
+export function useCustomMixActions() {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const store = useLibraryStore();
+  const { tracks } = useLibrary();
+  const run = <T,>(work: (api: Api) => Promise<T>) => api ? work(api) : Promise.reject(new Error('Signed out'));
+  const lists = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.customMixes() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.likes() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
+    // Home's rails, not the mix pages under it: the one just answered is current.
+    void queryClient.invalidateQueries({ queryKey: queryKeys.home(), predicate: query => query.queryKey[1] !== 'mix' });
+    store?.requestPull();
+  };
+  const settle = (mix: MixDetail) => {
+    tracks.prime(mix.tracks);
+    queryClient.setQueryData(queryKeys.mix(mix.id), mix);
+    store?.absorbMix(mix);
+    lists();
+    return mix;
+  };
+
+  return {
+    /** Makes a mix and its first run; resolves with it. */
+    create: (request: CreateCustomMixRequest) => run(api => api.radio.createMix(request)).then(settle),
+    /** Changes a mix's name, recipe or schedule; the server makes it again with the new recipe. */
+    update: (id: string, request: UpdateCustomMixRequest) => run(api => api.radio.updateMix(id, request)).then(settle),
+    /** Makes the mix again now, with fresh picks. */
+    refresh: (id: string) => run(api => api.radio.refreshMix(id)).then(mix => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(id) });
+      return settle(mix);
+    }),
+    /** Puts back an earlier run of the mix. */
+    restore: (id: string, runId: string) => run(api => api.radio.restoreMixRun(id, runId)).then(mix => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mixRuns(id) });
+      return settle(mix);
+    }),
+    /** Saves the mix's songs as a playlist of their own, which stays as it is; resolves with the playlist. */
+    snapshot: (id: string, name?: string) => run(api => api.radio.snapshotMix(id, name ? { name } : {})).then(playlist => {
+      void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
+      store?.requestPull();
+      return playlist;
+    }),
+    /** Deletes the mix; resolves once the server has. */
+    remove: (id: string) => run(api => api.radio.deleteMix(id)).then(() => {
+      queryClient.removeQueries({ queryKey: queryKeys.mix(id) });
+      forgetSavedPages(key => key[0] === 'home' && key[1] === 'mix' && key[2] === id);
+      lists();
+    }),
   };
 }

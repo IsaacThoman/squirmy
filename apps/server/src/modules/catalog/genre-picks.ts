@@ -31,7 +31,7 @@ import { db } from '../../database/client.js'
 import { isRequester, similarArtists } from '../radio/index.js'
 import { today } from './home-picks.js'
 import { albumIsMember, hasGenre, libraryAlbumIds } from './library.js'
-import { completedPlay, placeholderArtist, playArtist, uuidArray } from './sql.js'
+import { placeholderArtist, playArtist, tastePlay, uuidArray } from './sql.js'
 import { albumSummaries } from './summaries.js'
 
 /** Days of plays the seeds are read from. */
@@ -72,7 +72,7 @@ export const genreSeedsQuery = (userId: string, genre: string) => sql`
     from plays p join recordings r on r.id = p.recording_id
     left join albums pal on pal.id = p.album_id
     left join artists par on par.id = ${playArtist('r')}
-    where p.user_id = ${userId} and ${completedPlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
+    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${SEED_DAYS})
       and (${hasGenre('pal', genre)} or ${hasGenre('par', genre)})
     group by 1
     union all
@@ -101,15 +101,15 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
       select k.match_key from albums k where k.id in (${libraryAlbumIds(userId)})
       union
       select k.match_key from plays mine join albums k on k.id = mine.album_id
-      where mine.user_id = ${userId} and ${completedPlay('mine')}
+      where mine.user_id = ${userId} and ${tastePlay('mine')}
     ),
     heard as (
       select distinct ${playArtist('r')} as id from plays mine join recordings r on r.id = mine.recording_id
-      where mine.user_id = ${userId} and ${completedPlay('mine')}
+      where mine.user_id = ${userId} and ${tastePlay('mine')}
     ),
     others as (
       select p.album_id, count(*)::float8 as plays from plays p
-      where p.user_id <> ${userId} and ${completedPlay('p')} and p.album_id is not null
+      where p.user_id <> ${userId} and ${tastePlay('p')} and p.album_id is not null
         and p.started_at > now() - make_interval(days => ${PLAYED_DAYS})
       group by p.album_id
     ),

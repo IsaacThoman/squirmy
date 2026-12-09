@@ -16,7 +16,7 @@ const track = (title: string, by: string, extra: Partial<TrackSummary> = {}): Tr
 });
 const playlist = (name: string): PlaylistSummary => ({
   id: `playlist-${name}`, name, description: null, ownerId: 'me', ownerName: 'me', isPublic: false, trackCount: 1, durationMs: 1, artworks: [],
-  updatedAt: '2026-01-01T00:00:00.000Z', smart: false,
+  updatedAt: '2026-01-01T00:00:00.000Z',
 });
 const library = (parts: Partial<LocalLibrary>): LocalLibrary => ({ tracks: [], albums: [], artists: [], playlists: [], ...parts });
 const everything = () => true;
@@ -118,6 +118,8 @@ describe('localLibrary', () => {
     { queryKey: ['album', 'album-Saved'], data: albumPage('Saved', 'saved', []) },
     { queryKey: ['artist', 'artist-Fixture'], data: { ...artist('Fixture', false), topTracks: [track('Top tone', 'Fixture', { inLibrary: false })] } },
     { queryKey: ['search', 'library', 'tone'], data: undefined },
+    // The Library's folder list: its key looks like a playlist page's, its answer is not one.
+    { queryKey: ['playlists', 'folders'], data: [{ id: 'folder-1', name: 'Folder' }] },
   ];
   const downloads = { tracks: [track('Kept tone', 'Fixture', { inLibrary: false })], albums: [], playlists: [] };
   const titles = (kept: LocalLibrary) => ({
@@ -132,6 +134,12 @@ describe('localLibrary', () => {
       artists: ['Fixture'],
       playlists: ['Mix'],
     });
+  });
+
+  it('searches a cache that holds the playlist folders without failing', () => {
+    // Offline, the Search tab searched this cache once the Library had listed its folders, and threw.
+    const index = localIndex(localLibrary(queries, downloads, 'all'));
+    expect(keys(searchLocalIndex('mix', index, { plays: everything }))).toEqual(['playlist:playlist-Mix']);
   });
 
   it('keeps to what the Library lists for its own search, and what was downloaded', () => {

@@ -15,6 +15,8 @@ import { useStartGuard } from './pending';
 import { reportQueued } from './queued';
 import type { Collection } from './shared';
 import { showAlert } from '../dialog';
+import { pageHref, useCurrentTab } from './links';
+import { useMixCommands } from './useMixCommands';
 
 /**
  * Plays or queues an album from its tile: its tracks come from the cached page when there is
@@ -69,6 +71,25 @@ export function usePinCollection() {
   };
 }
 
+/**
+ * Plays a mix from its tile: its songs from the cached page when there is one, otherwise from
+ * the server, as `useAlbumPlayer` does for an album.
+ */
+export function useMixPlayer() {
+  const api = useSignedInApi();
+  const queryClient = useQueryClient();
+  const tracks = useTrackStore();
+  const actions = usePlaybackActions();
+  const starts = useStartGuard();
+  return (mixId: string, shuffle = false) => {
+    if (!api) return;
+    starts.run(mixId, () => queryClient.ensureQueryData({ queryKey: queryKeys.mix(mixId), queryFn: () => api.radio.mix(mixId) }).then(mix => {
+      tracks.prime(mix.tracks);
+      actions.playTracks(mix.tracks, { shuffle, context: { type: 'mix', id: mix.id, title: mix.name } });
+    }, () => playbackStatus.report({ message: 'Couldn’t play this mix' })));
+  };
+}
+
 /** The add-to-playlist sheet for every song of an album: no `trackId`. */
 export const albumPlaylistSheet = (albumId: string): Href => ({ pathname: '/add-to-playlist', params: { albumId } });
 
@@ -78,6 +99,9 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
   const { offline } = useRealtime();
   const viewer = useViewer();
   const albumPlayer = useAlbumPlayer();
+  const playMix = useMixPlayer();
+  const mixCommands = useMixCommands();
+  const tab = useCurrentTab();
   const pin = usePinCollection();
   const latest = useRef<CollectionRunners>(null!);
   latest.current = {
@@ -86,6 +110,18 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
     addAlbumToPlaylist: albumId => router.push(albumPlaylistSheet(albumId)),
     open: href => router.push(href),
     pin,
+    mix: {
+      play: (item, shuffle) => playMix(item.key, shuffle),
+      actions: item => {
+        const mix = { id: item.key, name: item.title };
+        return {
+          refresh: () => mixCommands.refresh(mix),
+          edit: () => router.push({ pathname: '/custom-mix', params: { id: item.key } }),
+          snapshot: () => mixCommands.snapshot(mix, playlistId => router.navigate(pageHref(tab, 'playlist', playlistId))),
+          remove: () => mixCommands.remove(mix),
+        };
+      },
+    },
   };
   return useCallback((item: Collection) => collectionActions(item, { offline, viewer }, {
     playAlbum: (albumId, shuffle) => latest.current.playAlbum(albumId, shuffle),
@@ -93,5 +129,9 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
     addAlbumToPlaylist: albumId => latest.current.addAlbumToPlaylist(albumId),
     open: href => latest.current.open(href),
     pin: (collection, pinned) => latest.current.pin(collection, pinned),
+    mix: {
+      play: (collection, shuffle) => latest.current.mix!.play(collection, shuffle),
+      actions: collection => latest.current.mix!.actions(collection),
+    },
   }), [offline, viewer]);
 }

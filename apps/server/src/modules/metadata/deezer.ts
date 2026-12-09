@@ -383,3 +383,16 @@ export async function getArtistAlbums(id: number, options: { max?: number } = {}
   const [owner, raw] = await Promise.all([get<RawArtist>(`artist/${id}`), getAll<RawAlbum>(`artist/${id}/albums`, {}, options.max)])
   return (raw ?? []).slice(0, options.max).map((one) => albumSummary(one, owner ?? { id, name: '' }))
 }
+
+/** Deezer's top-level editorial genres (`id: 0` is "All"), cached for a day. */
+export async function getGenres(): Promise<{ id: number; name: string }[]> {
+  const raw = await get<RawList<{ id: number; name: string }>>('genre')
+  return (raw?.data ?? []).map((one) => ({ id: one.id, name: text(one.name) }))
+}
+
+/** Deezer's chart tracks globally (`genreId: 0`) or for one genre, in chart order. */
+export async function getChartTracks(options: { genreId?: number; limit?: number } = {}): Promise<DeezerTrack[]> {
+  const genreId = options.genreId ?? 0
+  const raw = await get<RawList<RawTrack>>(`chart/${genreId}/tracks`, { limit: String(options.limit ?? 50) })
+  return (raw?.data ?? []).map((one) => track(one))
+}

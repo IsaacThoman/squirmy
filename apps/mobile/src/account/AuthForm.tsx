@@ -80,16 +80,15 @@ export function AuthSection({ footer, tone, children }: AuthSectionProps) {
   </SectionTone.Provider>;
 }
 
-/** An outlined text field, its label the placeholder. A password has a show/hide button. */
+/** A filled text field, its label the placeholder. A password has a show/hide button. */
 export function AuthField({ kind, placeholder, value, onChange, onSubmit, autoFocus, ref }: AuthFieldProps) {
-  const colors = useM3Colors();
   const error = useContext(SectionTone);
   const field = useRef<TextFieldHandle>(null);
   const secret = kind === 'password' || kind === 'newPassword';
   const [shown, setShown] = useState(false);
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), clear: () => field.current?.clear() }), []);
   return <TextField ref={field} label={placeholder} value={value} onChangeText={onChange} onSubmitEditing={onSubmit}
-    autoFocus={autoFocus} autoCapitalize="none" autoCorrect={false} error={error} background={colors.surface}
+    autoFocus={autoFocus} autoCapitalize="none" autoCorrect={false} error={error}
     secureTextEntry={secret && !shown}
     submitBehavior={kind === 'username' || kind === 'code' ? 'submit' : 'blurAndSubmit'}
     trailing={secret ? {

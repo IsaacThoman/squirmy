@@ -1,7 +1,6 @@
 import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
 import type { AlbumSummary, Artwork } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
@@ -10,6 +9,7 @@ import { gradientThumbhash } from '../backdrop';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
 import { specialCovers as gradients, type Collection } from './collections';
+import { SpecialCover } from './SpecialCover';
 import { Cover, Icon } from '../ui';
 import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
@@ -92,13 +92,7 @@ export function CollectionCover({ item, size, radius = radii.tile, background }:
   } else if (covers[0]) {
     cover = <Cover artwork={covers[0]} size={size} radius={radius} style={tint(covers[0])} />;
   } else if (item.special) {
-    const gradient = gradients[item.special];
-    cover = <LinearGradient colors={gradient.colors} start={{ x: 0.05, y: 0.05 }} end={{ x: 0.95, y: 0.95 }}
-      style={[styles.specialCover, { width: size, height: size, borderRadius: radius }]}>
-      <View style={[styles.coverRing, { width: size * 0.75, height: size * 0.75, borderRadius: size }]} />
-      <View style={[styles.coverRing, { width: size * 0.57, height: size * 0.57, borderRadius: size }]} />
-      <Icon name={gradient.icon} size={Math.max(18, size * 0.28)} color="#FFF8FF" />
-    </LinearGradient>;
+    cover = <SpecialCover special={item.special} size={size} radius={radius} />;
   } else {
     cover = <Cover artwork={item.artwork} size={size} radius={item.round ? size / 2 : radius} icon={item.round ? 'music.mic' : 'music.note'}
       style={tint(item.artwork)} />;
@@ -108,8 +102,9 @@ export function CollectionCover({ item, size, radius = radii.tile, background }:
 
 /**
  * Whether a tile is gray: an album nothing on which plays for this viewer (client-core's
- * `albumPresentation`), and offline also albums, artists and playlists with nothing
- * downloaded. Liked Songs and history stay lit; their pages show what was saved.
+ * `albumPresentation`), and offline also what cannot open: albums, artists and playlists with
+ * nothing downloaded, and mixes, which only the server makes. Liked Songs and history stay lit;
+ * their pages show what was saved.
  */
 export function collectionDim(item: Collection, { viewer, offline, kept }: {
   viewer: Viewer | null | undefined; offline: boolean; kept: { albums: ReadonlySet<string>; artists: ReadonlySet<string>; playlists: ReadonlySet<string> };
@@ -120,7 +115,7 @@ export function collectionDim(item: Collection, { viewer, offline, kept }: {
   if (!offline) return false;
   return item.kind === 'album' ? !kept.albums.has(item.key)
     : item.kind === 'artist' ? !kept.artists.has(item.key)
-      : item.kind === 'playlist' ? !kept.playlists.has(item.key) : false;
+      : item.kind === 'playlist' ? !kept.playlists.has(item.key) : item.kind === 'mix';
 }
 
 /** `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set. */
@@ -246,8 +241,6 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   sectionText: { color: colors.text, fontSize: 22, fontWeight: '700', letterSpacing: -0.65 },
   sectionDetail: { color: colors.quiet, fontSize: 12, fontWeight: '600' },
   railContent: { paddingHorizontal: gutter },
-  specialCover: { overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  coverRing: { position: 'absolute', borderColor: '#FFF8FF50', borderWidth: StyleSheet.hairlineWidth },
   mosaic: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', backgroundColor: colors.surface },
   // At least 28 tall, taller when the text is large, so the word is never cut.
   offline: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: colors.surface },

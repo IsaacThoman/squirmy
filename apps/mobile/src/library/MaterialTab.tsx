@@ -9,7 +9,8 @@ import { useAccount } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { displayFontScale } from '../fontScale';
 import {
-  AppBarTitle, Chip, Dialog, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, minTouchTarget, motion, state, useM3Colors, withAlpha,
+  AppBarTitle, Chip, Dialog, DropdownMenu, IconButton, LinearProgress, SearchBar, SectionHeader, Text, TopAppBar, appBar, gutter, haptics, minTouchTarget, motion, state,
+  useM3Colors, withAlpha, type MenuEntry,
 } from '../material';
 import { SystemBack } from '../systemBack';
 import type { SearchHandle } from './BrowseControls';
@@ -63,18 +64,20 @@ export function TabAppBar({ title, scrollY, actions = noActions, account, onBack
   return <TopAppBar title={title} variant="large" scrollY={scrollY} collapseAt={onBack ? undefined : inlineCollapse}
     navigation={onBack ? { accessibilityLabel: 'Back', onPress: onBack } : undefined}
     actions={actions.map(action => ({ icon: action.icon, accessibilityLabel: action.label, onPress: action.onPress, selected: action.selected }))}
-    trailing={<><OfflineMark labelled={!onBack} />{account ? <AccountButton onPress={account} /> : null}</>} />;
+    trailing={<><OfflineMark labelled last={!account} />{account ? <AccountButton onPress={account} /> : null}</>} />;
 }
 
 /** The room an inline tab title leaves at its end for the labelled offline mark (`OfflineMark labelled`). */
 const offlineChipRoom = 112;
 
 /**
- * Says the server cannot be reached, among the app bar's actions. `labelled`, in a tab's own bar
- * where there is room, it is an "Offline" assist chip, as iOS says it in words; elsewhere it is
- * the symbol alone. Pressed, either explains in a dialog, with the way to the music that still plays.
+ * Says the server cannot be reached, among the app bar's actions. `labelled`, in every page's
+ * app bar, it is an "Offline" assist chip, as iOS says it in words; where there is no room for
+ * it (Now Playing's top row) it is the symbol alone. Pressed, either explains in a dialog, with the way to the music that still plays.
+ * `last` in its bar (nothing after it), the chip keeps the gutter from the screen's edge that a
+ * button's own touch target gives it, rather than sitting against the edge.
  */
-export function OfflineMark({ color, style, labelled = false }: { color?: string; style?: StyleProp<ViewStyle>; labelled?: boolean } = {}) {
+export function OfflineMark({ color, style, labelled = false, last = false }: { color?: string; style?: StyleProp<ViewStyle>; labelled?: boolean; last?: boolean } = {}) {
   const colors = useM3Colors();
   const router = useRouter();
   const { offline } = useRealtime();
@@ -83,7 +86,7 @@ export function OfflineMark({ color, style, labelled = false }: { color?: string
   const close = () => setOpen(false);
   return <>
     {labelled
-      ? <Chip kind="assist" icon="wifi.slash" label="Offline" onPress={() => setOpen(true)} style={[styles.offlineChip, style]} />
+      ? <Chip kind="assist" icon="wifi.slash" label="Offline" onPress={() => setOpen(true)} style={[styles.offlineChip, last && styles.offlineChipLast, style]} />
       : <IconButton icon="wifi.slash" accessibilityLabel="Offline" accessibilityHint="Says what plays without the server"
         color={color ?? colors.onSurfaceVariant} onPress={() => setOpen(true)} style={style} />}
     <Dialog visible={open} icon="wifi.slash" title="You're offline"
@@ -151,7 +154,16 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
   // Where each group and chip sits (a chip's x is within its group), and the row's own width and scroll.
   const groupX = useRef(new Map<number, number>());
   const chips = useRef(new Map<T, { group: number; x: number; width: number }>());
-  const rowFrame = useRef({ width: 0, x: 0 });
+  const rowFrame = useRef({ width: 0, x: 0, content: 0 });
+  // Which edges have chips beyond them: only those fade (React Native's fading edge is otherwise
+  // drawn at full strength at both ends, over the first chip at rest and the last at the end).
+  const [beyond, setBeyond] = useState({ start: false, end: false });
+  const measureEdges = () => {
+    const { width, x, content } = rowFrame.current;
+    const start = x > 1;
+    const end = content - width - x > 1;
+    setBeyond(edges => edges.start === start && edges.end === end ? edges : { start, end });
+  };
   const reveal = (animated: boolean) => {
     const chip = value === null ? undefined : chips.current.get(value);
     const start = chip && groupX.current.get(chip.group);
@@ -186,12 +198,13 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
     <Chip kind="filter" label={label(option)} selected={option === value} onPress={() => onChange(option === value ? null : option)} />
   </View>;
   const row = <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-    onLayout={event => { rowFrame.current.width = event.nativeEvent.layout.width; laidOut(); }}
-    onScroll={event => { rowFrame.current.x = event.nativeEvent.contentOffset.x; }} scrollEventThrottle={32}
-    // A chip cut by an edge fades out over two gutters rather than stopping flat, so the row
-    // reads as one that scrolls. Android fades an edge only while there is more beyond it: at
-    // rest the first chip starts whole on the gutter.
-    fadingEdgeLength={edgeFade}
+    onLayout={event => { rowFrame.current.width = event.nativeEvent.layout.width; laidOut(); measureEdges(); }}
+    onContentSizeChange={width => { rowFrame.current.content = width; measureEdges(); }}
+    onScroll={event => { rowFrame.current.x = event.nativeEvent.contentOffset.x; measureEdges(); }} scrollEventThrottle={32}
+    // A chip cut by an edge fades out over most of its width rather than stopping flat, so the row
+    // reads as one that scrolls. An edge fades only while there is more beyond it: at rest the
+    // first chip starts whole on the gutter, and scrolled to the end the last ends whole.
+    fadingEdgeLength={{ start: beyond.start ? edgeFade : 0, end: beyond.end ? edgeFade : 0 }}
     style={style} contentContainerStyle={styles.chips}>
     {groups.map((group, index) => group.title ? null : <View key={index} style={styles.chipGroup}
       onLayout={event => { groupX.current.set(index, event.nativeEvent.layout.x); laidOut(); }}>
@@ -208,8 +221,42 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
   </View>;
 }
 
-/** How far a chip row's cut chip fades out: two gutters. */
-const edgeFade = gutter * 2;
+/**
+ * One filter chip naming what is in force, opening an anchored menu of the choices under their
+ * groups' headings (Material's filter chip with a menu). It is selected, in `secondaryContainer`,
+ * while anything but `all` is chosen. Search's scope: a single chip never runs off the screen's
+ * edge as a row of seven did, and the menu groups them as iOS's title menu does.
+ */
+export function ScopeChip<T extends string>({ groups, value, all, onChange, label = String, hint }: {
+  groups: readonly ChipGroup<T>[];
+  value: T;
+  /** The choice that narrows nothing: the chip is unselected on it. */
+  all: T;
+  onChange: (option: T) => void;
+  label?: (option: T) => string;
+  hint: string;
+}): ReactNode {
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const [open, setOpen] = useState(false);
+  const entries = groups.flatMap(group => group.options.map((option, index): MenuEntry => ({
+    title: label(option), selected: option === value, heading: index === 0 ? group.title : undefined,
+    onPress: () => { haptics.segmentTick(); onChange(option); },
+  })));
+  return <View ref={anchor} collapsable={false} style={styles.scope}>
+    <Chip kind="filter" menu label={label(value)} selected={value !== all} accessibilityLabel={`${hint}, ${label(value)}`}
+      onPress={() => setOpen(true)} />
+    <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)} entries={entries} />
+  </View>;
+}
+
+/** How soon after the search view closes a focus on its field is Android's, handing the cleared focus back. */
+const refocusMs = 400;
+
+/**
+ * How far a chip row's cut chip fades out: three and a half gutters, most of a chip, so a chip
+ * cut at either edge reads as faded rather than clipped (two gutters left its outline standing).
+ */
+const edgeFade = gutter * 3.5;
 
 /**
  * Search's top: the large title over Material's search bar. Focusing the bar (or typing) opens
@@ -246,11 +293,22 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     blur: () => field.current?.blur(),
     setText: onChangeText,
   }), [onChangeText]);
+  // When the view closes. Out of touch mode (keys were pressed), Android hands the focus the field
+  // lets go of to the first focusable view, which is the field again: that focus must not open the
+  // view straight back up, or back could never close it.
+  const closedAt = useRef(0);
   const close = () => {
+    closedAt.current = Date.now();
     field.current?.blur();
     onChangeText('');
     onActiveChange(false);
   };
+  const onFocus = () => {
+    if (Date.now() - closedAt.current > refocusMs) onActiveChange(true);
+  };
+  // The scope and the progress bar go with what is searched: in the view, and under the collapsed
+  // bar while it still holds a query (after the tab was left).
+  const searched = active || value.length > 0;
   const surface = colors.surface;
   const scrolledColor = colors.surfaceContainer;
   const viewColor = colors.surfaceContainerHigh;
@@ -282,17 +340,17 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     <Animated.View pointerEvents={active ? 'none' : 'auto'} importantForAccessibility={active ? 'no-hide-descendants' : 'auto'} style={titleBox}>
       <View onLayout={event => { titleHeight.value = event.nativeEvent.layout.height; }} style={styles.searchTitle}>
         <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={styles.flex}>{title}</Text>
-        <OfflineMark labelled style={styles.offlineAtEdge} />
+        <OfflineMark labelled last />
       </View>
     </Animated.View>
     <Animated.View style={[styles.searchBar, { backgroundColor: colors.surfaceContainerHigh }, bar]}>
       <SearchBar inputRef={field} value={value} onChangeText={onChangeText} placeholder={placeholder} onBack={close} backVisible={active}
-        onFocus={() => onActiveChange(true)} autoCorrect={false} autoCapitalize="none" accessibilityLabel={placeholder}
+        onFocus={onFocus} autoCorrect={false} autoCapitalize="none" accessibilityLabel={placeholder}
         style={styles.transparent} />
     </Animated.View>
-    {active ? <View style={[styles.searchScopes, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>{children}</View> : null}
+    {searched ? <View style={[styles.searchScopes, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>{children}</View> : null}
     <Animated.View pointerEvents="none" style={[styles.edge, { backgroundColor: colors.outlineVariant }, edge]} />
-    {active ? <View pointerEvents="none" style={[styles.progress, !busy && styles.hidden]}><LinearProgress progress={null} /></View> : null}
+    {searched ? <View pointerEvents="none" style={[styles.progress, !busy && styles.hidden]}><LinearProgress progress={null} /></View> : null}
   </Animated.View>;
 }
 
@@ -300,8 +358,8 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   title: { paddingBottom: 12 },
   offlineChip: { alignSelf: 'center', marginHorizontal: 4 },
+  offlineChipLast: { marginEnd: gutter - appBar.padding },
   // Alone at the bar's end, on the page's 16 dp keyline.
-  offlineAtEdge: { marginEnd: gutter - appBar.padding },
   inlineTitle: { paddingStart: gutter, paddingBottom: 8, justifyContent: 'center' },
   account: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginEnd: 4 },
   avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
@@ -317,4 +375,5 @@ const styles = StyleSheet.create({
   edge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth },
   hidden: { opacity: 0 },
   searchScopes: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  scope: { alignSelf: 'flex-start', marginHorizontal: gutter },
 });

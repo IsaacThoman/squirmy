@@ -426,6 +426,8 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
   title: string;
   /** A line over the title, such as the artist whose releases these are. */
   detail?: string;
+  /** Android's genre page heads with its card grown large; iOS's is a plain titled grid. */
+  genre?: Artwork | null;
   sections: readonly GridSection<Collection>[];
   /** Under the title: the loading state, or what to say when there is nothing. */
   header?: ReactNode;

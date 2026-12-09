@@ -5,7 +5,7 @@ import type { Artwork, TrackSummary as Track } from '@squirmy/contracts';
 import { BrandMark } from './BrandMark';
 import { displayFontScale } from './fontScale';
 import {
-  Button, ChoiceDialog, IconButton, Slider, Text, TextField, gutter, list, shape, state, useM3Colors, withAlpha,
+  Button, ChoiceDialog, IconButton, ShownPageScheme, Slider, Text, TextField, gutter, list, shape, sheetSurface, state, useM3Colors, useM3Scheme, useVolumeSliderColors, withAlpha,
 } from './material';
 import { Cover, Icon } from './ui';
 
@@ -55,10 +55,25 @@ export type SheetPickerRowProps<T extends string | number> = {
 /*
  * Android's sheets in Material 3 Expressive: the drag handle, a headlineSmall title (no close
  * button: a bottom sheet goes by its handle, its scrim and back), rows as a segmented list (16 dp outer corners, 4 dp inner, 2 dp apart) on
- * `surfaceContainer` over the sheet's `surfaceContainerLow`, the error colour for an action that
+ * `surfaceContainer` over the sheet's surface (`sheetSurface`), the error colour for an action that
  * ends something, and a filled button for the sheet's one action. The API is the iOS sheets'
  * (SheetUI.ios.tsx), so every sheet takes this look without changing.
  */
+
+/**
+ * A sheet route in the scheme of what it was opened from: Now Playing while it is open (the
+ * device picker, Listen together), else the cover-coloured page on screen, else the app's
+ * (`ShownPageScheme`). The sheet's own window is filled in the app's colours by the stack, so
+ * its content paints the sheet's container in the scheme it takes.
+ */
+export function SheetScheme({ children }: { children: ReactNode }) {
+  return <ShownPageScheme sheet><SchemeFill>{children}</SchemeFill></ShownPageScheme>;
+}
+
+function SchemeFill({ children }: { children: ReactNode }) {
+  const { colors, dark } = useM3Scheme();
+  return <View style={{ backgroundColor: sheetSurface(colors, dark) }}>{children}</View>;
+}
 
 /**
  * The handle and title; content taller than the screen scrolls under them. The
@@ -125,20 +140,25 @@ export function SheetScroll({ height, children }: SheetScrollProps) {
 
 export function SheetRow({ title, subtitle, icon, color, selected, destructive, busy, onPress }: SheetRowProps) {
   const colors = useM3Colors();
-  const tone = destructive ? colors.error : selected ? colors.onSecondaryContainer : undefined;
+  const tone = destructive ? colors.error : undefined;
+  // The chosen row is marked by a quiet tint of `secondaryContainer`, its filled icon and the
+  // check; its text stays the page's, so the row is not the heaviest thing on the sheet.
   return (
     <Pressable accessibilityRole="button" accessibilityState={selected === undefined && !busy ? undefined : { selected, busy }}
       onPress={onPress} android_ripple={{ color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
-      style={[styles.row, { backgroundColor: selected ? colors.secondaryContainer : colors.surfaceContainer }]}>
-      <Icon name={icon} size={list.icon} color={tone ?? color ?? colors.onSurfaceVariant} filled={selected} />
+      style={[styles.row, { backgroundColor: selected ? withAlpha(colors.secondaryContainer, selectedFill) : colors.surfaceContainer }]}>
+      <Icon name={icon} size={list.icon} color={tone ?? color ?? (selected ? colors.onSecondaryContainer : colors.onSurfaceVariant)} filled={selected} />
       <View style={styles.flex}>
         <Text variant="bodyLarge" color={tone ?? colors.onSurface}>{title}</Text>
-        {subtitle ? <Text variant="bodyMedium" color={selected ? colors.onSecondaryContainer : colors.onSurfaceVariant}>{subtitle}</Text> : null}
+        {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{subtitle}</Text> : null}
       </View>
       {busy ? <ActivityIndicator color={colors.primary} /> : selected && <Icon name="checkmark" size={24} color={colors.onSecondaryContainer} />}
     </Pressable>
   );
 }
+
+/** How much of `secondaryContainer` a chosen row takes over the sheet. */
+const selectedFill = 0.6;
 
 /** Small print in a sheet, such as the app's version, or a refusal in `error`. */
 export function SheetNote({ mark, error, children }: SheetNoteProps) {
@@ -213,15 +233,16 @@ export function SheetSystemVolume(_props: { label: string }) {
   return null;
 }
 
-/** A volume: Expressive's slider, as Now Playing's, between the quiet and loud speaker icons. */
+/** A volume: Expressive's slider in the volume colours, as Now Playing's, between the quiet and loud speaker icons. */
 export function SheetSlider({ label, value, onChange }: SheetSliderProps) {
   const colors = useM3Colors();
+  const volume = useVolumeSliderColors();
   return (
     <View style={styles.slider}>
       <Text variant="labelLarge" color={colors.onSurfaceVariant}>{label}</Text>
       <View style={styles.sliderRow}>
         <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-        <Slider style={styles.flex} value={value} accessibilityLabel={label} onValueChange={onChange} />
+        <Slider style={styles.flex} value={value} accessibilityLabel={label} onValueChange={onChange} colors={volume} />
         <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
       </View>
     </View>
@@ -229,9 +250,8 @@ export function SheetSlider({ label, value, onChange }: SheetSliderProps) {
 }
 
 export function SheetField({ label, value, onChange, onSubmit, autoFocus, maxLength }: SheetFieldProps) {
-  const colors = useM3Colors();
   return <TextField label={label} value={value} onChangeText={onChange} autoFocus={autoFocus} maxLength={maxLength}
-    returnKeyType="done" onSubmitEditing={onSubmit} background={colors.surfaceContainerLow} />;
+    returnKeyType="done" onSubmitEditing={onSubmit} />;
 }
 
 /** The sheet's one prominent button. */

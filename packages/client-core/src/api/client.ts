@@ -102,9 +102,15 @@ import {
   Webhook,
   WebhookDelivery,
   type HomeQuery,
+  type CreateCustomMixRequest,
+  type CustomMixConfig,
+  CustomMixRunList,
   MixDetail,
   MixPage,
+  MixPreview,
+  type MixSnapshotRequest,
   MixSummary,
+  type UpdateCustomMixRequest,
   Import,
   ImportAlbumList,
   ImportFilesResponse,
@@ -171,8 +177,6 @@ import {
   SearchResponse,
   ScrobblingStatus,
   ServerSettings,
-  SmartPlaylistPreview,
-  type SmartPlaylistRules,
   SessionSnapshot,
   SetupStatus,
   type SetupRequest,
@@ -652,8 +656,6 @@ export function createApiClient(options: ApiClientOptions) {
       unpin: (kind: LibraryPinKind, entityId: string) => send('DELETE', `/me/pins/${kind}/${id(entityId)}`, Ok),
       playlists: (query: Partial<PageQuery> = {}) => get('/playlists', PlaylistPage, query),
       createPlaylist: (body: CreatePlaylistRequest) => send('POST', '/playlists', PlaylistSummary, body),
-      /** How many songs smart playlist rules find right now, for the rule editor. */
-      previewSmartPlaylist: (body: SmartPlaylistRules) => send('POST', '/playlists/smart/preview', SmartPlaylistPreview, body),
       playlist: (playlistId: string) => get(`/playlists/${id(playlistId)}`, PlaylistDetail),
       updatePlaylist: (playlistId: string, body: UpdatePlaylistRequest) => send('PATCH', `/playlists/${id(playlistId)}`, PlaylistSummary, body),
       deletePlaylist: (playlistId: string) => send('DELETE', `/playlists/${id(playlistId)}`, Ok),
@@ -728,8 +730,26 @@ export function createApiClient(options: ApiClientOptions) {
       disconnectLastFm: () => send('DELETE', '/me/scrobbling/lastfm', ScrobblingStatus),
     },
     radio: {
-      /** A mix made for the user: Home's Made for you, Home's live song mixes, or Similar songs. */
+      /** The user's custom mixes, newest first. */
+      mixes: () => get('/mixes', MixPage),
+      /** Creates a custom mix and runs its initial generation. */
+      createMix: (body: CreateCustomMixRequest) => send('POST', '/mixes', MixDetail, body),
+      /** Dry-runs a custom mix recipe and returns sample tracks and totals. */
+      previewMix: (body: CustomMixConfig, options?: CallOptions) => request('POST', '/mixes/preview', { schema: MixPreview, body, signal: options?.signal }),
+      /** A mix made for the user: Home's Made for you, Home's live song mixes, Similar songs, or a custom mix. */
       mix: (mixId: string) => get(`/mixes/${id(mixId)}`, MixDetail),
+      /** Updates a custom mix's name, recipe or schedule. */
+      updateMix: (mixId: string, body: UpdateCustomMixRequest) => send('PATCH', `/mixes/${id(mixId)}`, MixDetail, body),
+      /** Deletes a custom mix. */
+      deleteMix: (mixId: string) => send('DELETE', `/mixes/${id(mixId)}`, Ok),
+      /** Rebuilds a custom mix immediately with fresh picks. */
+      refreshMix: (mixId: string) => send('POST', `/mixes/${id(mixId)}/refresh`, MixDetail),
+      /** Saves a mix's current songs as a static playlist. */
+      snapshotMix: (mixId: string, body: MixSnapshotRequest = {}) => send('POST', `/mixes/${id(mixId)}/snapshot`, PlaylistSummary, body),
+      /** Past runs archived for a custom mix. */
+      mixRuns: (mixId: string) => get(`/mixes/${id(mixId)}/runs`, CustomMixRunList),
+      /** Restores an archived run of a custom mix. */
+      restoreMixRun: (mixId: string, runId: string) => send('POST', `/mixes/${id(mixId)}/runs/${id(runId)}/restore`, MixDetail),
       /** A song's Similar songs mix: the song and songs like it, made at most once a day. */
       trackMix: (trackId: string) => get(`/mixes/track/${id(trackId)}`, MixDetail),
       /** An album's Similar songs mix: its best-known song and songs like the album, made at most once a day. */

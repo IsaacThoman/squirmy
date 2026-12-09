@@ -88,7 +88,7 @@ export const serverMusicNote = 'Your library is what you heart, with the music y
 
 /** Explicit content (`allowExplicit`), worded as on web. An admin can turn it off for the user and keep it off. */
 export const ratingsLabel = 'Show star ratings';
-export const ratingsNote = 'Rate songs from one to five stars in their menus, and use ratings in smart playlists. The heart still decides what is in your library.';
+export const ratingsNote = 'Rate songs from one to five stars in their menus, The heart still decides what is in your library.';
 
 export const explicitLabel = 'Allow explicit content';
 export const explicitNote = 'Turn it off to gray out songs marked explicit and keep them out of search, mixes, autoplay and your queue. A clean version plays instead when there is one.';

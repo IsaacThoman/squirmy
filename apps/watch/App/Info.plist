@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>SquirmyAppGroup</key>
+	<string>group.com.isaacthoman.squirmy.watch</string>
+	<key>WKApplication</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.isaacthoman.squirmy.watch</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>squirmy-watch</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Squirmy connects to your music server on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_squirmy._tcp</string>
+	</array>
+</dict>
+</plist>

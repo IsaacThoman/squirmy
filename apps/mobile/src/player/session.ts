@@ -15,6 +15,7 @@ export function deviceIcon(kind: DeviceInfo['kind']): string {
     case 'tv': return 'appletv.fill';
     case 'web':
     case 'desktop': return 'laptopcomputer';
+    case 'watch': return 'applewatch';
     case 'speaker':
     case 'other': return 'hifispeaker.fill';
   }
@@ -97,6 +98,7 @@ function kindName(kind: DeviceInfo['kind']): string {
     case 'web': return 'Web browser';
     case 'desktop': return 'Computer';
     case 'speaker': return 'Squirmy speaker';
+    case 'watch': return 'Apple Watch';
     case 'other': return 'Speaker';
   }
 }

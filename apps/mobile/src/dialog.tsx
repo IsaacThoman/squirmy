@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { type AlertButtonSpec, type AlertOptionsSpec, dialogButtons, sentenceCase } from './dialogButtons';
-import { Dialog, type DialogAction } from './material';
+import { Dialog, ShownPageScheme, type DialogAction } from './material';
 
 export type { AlertButtonSpec, AlertOptionsSpec } from './dialogButtons';
 
@@ -41,7 +41,11 @@ function close(id: number, then?: () => void) {
   then?.();
 }
 
-/** Draws the dialogs `showAlert` asks for, one at a time. Mounted once, at the root, so a dialog shows over sheets too. */
+/**
+ * Draws the dialogs `showAlert` asks for, one at a time. Mounted once, at the root, so a dialog
+ * shows over sheets too. A dialog takes the scheme of what it was opened from, as a sheet does:
+ * the cover-coloured page on screen, Now Playing while it is open, or the app's own.
+ */
 export function DialogHost() {
   const pending = useSyncExternalStore(subscribe, head, head);
   if (!pending) return null;
@@ -50,7 +54,9 @@ export function DialogHost() {
   const action = (button: AlertButtonSpec): DialogAction => ({
     label: sentenceCase(button.text ?? 'OK'), destructive: button.style === 'destructive', onPress: () => close(id, button.onPress),
   });
-  return <Dialog key={id} visible title={title} text={message} confirm={action(layout.confirm)}
-    dismiss={layout.dismiss && action(layout.dismiss)} actions={layout.middle.map(action)}
-    dismissible={layout.dismissible} onDismiss={() => close(id, layout.onDismiss)} />;
+  return <ShownPageScheme sheet>
+    <Dialog key={id} visible title={title} text={message} confirm={action(layout.confirm)}
+      dismiss={layout.dismiss && action(layout.dismiss)} actions={layout.middle.map(action)}
+      dismissible={layout.dismissible} onDismiss={() => close(id, layout.onDismiss)} />
+  </ShownPageScheme>;
 }

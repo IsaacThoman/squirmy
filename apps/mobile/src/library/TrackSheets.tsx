@@ -3,18 +3,18 @@ import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type Trac
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Dimensions, FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
-import { closeSheet } from '../closeSheet';
+import { closeSheet, useCloseOwnSheet } from '../closeSheet';
 import { awaitsTrackList } from '../data/albums';
 import { usePlaylistActions, useTrack } from '../data/library';
-import { useAlbum, useAllPlaylists, useTrackFile, useTrackSonic, useTrackVersions } from '../data/queries';
+import { useAlbum, useAllPlaylists, useArtist, useTrackFile, useTrackSonic, useTrackVersions } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
 import {
-  BottomSheet, Button, CircularProgress, ShownPageScheme, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape,
+  BottomSheet, Button, CircularProgress, ShownPageScheme, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape, sheetEnd,
   Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
 import { usePlaybackState } from '../playback';
@@ -27,7 +27,8 @@ import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction } from './trackActions';
-import { songQuickTitles, songSheet, type SongSheetRow } from './songSheet';
+import { halfDetent as restingDetent, songSheet, type SongSheetRow } from './songSheet';
+import { takeContinueOffer } from './continueOffer';
 import { useVersionPick } from './useVersionPick';
 
 /**
@@ -43,8 +44,16 @@ const fittingPlaylists = 8;
 const headerCover = 56;
 /** The song or album under a sheet's headline. */
 const subjectCover = 40;
-/** What a song sheet holds above its list: the drag handle, the header, the quick row and a divider. */
-const sheetChrome = 260;
+/** What a song sheet holds above its list (the header, the quick row and a divider) until it is measured. */
+const sheetChrome = 212;
+/** Compose's drag handle and the room around it at the sheet's top. */
+const sheetHandle = 48;
+/**
+ * Material's gap above a modal bottom sheet at its tallest: the page stays in sight above it, and
+ * the sheet, never pressed against the status bar, ends above the gesture bar.
+ */
+const sheetTopMargin = 72;
+
 
 type SheetControl = {
   ref: RefObject<ModalBottomSheetRef | null>;
@@ -67,7 +76,8 @@ type SheetControl = {
 };
 
 function useSheetControl(): SheetControl {
-  const router = useRouter();
+  // Closes this sheet's own route: another sheet may be over it by the time it has animated away.
+  const close = useCloseOwnSheet();
   const ref = useRef<ModalBottomSheetRef>(null);
   const open = useRef(true);
   const [gone, setGone] = useState(false);
@@ -85,9 +95,9 @@ function useSheetControl(): SheetControl {
       if (!open.current) return;
       open.current = false;
       setGone(true);
-      closeSheet(router);
+      close();
     },
-    leave: (then = () => closeSheet(router)) => {
+    leave: (then = close) => {
       if (!open.current) return;
       open.current = false;
       const done = () => {
@@ -112,9 +122,11 @@ function inOpenerScheme<Props extends object>(Body: (props: Props) => ReactNode)
   };
 }
 
-function Sheet({ control, children }: { control: SheetControl; children: ReactNode }) {
+function Sheet({ control, halfDetent = false, detent, children }: {
+  control: SheetControl; halfDetent?: boolean; detent?: ReturnType<typeof restingDetent>; children: ReactNode;
+}) {
   if (control.gone) return null;
-  return <BottomSheet sheetRef={control.ref} onDismiss={control.dismissed}>{children}</BottomSheet>;
+  return <BottomSheet sheetRef={control.ref} onDismiss={control.dismissed} halfDetent={halfDetent} detent={detent}>{children}</BottomSheet>;
 }
 
 /**
@@ -163,7 +175,9 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
-  const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined });
+  // Opened from the row of the song playing from another list: "Continue from here" leads.
+  const [continueHere] = useState(() => takeContinueOffer(id));
+  const actions = useTrackActions(track, { playlist: playlistId && itemId ? { id: playlistId, itemId } : undefined, continueHere: continueHere !== null });
   const playable = useCanPlay(track);
   const { offline } = useRealtime();
   const viewer = useViewer();
@@ -171,9 +185,17 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   const [rating, setRating] = useState(false);
   // The row of several artists (Go to artist, Block artist) shown opened in place.
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [chrome, setChrome] = useState(sheetChrome);
+  const [chromeMeasured, setChromeMeasured] = useState(false);
+  // Where each row of the list ends, by its key, for where the half-height detent rests.
+  const rowEnds = useRef(new Map<string, number>());
+  const [rowsMeasured, setRowsMeasured] = useState(0);
+  const [detent, setDetent] = useState<ReturnType<typeof restingDetent>>(null);
+  const settled = useRef(false);
   // The sheet animates away before the action runs, so a sheet or page it opens is not under it.
   const choose = (action: TrackAction) => control.leave(() => {
-    action.run?.();
+    if (action.id === 'continue') continueHere?.();
+    else action.run?.();
     open(action);
   });
   // A rating shows on the stars at once; the sheet then goes as for any other action.
@@ -182,46 +204,97 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
     control.leave(() => open(action));
   };
   const { quick, groups } = songSheet(actions, { nowPlaying });
+  // Rows opened in place (an artist each, the stars) come up under the half-height sheet's foot,
+  // out of sight: the sheet grows to full height to show them. A no-op when it is there already.
+  const reveal = () => { void control.ref.current?.expand(); };
   const item = (action: TrackAction, child = false) => {
     if (action.children) {
       return <RatingItem key={trackActionKey(action)} action={action} expanded={rating}
-        onToggle={() => setRating(shown => !shown)} onRate={rate} />;
+        onToggle={() => { if (!rating) reveal(); setRating(!rating); }} onRate={rate} />;
     }
     const tone = action.destructive ? colors.error : undefined;
     // In a submenu Go to artist's rows name the artist (Block's say what they do to whom); the icon is the parent's, beside it.
-    return <ListItem key={trackActionKey(action)} headline={child && action.id === 'artist' ? action.subtitle ?? action.title : action.title}
+    // An artist's row in a submenu shows who it is, so it reads as a destination (or as whom Block acts on).
+    const artistId = child ? (action.page?.page === 'artist' ? action.page.id : action.artistRef?.id) : undefined;
+    const artistName = action.id === 'artist' ? action.subtitle ?? action.title : action.artistRef?.name ?? action.title;
+    return <ListItem key={trackActionKey(action)} headline={child && action.id === 'artist' ? artistName : action.title}
       supporting={child ? undefined : action.subtitle} headlineColor={tone} style={child ? styles.child : undefined}
-      leading={child ? undefined : { icon: action.icon, color: tone ?? colors.onSurfaceVariant }} onPress={() => choose(action)} />;
+      leading={artistId ? { node: <ArtistAvatar id={artistId} name={artistName} /> }
+        : child ? undefined : { icon: action.icon, color: tone ?? colors.onSurfaceVariant }} onPress={() => choose(action)} />;
   };
   const row = (entry: SongSheetRow) => entry.kind === 'action' ? item(entry.action)
     : <Fragment key={entry.key}>
-      <ListItem headline={entry.title} supporting={entry.subtitle} leading={{ icon: entry.icon, color: colors.onSurfaceVariant }}
+      <ListItem headline={entry.title} supporting={entry.subtitle} headlineColor={entry.destructive ? colors.error : undefined}
+        leading={{ icon: entry.icon, color: entry.destructive ? colors.error : colors.onSurfaceVariant }}
         trailing={<Icon name={expanded === entry.key ? 'chevron.up' : 'chevron.down'} size={list.icon} color={colors.onSurfaceVariant} />}
         accessibilityHint={expanded === entry.key ? 'Hides the artists' : 'Shows each artist'}
-        onPress={() => setExpanded(shown => shown === entry.key ? null : entry.key)} />
+        onPress={() => { if (expanded !== entry.key) reveal(); setExpanded(expanded === entry.key ? null : entry.key); }} />
       {expanded === entry.key && entry.children.map(child => item(child, true))}
     </Fragment>;
-  return <Sheet control={control}>
-    {track
-      ? <SheetHeader artwork={track.album?.artwork} title={track.title}
-        subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
-      : <SheetHeader title="Track options" />}
-    {track && quick.length > 0 && <QuickActions actions={quick.map(action => ({
-      key: trackActionKey(action), title: songQuickTitles[action.id] ?? action.title, icon: action.icon, onPress: () => choose(action),
-    }))} />}
-    <Divider />
-    {!track ? <View style={styles.loading}><LoadingIndicator /></View>
-      // Sized so a song's whole menu shows on a phone; at a large font size the list scrolls under the header.
-      : <ScrollView style={{ maxHeight: Math.max(height * 0.5, height - insets.top - sheetChrome) }} contentContainerStyle={styles.rows}>
+  // The sheet opens at about half the screen's height when it is taller (Material's partially
+  // expanded state: the song, the quick row and the first rows), resting at the end of a row with
+  // the next one fading into the gesture bar (`halfDetent`), and a drag up grows it to its content's
+  // height. The list takes at most what the screen has left under Material's top margin, the
+  // header and the quick row (measured: they grow with the font size and a two-line title), so
+  // at full height the sheet never runs past the screen's foot and its last row rests above the
+  // gesture bar.
+  const room = height - insets.top - sheetTopMargin - sheetHandle - chrome;
+  const rowCount = groups.reduce((count, group) => count + group.length, 0);
+  // The detent is set once, from the rows as the sheet opens: rows opening in place later (an
+  // artist list, the stars) never move where it rests.
+  const measureRow = (key: string, end: number) => {
+    rowEnds.current.set(key, end);
+    setRowsMeasured(rowEnds.current.size);
+  };
+  useEffect(() => {
+    if (settled.current || !track || !chromeMeasured || rowCount === 0 || rowsMeasured < rowCount) return;
+    settled.current = true;
+    setDetent(restingDetent({
+      screen: Dimensions.get('screen').height, above: sheetHandle + chrome, rowEnds: [...rowEnds.current.values()], bottomInset: insets.bottom,
+    }));
+  }, [chrome, chromeMeasured, insets.bottom, rowCount, rowsMeasured, track]);
+  return <Sheet control={control} halfDetent detent={detent}>
+    <View onLayout={event => {
+      setChrome(event.nativeEvent.layout.height);
+      setChromeMeasured(true);
+    }}>
+      {track
+        ? <SheetHeader artwork={track.album?.artwork} title={track.title}
+          subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
+        : <SheetHeader title="Track options" />}
+      {track && quick.length > 0 && <QuickActions actions={quick.map(slot => ({
+        key: slot.id, title: slot.title, icon: slot.icon, onPress: () => choose(slot.action),
+      }))} />}
+      <Divider />
+    </View>
+    {!track ? <View style={[styles.loading, { marginBottom: sheetEnd(insets.bottom) }]}><LoadingIndicator /></View>
+      // A song's whole menu shows on a phone; opened artists or a large font size scroll, the last
+      // row always clearing the gesture bar (Compose's sheet draws under it).
+      : <ScrollView style={{ maxHeight: Math.max(height * 0.4, room) }}
+        contentContainerStyle={[styles.rows, { paddingBottom: sheetEnd(insets.bottom) }]}>
         {groups.map((group, index) => <Fragment key={index}>
           {index > 0 && <Divider />}
-          {group.map(row)}
+          {group.map((entry, at) => {
+            const key = `${index}-${at}`;
+            return <View key={entry.kind === 'action' ? trackActionKey(entry.action) : entry.key}
+              onLayout={event => measureRow(key, event.nativeEvent.layout.y + event.nativeEvent.layout.height)}>{row(entry)}</View>;
+          })}
         </Fragment>)}
       </ScrollView>}
-    {/* Compose's sheet draws under the gesture bar: keep the last row above it. */}
-    <View style={{ height: insets.bottom }} />
   </Sheet>;
 });
+
+/** An artist's picture, 32 dp and round, or their initial on `primaryContainer` while it has none. */
+function ArtistAvatar({ id, name }: { id: string; name: string }) {
+  const colors = useM3Colors();
+  const image = useArtist(id, { poll: false }).data?.image ?? null;
+  if (image) return <Cover artwork={image} size={artistAvatar} radius={artistAvatar / 2} icon="person.crop.circle" />;
+  return <View style={[styles.avatar, { backgroundColor: colors.primaryContainer }]}>
+    <Text variant="labelLarge" color={colors.onPrimaryContainer}>{name.slice(0, 1).toUpperCase()}</Text>
+  </View>;
+}
+
+const artistAvatar = 32;
 
 /**
  * Rating, a submenu elsewhere: here a row that opens in place to five stars, filled up to the
@@ -261,7 +334,7 @@ export const TrackCreditsSheet = inOpenerScheme(function TrackCreditsSheet({ id,
     <SheetHeader artwork={track?.album?.artwork} headline="Credits" title={track?.title ?? 'Credits'} subtitle={track?.artistCredit} />
     <Divider />
     {/* Compose's sheet draws under the gesture bar: the list's end scrolls above it. */}
-    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}>
+    <ScrollView style={{ maxHeight: height * 0.6 }} contentContainerStyle={[styles.rows, { paddingBottom: sheetEnd(bottom) }]}>
       {creditEntries(track ?? {}).map(credit => <ListItem key={credit.key} headline={credit.name} supporting={credit.role}
         leading={{ icon: 'music.mic' }} onPress={() => control.leave(() =>
           open({ id: 'artist', title: credit.name, icon: 'music.mic', page: { page: 'artist', id: credit.artistId } }))} />)}
@@ -291,7 +364,7 @@ export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
     <SheetHeader artwork={track?.album?.artwork} headline="Track info" title={track?.title ?? 'Not playing'}
       subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
     <Divider />
-    <ScrollView style={{ maxHeight: height * 0.65 }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}>
+    <ScrollView style={{ maxHeight: height * 0.65 }} contentContainerStyle={[styles.rows, { paddingBottom: sheetEnd(bottom) }]}>
       {sections.map(section => <Facts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <Note>{note}</Note>}
       {analysis.length > 0 && <Facts title="Analysis" rows={analysis} />}
@@ -395,8 +468,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
   const { state } = useAccount();
   const userId = state.status === 'signedIn' ? state.user.id : null;
   const all = useAllPlaylists();
-  // A smart playlist's songs come from its rules, so nothing is added to one.
-  const owned = all.items.filter(playlist => !playlist.smart && (playlist.ownerId === userId || playlist.collaboratorRole));
+  const owned = all.items.filter(playlist => playlist.ownerId === userId || playlist.collaboratorRole);
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const playlists = usePlaylistActions();
@@ -494,11 +566,16 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
     {/* With the keyboard up the list is shorter, so the sheet still fits above it. */}
     <FlatList data={shown} keyExtractor={playlist => playlist.id} extraData={adding}
       // As wide as the sheet, so a long name wraps (two lines) and ends in an ellipsis inside it rather than running off its edge.
-      style={{ maxHeight: height * (searching ? 0.3 : 0.55), width }} contentContainerStyle={[styles.rows, { paddingBottom: bottom + 8 }]}
+      style={{ maxHeight: height * (searching ? 0.3 : 0.55), width }} contentContainerStyle={[styles.rows, { paddingBottom: sheetEnd(bottom) }]}
+      // Rows going under the gesture bar fade out rather than being cut at the screen's foot. React
+      // Native draws the fade whatever the scroll, so it is as long as the room under the last
+      // row: at the end of the list the last row rests whole above it.
+      fadingEdgeLength={{ start: 0, end: sheetEnd(bottom) }}
       keyboardShouldPersistTaps="handled"
+      // The new playlist's tile is the sheet's own tonal colour, as its quick rows and chosen rows are, not a block of `primaryContainer`.
       ListHeaderComponent={query ? undefined : <ListItem headline="New playlist" onPress={create} leading={{ node:
-        <View style={[styles.newPlaylist, { backgroundColor: colors.primaryContainer }]}>
-          <Icon name="plus" size={list.icon} color={colors.onPrimaryContainer} />
+        <View style={[styles.newPlaylist, { backgroundColor: colors.secondaryContainer }]}>
+          <Icon name="plus" size={list.icon} color={colors.onSecondaryContainer} />
         </View> }} />}
       ListEmptyComponent={query ? <Note>No playlists match.</Note> : undefined}
       renderItem={({ item: playlist }) => <ListItem headline={playlist.name} headlineLines={2} supporting={plural(playlist.trackCount, 'song')}
@@ -578,20 +655,19 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
     <View style={styles.form}>
       <Text variant="headlineSmallEmphasized" accessibilityRole="header">{mode === 'rename' ? 'Rename playlist' : 'New playlist'}</Text>
       <TextField label="Playlist name" value={value} onChangeText={setValue} ref={input} maxLength={PLAYLIST_NAME_MAX_LENGTH} counter
-        error={Boolean(failed)} supportingText={failed} disabled={saving} returnKeyType="done" onSubmitEditing={save}
-        background={colors.surfaceContainerLow} />
+        error={Boolean(failed)} supportingText={failed} disabled={saving} returnKeyType="done" onSubmitEditing={save} />
       <View style={styles.actions}>
         {saving ? <CircularProgress progress={null} /> : null}
         <Button variant="text" label="Cancel" onPress={() => control.leave()} />
         <Button label={mode === 'rename' ? 'Save' : withSongs ? 'Create and add' : 'Create'} disabled={!ready} onPress={save} />
       </View>
     </View>
-    {/* Made from the Library, a playlist can be a smart one instead: its songs come from rules. */}
+    {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
     {mode === 'create' && !withSongs && <>
       <Divider />
-      <ListItem headline="New smart playlist" supporting="Songs that match rules you choose"
-        leading={{ icon: 'gearshape.2', color: colors.onSurfaceVariant }}
-        onPress={() => control.leave(() => router.replace('/smart-playlist'))} />
+      <ListItem headline="New mix" supporting="Songs picked for you, refreshed on a schedule"
+        leading={{ icon: 'waveform', color: colors.onSurfaceVariant }}
+        onPress={() => control.leave(() => router.replace('/custom-mix'))} />
     </>}
   </Sheet>;
 });
@@ -631,6 +707,7 @@ const styles = StyleSheet.create({
   choice: { marginHorizontal: 8 },
   // A submenu's rows sit under its text, as the rating's stars do.
   child: { paddingLeft: list.icon + list.gap },
+  avatar: { width: artistAvatar, height: artistAvatar, borderRadius: artistAvatar / 2, alignItems: 'center', justifyContent: 'center' },
   search: { marginHorizontal: gutter, marginBottom: 8 },
   newPlaylist: { width: list.image, height: list.image, borderRadius: shape.small, alignItems: 'center', justifyContent: 'center' },
   form: { paddingHorizontal: 24, paddingBottom: 16, gap: 16 },

@@ -11,8 +11,9 @@ import { useColors } from '../theme';
 import { IconButton } from '../material/components/IconButton';
 import { typeStyle } from '../material/components/Text';
 import { useM3Colors } from '../material/MaterialTheme';
+import { useHalfwayColor } from '../material/easedColor';
 import { withAlpha } from '../material/scheme';
-import { dockedMiniPlayer, state } from '../material/tokens';
+import { floatingMiniPlayer, state } from '../material/tokens';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
@@ -36,9 +37,11 @@ export type MiniPlayerContentProps = Appearance & {
 };
 
 /**
- * Android's mini-player: the docked card on the navigation bar (`dockedMiniPlayer`), cover,
- * two lines that swipe to change the song, then the playback device, the heart and a play/pause
- * that morphs between round and square, over a thin progress line that keeps time natively.
+ * Android's mini-player: the card floating over the navigation bar (`floatingMiniPlayer`), in the
+ * bottom chrome's scheme (the page's on a collection page, the app's elsewhere; never the song's):
+ * cover, two lines that swipe to change the song, then the playback device (only while it plays
+ * on another device, as Spotify's and the Cast chip do), the heart and a play/pause that morphs between round and square, and the progress, an inset bar inside the
+ * card's foot, keeping time natively.
  * `compact` and `native` are iOS's.
  */
 export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, titles = true, swipe }: MiniPlayerContentProps) {
@@ -59,7 +62,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
   const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
   const deviceLabel = detached ? `${DETACHED_LABEL}. Playback devices` : `Playback device, ${output.name}`;
-  const size = dockedMiniPlayer.coverSize;
+  const size = floatingMiniPlayer.coverSize;
   const { motion } = usePlayerTransition();
   // While Now Playing grows out of this bubble it draws the bubble's content itself. Stay barely
   // visible rather than hidden so the controls still take touches as the player settles back in.
@@ -78,7 +81,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
           android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
           style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
-            <Cover artwork={track?.album?.artwork} size={size} radius={dockedMiniPlayer.coverRadius} />
+            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} holdPrevious />
           )}
           <View style={styles.copy}>
             {titles && <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
@@ -87,15 +90,17 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
               subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />}
           </View>
         </Pressable>
-        <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
-          color={remote || detached ? colors.primary : colors.onSurfaceVariant} />
+        {/* Where it plays only when that is news: another device, or none (a phone outline beside the
+            heart read as an empty box, and this phone needs no saying). Now Playing always shows it. */}
+        {(remote || detached) && <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
+          color={colors.primary} />}
         {track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
           onPress={preview ? undefined : () => {
             (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
             toggleLiked();
           }} color={heartColor(heart, palette, colors.onSurfaceVariant)} />}
         <View style={styles.play}>
-          <PlayPauseButton size="small" playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
+          <PlayPauseButton size="small" easeColor playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
             onPress={preview ? undefined : actions.playPause} />
         </View>
         <Progress preview={preview} />
@@ -105,31 +110,37 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
 }
 
 /**
- * How far the song has played, along the card's bottom edge. The bar keeps time with the
- * playback clock natively (`WavyBar`, flat and without a handle), drawing again only when it has
- * moved a pixel, so nothing here re-renders as the song plays. It runs only while it can be
- * seen: the bubble's own while Now Playing is away, the preview's while it is up.
+ * How far the song has played: a bar inset inside the card's foot, its round ends clear of the
+ * card's rounded ends and its track showing the rest of the song (as iOS's capsule has it), so the
+ * progress is part of the card rather than a line along its edge. It is in the card's own scheme
+ * (`primary`, 3:1 on the card), never the song's. It keeps time with the playback clock natively
+ * (`WavyBar`, flat and without a handle), drawing again only when it has moved a pixel, so nothing
+ * here re-renders as the song plays. It runs only while it can be seen: the bubble's own while
+ * Now Playing is away, the preview's while it is up.
  */
 function Progress({ preview }: { preview: boolean }) {
   const colors = useM3Colors();
   const durationMs = useCurrentDurationMs();
   const visible = usePlayerShown() === preview;
   const clock = usePositionClock(durationMs, visible);
+  // A native tint can't ease: it switches as the card's colours around it are half way to a new scheme.
+  const tint = useHalfwayColor(colors.primary);
+  const trackTint = useHalfwayColor(withAlpha(colors.onSurface, 0.14));
   if (!WavyBar) return null;
-  return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={progressThickness} clock={clock} running={visible}
-    tint={colors.primary} trackTint={withAlpha(colors.primary, 0.22)} />;
+  return <WavyBar pointerEvents="none" style={styles.progress} handle={false} thickness={floatingMiniPlayer.progress} clock={clock} running={visible}
+    tint={tint} trackTint={trackTint} />;
 }
-
-/** The progress line's thickness: Material's linear progress indicator, 4 dp. */
-const progressThickness = 4;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   container: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingRight: 4 },
-  info: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: dockedMiniPlayer.coverInset },
+  info: { flex: 1, alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: floatingMiniPlayer.coverInset },
   copy: { flex: 1, alignSelf: 'stretch', paddingRight: 4 },
   title: typeStyle('titleSmall'),
   subtitle: typeStyle('bodyMedium'),
   play: { marginLeft: 2, marginRight: 2 },
-  progress: { position: 'absolute', left: dockedMiniPlayer.radius, right: dockedMiniPlayer.radius, bottom: 2, height: progressThickness },
+  progress: {
+    position: 'absolute', left: floatingMiniPlayer.progressInset.side, right: floatingMiniPlayer.progressInset.side,
+    bottom: floatingMiniPlayer.progressInset.bottom, height: floatingMiniPlayer.progress,
+  },
 });

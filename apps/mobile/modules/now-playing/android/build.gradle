@@ -8,8 +8,6 @@ version = '1.0.0'
 
 android {
   namespace 'com.squirmy.nowplaying'
-  // Keeps the React Native field PredictiveBackModule reaches by name through R8.
-  defaultConfig { consumerProguardFiles 'consumer-rules.pro' }
 }
 
 dependencies {

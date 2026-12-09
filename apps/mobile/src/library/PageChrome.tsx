@@ -6,26 +6,27 @@ import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToDataURL } from 'thumbhash';
 import { use, useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
-import Animated, { interpolate, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
+import Animated, { interpolate, useAnimatedReaction, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import {
-  appBar, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, MaterialShape, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
-  useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type M3Colors, type PageMesh,
+  appBar, artworkSeed, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
+  tileColor, useChromePage, useM3Colors, useM3Scheme, useShowPageScheme, withAlpha, type PageMesh,
 } from '../material';
-import { ScreenShownContext } from '../screenVisibility';
+import { ScreenKeyContext, ScreenShownContext } from '../screenVisibility';
 import { SystemBack } from '../systemBack';
 import { sentenceCase } from '../dialogButtons';
 import { usePlaybackActions } from '../playback';
-import { Icon } from '../ui';
+import { Cover, Icon } from '../ui';
 import { unavailableOpacity } from '../theme';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import type { AlbumMetadataProps, DetailLine } from './AlbumMetadata';
 import { ArtistLine, HeaderBarActions, HeaderButtons } from './HeaderParts';
+import { headerTitleLayout, type HeaderTitleLayout } from './headerTitle';
 import { planHeaderActions } from './headerActions';
-import { specialCovers } from './collections';
+import { SpecialCover } from './SpecialCover';
 import { CollectionGridRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { gridLayout } from './gridLayout';
@@ -36,10 +37,14 @@ import { OfflineMark } from './MaterialTab';
 import { CollectionCover, EmptyState, nearEnd, QueryState, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
 import { SongListPage, type SongPageRail, type SongPageSection } from './SongListPage';
+import { firstScreenRows, firstScreenSections } from './firstScreen';
+import { rowHeight } from './songListRows';
+import { useTransitionSettled } from './useSettled';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
 import type { Rect } from './artworkZoom';
 import { ZoomTarget } from './ZoomLink';
 import { useHideBottomChrome } from '../material/shell/bottomChrome';
+import { clearance } from '../tabChrome';
 
 /**
  * The collection pages on Android, in Material 3 Expressive: the page itself says what it shows
@@ -96,10 +101,12 @@ export function DetailPage(props: DetailProps) {
 }
 
 /**
- * While the page is on screen (in front of its tab's stack, in the selected tab), the navigation
- * bar, the mini-player and the sheets opened from it take its cover's scheme.
+ * While the page is on screen (in front of its tab's stack, in the selected tab), the sheets
+ * opened from it take its cover's scheme, and the bottom chrome its scheme on the page's own
+ * `ground` (what the page shows at its foot), so the rows run into the navigation bar.
  */
-function usePageScheme(artwork: Artwork | null | undefined) {
+function usePageScheme(artwork: Artwork | null | undefined, ground: string | null) {
+  useChromePage(use(ScreenKeyContext), artworkSeed(artwork), ground);
   const screen = use(ScreenShownContext);
   const shown = useCallback(() => screen?.shown ?? true, [screen]);
   const follow = useCallback((listener: () => void) => {
@@ -133,6 +140,22 @@ function usePageMesh(artwork: Artwork | null | undefined): Mesh {
   return mesh;
 }
 
+/**
+ * The page's title in its header, emphasized, at the size `headerTitleLayout` picked. Beside the
+ * cover it keeps to three lines so a long name never pushes the songs off the screen, and a title
+ * cut short anyway (a font wider than the estimate) shows in full when tapped; under the cover
+ * (`stacked`) it takes the full width and every line it needs. The small bar and TalkBack always
+ * have all of it.
+ */
+function HeaderTitle({ title, layout }: { title: string; layout: HeaderTitleLayout }) {
+  const [full, setFull] = useState(false);
+  const text = <Text variant={layout.variant} accessibilityRole="header" numberOfLines={full || layout.stacked ? undefined : 3}
+    maxFontSizeMultiplier={displayFontScale} style={styles.pageTitle}>{title}</Text>;
+  if (layout.stacked || layout.variant !== 'titleLargeEmphasized') return text;
+  return <Pressable onPress={() => setFull(shown => !shown)} accessibilityRole="header" accessibilityLabel={title}
+    accessibilityHint={full ? 'Shows the title shorter' : 'Shows the whole title'}>{text}</Pressable>;
+}
+
 /** The cover beside the title: about a third of the width, so six or more songs fit under the header on a phone. */
 function headerCoverSize(width: number): number {
   return Math.round(Math.min(Math.max(width * 0.36, 124), 172));
@@ -144,12 +167,25 @@ function DetailPageContent({
 }: DetailProps) {
   const colors = useM3Colors();
   const mesh = usePageMesh(backdrop);
-  const tint = heroTint(colors, mesh, useM3Scheme().dark);
-  // The navigation bar and the mini-player take the page's colours while it shows.
-  usePageScheme(backdrop);
+  const tint = heroTint(mesh);
+  // Its sheets and the bottom chrome take the page's colours while it shows.
+  usePageScheme(backdrop, hero ? tint : mesh.bottom);
   const { top, bottom: systemBottom } = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const scrollOffset = useSharedValue(0);
+  // The push commits the header and the rows its first screen shows; the rest of the rows and what
+  // is under them (an album's notes, its rails, Similar songs) follow once the push has landed, or
+  // as soon as the page is scrolled. Mounting them is UI-thread work the container transform's
+  // first frame would otherwise wait for (`firstScreen.ts`).
+  const [scrolled, setScrolled] = useState(false);
+  const settled = useTransitionSettled(scrolled);
+  useAnimatedReaction(() => scrollOffset.value > 0, (moved, was) => {
+    if (moved && !was) scheduleOnRN(setScrolled, true);
+  });
+  const firstRows = firstScreenRows(height, rowHeight);
+  const allSections = songs?.sections;
+  const sections = useMemo(() => allSections && (settled ? allSections : firstScreenSections(allSections, firstRows)),
+    [allSections, firstRows, settled]);
   // Where the header has gone under the bar: measured, since covers and titles vary.
   const [collapseAt, setCollapseAt] = useState(0);
   const onScroll = useAnimatedScrollHandler(event => {
@@ -158,13 +194,18 @@ function DetailPageContent({
   });
   const plan = planHeaderActions(nav);
   const reordering = Boolean(plan.reorder?.selected);
-  // Reordering takes the whole screen: no navigation bar or mini-player under the list, which
-  // then runs to the bottom edge and keeps clear of the system bar itself.
+  // Reordering takes the whole screen: no navigation bar or mini-player over the list, which
+  // then keeps clear of the system bar itself.
   useHideBottomChrome(reordering);
-  const listBottom = reordering ? bottomInset + systemBottom : bottomInset;
+  const listBottom = reordering ? systemBottom + clearance : bottomInset;
   const banner = hero && Boolean(item.artwork);
   const bannerHeight = Math.round(Math.min(width * 1.05, 460));
   const coverSize = headerCoverSize(width);
+  const titleLayout = headerTitleLayout({
+    title, artist, column: width - gutter * 2 - coverSize - 16, full: width - gutter * 2,
+    titleScale: Math.min(fontScale, displayFontScale), artistScale: Math.min(fontScale, secondaryFontScale),
+  });
+  const stacked = titleLayout.stacked;
   const coverRadius = item.round ? coverSize / 2 : shape.largeIncreased;
   // A tap on the cover, or on an artist's picture, shows the artwork on its own, larger.
   const coverRef = useRef<HostInstance>(null);
@@ -182,18 +223,20 @@ function DetailPageContent({
   // The bar fills, and takes the title, once the header's bottom has gone under it.
   const headerLayout = (bottom: number) => setCollapseAt(Math.max(0, bottom - coveredTop));
   // The identity block drifts up slower than the page and fades as it goes under the bar, Expressive's flexible header.
-  const identityHeight = coverSize + 8;
+  // Its height is measured: a stacked title (`headerTitleLayout`) makes it taller than the cover.
+  const identityHeight = useSharedValue(coverSize + 8);
   const recede = useAnimatedStyle(() => {
     // Clamped: once the block has gone, its style stops changing, so a long fling does not redraw it.
-    const y = Math.min(Math.max(0, scrollOffset.value), identityHeight);
+    const height = identityHeight.value;
+    const y = Math.min(Math.max(0, scrollOffset.value), height);
     return {
-      opacity: interpolate(y, [0, identityHeight * 0.75], [1, 0], 'clamp'),
-      transform: [{ translateY: y * 0.3 }, { scale: interpolate(y, [0, identityHeight], [1, 0.94], 'clamp') }],
+      opacity: interpolate(y, [0, height * 0.75], [1, 0], 'clamp'),
+      transform: [{ translateY: y * 0.3 }, { scale: interpolate(y, [0, height], [1, 0.94], 'clamp') }],
     };
   });
 
   const barActions = (plan.bar.length > 0 || plan.menu) && <HeaderBarActions plan={plan} title={title} item={item} subtitle={artist ?? info} />;
-  // A menu entry the page features (a smart playlist's Edit Rules) is a button under the header too.
+  // A menu entry the page features (a custom mix's Edit mix) is a button under the header too.
   const featured = (plan.menu?.menu ?? []).filter(action => action.featured)
     .map(action => ({ label: sentenceCase(action.title), symbol: action.icon, onPress: action.onPress }));
   const headerButtons = [...buttons ?? [], ...featured];
@@ -224,19 +267,21 @@ function DetailPageContent({
     {children}
   </> : <>
     <View style={[styles.header, { paddingTop: coveredTop + 4 }]}>
-      <Animated.View style={[styles.identity, recede]} renderToHardwareTextureAndroid
-        onLayout={event => headerLayout(event.nativeEvent.layout.y + event.nativeEvent.layout.height)}>
-        <ZoomTarget style={[styles.cover, { borderRadius: coverRadius }, viewing?.hidden && styles.hidden]}>
+      <Animated.View style={[stacked ? styles.identityStacked : styles.identity, recede]} renderToHardwareTextureAndroid
+        onLayout={event => {
+          identityHeight.value = event.nativeEvent.layout.height + 8;
+          headerLayout(event.nativeEvent.layout.y + event.nativeEvent.layout.height);
+        }}>
+        <ZoomTarget style={[styles.cover, { borderRadius: coverRadius }, stacked && styles.coverStacked, viewing?.hidden && styles.hidden]}>
           <Pressable ref={coverRef} onPress={viewable ? openViewer : undefined} disabled={!viewable} accessible={viewable}
             accessibilityRole="imagebutton" accessibilityLabel={`Artwork for ${title}`} accessibilityHint="Shows the artwork larger">
             <HeaderCover item={item} size={coverSize} radius={coverRadius} />
           </Pressable>
         </ZoomTarget>
-        <View style={[styles.identityText, { minHeight: coverSize }]}>
-          {/* In full, however long: the page is the one place the whole name shows. A long one steps down a size instead. */}
-          <Text variant={title.length > 40 ? 'titleLargeEmphasized' : title.length > 18 ? 'headlineSmallEmphasized' : 'headlineMediumEmphasized'} accessibilityRole="header"
-            maxFontSizeMultiplier={displayFontScale}>{title}</Text>
-          {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} /> : null}
+        <View style={stacked ? styles.identityTextStacked : [styles.identityText, { minHeight: coverSize }]}>
+          <HeaderTitle title={title} layout={titleLayout} />
+          {artist ? <ArtistLine artist={artist} artistLinks={artistLinks} small={titleLayout.variant === 'titleLargeEmphasized' && !stacked}
+            oneLine={stacked} size={titleLayout.artistSize} /> : null}
           <View style={styles.facts}>
             {info ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}>{info}</Text> : null}
             <DetailLines lines={lines} />
@@ -262,10 +307,10 @@ function DetailPageContent({
   return <View style={[styles.page, hero && { backgroundColor: tint }]}>
     {hero ? null : <PageBackdrop mesh={mesh} />}
     {songs ? (
-      // The rows come with the header, in the push's first frame: the page grows out of its tile whole
-      // (the container transform), never as a header over an empty list that fills a moment later.
-      <SongListPage sections={songs.sections} header={listHeader} footer={songs.footer}
-        rails={songs.rails} after={songs.after} onOpen={onOpen} onEndReached={onEndReached}
+      // The first screen of rows comes with the header, in the push's first frame: the page grows out of
+      // its tile whole (the container transform), never as a header over an empty list that fills a moment later.
+      <SongListPage sections={sections!} header={listHeader} footer={settled && songs.footer}
+        rails={settled ? songs.rails : undefined} after={settled && songs.after} onOpen={onOpen} onEndReached={settled ? onEndReached : undefined}
         scrollOffset={scrollOffset} bottomInset={listBottom} inset={0} />
     ) : (
       <Animated.ScrollView onScroll={onScroll} onScrollBeginDrag={onScrollBegin} scrollEventThrottle={16}
@@ -275,9 +320,9 @@ function DetailPageContent({
     )}
     {reordering && plan.reorder
       ? <ReorderBar reorder={plan.reorder} title={title} />
-      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8}
+      : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8} overArt={banner}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
-        trailing={<><OfflineMark />{barActions}</>} />}
+        trailing={<><OfflineMark labelled last={!barActions} />{barActions}</>} />}
     {viewer}
   </View>;
 }
@@ -298,12 +343,12 @@ function PageBackdrop({ mesh }: { mesh: Mesh }) {
 }
 
 /**
- * An artist's page is one even tint, which the picture's foot fades into: the mesh's top, half
- * over the surface in light (a photo's colours are louder than an album's, and a page of them
- * shouts) and mostly itself in dark, where the tone keeps it quiet.
+ * An artist's page is one even tint, which the picture's foot fades into: the mesh's ground, a
+ * quiet surface in the picture's hue (a photo's colours at full chroma made a page one flat cyan or
+ * violet slab; a collection's dark mesh runs vivid, so its top is not this).
  */
-function heroTint(colors: M3Colors, mesh: PageMesh, dark: boolean): string {
-  return mix(colors.surface, mesh.top, dark ? 0.8 : 0.5);
+function heroTint(mesh: PageMesh): string {
+  return mesh.ground;
 }
 
 /**
@@ -341,14 +386,8 @@ function ReorderBar({ reorder, title }: { reorder: AlbumNavProps; title: string 
  * symbol in one of Expressive's shapes, in the page's colours, rather than a gradient tile.
  */
 function HeaderCover({ item, size, radius }: { item: Collection; size: number; radius: number }) {
-  const colors = useM3Colors();
-  const special = item.special && !item.artwork && !(item.artworks && item.artworks.length) ? specialCovers[item.special] : null;
-  if (!special) return <View style={[styles.coverShadow, { borderRadius: radius }]}><CollectionCover item={item} size={size} radius={radius} /></View>;
-  return <View style={[styles.specialCover, { width: size, height: size, borderRadius: radius, backgroundColor: colors.primaryContainer }]}>
-    <MaterialShape name="Cookie9Sided" size={size * 0.78} color={colors.primary} style={styles.specialShape}>
-      <Icon name={special.icon} size={Math.round(size * 0.3)} color={colors.onPrimary} filled />
-    </MaterialShape>
-  </View>;
+  if (item.special && !item.artwork && !(item.artworks && item.artworks.length)) return <SpecialCover special={item.special} size={size} radius={radius} />;
+  return <View style={[styles.coverShadow, { borderRadius: radius }]}><CollectionCover item={item} size={size} radius={radius} /></View>;
 }
 
 /** The lines under the facts (the format, the song count, a download's status), with their actions. */
@@ -430,7 +469,7 @@ export function PageFallback({ query, what, onBack }: { query: Parameters<typeof
     {query.isPending ? <View style={styles.loading}><LoadingIndicator accessibilityLabel={`Loading ${what}`} /></View>
       : query.isError ? <QueryState query={query} what={what} />
         : <EmptyState icon="music.note" title="Not available" description="Go back to browse your library." />}
-    <TopAppBar title="" navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark />} />
+    <TopAppBar title="" navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled last />} />
   </View>;
 }
 
@@ -445,7 +484,7 @@ export function PageSection({ title, onSeeAll, children }: { title: string; onSe
 /** A list of songs under a section heading (an artist's Top Songs). */
 export function TrackSection({ title, detail, onSeeAll, children }: { title: string; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
   return <View style={styles.section}>
-    <SectionHeader title={title} overline={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
+    <SectionHeader title={title} subtitle={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
     {children}
   </View>;
 }
@@ -492,14 +531,18 @@ export function DiscHeading({ title }: { title: string }) {
   </View>;
 }
 
-/** Under the tracklist, as on a record's back: when it came out, and who put it out. */
-export function AlbumFooter({ album }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'> }) {
+/**
+ * Under the tracklist, as on a record's back: when it came out, how many songs and how long,
+ * and who put it out, as one small block of facts (bodyMedium, `onSurfaceVariant`) rather than
+ * a date on its own. `count` is iOS's too, which leaves it out.
+ */
+export function AlbumFooter({ album, count }: { album: Pick<AlbumDetail, 'releaseDate' | 'year' | 'label'>; count?: string | null }) {
   const colors = useM3Colors();
   const { date, label } = albumFooter(album);
-  if (!date && !label) return null;
-  return <View style={styles.albumFooter}>
-    {date && <Text variant="bodySmall" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{date}</Text>}
-    {label && <Text variant="bodySmall" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{label}</Text>}
+  const lines = [date, count, label].filter((line): line is string => Boolean(line));
+  if (!lines.length) return null;
+  return <View style={styles.albumFooter} accessible accessibilityLabel={lines.join(', ')}>
+    {lines.map(line => <Text key={line} variant="bodyMedium" color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{line}</Text>)}
   </View>;
 }
 
@@ -520,9 +563,25 @@ export function BlockedArtistBanner({ name, onUnblock }: { name: string; onUnblo
  * A titled grid of tiles (a genre's albums, one heading of a discography) under a medium
  * flexible app bar whose big title scrolls away into the bar.
  */
-export function CollectionGridPage({ title, detail, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: {
+export function CollectionGridPage(props: CollectionGridProps) {
+  return props.genre === undefined ? <GridPage {...props} />
+    : <ContentScheme artwork={props.genre}><GenreScheme artwork={props.genre} /><GridPage {...props} /></ContentScheme>;
+}
+
+/** While a genre's page is on screen, its sheets and the chrome take its cover's scheme, on the scheme's own surfaces (the page is drawn on them). */
+function GenreScheme({ artwork }: { artwork: Artwork | null }) {
+  usePageScheme(artwork, null);
+  return null;
+}
+
+type CollectionGridProps = {
   title: string;
   detail?: string;
+  /**
+   * A genre's page: its cover (null while there is none), whose scheme the page takes, headed
+   * by the genre's card from Search grown large (`GenreHero`), which the card zooms into.
+   */
+  genre?: Artwork | null;
   sections: readonly GridSection<Collection>[];
   header?: ReactNode;
   footer?: ReactNode;
@@ -530,7 +589,9 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
   onEndReached?: () => void;
   loadingMore?: boolean;
   bottomInset: number;
-}) {
+};
+
+function GridPage({ title, detail, genre, sections, header, footer, onBack, onEndReached, loadingMore = false, bottomInset }: CollectionGridProps) {
   const colors = useM3Colors();
   const { top } = useSafeAreaInsets();
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
@@ -556,16 +617,41 @@ export function CollectionGridPage({ title, detail, sections, header, footer, on
       showsVerticalScrollIndicator={false}
       onEndReached={onEndReached} onEndReachedThreshold={1.5}
       ListHeaderComponent={<>
-        <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
-          {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
-          <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
-        </View>
+        {genre !== undefined ? <GenreHero title={title} artwork={genre} width={width - gutter * 2} />
+          : <View style={[styles.gridTitle, { minHeight: titleHeight }]}>
+            {detail && <Text variant="titleMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text>}
+            <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}>{title}</Text>
+          </View>}
         {header}
       </>}
       ListFooterComponent={footer || loadingMore ? <>{footer}{loadingMore && <View style={styles.more}><LoadingIndicator size={40} /></View>}</> : undefined} />
-    <TopAppBar title={title} variant="medium" scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
-      trailing={<OfflineMark />} />
+    {/* Under a genre's card, the bar's title shows once the card's has gone under it. */}
+    <TopAppBar title={title} variant={genre !== undefined ? 'small' : 'medium'} collapseAt={genre !== undefined ? genreHeroHeight - 40 : undefined}
+      scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled last />} />
   </View>;
+}
+
+const genreHeroHeight = 184;
+
+/**
+ * The head of a genre's page: its card from Search grown large, in the same colour (`tileColor`,
+ * the cover's dominant colour at full chroma, deep enough for white text in light and dark),
+ * with the genre's name in white and its cover tucked into the corner. The card zooms into it
+ * (`ZoomTarget`), so the colour carries from Search into the page and back.
+ */
+function GenreHero({ title, artwork, width }: { title: string; artwork: Artwork | null; width: number }) {
+  const { dark } = useM3Scheme();
+  const { fontScale } = useWindowDimensions();
+  const cover = Math.round(Math.min(width * 0.42, 160));
+  return <ZoomTarget style={[styles.genreHero, {
+    minHeight: genreHeroHeight + 40 * (Math.min(fontScale, 2) - 1), backgroundColor: tileColor(artwork?.thumbhash, artwork?.color, dark),
+  }]}>
+    <View pointerEvents="none" style={[styles.genreHeroCover, { bottom: -cover * 0.22, right: -cover * 0.08 }]}>
+      <Cover artwork={artwork} size={cover} radius={shape.medium} />
+    </View>
+    <Text variant="displaySmallEmphasized" color="#FFFFFF" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
+      style={{ maxWidth: width - cover * 0.8 - 40 }}>{title}</Text>
+  </ZoomTarget>;
 }
 
 /** Beside More under a biography: where the whole of it comes from. */
@@ -611,13 +697,17 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: gutter, gap: 12 },
   identity: { flexDirection: 'row', alignItems: 'flex-start', gap: 16 },
   identityText: { flex: 1, gap: 4, paddingTop: 2 },
+  // A title too long to sit beside the cover goes under it, across the full width.
+  identityStacked: { gap: 16 },
+  identityTextStacked: { gap: 4 },
   cover: { overflow: 'hidden' },
+  coverStacked: { alignSelf: 'flex-start' },
   coverShadow: { elevation: 3, overflow: 'hidden' },
-  specialCover: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  specialShape: { alignItems: 'center', justifyContent: 'center' },
   facts: { gap: 2, marginTop: 2 },
   done: { marginHorizontal: 8 },
   heroBody: { paddingHorizontal: gutter, gap: 4 },
+  // Every length of title is the page's title: extra bold, as the display roles' emphasized forms are.
+  pageTitle: { fontWeight: '800' },
   bannerTop: { position: 'absolute', top: 0, left: 0, right: 0 },
   bannerFoot: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '45%' },
   bannerTitle: { position: 'absolute', left: gutter, right: gutter, bottom: 4 },
@@ -631,13 +721,16 @@ const styles = StyleSheet.create({
   sectionHeader: { paddingHorizontal: gutter },
   similarColumns: { gap: similarGap },
   disc: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: gutter, paddingTop: 20, paddingBottom: 8 },
-  albumFooter: { marginHorizontal: gutter, marginTop: 20, gap: 2 },
+  albumFooter: { marginHorizontal: gutter, marginTop: 24, gap: 2 },
   blocked: { marginHorizontal: gutter, marginTop: 16, borderRadius: shape.large },
   blockedBody: { padding: 16, gap: 8 },
   blockedHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   blockedButton: { alignSelf: 'flex-start', marginTop: 4 },
   gridBody: { paddingHorizontal: gutter },
   gridTitle: { justifyContent: 'flex-end', paddingBottom: 16, gap: 2 },
+  // 24 dp under the card: the grid starts as a block of its own rather than crashing into it.
+  genreHero: { justifyContent: 'flex-end', padding: 20, marginTop: 8, marginBottom: 24, borderRadius: shape.extraLarge, overflow: 'hidden' },
+  genreHeroCover: { position: 'absolute', transform: [{ rotate: '19deg' }] },
   gridHeading: { paddingHorizontal: 0 },
   gridHeadingAfter: { marginTop: 10 },
   more: { alignItems: 'center', marginVertical: 20 },

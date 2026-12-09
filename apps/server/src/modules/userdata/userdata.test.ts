@@ -1,5 +1,5 @@
 import {
-  AlbumDetail, AlbumPage, ArtistPage, HistoryPage, Ok, PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PlaylistDetail, PlaylistPage, PlaylistSummary, queryKeys, TrackPage,
+  AlbumDetail, AlbumPage, ArtistPage, CustomMixConfig, HistoryPage, MixPage, MixSchedule, Ok, PLAYLIST_ITEM_LIMIT, PLAYLIST_LIMIT, PlaylistDetail, PlaylistPage, PlaylistSummary, queryKeys, TrackPage,
   TrackSummary, UserSettings, WantPage,
 } from '@squirmy/contracts'
 import { and, asc, eq, inArray } from 'drizzle-orm'
@@ -7,7 +7,7 @@ import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, assets, playlistItems, playlists, plays, ratings, recordings, users, wants } from '../../database/schema.js'
+import { albums, assets, customMixes, likes, mixes, playlistItems, playlists, plays, ratings, recordings, users, wants } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
@@ -166,6 +166,41 @@ describe('userdata', () => {
       expect(await trackRatings(mira.id, [track])).toEqual(new Map())
       await expect(setRating(mira.id, 'track', track, 6)).rejects.toMatchObject({ code: 'invalid_rating' })
       await expect(setRating(mira.id, 'artist', newId(), 3)).rejects.toMatchObject({ code: 'artist_not_found' })
+    })
+
+    it('includes custom mixes in GET /me/likes/mix, treats liking them as a no-op, and refuses unliking', async () => {
+      const mixer = await signIn()
+      const album = await createAlbum({ owned: true })
+      const track = { id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: album.tracks[0]!.durationMs }
+      const savedMixId = newId()
+      const olderCustomId = newId()
+      const newerCustomId = newId()
+      const config = CustomMixConfig.parse({ sources: [{ kind: 'library', weight: 100 }] })
+      const schedule = MixSchedule.parse({ cadence: 'manual' })
+
+      await db.insert(mixes).values({ id: savedMixId, userId: mixer.id, position: 1, label: 'Indie', artistIds: [album.artist.id], tracks: [track] })
+      await db.insert(customMixes).values([
+        { id: olderCustomId, userId: mixer.id, name: 'Older Custom', config, schedule, artistIds: [album.artist.id], tracks: [track], createdAt: new Date('2025-01-01T00:00:00Z') },
+        { id: newerCustomId, userId: mixer.id, name: 'Newer Custom', config, schedule, artistIds: [album.artist.id], tracks: [track], createdAt: new Date('2025-03-01T00:00:00Z') },
+      ])
+      body(await call(mixer, { method: 'PUT', url: `/me/likes/mix/${savedMixId}?savedAt=2025-02-01T00:00:00.000Z` }), Ok)
+
+      // Liking an owned custom mix is a no-op and inserts no row in `likes`.
+      body(await call(mixer, { method: 'PUT', url: `/me/likes/mix/${olderCustomId}` }), Ok)
+      expect(await db.select().from(likes).where(and(eq(likes.userId, mixer.id), eq(likes.entityId, olderCustomId)))).toEqual([])
+
+      // Unliking an owned custom mix fails with 409 custom_mix_cannot_unlike.
+      expect(errorCode(await call(mixer, { method: 'DELETE', url: `/me/likes/mix/${olderCustomId}` }), 409)).toBe('custom_mix_cannot_unlike')
+
+      // GET /me/likes/mix unions saved mixes and custom mixes ordered by created_at desc with keyset pagination.
+      const seen: string[] = []
+      let cursor: string | null = null
+      do {
+        const page: MixPage = body(await call(mixer, { url: `/me/likes/mix?limit=1${cursor ? `&cursor=${cursor}` : ''}` }), MixPage)
+        seen.push(...page.items.map((mix) => mix.id))
+        cursor = page.nextCursor
+      } while (cursor)
+      expect(seen).toEqual([newerCustomId, savedMixId, olderCustomId])
     })
   })
 

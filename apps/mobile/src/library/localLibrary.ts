@@ -25,6 +25,15 @@ const artistOf = (artist: ArtistDetail): ArtistSummary => ({
   id: artist.id, mbid: artist.mbid, name: artist.name, image: artist.image, inLibrary: artist.inLibrary, blocked: artist.blocked, liked: artist.liked,
 });
 
+/**
+ * A playlist page's answer. Other queries share its key's shape: `['playlists', 'folders']`
+ * (the Library's folder list, an array of `{ id, name }`) would read as a playlist with no name.
+ */
+function isPlaylistPage(data: unknown): data is PlaylistDetail {
+  const page = data as Partial<PlaylistDetail>;
+  return !Array.isArray(data) && typeof page.name === 'string' && Array.isArray(page.items);
+}
+
 /** An album page's own summary, without its songs, which are listed as songs. */
 function albumOf({ discs: _discs, versions: _versions, ...album }: AlbumDetail): AlbumSummary {
   return album;
@@ -64,10 +73,10 @@ export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDow
       tracks.push(...pageItems<TrackSummary>(data));
     } else if (root === 'playlists' && second === 'list') {
       playlists.push(...pageItems<PlaylistSummary>(data));
-    } else if (root === 'playlists' && typeof second === 'string' && queryKey.length === 2) {
-      const { items, ...playlist } = data as PlaylistDetail;
+    } else if (root === 'playlists' && typeof second === 'string' && queryKey.length === 2 && isPlaylistPage(data)) {
+      const { items, ...playlist } = data;
       playlists.push(playlist);
-      tracks.push(...(items ?? []).map(item => item.track));
+      tracks.push(...items.map(item => item.track));
     } else if (root === 'history' && queryKey.length === 1) {
       tracks.push(...pageItems<HistoryItem>(data).map(item => item.track));
     } else if (root === 'home') {

@@ -47,6 +47,7 @@ const sidebar = [
       { text: 'The web app', link: '/use/web' },
       { text: 'The iOS app', link: '/use/ios' },
       { text: 'The Apple TV app', link: '/use/apple-tv' },
+      { text: 'The Apple Watch app', link: '/use/watch' },
       { text: 'A Squirmy speaker', link: '/server/speaker' },
       { text: 'Keyboard shortcuts', link: '/use/keyboard-shortcuts' },
       { text: 'The wantlist', link: '/use/wantlist' },

@@ -45,7 +45,7 @@ export type TitleMenuProps<T extends string> = {
 /** `quick`: one of the few actions a menu is mostly opened for (play, shuffle, queue), drawn as a button row atop Android's sheets. */
 export type RowAction = {
   title: string; icon: string; onPress: () => void; destructive?: boolean; quick?: boolean;
-  /** What a collection page offers beside its menu too, as a button under its header (Android: a smart playlist's Edit Rules). */
+  /** What a collection page offers beside its menu too, as a button under its header (Android: a custom mix's Edit mix). */
   featured?: boolean;
 };
 /**
@@ -61,9 +61,16 @@ export type CollectionButtonProps = {
   preview?: PagePreview;
 };
 /** The button a `ZoomLink` wraps. The link supplies `onPress`. */
-export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void };
+/** What a `ZoomLink` hands its button: the tap, and a finger landing on it (which starts loading the page). */
+export type LinkedButtonProps<T> = Omit<T, 'href' | 'preview'> & { onPress?: () => void; onTouchStart?: () => void };
 /** `cover` is drawn by React Native; iOS draws `artwork` natively. */
-export type GenreCardProps = { title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void };
+export type GenreCardProps = {
+  title: string; color: string; width: number; cover: ReactElement; artwork?: Artwork | null; onPress: () => void;
+  /** Android: the genre's page, which grows out of the card (its container transform) in place of `onPress`. */
+  href?: Href;
+  /** Gray, as an unavailable tile is: offline, where only the server has the genre's page. */
+  dim?: boolean;
+};
 /** One row of a grid of collections; a long grid is a virtualized list of these. */
 export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
 /** `columns`: two, or one when large text needs the width. */
@@ -190,12 +197,12 @@ function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?:
  */
 const pressScale = { transitionProperty: 'transform', transitionDuration: 160, transitionTimingFunction: 'ease-out' } as const;
 
-function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, busy, disabled }: TileActionProps) {
+function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouchStart, actions, busy, disabled }: TileActionProps) {
   const colors = useM3Colors();
   const menu = useActionMenu(title, actions);
   const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })} onPress={onPress} onLongPress={menu.open}
-    disabled={disabled} unstable_pressDelay={listPressDelay} accessibilityState={{ busy, disabled }}
+    onTouchStart={onTouchStart} disabled={disabled} unstable_pressDelay={listPressDelay} accessibilityState={{ busy, disabled }}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={[styles.tile, { width: size }]}>
     {({ pressed }) => <View style={pressed && styles.tilePressed}>
@@ -222,14 +229,14 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
 /**
  * A list row, laid out as a song row is (`songListRows.tsx`) so the two line up in one list
  * (search results, a library list with songs): the cover 16 dp in, the title (bodyLarge,
- * emphasized) over the subtitle 16 dp after it, and the menu's button (or a chevron) in the
- * same 44 dp column at the end. No separators, as between song rows.
+ * emphasized) over the subtitle 16 dp after it, and the menu's button in the
+ * same 44 dp column at the end (empty when there is no menu). No separators, as between song rows.
  */
-function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
+function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onTouchStart, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useM3Colors();
   const { open: menu, sheet } = useActionMenu(title, actions);
   return <Pressable accessibilityRole="button" accessibilityLabel={collectionLabel({ title, subtitle, pinned })}
-    onPress={() => { onSelect?.(); onPress?.(); }} onLongPress={menu} unstable_pressDelay={listPressDelay}
+    onPress={() => { onSelect?.(); onPress?.(); }} onTouchStart={onTouchStart} onLongPress={menu} unstable_pressDelay={listPressDelay}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), foreground: true }}
     style={styles.collectionRow}>
     <ZoomSource radius={coverRadius(cover, size, radii.tile)} style={dim && styles.dim}>{cover}</ZoomSource>
@@ -242,7 +249,8 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
         android_ripple={{ color: withAlpha(colors.onSurfaceVariant, 0.12), borderless: true, radius: 20 }} style={styles.rowMenu}>
         <Icon name="ellipsis.vertical" size={24} color={colors.onSurfaceVariant} />
       </Pressable>
-      : <View style={styles.rowMenu}><Icon name="chevron.right" size={20} color={colors.onSurfaceVariant} /></View>}
+      // Without a menu (offline), the column stays empty: Android's rows have no disclosure chevron.
+      : <View style={styles.rowMenu} />}
     {sheet}
   </Pressable>;
 }
@@ -252,18 +260,30 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
  * chroma (`tileColor`), deep enough for its white name at 4.5:1 in light and dark, as iOS's
  * art-coloured tiles are, rather than a pastel container that greys the art.
  */
-function GenreCard({ title, width, cover, artwork, onPress }: GenreCardProps) {
+function GenreCard({ href, onPress, ...card }: GenreCardProps) {
+  return href ? <ZoomLink href={href}><GenreButton {...card} /></ZoomLink> : <GenreButton {...card} onPress={onPress} />;
+}
+
+/**
+ * The card itself, the source of its page's container transform: the page's header band is
+ * the card's colour, so the card grows into it (`CollectionGridPage`'s `band`).
+ */
+function GenreButton({ title, width, cover, artwork, dim, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
   const { dark } = useM3Scheme();
-  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark);
+  // Offline, the card's colour greys and its cover fades, at the same tone, so the white name on
+  // it keeps its contrast rather than fading with the card.
+  const fill = tileColor(artwork?.thumbhash, artwork?.color, dark, dim);
   // Taller with larger text, so the name keeps its line clear of the cover tucked into the corner below it.
   const { fontScale } = useWindowDimensions();
   return <Pressable accessibilityRole="button" accessibilityLabel={`Browse ${title}`} onPress={onPress}
     android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 2), foreground: true }}
-    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1), backgroundColor: fill }]}>
-    {({ pressed }) => <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
-      <View pointerEvents="none" style={styles.genreCover}>{cover}</View>
-      <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
-    </Animated.View>}
+    style={[styles.genre, { width, minHeight: genreHeight + genreTitleLine * (Math.min(fontScale, 2) - 1) }]}>
+    {({ pressed }) => <ZoomSource radius={shape.large} style={[styles.genreFill, { backgroundColor: fill }]}>
+      <Animated.View style={[styles.genreBody, pressScale, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
+        <View pointerEvents="none" style={[styles.genreCover, dim && styles.dim]}>{cover}</View>
+        <Text variant="titleMediumEmphasized" color="#FFFFFF" numberOfLines={2}>{title}</Text>
+      </Animated.View>
+    </ZoomSource>}
   </Pressable>;
 }
 
@@ -295,6 +315,7 @@ const styles = StyleSheet.create({
   collectionGrid: { flexDirection: 'row', columnGap: 12, marginBottom: 16 },
   genreGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   genre: { borderRadius: shape.large, overflow: 'hidden' },
+  genreFill: { flex: 1, borderRadius: shape.large, overflow: 'hidden' },
   genreBody: { flex: 1, padding: 16 },
   genreCover: { position: 'absolute', bottom: -30, right: -10, transform: [{ rotate: '19deg' }] },
 });

@@ -23,8 +23,9 @@ import { PlaybackProvider } from '../src/playback';
 import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
-import { AppBackPolicy } from '../src/systemBack';
+import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
 import { useAppearance, useColors } from '../src/theme';
+import { WatchCompanion } from '../src/watch/WatchCompanion';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
 export const unstable_settings = { anchor: '(tabs)' };
@@ -67,6 +68,7 @@ function Root() {
                             <CarPlayController />
                             <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
                             <SystemSurfaces />
+                            <WatchCompanion />
                             {BenchRunner && <BenchRunner />}
                             <Routes />
                             <DialogHost />
@@ -133,7 +135,7 @@ function Routes() {
         <Stack.Screen name="your-uploads" options={tall} />
         <Stack.Screen name="name-playlist" options={trackSheet} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
-        <Stack.Screen name="smart-playlist" options={tall} />
+        <Stack.Screen name="custom-mix" options={tall} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
           <Stack.Screen name="dev/engine" options={{ presentation: 'modal' }} />
@@ -148,6 +150,7 @@ function Routes() {
     {signedIn && Platform.OS !== 'android' && <PlayerErrorBoundary><Player /></PlayerErrorBoundary>}
     {signedIn && <ShareLinkDialogHost />}
     {Platform.OS === 'android' && <AppBackPolicy />}
+    {Platform.OS === 'android' && <KeyboardBack />}
   </>;
 }
 

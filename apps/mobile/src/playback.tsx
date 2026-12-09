@@ -40,7 +40,7 @@ import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
-import { libraryStoreOf } from './library-store/registry';
+import { markPlayedOptimistically } from './data/played';
 import { resolvePlayback } from './streamingCache/resolve';
 import { followSession } from './streamingCache/session';
 import { useShownSubscription } from './screenVisibility';
@@ -68,8 +68,13 @@ type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueu
 /** Two failures this close together mean the server, not the file, is the problem. */
 const errorSkipWindowMs = 8000;
 const lockScreenArtSize = 600;
-/** The session is saved this long after it last changed, and when the app leaves the screen. */
-const saveDelayMs = 5000;
+/**
+ * The session is saved at most this long after a change, and when the app leaves the screen.
+ * Measured from the first change since the last save, not the latest: the client changes
+ * every second or so while it reconnects or plays, which would put a save off for good, and a
+ * force-stop then restores whatever played minutes before.
+ */
+const saveDelayMs = 2000;
 
 const idle: SessionClientSnapshot = (() => {
   const { state, queue } = splitSession(createInitialSession());
@@ -150,7 +155,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       if (cancelled) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
-        onInterrupted: () => send({ type: 'pause' }),
+        onInterrupted: entryId => {
+          const { session, isActiveDevice } = client.getSnapshot();
+          if (isActiveDevice && session.current?.id === entryId) send({ type: 'pause' });
+        },
         // Only the entry the call paused, and only if nothing has moved playback since.
         onResumed: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();
@@ -462,11 +470,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const saveSession = sessionSaver(account, client, tracks);
       const save = () => {
         clearTimeout(saveTimer);
+        saveTimer = undefined;
         saveSession();
       };
       const stopSaving = client.subscribe(() => {
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(save, saveDelayMs);
+        saveTimer ??= setTimeout(save, saveDelayMs);
       });
       const appState = AppState.addEventListener('change', status => {
         if (status !== 'active') save();
@@ -487,7 +495,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       holdWhilePlaying();
       setRuntime({
         client, device, loading, seeks, updateStreamQuality,
-        markPlayed: context => libraryStoreOf(queryClient)?.markPlayed?.(context),
+        markPlayed: context => markPlayedOptimistically(queryClient, context),
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -1021,6 +1029,14 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
     const at = Date.now();
     return { positionMs: runtime?.seeks.position() ?? 0, at, rate: moving ? rate : 0, durationMs };
   });
+  // Android: a new song's clock is read in the render that shows the song, not in the effect after
+  // it, so its progress never shows the song before's (full, at a natural end) under the new
+  // title and colour for the frames that effect takes on a busy song change.
+  const [song, setSong] = useState(() => songKey(key));
+  if (Platform.OS === 'android' && songKey(key) !== song) {
+    setSong(songKey(key));
+    setClock(() => ({ positionMs: runtime?.seeks.position() ?? 0, at: Date.now(), rate: moving ? rate : 0, durationMs }));
+  }
   useEffect(() => {
     let before: ClockReading | undefined;
     const read = (checking: boolean) => {
@@ -1041,6 +1057,9 @@ export function usePositionClock(durationMs: number, enabled = true): Clock {
   }, [active, durationMs, enabled, key, moving, rate, runtime]);
   return clock;
 }
+
+/** The song part of `clockKey`. */
+const songKey = (key: string) => key.slice(0, key.indexOf(':'));
 
 /** What moves the clock: a seek, a new song, play and pause; not every session broadcast. */
 function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {

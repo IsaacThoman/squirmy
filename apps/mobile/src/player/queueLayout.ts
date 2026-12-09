@@ -10,7 +10,6 @@ import type { QueuePart } from './queueList';
 export type QueuePageItem =
   | { kind: 'heading'; key: string; title: string; detail?: string; action?: 'clearHistory' | 'clearQueue' }
   | { kind: 'autoplay'; key: 'autoplay'; on: boolean }
-  | { kind: 'toggles'; key: 'toggles' }
   | { kind: 'empty'; key: 'empty'; autoplay: boolean }
   | { kind: 'row'; key: string; part: QueuePart; entry: QueueEntry; index: number; total: number };
 
@@ -24,6 +23,8 @@ export type QueuePageInput = {
   };
   autoplay: boolean;
   context: PlaybackContext | null | undefined;
+  /** The track playing now, which the player above the page shows. */
+  currentTrackId?: string | null;
 };
 
 const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', manual: 'm:', upNext: 'q:', autoplay: 'a:' };
@@ -32,12 +33,19 @@ const rowPrefix: Record<QueuePart, string> = { history: 'h:', previous: 'p:', ma
 export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
 
 /**
- * The page top to bottom: Listening history and Previous from (above, out of view at rest), the
- * Shuffle / Repeat / Autoplay toggles (where the page rests: `home` is their index), Next in
- * queue, Next from, or the empty state when nothing is up next, then Autoplay and its suggestions.
+ * The list top to bottom: Listening history (less the songs Previous from lists or that play now)
+ * and Previous from (above, out of view at rest), then
+ * where the page rests (`home` is its index): Next in queue, Next from, or the empty state when
+ * nothing is up next, then Autoplay and its suggestions. The Shuffle / Repeat / Autoplay toggles
+ * are pinned over the list, never in it, so scrolling into the history never carries them along.
  */
-export function queuePageItems({ queue, autoplay, context }: QueuePageInput): { items: QueuePageItem[]; home: number } {
+export function queuePageItems({ queue, autoplay, context, currentTrackId }: QueuePageInput): { items: QueuePageItem[]; home: number } {
   const behind = queueBehind(queue.history, queue.playedInCycle ?? []);
+  // An album played again lists its songs once: under Previous from, or as the song playing,
+  // not again from the earlier play in the history.
+  const shown = new Set(behind.previous.map(entry => entry.trackId));
+  if (currentTrackId) shown.add(currentTrackId);
+  behind.history = behind.history.filter(entry => !shown.has(entry.trackId));
   const items: QueuePageItem[] = [];
   const rows = (part: QueuePart, entries: readonly QueueEntry[]) => entries.forEach((entry, index) => {
     items.push({ kind: 'row', key: rowPrefix[part] + entry.id, part, entry, index, total: entries.length });
@@ -52,7 +60,6 @@ export function queuePageItems({ queue, autoplay, context }: QueuePageInput): { 
     rows('previous', behind.previous);
   }
   const home = items.length;
-  items.push({ kind: 'toggles', key: 'toggles' });
 
   if (queue.manual.length) {
     items.push({ kind: 'heading', key: 'heading:manual', title: MANUAL_QUEUE_TITLE, detail: plural(queue.manual.length, 'song'), action: 'clearQueue' });
@@ -82,20 +89,20 @@ export function queueItemHeights(fontScale: number): QueueItemHeights {
   return {
     // A 48 dp cover beside bodyLarge (24) and bodyMedium (20) lines, 8 dp above and below: 64 dp, as the app's song rows.
     row: Math.max(64, line(24) + line(20) + 16),
-    // titleMedium (24) beside a text button, 8 dp above.
-    heading: 8 + Math.max(40, line(24) + 8),
+    // titleMedium (24) over the count in bodyMedium (20), beside a text button, 12 dp above and 8 below.
+    heading: 12 + Math.max(40, line(24) + line(20)) + 8,
     // titleMedium over a bodyMedium note.
     autoplay: 12 + Math.max(48, line(24) + line(20) + 8),
-    // Three 40 dp toggle buttons with labelLarge (20), 8 dp above and below.
-    toggles: 16 + toggleHeight(fontScale),
+    // The extra small toggle group (32 dp, labelLarge), 4 dp above and 8 below (pinned over the list).
+    toggles: 12 + toggleHeight(fontScale),
     // A 56 dp icon, titleMedium and three lines of bodyMedium.
     empty: 24 + 56 + 12 + line(24) + 4 + line(60) + 24,
   };
 }
 
-/** A toggle button's height: 40 dp, or its label's line and 8 dp either side at large text. */
+/** A toggle button's height: 32 dp (extra small), or its label's line and 6 dp either side at large text. */
 export function toggleHeight(fontScale: number): number {
-  return Math.max(40, Math.ceil(20 * fontScale) + 16);
+  return Math.max(32, Math.ceil(20 * fontScale) + 12);
 }
 
 export function queueItemHeight(item: QueuePageItem, heights: QueueItemHeights): number {
@@ -103,7 +110,6 @@ export function queueItemHeight(item: QueuePageItem, heights: QueueItemHeights):
     case 'row': return heights.row;
     case 'heading': return heights.heading;
     case 'autoplay': return heights.autoplay;
-    case 'toggles': return heights.toggles;
     case 'empty': return heights.empty;
   }
 }

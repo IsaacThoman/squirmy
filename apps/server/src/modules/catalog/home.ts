@@ -3,7 +3,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { newReleaseAlbumIds } from '../enrichment/releases.js'
-import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listMixes, mixOwnedByUser, mixSummaries } from '../radio/index.js'
+import { homeMixId, homeMixIds, homeMixSummaryOf, homeMostPlayedQuery, isRequester, listCustomMixes, listMixes, mixOwnedByUser, mixSummaries } from '../radio/index.js'
 import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import { listPlaylists, playlistSummaries } from '../userdata/playlists.js'
 import { refreshWants, wantedAlbumIds } from '../userdata/wants.js'
@@ -72,7 +72,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const likedHomeMixIds = new Set(savedHomeMixes.map((row) => row.id))
   const playable = (track: TrackSummary) =>
     (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
-  const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
+  const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
     jumpBackIn(userId, requester),
     picks ? artistSummaries(picks.becauseArtistIds, userId) : [],
     picks?.becauseArtistId ? artistSummaries([picks.becauseArtistId], userId).then((found) => found[0]) : undefined,
@@ -80,6 +80,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     picks ? trackSummaries(userId, picks.rediscover).then((tracks) => tracks.filter(playable).slice(0, RAIL)) : [],
     mostPlayedTracks(userId, allowsExplicit),
     listPlaylists(userId, { limit: RAIL }, { ownOnly: true }),
+    listCustomMixes(userId),
     listLibraryAlbums(null, { sort: 'recent', limit: RAIL }),
     newReleaseAlbumIds(userId, RAIL).then(albumSummaries),
     wantlistEnabled ? wantedAlbumIds(userId, RAIL).then(albumSummaries) : [],
@@ -116,6 +117,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
     { kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: jump },
     ...byTimeOfDay(personal.filter((one) => hasItems(one.section)), (one) => fit(one.cards)).map((one) => one.section),
     { kind: 'playlists', id: 'playlists', title: 'Your playlists', playlists: playlists.items },
+    { kind: 'items', id: 'your-mixes', title: 'Your mixes', items: customMixes.items.slice(0, RAIL).map(mixItem) },
     { kind: 'albums', id: 'new-releases', title: 'New releases', albums: newReleases },
     { kind: 'albums', id: 'recently-added', title: 'New on this server', albums: recentlyAdded.items },
     { kind: 'albums', id: 'wantlist', title: 'Wantlist', albums: wanted },

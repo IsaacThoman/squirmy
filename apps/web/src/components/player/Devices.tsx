@@ -1,7 +1,7 @@
 import { listedDevices, reconnectingText, type SessionMoveResult } from '@squirmy/client-core'
 import { queryKeys, type DeviceInfo } from '@squirmy/contracts'
 import { useQuery } from '@tanstack/react-query'
-import { AppWindow, Laptop, ListPlus, MonitorSpeaker, Smartphone, Speaker, Split, Tablet, Tv, Unlink2, Users } from 'lucide-react'
+import { AppWindow, Laptop, ListPlus, MonitorSpeaker, Smartphone, Speaker, Split, Tablet, Tv, Unlink2, Users, Watch } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useApi } from '@/api/services'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -14,7 +14,7 @@ import { VolumeControl } from './Transport'
 
 export function DeviceIcon({ kind, className }: { kind: DeviceInfo['kind']; className?: string }) {
   // `speaker` (a Squirmy speaker) and `other`, and kinds a newer server adds, are speakers.
-  const Icon = kind === 'web' ? AppWindow : kind === 'desktop' ? Laptop : kind === 'tv' ? Tv : kind === 'ipad' ? Tablet : kind === 'ios' || kind === 'android' ? Smartphone : Speaker
+  const Icon = kind === 'web' ? AppWindow : kind === 'desktop' ? Laptop : kind === 'tv' ? Tv : kind === 'ipad' ? Tablet : kind === 'watch' ? Watch : kind === 'ios' || kind === 'android' ? Smartphone : Speaker
   return <Icon aria-hidden className={className} />
 }
 
@@ -285,5 +285,5 @@ function deviceDetail(player: Player, device: DeviceInfo) {
 }
 
 function deviceKind(kind: DeviceInfo['kind']) {
-  return { ios: 'iPhone app', ipad: 'iPad app', android: 'Android app', tv: 'Apple TV', web: 'Web browser', desktop: 'Computer', speaker: 'Squirmy speaker', other: 'Speaker' }[kind] ?? 'Speaker'
+  return { ios: 'iPhone app', ipad: 'iPad app', android: 'Android app', tv: 'Apple TV', web: 'Web browser', desktop: 'Computer', speaker: 'Squirmy speaker', watch: 'Apple Watch', other: 'Speaker' }[kind] ?? 'Speaker'
 }

@@ -17,7 +17,7 @@ import {
 } from './library/BrowseControls';
 import { HomeList } from './library/HomeList';
 import {
-  FilterChips, materialTabs, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
+  FilterChips, materialTabs, ScopeChip, SearchViewHeader, TabAppBar, tabBarEnd, tabGutter, TabSection, TabTitle, useTabScroll, type ChipGroup,
 } from './library/MaterialTab';
 import { LibraryList, type LibraryListHandle } from './library/LibraryList';
 import { SearchList } from './library/SearchList';
@@ -29,8 +29,7 @@ import {
   catalogNoteText, moreFailedText, reuseUnchanged, searchEnd, searchFilterLabels, searchNotice, searchNoticeText, searchPlaceholders, type ShownItems,
 } from './library/search';
 import { useRecentSearches, useSearchList } from './library/useSearchList';
-import { heldSearch, type SearchFrame } from './library/heldSearch';
-import { SkeletonRows } from './library/SkeletonRows';
+import { LoadingIndicator } from './material';
 import { defaultSort, serverDefaultSort, serverSort, serverSortNames, sortNames, sortOptions, type ServerSortName, type SortName } from './library/sorting';
 import type { Page } from './library/links';
 import { AlbumNavButton, BrowseBackButton } from './library/AlbumButtons';
@@ -357,6 +356,10 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     tapFeedback();
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
   };
+  const newMix = () => {
+    tapFeedback();
+    onOpen({ pathname: '/custom-mix' });
+  };
 
   // Where a pushed page's Back is in the tab bar's row, its search button goes there too, past the tabs.
   const searchInTabBar = onBack !== undefined && floatingNav.inTabBar;
@@ -377,7 +380,9 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     {!active.data && !(offline && !empty) && <QueryState query={active} what={server ? 'this server’s music' : 'your library'} />}
     {!playlistScope && !mixScope && serverEmpty && <EmptyState {...emptyServer} />}
     {mixScope && !query && active.data && empty
-      && <EmptyState icon="waveform" title="No mixes yet" description="Heart a mix from Home or Similar songs to keep it here." />}
+      && <EmptyState icon="waveform" title="No mixes yet"
+        description="Make a mix that refreshes on its own, or heart one from Home or Similar songs to keep it here."
+        action={!offline && !server ? { title: 'New mix', onPress: newMix } : undefined} />}
     {!playlistScope && !mixScope && category !== 'Library' && !query && active.data && empty && !loadMore
       && <EmptyState icon={showSongs ? 'music.note' : 'square.stack'} title={`No ${category.toLowerCase()} yet`}
         description={showSongs ? 'Songs you save, and the songs of albums you save, show up here.' : 'Save music to see it here.'} />}
@@ -432,6 +437,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
           <View style={styles.libraryActions}>
             {/* Where playlists are listed, beside the view (as on iOS), labelled: a FAB here covered the grid's covers and rows' buttons. */}
             {newPlaylistShown && (category === 'Library' || playlistScope) && <BrowseButton label="New playlist" title="New playlist" icon="plus" tonal onPress={newPlaylist} />}
+            {newPlaylistShown && mixScope && !empty && <BrowseButton label="New mix" title="New mix" icon="plus" tonal onPress={newMix} />}
             {/* Nothing to arrange in an empty list of mixes. */}
             {!(mixScope && empty) && viewControl}
           </View>
@@ -453,7 +459,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         <View style={styles.sortRow}>
           {sortControl}
           <View style={styles.libraryActions}>
-            {newPlaylistShown && <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />}
+            {newPlaylistShown && (mixScope ? <BrowseButton label="New mix" icon="plus" onPress={newMix} />
+              : <BrowseButton label="New playlist" icon="plus" onPress={newPlaylist} />)}
             {viewControl}
           </View>
         </View>
@@ -481,9 +488,8 @@ const searchSections = [
   { title: 'Words in songs', options: ['lyrics', 'credits'] as const },
 ];
 const searchMenuLabel = (filter: SearchFilter) => filter === 'all' ? 'Everything' : searchFilterLabels[filter];
-/** Android's scope chips: All, the kinds of thing, then the words in songs under their heading. One is always chosen. */
-const searchChips: readonly ChipGroup<SearchFilter>[] = searchSections;
 const recentItems = 10;
+const noItems: readonly SearchItem[] = [];
 
 /**
  * A part of the results that could not be had, said where it is missing (above the rows, or at
@@ -543,6 +549,18 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   useTabRetap(() => searchInput.current?.focus());
   // Android: the search view is open (Material's search bar expands into it on focus).
   const [searchView, setSearchView] = useState(false);
+  // Android: leaving the Search tab collapses the view, as Material's search view does. What was
+  // searched stays in the bar, its results under it, until the bar is tapped again.
+  const [collapsed, setCollapsed] = useState(false);
+  const navigation = useNavigation();
+  useEffect(() => {
+    if (!materialTabs) return;
+    return navigation.getParent()?.addListener('blur', () => {
+      searchInput.current?.blur();
+      setSearchView(false);
+      setCollapsed(true);
+    });
+  }, [navigation]);
   const scrollY = useTabScroll();
 
   // The server answers nothing under two characters; keep what was searched before until a search can find something.
@@ -551,15 +569,14 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
   const found = useReusedItems(active ? list.items : null);
   const shown: readonly SearchItem[] = active ? found ?? [] : viewed;
-  // Android keeps what it showed last, faded, while a search's first answer is on its way
-  // (`heldSearch`), so the page never goes blank as you type or change the filter. iOS shows
-  // `shown` as it is (`materialTabs` is false there, so nothing is ever held).
-  const waiting = materialTabs && active && !offline && list.items === null && !list.failed;
-  const lastFrame = useRef<SearchFrame | null>(null);
-  const hold = useMemo(() => heldSearch(lastFrame.current, { items: shown, active }, waiting), [active, shown, waiting]);
-  lastFrame.current = hold.keep;
-  const listItems = hold.frame?.items ?? shown;
-  const listActive = hold.frame?.active ?? active;
+  // Android: while what is typed has no answer of its own yet, the last results for the query it
+  // continues stay as they are, the linear progress bar under the search bar saying more is on its
+  // way (`busy`), so typing never blanks the list; the expressive loading indicator stands where
+  // the results go only while there is nothing to show. iOS fades the last results instead
+  // (`stale`; `materialTabs` is false there).
+  const loading = materialTabs && active && !offline && ((list.items === null && !list.failed) || (list.stale && !list.items?.length));
+  const listItems = loading ? noItems : shown;
+  const listActive = active;
 
   const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
   const songs = useMemo((): SongListProps => ({
@@ -583,19 +600,20 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const runners = useRef({ albumPlayer, setLiked, onOpen, link, add: recents.add });
   runners.current = { albumPlayer, setLiked, onOpen, link, add: recents.add };
   const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
-    if (offline) return [];
     const run = () => runners.current;
-    /** The heart's entry (`libraryEntry`); nothing when the answer does not say. */
+    // Offline, as on the tiles (`collectionActions`), only what opens a page is offered.
+    const open = (href: Href): RowAction[] => [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(href) }];
+    /** The heart's entry (`libraryEntry`); nothing when the answer does not say, or offline. */
     const saveAction = (type: 'album' | 'artist', id: string, name: string, liked: boolean | undefined): RowAction[] => {
-      if (liked === undefined) return [];
+      if (liked === undefined || offline) return [];
       return [libraryEntry({ liked, failed: likeFailures.has(`${type}:${id}`) }, saved => { tapFeedback(); run().setLiked(type, id, saved, name); })];
     };
     if (item.type === 'album') {
       const { album } = item;
       // The album's own menu (`albumActions`), with the heart when the server said whether it is saved.
-      return albumActions({
-        plays: albumPresentation(album, viewer) === 'normal', offline, artists: album.artists,
-        saved: album.liked === undefined ? undefined : { liked: album.liked, failed: likeFailures.has(`album:${album.id}`) },
+      const entries = albumActions({
+        plays: !offline && albumPresentation(album, viewer) === 'normal', offline, artists: album.artists,
+        saved: album.liked === undefined || offline ? undefined : { liked: album.liked, failed: likeFailures.has(`album:${album.id}`) },
       }, {
         play: shuffle => { tapFeedback(); run().albumPlayer.play(album.id, shuffle); },
         enqueue: placement => run().albumPlayer.enqueue(album.id, album.title, placement),
@@ -604,11 +622,12 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         setSaved: saved => { tapFeedback(); run().setLiked('album', album.id, saved, album.title); },
         goToArtist: index => run().onOpen(run().link('artist', album.artists[index]!.id)),
       });
+      return entries.length ? entries : open(run().link('album', album.id));
     }
     if (item.type === 'artist') {
-      return saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
+      return offline ? open(run().link('artist', item.artist.id)) : saveAction('artist', item.artist.id, item.artist.name, item.artist.liked);
     }
-    return [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(run().link('playlist', item.playlist.id)) }];
+    return open(run().link('playlist', item.playlist.id));
   }, [likeFailures, offline, viewer]);
   const onSelect = useCallback((item: Exclude<SearchItem, { type: 'track' }>) => { tapFeedback(); runners.current.add(item); }, []);
 
@@ -622,13 +641,13 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const noticeText = searchNoticeText(notice, { term, filter, device: deviceNoun() });
   const end = active ? searchEnd(list) : null;
   const header = listActive ? <>
-    {noticeText ? <EmptyState icon={noticeText.icon} title={noticeText.title} description={noticeText.description}
+    {noticeText && !loading ? <EmptyState icon={noticeText.icon} title={noticeText.title} description={noticeText.description}
       action={noticeText.retry ? { title: 'Try again', busy: notice === 'catalogEmpty' && list.retrying, onPress: () => { tapFeedback(); retry(); } }
         // Android: nothing of this kind, so a button searches every kind for the same words.
         : materialTabs && notice === 'noResults' && filter !== 'all' ? { title: 'Search everything', onPress: () => { tapFeedback(); setFilter('all'); } } : undefined} />
-      // Android: what was shown stays, faded, under the search view's progress bar; with nothing to keep, rows stand in.
-      : notice === 'searching' ? materialTabs ? hold.held ? null : <SkeletonRows count={6} />
-        : <View style={styles.searching}><BusyIndicator color={colors.muted} accessibilityLabel="Searching" /></View>
+      : loading || notice === 'searching' ? <View style={styles.searching}>
+        {materialTabs ? <LoadingIndicator accessibilityLabel="Searching" /> : <BusyIndicator color={colors.muted} accessibilityLabel="Searching" />}
+      </View>
         : notice === 'catalogNote' && <RetryNote message={catalogNoteText} retrying={Boolean(list.retrying)} onRetry={retry} />}
   </> : undefined;
   const footer = listActive ? (end === 'moreFailed' ? <RetryNote message={moreFailedText} retrying={false} onRetry={list.retryMore!} />
@@ -643,28 +662,28 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         <GenreGrid columns={genreColumns} items={genreNames.map((name, index) => {
           const artwork = genreCovers[index]?.artwork;
           return {
-            id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork,
-            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)),
+            id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork, dim: offline,
+            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)), href: link('genre', name),
           };
         })} />
       </View>
     </View>;
 
   const searchList = <SearchList shown={listItems} active={listActive} songs={songs} link={link} collectionDim={collectionDim} menuFor={menuFor} onSelect={onSelect}
-    stale={list.stale || hold.held} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
+    stale={list.stale && !materialTabs} onClearRecents={recents.clear} stackHeading={stackHeading} header={header} footer={footer} scrollY={scrollY}
     onEndReached={active ? list.loadMore : undefined} bottomInset={bottomInset} onOpen={onOpen} />;
 
   if (materialTabs) {
     return <View style={styles.page}>
       <SearchViewHeader title="Search" value={query} onChangeText={setQuery} placeholder={searchPlaceholders[filter]} scrollY={scrollY}
-        active={searchView || query.length > 0} busy={active && list.pending && !offline} inputRef={searchInput}
+        active={!collapsed && (searchView || query.length > 0)} busy={active && (list.pending || list.stale) && !offline && !loading} inputRef={searchInput}
         onActiveChange={open => {
           setSearchView(open);
+          if (open) setCollapsed(false);
           // Closing the search view starts the next search from everything again.
-          if (!open) setFilter('all');
+          else setFilter('all');
         }}>
-        <FilterChips groups={searchChips} value={filter} label={filter => searchFilterLabels[filter]}
-          onChange={next => setFilter(next ?? 'all')} />
+        <ScopeChip groups={searchSections} value={filter} all="all" label={searchMenuLabel} hint="Search in" onChange={setFilter} />
       </SearchViewHeader>
       {searchList}
     </View>;

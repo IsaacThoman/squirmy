@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import type { PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
-import { Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Upload, type LucideIcon } from 'lucide-react'
+import type { MixSummary, PlaylistFolder, PlaylistSummary, TrackSummary, User } from '@squirmy/contracts'
+import { AudioLines, Bookmark, Check, ChevronDown, CircleAlert, Download, Folder, FolderUp, Import, House, Library, ListMusic, LogOut, PanelLeftClose, PanelLeftOpen, Pencil, Play, Plus, Search, Settings, ShieldCheck, Upload, type LucideIcon } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
-import { useUserSettings } from '@/api/queries'
+import { useCustomMixes, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { errorMessage } from '@/api/errors'
-import { LikedCover, PlaylistCover, SmartMark } from '@/components/music/CollectionArt'
+import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { Equalizer } from '@/components/music/Equalizer'
 import { Kbd, Spinner } from '@/components/ui/feedback'
 import { ContextMenu, DropdownMenu, type MenuEntry } from '@/components/ui/menu'
@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { usePlayer } from '@/player/player-context'
 import { useDroppedMusic } from '@/player/use-dropped-music'
+import { usePlayCollections } from '@/player/use-play-collections'
 import { FolderTarget } from './PlaylistTools'
 import { LogoMark } from './Logo'
 
@@ -80,7 +81,7 @@ type SidebarProps = {
 }
 
 /** The collection playing now, if the sidebar lists it, and whether playback is running. */
-type PlayingCollection = { type: 'playlist' | 'liked'; id: string | null; running: boolean }
+type PlayingCollection = { type: 'playlist' | 'liked' | 'mix'; id: string | null; running: boolean }
 
 /**
  * Navigation, the user's playlists and the account menu. On a desktop it folds to a rail of icons
@@ -92,7 +93,7 @@ export function Sidebar(props: SidebarProps) {
   // collections plays, so it renders again only when that changes.
   const { state } = usePlayer()
   const context = state.current ? state.context : null
-  const type = context?.type === 'playlist' || context?.type === 'liked' ? context.type : null
+  const type = context?.type === 'playlist' || context?.type === 'liked' || context?.type === 'mix' ? context.type : null
   const id = context?.id ?? null
   const playing = useMemo(() => (type ? { type, id, running: state.playing } : null), [type, id, state.playing])
   return <SidebarView {...props} playing={playing} />
@@ -104,6 +105,10 @@ const SidebarView = memo(function SidebarView({
   const library = useLibrary()
   const navigate = useNavigate()
   const downloads = useOfflineDownloads()
+  // The user's own mixes, made from the same + as playlists, are listed with them after Liked Songs.
+  const mixes = useCustomMixes().data?.items
+  const { playMix } = usePlayCollections()
+  const onPlayMix = useCallback((mix: MixSummary) => void playMix(mix), [playMix])
   const [closed, setClosed] = useState<Set<string>>(() => new Set())
   const folderItems = folders?.items
   const grouped = useMemo(() => {
@@ -128,7 +133,7 @@ const SidebarView = memo(function SidebarView({
   const addToPlaylist = useCallback((playlist: PlaylistSummary, tracks: TrackSummary[]) => library.addToPlaylist(playlist, tracks), [library])
   const newEntries = useMemo<MenuEntry[]>(() => [
     { label: 'Playlist', icon: <ListMusic />, onSelect: () => library.newPlaylist() },
-    { label: 'Smart playlist', icon: <Sparkles />, onSelect: () => library.newSmartPlaylist() },
+    { label: 'Mix', icon: <AudioLines />, onSelect: () => library.newMix() },
     ...(folders ? [
       { label: 'Playlist folder', icon: <Folder />, onSelect: folders.onCreate },
       { label: 'Import playlist…', icon: <Import />, onSelect: folders.onImport },
@@ -266,7 +271,7 @@ const SidebarView = memo(function SidebarView({
                 align="end"
                 entries={newEntries}
                 trigger={(
-                  <button type="button" aria-label="New playlist" className="relative -my-0.5 ml-auto flex size-6 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-sidebar-accent">
+                  <button type="button" aria-label="New playlist or mix" className="relative -my-0.5 ml-auto flex size-6 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-sidebar-accent">
                     <Plus aria-hidden className="size-3.5" />
                   </button>
                 )}
@@ -277,6 +282,11 @@ const SidebarView = memo(function SidebarView({
             <li>
               <LikedRow detail={likedCount} playing={runningIn('liked', null)} entries={likedEntries} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onDropTracks={likeTracks} />
             </li>
+            {mixes?.map(mix => (
+              <li key={mix.id}>
+                <MixItem mix={mix} playing={runningIn('mix', mix.id)} collapsed={collapsed} labelClass={textTransition} onNavigate={onNavigate} onPlay={onPlayMix} onEdit={library.editMix} />
+              </li>
+            ))}
             {!collapsed && folders?.items.map(folder => (
               <li key={folder.id}>
                 <FolderTarget folderId={folder.id} canMove={canMove} onMove={async (id, folderId) => {
@@ -361,14 +371,44 @@ const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, coll
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
       art={<PlaylistCover artworks={playlist.artworks} className="size-6 rounded-cover-sm" />}
-      smart={playlist.smart}
       playing={playing}
       entries={entries}
       collapsed={collapsed}
       labelClass={labelClass}
       onNavigate={onNavigate}
       drag={owned ? { kind: 'playlist', id: playlist.id, title: playlist.name } : undefined}
-      onDropTracks={(owned || playlist.collaboratorRole) && !playlist.smart ? tracks => onDropTracks(playlist, tracks) : undefined}
+      onDropTracks={owned || playlist.collaboratorRole ? tracks => onDropTracks(playlist, tracks) : undefined}
+    />
+  )
+})
+
+type MixItemProps = {
+  mix: MixSummary
+  playing: boolean | null
+  collapsed: boolean
+  labelClass: string
+  onNavigate: () => void
+  onPlay: (mix: MixSummary) => void
+  onEdit: (mix: MixSummary) => Promise<unknown>
+}
+
+/** One of the user's custom mixes. Songs are not dropped on it: it picks its own. */
+const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onNavigate, onPlay, onEdit }: MixItemProps) {
+  const entries = useMemo<MenuEntry[]>(() => [
+    { label: 'Play', icon: <Play />, onSelect: () => onPlay(mix), disabled: mix.trackCount === 0 },
+    { label: 'Edit mix…', icon: <Pencil />, onSelect: async () => { await onEdit(mix); return false } },
+  ], [mix, onPlay, onEdit])
+  return (
+    <PlaylistRow
+      to={`/mix/${mix.id}`}
+      title={mix.name}
+      art={<MixCover artworks={mix.artworks} className="size-6 rounded-cover-sm" />}
+      playing={playing}
+      entries={entries}
+      collapsed={collapsed}
+      labelClass={labelClass}
+      onNavigate={onNavigate}
+      drag={mix.trackCount ? { kind: 'mix', id: mix.id, title: mix.name } : undefined}
     />
   )
 })
@@ -388,8 +428,6 @@ type PlaylistRowProps = {
   onNavigate: () => void
   /** Resolves once the songs are in, or rejects: the row says which in place of its count. */
   onDropTracks?: (tracks: TrackSummary[]) => Promise<unknown>
-  /** A smart playlist: a small mark after the name. */
-  smart?: boolean
   drag?: CollectionDrag
 }
 
@@ -399,7 +437,7 @@ const DROPPED_MS = 2500
 /** What songs dropped on a row came to: still going in, in, or refused and why. */
 type Dropped = { state: 'pending' | 'done' } | { state: 'failed'; message: string }
 
-function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labelClass, onNavigate, onDropTracks, smart, drag }: PlaylistRowProps) {
+function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labelClass, onNavigate, onDropTracks, drag }: PlaylistRowProps) {
   const [over, setOver] = useState(false)
   const [dropped, setDropped] = useState<Dropped | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -454,7 +492,6 @@ function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labe
       <span className="flex shrink-0">{art}</span>
       <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', labelClass)}>
         <span dir="auto" className="min-w-0 truncate whitespace-nowrap">{title}</span>
-        {smart && <SmartMark className="size-3 text-muted-foreground" />}
       </span>
       {dropped
         ? (

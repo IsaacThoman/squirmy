@@ -3,7 +3,7 @@ import { parseLrc, stripWordStamps } from '@squirmy/client-core'
  * A fictional catalog, ported from the iOS prototype, shaped like the API's responses.
  * Pages read from here until they are wired to the server.
  */
-import { ARTIST_SECTION_KEYS } from '@squirmy/contracts'
+import { ARTIST_SECTION_KEYS, CustomMixConfig } from '@squirmy/contracts'
 import type {
   AlbumDetail, AlbumSummary, AlbumType, ArtistDetail, ArtistSection, ArtistSummary, Artwork, ArtSize, HomeResponse, Lyrics, MixDetail, MixSeed,
   PlaylistDetail, PlaylistSummary, SearchKind, SearchRanked, SearchResultKind, SearchResults, TrackAvailability, TrackSummary,
@@ -364,7 +364,7 @@ function playlist(n: number, name: string, description: string | null, slugs: st
   const artworks = [...new Map(items.flatMap(item => item.track.album?.artwork ? [[item.track.album.artwork.id, item.track.album.artwork]] : [])).values()].slice(0, 4)
   return {
     id: uuid(4, n), name, description, ...owner, isPublic: n === 1, trackCount: items.length,
-    durationMs: items.reduce((sum, item) => sum + item.track.durationMs, 0), artworks, updatedAt, items, smart: false, rules: null,
+    durationMs: items.reduce((sum, item) => sum + item.track.durationMs, 0), artworks, updatedAt, items,
   }
 }
 
@@ -379,7 +379,7 @@ export const playlists: PlaylistDetail[] = [
   playlist(4, 'Empty for now', 'Nothing here yet.', []),
 ]
 
-export const playlistSummaries: PlaylistSummary[] = playlists.map(({ items: _items, rules: _rules, ...rest }) => rest)
+export const playlistSummaries: PlaylistSummary[] = playlists.map(({ items: _items, ...rest }) => rest)
 
 export function playlistDetail(id: string) {
   return playlists.find(item => item.id === id) ?? null
@@ -405,7 +405,7 @@ function mix(n: number, name: string, slugs: string[], seed: MixSeed | null = nu
   const artistNames = [...new Set(tracks.map(item => item.artistCredit))]
   const artworks = [...new Map(tracks.flatMap(item => (item.album?.artwork ? [[item.album.id, item.album.artwork] as const] : []))).values()].slice(0, 4)
   return {
-    id: uuid(6, n), name, seed, liked,
+    id: uuid(6, n), name, seed, liked, custom: false,
     description: artistNames.length > 3 ? `${artistNames.slice(0, 3).join(', ')} and more` : artistNames.join(', '),
     artworks, trackCount: tracks.length, durationMs: tracks.reduce((sum, item) => sum + item.durationMs, 0), generatedAt: '2026-11-28T05:00:00.000Z', tracks,
   }
@@ -417,6 +417,27 @@ export const mixes: MixDetail[] = [
   mix(2, 'Mix 2 · Folk', ['strange-seasons', 'air-between-song', 'paper-flowers', 'drawn-in', 'fern-line', 'little-world']),
 ]
 export const mixSummaries = mixes.map(({ tracks: _tracks, ...rest }) => rest)
+
+/** A custom mix of the fixture user's: its own recipe, refreshed every Monday morning, kept out of their taste. */
+export const customMix: MixDetail = {
+  ...mix(8, 'Morning Focus', ['strange-seasons', 'paper-flowers', 'fern-line', 'little-world']),
+  custom: true,
+  liked: true,
+  description: 'Calm songs to start the day',
+  schedule: { cadence: 'weekly', daysOfWeek: [1], dayOfMonth: 1, hour: 6, timezone: 'UTC', paused: false },
+  nextRunAt: '2026-11-30T06:00:00.000Z',
+  lastRunError: null,
+  config: CustomMixConfig.parse({
+    sources: [
+      { kind: 'library', weight: 60, scope: 'library', focus: 'favorites' },
+      { kind: 'discover', weight: 40, familiarity: 'balanced' },
+    ],
+    filters: { energyMax: 0.5 },
+    excludeFromTaste: true,
+  }),
+}
+const { tracks: _customTracks, ...customSummary } = customMix
+export const customMixSummary = customSummary
 
 const similarMixes: MixDetail[] = [
   mix(3, 'Similar to Night Swimming', ['night-swimming', 'blue-in-the-dark', 'static-bloom', 'amber'], { type: 'track', id: track('night-swimming').id }),
@@ -431,7 +452,7 @@ export function similarMixDetail(type: MixSeed['type'], id: string) {
 }
 
 export function mixDetail(id: string) {
-  return mixes.find(item => item.id === id) ?? similarMixes.find(item => item.id === id) ?? null
+  return mixes.find(item => item.id === id) ?? similarMixes.find(item => item.id === id) ?? (customMix.id === id ? customMix : null)
 }
 
 /** Home's rails. */

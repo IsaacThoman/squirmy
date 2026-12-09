@@ -1,7 +1,8 @@
+import { argbFromHex, Hct } from '@material/material-color-utilities';
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
-import { contrast, schemeFromSeed } from '../material/scheme';
-import { backdropColorAt, coverBackdrop } from './backdrop';
+import { artworkSeed, contrast, schemeFromSeed } from '../material/scheme';
+import { backdropColorAt, coverBackdrop, glowBand, lightGlowBand } from './backdrop';
 
 /** A ThumbHash of a cover red at the top and blue at the bottom. */
 function stripedCover(): string {
@@ -26,10 +27,10 @@ const hue = (hex: string) => {
 describe('coverBackdrop', () => {
   for (const dark of [false, true]) {
     const scheme = schemeFromSeed('#C0392B', dark, 'content');
-    it(`carries the cover's colours top to bottom, readable in ${dark ? 'dark' : 'light'}`, () => {
+    it(`keeps to one hue family top to bottom, readable in ${dark ? 'dark' : 'light'}`, () => {
+      // Red above blue: the page takes one of them all the way down, never both.
       const backdrop = coverBackdrop({ thumbhash: stripedCover() }, scheme, dark);
-      expect(hue(backdrop.colors[0])).toBe('red');
-      expect(hue(backdrop.colors[2])).toBe('blue');
+      expect(new Set(backdrop.colors.map(hue)).size).toBe(1);
       for (const color of backdrop.colors) {
         expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
         expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
@@ -43,19 +44,28 @@ describe('coverBackdrop', () => {
     });
   }
 
-  it('takes each band’s own colour, not an average of two', () => {
-    // Mint, with a peach band across the middle: averaged, the middle would be a grey-olive.
+  it('runs no band of another hue through the page, in light or dark', () => {
+    // Mint, with a peach band across the middle: the page stays mint (no pink band, no olive average).
     const w = 32, h = 32;
     const rgba = new Uint8Array(w * h * 4);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(y > 12 && y < 20 && x > 8 ? [245, 170, 150, 255] : [176, 214, 196, 255], (y * w + x) * 4);
     const thumbhash = btoa(String.fromCharCode(...rgbaToThumbHash(w, h, rgba)));
-    const light = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', false, 'content'), false);
     const tone = (hex: string) => parseInt(hex.slice(1), 16);
     const warm = (hex: string) => (tone(hex) >> 16 & 255) > (tone(hex) >> 8 & 255);
-    expect(light.colors.some(warm)).toBe(true);
-    // A dark page keeps the mint rather than turn the peach to brown.
-    const dark = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', true, 'content'), true);
-    expect(dark.colors.some(warm)).toBe(false);
+    for (const dark of [false, true]) {
+      const backdrop = coverBackdrop({ thumbhash }, schemeFromSeed('#71B48D', dark, 'content'), dark);
+      expect(backdrop.colors.some(warm)).toBe(false);
+    }
+  });
+
+  it('keeps a band of the same hue family in its own shade', () => {
+    // A light green over a deep green: both greens, so the page shades from one to the other.
+    const w = 32, h = 32;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) rgba.set(y < 16 ? [150, 220, 150, 255] : [20, 110, 60, 255], (y * w + x) * 4);
+    const thumbhash = btoa(String.fromCharCode(...rgbaToThumbHash(w, h, rgba)));
+    const backdrop = coverBackdrop({ thumbhash }, schemeFromSeed('#3C9A5A', true, 'content'), true);
+    expect(new Set(backdrop.colors).size).toBeGreaterThan(1);
   });
 
   it('reads the colour at a height as the gradient draws it', () => {
@@ -65,5 +75,89 @@ describe('coverBackdrop', () => {
     expect(backdropColorAt(backdrop, 0.5)).toBe('#646464');
     expect(backdropColorAt(backdrop, 1)).toBe('#FFFFFF');
     expect(backdropColorAt(backdrop, 2)).toBe('#FFFFFF');
+  });
+
+  it('gives the page depth with glows of its own hue, readable, and clear of where its colour is read', () => {
+    // Pale Fruit, Concrete Gospel, Afterglow Drive, 夜明けの庭 and Sleep Cycles from the demo library.
+    const covers = ['MugFDwZKOqhbmXZghphopkhr90M5OngA', 'SvgFFwALlma/dWeed7ZYiHZmxvJr00AK', 'kDcKJwgnh4iKhYiAikenh4iIeKAYZ4sA',
+      'ZygSLwqGeod/iHeVZqhod4d4p/UYPI4A', 'i9YFFwIHh3iIiIeBeYaIh2eHdo/4+IcP'];
+    const hct = (hex: string) => Hct.fromInt(argbFromHex(hex.slice(0, 7)));
+    const channels = (hex: string) => [16, 8, 0].map(shift => (parseInt(hex.slice(1, 7), 16) >> shift) & 255);
+    const hex = (rgb: number[]) => `#${rgb.map(c => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
+    for (const thumbhash of covers) {
+      for (const dark of [false, true]) {
+        const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, dark, 'content');
+        const backdrop = coverBackdrop({ thumbhash }, scheme, dark, { glows: 'art' });
+        const glow = backdrop.glow!;
+        expect(glow.uri.startsWith('data:image/png')).toBe(true);
+        let lit = 0;
+        for (let y = 0; y < glow.h; y++) {
+          const v = glow.top + (glow.bottom - glow.top) * (y / (glow.h - 1));
+          const under = backdropColorAt(backdrop, v);
+          for (let x = 0; x < glow.w; x++) {
+            const at = (y * glow.w + x) * 4;
+            const alpha = glow.rgba[at + 3]! / 255;
+            // Gone at the band's edges, where the lyrics' washes and the queue's heading take the gradient's colour.
+            if (y === 0 || y === glow.h - 1) expect(alpha).toBe(0);
+            if (alpha < 0.05) continue;
+            lit++;
+            const over = channels(under), own = [0, 1, 2].map(c => glow.rgba[at + c]!);
+            const shown = hex(over.map((c, i) => c + (own[i]! - c) * alpha));
+            // Readable wherever a glow lies, and in the page's own hue family.
+            expect(contrast(scheme.onSurface, shown)).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(scheme.onSurfaceVariant, shown)).toBeGreaterThanOrEqual(4.5);
+            expect(contrast(scheme.primary, shown)).toBeGreaterThanOrEqual(3);
+            const page = hct(under), seen = hct(shown);
+            if (page.chroma > 8 && seen.chroma > 8) {
+              const d = Math.abs(page.hue - seen.hue) % 360;
+              expect(Math.min(d, 360 - d)).toBeLessThanOrEqual(15);
+            }
+          }
+        }
+        // And they are there: depth, not a flat page.
+        expect(lit).toBeGreaterThan(glow.w * glow.h / 3);
+      }
+    }
+    expect(glowBand.top).toBeGreaterThan(0.2);
+    expect(glowBand.bottom).toBeLessThan(0.7);
+  });
+
+  it('lights light mode behind the title and transport too, readable, in the page\'s hue', () => {
+    const covers = ['MugFDwZKOqhbmXZghphopkhr90M5OngA', 'SvgFFwALlma/dWeed7ZYiHZmxvJr00AK', 'kDcKJwgnh4iKhYiAikenh4iIeKAYZ4sA',
+      'ZygSLwqGeod/iHeVZqhod4d4p/UYPI4A', 'i9YFFwIHh3iIiIeBeYaIh2eHdo/4+IcP'];
+    const channels = (hex: string) => [16, 8, 0].map(shift => (parseInt(hex.slice(1, 7), 16) >> shift) & 255);
+    const hex = (rgb: number[]) => `#${rgb.map(c => Math.round(c).toString(16).padStart(2, '0')).join('')}`;
+    for (const thumbhash of covers) {
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, false, 'content');
+      const glow = coverBackdrop({ thumbhash }, scheme, false).glow!;
+      const backdrop = coverBackdrop({ thumbhash }, scheme, false);
+      expect(glow.top).toBe(lightGlowBand.top);
+      expect(glow.bottom).toBe(lightGlowBand.bottom);
+      let behindTransport = 0;
+      for (let y = 0; y < glow.h; y++) {
+        const v = glow.top + (glow.bottom - glow.top) * (y / (glow.h - 1));
+        const under = channels(backdropColorAt(backdrop, v));
+        for (let x = 0; x < glow.w; x++) {
+          const at = (y * glow.w + x) * 4;
+          const alpha = glow.rgba[at + 3]! / 255;
+          if (y === 0 || y === glow.h - 1) expect(alpha).toBe(0);
+          const shown = hex(under.map((c, i) => c + (glow.rgba[at + i]! - c) * alpha));
+          expect(contrast(scheme.onSurface, shown)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(scheme.onSurfaceVariant, shown)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(scheme.primary, shown)).toBeGreaterThanOrEqual(3);
+          if (v > 0.68 && v < 0.88 && x > 4 && x < 11 && alpha > 0.5) behindTransport++;
+        }
+      }
+      // A glow behind the transport, not a flat page under it.
+      expect(behindTransport).toBeGreaterThan(10);
+    }
+    // Dark keeps its one glow behind the artwork.
+    const dark = schemeFromSeed('#C0392B', true, 'content');
+    expect(coverBackdrop({ thumbhash: covers[0] }, dark, true).glow!.bottom).toBe(glowBand.bottom);
+  });
+
+  it('leaves the queue its flat field', () => {
+    const scheme = schemeFromSeed('#C0392B', true, 'content');
+    expect(coverBackdrop({ thumbhash: stripedCover() }, scheme, true, { glows: false }).glow).toBeNull();
   });
 });

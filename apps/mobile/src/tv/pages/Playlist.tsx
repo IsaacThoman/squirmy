@@ -129,7 +129,6 @@ function UserPlaylistPage({ id }: { id: string }) {
   const context = useMemo((): PlaybackContext => ({ type: 'playlist', id, title: data?.name ?? '' }), [data?.name, id]);
   const play = useCallback((shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context }), [actions, context, tracks]);
   const onPlay = useCallback((index: number) => play(false, index), [play]);
-  const smart = Boolean(data?.smart);
   const rowMenu = useCallback((index: number) => (editsItems && keys?.[index] ? { playlist: { id, itemId: keys[index]! } } : undefined), [editsItems, id, keys]);
 
   if (!data) {
@@ -163,6 +162,6 @@ function UserPlaylistPage({ id }: { id: string }) {
     addedBy={addedBy}
     rowMenu={rowMenu}
     onPlay={onPlay}
-    empty={<ListEmptyMessage {...emptyPlaylist(smart)} />}
+    empty={<ListEmptyMessage {...emptyPlaylist} />}
   />;
 }

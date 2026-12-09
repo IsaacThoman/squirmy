@@ -17,10 +17,10 @@ const material: Record<string, AndroidSymbol> = {
   'ellipsis': 'more_vert', 'forward.fill': 'fast_forward', 'backward.fill': 'fast_rewind',
   'pause.fill': 'pause', 'play.fill': 'play_arrow', 'forward.end.fill': 'skip_next',
   'backward.end.fill': 'skip_previous', 'heart': 'favorite', 'heart.fill': 'favorite',
-  'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac',
+  'headphones': 'headphones', 'hifispeaker.fill': 'speaker', 'iphone': 'smartphone', 'ipad': 'tablet_mac', 'applewatch': 'watch', 'applewatch.slash': 'watch_off',
   'laptopcomputer': 'laptop_mac', 'infinity': 'all_inclusive', 'line.3.horizontal': 'drag_handle', 'ellipsis.vertical': 'more_vert', 'opticaldisc': 'album',
   'list.bullet': 'format_list_bulleted', 'magnifyingglass': 'search', 'music.note': 'music_note',
-  'plus': 'add', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',
+  'plus': 'add', 'plus.circle.fill': 'add_circle', 'repeat': 'repeat', 'repeat.1': 'repeat_one', 'shuffle': 'shuffle',
   'speaker.fill': 'volume_mute', 'speaker.wave.3.fill': 'volume_up', 'speaker.wave.2.fill': 'volume_up',
   'square.and.arrow.up': 'share', 'text.badge.plus': 'playlist_add', 'text.insert': 'playlist_play',
   'text.line.first.and.arrowtriangle.forward': 'playlist_play', 'text.line.last.and.arrowtriangle.forward': 'queue_music', 'trash': 'delete',
@@ -44,7 +44,7 @@ const material: Record<string, AndroidSymbol> = {
   'hearingdevice.ear': 'hearing', 'ear': 'hearing', 'tv': 'tv', 'display': 'desktop_mac', 'desktopcomputer': 'desktop_mac', 'airplayaudio': 'cast_connected',
   'arrow.counterclockwise': 'undo', 'arrow.triangle.2.circlepath': 'autorenew',
   'arrow.triangle.merge': 'merge_type', 'arrow.up.forward.square': 'open_in_new',
-  'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle',
+  'arrow.uturn.backward': 'undo', 'arrow.turn.down.right': 'subdirectory_arrow_right', 'calendar': 'calendar_month', 'chart.bar': 'bar_chart', 'checkmark.circle': 'check_circle',
   'chevron.backward': 'chevron_left', 'chevron.up': 'keyboard_arrow_up', 'crown.fill': 'workspace_premium',
   'exclamationmark.triangle': 'warning', 'eye': 'visibility', 'eye.slash': 'visibility_off', 'folder': 'folder',
   'gearshape.2': 'settings_applications', 'gearshape.fill': 'settings', 'guitars': 'piano',
@@ -91,12 +91,17 @@ export function Icon({ name, size = 22, color, style, filled }: {
 }
 
 /** Artwork from the server, its placeholder while it loads, or a note on the surface color without any. */
-export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note' }: {
+export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note', holdPrevious = false }: {
   artwork: Artwork | null | undefined;
   size: number;
   style?: ComponentProps<typeof Image>['style'];
   radius?: number;
   icon?: string;
+  /**
+   * For a cover that changes in place (the mini-player's): the cover before stays until the new
+   * one has decoded, rather than the view clearing to the blurred placeholder in between.
+   */
+  holdPrevious?: boolean;
 }) {
   const colors = useColors();
   const image = useArtworkImage(artwork, size);
@@ -114,7 +119,7 @@ export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music
     placeholderContentFit="cover"
     contentFit="cover"
     cachePolicy="memory-disk"
-    recyclingKey={artwork?.id}
+    recyclingKey={holdPrevious ? undefined : artwork?.id}
     transition={120}
     onError={() => setFailed(image.source.uri ?? null)}
     style={[frame, style]}

@@ -6,7 +6,7 @@ import { AppRoutes } from '@/App'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 
-describe('TV and speaker pairing page', () => {
+describe('TV, speaker and watch pairing page', () => {
   it('keeps the pairing link through browser sign-in and offers the app link', async () => {
     const { services, api } = fakeServices({ user: null })
     renderWithApp(<AppRoutes />, '/pair?code=ABCD-2345', services)
@@ -55,6 +55,16 @@ describe('TV and speaker pairing page', () => {
     expect(screen.getByText(/This speaker will be signed in as/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Approve speaker' }))
     expect(await screen.findByRole('heading', { name: 'Speaker approved' })).toBeInTheDocument()
+  })
+
+  it('names an Apple Watch as a watch', async () => {
+    const { services, api } = fakeServices()
+    api.auth.lookupTvPairing.mockResolvedValueOnce({ id: '00000000-0000-4000-8000-000000000000', deviceName: 'Wren’s Apple Watch', ipAddress: '192.168.1.31', deviceKind: 'watch' })
+    renderWithApp(<AppRoutes />, '/pair?code=ABCD-2345', services)
+    expect(await screen.findByRole('heading', { name: 'Sign in Wren’s Apple Watch?' })).toBeInTheDocument()
+    expect(screen.getByText(/This Apple Watch will be signed in as .* the one on your watch/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Approve Apple Watch' }))
+    expect(await screen.findByRole('heading', { name: 'Apple Watch approved' })).toBeInTheDocument()
   })
 
   it('takes a speaker’s code from Settings → Security to the approval', async () => {

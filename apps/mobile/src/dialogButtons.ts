@@ -7,8 +7,8 @@ export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void };
 // "Liked Songs", a playlist's or a sign-in provider's name keep theirs.
 const plainWords = new Set([
   'Account', 'Activity', 'Add', 'Again', 'Album', 'All', 'Another', 'Anyway', 'Boost', 'Browser', 'Cache', 'Code', 'Content',
-  'Download', 'Downloads', 'Edge', 'Equalizer', 'History', 'In', 'Limit', 'Listening', 'Loudness', 'Night', 'Out', 'Passkey',
-  'Playlist', 'Quality', 'Reducer', 'Rules', 'Saver', 'Second', 'Seconds', 'Song', 'Transitions', 'Upload', 'Uploads',
+  'Device', 'Download', 'Downloads', 'Edge', 'Equalizer', 'History', 'In', 'Limit', 'Listening', 'Loudness', 'Night', 'Out', 'Passkey',
+  'Playlist', 'Quality', 'Reducer', 'Rules', 'Saver', 'Second', 'Seconds', 'Song', 'Speaker', 'Transitions', 'Up', 'Upload', 'Uploads',
 ]);
 
 /**

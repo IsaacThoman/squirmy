@@ -21,14 +21,14 @@ import {
   type HostProps,
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
-import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight } from '@expo/ui/jetpack-compose/modifiers';
+import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight, type ModifierConfig } from '@expo/ui/jetpack-compose/modifiers';
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { sentenceCase } from '../../dialogButtons';
 import { materialSymbol } from '../../ui';
 import { haptics } from '../haptics';
 import { useM3Scheme } from '../MaterialTheme';
-import { withAlpha } from '../scheme';
+import { sheetSurface, withAlpha } from '../scheme';
 import { fonts } from '../tokens';
 
 /**
@@ -93,7 +93,7 @@ export function Switch({ value, onValueChange, disabled = false, accessibilityLa
  * dragged, the gap around the handle and the stop indicator at the end. `steps` adds ticks
  * with a segment haptic at each. Values report while dragging; `onSlidingComplete` at the end.
  */
-export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style }: {
+export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style, colors, size = 'default' }: {
   value: number;
   onValueChange?: (value: number) => void;
   onSlidingComplete?: () => void;
@@ -103,10 +103,25 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
   disabled?: boolean;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
+  /**
+   * The roles' colours by default. On a cover-coloured page the inactive track
+   * (`secondaryContainer`) can sit at the page's own tone and vanish: give it one that shows.
+   */
+  colors?: { active?: string; inactive?: string };
+  /**
+   * `quiet`: a thin track (6 dp) and a short handle, for a slider under more important controls
+   * (Now Playing's volume under the transport). Material's 16 dp track otherwise.
+   */
+  size?: 'default' | 'quiet';
 }) {
+  const sliderColors = useMemo(() => colors && {
+    thumbColor: colors.active, activeTrackColor: colors.active, activeTickColor: colors.inactive,
+    inactiveTrackColor: colors.inactive, inactiveTickColor: colors.active,
+  }, [colors]);
   return <View style={[styles.slider, style]} accessibilityLabel={accessibilityLabel}>
     <M3Host style={styles.fill}>
-      <ComposeSlider value={value} min={min} max={max} steps={steps} enabled={!disabled}
+      <ComposeSlider value={value} min={min} max={max} steps={steps} enabled={!disabled} colors={sliderColors}
+        {...size === 'quiet' ? quietSlider : null}
         onValueChange={next => {
           if (steps > 0) haptics.segmentTick();
           onValueChange?.(next);
@@ -114,6 +129,19 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
         onValueChangeFinished={onSlidingComplete} />
     </M3Host>
   </View>;
+}
+
+const quietSlider = { trackHeight: 6, thumbHeight: 24 } as const;
+
+/**
+ * A volume slider's colours: the active track in `secondary` over a faint `onSurfaceVariant`
+ * track (the device picker's), or with `quiet` (Now Playing's, under the transport) all in the
+ * neutral `onSurfaceVariant`, so it reads as a setting beside the song's progress and play,
+ * never a bar in the page's colour.
+ */
+export function useVolumeSliderColors(quiet = false): { active: string; inactive: string } {
+  const { colors } = useM3Scheme();
+  return useMemo(() => ({ active: quiet ? colors.onSurfaceVariant : colors.secondary, inactive: withAlpha(colors.onSurfaceVariant, quiet ? 0.16 : 0.2) }), [colors, quiet]);
 }
 
 /**
@@ -175,10 +203,33 @@ export type { ModalBottomSheetRef };
 export type DialogAction = { label: string; onPress: () => void; destructive?: boolean };
 
 const buttonText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20, fontWeight: '500' } as const;
+/**
+ * Every dialog's headline: headlineSmall emphasized, as every other title in the app (a sheet's,
+ * a page's, Share's dialog drawn in React Native), so no dialog reads lighter than the next.
+ */
+const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32, fontWeight: '700' } as const;
+
+/**
+ * The button as a single accessibility node, a button named `label` that presses as a tap does
+ * (`buttonSemantics` in the root patch to `@expo/ui`). Compose gives a node its role's class only
+ * when it has no children: a text button kept its label as a child, and every accessibility
+ * client but TalkBack saw a nameless group with a button and a name inside it.
+ */
+const buttonSemantics = (label: string, onPress: () => void): ModifierConfig =>
+  ({ $type: 'buttonSemantics', label, eventListener: onPress });
+
+/**
+ * A choice in a radio list as a single accessibility node: a radio button named `label`, checked
+ * when `selected`, that picks as a tap does (`radioSemantics` in the root patch to `@expo/ui`).
+ * Without it the row read as a nameless group holding a nameless radio button and its label.
+ */
+const radioSemantics = (label: string, selected: boolean, onPress: () => void): ModifierConfig =>
+  ({ $type: 'radioSemantics', label, selected, eventListener: onPress });
 
 function DialogButton({ action }: { action: DialogAction }) {
   const { colors } = useM3Scheme();
-  return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}>
+  return <TextButton onClick={action.onPress} colors={{ contentColor: action.destructive ? colors.error : colors.primary }}
+    modifiers={[buttonSemantics(action.label, action.onPress)]}>
     <ComposeText style={buttonText}>{action.label}</ComposeText>
   </TextButton>;
 }
@@ -217,7 +268,7 @@ export function Dialog({ visible, title, text, icon, confirm, dismiss, actions, 
         <ComposeText style={{ fontFamily: 'MaterialSymbolsRounded', fontSize: 24, lineHeight: 24 }}>{materialSymbol(icon)}</ComposeText>
       </AlertDialog.Icon> : null}
       <AlertDialog.Title>
-        <ComposeText style={{ fontFamily: fonts.text, fontSize: 24, lineHeight: 32, textAlign: icon ? 'center' : undefined }}>{title}</ComposeText>
+        <ComposeText style={{ ...dialogTitle, textAlign: icon ? 'center' : undefined }}>{title}</ComposeText>
       </AlertDialog.Title>
       {text ? <AlertDialog.Text>
         <ComposeText style={{ fontFamily: fonts.text, fontSize: 14, lineHeight: 20 }}>{text}</ComposeText>
@@ -258,7 +309,6 @@ type ChoiceDialogProps<T extends string | number> = {
   stops?: boolean;
 };
 
-const dialogTitle = { fontFamily: fonts.text, fontSize: 24, lineHeight: 32 } as const;
 const dialogText = { fontFamily: fonts.text, fontSize: 14, lineHeight: 20 } as const;
 
 function RadioDialog<T extends string | number>({ title, options, value, onChange, onDismiss, text }: ChoiceDialogProps<T>) {
@@ -280,6 +330,8 @@ function RadioDialog<T extends string | number>({ title, options, value, onChang
             modifiers={[padding(0, 0, 0, 8)]}>{sentenceCase(text)}</ComposeText> : null}
           {options.map(option => <Row key={String(option.value)} verticalAlignment="center" horizontalArrangement={{ spacedBy: 16 }}
             modifiers={[fillMaxWidth(), defaultMinSize({ minHeight: 56 }), clip(Shapes.RoundedCorner(12)),
+              radioSemantics(option.description ? `${sentenceCase(option.label)}, ${sentenceCase(option.description)}` : sentenceCase(option.label),
+                option.value === value, () => pick(option.value)),
               selectable(option.value === value, () => pick(option.value), 'radioButton')]}>
             <RadioButton selected={option.value === value}
               colors={{ selectedColor: colors.primary, unselectedColor: colors.onSurfaceVariant }} />
@@ -346,28 +398,50 @@ function StopsDialog<T extends string | number>({ title, options, value, onChang
  * page, and the sheet's surface is pale too; a darker scrim sets the sheet apart in both.
  */
 const sheetScrim = { light: 0.4, dark: 0.5 } as const;
+/** Compose's `BottomSheetDefaults.SheetMaxWidth`. */
+const sheetMaxWidth = 640;
 
 /**
- * A modal bottom sheet: Compose's own (`surfaceContainerLow`, 28 dp top corners, the drag
+ * The room under a bottom sheet's last row: the gesture bar, which Compose's sheet draws under,
+ * and 16 dp more, so the last row never sits on the bar and reads as the end of the list. Every
+ * sheet pads its list's end by it (inside the scroll, so a long list scrolls its end clear).
+ */
+export const sheetEnd = (bottomInset: number) => bottomInset + 16;
+
+/**
+ * A modal bottom sheet: Compose's own (`sheetSurface`, 28 dp top corners, the drag
  * handle, the scrim, M3's settle motion, and the predictive back gesture that shrinks it as
  * the user swipes back) holding React Native content. Render it while open; `onDismiss` runs
  * once it has animated away (a drag down, the scrim, back). Content is laid out at its own
  * height; a long list inside should be a `ScrollView` with a max height.
+ *
+ * `halfDetent`: a sheet taller than half the screen opens at half height, and a drag up
+ * anywhere on it (the `@expo/ui` patch hands the drag to the sheet) grows it to its full
+ * height, as Material's sheets with a partially expanded state do. A drag down still dismisses
+ * it from either height. `detent` moves where it rests (its height there, in dp from the screen's
+ * foot) and fades its content into its surface over the bottom `bottomFade` dp while it runs on
+ * below the screen (`halfDetent` in `songSheet.ts`); the fade goes as the sheet rises to its end.
  */
-export function BottomSheet({ children, onDismiss, fullHeight = false, sheetRef }: {
+export function BottomSheet({ children, onDismiss, halfDetent = false, detent, sheetRef }: {
   children: ReactNode;
   onDismiss: () => void;
-  fullHeight?: boolean;
+  halfDetent?: boolean;
+  detent?: { partialHeight: number; bottomFade: number } | null;
   /** `hide()` animates it away (then call what follows yourself: it does not call `onDismiss`). */
   sheetRef?: Ref<ModalBottomSheetRef>;
 }) {
   const { colors, dark } = useM3Scheme();
+  // Content is laid out at the sheet's width (Compose's sheet is at most 640 dp wide), never its
+  // natural width: measured unbounded, a long title or subtitle ran off the sheet's edge rather
+  // than ending in an ellipsis.
+  const { width } = useWindowDimensions();
   return <M3Host style={styles.zero}>
-    <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!fullHeight}
-      containerColor={colors.surfaceContainerLow} contentColor={colors.onSurface} showDragHandle
+    <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!halfDetent}
+      partialHeight={halfDetent ? detent?.partialHeight : undefined} bottomFade={halfDetent ? detent?.bottomFade : undefined}
+      containerColor={sheetSurface(colors, dark)} contentColor={colors.onSurface} showDragHandle
       scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>
       <RNHostView matchContents={{ vertical: true }}>
-        <View>{children}</View>
+        <View style={{ width: Math.min(width, sheetMaxWidth) }}>{children}</View>
       </RNHostView>
     </ModalBottomSheet>
   </M3Host>;

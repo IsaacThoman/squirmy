@@ -6,7 +6,7 @@ import { useRef, useState } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { closeSheet } from '../closeSheet';
 import { isAccessibilitySize } from '../fontScale';
-import { Button, ButtonGroup, ListItem, M3Host, SectionHeader, TextField, fonts, gutter, haptics, useM3Colors } from '../material';
+import { Button, ButtonGroup, ListItem, M3Host, SectionHeader, TextField, fonts, gutter, haptics, list, useM3Colors } from '../material';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel } from '../player/engine/crossfade';
 import {
@@ -33,7 +33,7 @@ const copy = {
   adaptiveQuality: 'Lowers quality while playback keeps buffering',
   serverMusic: { label: 'Include all server music', supporting: 'Adds every album on this server to your library' },
   libraryFooter: 'Your library is what you heart and what you upload. Everything on this server is on Home either way.',
-  ratings: 'Rate songs from 1 to 5 stars, for smart playlists',
+  ratings: 'Rate songs from 1 to 5 stars in their menus',
   explicit: 'Off grays out explicit songs and plays clean versions',
   explicitRestricted: 'Turned off for your account by an admin',
   shareActivity: 'Others on this server see what you play',
@@ -221,25 +221,40 @@ function ListenBrainzSection({ service, enabled, busy, error, onConnect, onToggl
   service: ScrobbleService; enabled: boolean; busy: boolean; error?: string;
   onConnect: (token: string) => void; onToggle: (enabled: boolean) => void; onDisconnect: () => void;
 }) {
+  const connected = service.connected && !service.needsAttention;
+  return <SettingsSection title="ListenBrainz" footer={connected ? scrobbleFooter(service, enabled) : null} error={connected ? error : null}>
+    <ServiceStatus service={service} enabled={enabled} onToggle={onToggle} />
+    {connected
+      ? <ActionItem headline="Disconnect" icon="xmark" destructive onPress={onDisconnect} />
+      : <ActionItem headline="Get your token" supporting="From your ListenBrainz settings page" icon="arrow.up.forward.square"
+        onPress={openListenBrainzSettings} />}
+    {!connected && <TokenItem busy={busy} error={error} supporting={scrobbleFooter(service, enabled)} onConnect={onConnect} />}
+  </SettingsSection>;
+}
+
+/**
+ * The user token and Connect, as the ListenBrainz group's last segment (as a passkey's rename
+ * is in its group), so the form sits in the section's rhythm rather than floating under it.
+ */
+function TokenItem({ busy, error, supporting, onConnect, segment }: {
+  busy: boolean; error?: string; supporting: string | null; onConnect: (token: string) => void;
+  segment?: { first: boolean; last: boolean };
+}) {
   const colors = useM3Colors();
   const [token, setToken] = useState('');
-  const connected = service.connected && !service.needsAttention;
   const connect = () => { if (token.trim() && !busy) onConnect(token.trim()); };
-  return <>
-    <SettingsSection title="ListenBrainz" footer={connected ? scrobbleFooter(service, enabled) : null} error={connected ? error : null}>
-      <ServiceStatus service={service} enabled={enabled} onToggle={onToggle} />
-      {connected
-        ? <ActionItem headline="Disconnect" icon="xmark" destructive onPress={onDisconnect} />
-        : <ActionItem headline="Get your token" supporting="From your ListenBrainz settings page" icon="arrow.up.forward.square"
-          onPress={openListenBrainzSettings} />}
-    </SettingsSection>
-    {!connected && <View style={styles.token}>
-      <TextField label="User token" value={token} onChangeText={setToken} autoCapitalize="none" autoCorrect={false}
-        accessibilityLabel="ListenBrainz user token" error={Boolean(error)} returnKeyType="done" onSubmitEditing={connect}
-        supportingText={error ?? scrobbleFooter(service, enabled)} background={colors.surface} />
-      <Button label={busy ? 'Connecting…' : 'Connect'} disabled={!token.trim() || busy} onPress={connect} style={styles.connect} />
-    </View>}
-  </>;
+  const outer = list.segmentOuter;
+  const inner = list.segmentInner;
+  return <View style={[styles.token, {
+    backgroundColor: colors.surfaceContainer,
+    borderTopLeftRadius: segment?.first ? outer : inner, borderTopRightRadius: segment?.first ? outer : inner,
+    borderBottomLeftRadius: segment?.last ? outer : inner, borderBottomRightRadius: segment?.last ? outer : inner,
+  }]}>
+    <TextField label="User token" value={token} onChangeText={setToken} autoCapitalize="none" autoCorrect={false}
+      accessibilityLabel="ListenBrainz user token" error={Boolean(error)} returnKeyType="done" onSubmitEditing={connect}
+      supportingText={error ?? supporting} />
+    <Button label={busy ? 'Connecting…' : 'Connect'} variant="tonal" disabled={!token.trim() || busy} onPress={connect} style={styles.connect} />
+  </View>;
 }
 
 const styles = StyleSheet.create({
@@ -247,6 +262,6 @@ const styles = StyleSheet.create({
   bands: { marginHorizontal: gutter, borderRadius: 16, overflow: 'hidden', paddingBottom: 12 },
   bandsHost: { alignSelf: 'stretch' },
   equalizerButtons: { paddingHorizontal: 16, paddingTop: 4 },
-  token: { paddingHorizontal: gutter, paddingTop: 8, paddingBottom: 8, gap: 12 },
+  token: { padding: list.padding, gap: 12 },
   connect: { alignSelf: 'flex-end' },
 });
