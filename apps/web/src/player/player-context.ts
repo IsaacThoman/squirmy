@@ -111,6 +111,8 @@ export type PlayerControls = {
   queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => void
   /** Plays an entry of the queue, the autoplay queue or the history. */
   playEntry: (entryId: string) => void
+  /** Rechecks unresolved rows when the queue becomes visible. */
+  retryQueueSummaries: () => void
   removeEntry: (entryId: string) => void
   /** Within the entry's own list; `toIndex` counts the entries shown in it. */
   moveEntry: (entryId: string, toIndex: number) => void

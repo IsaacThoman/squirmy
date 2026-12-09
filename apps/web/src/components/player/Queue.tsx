@@ -97,6 +97,8 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
  */
 export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onClose, onNavigate, className }: QueueContentProps) {
   const { state, controls } = player
+  const { retryQueueSummaries } = controls
+  useEffect(() => { if (shown) retryQueueSummaries() }, [shown, retryQueueSummaries])
   // In someone's jam the host shuffles, repeats, clears and picks what plays (`useJamRights`).
   const rights = useJamRights()
   // The queue can be on screen twice, as the panel and as a pane of Now Playing.
@@ -969,6 +971,6 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
 })
 
 /** The queue under its title bar. The shell docks it beside the page or floats it over the page. */
-export function QueuePanel({ player, onClose }: { player: Player; onClose: () => void }) {
-  return <QueueContent player={player} onClose={onClose} className="h-full w-full" />
+export function QueuePanel({ player, shown, onClose }: { player: Player; shown: boolean; onClose: () => void }) {
+  return <QueueContent player={player} shown={shown} onClose={onClose} className="h-full w-full" />
 }

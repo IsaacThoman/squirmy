@@ -676,15 +676,15 @@ function QueueDock({ open, onClose }: { open: boolean; onClose: () => void }) {
       onAnimationEnd={event => { if (!open && event.target === event.currentTarget) setPresent(false) }}
       className="absolute inset-y-2 right-2 z-40 hidden w-[22rem] animate-enter overflow-hidden rounded-lg border bg-background shadow-lg data-[state=closed]:animate-exit md:block xl:static xl:z-auto xl:w-[21rem] xl:animate-none xl:rounded-none xl:border-y-0 xl:border-r-0 xl:shadow-none xl:data-[state=closed]:animate-none"
     >
-      <ShellQueue onClose={onClose} />
+      <ShellQueue shown={open} onClose={onClose} />
     </aside>
     </>
   )
 }
 
 /** Reads the session only while the queue shows. */
-function ShellQueue({ onClose }: { onClose: () => void }) {
-  return <QueuePanel player={usePlayer()} onClose={onClose} />
+function ShellQueue({ shown, onClose }: { shown: boolean; onClose: () => void }) {
+  return <QueuePanel player={usePlayer()} shown={shown} onClose={onClose} />
 }
 
 function ShellNowPlaying({ nowPlaying, setNowPlaying }: Pick<ShellPlayerProps, 'nowPlaying' | 'setNowPlaying'>) {
