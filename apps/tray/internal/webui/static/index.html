@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Squirmy</title>
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <header class="head">
+        <img class="logo" src="icon.png" alt="Squirmy" width="44" height="44">
+        <div class="title-col">
+          <h1>Squirmy</h1>
+          <div id="badge" class="badge badge-boot"><span class="dot"></span><span id="badge-text">Connecting…</span></div>
+        </div>
+        <a id="open-now" class="btn btn-primary hidden" href="#">Open Squirmy now</a>
+      </header>
+
+      <p id="subtitle" class="subtitle">Preparing your local music server…</p>
+      <div id="error-box" class="error-box hidden" role="alert"></div>
+
+      <section id="recovery" class="recovery hidden">
+        <div class="actions">
+          <button id="btn-start" type="button" class="btn btn-primary">Start / Retry</button>
+          <a id="btn-diag" class="btn" href="/api/diagnostics" download>Download Diagnostics</a>
+          <button id="btn-logs" type="button" class="btn">Open Logs Folder</button>
+          <button id="btn-data" type="button" class="btn">Open Data Folder</button>
+        </div>
+
+        <div class="log-head">
+          <span>Recent Logs</span>
+          <select id="log-filter" aria-label="Filter logs by component">
+            <option value="all">All sources</option>
+            <option value="tray">Tray</option>
+            <option value="postgres">PostgreSQL</option>
+            <option value="server">Server</option>
+            <option value="relay">Relay</option>
+          </select>
+        </div>
+        <pre id="log-view" class="log-view"></pre>
+      </section>
+    </section>
+  </main>
+  <script src="app.js" defer></script>
+</body>
+</html>

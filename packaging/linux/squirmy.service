@@ -1,0 +1,15 @@
+[Unit]
+Description=Squirmy Music Server
+Documentation=https://github.com/IsaacThoman/squirmy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/squirmy-tray --headless --no-open
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

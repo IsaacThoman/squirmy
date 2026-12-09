@@ -1,0 +1,58 @@
+# Example self-hosted Squirmy Relay deployment.
+#
+# Prerequisites:
+#   1. Wildcard DNS records pointing to this host:
+#        relay.example.com    -> A / AAAA <your-vps-ip>
+#        *.relay.example.com  -> A / AAAA <your-vps-ip>
+#   2. A TLS terminator (Caddy, Traefik, or direct wildcard certs via RELAY_TLS_CERT/KEY).
+#
+# Start with:
+#   RELAY_BASE_DOMAIN=relay.example.com \
+#   RELAY_REGISTRATION_TOKEN=$(openssl rand -hex 24) \
+#   docker compose up -d
+
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: apps/relay/Dockerfile
+    restart: unless-stopped
+    environment:
+      RELAY_BASE_DOMAIN: ${RELAY_BASE_DOMAIN:-relay.example.com}
+      RELAY_PUBLIC_SCHEME: ${RELAY_PUBLIC_SCHEME:-https}
+      RELAY_LISTEN_ADDR: ":8080"
+      RELAY_BEHIND_PROXY: ${RELAY_BEHIND_PROXY:-true}
+      RELAY_CLIENT_IP_HEADER: ${RELAY_CLIENT_IP_HEADER:-}
+      RELAY_REGISTRATION_MODE: ${RELAY_REGISTRATION_MODE:-token}
+      RELAY_REGISTRATION_TOKEN: ${RELAY_REGISTRATION_TOKEN:?set RELAY_REGISTRATION_TOKEN}
+      RELAY_ADMIN_TOKEN: ${RELAY_ADMIN_TOKEN:-}
+      RELAY_MAX_STREAMS_PER_TUNNEL: ${RELAY_MAX_STREAMS_PER_TUNNEL:-64}
+      RELAY_MAX_BYTES_PER_SECOND: ${RELAY_MAX_BYTES_PER_SECOND:-0}
+      RELAY_REGISTER_RATE_PER_HOUR: ${RELAY_REGISTER_RATE_PER_HOUR:-10}
+      RELAY_IDLE_TTL_DAYS: ${RELAY_IDLE_TTL_DAYS:-0}
+      RELAY_MAX_TUNNELS: ${RELAY_MAX_TUNNELS:-0}
+      RELAY_DATA_DIR: /data
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - relay-data:/data
+
+  # Optional: terminate wildcard TLS with Caddy (requires a DNS-01 provider build of Caddy
+  # or a mounted wildcard certificate). Uncomment and configure your Caddyfile to use.
+  # caddy:
+  #   image: caddy:2-alpine
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy-data:/data
+  #     - caddy-config:/config
+  #   depends_on:
+  #     - relay
+
+volumes:
+  relay-data:
+  # caddy-data:
+  # caddy-config:

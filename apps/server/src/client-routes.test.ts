@@ -32,6 +32,8 @@ const notForClients = new Set([
   'GET /me/history/export',
   'GET /playlists/:/export',
   'GET /tracks/:/download',
+  'GET /admin/host/backups/:',
+  'GET /admin/host/diagnostics',
   // Browser navigations of single sign-on: the sign-in page links to start, the provider redirects to the callback.
   'GET /auth/sso/start',
   'GET /auth/sso/callback',
