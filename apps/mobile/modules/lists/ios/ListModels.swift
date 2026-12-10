@@ -244,6 +244,8 @@ struct SongContent: Decodable, Equatable {
   let continueLabel: String?
   /** What VoiceOver reads for the row's button, which plays the song. */
   let label: String
+  /** What it reads for the song while the list is edited, without the verb: the reorder handle says "Reorder" and this. */
+  let editLabel: String?
   let menuLabel: String?
   /** The swipe actions of each edge, by id (`ListSnapshot.swipes`), nearest the edge first. */
   let leading: [String]?

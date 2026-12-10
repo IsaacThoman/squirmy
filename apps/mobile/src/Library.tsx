@@ -38,7 +38,7 @@ import { albumPlaylistSheet, useAlbumPlayer } from './library/collectionActions'
 import { albumActions, libraryEntry } from './library/albumActions';
 import { similarSongsId } from './library/similarSongs';
 import { useContentWidth } from './library/contentWidth';
-import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption, libraryViewTitles, wrapGridScale } from './library/gridLayout';
+import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewIcons, libraryViewOption, libraryViewTitles, wrapGridScale } from './library/gridLayout';
 import { genreColumns as wideGenreColumns } from './library/regularLayout';
 import { libraryCategories, setLibraryView, useLibraryCategory, useLibraryView, type LibraryCategory } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
@@ -480,7 +480,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const viewChoice = materialTabs || showSongs || rowsOnly ? null : {
     heading: 'View As',
     options: [...gridSizesFor(width), 'list' as const].map(option => ({
-      id: `view:${option}`, title: libraryViewTitles[option], checked: option === viewOption, onPress: choose(next => setLibraryView(chooseLibraryView(view, next)), option),
+      id: `view:${option}`, title: libraryViewTitles[option], icon: libraryViewIcons[option], checked: option === viewOption, onPress: choose(next => setLibraryView(chooseLibraryView(view, next)), option),
     })),
   };
   const arrangeChoices = [sortChoice, viewChoice].filter(choice => choice !== null);

@@ -809,7 +809,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
     : { info: mixInfo(data), meta: mixMeta(data) };
   return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
-    nav={custom ? [] : [{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
+    nav={custom ? [] : [{ ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
       {runsSheet.sheet}
@@ -843,7 +843,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
     // The server's names are sentence case ("Most played"); iOS titles them as Home's headings.
     const title = onIos ? headingTitle(mix.name) : mix.name;
     return <TrackListPage item={mixCollection(mix, props.link)} title={title} {...onIos ? { byline: mix.description, info: 'Mix' } : { info: mix.description }} tracks={section.tracks}
-      nav={mix.custom ? [] : [{ ...heartButton(liked, mix.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
+      nav={mix.custom ? [] : [{ ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
       context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }

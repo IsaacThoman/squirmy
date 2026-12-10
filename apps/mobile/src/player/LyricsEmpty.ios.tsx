@@ -8,6 +8,7 @@ import type { useLyrics } from '../data/queries';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { selectionFeedback } from './design';
+import { stateTitle } from '../library/stateTitle';
 import { lyricsEmptyState, type LyricsEmptyState } from './lyricsEmptyState';
 
 type Lyrics = ReturnType<typeof useLyrics>;
@@ -49,7 +50,7 @@ function Unavailable({ empty, onRetry }: { empty: LyricsEmptyState; onRetry: () 
   const action = empty.retry && <Button label="Try Again" onPress={onRetry}
     modifiers={[buttonStyle(glass ? 'glass' : 'bordered'), controlSize('large'), tint(colors.text)]} />;
   return <Host matchContents={{ vertical: true }} style={unavailable.host}>
-    <ContentUnavailableView title={empty.title} systemImage={empty.icon as SymbolName} description={empty.detail} actions={action || undefined} />
+    <ContentUnavailableView title={stateTitle(empty.title)} systemImage={empty.icon as SymbolName} description={empty.detail} actions={action || undefined} />
   </Host>;
 }
 
