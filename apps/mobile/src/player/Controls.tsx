@@ -25,7 +25,9 @@ export type PlayerButtonProps = {
 
 export type DeviceButtonProps = {
   icon: string; name: string; highlighted: boolean; onPress: () => void;
-  /** iOS: a long press, and VoiceOver's "Playback Devices" action, where a tap goes to the system's picker. */
+  /** iOS: whether a tap opens the system route picker. */
+  opensRoutePicker?: boolean;
+  /** iOS: opens Playback Device on a long press. */
   onLongPress?: () => void;
 };
 export type TrackMenuButtonProps = { track: TrackSummary; onPress: () => void };
