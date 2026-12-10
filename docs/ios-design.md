@@ -112,6 +112,7 @@ One empty, error and offline state: SwiftUI's `ContentUnavailableView` (`EmptySt
 
 - **Concentric corners.** A shape inside another keeps the same centre for its corner: its radius is the outer radius minus the inset between them. `radii` (`src/theme.ts`) is the one scale: covers softly rounded and less so the smaller they are (Now Playing's and a page's 12, beside a title and tiles 8 to 9, rows 5), cards 12, rows 10.
 - **Type.** San Francisco through the system text styles, so every label follows Dynamic Type up to the accessibility sizes. Titles are bold; supporting lines are the secondary label colour, not a smaller weight.
+- **Marks after a title** (the explicit badge, a download's mark) are centred on the title's capitals at every text size, as a symbol in a line of text sits, rather than sat on its baseline: a song row's on its first line (`SongRowLayout`), a collection header's on its last (`ExplicitMark` in `AlbumMetadata`, raised from where React Native puts an inline view, `src/library/explicitMark.ts`).
 - **Lists.** Section headers in title case, never all capitals. Separators start under the title, not at the screen edge.
 - **Collection headers** keep the cover on the left and the text on the right on album, playlist and mix pages. No Play or Shuffle buttons on collection pages: play from a song or the ⋯.
 
