@@ -1,6 +1,7 @@
+import { madeCoverLayout } from '@squirmy/client-core';
 import { LinearGradient } from 'expo-linear-gradient';
 import { memo, useMemo } from 'react';
-import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Text as NativeText, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { Extrapolation, interpolate, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { displayFontScale } from '../fontScale';
 import { Text, gutter, haptics, listPressDelay, shape, state, tileColor, useM3Scheme, withAlpha } from '../material';
@@ -11,6 +12,8 @@ import { carouselKeylines, carouselPlace, carouselScrollRange, type CarouselKeyl
 import { compactTitle } from './carouselTitle';
 import { useCollectionActions } from './collectionActions';
 import { collectionLabel } from './collectionLabel';
+import { MadeCover, madeNameStyle } from './MadeCover';
+import { madeCover } from './madeArt';
 import { mosaicCovers } from './mosaic';
 import { CollectionCover, useCollectionDim, type Collection } from './shared';
 import { ZoomLink } from './ZoomLink';
@@ -94,6 +97,36 @@ const CarouselItem = memo(function CarouselItem({ item, index, keylines, range, 
   const open = actions.length ? () => { haptics.longPress(); menu.open(item.title, actions); } : undefined;
   const label = collectionLabel(item);
   const compact = useMemo(() => compactTitle(item.title), [item.title]);
+  // A mix wears its made cover, as on every device: at the large size exactly that picture. Its
+  // name is drawn here on the mask's start edge rather than on the cover, so as the mask narrows
+  // it is never cut; at the medium size a copy set to that width takes over, as the titles do.
+  const made = useMemo(() => madeCover(item), [item]);
+  const layout = madeCoverLayout(large);
+  // Each copy is set as a made cover of its own width would set it, under the large cover's margins.
+  const madeName = (width: number, style: typeof labelStyle) => {
+    const type = madeCoverLayout(width);
+    return <Animated.View pointerEvents="none"
+      style={[styles.madeName, { left: layout.inset, top: layout.top, width: width - layout.inset * 2 }, style]}>
+      <NativeText numberOfLines={type.lines} allowFontScaling={false} textBreakStrategy="simple"
+        style={[madeNameStyle, { fontSize: type.font, lineHeight: Math.round(type.font * type.lineHeight) }]}>{made!.name}</NativeText>
+    </Animated.View>;
+  };
+  if (made) {
+    return <Animated.View style={[styles.mask, { height: large, borderRadius: shape.extraLarge }, maskStyle]}>
+      <Animated.View style={[{ width: large, height: large }, coverStyle]}>
+        <ZoomLink href={item.href} preview={item.preview}>
+          <Pressable accessibilityRole="button" accessibilityLabel={label} onLongPress={open} unstable_pressDelay={listPressDelay}
+            android_ripple={{ color: withAlpha('#FFFFFF', state.pressed * 1.6), foreground: true }}
+            style={styles.item}>
+            <View style={item.dim && styles.dimArt}><MadeCover made={made} size={large} radius={0} nameless /></View>
+          </Pressable>
+        </ZoomLink>
+      </Animated.View>
+      {madeName(large, labelStyle)}
+      {madeName(medium, compactStyle)}
+      {menu.sheet}
+    </Animated.View>;
+  }
   return <Animated.View style={[styles.mask, { height: large, borderRadius: shape.extraLarge }, maskStyle]}>
     <Animated.View style={[{ width: large, height: large }, coverStyle]}>
       <ZoomLink href={item.href} preview={item.preview}>
@@ -128,4 +161,5 @@ const styles = StyleSheet.create({
   scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '72%' },
   label: { position: 'absolute', left: 16, right: 16, bottom: 14, gap: 2 },
   compact: { position: 'absolute', left: 12, bottom: 12 },
+  madeName: { position: 'absolute' },
 });

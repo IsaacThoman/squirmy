@@ -1,11 +1,11 @@
 import type { Artwork as ArtworkInfo } from '@squirmy/contracts';
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, type ReactNode } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { Artwork } from './Artwork';
 import { ExplicitMark } from './ExplicitMark';
 import { Focusable } from './Focusable';
 import { createInkStyles, useInk } from './ink';
-import { tv, type } from './theme';
+import { liftShadow, tv, type } from './theme';
 
 export type LockupProps = {
   artwork: ArtworkInfo | null | undefined;
@@ -17,6 +17,11 @@ export type LockupProps = {
   /** For a cover without artwork: its icon and the color behind it. */
   icon?: string;
   color?: string;
+  /**
+   * A cover drawn rather than loaded (a mosaic, Liked Songs' heart, a made cover), `size`
+   * square, in place of `artwork`: it lifts with focus as the system's image does.
+   */
+  cover?: ReactNode;
   /** Music that does not play: faded, still selectable. */
   dim?: boolean;
   /** The explicit mark after the title. */
@@ -32,7 +37,7 @@ export type LockupProps = {
  * system's focus effect and moves the words down out of its way, as the system's lockups do.
  */
 export const Lockup = memo(function Lockup({
-  artwork, title, subtitle, circle, size = tv.tile, icon, color, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus,
+  artwork, title, subtitle, circle, size = tv.tile, icon, color, cover, dim, explicit, onPress, onLongPress, hasTVPreferredFocus, onFocus,
 }: LockupProps) {
   const styles = useStyles();
   const ink = useInk();
@@ -54,7 +59,8 @@ export const Lockup = memo(function Lockup({
     style={{ width: size }}
   >
     {({ focused }) => <>
-      <Artwork artwork={artwork} size={size} circle={circle} icon={icon} color={color} dim={dim} />
+      {cover ? <DrawnCover focused={focused} size={size} dim={dim}>{cover}</DrawnCover>
+        : <Artwork artwork={artwork} size={size} circle={circle} icon={icon} color={color} dim={dim} />}
       <Animated.View style={[styles.words, circle && styles.centred, { transform: [{ translateY: shift }] }]}>
         <View style={[styles.titleLine, circle && styles.centredRow]}>
           <Text numberOfLines={1} style={[styles.title, !focused && styles.resting, dim && styles.dimText, circle && styles.centredText]}>{title}</Text>
@@ -65,6 +71,23 @@ export const Lockup = memo(function Lockup({
     </>}
   </Focusable>;
 });
+
+/** How far a drawn cover grows with focus, about as far as the system's focused image lifts. */
+const drawnLift = 1.1;
+
+/** A drawn cover, lifted on a shadow while focused, as `Artwork`'s native image is by the system. */
+function DrawnCover({ focused, size, dim, children }: { focused: boolean; size: number; dim?: boolean; children: ReactNode }) {
+  const scale = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    Animated.spring(scale, { toValue: focused ? drawnLift : 1, speed: 18, bounciness: 3, useNativeDriver: true }).start();
+  }, [focused, scale]);
+  useEffect(() => () => scale.stopAnimation(), [scale]);
+  return <Animated.View style={[{ width: size, height: size, borderRadius: tv.radius, transform: [{ scale }] }, focused && liftShadow, dim && drawnStyles.dim]}>
+    {children}
+  </Animated.View>;
+}
+
+const drawnStyles = StyleSheet.create({ dim: { opacity: 0.4 } });
 
 const useStyles = createInkStyles(ink => StyleSheet.create({
   words: { marginTop: 14, gap: 1 },

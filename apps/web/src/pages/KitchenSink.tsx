@@ -10,7 +10,7 @@ import { ImportsList } from '@/components/imports/ImportsList'
 import { NotTaken, UploadPanel } from '@/components/imports/UploadPanel'
 import { Page, PageHeader, PageTitle } from '@/components/layout/Page'
 import { AlbumCard, ArtistCard, CardGrid, GenreTile, PlaylistCard } from '@/components/music/Cards'
-import { LikedCover, PlaylistCover } from '@/components/music/CollectionArt'
+import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { Cover } from '@/components/music/Cover'
 import { Equalizer } from '@/components/music/Equalizer'
 import { SaveHeart } from '@/components/music/LibrarySave'
@@ -458,8 +458,9 @@ function Music() {
             ['Not owned', <Cover key="c" artwork={album('live-glasshouse').artwork} dimmed />],
             ['No artwork', <Cover key="d" artwork={null} />],
             ['Failed to load', <Cover key="e" artwork={{ id: 'missing', color: '#4a4d71', thumbhash: null }} artUrl={() => '/missing-cover.jpg'} />],
-            ['Mosaic', <PlaylistCover key="f" artworks={playlistSummaries[0].artworks} />],
-            ['Empty playlist', <PlaylistCover key="g" artworks={[]} />],
+            ['Mosaic', <PlaylistCover key="f" artworks={playlistSummaries[0].artworks} name={playlistSummaries[0].name} />],
+            ['Mix', <MixCover key="m" artworks={playlistSummaries[0].artworks} name="Mix 1 · Indie Folk" />],
+            ['Empty playlist', <PlaylistCover key="g" artworks={[]} name="Road Trip" />],
             ['Liked', <LikedCover key="h" />],
           ].map(([label, node]) => (
             <figure key={label as string} className="flex w-28 flex-col gap-1.5">{node}<figcaption className="text-xs text-muted-foreground">{label}</figcaption></figure>

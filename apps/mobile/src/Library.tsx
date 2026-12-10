@@ -1,4 +1,4 @@
-import { albumPresentation, canFetch, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
+import { albumPresentation, canFetch, headingTitle, searchContext, searchFilters, type SearchFilter, type SearchItem } from '@squirmy/client-core';
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
@@ -56,7 +56,6 @@ import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
 import { useAfter } from './library/useAfter';
 import { serverPageTitle } from './library/homeHeading';
-import { headingTitle } from './library/headingTitle';
 import { useFloatingNav } from './tabChrome';
 
 

@@ -91,6 +91,12 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
 const sidebar = () => screen.getByRole('complementary', { name: 'Sidebar' })
 const mainNav = () => within(screen.getByRole('navigation', { name: 'Main' }))
 const playlistLinks = () => within(screen.getByRole('list', { name: 'Playlists' })).getAllByRole('link')
+/** A link's text without its cover's: an empty playlist's made cover carries its name too, hidden from assistive tech. */
+const linkText = (link: HTMLElement) => {
+  const copy = link.cloneNode(true) as HTMLElement
+  for (const hidden of copy.querySelectorAll('[aria-hidden="true"]')) hidden.remove()
+  return copy.textContent
+}
 const playlistLink = (name: string) => within(screen.getByRole('list', { name: 'Playlists' })).getByRole('link', { name })
 
 /** Starts dragging songs out of a track list, as a row does. */
@@ -210,7 +216,7 @@ describe('Sidebar', () => {
       const links = playlistLinks()
       expect(links.map(link => link.getAttribute('href'))).toEqual(['/liked', ...playlists.map(playlist => `/playlist/${playlist.id}`)])
       expect(links[0]).toHaveAccessibleName('Liked Songs 24 songs')
-      expect(links.slice(1).map(link => link.textContent)).toEqual(['After Dark', 'First Light', 'Late Train', 'Empty for now', 'Road Trip'])
+      expect(links.slice(1).map(linkText)).toEqual(['After Dark', 'First Light', 'Late Train', 'Empty for now', 'Road Trip'])
     })
 
     it('opens a playlist and says a link was followed', async () => {
@@ -377,7 +383,7 @@ describe('Sidebar', () => {
     it('keeps Liked Songs and every playlist as a cover, named and in reach of the keyboard', async () => {
       renderSidebar({ collapsed: true })
       const links = playlistLinks()
-      expect(links.map(link => link.textContent)).toEqual(['Liked Songs24 songs', ...playlists.map(playlist => playlist.name)])
+      expect(links.map(linkText)).toEqual(['Liked Songs24 songs', ...playlists.map(playlist => playlist.name)])
       for (const link of links) expect(link.closest('[inert]')).toBeNull()
       expect(playlistLink('Road Trip')).not.toHaveAttribute('title')
       await userEvent.hover(playlistLink('Road Trip'))

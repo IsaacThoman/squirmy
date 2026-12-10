@@ -265,8 +265,10 @@ extension DownloadCollection {
   var art: CollectionArt {
     switch kind {
     case .liked: .liked
+    // A download keeps one cover: an empty playlist's and a mix's made cover take their colour from it.
+    case .playlist where artwork == nil: .playlist(title, [])
     case .playlist: .cover(artwork, symbol: "music.note.list")
-    case .mix: .cover(artwork, symbol: "sparkles")
+    case .mix: .made(CollectionCovers.mixName(title), artwork.map { [$0] } ?? [])
     case .album, .track: .cover(artwork)
     }
   }

@@ -1,20 +1,13 @@
 import { useRouter } from 'expo-router';
 import { memo } from 'react';
 import { handOff } from '../data/handoff';
+import { madeCover } from '../library/madeArt';
 import { mosaicCovers } from '../library/mosaic';
-import type { Collection } from '../library/shared';
+import { CollectionCover, type Collection } from '../library/shared';
 import { Lockup } from './Lockup';
 import { Menu } from './Menu';
 import type { useCollectionMenu } from './menus';
 import { tv } from './theme';
-
-/** Liked Songs, history, and a playlist, mix or radio with no covers yet have a cover of their own. */
-const specials = {
-  liked: { color: '#6F5BB0', icon: 'heart.fill' },
-  recent: { color: '#3A5752', icon: 'clock.arrow.circlepath' },
-  playlist: { color: '#4F416B', icon: 'music.note.list' },
-  mix: { color: '#3D3A56', icon: 'waveform' },
-} as const;
 
 type Props = {
   item: Collection;
@@ -23,12 +16,17 @@ type Props = {
   hasTVPreferredFocus?: boolean;
 };
 
-/** An album, artist or playlist as a tile: it opens its page, and holding the click opens its menu. */
+/**
+ * An album, artist or playlist as a tile: it opens its page, and holding the click opens its menu.
+ * Its cover is the phone's (`CollectionCover`): an album's or artist's is the system's focused
+ * image; a playlist's mosaic, Liked Songs' heart and a mix's or empty list's made cover are drawn.
+ */
 export const CollectionLockup = memo(function CollectionLockup({ item, size = tv.tile, menu, hasTVPreferredFocus }: Props) {
   const router = useRouter();
   const { actions, onAction } = menu(item);
-  const artwork = item.artwork ?? mosaicCovers(item.artworks ?? [])[0] ?? null;
-  const special = !artwork && item.special ? specials[item.special] : null;
+  const covers = mosaicCovers(item.artworks ?? []);
+  const artwork = item.artwork ?? covers[0] ?? null;
+  const drawn = item.special === 'liked' || covers.length >= 4 || madeCover(item) !== null;
   return <Menu actions={actions} onAction={onAction} title={item.title}>
     <Lockup
       artwork={artwork}
@@ -37,8 +35,7 @@ export const CollectionLockup = memo(function CollectionLockup({ item, size = tv
       circle={item.round}
       size={size}
       dim={item.dim}
-      icon={special?.icon}
-      color={special?.color}
+      cover={drawn ? <CollectionCover item={item} size={size} radius={tv.radius} /> : undefined}
       hasTVPreferredFocus={hasTVPreferredFocus}
       onPress={() => {
         // The page draws its header from the lockup's summary at once (`handOff`).

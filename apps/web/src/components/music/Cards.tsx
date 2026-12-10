@@ -17,7 +17,6 @@ import { usePlaylistMenu } from '@/player/use-playlist-menu'
 import { endTrackDrag, startCollectionDrag, type CollectionDrag } from '@/lib/drag'
 import { useResultMenus } from './result-menus'
 import { LikedCover, MixCover, PlaylistCover } from './CollectionArt'
-import { mixSlot } from './mix-menu'
 import { Cover } from './Cover'
 import { appendMenuEntries, useTrackRowMenu, type AnchoredMenuState } from './TrackRowMenu'
 
@@ -306,7 +305,7 @@ export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: Pl
       download={{ kind: 'playlist', summary: playlist }}
       drag={{ kind: 'playlist', id: playlist.id, title: playlist.name }}
       subtitle={<PlaylistKind playlist={playlist} />}
-      art={<PlaylistCover artworks={playlist.artworks} size={96} className={className} />}
+      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} size={96} className={className} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
       pin={pin}
     />
@@ -323,7 +322,7 @@ export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSumm
       title={playlist.name}
       download={{ kind: 'playlist', summary: playlist }}
       subtitle={<PlaylistKind playlist={playlist} />}
-      art={<PlaylistCover artworks={playlist.artworks} />}
+      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
       pin={pin}
       menu={menu}
@@ -349,7 +348,7 @@ export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: 
       to={`/mix/${mix.id}`}
       title={mix.name}
       subtitle={mixSubtitle(mix)}
-      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
+      art={<MixCover artworks={mix.artworks} name={mix.name} custom={mix.custom} />}
       onPlay={mix.trackCount ? onPlay : undefined}
       pin={pin}
       menu={menu}
@@ -366,7 +365,7 @@ export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary;
       to={`/mix/${mix.id}`}
       title={mix.name}
       subtitle={subtitle}
-      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} size={96} className={className} />}
+      art={<MixCover artworks={mix.artworks} name={mix.name} custom={mix.custom} className={className} />}
       onPlay={mix.trackCount ? onPlay : undefined}
       menu={menu}
       pin={pin}

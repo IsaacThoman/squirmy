@@ -200,8 +200,10 @@ public struct MixSummary: Codable, Sendable, Hashable, Identifiable {
   public var seed: MixSeed?
   /// The heart: the viewer saved the mix to their library.
   public var liked: Bool
+  /// One the user made (a custom mix): its cover wears its name as written (`CollectionCovers.mixName`).
+  public var custom: Bool
 
-  public init(id: String, name: String, description: String = "", artworks: [Artwork] = [], trackCount: Int = 0, durationMs: Int = 0, generatedAt: String? = nil, seed: MixSeed? = nil, liked: Bool = false) {
+  public init(id: String, name: String, description: String = "", artworks: [Artwork] = [], trackCount: Int = 0, durationMs: Int = 0, generatedAt: String? = nil, seed: MixSeed? = nil, liked: Bool = false, custom: Bool = false) {
     self.id = id
     self.name = name
     self.description = description
@@ -211,9 +213,13 @@ public struct MixSummary: Codable, Sendable, Hashable, Identifiable {
     self.generatedAt = generatedAt
     self.seed = seed
     self.liked = liked
+    self.custom = custom
   }
 
-  enum CodingKeys: String, CodingKey { case id, name, description, artworks, trackCount, durationMs, generatedAt, seed, liked }
+  enum CodingKeys: String, CodingKey { case id, name, description, artworks, trackCount, durationMs, generatedAt, seed, liked, custom }
+
+  /// The name its cover wears ("Indie Folk Mix" for "Mix 3 · Indie Folk").
+  public var coverName: String { CollectionCovers.mixName(name, custom: custom) }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -226,6 +232,7 @@ public struct MixSummary: Codable, Sendable, Hashable, Identifiable {
     generatedAt = try c.decodeIfPresent(String.self, forKey: .generatedAt)
     seed = try? c.decodeIfPresent(MixSeed.self, forKey: .seed)
     liked = try c.decodeIfPresent(Bool.self, forKey: .liked) ?? false
+    custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
   }
 }
 

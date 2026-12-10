@@ -1,14 +1,13 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
-import { describeMixSources, mixRefreshPhrase } from '@squirmy/client-core'
+import { describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
 import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
-import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
+import { LikedCover, MadeCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { cachePinEntry } from '@/components/music/library-save-entry'
-import { mixSlot } from '@/components/music/mix-menu'
 import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
 import { VirtualTrackList } from '@/components/music/TrackList'
 import { Button } from '@/components/ui/button'
@@ -19,10 +18,8 @@ import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
 import { SearchField } from '@/components/ui/search-field'
 import { Select } from '@/components/ui/select'
-import { useAppearance } from '@/lib/appearance'
-import { collectionBackdrop, gradientArtwork, likedGradientColors, MIX_GRADIENT, PLAYLIST_GRADIENT } from '@/lib/backdrop'
+import { collectionBackdrop, gradientArtwork, LIKED_GRADIENT } from '@/lib/backdrop'
 import { isPlayable } from '@/lib/catalog'
-import { findColorTheme, resolvePalette } from '@/lib/color-themes'
 import { formatRelative, formatTotalDuration, plural } from '@/lib/format'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { useLibrary } from '@/player/library-context'
@@ -83,8 +80,8 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
     <TrackCollection
       kind={playlist.collaborative ? 'Collaborative playlist' : playlist.isPublic ? 'Public playlist' : 'Playlist'}
       title={playlist.name}
-      art={<PlaylistCover artworks={playlist.artworks} />}
-      backdrop={collectionBackdrop(playlist.artworks, PLAYLIST_GRADIENT)}
+      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} />}
+      backdrop={collectionBackdrop(playlist.artworks)}
       byline={<><span className="text-muted-foreground">{playlist.ownerName}</span><DownloadedBadge target={target} /></>}
       description={playlist.description}
       tracks={tracks}
@@ -169,8 +166,8 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
     <TrackCollection
       kind="Mix"
       title={mix.name}
-      art={<MixCover artworks={mix.artworks} label={mixSlot(mix)} />}
-      backdrop={collectionBackdrop(mix.artworks, MIX_GRADIENT)}
+      art={<MixCover artworks={mix.artworks} name={mix.name} custom={mix.custom} />}
+      backdrop={collectionBackdrop(mix.artworks)}
       byline={byline ? <span className="text-muted-foreground">{byline}</span> : undefined}
       meta={mix.custom ? [custom?.refreshing ? 'Refreshing…' : updatedPhrase(mix.generatedAt), mixRefreshPhrase(mix.schedule)] : undefined}
       tracks={mix.tracks}
@@ -214,13 +211,14 @@ type HomeSongsViewProps = {
  * the row's name, as the row does, so the queue says what it plays from.
  */
 export function HomeSongsView({ section, menu }: HomeSongsViewProps) {
+  const artworks = useMemo(() => section.tracks.flatMap(track => track.album?.artwork ?? []), [section.tracks])
   return (
     <TrackCollection
       kind="Playlist"
       title={section.title}
-      // Like the phone's, its tile is the playlist gradient rather than its songs' covers.
-      art={<PlaylistCover artworks={[]} />}
-      backdrop={gradientArtwork(PLAYLIST_GRADIENT)}
+      // As the phone's: a cover made of its name (titled as the phone's) and its songs' covers.
+      art={<MadeCover name={headingTitle(section.title)} artworks={artworks} />}
+      backdrop={collectionBackdrop(artworks)}
       byline={<span className="text-muted-foreground">From Home</span>}
       tracks={section.tracks}
       durationMs={section.tracks.reduce((sum, track) => sum + track.durationMs, 0)}
@@ -243,15 +241,13 @@ type LikedViewProps = {
 }
 
 export function LikedView({ tracks, complete, onEndReached, moreFailure, onPlay }: LikedViewProps) {
-  // Its tile is the theme's action color, and so is its backdrop.
-  const { theme, resolved } = useAppearance()
-  const backdrop = useMemo(() => gradientArtwork(likedGradientColors(resolvePalette(findColorTheme(theme)[resolved]).action)), [theme, resolved])
   return (
     <TrackCollection
       kind="Playlist"
       title="Liked Songs"
       art={<LikedCover />}
-      backdrop={backdrop}
+      // Its cover's fixed purple, in every theme.
+      backdrop={gradientArtwork(LIKED_GRADIENT)}
       tracks={tracks}
       count={complete ? undefined : `${tracks.length.toLocaleString()}+ songs`}
       durationMs={complete ? tracks.reduce((sum, track) => sum + track.durationMs, 0) : null}

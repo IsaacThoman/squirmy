@@ -38,28 +38,26 @@ export type Collection = {
   /** A mix the user made (a custom mix), which its menu can refresh, edit and delete. */
   custom?: boolean;
   /**
-   * A list made from songs rather than drawn (Top Songs, a Home section): iOS makes it a cover
-   * of its name and art (`madeCover`), as it does every mix's.
+   * A list made from songs rather than drawn (Top Songs, a Home section): a cover of its name
+   * and art (`madeCover`), as every mix's is.
    */
   made?: boolean;
 };
 
 type Link = (page: Page, id: string) => Href;
 
-/** The built-in lists' covers: a gradient of three colours with the list's symbol on it. */
-export const specialCovers = {
-  liked: { colors: ['#C6B4FA', '#7862B4', '#30274A'], icon: 'heart.fill' },
-  recent: { colors: ['#49665F', '#324747', '#212F3B'], icon: 'clock.arrow.circlepath' },
-  playlist: { colors: ['#6C5A8E', '#47395F', '#272033'], icon: 'music.note.list' },
-  mix: { colors: ['#5E5A7A', '#3D3A56', '#252338'], icon: 'waveform' },
-} as const satisfies Record<NonNullable<Collection['special']>, { colors: readonly string[]; icon: string }>;
-
 /**
- * Liked Songs' cover on iPhone and iPad: its heart in white on one flat tone of the app's purple,
- * as Apple's Favorite Songs is one colour and its star. The other built-in lists have no
- * picture of their own there and show the system's placeholder, their symbol on gray.
+ * The built-in lists' symbols, and the colours an Android or TV page without a cover sits on
+ * (`collectionBackdrop`). Their covers are client-core's fixed ones (`SpecialCover`, `madeCover`).
  */
-export const likedCoverTone = '#7862B4';
+export const specialCovers = {
+  // Liked Songs' page around its cover's flat tone (client-core's `likedCoverTone`), the rest
+  // around the made cover's deep neutral (`blankTone`).
+  liked: { colors: ['#C6B4FA', '#7862B4', '#30274A'], icon: 'heart.fill' },
+  recent: { colors: ['#4A4850', '#2E2C33', '#1C1B20'], icon: 'clock.arrow.circlepath' },
+  playlist: { colors: ['#4A4850', '#2E2C33', '#1C1B20'], icon: 'music.note.list' },
+  mix: { colors: ['#4A4850', '#2E2C33', '#1C1B20'], icon: 'waveform' },
+} as const satisfies Record<NonNullable<Collection['special']>, { colors: readonly string[]; icon: string }>;
 
 export const likedId = 'liked';
 export const recentId = 'recent';
