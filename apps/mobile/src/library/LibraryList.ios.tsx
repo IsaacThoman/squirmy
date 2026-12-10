@@ -17,7 +17,6 @@ import { useNativeSongRows } from './nativeSongRows';
 import { readableTrailing } from './regularLayout';
 import { gutter, songListInset } from './shared';
 import { songSwipes } from './songListItems';
-import { TopBarSlots } from './topBar';
 
 export type { LibraryGroup, LibraryListHandle, LibraryListProps } from './LibraryList';
 
@@ -25,12 +24,9 @@ export type { LibraryGroup, LibraryListHandle, LibraryListProps } from './Librar
 const rowCover = 50;
 /** The list's sections, by what they hold. */
 const ids = { header: 'header', songsTitle: 'songs-title', songs: 'songs', footer: 'footer' } as const;
-/** Room above a section's title among the collections (Pinned, Made for You). */
+/** Room above a section's title among the collections (Your Mixes, Made for You). */
 const groupTop = 14;
 const songSection = `section:${ids.songs}`;
-
-/** The Library's group of pinned collections (`LibraryScreen`'s groups). */
-const pinnedGroup = 'pinned';
 
 /**
  * The Library's list on iOS: one native list (`modules/lists`, list mode). Its collections are a
@@ -40,7 +36,7 @@ const pinnedGroup = 'pinned';
  * drawn once in the list (`ListSlot`); the status bar's edge shows over it as it scrolls.
  */
 export function LibraryList({ handle, mode, items, groups: anyGroups, songs, showSongHeading, columns, tileSize, header, footer, onEndReached,
-  top, contentTop, bottomInset, onOpen, bar }: LibraryListProps) {
+  top, contentTop, bottomInset, onOpen }: LibraryListProps) {
   const listId = useListId('library');
   const theme = useListTheme();
   const source = useArtworkSources();
@@ -57,11 +53,9 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   const groups: readonly LibraryGroup[] = useMemo(() => anyGroups ?? [{ id: 'all', items }], [anyGroups, items]);
   // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
   const collections = useMemo(() => groups.map(group => {
-    // Under the Pinned heading a tile needs no pin of its own.
-    const plain = { pinnedSection: group.id === pinnedGroup };
     const section = mode === 'grid'
-      ? gridSection(`grid:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId }), plain)), { columns, size: tileSize, inset: gutter })
-      : rowsSection(`rows:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId }), plain)), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+      ? gridSection(`grid:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId }))), { columns, size: tileSize, inset: gutter })
+      : rowsSection(`rows:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId }))), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
     return { group, section };
   }), [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
   const songRows = rows.ids.get(ids.songs);
@@ -128,9 +122,9 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={[styles.body, { paddingTop: contentTop }]}>{header}</View></ListSlot>
       <ListSlot name="footer" style={styles.slot}><View style={styles.body}>{footer}</View></ListSlot>
-      {bar ? <TopBarSlots bar={bar} /> : <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentTop - top)} pointerEvents="none" style={styles.slot}>
+      <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentTop - top)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentTop - top} /></View>
-      </ListSlot>}
+      </ListSlot>
     </NativeList>
     {rows.menus}
   </View>;

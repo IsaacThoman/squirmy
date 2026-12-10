@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { artworkText, backdropBand, backdropColor, backdropDim, backdropPixel, backdropPixels, formatPillAlpha, gradientPixels, type BackdropAppearance } from './backdrop.js'
+import { artworkText, backdropBand, backdropColor, backdropDim, backdropPixel, backdropPixels, formatPillAlpha, gradientPixels, vibrantBackdropBand, type BackdropAppearance } from './backdrop.js'
 
 const channels = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16))
 const luminance = (hex: string) => {
@@ -26,11 +26,14 @@ const shown = (color: string, under: string) => {
 const samples: [number, number, number][] = []
 for (const r of [0, 64, 128, 200, 255]) for (const g of [0, 64, 128, 200, 255]) for (const b of [0, 64, 128, 200, 255]) samples.push([r, g, b])
 
+// Every way a backdrop is drawn: each appearance, dimmed and vibrant.
+const modes = (['dark', 'light'] as const).flatMap(appearance => [false, true].map(vibrant => [appearance, vibrant] as const))
+
 describe('backdropPixel', () => {
-  it.each<BackdropAppearance>(['dark', 'light'])('keeps %s text readable over every colour', appearance => {
+  it.each(modes)('keeps %s text readable over every colour (vibrant: %s)', (appearance, vibrant) => {
     const palette = artworkText[appearance]
     for (const sample of samples) {
-      const under = toHex(backdropPixel(...sample, appearance))
+      const under = toHex(backdropPixel(...sample, appearance, { vibrant }))
       expect(contrast(shown(palette.text, under), under), under).toBeGreaterThanOrEqual(7)
       expect(contrast(shown(palette.muted, under), under), under).toBeGreaterThanOrEqual(4.5)
       // Quieter text and a gray song's credit are large or secondary, as in the plain palettes: 3:1.
@@ -71,6 +74,26 @@ describe('backdropPixel', () => {
     expect(held).toBeLessThan(backdropBand.dark)
   })
 
+  it('holds vibrant dark colours under the band before the dimming', () => {
+    for (const sample of samples) {
+      const held = luminance(toHex(backdropPixel(...sample, 'dark', { vibrant: true })))
+      expect(held).toBeLessThanOrEqual(vibrantBackdropBand + 0.005)
+      // Never dimmer than the default draws the same colour.
+      expect(held).toBeGreaterThanOrEqual(luminance(toHex(backdropPixel(...sample, 'dark'))) - 0.0005)
+    }
+  })
+
+  it('leaves a vibrant dark colour under the band as saturated, undimmed', () => {
+    // The dark, muted red at twice the saturation, and nothing more.
+    expect(backdropPixel(60, 30, 30, 'dark', { vibrant: true })).toEqual([84, 24, 24])
+    const gray = backdropPixel(50, 50, 50, 'dark', { vibrant: true })
+    expect(gray).toEqual([50, 50, 50])
+  })
+
+  it('draws a light backdrop the same whether vibrant or not', () => {
+    for (const sample of samples) expect(backdropPixel(...sample, 'light', { vibrant: true })).toEqual(backdropPixel(...sample, 'light'))
+  })
+
   it('keeps the hue while darkening a bright colour', () => {
     const [r, g, b] = backdropPixel(240, 200, 80, 'dark')
     expect(r).toBeGreaterThan(g)
@@ -92,6 +115,12 @@ describe('backdropPixels', () => {
     expect([...rgba.slice(4, 7)]).toEqual(backdropPixel(10, 200, 40, 'dark'))
     expect([rgba[3], rgba[7]]).toEqual([255, 255])
   })
+
+  it('passes vibrant on to each pixel', () => {
+    const rgba = new Uint8Array([10, 200, 40, 255])
+    backdropPixels(rgba, 'dark', { vibrant: true })
+    expect([...rgba.slice(0, 3)]).toEqual(backdropPixel(10, 200, 40, 'dark', { vibrant: true }))
+  })
 })
 
 describe('backdropColor', () => {
@@ -99,6 +128,13 @@ describe('backdropColor', () => {
     expect(backdropColor('#FFFFFF', 'dark')).toMatch(/^#([0-9a-f]{2})\1\1$/)
     expect(contrast('#FFFFFF', backdropColor('#F2E3A0', 'dark'))).toBeGreaterThanOrEqual(7)
     expect(contrast('#000000', backdropColor('#101828', 'light'))).toBeGreaterThanOrEqual(7)
+  })
+
+  it('draws a vibrant dark colour brighter than the default', () => {
+    const dimmed = backdropColor('#7A3B8F', 'dark')
+    const vibrant = backdropColor('#7A3B8F', 'dark', { vibrant: true })
+    expect(luminance(vibrant)).toBeGreaterThan(luminance(dimmed))
+    expect(contrast('#FFFFFF', vibrant)).toBeGreaterThanOrEqual(7)
   })
 })
 

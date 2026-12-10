@@ -61,9 +61,10 @@ export class NativeEngine implements PlayerEngine {
     this.subscriptions = [
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
-      this.native.addListener('status', ({ entryId, state, positionMs, airPlay }) => {
+      this.native.addListener('status', status => {
+        const { entryId, state, positionMs, airPlay } = status;
         this.airPlay = airPlay;
-        if (entryId === this.read().entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
+        if (entryId === this.read(status).entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
       this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
@@ -174,10 +175,13 @@ export class NativeEngine implements PlayerEngine {
    * background hold, none of which can do anything about it. They get what the engine last said
    * instead, and the next read asks again.
    */
-  private read(): NativeStatus {
+  private read(fallback?: NativeStatus): NativeStatus {
     try {
       this.last = this.native.getStatus();
     } catch (error) {
+      if (fallback && fallback.entryId === this.last.entryId && (fallback.state !== 'loading' || this.last.state === 'loading')) {
+        this.last = fallback;
+      }
       this.options.log?.(`getStatus failed, using the last status: ${error instanceof Error ? error.message : String(error)}`);
     }
     return this.last;

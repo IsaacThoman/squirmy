@@ -1,4 +1,4 @@
-import { homeSectionTitled } from '@squirmy/client-core';
+import { headingTitle, homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection } from '@squirmy/contracts';
 import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -16,7 +16,6 @@ import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
 import { useContentWidth } from './contentWidth';
-import { headingTitle } from './headingTitle';
 import { homeRailHeading, recentlyAddedSection, serverPageTitle } from './homeHeading';
 import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
@@ -26,7 +25,6 @@ import { readableTrailing, twoColumnWidth } from './regularLayout';
 import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
-import { TopBarSlots } from './topBar';
 
 export type { HomeListProps } from './homeRails';
 
@@ -58,7 +56,7 @@ function railSize(width: number, fontScale: number): number {
  * scrolls sideways, or its first songs as song rows. Nothing in it is a React view but the page's
  * title and buttons (`header`, a `ListSlot`), so neither scrolling Home nor a rail runs React.
  */
-export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset, bar }: HomeListProps) {
+export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
   const listId = useListId('home');
   const theme = useListTheme();
   const source = useArtworkSources();
@@ -106,14 +104,13 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
       // The server's titles are sentence case; iOS labels its headers in title case, on one line:
-      // "Because You Listened To" with the artist under it (`homeRailHeading`), and the server's new
-      // music as the page it opens is named (`serverPageTitle`).
-      const heading = homeRailHeading(section);
-      const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(heading.title);
+      // "Similar to <artist>" in the one font, the artist as written (`homeRailHeading`), and the
+      // server's new music as the page it opens is named (`serverPageTitle`).
+      const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(homeRailHeading(section).title);
       // A list of songs' title ends where its rows do, so See All stays over them in a wide window.
       const titleEnd = section.kind === 'tracks' ? readableTrailing(width, songListInset, songListInset) + gutter - songListInset : gutter;
       parts.push(titleSection(`title:${section.id}`, {
-        title, top: sectionTop, ...heading.subtitle ? { detail: heading.subtitle } : {},
+        title, top: sectionTop,
         ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
       }, gutter, titleEnd));
       const songs = rows.ids.get(section.id);
@@ -175,9 +172,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     <NativeList style={styles.page} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={{ paddingTop: top + contentGap }}>{header}</View></ListSlot>
-      {bar ? <TopBarSlots bar={bar} /> : <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
+      <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentGap} /></View>
-      </ListSlot>}
+      </ListSlot>
     </NativeList>
     {rows.menus}
   </View>;

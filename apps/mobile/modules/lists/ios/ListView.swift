@@ -270,21 +270,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   }
 
   /**
-   * The list is on screen: false while its page is faded out or Now Playing is collapsed, where
-   * the list stays in the window, unseen. The song playing hosts its glass only once it is shown.
+   * The song playing's row shows, or is left to the player's own artwork and compact header while
+   * they are on their way in or out (`NowPlayingCell.handedOver`).
    */
-  var onScreen = true {
+  var nowPlayingRowShown = true {
     didSet {
-      guard onScreen != oldValue else { return }
-      for case let cell as NowPlayingCell in collectionView.visibleCells { cell.listOnScreen = onScreen }
-    }
-  }
-
-  /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
-  var nowPlayingArtworkShown = true {
-    didSet {
-      guard nowPlayingArtworkShown != oldValue else { return }
-      for case let cell as NowPlayingCell in collectionView.visibleCells { cell.artworkHidden = !nowPlayingArtworkShown }
+      guard nowPlayingRowShown != oldValue else { return }
+      for case let cell as NowPlayingCell in collectionView.visibleCells { cell.handedOver = nowPlayingRowShown }
     }
   }
 
@@ -382,8 +374,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       guard let self else { return }
       cell.delegate = self
       cell.configure(id: id, content: self.store?.items[id], colors: self.colors, category: self.category)
-      cell.artworkHidden = !self.nowPlayingArtworkShown
-      cell.listOnScreen = self.onScreen
+      cell.handedOver = self.nowPlayingRowShown
     }
     let songRow = UICollectionView.CellRegistration<SongRowCell, String> { [weak self] cell, _, id in
       guard let self else { return }
@@ -1264,16 +1255,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       song.setCovered(covered)
     } else if let now = cell as? NowPlayingCell {
       if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
-      now.artworkHidden = !nowPlayingArtworkShown
-      now.listOnScreen = onScreen
-      now.waitForGlass()
+      now.handedOver = nowPlayingRowShown
     }
   }
 
   func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
     // UIKit can keep the old song's cell in the window until it needs it again.
     (cell as? SongRowCell)?.setCovered(true)
-    (cell as? NowPlayingCell)?.stopWaitingForGlass()
   }
 
   func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,

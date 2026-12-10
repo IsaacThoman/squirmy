@@ -3,7 +3,7 @@ import { metadataHeight, rhythm, titleLines, sideBySideArtworkSize, tabletArtwor
 
 describe('metadataHeight', () => {
   it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
-    expect(metadataHeight(1)).toBe(71);
+    expect(metadataHeight(1)).toBe(76);
     expect(titleLines(1)).toBe(1);
     expect(titleLines(1.118)).toBe(1);
   });
@@ -11,7 +11,7 @@ describe('metadataHeight', () => {
   it('wraps the title from xxLarge on, rather than truncate it', () => {
     expect(titleLines(1.235)).toBe(2);
     expect(titleLines(1.353)).toBe(2);
-    expect(metadataHeight(1.235)).toBe(Math.ceil(2 * 25 * 1.235 + 2 + 2 * 22 * 1.235));
+    expect(metadataHeight(1.235)).toBe(Math.ceil(2 * 25 * 1.235 + 1 + 2 * 25 * 1.235));
   });
 
   it('stops growing at the display cap through the standard sizes', () => {
@@ -20,7 +20,7 @@ describe('metadataHeight', () => {
 
   it('keeps growing at the accessibility sizes, three lines of title, so the artwork shrinks for them', () => {
     expect(titleLines(1.786)).toBe(3);
-    expect(metadataHeight(1.786)).toBe(Math.ceil(3 * 25 * 1.786 + 2 + 2 * 22 * 1.786));
+    expect(metadataHeight(1.786)).toBe(Math.ceil(3 * 25 * 1.786 + 1 + 2 * 25 * 1.786));
     expect(metadataHeight(3.1)).toBe(metadataHeight(2));
     expect(metadataHeight(3.1)).toBeGreaterThan(2 * metadataHeight(1.353) - 20);
   });

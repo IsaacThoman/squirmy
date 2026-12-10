@@ -102,7 +102,7 @@ enum ListMetrics {
     return max(rowFloor(category), max(44, rowCover, text) + 8)
   }
 
-  // MARK: The song playing (Now Playing's compact lines, laid out by React Native before)
+  // MARK: The song playing (as Now Playing's compact header sets it, so the hand-over between them changes nothing: Headline over Subheadline)
 
   static let nowArtwork: CGFloat = 54
   static let nowTop: CGFloat = 7
@@ -110,11 +110,11 @@ enum ListMetrics {
   static let nowInset: CGFloat = 24
 
   static func nowTitleFont(_ category: UIContentSizeCategory) -> UIFont {
-    pointFont(18, category, maxScale: 1.3, weight: .bold)
+    pointFont(17, category, maxScale: 1.3, weight: .semibold)
   }
 
   static func nowDetailFont(_ category: UIContentSizeCategory, status: Bool) -> UIFont {
-    pointFont(14, category, maxScale: 1.6, weight: status ? .semibold : .regular)
+    pointFont(15, category, maxScale: 1.6, weight: status ? .semibold : .regular)
   }
 
   static func nowHeight(_ content: ItemContent, category: UIContentSizeCategory) -> CGFloat {

@@ -1,9 +1,6 @@
-import { artworkText, backdropBand, backdropColor } from '@squirmy/client-core'
+import { artworkText, backdropBand, backdropColor, blankTone, likedCoverTone } from '@squirmy/client-core'
 import { describe, expect, it } from 'vitest'
-import { likedGradient } from '@/components/music/CollectionArt'
-import {
-  artworkVariables, backdropFlat, collectionBackdrop, gradientArtwork, likedGradientColors, MIX_GRADIENT, PLAYLIST_GRADIENT,
-} from './backdrop'
+import { artworkVariables, backdropFlat, BLANK_GRADIENT, collectionBackdrop, gradientArtwork, LIKED_GRADIENT } from './backdrop'
 import { contrastRatio, flattenHex } from './color'
 import { COLOR_THEMES, NON_TEXT_CONTRAST, paletteVariables, resolvePalette, THEME_APPEARANCES, type ThemeAppearance } from './color-themes'
 
@@ -30,8 +27,8 @@ for (let hue = 0; hue < 360; hue += 15) {
 }
 
 /**
- * Every color a backdrop can show in `appearance`: any cover's, the tiles of lists with no cover
- * (Liked Songs' in every theme), and Now Playing's turning layers, where one copy is drawn at 0.7
+ * Every color a backdrop can show in `appearance`: any cover's, those of lists with no cover
+ * (Liked Songs' and an empty list's), and Now Playing's turning layers, where one copy is drawn at 0.7
  * over another (`.backdrop-turn-back`), so any two of its colors blend.
  */
 function backdrops(appearance: ThemeAppearance): string[] {
@@ -41,10 +38,9 @@ function backdrops(appearance: ThemeAppearance): string[] {
   return [...held, ...turned]
 }
 
-/** A backdrop's own colors: any cover's, and the tiles of lists with no cover (Liked Songs' in every theme). */
+/** A backdrop's own colors: any cover's, and those of lists with no cover (Liked Songs' and an empty list's). */
 function heldColors(appearance: ThemeAppearance): string[] {
-  const liked = COLOR_THEMES.flatMap(theme => likedGradientColors(resolvePalette(theme[appearance]).action))
-  return [...covers, ...liked, ...PLAYLIST_GRADIENT, ...MIX_GRADIENT].map(cover => backdropColor(cover, appearance))
+  return [...covers, ...LIKED_GRADIENT, ...BLANK_GRADIENT].map(cover => backdropColor(cover, appearance))
 }
 
 describe('a page on a cover\'s colors', () => {
@@ -128,22 +124,17 @@ describe('artworkVariables', () => {
 describe('what a collection sits on', () => {
   const cover = { id: 'cover', color: '#aa3300', thumbhash: 'AAAA' }
 
-  it('is its first cover, else its tile\'s gradient, made once', () => {
-    expect(collectionBackdrop([cover], PLAYLIST_GRADIENT)).toBe(cover)
-    const gradient = collectionBackdrop([], PLAYLIST_GRADIENT)
+  it('is its first cover, else the neutral of a made cover without covers, made once', () => {
+    expect(collectionBackdrop([cover])).toBe(cover)
+    const gradient = collectionBackdrop([])
     expect(gradient.thumbhash).toBeTruthy()
-    expect(gradient.color).toBe(PLAYLIST_GRADIENT[1])
-    expect(gradientArtwork(PLAYLIST_GRADIENT)).toBe(gradient)
-    expect(gradientArtwork(MIX_GRADIENT)).not.toBe(gradient)
+    expect(gradient.color).toBe(blankTone)
+    expect(gradientArtwork(BLANK_GRADIENT)).toBe(gradient)
+    expect(gradientArtwork(LIKED_GRADIENT)).not.toBe(gradient)
   })
 
-  it('draws Liked Songs\' from the colors of its tile', () => {
-    expect(likedGradient).toContain('var(--theme-primary)_72%,white')
-    expect(likedGradient).toContain('var(--theme-primary)_68%,black')
-    expect(likedGradient).toContain('var(--theme-primary)_38%,black')
-    const [top, middle, bottom] = likedGradientColors('#b5368f')
-    expect(luminance(top!)).toBeGreaterThan(luminance('#b5368f'))
-    expect(luminance(bottom!)).toBeLessThan(luminance(middle!))
+  it('draws Liked Songs\' around its cover\'s fixed purple, the same in every theme', () => {
+    expect(gradientArtwork(LIKED_GRADIENT).color).toBe(likedCoverTone)
   })
 
   it('has a flat color for a cover with none', () => {

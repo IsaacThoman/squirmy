@@ -37,7 +37,7 @@ struct PlaylistsView: View {
       }
       ForEach(playlists.items) { playlist in
         NavigationLink(value: Route.playlist(playlist.id)) {
-          CollectionRow(title: playlist.name, subtitle: playlist.detail(app), download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks))
+          CollectionRow(title: playlist.name, subtitle: playlist.detail(app), download: app.downloadState(.playlist, playlist.id), art: .playlist(playlist.name, playlist.artworks))
         }
         .actionMenu(.playlist(playlist))
         .onAppear { playlists.appeared(playlist, app) }

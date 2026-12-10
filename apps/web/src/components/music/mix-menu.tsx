@@ -1,13 +1,7 @@
-import type { MixSummary, PlaylistSummary } from '@squirmy/contracts'
+import type { PlaylistSummary } from '@squirmy/contracts'
 import { History, ListEnd, ListMusic, ListPlus, ListStart, Pencil, Play, Plus, RefreshCw, Save, Shuffle, SlidersHorizontal, Trash2 } from 'lucide-react'
 import type { MenuEntry } from '@/components/ui/menu'
 import { librarySaveEntry } from './library-save-entry'
-
-/**
- * Daily mix covers show their slot ("Mix 1"); seeded mixes say "Mix". A custom mix's cover says
- * nothing: its name is beside it wherever the cover shows, and it is not one of a numbered set.
- */
-export const mixSlot = (mix: Pick<MixSummary, 'name' | 'seed'> & { custom?: boolean }) => mix.custom ? undefined : mix.seed ? 'Mix' : mix.name.split(' · ')[0] ?? mix.name
 
 /** What only a custom mix's menu offers: it is the user's own, changed and removed rather than saved. */
 export type CustomMixMenu = {

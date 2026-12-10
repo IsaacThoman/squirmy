@@ -243,16 +243,14 @@ export type NativeListProps = ViewProps & {
   /** `clip`: rows are cut off under a pinned heading. `soft`: they scroll on under it, under the system's soft edge. */
   headerMode: 'clip' | 'soft';
   homeRequest: number;
-  /** The song playing's artwork shows; hidden while the player's own flies to or from it. */
-  nowPlayingArtworkShown?: boolean;
+  /** The song playing's row shows; hidden while the player's own artwork and compact header are on their way to or from it. */
+  nowPlayingRowShown?: boolean;
   /** `pinned` (the queue's headings that pin) or `list`: the system's list, with its separators, swipe actions and reorder handles. */
   layoutMode?: 'pinned' | 'list';
   /** Rows of sections that `reorder` show their handles (list mode). */
   editing?: boolean;
   /** Now Playing covers the list: the playing bars hold still. */
   covered?: boolean;
-  /** The list is on screen (default true): false while its page is faded out or Now Playing is collapsed, where it stays mounted, unseen. */
-  onScreen?: boolean;
   /** False for a short list inside a page that scrolls. */
   scrollEnabled?: boolean;
   /** As tall as its rows: the list sets its own height (a short list inside a page that scrolls). */

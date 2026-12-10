@@ -1,10 +1,10 @@
+import { likedCoverTone, madeCoverLayout, mixTitle } from '@squirmy/client-core';
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { BrowseContent, CoverArt, ListCover, ListItem, ListMark, ListSection, TileSpec } from '../../modules/lists';
-import { likedCoverTone, specialCovers, type Collection } from '../library/collections';
+import { specialCovers, type Collection } from '../library/collections';
 import { collectionLabel } from '../library/collectionLabel';
-import { madeCover, madeCoverLayout } from '../library/madeArt';
-import { mixTitle } from '../library/mixTitle';
+import { madeCover } from '../library/madeArt';
 import { mosaicCovers } from '../library/mosaic';
 
 /** A cover's source for a view of `size` points (`useArtworkSources`). */
@@ -86,14 +86,13 @@ export function tileSubtitle(item: Collection, viewerId?: string | null): string
 }
 
 /**
- * A tile where its place already says what it says twice: no "Artist" under an artist's circle
- * (the circle says it) and no pin before its subtitle under a Pinned heading. A pinned artist
- * elsewhere keeps "Artist" after its pin, which never stands on a line alone. Search's rows keep
- * the kind, where kinds mix in one run of rows.
+ * A tile without what it would say twice: no "Artist" under an artist's circle (the circle says
+ * it). A pinned artist keeps "Artist" after its pin, which never stands on a line alone. Search's
+ * rows keep the kind, where kinds mix in one run of rows.
  */
-export function plainTile(tile: TileSpec, { pinnedSection = false }: { pinnedSection?: boolean } = {}): TileSpec {
+export function plainTile(tile: TileSpec): TileSpec {
   const { pinned, ...rest } = tile;
-  const pin = Boolean(pinned) && !pinnedSection;
+  const pin = Boolean(pinned);
   // An empty subtitle keeps its line in a grid, so the tiles of a row keep one baseline; a row
   // without one centres its title (`BrowseMetrics.rowSubtitle`).
   const subtitle = tile.cover.round && tile.subtitle === artistCaption && !pin ? '' : tile.subtitle;

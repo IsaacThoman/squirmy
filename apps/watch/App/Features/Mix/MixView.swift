@@ -46,7 +46,7 @@ struct MixView: View {
             canPlay: hasPlayable, download: (.mix, summary.id),
             play: { app.play(tracks, context: context) }, menu: .mix(summary)
           ) {
-            MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0, symbol: "sparkles")
+            MadeCover(name: summary.coverName, artworks: summary.artworks, points: 140, cornerRadius: 0)
           }
         } content: {
           SongsPage(

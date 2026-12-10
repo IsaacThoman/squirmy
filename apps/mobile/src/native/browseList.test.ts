@@ -1,7 +1,7 @@
 import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
-import { madeCoverLayout } from '../library/madeArt';
+import { madeCoverLayout } from '@squirmy/client-core';
 import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, plainTile, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);
@@ -68,21 +68,12 @@ describe('plainTile', () => {
     expect(plainTile({ ...tile(album), subtitle: 'Artist' }).subtitle).toBe('Artist');
   });
 
-  it('keeps a pinned artist\'s "Artist" after its pin outside the Pinned section, so the pin never stands alone', () => {
+  it('keeps a pinned artist\'s "Artist" after its pin, so the pin never stands alone', () => {
     const plain = plainTile(tile({ ...artist, pinned: true }));
     expect(plain).toMatchObject({ subtitle: 'Artist', pinned: true });
   });
 
-  it('leaves the pin out under the Pinned heading, and with it a pinned artist\'s "Artist"', () => {
-    const plain = plainTile(tile({ ...artist, pinned: true }), { pinnedSection: true });
-    expect(plain.subtitle).toBe('');
-    expect(plain).not.toHaveProperty('pinned');
-    const pinnedAlbum = plainTile(tile({ ...album, pinned: true }), { pinnedSection: true });
-    expect(pinnedAlbum).toMatchObject({ subtitle: 'Midnight Engines' });
-    expect(pinnedAlbum).not.toHaveProperty('pinned');
-  });
-
-  it('keeps a pin outside the Pinned section', () => {
+  it('keeps a pinned tile\'s pin and subtitle', () => {
     expect(plainTile(tile({ ...album, pinned: true }))).toMatchObject({ subtitle: 'Midnight Engines', pinned: true });
   });
 });

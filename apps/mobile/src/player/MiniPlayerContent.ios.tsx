@@ -1,9 +1,17 @@
 import { Host, HStack, RNHostView } from '@expo/ui/swift-ui';
 import { frame, padding } from '@expo/ui/swift-ui/modifiers';
-import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { SymbolView } from 'expo-symbols';
+import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
+import NowPlaying from '../../modules/now-playing';
 import { IconButton } from '../native/Controls';
-import { useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions } from '../playback';
+import { useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput } from '../playback';
+import { heartColor } from '../library/heart';
+import { selectionFeedback } from './design';
+import { playbackDestination } from './destination';
+import { useAudioRoute } from './useAudioRoute';
+import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover } from '../ui';
 import { miniCoverSize, usePlayerTransition } from './transition';
@@ -14,10 +22,9 @@ import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 import { radii, useColors } from '../theme';
 
 /**
- * Apple Music's mini-player: the cover, the title over the artist, play or pause and next. The
- * device and the heart are Now Playing's: the accessory holds only what stays the same on every
- * screen (HIG, tab bars). Inline with the minimized tab bar it keeps the cover, the title and
- * play or pause.
+ * The mini-player: the cover, the title over the artist, then where the music plays, the heart
+ * and play or pause. No next button: a swipe skips. Inline with the minimized tab bar it keeps
+ * the cover, the title and play or pause.
  *
  * The bubble has a fixed height (the system's tab bar accessory). Two lines fit it up to xLarge
  * (font scale 1.118); from xxLarge on (1.235) they would not, so the bubble shows the title
@@ -32,8 +39,13 @@ const oneLineLimit = 1.786;
 /** The gap SwiftUI's stacks left between the cover and the titles, and after the titles. */
 const coverGap = 9;
 const titlesEnd = 4;
+/** The trailing buttons' symbols and widths: the destination and the heart a step smaller than play or pause. */
+const sideSymbol = 19;
+const sideWidth = 40;
+/** The destination's symbol is fitted to this square, which matches the SwiftUI heart's size beside it. */
+const destinationSymbol = 21;
 
-export function MiniPlayerContent({ compact = false, native = false, containerRef, onOpen, preview = false, swipe }: MiniPlayerContentProps) {
+export function MiniPlayerContent({ compact = false, native = false, containerRef, onOpen, onDevices, preview = false, swipe }: MiniPlayerContentProps) {
   const colors = useColors();
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
   const current = useCurrentEntryId();
@@ -81,17 +93,65 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
                 subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
             </Pressable>
           </RNHostView>
+          {!compact && <Destination onDevices={preview ? undefined : onDevices} preview={preview} />}
+          {!compact && current && <Heart preview={preview} />}
           <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
             busy={loading !== 'none'} size={compact ? 19 : 21} width={compact ? 40 : 44} onPress={preview ? undefined : actions.playPause} />
-          {!compact && <IconButton symbol="forward.fill" label="Next track" size={21} onPress={preview ? undefined : actions.next} />}
         </HStack>
       </Host>
     </Animated.View>
   </View>;
 }
 
+/**
+ * Where the music plays, as Now Playing's route button shows it. A tap goes straight to the
+ * system's AirPlay and Bluetooth picker; touch and hold opens the Playback Device sheet, which
+ * VoiceOver offers as an action. React Native rather than SwiftUI for the hold and the action.
+ */
+function Destination({ onDevices, preview }: { onDevices?: () => void; preview: boolean }) {
+  const colors = useColors();
+  const destination = playbackDestination(usePlaybackOutput(), useAudioRoute());
+  const routePicker = () => {
+    if (!NowPlaying) return onDevices?.();
+    selectionFeedback();
+    void NowPlaying.showRoutePicker();
+  };
+  const devices = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    onDevices?.();
+  };
+  const onAccessibilityAction = ({ nativeEvent }: AccessibilityActionEvent) => {
+    if (nativeEvent.actionName === 'activate') routePicker();
+    else if (nativeEvent.actionName === 'devices') onDevices?.();
+  };
+  return <RNHostView matchContents>
+    <Pressable accessibilityRole="button" accessibilityLabel={destination.label}
+      accessibilityHint={NowPlaying ? 'Opens AirPlay and Bluetooth. Touch and hold for playback devices.' : undefined}
+      accessibilityActions={[{ name: 'activate' }, { name: 'devices', label: 'Playback devices' }]}
+      onAccessibilityAction={onAccessibilityAction} disabled={preview}
+      onPress={routePicker} onLongPress={devices}
+      style={({ pressed }) => [styles.destination, pressed && styles.pressed]}>
+      <SymbolView name={destination.icon as never} size={destinationSymbol} weight="regular" resizeMode="scaleAspectFit"
+        tintColor={destination.away ? colors.accent : colors.text} style={styles.symbol} />
+    </Pressable>
+  </RNHostView>;
+}
+
+/** The playing song's heart: filled in the liked purple once saved, as on every song row and Now Playing. */
+function Heart({ preview }: { preview: boolean }) {
+  const colors = useColors();
+  const track = useCurrentTrack();
+  const { heart, toggle } = useCurrentTrackHeart();
+  return <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected} size={sideSymbol} width={sideWidth}
+    color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
+    onPress={preview || !track ? undefined : toggle} />;
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  destination: { width: sideWidth, height: 44, alignItems: 'center', justifyContent: 'center' },
+  pressed: { opacity: 0.35 },
+  symbol: { width: destinationSymbol, height: destinationSymbol },
   opener: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: coverGap, paddingRight: titlesEnd },
   // SwiftUI's subheadline and caption, which grow with the system text size as these do.
   title: { fontSize: 15, lineHeight: 20, fontWeight: '600' },

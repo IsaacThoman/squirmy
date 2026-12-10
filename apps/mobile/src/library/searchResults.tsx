@@ -1,4 +1,4 @@
-import type { SearchFilter, SearchItem } from '@squirmy/client-core';
+import type { SearchItem } from '@squirmy/client-core';
 import type { Href } from 'expo-router';
 import type { ReactElement } from 'react';
 import type { SharedValue } from 'react-native-reanimated';
@@ -39,10 +39,8 @@ export type SearchListProps = {
   onOpen: (href: Href) => void;
   /** Android: where the list is scrolled, for the header over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
-  /** iOS: everything found, shown as a Top Result and a section of each kind (`resultGroups`). */
-  grouped?: boolean;
-  /** iOS: a kind's See All, which searches only that kind. */
-  onSeeAll?: (filter: SearchFilter) => void;
+  /** iOS: the results mix kinds (a search of everything), so each row says its kind ("Song ·"). */
+  mixedKinds?: boolean;
 };
 
 /** The soft edge where Search results meet the field pinned above them. */

@@ -72,8 +72,6 @@ export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes =
     menuLabel: `More options for ${track.title}`,
     ...!noSwipes && playable && !current ? { leading: [songSwipes.next.id] } : {},
     ...!noSwipes ? { trailing: trailingSwipes(Boolean(row.playlist), playable, current !== null) } : {},
-    // The song playing has no separator under it, as in Apple Music.
-    ...current ? { separator: false } : {},
   };
   return { kind: 'song', song };
 }

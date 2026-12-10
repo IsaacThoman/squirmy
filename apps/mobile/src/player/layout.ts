@@ -25,14 +25,14 @@ export function titleScaleCap(fontScale: number): number {
 
 /**
  * The height of Now Playing's title and artist at the system text size: the title's lines in
- * Title 3 (25 pt each) and two of the 17 pt artist line (22 pt each), which a playback status
+ * Title 3 (25 pt each) and two of the artist line, the same size (25 pt each), which a playback status
  * ("Skipped …" and why) takes, all growing up to their cap (`titleScaleCap`). The artwork is
  * sized to leave this free whatever lines they take, so it stays put from one song to the next,
  * and gets smaller at the accessibility sizes, where the words need the room.
  */
 export function metadataHeight(fontScale: number) {
   const scale = Math.min(fontScale, titleScaleCap(fontScale));
-  return Math.ceil(titleLines(fontScale) * 25 * scale + 2 + 2 * 22 * scale);
+  return Math.ceil(titleLines(fontScale) * 25 * scale + 1 + 2 * 25 * scale);
 }
 
 /** The screen heights Now Playing's spacing is drawn for: an iPhone SE's, and a 6.1-inch iPhone's (as Apple Music's). */

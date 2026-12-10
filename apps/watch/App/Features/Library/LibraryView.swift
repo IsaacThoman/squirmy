@@ -212,8 +212,8 @@ extension LibraryItem {
     switch self {
     case .album(let album, _, _): .cover(album.artwork)
     case .artist(let artist, _, _): .portrait(artist.image)
-    case .playlist(let playlist, _, _): .mosaic(playlist.artworks)
-    case .mix(let mix, _, _): .mosaic(mix.artworks, symbol: "sparkles")
+    case .playlist(let playlist, _, _): .playlist(playlist.name, playlist.artworks)
+    case .mix(let mix, _, _): .made(mix.coverName, mix.artworks)
     case .liked: .liked
     }
   }
