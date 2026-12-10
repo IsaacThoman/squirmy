@@ -36,14 +36,14 @@ import { useVolumeSlider } from './player/volume';
 import { SleepTimerBadge } from './player/SleepTimerBadge';
 import { Icon } from './ui';
 import { StreamFormat } from './player/StreamFormat.ios';
-import { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
+import NowPlayingModule, { DarkStage, ScrubberTimes, SliderBar, SystemVolumeSlider } from '../modules/now-playing';
 import LyricsPage, { type LyricsHandle, type LyricsProps } from './player/LyricsPage';
 import { planLyricsPrepare, type HeldLyrics } from './player/lyrics';
 import { useTrackLyrics } from './player/useTrackLyrics';
 import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, LyricsAlternatesButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
-import { selectionFeedback } from './player/design';
+import { holdFeedback, selectionFeedback } from './player/design';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
   metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide,
@@ -72,16 +72,13 @@ const handover = 50;
 const sheetRoutes = ['/devices', '/track-actions', '/track-info', '/add-to-playlist'];
 const modeMotion = { duration: 360, easing: Easing.inOut(Easing.cubic) };
 const panelMotion = { duration: 210 };
-// Instant under Reduce Motion, as Reanimated's timings are by default.
-const chromeMotion = { duration: 300, easing: Easing.out(Easing.cubic) };
 /**
- * The lyrics' bottom edge and the transport move in turn, so the lines are never drawn over the
- * controls: hiding, the transport fades first and the lines then reach down into its room;
- * showing, the lines give the room back first and the transport fades in after them.
+ * Lyrics' controls only fade, in place, as they did before the redesign. The lines never show under
+ * them: hiding, the lines reach down into the controls' room once they have faded out; showing,
+ * the lines give the room back at once and the controls fade in over nothing.
  */
-const transportFade = { duration: 180, easing: Easing.out(Easing.cubic) };
+const transportFade = { duration: 250, easing: Easing.inOut(Easing.quad) };
 const lyricsReach = { duration: 260, easing: Easing.out(Easing.cubic) };
-const lyricsRetreat = { duration: 180, easing: Easing.out(Easing.cubic) };
 /** Paused, the artwork draws back to this share of its size, as Apple Music's does; playing, it springs back out. */
 const pausedArtwork = 0.8;
 const artworkSpring = { damping: 16, stiffness: 170, mass: 1 };
@@ -454,20 +451,16 @@ function NowPlaying() {
     opacity: onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 0 : 1,
     transform: [{ translateY: queueShift(queueShown.value, nowPlayingShift.value) }],
   }));
-  // The queue draws the song playing's artwork itself once the player's has landed there.
+  // The queue draws the song playing (its artwork and lines) itself once the player's have landed there,
+  // never alongside them: the compact header gives way in the same frame (`compactNowPlayingStyle`).
   const queueArtworkShown = useDerivedValue((): number => onQueue(detail.value, queueShown.value, motion.bubble.value ? progress(motion).follow : 1) ? 1 : 0);
   const controlsHidden = !docked && page === 'lyrics' && lyricsHideControls;
   // The lines' bottom edge is the transport's top while any of it shows (`transportFade`).
   const lyricsStyle = useAnimatedStyle(() => ({
     opacity: withTiming(page === 'lyrics' ? 1 : 0, panelMotion),
-    bottom: controlsHidden
-      ? withDelay(transportFade.duration, withTiming(-(transportHeight + bottom), lyricsReach))
-      : withTiming(0, lyricsRetreat),
+    bottom: controlsHidden ? withDelay(transportFade.duration, withTiming(-(transportHeight + bottom), lyricsReach)) : 0,
   }));
-  const transportStyle = useAnimatedStyle(() => ({
-    opacity: controlsHidden ? withTiming(0, transportFade) : withDelay(lyricsRetreat.duration, withTiming(1, chromeMotion)),
-    transform: [{ translateY: controlsHidden ? withTiming(18, chromeMotion) : withDelay(lyricsRetreat.duration, withTiming(0, chromeMotion)) }],
-  }));
+  const transportStyle = useAnimatedStyle(() => ({ opacity: withTiming(controlsHidden ? 0 : 1, transportFade) }));
   // Side by side: where the title's top goes, the title and the transport centred as one block on the stage.
   const sideControlsTop = () => {
     'worklet';
@@ -532,13 +525,10 @@ function NowPlaying() {
         label={heart.label}
         selected={heart.selected}
         onPress={toggleLiked}
-        // Small glass circles over the backdrop, as Apple Music's, in the compact header too (the
-        // queue's song playing, which its list draws, has the same circles).
-        glass
         // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
         color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
       />}
-      {track && <TrackMenuButton track={track} glass onPress={() => openTrackMenu(track.id, track.album?.id)} />}
+      {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
   );
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
@@ -998,8 +988,13 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
             onPress={() => onToggle('lyrics')} />
         </View>
         <View style={styles.output}>
+          {/* A tap goes straight to the system's AirPlay and Bluetooth picker, a hold to the Playback Device sheet. */}
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
-            onPress={() => { selectionFeedback(); onDevices(); }} />
+            onPress={() => {
+              selectionFeedback();
+              if (NowPlayingModule) void NowPlayingModule.showRoutePicker(); else onDevices();
+            }}
+            onLongPress={() => { holdFeedback(); onDevices(); }} />
         </View>
         <View style={styles.footerSide}>
           <PlayerButton icon="list.bullet"
@@ -1044,9 +1039,10 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { width: '100%', maxWidth: 440, flexDirection: 'row', alignItems: 'center', gap: 5 },
   tabletMetadata: { maxWidth: undefined },
   trackCopy: { minWidth: 0, flex: 1 },
-  // Title 3 emphasized over the artist in Body, as Apple Music sets them (`metadataHeight` keeps their room).
-  trackTitle: { fontSize: 20, lineHeight: 25, fontWeight: '700', color: colors.text },
-  artist: { marginTop: 2, color: colors.muted, fontSize: 17, lineHeight: 22 },
+  // Title 3 semibold over the artist in Title 3 regular, the same size, as Apple Music sets them: the
+  // weight and the vibrant secondary colour tell them apart, not a smaller artist (`metadataHeight` keeps their room).
+  trackTitle: { fontSize: 20, lineHeight: 25, fontWeight: '600', color: colors.text },
+  artist: { marginTop: 1, color: colors.muted, fontSize: 20, lineHeight: 25 },
   status: { color: colors.accent, fontWeight: '600' },
   statusAction: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, alignItems: 'center', justifyContent: 'center' },
   statusActionLabel: { color: colors.accent, fontSize: 15, fontWeight: '600' },
@@ -1068,9 +1064,9 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   primaryButton: { width: 66, height: 66 },
   primaryButtonCompact: { width: 56, height: 56 },
   primaryButtonLarge: { width: 80, height: 80 },
-  // A regular-width iPad's title and artist: Title 1 bold over Title 3, as Apple Music's there.
+  // A regular-width iPad's title and artist: Title 1 semibold over Title 1 regular, as Apple Music's there.
   largeTitle: { fontSize: 28, lineHeight: 34 },
-  largeArtist: { fontSize: 22, lineHeight: 28 },
+  largeArtist: { fontSize: 28, lineHeight: 34 },
   largeTime: { fontSize: 15 },
   locked: { opacity: 0.4 },
   volumeRow: { flexDirection: 'row', alignItems: 'center' },

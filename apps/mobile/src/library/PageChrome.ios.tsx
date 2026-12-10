@@ -35,8 +35,6 @@ import { madeCover } from './madeArt';
 import type { Rect } from './artworkZoom';
 import { useTransitionStarted } from './useSettled';
 import { ContentWidth, SpreadSongs, useContentWidth } from './contentWidth';
-import { listTopBar, ScrolledTopBar } from './topBar';
-import { bandReveal, pushedBarHeight, titleReveal } from './topBarLayout';
 import { collectionColumns, heroBannerHeight, heroFocus } from './regularLayout';
 
 /**
@@ -49,12 +47,6 @@ import { collectionColumns, heroBannerHeight, heroFocus } from './regularLayout'
 const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
 
 const albumNavSize = 44;
-/** Room kept over an artist's name on the banner's foot, so the bar takes it a little before it reaches it. */
-const heroNameRoom = 6;
-/** The name's height before it is laid out: one line of `heroTitle`, and the room over it. */
-const heroNameHeight = 44 + heroNameRoom;
-/** About the width of a Done capsule, which the bar's title keeps clear of. */
-const doneWidth = 76;
 /** Between the cover and the title block beside it. */
 const besideGap = 16;
 /** Space between Similar songs columns. */
@@ -188,29 +180,7 @@ function DetailPageContent({
   // The explicit mark takes about two letters' room after the title.
   const under = Boolean(columns) || beside && !titleFitsBeside(explicit ? `${title} EE` : title, artist, { width: width - gutter * 2, size: artSize, gap: besideGap, fontScale });
   const artRadius = item.round ? artSize / 2 : beside && !columns ? radii.largeCover : radii.heroCover;
-  // iPhone and iPad: once the page scrolls, a bar of its own colour covers the top of the screen
-  // down to under the buttons, and the page's name shows in it when its own title has gone under
-  // (`topBar.tsx`). The TV has no status bar or touch: its edge stays as it was.
-  const topBar = !Platform.isTV;
-  const barHeight = pushedBarHeight(navTop);
-  // The back button, and the Offline badge beside it when there is one.
-  const [leadingWidth, setLeadingWidth] = useState(albumNavSize);
-  // The page fills the window: starting there, its layout changes nothing and draws the page no second time.
-  const [pageHeight, setPageHeight] = useState(() => Math.round(windowHeight));
-  // The artist's name over the banner as laid out: two lines, or one at a large text size, are taller.
-  const [nameHeight, setNameHeight] = useState(heroNameHeight);
-  // The title block beside the cover is centred against it: how far under the row's top it starts.
-  const [besideOffset, setBesideOffset] = useState(0);
   const besideTitle = beside && !under;
-  // Where the header's first content is at rest, and the top of the page's own title.
-  const restTop = hero ? top + navSpace + 18 : top + navSpace + (beside || columns ? 18 : 12 + 8);
-  const titleTop = banner ? bannerHeight - nameHeight : hero ? restTop : besideTitle ? restTop + besideOffset : restTop + artSize + 21;
-  // A banner is under the bar at rest: the bar comes in as the name, at its foot, reaches it.
-  const band = bandReveal(restTop, barHeight, banner ? bannerHeight - nameHeight - barHeight : undefined);
-  // Beside a header column (a wide window) the title stays in view; in the iPad's tab row the tabs are in the middle.
-  const inlineTitle = !columns && !inTabBar
-    ? { title, rowTop: navTop, leading: leadingWidth, trailing: navPlan.done ? doneWidth : actionsWidth, at: titleReveal(titleTop, barHeight, band) }
-    : undefined;
   const headerColor = tint && !onArtwork ? interpolateColor(colors.albumTint, [0, 1], [colors.background, tint], 'RGB', { gamma: 1 }) : colors.background;
   // In a native list of songs the list draws the status bar's edge, and the header fills what an overscroll shows above it.
   const nativeEdge = Boolean(songs) && songListDrawsEdge;
@@ -238,12 +208,10 @@ function DetailPageContent({
     onShown={() => setViewing(shown => shown && { ...shown, hidden: true })} onClose={() => setViewing(null)} />;
   // A download's status joins the lines without moving an artist's block, which has none of its own, beside the cover.
   const metadata = <AlbumMetadata title={title} artist={artist} artistLinks={artistLinks} info={info} beside={besideTitle} under={under} explicit={explicit}
-    details={download ? [...details ?? [], download] : details}
-    onLayout={besideTitle && topBar ? event => setBesideOffset(Math.round(event.nativeEvent.layout.y)) : undefined} />;
+    details={download ? [...details ?? [], download] : details} />;
   const header = hero ? <>
     {banner ? <HeroBanner artwork={item.artwork!} dim={Boolean(item.dim)} title={title} width={width} height={bannerHeight} top={top}
-      scrim={backdropColors.top} scrollOffset={scrollOffset} conceal={topBar ? band : undefined} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined}
-      onNameHeight={topBar ? setNameHeight : undefined} />
+      scrim={backdropColors.top} scrollOffset={scrollOffset} pictureRef={coverRef} hidden={Boolean(viewing?.hidden)} onPress={viewable ? openViewer : undefined} />
       : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={3}
         style={[styles.heroTitle, styles.heroTitleAlone, { marginTop: top + navSpace + 18 }]}>{title}</Text>}
     {/* The facts as an album's beside its cover: left-aligned lines, a download's status last. */}
@@ -279,13 +247,11 @@ function DetailPageContent({
     {songs && songs.sections.length > 0 && <View style={{ height: songs.gap ?? songsGap }} />}
   </>;
   const edge = <ScrollEdge solid={top} fade={scrollEdgeFade} color={onArtwork ? backdropColors.top : undefined} />;
-  // In a native list of songs the bar and its title are the list's overlays, which fade in with no JavaScript as it scrolls.
-  const listEdge = topBar ? listTopBar({ height: barHeight, band, backdrop, pageHeight, title: inlineTitle })
-    : { element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] as const };
-  // Over a React Native scroll view: the same bar, from the page's scroll offset on the UI thread.
-  const scrolledBar = (named: boolean) => topBar
-    ? <ScrolledTopBar scrollOffset={scrollOffset} height={barHeight} band={band} backdrop={backdrop} pageHeight={pageHeight} title={named ? inlineTitle : undefined} />
-    : <Animated.View pointerEvents="none" style={[styles.status, { height: top + scrollEdgeFade }, edgeStyle]}>{edge}</Animated.View>;
+  // The soft edge under the status bar and the floating buttons, revealed as the page's content
+  // reaches it. In a native list of songs it is the list's overlay, which fades in with no
+  // JavaScript as it scrolls; over a React Native scroll view, from the page's scroll offset on the UI thread.
+  const listEdge = { element: <View style={{ height: top + scrollEdgeFade }}>{edge}</View>, reveal: [navSpace, navSpace + 20] as const };
+  const scrolledEdge = <Animated.View pointerEvents="none" style={[styles.status, { height: top + scrollEdgeFade }, edgeStyle]}>{edge}</Animated.View>;
 
   const songList = songs && (columns ? <View style={[styles.songColumn, { width: columns.list }]}>
     <ContentWidth.Provider value={columns.list}>
@@ -303,7 +269,7 @@ function DetailPageContent({
       edge={listEdge} />
   ));
 
-  return <View style={styles.page} onLayout={topBar ? event => setPageHeight(Math.round(event.nativeEvent.layout.height)) : undefined}>
+  return <View style={styles.page}>
     {/*
       * Behind the page, still while it scrolls. It comes before the scroll view, which the
       * native stack otherwise finds as the first child: it looks there only to scroll a tab's
@@ -318,7 +284,7 @@ function DetailPageContent({
           contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false}>
           {header}
         </Animated.ScrollView>
-        {scrolledBar(false)}
+        {scrolledEdge}
       </View>
       {songList}
     </View> : songs ? songList : (
@@ -329,12 +295,11 @@ function DetailPageContent({
     )}
     {/* Over the backdrop an overscroll shows the backdrop itself. */}
     {!onArtwork && !nativeEdge && <Animated.View pointerEvents="none" style={[styles.overscrollFill, { backgroundColor: headerColor }, overscrollStyle]} />}
-    {!nativeEdge && scrolledBar(true)}
+    {!nativeEdge && scrolledEdge}
     {/* No title here: the header's own, an accessibility header, names the page for VoiceOver. */}
     <View pointerEvents="box-none" style={[styles.nav, tablet && styles.tabletNav, { top: navTop }]}
       onLayout={tablet ? event => setNavHeight(event.nativeEvent.layout.height) : undefined}>
-      {/* Its width keeps the bar's title clear of it. */}
-      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>{navPlan.done?.cancel
+      <View pointerEvents="box-none" style={styles.navStart}>{navPlan.done?.cancel
         // Reordering: ✕ leaves it, putting the order back; no Back, which would leave it unclear whether the order is kept.
         ? <AlbumNavButton icon="xmark" label={navPlan.done.cancel.label} onPress={navPlan.done.cancel.onPress} />
         : <><BrowseBackButton onPress={onBack} /><OfflineBadge /></>}</View>
@@ -375,12 +340,8 @@ const wideBannerFade = { colors: bannerFade.colors, locations: [0, 0.64, 0.86, 1
  * through under the name. Pulled down past the top, the picture grows to fill the gap, its foot
  * staying under the name. `dim`: faded as a blocked artist's tiles are.
  */
-function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset, conceal, onNameHeight, pictureRef, hidden, onPress }: {
+function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffset, pictureRef, hidden, onPress }: {
   artwork: Artwork; dim: boolean; title: string; width: number; height: number; top: number; scrim: string; scrollOffset: SharedValue<number>;
-  /** The offsets over which the name fades out as the page's bar comes in over it. */
-  conceal?: readonly [number, number];
-  /** The name's height as laid out, with the room over it (`heroNameRoom`), which `conceal` starts from. */
-  onNameHeight?: (height: number) => void;
   /** The picture's frame, which the artwork viewer grows out of. `hidden` while the viewer shows it; `onPress` opens it. */
   pictureRef: RefObject<HostInstance | null>; hidden: boolean; onPress?: () => void;
 }) {
@@ -391,10 +352,6 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
-  // As the page's bar fades in over it (an artist's page scrolls in React Native, which sets `scrollOffset`).
-  const nameStyle = useAnimatedStyle(() => ({
-    opacity: conceal ? interpolate(scrollOffset.value, conceal, [1, 0], Extrapolation.CLAMP) : 1,
-  }));
   return <View testID={pullStretches} collapsable={false} style={{ width, height }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
     <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
@@ -412,9 +369,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
         <LinearGradient colors={[`${scrim}99`, `${scrim}00`]} style={[styles.heroScrim, { height: top + albumNavSize + 40 }]} />
       </MaskedView>
     </Animated.View>
-    <Animated.Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2}
-      onLayout={onNameHeight && (event => onNameHeight(Math.ceil(event.nativeEvent.layout.height) + heroNameRoom))}
-      style={[styles.heroTitle, styles.heroTitleOver, nameStyle]}>{title}</Animated.Text>
+    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={[styles.heroTitle, styles.heroTitleOver]}>{title}</Text>
   </View>;
 }
 
@@ -570,12 +525,6 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
   const floatingNav = useFloatingNav(8);
   const { contentTop: top } = floatingNav;
   const contentGap = floatingNav.inTabBar ? 12 : 8 + albumNavSize;
-  // The bar (`topBar.tsx`) comes in as the title reaches it, and takes the title as it goes under.
-  const topBar = !Platform.isTV;
-  const barHeight = pushedBarHeight(floatingNav.top);
-  const [leadingWidth, setLeadingWidth] = useState(albumNavSize);
-  const titleTop = top + contentGap + (detail ? 10 + 20 + 2 : 10);
-  const band = bandReveal(top + contentGap + 10, barHeight);
   const list = useAnimatedRef<Animated.FlatList<GridEntry<Collection>>>();
   const scrollOffset = useScrollOffset(list);
   const { fontScale } = useWindowDimensions();
@@ -607,14 +556,9 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
         {loading && <SkeletonGrid columns={columns} size={size} expected={expected} />}
       </>}
       ListFooterComponent={!loading && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
-    {topBar
-      ? <ScrolledTopBar scrollOffset={scrollOffset} height={barHeight} band={band} title={floatingNav.inTabBar ? undefined
-        : { title, rowTop: floatingNav.top, leading: leadingWidth, trailing: 0, at: titleReveal(titleTop, barHeight, band) }} />
-      : <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />}
+    <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
     <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
-      <View pointerEvents="box-none" style={styles.navStart} onLayout={topBar ? event => setLeadingWidth(Math.round(event.nativeEvent.layout.width)) : undefined}>
-        <BrowseBackButton onPress={onBack} /><OfflineBadge />
-      </View>
+      <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>
     </View>
   </View>;
 }

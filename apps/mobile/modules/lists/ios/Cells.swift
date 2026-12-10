@@ -1,5 +1,4 @@
 #if os(iOS)
-import SwiftUI
 import UIKit
 
 /** What a cell sends back to the list: actions only, by item id. */
@@ -433,8 +432,8 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
 
 /**
  * The song playing, at the top of the queue: its artwork, title and artist, heart and ⋯ menu.
- * The heart and ⋯ sit in small glass circles, as Now Playing's do above the lyrics and the queue
- * (`glassCircles`), so they keep their look as the player hands its header over to this row.
+ * Set and placed as Now Playing's compact header over the lyrics and the queue (its fonts, the
+ * plain heart and ⋯), so nothing changes as the player hands its header over to this row.
  */
 final class NowPlayingCell: UICollectionViewCell {
   static let reuseId = "nowPlaying"
@@ -447,35 +446,22 @@ final class NowPlayingCell: UICollectionViewCell {
   /** The title and artist open a menu of where they lead (the album, each artist). */
   private let linksButton = UIButton(type: .custom)
   private let statusButton = UIButton(type: .system)
-  private let heartButton = SymbolButton(size: 17)
-  private let menuButton = SymbolButton(size: 17)
+  private let heartButton = SymbolButton(size: 20)
+  private let menuButton = SymbolButton(size: 19)
   private(set) var content: ItemContent?
   private var category = UIContentSizeCategory.large
-  /**
-   * The glass behind the heart and the ⋯: SwiftUI's, which draws in the list where UIKit's
-   * `UIGlassEffect` draws nothing (as for the queue's toggles). Hosted once the row is settled on
-   * screen, as making a host while the queue opens costs frames; the glass then fades in. Each is
-   * a hosting configuration's view, which a cell can hold as any view: no view controller to keep
-   * alive beside it or to add to the screen's.
-   */
-  private var glassCircles: [UIView] = []
-  private lazy var glassWaiter = SettledWaiter(view: self) { [weak self] in
-    if #available(iOS 26.0, *) { self?.makeGlass() }
-  }
-  /**
-   * The list is on screen (`ListView.onScreen`): its page is the one shown and Now Playing is open.
-   * Until then the row doesn't wait for the glass, which it could only do by checking a few times a
-   * second for as long as the page stays hidden.
-   */
-  var listOnScreen = true {
-    didSet {
-      guard listOnScreen != oldValue else { return }
-      if listOnScreen { waitForGlass() } else { glassWaiter.stop() }
-    }
-  }
 
-  var artworkHidden = false {
-    didSet { artwork.imageHidden = artworkHidden }
+  /**
+   * The player draws the song playing in this row's place while it is on its way to or from the
+   * queue (its artwork flying, its compact header fading), so the row shows nothing until the
+   * player hands it over: both drawn at once, the page showed two titles, hearts and ⋯ for a few frames.
+   */
+  var handedOver = true {
+    didSet {
+      guard handedOver != oldValue else { return }
+      contentView.isHidden = !handedOver
+      artwork.imageHidden = !handedOver
+    }
   }
 
   override init(frame: CGRect) {
@@ -504,43 +490,6 @@ final class NowPlayingCell: UICollectionViewCell {
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    if window == nil { glassWaiter.stop() } else { waitForGlass() }
-  }
-
-  override func prepareForReuse() {
-    super.prepareForReuse()
-    glassWaiter.stop()
-  }
-
-  /** Waits for the row to settle on screen to host its glass, if it has none yet and the list is shown. */
-  func waitForGlass() {
-    if #available(iOS 26.0, *), glassCircles.isEmpty, listOnScreen, window != nil { glassWaiter.check() }
-  }
-
-  /** The row is off the list's screen (scrolled away, or put back for reuse): it waits again when shown. */
-  func stopWaitingForGlass() {
-    glassWaiter.stop()
-  }
-
-  @available(iOS 26.0, *)
-  private func makeGlass() {
-    guard glassCircles.isEmpty else { return }
-    glassCircles = [heartButton, menuButton].map { button in
-      let view = UIHostingConfiguration { GlassCircle() }.margins(.all, 0).makeContentView()
-      view.backgroundColor = .clear
-      view.isUserInteractionEnabled = false
-      view.accessibilityElementsHidden = true
-      view.alpha = 0
-      contentView.insertSubview(view, belowSubview: button)
-      return view
-    }
-    setNeedsLayout()
-    layoutIfNeeded()
-    UIView.animate(withDuration: 0.2) { self.glassCircles.forEach { $0.alpha = 1 } }
-  }
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     let changedItem = id != itemId
@@ -626,10 +575,6 @@ final class NowPlayingCell: UICollectionViewCell {
       button.frame = CGRect(x: trailing, y: centre - 22, width: 44, height: 44)
       trailing -= 5
     }
-    for (circle, button) in zip(glassCircles, [heartButton, menuButton]) {
-      circle.frame = button.frame
-      circle.isHidden = button.isHidden
-    }
     if !statusButton.isHidden {
       let width = max(44, ceil(statusButton.intrinsicContentSize.width) + 16)
       trailing -= width
@@ -653,80 +598,11 @@ final class NowPlayingCell: UICollectionViewCell {
 
   override var accessibilityElements: [Any]? {
     get {
-      [linksButton.isHidden ? titleLabel : linksButton, statusButton, heartButton, menuButton].filter { !$0.isHidden }
+      guard handedOver else { return [] }
+      return [linksButton.isHidden ? titleLabel : linksButton, statusButton, heartButton, menuButton].filter { !$0.isHidden }
     }
     set {}
   }
-}
-
-/** A 38 pt circle of Liquid Glass in a 44 pt square, as Now Playing's heart and ⋯ sit in. */
-@available(iOS 26.0, *)
-struct GlassCircle: View {
-  var body: some View {
-    Color.clear
-      .frame(width: 38, height: 38)
-      .glassEffect(.regular, in: .circle)
-      .frame(width: 44, height: 44)
-  }
-}
-
-/**
- * Runs `make` once `view` is settled on screen: in a window, laid out, shown, and in no view being
- * faded in or out. Checks each frame through an opening's fade, then a few times a second.
- */
-final class SettledWaiter: NSObject {
-  private weak var view: UIView?
-  private let make: () -> Void
-  private var link: CADisplayLink?
-  private var since: CFTimeInterval = 0
-
-  init(view: UIView, make: @escaping () -> Void) {
-    self.view = view
-    self.make = make
-  }
-
-  deinit { link?.invalidate() }
-
-  func check() {
-    guard let view, view.window != nil else { return stop() }
-    if Self.settled(view) {
-      stop()
-      make()
-      return
-    }
-    if let link {
-      if CACurrentMediaTime() - since > 1, link.preferredFrameRateRange.maximum != 6 {
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 4, maximum: 6, preferred: 5)
-      }
-      return
-    }
-    let link = CADisplayLink(target: SettledTick(self), selector: #selector(SettledTick.tick))
-    link.add(to: .main, forMode: .common)
-    self.link = link
-    since = CACurrentMediaTime()
-  }
-
-  func stop() {
-    link?.invalidate()
-    link = nil
-  }
-
-  static func settled(_ view: UIView) -> Bool {
-    guard view.window != nil, view.bounds.width > 0 else { return false }
-    var current: UIView? = view
-    while let each = current {
-      if each.isHidden || each.alpha < 0.99 { return false }
-      current = each.superview
-    }
-    return true
-  }
-}
-
-/** Holds the waiter weakly for its display link, which would otherwise keep it alive. */
-private final class SettledTick: NSObject {
-  weak var waiter: SettledWaiter?
-  init(_ waiter: SettledWaiter) { self.waiter = waiter }
-  @objc func tick() { waiter?.check() }
 }
 
 /**
@@ -843,9 +719,10 @@ final class HeadingView: UICollectionReusableView {
 }
 
 /**
- * The row of toggles (Shuffle, Repeat, Autoplay), a third of the width each. On iOS 26 and later
- * they are Liquid Glass capsules in one glass container, as the system's glass buttons are, tinted
- * while on; earlier, plain capsules filled while on.
+ * The row of toggles (Shuffle, Repeat, Autoplay), a third of the width each, as Apple Music's
+ * queue draws them: flat capsules on the stage, a quiet translucent fill while off and a solid fill
+ * in the text colour while on, its symbol cut out of it. Not Liquid Glass: they are part of the
+ * page, not controls floating over it.
  */
 final class TogglesView: UICollectionReusableView {
   weak var delegate: ListHeaderDelegate?
@@ -853,93 +730,11 @@ final class TogglesView: UICollectionReusableView {
   private var buttons: [CapsuleToggle] = []
   private var toggles: [ToggleSpec] = []
   private(set) var content: ItemContent?
-  /**
-   * On iOS 26 the toggles are SwiftUI's Liquid Glass in one `GlassEffectContainer`, hosted once
-   * for the row (`GlassToggles`); earlier, filled capsules (`CapsuleToggle`). Making the host is
-   * the costliest part of opening the queue, so it waits until the queue has finished fading in
-   * (`hostWhenSettled`); until then UIKit draws the symbols where the host will (`symbols`), and
-   * the glass fades in under them. (UIKit's own glass, `UIGlassEffect`, draws nothing in the
-   * queue's list, wherever and whenever it is set.)
-   */
-  private var host: UIViewController?
-  private var symbols: [UIImageView] = []
-  private var visibilityObservation: NSKeyValueObservation?
-  /**
-   * What takes the glass toggles' taps: SwiftUI's buttons get none inside the app's list, so the
-   * glass only draws and a clear control over each capsule takes the touch and shows the press.
-   */
-  private var hits: [UIControl] = []
-  private var row: ToggleRow?
-  private var pressed: String?
-
-  override var isHidden: Bool {
-    didSet {
-      guard isHidden != oldValue else { return }
-      if isHidden {
-        visibilityObservation = nil
-        if #available(iOS 26.0, *) { press(nil) }
-      } else {
-        setNeedsLayout()
-      }
-    }
-  }
 
   func configure(id: String, content: ItemContent?, colors: ListColors) {
     itemId = id
     self.content = content
     let toggles = content?.toggles ?? []
-    if #available(iOS 26.0, *) {
-      let row = ToggleRow(toggles: toggles, accent: Color(uiColor: colors.accent), onAccent: Color(uiColor: colors.onAccent),
-                          text: Color(uiColor: colors.text), inverse: Color(uiColor: ToggleRow.inverse(of: colors.text)))
-      self.row = row
-      if toggles.map(\.id) != self.toggles.map(\.id) {
-        hits.forEach { $0.removeFromSuperview() }
-        hits = toggles.map { toggle in
-          let hit = UIControl()
-          hit.isAccessibilityElement = true
-          hit.addAction(UIAction { [weak self] _ in self?.press(toggle.id) }, for: [.touchDown, .touchDragEnter])
-          hit.addAction(UIAction { [weak self] _ in self?.press(nil) }, for: [.touchDragExit, .touchCancel, .touchUpOutside])
-          hit.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.press(nil)
-            self.delegate?.header(self.itemId, didToggle: toggle.id)
-          }, for: .touchUpInside)
-          addSubview(hit)
-          return hit
-        }
-      }
-      for (hit, toggle) in zip(hits, toggles) {
-        hit.accessibilityLabel = toggle.label
-        hit.accessibilityTraits = toggle.active ? [.button, .selected] : .button
-      }
-      if let controller = host as? UIHostingController<GlassToggles> {
-        controller.rootView = GlassToggles(row: row, pressed: pressed)
-      } else {
-        if symbols.count != toggles.count {
-          symbols.forEach { $0.removeFromSuperview() }
-          symbols = toggles.map { _ in
-            let symbol = UIImageView()
-            symbol.contentMode = .center
-            symbol.isAccessibilityElement = false
-            insertSubview(symbol, at: 0)
-            return symbol
-          }
-        }
-        // As `GlassToggles` draws them: 16 pt semibold, an on toggle filled in the text colour with its
-        // symbol cut out of it, an off one the symbol alone, so the glass fading in under them changes nothing.
-        for (symbol, toggle) in zip(symbols, toggles) {
-          symbol.image = UIImage(systemName: toggle.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
-            .withTintColor(toggle.active ? ToggleRow.inverse(of: colors.text) : colors.text.withAlphaComponent(ToggleRow.offOpacity),
-                           renderingMode: .alwaysOriginal)
-          symbol.backgroundColor = toggle.active ? colors.text.withAlphaComponent(ToggleRow.onFill) : .clear
-          symbol.layer.cornerRadius = 18
-          symbol.layer.cornerCurve = .continuous
-        }
-      }
-      self.toggles = toggles
-      setNeedsLayout()
-      return
-    }
     if toggles.map(\.id) != self.toggles.map(\.id) {
       buttons.forEach { $0.removeFromSuperview() }
       buttons = toggles.map { toggle in
@@ -961,145 +756,24 @@ final class TogglesView: UICollectionReusableView {
     setNeedsLayout()
   }
 
-  /** Wait for the ancestor hiding the row to become visible. A closed queue can stay mounted indefinitely. */
-  @available(iOS 26.0, *)
-  private func hostWhenSettled(frame: CGRect) {
-    if let host {
-      updateHostParent(host)
-      return
-    }
-    guard let row, window != nil, bounds.width > 0 else { return }
-    visibilityObservation = nil
-    var ancestor: UIView? = self
-    while let view = ancestor {
-      if view.layer.isHidden {
-        visibilityObservation = view.layer.observe(\.isHidden) { [weak self] layer, _ in
-          if !layer.isHidden { self?.setNeedsLayout() }
-        }
-        return
-      }
-      if view.layer.opacity < 0.99 {
-        visibilityObservation = view.layer.observe(\.opacity) { [weak self] layer, _ in
-          if layer.opacity >= 0.99 { self?.setNeedsLayout() }
-        }
-        return
-      }
-      ancestor = view.superview
-    }
-    guard let parent = hostingParent else { return }
-    let controller = UIHostingController(rootView: GlassToggles(row: row, pressed: pressed))
-    controller.view.backgroundColor = .clear
-    controller.view.isUserInteractionEnabled = false
-    controller.view.accessibilityElementsHidden = true
-    controller.safeAreaRegions = []
-    controller.view.alpha = 0
-    controller.view.frame = frame
-    host = controller
-    attachHost(controller, to: parent)
-    // The glass fades in under the symbols, which then hand over to the host's own.
-    let symbols = self.symbols
-    self.symbols = []
-    UIView.animate(withDuration: 0.2, animations: { controller.view.alpha = 1 }, completion: { _ in
-      symbols.forEach { $0.removeFromSuperview() }
-    })
-  }
-
-  override func prepareForReuse() {
-    super.prepareForReuse()
-    visibilityObservation = nil
-    if #available(iOS 26.0, *) { press(nil) }
-    row = nil
-  }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    visibilityObservation = nil
-    if window == nil, #available(iOS 26.0, *) { press(nil) }
-    if let host { updateHostParent(host) }
-    setNeedsLayout()
-  }
-
-  isolated deinit {
-    if let host { Self.detachHost(host) }
-  }
-
-  private var hostingParent: UIViewController? {
-    guard window != nil else { return nil }
-    var responder = next
-    while let current = responder {
-      if let controller = current as? UIViewController { return controller }
-      responder = current.next
-    }
-    return nil
-  }
-
-  private func updateHostParent(_ controller: UIViewController) {
-    if let parent = hostingParent {
-      attachHost(controller, to: parent)
-    } else {
-      Self.detachHost(controller)
-    }
-  }
-
-  private func attachHost(_ controller: UIViewController, to parent: UIViewController) {
-    guard controller.parent !== parent else { return }
-    Self.detachHost(controller)
-    parent.addChild(controller)
-    insertSubview(controller.view, at: 0)
-    controller.didMove(toParent: parent)
-  }
-
-  private static func detachHost(_ controller: UIViewController) {
-    guard controller.parent != nil else { return }
-    controller.willMove(toParent: nil)
-    controller.viewIfLoaded?.removeFromSuperview()
-    controller.removeFromParent()
-  }
-
-  @available(iOS 26.0, *)
-  private func press(_ id: String?) {
-    guard pressed != id, let row else { return }
-    pressed = id
-    (host as? UIHostingController<GlassToggles>)?.rootView = GlassToggles(row: row, pressed: id)
-  }
-
   override func layoutSubviews() {
     super.layoutSubviews()
     // 44 pt to touch, 36 pt drawn, 6 pt below the row; centred in the band.
     let top = ((bounds.height - 50) / 2).rounded()
-    let frame = CGRect(x: 0, y: top, width: bounds.width, height: 44)
-    host?.view.frame = frame
     let spacing: CGFloat = 10
-    if !symbols.isEmpty {
-      let width = (bounds.width - spacing * CGFloat(symbols.count - 1)) / CGFloat(symbols.count)
-      for (index, symbol) in symbols.enumerated() {
-        symbol.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top + 4, width: width, height: 36)
-      }
+    guard !buttons.isEmpty else { return }
+    let width = (bounds.width - spacing * CGFloat(buttons.count - 1)) / CGFloat(buttons.count)
+    for (index, button) in buttons.enumerated() {
+      button.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top, width: width, height: 44)
     }
-    for controls in [buttons as [UIControl], hits] where !controls.isEmpty {
-      let width = (bounds.width - spacing * CGFloat(controls.count - 1)) / CGFloat(controls.count)
-      for (index, control) in controls.enumerated() {
-        control.frame = CGRect(x: CGFloat(index) * (width + spacing), y: top, width: width, height: 44)
-      }
-    }
-    if #available(iOS 26.0, *) { hostWhenSettled(frame: frame) }
   }
 }
 
-/** What the glass toggles draw: the toggles and the palette. */
-struct ToggleRow {
-  let toggles: [ToggleSpec]
-  let accent: Color
-  let onAccent: Color
-  let text: Color
+/** The toggles' look: an on toggle's fill and the symbol cut out of it. */
+enum ToggleLook {
+  /** An on toggle is filled with the text colour, solid, as Apple Music's are. */
+  static let onFill: CGFloat = 1
   /** An on toggle's symbol, cut out of its fill: black under white text, white under black. */
-  let inverse: Color
-  /** An off toggle's symbol, as a secondary label is: quieter than an on one's. */
-  static let offOpacity: CGFloat = 0.62
-  /** How much of the text colour fills an on toggle: nearly all, so on and off differ in shape (filled or not), not in shade. */
-  static let onFill: CGFloat = 0.92
-
-  /** Black for light text, white for dark. */
   static func inverse(of text: UIColor) -> UIColor {
     var white: CGFloat = 0
     var alpha: CGFloat = 0
@@ -1109,40 +783,9 @@ struct ToggleRow {
 }
 
 /**
- * Shuffle, Repeat and Autoplay as Apple Music's queue draws them on iOS 26: three capsules of
- * Liquid Glass sharing one container. An on toggle is filled with the text colour (prominent glass)
- * and its symbol cut out of it; an off one is clear glass with a quieter symbol. On and off differ
- * in fill, not only in shade, and VoiceOver reads an on toggle as selected. Each swells a little
- * under the finger.
- */
-@available(iOS 26.0, *)
-struct GlassToggles: View {
-  let row: ToggleRow
-  /** The toggle under the finger, which swells a little as interactive glass does. */
-  let pressed: String?
-
-  var body: some View {
-    GlassEffectContainer(spacing: 8) {
-      HStack(spacing: 10) {
-        ForEach(row.toggles, id: \.id) { toggle in
-          Image(systemName: toggle.symbol)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(toggle.active ? row.inverse : row.text.opacity(ToggleRow.offOpacity))
-            .frame(maxWidth: .infinity, minHeight: 36)
-            .glassEffect(toggle.active ? .regular.tint(row.text.opacity(ToggleRow.onFill)) : .regular, in: .capsule)
-            .scaleEffect(pressed == toggle.id ? 1.06 : 1)
-            .animation(.spring(duration: 0.25, bounce: 0.3), value: pressed == toggle.id)
-            .animation(.smooth(duration: 0.2), value: toggle.active)
-            .frame(minHeight: 44)
-        }
-      }
-    }
-  }
-}
-
-/**
- * One of the row of toggles before iOS 26: 44 pt to touch, a capsule 36 pt tall drawn inside
- * it, filled with the text colour while on (its symbol cut out of it), dimming under the finger.
+ * One of the row of toggles: 44 pt to touch, a capsule 36 pt tall drawn inside it, the palette's
+ * `chip` while off (the symbol in the text colour) and filled with the text colour while on (its
+ * symbol cut out of it), dimming under the finger.
  */
 final class CapsuleToggle: UIControl {
   private let capsule = UIView()
@@ -1161,10 +804,10 @@ final class CapsuleToggle: UIControl {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
   func set(symbol: String, on: Bool, colors: ListColors) {
-    let color = on ? ToggleRow.inverse(of: colors.text) : colors.text.withAlphaComponent(ToggleRow.offOpacity)
+    let color = on ? ToggleLook.inverse(of: colors.text) : colors.text
     symbolView.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))?
       .withTintColor(color, renderingMode: .alwaysOriginal)
-    capsule.backgroundColor = on ? colors.text.withAlphaComponent(ToggleRow.onFill) : colors.chip
+    capsule.backgroundColor = on ? colors.text.withAlphaComponent(ToggleLook.onFill) : colors.chip
   }
 
   override func layoutSubviews() {

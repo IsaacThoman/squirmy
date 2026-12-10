@@ -51,10 +51,14 @@ export type SearchFieldViewProps = {
   textRequest?: { request: number; text: string };
   focusRequest: number;
   blurRequest: number;
+  /** A ✕ (Cancel before iOS 26) beside the field while it has the keyboard, which empties it and puts the keyboard away. */
+  cancels?: boolean;
   surfaceColor: ColorValue;
+  textColor: ColorValue;
   mutedColor: ColorValue;
   radius: number;
   onChangeText: (event: NativeEvent<{ text: string }>) => void;
+  onFocusChange?: (event: NativeEvent<{ focused: boolean }>) => void;
 };
 
 export type GenreCardItem = {

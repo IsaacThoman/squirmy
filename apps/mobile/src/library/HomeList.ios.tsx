@@ -25,7 +25,6 @@ import { readableTrailing, twoColumnWidth } from './regularLayout';
 import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
-import { TopBarSlots } from './topBar';
 
 export type { HomeListProps } from './homeRails';
 
@@ -57,7 +56,7 @@ function railSize(width: number, fontScale: number): number {
  * scrolls sideways, or its first songs as song rows. Nothing in it is a React view but the page's
  * title and buttons (`header`, a `ListSlot`), so neither scrolling Home nor a rail runs React.
  */
-export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset, bar }: HomeListProps) {
+export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
   const listId = useListId('home');
   const theme = useListTheme();
   const source = useArtworkSources();
@@ -173,9 +172,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     <NativeList style={styles.page} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={{ paddingTop: top + contentGap }}>{header}</View></ListSlot>
-      {bar ? <TopBarSlots bar={bar} /> : <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
+      <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentGap} /></View>
-      </ListSlot>}
+      </ListSlot>
     </NativeList>
     {rows.menus}
   </View>;

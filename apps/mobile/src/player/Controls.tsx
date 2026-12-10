@@ -21,12 +21,14 @@ export type PlayerButtonProps = {
   busy?: boolean;
   /** Draws the icon knocked out of a filled circle, as Now Playing's lyrics and queue buttons while their page is open. */
   filled?: boolean;
-  /** iOS 26: the symbol in a small glass circle, as over Now Playing's backdrop. */
-  glass?: boolean;
 };
 
-export type DeviceButtonProps = { icon: string; name: string; highlighted: boolean; onPress: () => void };
-export type TrackMenuButtonProps = { track: TrackSummary; onPress: () => void; glass?: boolean };
+export type DeviceButtonProps = {
+  icon: string; name: string; highlighted: boolean; onPress: () => void;
+  /** iOS: a long press, and VoiceOver's "Playback Devices" action, where a tap goes to the system's picker. */
+  onLongPress?: () => void;
+};
+export type TrackMenuButtonProps = { track: TrackSummary; onPress: () => void };
 /** The translate button of the lyrics: each of `available` on or off, as `shown` has it. */
 export type LyricsAlternatesButtonProps = {
   available: readonly LyricAlternate[];
