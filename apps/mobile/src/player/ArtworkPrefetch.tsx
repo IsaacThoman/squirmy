@@ -1,10 +1,11 @@
 import { Image } from 'expo-image';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import type { QueueEntry } from '@squirmy/contracts';
 import { useArtworkImage } from '../data/artwork';
 import { useTrack } from '../data/library';
 import { useSessionSelection } from '../playback';
 import { upcomingArtworkEntries } from './artwork';
+import { tabletArtworkLimit } from './layout';
 
 /**
  * Loads the artwork of the songs either side of this one into the image cache's memory, decoded,
@@ -24,7 +25,7 @@ const sameEntries = (a: readonly QueueEntry[], b: readonly QueueEntry[]) =>
 
 function Upcoming({ entry, size }: { entry: QueueEntry; size: number }) {
   const track = useTrack(entry.trackId, entry.albumId);
-  const image = useArtworkImage(track?.album?.artwork, 440);
+  const image = useArtworkImage(track?.album?.artwork, Platform.OS === 'ios' && Platform.isPad ? tabletArtworkLimit : 440);
   return image ? <Image source={image.source} cachePolicy="memory-disk" allowDownscaling={false}
     style={[styles.image, { width: size, height: size }]} /> : null;
 }

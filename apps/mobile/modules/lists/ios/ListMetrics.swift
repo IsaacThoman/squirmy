@@ -41,13 +41,24 @@ enum ListMetrics {
     return categories[max(0, min(max(at, ceiling), at + steps))]
   }
 
+  private struct FontKey: Hashable {
+    let style: String
+    let category: String
+    let weight: CGFloat
+  }
+
+  private static var fontCache: [FontKey: UIFont] = [:]
+
   /** A text style's font, as SwiftUI's `.font(.system(style))`, no larger than `limit`. */
   static func font(_ style: UIFont.TextStyle, _ category: UIContentSizeCategory, limit: UIContentSizeCategory? = nil, weight: UIFont.Weight? = nil) -> UIFont {
     var size = category
     if let limit, size > limit { size = limit }
-    let font = UIFont.preferredFont(forTextStyle: style, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
-    guard let weight else { return font }
-    return UIFont.systemFont(ofSize: font.pointSize, weight: weight)
+    let key = FontKey(style: style.rawValue, category: size.rawValue, weight: weight?.rawValue ?? -100)
+    if let cached = fontCache[key] { return cached }
+    let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
+    let result = weight.map { UIFont.systemFont(ofSize: base.pointSize, weight: $0) } ?? base
+    fontCache[key] = result
+    return result
   }
 
   /** A font sized in points as React Native sizes text: scaled with the text size, up to `maxScale`. */

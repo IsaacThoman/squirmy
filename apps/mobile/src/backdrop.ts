@@ -1,6 +1,6 @@
 import {
-  backdropBand, backdropPixels, coverTone, decodeThumbhash, gradientPixels, isWarmHue, linearHex, linearToOklab, linearToSrgb as toByte,
-  oklabToLinear, relativeLuminance, srgbToLinear as toLinear, type BackdropAppearance, type CoverTone,
+  backdropBand, backdropPixels, coverTone, decodeThumbhash, gradientPixels, isWarmHue, linearHex, linearToSrgb as toByte,
+  srgbToLinear as toLinear, type BackdropAppearance, type CoverTone,
 } from '@squirmy/client-core';
 import { rgbaToDataURL, rgbaToThumbHash } from 'thumbhash';
 
@@ -22,16 +22,23 @@ const keep = 48;
  * phone in portrait the square cover is scaled to the screen's height, so its sides are cut off.
  */
 function bandColor(w: number, rgba: Uint8Array, from: number, to: number): string {
-  const sums = [0, 0, 0];
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
   let count = 0;
+  const xStart = Math.floor(w / 4);
+  const xEnd = Math.ceil(w * 3 / 4);
   for (let y = from; y < to; y++) {
-    for (let x = Math.floor(w / 4); x < Math.ceil(w * 3 / 4); x++) {
-      const at = (y * w + x) * 4;
-      for (let channel = 0; channel < 3; channel++) sums[channel]! += toLinear(rgba[at + channel]!);
+    let at = (y * w + xStart) * 4;
+    for (let x = xStart; x < xEnd; x++, at += 4) {
+      sumR += toLinear(rgba[at]!);
+      sumG += toLinear(rgba[at + 1]!);
+      sumB += toLinear(rgba[at + 2]!);
       count++;
     }
   }
-  return `#${sums.map(sum => toByte(sum / Math.max(1, count)).toString(16).padStart(2, '0')).join('')}`;
+  const n = Math.max(1, count);
+  return `#${toByte(sumR / n).toString(16).padStart(2, '0')}${toByte(sumG / n).toString(16).padStart(2, '0')}${toByte(sumB / n).toString(16).padStart(2, '0')}`;
 }
 
 /**
@@ -41,16 +48,32 @@ function bandColor(w: number, rgba: Uint8Array, from: number, to: number): strin
  */
 export const contrastHold = 0.5;
 
+/** Precomputed 0–255 Increase Contrast byte tables per appearance. */
+const holdLuts: Partial<Record<BackdropAppearance, Uint8Array>> = {};
+function holdLut(appearance: BackdropAppearance): Uint8Array {
+  let lut = holdLuts[appearance];
+  if (lut) return lut;
+  lut = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    const linear = toLinear(i);
+    lut[i] = toByte(appearance === 'dark' ? linear * contrastHold : linear + (1 - linear) * contrastHold);
+  }
+  holdLuts[appearance] = lut;
+  return lut;
+}
+
 /** One channel (0–255) of a backdrop held further from its text under Increase Contrast. */
 function held(value: number, appearance: BackdropAppearance): number {
-  const linear = toLinear(value);
-  return toByte(appearance === 'dark' ? linear * contrastHold : linear + (1 - linear) * contrastHold);
+  return holdLut(appearance)[value]!;
 }
 
 /** `rgba`'s pixels held further from their text, in place (`contrastHold`). */
 function holdPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: BackdropAppearance) {
+  const lut = holdLut(appearance);
   for (let at = 0; at < rgba.length; at += 4) {
-    for (let channel = 0; channel < 3; channel++) rgba[at + channel] = held(rgba[at + channel]!, appearance);
+    rgba[at] = lut[rgba[at]!]!;
+    rgba[at + 1] = lut[rgba[at + 1]!]!;
+    rgba[at + 2] = lut[rgba[at + 2]!]!;
   }
 }
 
@@ -107,35 +130,103 @@ export const pageTone = {
   light: { lightness: 0.9, swing: 0.025, chroma: 0.06, warmChroma: 0.05 },
 } as const satisfies Record<BackdropAppearance, { lightness: number; swing: number; chroma: number; warmChroma: number }>;
 
-/** The page's colour at lightness `L` (linear sRGB), in gamut and inside the band its text needs. */
-function pagePixel(L: number, tone: CoverTone, appearance: BackdropAppearance): [number, number, number] {
+/** Precomputed constants for evaluating `pagePixel` across all pixels of one cover. */
+type PageToneParams = { cos: number; sin: number; baseChroma: number; isDark: boolean; band: number };
+
+function pageToneParams(tone: CoverTone, appearance: BackdropAppearance): PageToneParams {
   const limits = pageTone[appearance];
   const most = isWarmHue(tone.hue) ? limits.warmChroma : limits.chroma;
   const radians = tone.hue * Math.PI / 180;
-  const inGamut = (rgb: readonly number[]) => rgb.every(channel => channel >= -0.0005 && channel <= 1.0005);
-  let chroma = Math.min(most, tone.chroma * (appearance === 'dark' ? 1.3 : 1));
-  let rgb = oklabToLinear(L, chroma * Math.cos(radians), chroma * Math.sin(radians));
-  // Less chroma until the colour exists in sRGB: a page shows the hue weaker, never another one.
-  for (let step = 0; step < 12 && !inGamut(rgb); step++) {
-    chroma *= 0.8;
-    rgb = oklabToLinear(L, chroma * Math.cos(radians), chroma * Math.sin(radians));
-  }
-  const clamped = rgb.map(channel => Math.min(1, Math.max(0, channel))) as [number, number, number];
-  // The band client-core keeps text legible in: a dark page dims, a light one lightens toward white.
-  const luminance = relativeLuminance(clamped);
-  const band = backdropBand[appearance];
-  if (appearance === 'dark' && luminance > band) return clamped.map(channel => channel * band / luminance) as [number, number, number];
-  if (appearance === 'light' && luminance < band) {
-    const keep = (1 - band) / (1 - luminance);
-    return clamped.map(channel => 1 - (1 - channel) * keep) as [number, number, number];
-  }
-  return clamped;
+  const isDark = appearance === 'dark';
+  return {
+    cos: Math.cos(radians),
+    sin: Math.sin(radians),
+    baseChroma: Math.min(most, tone.chroma * (isDark ? 1.3 : 1)),
+    isDark,
+    band: backdropBand[appearance],
+  };
 }
 
-/** The lightness a pixel of the cover takes on the page: the page's own, moved a little by the cover's light and shade. */
-function pageLightness(L: number, tone: CoverTone, appearance: BackdropAppearance): number {
-  const { lightness, swing } = pageTone[appearance];
-  return lightness + Math.max(-swing, Math.min(swing, (L - tone.lightness) * 0.25));
+/** Writes one page pixel (linear sRGB -> sRGB bytes) at `rgba[out..out+3]` without allocations. */
+function writePagePixel(L: number, params: PageToneParams, rgba: Uint8Array, out: number): void {
+  let chroma = params.baseChroma;
+  const { cos, sin, isDark, band } = params;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (let step = 0; step <= 12; step++) {
+    const a = chroma * cos;
+    const okB = chroma * sin;
+    const l0 = L + 0.3963377774 * a + 0.2158037573 * okB;
+    const m0 = L - 0.1055613458 * a - 0.0638541728 * okB;
+    const s0 = L - 0.0894841775 * a - 1.291485548 * okB;
+    const l = l0 * l0 * l0;
+    const m = m0 * m0 * m0;
+    const s = s0 * s0 * s0;
+    r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    b = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+    if (r >= -0.0005 && r <= 1.0005 && g >= -0.0005 && g <= 1.0005 && b >= -0.0005 && b <= 1.0005) break;
+    // Less chroma until the colour exists in sRGB: a page shows the hue weaker, never another one.
+    if (step < 12) chroma *= 0.8;
+  }
+  if (r < 0) r = 0; else if (r > 1) r = 1;
+  if (g < 0) g = 0; else if (g > 1) g = 1;
+  if (b < 0) b = 0; else if (b > 1) b = 1;
+  // The band client-core keeps text legible in: a dark page dims, a light one lightens toward white.
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (isDark && luminance > band) {
+    const scale = band / luminance;
+    r *= scale;
+    g *= scale;
+    b *= scale;
+  } else if (!isDark && luminance < band) {
+    const keep = (1 - band) / (1 - luminance);
+    r = 1 - (1 - r) * keep;
+    g = 1 - (1 - g) * keep;
+    b = 1 - (1 - b) * keep;
+  }
+  rgba[out] = toByte(r);
+  rgba[out + 1] = toByte(g);
+  rgba[out + 2] = toByte(b);
+  rgba[out + 3] = 255;
+}
+
+/** The page's flat colour at lightness `L` (linear sRGB), in gamut and inside the band its text needs. */
+function pagePixel(L: number, params: PageToneParams): [number, number, number] {
+  let chroma = params.baseChroma;
+  const { cos, sin, isDark, band } = params;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (let step = 0; step <= 12; step++) {
+    const a = chroma * cos;
+    const okB = chroma * sin;
+    const l0 = L + 0.3963377774 * a + 0.2158037573 * okB;
+    const m0 = L - 0.1055613458 * a - 0.0638541728 * okB;
+    const s0 = L - 0.0894841775 * a - 1.291485548 * okB;
+    const l = l0 * l0 * l0;
+    const m = m0 * m0 * m0;
+    const s = s0 * s0 * s0;
+    r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    b = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+    if (r >= -0.0005 && r <= 1.0005 && g >= -0.0005 && g <= 1.0005 && b >= -0.0005 && b <= 1.0005) break;
+    if (step < 12) chroma *= 0.8;
+  }
+  if (r < 0) r = 0; else if (r > 1) r = 1;
+  if (g < 0) g = 0; else if (g > 1) g = 1;
+  if (b < 0) b = 0; else if (b > 1) b = 1;
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (isDark && luminance > band) {
+    const scale = band / luminance;
+    return [r * scale, g * scale, b * scale];
+  }
+  if (!isDark && luminance < band) {
+    const keep = (1 - band) / (1 - luminance);
+    return [1 - (1 - r) * keep, 1 - (1 - g) * keep, 1 - (1 - b) * keep];
+  }
+  return [r, g, b];
 }
 
 const pages = new Map<string, Backdrop & { color: string }>();
@@ -163,20 +254,27 @@ export function pageBackdrop(artwork: { color?: string | null; thumbhash?: strin
   const pixels = source.w * source.h;
   const linear = new Float32Array(pixels * 3);
   for (let index = 0; index < pixels; index++) {
-    for (let channel = 0; channel < 3; channel++) linear[index * 3 + channel] = toLinear(source.rgba[index * 4 + channel]!);
+    const src = index * 4;
+    const dst = index * 3;
+    linear[dst] = toLinear(source.rgba[src]!);
+    linear[dst + 1] = toLinear(source.rgba[src + 1]!);
+    linear[dst + 2] = toLinear(source.rgba[src + 2]!);
   }
-  const tone = coverTone(linear, appearance);
-  const flatLinear = pagePixel(pageTone[appearance].lightness, tone, appearance);
+  const lightnesses = decoded ? new Float32Array(pixels) : undefined;
+  const tone = coverTone(linear, appearance, lightnesses);
+  const params = pageToneParams(tone, appearance);
+  const { lightness: baseL, swing } = pageTone[appearance];
+  const flatLinear = pagePixel(baseL, params);
   let flat = linearHex(flatLinear);
   if (contrast) flat = contrastBackdropColor(flat, appearance);
   let made: Backdrop & { color: string };
-  if (decoded) {
+  if (decoded && lightnesses) {
     const rgba = new Uint8Array(pixels * 4);
+    const meanL = tone.lightness;
     for (let index = 0; index < pixels; index++) {
-      const [L] = linearToOklab(linear[index * 3]!, linear[index * 3 + 1]!, linear[index * 3 + 2]!);
-      const pixel = pagePixel(pageLightness(L, tone, appearance), tone, appearance);
-      for (let channel = 0; channel < 3; channel++) rgba[index * 4 + channel] = toByte(pixel[channel]!);
-      rgba[index * 4 + 3] = 255;
+      let delta = (lightnesses[index]! - meanL) * 0.25;
+      if (delta < -swing) delta = -swing; else if (delta > swing) delta = swing;
+      writePagePixel(baseL + delta, params, rgba, index * 4);
     }
     if (contrast) holdPixels(rgba, appearance);
     const band = Math.max(1, Math.round(decoded.h * 0.12));

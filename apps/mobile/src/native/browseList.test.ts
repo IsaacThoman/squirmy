@@ -2,7 +2,7 @@ import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
 import { madeCoverLayout } from '@squirmy/client-core';
-import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, plainTile, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
+import { BrowseItemCache, browseZoomId, collectionTile, coverArt, gridSection, joinSections, plainTile, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);
 const source = (artwork: Artwork, size: number) => ({ uri: `https://music.test/art/${artwork.id}/${size}.webp`, key: `${artwork.id}:${size}` });
@@ -154,5 +154,59 @@ describe('playableFirst', () => {
     const tail = [item('a'), item('b', true)];
     expect(playableFirst(lit)).toBe(lit);
     expect(playableFirst(tail)).toBe(tail);
+  });
+});
+
+describe('BrowseItemCache', () => {
+  const make = (id: string): Collection => ({ ...album, key: id, title: `Album ${id}` });
+
+  it('reuses unchanged TileSpec and ListItem references across pagination', () => {
+    const cache = new BrowseItemCache();
+    const page1 = [make('a'), make('b'), make('c'), make('d')];
+    cache.begin();
+    const tiles1 = page1.map(item => cache.tile('grid:all', item, { size: 120, radius: 8, source, menu: true, plain: true }));
+    const grid1 = cache.gridSection('grid:all', tiles1, { columns: 2, size: 120, inset: 22 });
+    cache.finish();
+
+    const page2 = [...page1, make('e'), make('f')];
+    cache.begin();
+    const tiles2 = page2.map(item => cache.tile('grid:all', item, { size: 120, radius: 8, source, menu: true, plain: true }));
+    const grid2 = cache.gridSection('grid:all', tiles2, { columns: 2, size: 120, inset: 22 });
+    cache.finish();
+
+    expect(tiles2[0]).toBe(tiles1[0]);
+    expect(tiles2[3]).toBe(tiles1[3]);
+    expect(grid2.items['grid:all:0']).toBe(grid1.items['grid:all:0']);
+    expect(grid2.items['grid:all:1']).toBe(grid1.items['grid:all:1']);
+    expect(grid2.items['grid:all:2']).toBeDefined();
+  });
+
+  it('rebuilds only the affected row when a single download mark changes', () => {
+    const cache = new BrowseItemCache();
+    const items = [make('a'), make('b'), make('c'), make('d')];
+
+    cache.begin();
+    const tiles1 = items.map(item => cache.tile('rows:all', item, {
+      size: 50, radius: 5, source, menu: true, plain: true,
+      mark: item.key === 'a' ? { symbol: 'arrow.down.circle.fill', tone: 'quiet' } : undefined,
+    }));
+    const rows1 = cache.rowsSection('rows:all', tiles1, { size: 50, inset: 22 });
+    cache.finish();
+
+    cache.begin();
+    const tiles2 = items.map(item => cache.tile('rows:all', item, {
+      size: 50, radius: 5, source, menu: true, plain: true,
+      // Fresh equal object for 'a', changed mark for 'c'.
+      mark: item.key === 'a'
+        ? { symbol: 'arrow.down.circle.fill', tone: 'quiet' }
+        : item.key === 'c' ? { symbol: 'arrow.down.circle', tone: 'accent', progress: 0.5 } : undefined,
+    }));
+    const rows2 = cache.rowsSection('rows:all', tiles2, { size: 50, inset: 22 });
+    cache.finish();
+
+    expect(rows2.items['rows:all:a']).toBe(rows1.items['rows:all:a']);
+    expect(rows2.items['rows:all:b']).toBe(rows1.items['rows:all:b']);
+    expect(rows2.items['rows:all:c']).not.toBe(rows1.items['rows:all:c']);
+    expect(rows2.items['rows:all:d']).toBe(rows1.items['rows:all:d']);
   });
 });

@@ -490,6 +490,9 @@ final class SongRowCell: UICollectionViewListCell {
     traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
   }
 
+  private var configured = false
+  private var configuredSwipes: [SwipeSpec] = []
+
   /**
    * `reorders`: the row shows the reorder handle while the list is editing. `separatorTrailing`:
    * how far before the row's end its separator stops. `swipes`: VoiceOver's names for its swipe
@@ -497,6 +500,13 @@ final class SongRowCell: UICollectionViewListCell {
    */
   func configure(id: String, content: ItemContent?, colors: ListColors, reorders: Bool, category: UIContentSizeCategory, covered: Bool,
                  separatorTrailing: CGFloat, swipes: [SwipeSpec]) {
+    if configured, id == itemId, content == self.content, colors.id == self.colors.id,
+       reorders == !accessories.isEmpty, category == self.category, covered == self.covered,
+       separatorTrailing == self.separatorTrailing, configuredSwipes == swipes {
+      return
+    }
+    configured = true
+    configuredSwipes = swipes
     itemId = id
     self.content = content
     self.colors = colors
@@ -736,6 +746,7 @@ final class SongRowCell: UICollectionViewListCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    configured = false
     hideBars()
     leading.spinnerView?.stopAnimating()
     if reordering {

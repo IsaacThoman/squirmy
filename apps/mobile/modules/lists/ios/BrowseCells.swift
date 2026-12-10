@@ -129,6 +129,21 @@ class BrowsePressControl: UIControl {
   }
 }
 
+/** Tinted SF Symbols shared across browse cells, keyed by symbol, point size and theme colour. */
+private enum BrowseSymbols {
+  private static var cache: [String: UIImage] = [:]
+
+  static func tinted(_ name: String, pointSize: CGFloat, color: UIColor, colorId: UUID) -> UIImage? {
+    let key = "\(name)@\(pointSize)@\(colorId.uuidString)"
+    if let cached = cache[key] { return cached }
+    guard let image = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize))?
+      .withTintColor(color, renderingMode: .alwaysOriginal) else { return nil }
+    if cache.count > 32 { cache.removeAll() }
+    cache[key] = image
+    return image
+  }
+}
+
 /**
  * The titles of a tile or row: the title, with the collection's download after it, and the
  * subtitle with a pin before it when pinned.
@@ -167,8 +182,7 @@ final class CollectionTitles {
     subtitle.lineBreakMode = .byTruncatingTail
     pin.isHidden = tile.pinned != true
     if tile.pinned == true {
-      pin.image = UIImage(systemName: "pin.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: BrowseMetrics.pinSize))?
-        .withTintColor(colors.muted, renderingMode: .alwaysOriginal)
+      pin.image = BrowseSymbols.tinted("pin.fill", pointSize: BrowseMetrics.pinSize, color: colors.muted, colorId: colors.id)
     }
   }
 
@@ -204,6 +218,7 @@ final class TileView: BrowsePressControl {
   private var size: CGFloat = 0
   private var category = UIContentSizeCategory.large
   private var compact = false
+  private var colorsId: UUID?
   weak var delegate: BrowseCellDelegate? {
     didSet { menu.delegate = delegate }
   }
@@ -224,13 +239,21 @@ final class TileView: BrowsePressControl {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+  func clear() {
+    tile = nil
+    colorsId = nil
+    cover.clear()
+  }
+
   func configure(_ tile: TileSpec, size: CGFloat, item: String, colors: ListColors, category: UIContentSizeCategory, compact: Bool = false) {
     self.item = item
     let changed = tile != self.tile || size != self.size || category != self.category || compact != self.compact
+    if !changed && colorsId == colors.id { return }
     self.tile = tile
     self.size = size
     self.category = category
     self.compact = compact
+    self.colorsId = colors.id
     let titleLines = compact ? BrowseMetrics.compactTitleLines(category) : BrowseMetrics.titleLines(category)
     titles.configure(tile, colors: colors, category: category, titleLines: titleLines, subtitleLines: BrowseMetrics.subtitleLines(category))
     cover.configure(tile.cover, size: size, colors: colors, dim: tile.dim == true)
@@ -274,10 +297,25 @@ final class TileRowCell: UICollectionViewCell {
   private(set) var content: ItemContent?
   private var tiles: [TileView] = []
   private var size: CGFloat = 0
+  private var category = UIContentSizeCategory.large
+  private var colorsId: UUID?
+  private var configured = false
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    configured = false
+  }
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    if configured, id == itemId, content == self.content, colorsId == colors.id, category == self.category {
+      for tile in tiles { tile.delegate = delegate }
+      return
+    }
+    configured = true
     itemId = id
     self.content = content
+    self.category = category
+    self.colorsId = colors.id
     let specs = content?.browse?.tiles ?? []
     size = CGFloat(content?.browse?.size ?? 0)
     let compact = content?.browse?.compact == true
@@ -293,7 +331,7 @@ final class TileRowCell: UICollectionViewCell {
         tile.configure(specs[index], size: size, item: id, colors: colors, category: category, compact: compact)
       } else if !tile.isHidden {
         tile.isHidden = true
-        tile.cover.clear()
+        tile.clear()
       }
     }
     setNeedsLayout()
@@ -351,6 +389,13 @@ final class CollectionRowCell: UICollectionViewCell {
   private var interaction: UIContextMenuInteraction?
   private var category = UIContentSizeCategory.large
   private var size: CGFloat = 0
+  private var colorsId: UUID?
+  private var configured = false
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    configured = false
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -373,9 +418,12 @@ final class CollectionRowCell: UICollectionViewCell {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    if configured, id == itemId, content == self.content, colorsId == colors.id, category == self.category { return }
+    configured = true
     itemId = id
     self.content = content
     self.category = category
+    self.colorsId = colors.id
     guard let row = content?.browse?.row else {
       contentView.isHidden = true
       cover.clear()
@@ -394,8 +442,7 @@ final class CollectionRowCell: UICollectionViewCell {
     let hasMenu = row.menu == true
     chevron.isHidden = hasMenu
     if !hasMenu {
-      chevron.image = UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: BrowseMetrics.chevronSize))?
-        .withTintColor(colors.muted, renderingMode: .alwaysOriginal)
+      chevron.image = BrowseSymbols.tinted("chevron.right", pointSize: BrowseMetrics.chevronSize, color: colors.muted, colorId: colors.id)
     }
     menuButton.isHidden = !hasMenu
     menu.tileId = row.id
@@ -508,6 +555,13 @@ final class BrowseTitleCell: UICollectionViewCell {
   private let actionLabel = UILabel()
   private let actionIcon = UIImageView()
   private var category = UIContentSizeCategory.large
+  private var colorsId: UUID?
+  private var configured = false
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    configured = false
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -532,9 +586,12 @@ final class BrowseTitleCell: UICollectionViewCell {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
+    if configured, id == itemId, content == self.content, colorsId == colors.id, category == self.category { return }
+    configured = true
     itemId = id
     self.content = content
     self.category = category
+    self.colorsId = colors.id
     let browse = content?.browse
     titleLabel.attributedText = BrowseMetrics.sectionTitle(browse?.title ?? "", color: colors.text, category: category)
     detailLabel.isHidden = browse?.detail == nil

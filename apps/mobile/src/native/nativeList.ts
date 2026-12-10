@@ -56,7 +56,8 @@ export function useListData(listId: string, snapshot: ListSnapshot, items: Reado
         void Lists.setSnapshot(listId, message.json);
       }
     }
-    const removed = [...known.keys()].filter(id => !(id in items));
+    const removed: string[] = [];
+    for (const id of known.keys()) if (!(id in items)) removed.push(id);
     if (removed.length) {
       for (const id of removed) {
         known.delete(id);

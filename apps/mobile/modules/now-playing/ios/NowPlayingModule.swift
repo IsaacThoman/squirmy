@@ -32,6 +32,10 @@ public class NowPlayingModule: Module {
   private var targets: [(command: MPRemoteCommand, target: Any)] = []
   private var artworkUrl: URL?
   private var artwork: MPMediaItemArtwork?
+  private var artworkTask: URLSessionDataTask?
+  private var lastClockElapsed: Double?
+  private var lastClockRate: Double?
+  private var lastClockAt: CFAbsoluteTime = 0
   private var observers: [NSObjectProtocol] = []
   private var favorite = Favorite()
   /** The system output picker, kept invisible in the view on top, whose button `showRoutePicker` presses. */
@@ -55,11 +59,14 @@ public class NowPlayingModule: Module {
         },
         // The native audio engine's clock (modules/audio-engine), whenever it changes other than
         // by playing on: the lock screen's elapsed time is right without waiting for JavaScript.
-        center.addObserver(forName: Notification.Name("SquirmyAudioClockDidChange"), object: nil, queue: .main) { note in
+        center.addObserver(forName: Notification.Name("SquirmyAudioClockDidChange"), object: nil, queue: .main) { [weak self] note in
           guard let elapsed = note.userInfo?["elapsed"] as? Double, let rate = note.userInfo?["rate"] as? Double,
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
             return
           }
+          self?.lastClockElapsed = elapsed
+          self?.lastClockRate = rate
+          self?.lastClockAt = CFAbsoluteTimeGetCurrent()
           info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
           info[MPNowPlayingInfoPropertyPlaybackRate] = rate
           MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -105,6 +112,7 @@ public class NowPlayingModule: Module {
 
     AsyncFunction("setItem") { (item: NowPlayingItem) in
       self.enableCommands()
+      self.lastClockRate = nil
       var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
       info[MPMediaItemPropertyTitle] = item.title
       info[MPMediaItemPropertyArtist] = item.artist
@@ -114,21 +122,42 @@ public class NowPlayingModule: Module {
       info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
       info[MPMediaItemPropertyArtwork] = item.artworkUrl == self.artworkUrl ? self.artwork : nil
       MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-      if let url = item.artworkUrl, url != self.artworkUrl {
-        self.loadArtwork(url)
+      if let url = item.artworkUrl {
+        if url != self.artworkUrl { self.loadArtwork(url) }
+      } else {
+        self.artworkTask?.cancel()
+        self.artworkTask = nil
+        self.artworkUrl = nil
+        self.artwork = nil
       }
     }.runOnQueue(.main)
 
     AsyncFunction("setPlayback") { (playing: Bool, positionMs: Double) in
-      var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-      info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = positionMs / 1000
-      info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
-      MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+      let center = MPNowPlayingInfoCenter.default()
+      let elapsed = positionMs / 1000
+      let rate = playing ? 1.0 : 0.0
+      let now = CFAbsoluteTimeGetCurrent()
+      // Skip duplicate XPC writes when the native audio clock already pushed the same rate/position.
+      if center.nowPlayingInfo != nil, let lastRate = self.lastClockRate, let lastElapsed = self.lastClockElapsed, lastRate == rate {
+        let projected = lastElapsed + lastRate * max(0, now - self.lastClockAt)
+        if abs(projected - elapsed) < 0.25 { return }
+      }
+      var info = center.nowPlayingInfo ?? [:]
+      info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+      info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+      self.lastClockElapsed = elapsed
+      self.lastClockRate = rate
+      self.lastClockAt = now
+      center.nowPlayingInfo = info
     }.runOnQueue(.main)
 
     AsyncFunction("setQueuePosition") { (index: Int?, count: Int?) in
       let center = MPNowPlayingInfoCenter.default()
       guard var info = center.nowPlayingInfo else { return }
+      if (info[MPNowPlayingInfoPropertyPlaybackQueueIndex] as? Int) == index,
+         (info[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int) == count {
+        return
+      }
       info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
       info[MPNowPlayingInfoPropertyPlaybackQueueCount] = count
       center.nowPlayingInfo = info
@@ -142,6 +171,7 @@ public class NowPlayingModule: Module {
     // Only the command's state: rewriting the now playing info here would set the elapsed
     // time back to what it was when the track was last shown.
     AsyncFunction("setFavorite") { (available: Bool, active: Bool, label: String) in
+      if self.favorite.available == available && self.favorite.active == active && self.favorite.label == label { return }
       self.favorite = Favorite(available: available, active: active, label: label)
       self.applyFavorite()
     }.runOnQueue(.main)
@@ -276,8 +306,12 @@ public class NowPlayingModule: Module {
     targets.removeAll()
     favorite = Favorite()
     applyFavorite()
+    artworkTask?.cancel()
+    artworkTask = nil
     artworkUrl = nil
     artwork = nil
+    lastClockRate = nil
+    lastClockElapsed = nil
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     updateIdlePlay()
   }
@@ -357,9 +391,10 @@ public class NowPlayingModule: Module {
   }
 
   private func loadArtwork(_ url: URL) {
+    artworkTask?.cancel()
     artworkUrl = url
     artwork = nil
-    URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
+    let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
       guard let data, let image = UIImage(data: data) else {
         return
       }
@@ -373,6 +408,8 @@ public class NowPlayingModule: Module {
         info[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
       }
-    }.resume()
+    }
+    artworkTask = task
+    task.resume()
   }
 }

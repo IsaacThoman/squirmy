@@ -54,21 +54,22 @@ export function useSongListView(sections: readonly SongPageSection[], {
   // A playlist being reordered shows its rows' handles.
   const editing = sections.some(section => section.songs.playlist?.editing);
 
+  const { onAction: onSongAction, onMenuRequest: onSongMenuRequest, onVisibleRange: onSongVisibleRange, rowOf } = rows;
   const onAction = useCallback<NativeListProps['onAction']>(event => {
-    if (!rows.onAction(event.nativeEvent)) onBrowseAction?.(event);
-  }, [onBrowseAction, rows]);
+    if (!onSongAction(event.nativeEvent)) onBrowseAction?.(event);
+  }, [onBrowseAction, onSongAction]);
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
-    if (!rows.onMenuRequest(event.nativeEvent)) onBrowseMenuRequest?.(event);
-  }, [onBrowseMenuRequest, rows]);
+    if (!onSongMenuRequest(event.nativeEvent)) onBrowseMenuRequest?.(event);
+  }, [onBrowseMenuRequest, onSongMenuRequest]);
   const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent }) => {
-    rows.onVisibleRange(nativeEvent.ranges);
-  }, [rows]);
+    onSongVisibleRange(nativeEvent.ranges);
+  }, [onSongVisibleRange]);
   // A playlist row dragged by its handle: the list says which row it now follows, and the
   // playlist moves it there. A drop the playlist won't take goes back to the list's order at once.
   const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after: afterRow } }) => {
-    const moved = rows.rowOf(item);
+    const moved = rowOf(item);
     const playlist = moved?.songs?.playlist;
-    const neighbour = afterRow ? rows.rowOf(afterRow)?.row.playlist?.itemId ?? null : null;
+    const neighbour = afterRow ? rowOf(afterRow)?.row.playlist?.itemId ?? null : null;
     const index = moved?.row.playlist && playlist && !(afterRow && !neighbour)
       ? playlistMoveIndex(playlist.itemIds, moved.row.playlist.itemId, neighbour) : null;
     const section = songRowOfId(item)?.section;
@@ -79,7 +80,7 @@ export function useSongListView(sections: readonly SongPageSection[], {
     }
     setDropped({ section, itemIds: playlist.itemIds, order });
     playlist.onMove(moved.row.playlist.itemId, index);
-  }, [resync, rows]);
+  }, [resync, rowOf]);
 
   const theme = useMemo(() => JSON.stringify({
     text: colors.text, muted: colors.muted, quiet: colors.quiet, accent: colors.accent, liked: colors.liked, onAccent: colors.onAccent, danger: colors.danger,

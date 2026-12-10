@@ -35,6 +35,8 @@ import type { QueueProps } from './QueuePage';
 import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { useStatusLines } from './usePlaybackStatus';
+import { usePlayerShown } from './visibility';
+import type { HeartButton } from '../library/heart';
 
 /** The page lays out the song playing itself, which scrolls with the queue. */
 export const queueShowsNowPlaying = true;
@@ -69,19 +71,20 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const queue = useSessionQueue();
   const actions = usePlaybackActions();
   const jam = useJam();
+  const shown = usePlayerShown();
   const store = useTrackStore();
-  const summaries = useSummariesVersion();
+  const summaries = useSummariesVersion(shown);
   const availability = useAvailability();
   const artworkSource = useArtworkSources();
   const headerMode = useQueueHeaderMode();
   const listId = useListId('queue');
-  const nowItem = useNowPlayingItem(nowPlaying);
   const heart = useCurrentTrackHeart();
+  const nowItem = useNowPlayingItem(nowPlaying, heart.heart);
   const status = useStatusLines().line;
   const { runQueued, run } = useQueueHandlers();
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
-  const [ranges, setRanges] = useState<Ranges | null>(null);
+  const rangesRef = useRef<Ranges | null>(null);
   const [requests, setRequests] = useState<MenuRequest[]>([]);
   const [homeRequest, setHomeRequest] = useState(0);
   const selectors = useRef(new Map<string, Selector>());
@@ -89,6 +92,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const { snapshot, items } = useMemo(() => {
     void summaries;
     const behind = queueBehind(queue.history, queue.playedInCycle);
+    const ranges = rangesRef.current;
     const near = (part: QueuePart, index: number, count: number) => {
       const range = ranges?.[part] ?? (part === 'history' || part === 'previous' ? [count - firstRows, count - 1] : [0, firstRows - 1]);
       return index >= range[0] - firstRows && index <= range[1] + firstRows;
@@ -112,7 +116,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       cover: artwork => artworkSource(artwork, rowCover),
       heart: track => listHeart(likes.get(`track:${track.id}`) ?? track.liked ?? false, track.title, likeFailures.get(`track:${track.id}`)),
     });
-  }, [artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, ranges, store, summaries]);
+  }, [artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, store, summaries]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.
@@ -256,9 +260,31 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     for (const item of selectors.current.keys()) if (!(item in items)) selectors.current.delete(item);
   }, [items]);
 
-  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent }) => {
-    setRanges(nativeEvent.ranges);
-  }, []);
+  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
+    if (sameRanges(rangesRef.current, ranges)) return;
+    rangesRef.current = ranges;
+    // Trigger summary fetches for rows entering the window without rebuilding the snapshot;
+    // arriving summaries bump `useSummariesVersion` on their own.
+    const current = latest.current.queue;
+    const behind = queueBehind(current.history, current.playedInCycle);
+    const parts: readonly (readonly [QueuePart, readonly QueueEntry[]])[] = [
+      ['history', behind.history],
+      ['previous', behind.previous],
+      ['manual', current.manual],
+      ['upNext', current.queue],
+      ['autoplay', current.autoplayQueue],
+    ];
+    for (const [part, entries] of parts) {
+      const range = ranges[part];
+      if (!range || !entries.length) continue;
+      const from = Math.max(0, range[0] - firstRows);
+      const to = Math.min(entries.length - 1, range[1] + firstRows);
+      for (let index = from; index <= to; index++) {
+        const entry = entries[index]!;
+        store.get(entry.trackId, entry.albumId);
+      }
+    }
+  }, [store]);
 
   const onRest = useCallback<NativeListProps['onRest']>(({ nativeEvent }) => {
     nowPlayingShift?.set(nativeEvent.shift);
@@ -305,11 +331,28 @@ function findEntry(queue: ReturnType<typeof useSessionQueue>, part: QueuePart, e
   return queuePartEntries(queue, part).find(entry => entry.id === entryId);
 }
 
-/** Re-renders when song summaries arrive, so rows that were loading show their songs. */
-function useSummariesVersion(): number {
+function sameRanges(a: Ranges | null, b: Ranges): boolean {
+  if (!a) return false;
+  const keys = Object.keys(b);
+  return keys.length === Object.keys(a).length && keys.every(key => a[key]?.[0] === b[key]![0] && a[key]?.[1] === b[key]![1]);
+}
+
+/** Re-renders when song summaries arrive while Now Playing is shown, so rows that were loading show their songs. */
+function useSummariesVersion(active: boolean): number {
   const store = useTrackStore();
   const [version, setVersion] = useState(0);
-  useEffect(() => store.subscribe(() => setVersion(count => count + 1)), [store]);
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (!active) {
+      wasActive.current = false;
+      return;
+    }
+    if (!wasActive.current) {
+      wasActive.current = true;
+      setVersion(count => count + 1);
+    }
+    return store.subscribe(() => setVersion(count => count + 1));
+  }, [active, store]);
   return version;
 }
 
@@ -318,12 +361,11 @@ function useSummariesVersion(): number {
  * (or what playback has to say, with its Undo), heart and menu, as Now Playing's compact lines
  * draw them. The artwork is the same rendition as the player's, so it is already decoded.
  */
-function useNowPlayingItem(enabled: boolean): Extract<ListItem, { kind: 'nowPlaying' }> | null {
+function useNowPlayingItem(enabled: boolean, heart: HeartButton): Extract<ListItem, { kind: 'nowPlaying' }> | null {
   const track = useCurrentTrack();
   const currentId = useCurrentEntryId();
   const slowLoading = useSlowLoading();
   const status = useStatusLines().line;
-  const { heart } = useCurrentTrackHeart();
   const artwork = useArtworkImage(track?.album?.artwork, Platform.OS === 'ios' && Platform.isPad ? tabletArtworkLimit : 440);
   return useMemo(() => {
     if (!enabled) return null;
