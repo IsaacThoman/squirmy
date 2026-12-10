@@ -1,5 +1,29 @@
+import type { AccessibilityActionEvent } from 'react-native';
+import type NowPlaying from '../../modules/now-playing';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import type { DeviceRow } from './session';
+
+type RoutePicker = Pick<NonNullable<typeof NowPlaying>, 'showRoutePicker'>;
+
+/** The system picker controls only this device's audio, including while it plays separately. */
+export function playbackRoutePicker({ remote }: { remote: boolean }, nativePicker: RoutePicker | null): RoutePicker | null {
+  return remote ? null : nativePicker;
+}
+
+const playbackDevicesAction = [{ name: 'devices', label: 'Playback Devices' }];
+
+/** VoiceOver activation follows the tap. The system picker leaves the sheet as a separate action. */
+export function playbackDestinationAccessibility(opensRoutePicker: boolean, onPress: () => void, onDevices?: () => void) {
+  const alternate = opensRoutePicker ? onDevices : undefined;
+  return {
+    accessibilityHint: opensRoutePicker ? 'Chooses AirPlay or Bluetooth' : 'Opens Playback Device',
+    onAccessibilityTap: onPress,
+    accessibilityActions: alternate ? playbackDevicesAction : undefined,
+    onAccessibilityAction: alternate ? ({ nativeEvent }: Pick<AccessibilityActionEvent, 'nativeEvent'>) => {
+      if (nativeEvent.actionName === 'devices') alternate();
+    } : undefined,
+  };
+}
 
 export type Destination = {
   /**
