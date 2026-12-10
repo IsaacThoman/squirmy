@@ -370,7 +370,6 @@ final class Engine {
     // Queued under the lock, so commands reach the queue in the order they were counted.
     queue.async {
       self.doLoad(item, autoplay: autoplay)
-      self.publish(finishingLoad: true)
     }
   }
   func preload(_ item: EngineItem?) { perform { self.doPreload(item) } }
@@ -523,7 +522,8 @@ final class Engine {
     buffering = false
     seeking = false
     log("\(item.entryId) load at \(Int(item.startMs)) ms (\(item.decoder.rawValue))\(autoplay ? ", playing" : "")")
-    setState(.loading, always: true)
+    state = .loading
+    emitStatus(finishingLoad: true)
     resumeTicking()
     tick()
   }
@@ -574,7 +574,7 @@ final class Engine {
       systemInterrupted = false
       let changed = !wantsPlay
       wantsPlay = true
-      if changed { emit(.status(makeStatus())) }
+      if changed { emitStatus() }
       resumeTicking()
       tick()
       return
@@ -757,7 +757,7 @@ final class Engine {
       log("\(current.entryId) ended")
       state = .ended
       emit(.ended(entryId: current.entryId))
-      emit(.status(makeStatus()))
+      emitStatus()
     }
   }
 
@@ -772,7 +772,7 @@ final class Engine {
     log("\(current.entryId) ended; \(next.entryId) playing")
     state = buffering ? .buffering : .playing
     emit(.ended(entryId: current.entryId))
-    emit(.status(makeStatus()))
+    emitStatus()
   }
 
   private func checkFailures() {
@@ -798,7 +798,7 @@ final class Engine {
     state = .error
     log("\(slot.entryId) failed: \(error.message)")
     emit(.error(entryId: slot.entryId, message: error.message))
-    emit(.status(makeStatus()))
+    emitStatus()
   }
 
   private func checkUnderrun() {
@@ -1135,7 +1135,7 @@ final class Engine {
       setState(wantsPlay ? (airPlay && output.rate == 0 && !output.hasSufficientMediaDataForReliablePlaybackStart ? .buffering : .playing) : .paused)
     } else if seeking {
       seeking = false
-      emit(.status(makeStatus()))
+      emitStatus()
     }
   }
 
@@ -1722,9 +1722,10 @@ final class Engine {
                         frame: frame, spans: spans, clock: output.clock)
   }
 
-  /// Hands `status()` what the queue has made of its last step. On the queue, at the end of each.
-  private func publish(finishingLoad: Bool = false, finishingOrdered counted: Int? = nil) {
-    let source = statusSource()
+  /// Hands `status()` what the queue has made of its last step. On the queue, at the end of each
+  /// step and before emitting an event so listeners reading `status()` never see stale state.
+  private func publish(_ source: StatusSource? = nil, finishingLoad: Bool = false, finishingOrdered counted: Int? = nil) {
+    let source = source ?? statusSource()
     reading.lock()
     published = source
     if finishingLoad {
@@ -1741,7 +1742,13 @@ final class Engine {
   private func setState(_ state: EngineState, always: Bool = false) {
     guard state != self.state || always else { return }
     self.state = state
-    emit(.status(makeStatus()))
+    emitStatus()
+  }
+
+  private func emitStatus(finishingLoad: Bool = false) {
+    let source = statusSource()
+    publish(source, finishingLoad: finishingLoad)
+    listener?(.status(source.status()))
   }
 
   // MARK: - Helpers
@@ -1761,7 +1768,10 @@ final class Engine {
   private func frames(seconds: Double) -> Int64 { Int64((seconds * output.sampleRate).rounded()) }
   private func ms(_ frames: Int64) -> Double { Double(frames) / output.sampleRate * 1000 }
 
-  private func emit(_ event: EngineEvent) { listener?(event) }
+  private func emit(_ event: EngineEvent) {
+    publish()
+    listener?(event)
+  }
   private func log(_ message: String) { listener?(.log(message)) }
 
   private func resumeTicking() {
