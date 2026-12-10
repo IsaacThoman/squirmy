@@ -168,7 +168,10 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   const home = useHome();
   const wantlist = useWantlistEnabled();
   // A Home saved before the wantlist was switched off may still have it.
-  const sections = (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist'));
+  const sections = useMemo(
+    () => (home.data?.sections ?? []).filter(section => sectionSize(section) > 0 && (wantlist || section.id !== 'wantlist')),
+    [home.data?.sections, wantlist],
+  );
   const viewer = useViewer();
   const router = useRouter();
   const scan = useScanProgress();

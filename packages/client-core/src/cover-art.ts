@@ -123,8 +123,16 @@ export function mixCoverName(name: string, custom = false): string {
 // Colour (OKLab)
 // ---------------------------------------------------------------------------
 
+/** Precomputed sRGB byte (0–255) to linear light table, avoiding `Math.pow` per pixel. */
+const srgbLinearLut = new Float64Array(256)
+for (let i = 0; i < 256; i++) {
+  const c = i / 255
+  srgbLinearLut[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+}
+
 /** One sRGB channel (0–255) as linear light. */
 export const srgbToLinear = (value: number) => {
+  if (value >= 0 && value <= 255 && (value | 0) === value) return srgbLinearLut[value]!
   const c = value / 255
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
 }
@@ -182,29 +190,41 @@ export type CoverTone = { hue: number; chroma: number; lightness: number }
  * mostly gray colour. Never a blend of two hues, which is what made a pink and green cover brown.
  * `dark` weighs warm hues down (`isWarmHue`).
  */
-export function coverTone(linear: Float32Array, appearance: BackdropAppearance): CoverTone {
+export function coverTone(linear: Float32Array, appearance: BackdropAppearance, lightnessOut?: Float32Array): CoverTone {
   const count = linear.length / 3
   const hues = new Float32Array(count)
   const chromas = new Float32Array(count)
   const weights = new Float64Array(hueBins)
   let chromaSum = 0
   let lightnessSum = 0
+  const binWidth = 360 / hueBins
+  const radToDeg = 180 / Math.PI
   for (let index = 0; index < count; index++) {
-    const [L, a, b] = linearToOklab(linear[index * 3]!, linear[index * 3 + 1]!, linear[index * 3 + 2]!)
-    const chroma = Math.hypot(a, b)
-    const hue = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360
+    const base = index * 3
+    const r = linear[base]!
+    const g = linear[base + 1]!
+    const b = linear[base + 2]!
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s
+    const okA = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
+    const okB = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
+    if (lightnessOut) lightnessOut[index] = L
+    const chroma = Math.hypot(okA, okB)
+    const hue = (Math.atan2(okB, okA) * radToDeg + 360) % 360
     hues[index] = hue
     chromas[index] = chroma
     chromaSum += chroma
     lightnessSum += L
-    if (chroma >= 0.02) weights[Math.floor(hue / (360 / hueBins)) % hueBins]! += chroma
+    if (chroma >= 0.02) weights[Math.floor(hue / binWidth) % hueBins]! += chroma
   }
   let best = -1
   let bestWeight = 0
   for (let bin = 0; bin < hueBins; bin++) {
     // A bin with its neighbours, so a hue split across two bins still counts whole.
     let weight = weights[(bin + hueBins - 1) % hueBins]! * 0.5 + weights[bin]! + weights[(bin + 1) % hueBins]! * 0.5
-    if (appearance === 'dark' && isWarmHue((bin + 0.5) * (360 / hueBins))) weight *= 0.5
+    if (appearance === 'dark' && isWarmHue((bin + 0.5) * binWidth)) weight *= 0.5
     if (weight > bestWeight) {
       best = bin
       bestWeight = weight
@@ -212,29 +232,41 @@ export function coverTone(linear: Float32Array, appearance: BackdropAppearance):
   }
   if (best < 0) return { hue: 0, chroma: 0, lightness: lightnessSum / count }
   // The cover's own hue within the winning bins (their pixels' mean, weighted by chroma), not the bin's middle.
-  const centre = (best + 0.5) * (360 / hueBins)
+  const centre = (best + 0.5) * binWidth
+  const maxOff = binWidth * 1.5
+  const degToRad = Math.PI / 180
   let x = 0
   let y = 0
   for (let index = 0; index < count; index++) {
-    const off = Math.abs(((hues[index]! - centre + 540) % 360) - 180)
-    if (chromas[index]! < 0.02 || off > 360 / hueBins * 1.5) continue
-    x += chromas[index]! * Math.cos(hues[index]! * Math.PI / 180)
-    y += chromas[index]! * Math.sin(hues[index]! * Math.PI / 180)
+    const chroma = chromas[index]!
+    if (chroma < 0.02) continue
+    const hue = hues[index]!
+    const off = Math.abs(((hue - centre + 540) % 360) - 180)
+    if (off > maxOff) continue
+    const rad = hue * degToRad
+    x += chroma * Math.cos(rad)
+    y += chroma * Math.sin(rad)
   }
-  return { hue: (Math.atan2(y, x) * 180 / Math.PI + 360) % 360, chroma: chromaSum / count, lightness: lightnessSum / count }
+  return { hue: (Math.atan2(y, x) * radToDeg + 360) % 360, chroma: chromaSum / count, lightness: lightnessSum / count }
 }
 
 const base64Alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const base64Lookup = new Int8Array(128).fill(-1)
+for (let i = 0; i < base64Alphabet.length; i++) base64Lookup[base64Alphabet.charCodeAt(i)] = i
+base64Lookup['-'.charCodeAt(0)] = 62
+base64Lookup['_'.charCodeAt(0)] = 63
 
 /** The bytes of standard or URL-safe base64, padding optional; null for anything else. */
 function base64Bytes(base64: string): Uint8Array | null {
-  const text = base64.replace(/=+$/, '').replace(/-/g, '+').replace(/_/g, '/')
-  const bytes = new Uint8Array(Math.floor(text.length * 3 / 4))
+  let end = base64.length
+  while (end > 0 && base64.charCodeAt(end - 1) === 61) end--
+  const bytes = new Uint8Array((end * 3) >> 2)
   let bits = 0
   let value = 0
   let at = 0
-  for (const char of text) {
-    const digit = base64Alphabet.indexOf(char)
+  for (let i = 0; i < end; i++) {
+    const code = base64.charCodeAt(i)
+    const digit = code < 128 ? base64Lookup[code]! : -1
     if (digit < 0) return null
     value = (value << 6) | digit
     bits += 6
@@ -286,22 +318,34 @@ export function artTone(artwork: { color?: string | null; thumbhash?: string | n
   const pixels = source.w * source.h
   const linear = new Float32Array(pixels * 3)
   for (let index = 0; index < pixels; index++) {
-    for (let channel = 0; channel < 3; channel++) linear[index * 3 + channel] = srgbToLinear(source.rgba[index * 4 + channel]!)
+    const src = index * 4
+    const dst = index * 3
+    linear[dst] = srgbLinearLut[source.rgba[src]!]!
+    linear[dst + 1] = srgbLinearLut[source.rgba[src + 1]!]!
+    linear[dst + 2] = srgbLinearLut[source.rgba[src + 2]!]!
   }
   // Light's weighting: a cover's warm hue is its colour here, held deep but not near black.
   const tone = coverTone(linear, 'light')
   const radians = tone.hue * Math.PI / 180
-  const inGamut = (rgb: readonly number[]) => rgb.every(channel => channel >= -0.0005 && channel <= 1.0005)
+  const cos = Math.cos(radians)
+  const sin = Math.sin(radians)
   let chroma = Math.min(isWarmHue(tone.hue) ? artToneLimits.warmChroma : artToneLimits.chroma, tone.chroma * 1.4)
-  let rgb = oklabToLinear(artToneLimits.lightness, chroma * Math.cos(radians), chroma * Math.sin(radians))
-  for (let step = 0; step < 12 && !inGamut(rgb); step++) {
+  let rgb = oklabToLinear(artToneLimits.lightness, chroma * cos, chroma * sin)
+  for (let step = 0; step < 12 && (rgb[0] < -0.0005 || rgb[0] > 1.0005 || rgb[1] < -0.0005 || rgb[1] > 1.0005 || rgb[2] < -0.0005 || rgb[2] > 1.0005); step++) {
     chroma *= 0.8
-    rgb = oklabToLinear(artToneLimits.lightness, chroma * Math.cos(radians), chroma * Math.sin(radians))
+    rgb = oklabToLinear(artToneLimits.lightness, chroma * cos, chroma * sin)
   }
-  let clamped = rgb.map(channel => Math.min(1, Math.max(0, channel)))
-  const luminance = relativeLuminance(clamped)
-  if (luminance > whiteTextLuminance) clamped = clamped.map(channel => channel * whiteTextLuminance / luminance)
-  const made = linearHex(clamped)
+  let r = rgb[0] < 0 ? 0 : rgb[0] > 1 ? 1 : rgb[0]
+  let g = rgb[1] < 0 ? 0 : rgb[1] > 1 ? 1 : rgb[1]
+  let b = rgb[2] < 0 ? 0 : rgb[2] > 1 ? 1 : rgb[2]
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  if (luminance > whiteTextLuminance) {
+    const scale = whiteTextLuminance / luminance
+    r *= scale
+    g *= scale
+    b *= scale
+  }
+  const made = linearHex([r, g, b])
   tones.set(key, made)
   if (tones.size > 256) tones.delete(tones.keys().next().value!)
   return made

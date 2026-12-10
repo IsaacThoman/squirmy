@@ -171,3 +171,117 @@ export function playableFirst<T extends { dim?: boolean }>(items: readonly T[]):
   if (firstDim < 0 || items.slice(firstDim).every(item => item.dim)) return items;
   return [...items.filter(item => !item.dim), ...items.filter(item => item.dim)];
 }
+
+function sameMark(a: ListMark | undefined, b: ListMark | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.symbol === b.symbol && a.tone === b.tone && a.progress === b.progress;
+}
+
+/**
+ * Reuses built `TileSpec` and `ListItem` objects across pagination and single-item updates
+ * (such as one album's download mark advancing), so `useListData`'s identity fast-path skips
+ * re-serializing unchanged rows.
+ */
+export class BrowseItemCache {
+  private readonly tiles = new Map<string, {
+    item: Collection; size: number; radius: number; source: CoverSource;
+    mark: ListMark | undefined; viewerId: string | null | undefined; menu: boolean; plain: boolean; tile: TileSpec;
+  }>();
+  private readonly rows = new Map<string, {
+    tiles: readonly TileSpec[]; size: number; compact?: boolean; top?: number; item: ListItem;
+  }>();
+  private readonly seenTiles = new Set<string>();
+  private readonly seenRows = new Set<string>();
+
+  /** Starts a build pass; `finish()` drops entries not used in this pass. */
+  begin(): void {
+    this.seenTiles.clear();
+    this.seenRows.clear();
+  }
+
+  tile(
+    scope: string,
+    item: Collection,
+    options: { size: number; radius: number; source: CoverSource; mark?: ListMark; viewerId?: string | null; menu: boolean; plain?: boolean },
+  ): TileSpec {
+    const key = `${scope}:${item.key}`;
+    this.seenTiles.add(key);
+    const plain = Boolean(options.plain);
+    const known = this.tiles.get(key);
+    if (known && known.item === item && known.size === options.size && known.radius === options.radius
+      && known.source === options.source && sameMark(known.mark, options.mark)
+      && known.viewerId === options.viewerId && known.menu === options.menu && known.plain === plain) {
+      return known.tile;
+    }
+    const built = collectionTile(item, coverArt(item, options.size, options.radius, options.source), {
+      menu: options.menu, mark: options.mark, viewerId: options.viewerId,
+    });
+    const tile = plain ? plainTile(built) : built;
+    this.tiles.set(key, {
+      item, size: options.size, radius: options.radius, source: options.source,
+      mark: options.mark, viewerId: options.viewerId, menu: options.menu, plain, tile,
+    });
+    return tile;
+  }
+
+  gridSection(id: string, tiles: readonly TileSpec[], options: { columns: number; size: number; inset: number; compact?: boolean; top?: number }): Built {
+    const items: Record<string, ListItem> = {};
+    const ids: string[] = [];
+    const { columns, size, inset, compact, top } = options;
+    for (let start = 0; start < tiles.length; start += columns) {
+      const row = `${id}:${start / columns}`;
+      ids.push(row);
+      this.seenRows.add(row);
+      const rowTop = top && start === 0 ? top : undefined;
+      const slice = tiles.slice(start, start + columns);
+      const known = this.rows.get(row);
+      if (known && known.size === size && known.compact === compact && known.top === rowTop
+        && known.tiles.length === slice.length && known.tiles.every((t, i) => t === slice[i])) {
+        items[row] = known.item;
+      } else {
+        const built: ListItem = { kind: 'tiles', browse: { tiles: slice, size, ...compact ? { compact } : {}, ...rowTop ? { top: rowTop } : {} } };
+        this.rows.set(row, { tiles: slice, size, compact, top: rowTop, item: built });
+        items[row] = built;
+      }
+    }
+    return { sections: [{ id, kind: 'tiles', items: ids, inset }], items };
+  }
+
+  rowsSection(id: string, rows: readonly TileSpec[], options: { size: number; inset: number; trailing?: number }): Built {
+    const items: Record<string, ListItem> = {};
+    const ids: string[] = [];
+    const { size, inset, trailing } = options;
+    for (const row of rows) {
+      const item = `${id}:${row.id}`;
+      if (item in items) continue;
+      ids.push(item);
+      this.seenRows.add(item);
+      const known = this.rows.get(item);
+      if (known && known.size === size && known.tiles.length === 1 && known.tiles[0] === row) {
+        items[item] = known.item;
+      } else {
+        const built: ListItem = { kind: 'collection', browse: { row, size } };
+        this.rows.set(item, { tiles: [row], size, item: built });
+        items[item] = built;
+      }
+    }
+    return { sections: [{ id, kind: 'collection', items: ids, inset, ...trailingInset(inset, trailing) }], items };
+  }
+
+  railSection(id: string, tiles: readonly TileSpec[], size: number): Built {
+    this.seenRows.add(id);
+    const known = this.rows.get(id);
+    if (known && known.size === size && known.tiles.length === tiles.length && known.tiles.every((t, i) => t === tiles[i])) {
+      return { sections: [{ id, kind: 'rail', items: [id], inset: 0 }], items: { [id]: known.item } };
+    }
+    const built: ListItem = { kind: 'rail', browse: { tiles, size } };
+    this.rows.set(id, { tiles, size, item: built });
+    return { sections: [{ id, kind: 'rail', items: [id], inset: 0 }], items: { [id]: built } };
+  }
+
+  finish(): void {
+    for (const key of this.tiles.keys()) if (!this.seenTiles.has(key)) this.tiles.delete(key);
+    for (const key of this.rows.keys()) if (!this.seenRows.has(key)) this.rows.delete(key);
+  }
+}

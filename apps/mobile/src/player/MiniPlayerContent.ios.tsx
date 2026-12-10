@@ -1,15 +1,14 @@
 import { Host, HStack, RNHostView } from '@expo/ui/swift-ui';
 import { frame, padding } from '@expo/ui/swift-ui/modifiers';
-import * as Haptics from 'expo-haptics';
 import { SymbolView } from 'expo-symbols';
-import { Pressable, StyleSheet, useWindowDimensions, View, type AccessibilityActionEvent } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import NowPlaying from '../../modules/now-playing';
 import { IconButton } from '../native/Controls';
 import { useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput } from '../playback';
 import { heartColor } from '../library/heart';
-import { selectionFeedback } from './design';
-import { playbackDestination } from './destination';
+import { holdFeedback, selectionFeedback } from './design';
+import { playbackDestination, playbackDestinationAccessibility, playbackRoutePicker } from './destination';
 import { useAudioRoute } from './useAudioRoute';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
@@ -104,32 +103,26 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
 }
 
 /**
- * Where the music plays, as Now Playing's route button shows it. A tap goes straight to the
- * system's AirPlay and Bluetooth picker; touch and hold opens the Playback Device sheet, which
- * VoiceOver offers as an action. React Native rather than SwiftUI for the hold and the action.
+ * Where the music plays, as Now Playing's route button shows it. Holding opens Playback Device.
+ * When a tap opens the system route picker, VoiceOver offers Playback Devices as a separate action.
  */
 function Destination({ onDevices, preview }: { onDevices?: () => void; preview: boolean }) {
   const colors = useColors();
-  const destination = playbackDestination(usePlaybackOutput(), useAudioRoute());
-  const routePicker = () => {
-    if (!NowPlaying) return onDevices?.();
+  const output = usePlaybackOutput();
+  const destination = playbackDestination(output, useAudioRoute());
+  const routePicker = playbackRoutePicker(output, NowPlaying);
+  const activate = () => {
     selectionFeedback();
-    void NowPlaying.showRoutePicker();
+    if (routePicker) void routePicker.showRoutePicker(); else onDevices?.();
   };
   const devices = () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    holdFeedback();
     onDevices?.();
-  };
-  const onAccessibilityAction = ({ nativeEvent }: AccessibilityActionEvent) => {
-    if (nativeEvent.actionName === 'activate') routePicker();
-    else if (nativeEvent.actionName === 'devices') onDevices?.();
   };
   return <RNHostView matchContents>
     <Pressable accessibilityRole="button" accessibilityLabel={destination.label}
-      accessibilityHint={NowPlaying ? 'Opens AirPlay and Bluetooth. Touch and hold for playback devices.' : undefined}
-      accessibilityActions={[{ name: 'activate' }, { name: 'devices', label: 'Playback devices' }]}
-      onAccessibilityAction={onAccessibilityAction} disabled={preview}
-      onPress={routePicker} onLongPress={devices}
+      {...(!preview ? playbackDestinationAccessibility(routePicker !== null, activate, onDevices) : {})}
+      disabled={preview} onPress={activate} onLongPress={devices}
       style={({ pressed }) => [styles.destination, pressed && styles.pressed]}>
       <SymbolView name={destination.icon as never} size={destinationSymbol} weight="regular" resizeMode="scaleAspectFit"
         tintColor={destination.away ? colors.accent : colors.text} style={styles.symbol} />

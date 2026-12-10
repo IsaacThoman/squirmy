@@ -89,5 +89,5 @@ export function useBrowseEvents(listId: string, { find, actionsFor, onOpen, onTi
     void Lists?.provideMenu(nativeEvent.request, JSON.stringify(entries));
   }, []);
 
-  return { onAction, onMenuRequest };
+  return useMemo(() => ({ onAction, onMenuRequest }), [onAction, onMenuRequest]);
 }

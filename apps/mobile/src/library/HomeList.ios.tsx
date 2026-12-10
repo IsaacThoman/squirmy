@@ -1,6 +1,6 @@
 import { headingTitle, homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection } from '@squirmy/contracts';
-import { useCallback, useImperativeHandle, useMemo } from 'react';
+import { useCallback, useImperativeHandle, useMemo, useRef } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
@@ -8,7 +8,7 @@ import { useViewerId } from './viewerId';
 import { useRealtime } from '../data/realtime';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, plainTile, playableFirst, railSection, titleSection } from '../native/browseList';
+import { BrowseItemCache, joinSections, playableFirst, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { usePlaybackActions } from '../playback';
@@ -91,15 +91,19 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     return [section.id, offline ? playableFirst(items) : items];
   })), [collectionDim, link, offline, sections]);
 
+  const itemCache = useRef<BrowseItemCache | null>(null);
+  itemCache.current ??= new BrowseItemCache();
   const { snapshot, data } = useMemo(() => {
+    const cache = itemCache.current!;
+    cache.begin();
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
     for (const section of sections) {
       if (!homeSectionTitled(section)) {
         // It has no title: it leads the page, and its tiles say what they are.
         const recent = recentGrid(width, fontScale);
         const tiles = (rails.get(section.id) ?? []).slice(0, recent.limit).map(item =>
-          plainTile(collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item), viewerId })));
-        parts.push(gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
+          cache.tile(`recent:${section.id}`, item, { size: recent.size, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true }));
+        parts.push(cache.gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
         continue;
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
@@ -128,9 +132,10 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       }
       const size = railSize(width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item =>
-        plainTile(collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item), viewerId })));
-      parts.push(railSection(`rail:${section.id}`, tiles, size));
+        cache.tile(`rail:${section.id}`, item, { size, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true }));
+      parts.push(cache.railSection(`rail:${section.id}`, tiles, size));
     }
+    cache.finish();
     const built = joinSections(parts);
     return {
       snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
@@ -159,13 +164,14 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       if (section) homeSeeAllPress(section, { link, onOpen }, tapFeedback)?.();
     },
   });
+  const { onAction: onSongAction, onMenuRequest: onSongMenuRequest, onVisibleRange: onSongVisibleRange } = rows;
   const onAction = useCallback<NativeListProps['onAction']>(event => {
-    if (!rows.onAction(event.nativeEvent)) browse.onAction(event);
-  }, [browse, rows]);
+    if (!onSongAction(event.nativeEvent)) browse.onAction(event);
+  }, [browse, onSongAction]);
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
-    if (!rows.onMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
-  }, [browse, rows]);
-  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => rows.onVisibleRange(ranges), [rows]);
+    if (!onSongMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
+  }, [browse, onSongMenuRequest]);
+  const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => onSongVisibleRange(ranges), [onSongVisibleRange]);
 
   if (!NativeList || !ListSlot) return null;
   return <View style={styles.page}>

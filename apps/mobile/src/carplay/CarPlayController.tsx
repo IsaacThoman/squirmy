@@ -1,32 +1,79 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAccount, useAccountKey, useSignedInApi } from '../account/AccountProvider';
 import { useLibraryActions, useLikeChanges, useTrackStore } from '../data/library';
 import { useRealtime } from '../data/realtime';
-import { useAvailability, useViewer } from '../downloads/DownloadsProvider';
+import { useAvailability, useAvailabilityNow, useViewer } from '../downloads/DownloadsProvider';
 import { favoriteState } from '../player/engine/favorite';
-import { usePlaybackState, useSessionRuntime } from '../playback';
-import { CarPlay, getCarPlayState, useCarPlayState, type CarPlaySelection, type MediaIntent, type MediaMatch } from './bridge';
+import { usePlaybackActions, usePlaybackState, useSessionRuntime, useSessionSelection } from '../playback';
+import { CarPlay, getCarPlayState, useCarPlayState, type CarPlaySelection, type CarPlayState, type MediaIntent, type MediaMatch } from './bridge';
 import { useCarPlayBrowse, useCarPlayQueue } from './browse';
 import { isPlaybackReady, PLAYBACK_READY_WAIT_MS, ReadinessGate } from './readiness';
 import { playMedia, resolveMedia, type MediaContext } from './siri';
 import { loadingPage, signInMessage, type BrowseRoute } from './templates';
 
+type Native = NonNullable<typeof CarPlay>;
 type Screen = { id: string; route: BrowseRoute | null };
 const queueId = 'up-next';
 const noScreens: Screen[] = [];
 
 /** One controller for the car surface and Siri. The phone, CarPlay and Siri use the same playback runtime. */
 export function CarPlayController() {
-  return CarPlay ? <ConnectedController /> : null;
+  return CarPlay ? <CarPlayRoot native={CarPlay} /> : null;
 }
 
-function ConnectedController() {
-  const native = CarPlay!;
+/**
+ * Thin always-mounted shell: listens for CarPlay connection and Siri media intents without
+ * subscribing to playback, availability, likes or library queries while CarPlay is idle.
+ */
+function CarPlayRoot({ native }: { native: Native }) {
   const car = useCarPlayState();
+  const account = useAccountKey();
+  const accountRef = useRef(account);
+  accountRef.current = account;
+
+  const [intents, setIntents] = useState<MediaIntent[]>([]);
+  const intentOwners = useRef(new Map<string, string | null>());
+
+  useEffect(() => {
+    let mounted = true;
+    const add = (intent: MediaIntent) => {
+      if (intent.expiresAt <= Date.now() || intentOwners.current.has(intent.id)) return;
+      intentOwners.current.set(intent.id, accountRef.current);
+      setIntents(current => [...current, intent]);
+    };
+    const subscription = native.addListener('onMediaIntent', add);
+    void native.takeMediaIntents().then(pending => {
+      if (mounted) pending.forEach(add);
+    }).catch(() => undefined);
+    return () => {
+      mounted = false;
+      subscription.remove();
+    };
+  }, [native]);
+
+  const removeIntent = useCallback((id: string) => {
+    intentOwners.current.delete(id);
+    setIntents(current => current.filter(item => item.id !== id));
+  }, []);
+
+  const ownIntent = useCallback((id: string, owner: string | null) => {
+    intentOwners.current.set(id, owner);
+  }, []);
+
+  const intent = intents[0];
+  return <>
+    {(car.connected || car.active) && <CarPlaySession native={native} car={car} />}
+    {intent && <MediaIntentRunner native={native} intent={intent} owner={intentOwners.current.get(intent.id)}
+      onOwn={ownIntent} onRemove={removeIntent} />}
+  </>;
+}
+
+/** Mounted only while CarPlay is connected or active, so normal phone browsing pays none of its subscriptions. */
+function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) {
   const { state } = useAccount();
   const account = useAccountKey();
   const api = useSignedInApi();
-  const { offline, holdOpen } = useRealtime();
+  const { offline } = useRealtime();
   const viewer = useViewer();
   const { canPlay } = useAvailability();
   const { setLiked } = useLibraryActions();
@@ -43,7 +90,6 @@ function ConnectedController() {
   const top = screens.at(-1);
   const enabled = car.connected;
   const playingHere = Boolean(thisDeviceId && session.activeDeviceId === thisDeviceId);
-  const runtime = useSessionRuntime();
   const currentTrackId = playingHere ? current?.trackId : undefined;
   const { tabs, page } = useCarPlayBrowse({ enabled, limits: car, route: top?.route ?? null, currentTrackId });
   const [queueOffset, setQueueOffset] = useState(0);
@@ -242,49 +288,48 @@ function ConnectedController() {
     };
   }, [gate, native, setLiked, trackStore]);
 
-  const [intents, setIntents] = useState<MediaIntent[]>([]);
-  const intentOwners = useRef(new Map<string, string | null>());
-  useEffect(() => {
-    let mounted = true;
-    const add = (intent: MediaIntent) => {
-      if (intent.expiresAt <= Date.now() || intentOwners.current.has(intent.id)) return;
-      intentOwners.current.set(intent.id, live.current.account);
-      setIntents(current => [...current, intent]);
-    };
-    const subscription = native.addListener('onMediaIntent', add);
-    void native.takeMediaIntents().then(pending => {
-      if (mounted) pending.forEach(add);
-    }).catch(() => undefined);
-    return () => {
-      mounted = false;
-      subscription.remove();
-    };
-  }, [native]);
+  return null;
+}
 
-  const intent = intents[0];
-  const removeIntent = (id: string) => {
-    intentOwners.current.delete(id);
-    setIntents(current => current.filter(item => item.id !== id));
-  };
+/** Mounted only while a Siri media intent is being answered. */
+function MediaIntentRunner({ native, intent, owner, onOwn, onRemove }: {
+  native: Native;
+  intent: MediaIntent;
+  owner: string | null | undefined;
+  onOwn: (id: string, account: string | null) => void;
+  onRemove: (id: string) => void;
+}) {
+  const { state } = useAccount();
+  const account = useAccountKey();
+  const api = useSignedInApi();
+  const { offline, holdOpen } = useRealtime();
+  const viewer = useViewer();
+  const { canPlay } = useAvailabilityNow();
+  const trackStore = useTrackStore();
+  const actions = usePlaybackActions();
+  const runtime = useSessionRuntime();
+  const connection = useSessionSelection(snapshot => snapshot.connection, Object.is);
+  const thisDeviceId = runtime?.thisDeviceId ?? '';
+
+  const live = useRef({ account, actions, canPlay, offline, viewer });
+  live.current = { account, actions, canPlay, offline, viewer };
+
   useEffect(() => {
-    if (!intent) return;
-    const timer = setTimeout(() => removeIntent(intent.id), Math.max(0, intent.expiresAt - Date.now()));
+    const timer = setTimeout(() => onRemove(intent.id), Math.max(0, intent.expiresAt - Date.now()));
     return () => clearTimeout(timer);
-  }, [intent]);
+  }, [intent, onRemove]);
+
+  useEffect(() => holdOpen(), [intent, holdOpen]);
+
+  const settled = state.status !== 'restoring' && (!api || intent.resolve || isPlaybackReady({ thisDeviceId, connection, offline }));
   useEffect(() => {
-    if (intent) return holdOpen();
-  }, [intent, holdOpen]);
-  const settled = state.status !== 'restoring' && (!api || intent?.resolve || isPlaybackReady({ thisDeviceId, connection, offline }));
-  useEffect(() => {
-    if (!intent) return;
-    const owner = intentOwners.current.get(intent.id);
     if (owner && owner !== account) {
       void native.completeMediaIntent(intent.id, false).catch(() => undefined);
-      removeIntent(intent.id);
+      onRemove(intent.id);
       return;
     }
     if (!settled) return;
-    intentOwners.current.set(intent.id, account);
+    onOwn(intent.id, account);
     const controller = new AbortController();
     const isCurrent = () => !controller.signal.aborted && Date.now() < intent.expiresAt && live.current.account === account;
     if (!isCurrent()) return;
@@ -293,7 +338,7 @@ function ConnectedController() {
       if (!isCurrent()) return;
       controller.abort();
       void native.completeMediaIntent(intent.id, success, match).catch(() => undefined);
-      removeIntent(intent.id);
+      onRemove(intent.id);
     };
     const timer = setTimeout(() => finish(false), Math.min(10_000, Math.max(0, intent.expiresAt - Date.now() - 250)));
     const { viewer, offline } = live.current;
@@ -316,14 +361,15 @@ function ConnectedController() {
       if (offline) return finish(true);
       const remaining = intent.expiresAt - Date.now() - 250;
       const ready = runtime && remaining > 0 && await runtime.settled('playback', remaining);
-      const state = runtime?.snapshot();
-      finish(Boolean(ready && state?.session.playing && state.isActiveDevice));
+      const snapshot = runtime?.snapshot();
+      finish(Boolean(ready && snapshot?.session.playing && snapshot.isActiveDevice));
     };
     void answer().catch(() => finish(false));
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [account, api, intent, native, runtime, settled, trackStore]);
+  }, [account, api, intent, native, onOwn, onRemove, owner, runtime, settled, trackStore]);
+
   return null;
 }
