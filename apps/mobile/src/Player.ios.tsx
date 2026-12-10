@@ -525,13 +525,10 @@ function NowPlaying() {
         label={heart.label}
         selected={heart.selected}
         onPress={toggleLiked}
-        // Small translucent circles on the stage, as Apple Music's (not glass), in the compact header
-        // too (the queue's song playing, which its list draws, has the same circles).
-        circle
         // Filled purple once liked, as on every song row; outlined in the text colour otherwise.
         color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
       />}
-      {track && <TrackMenuButton track={track} circle onPress={() => openTrackMenu(track.id, track.album?.id)} />}
+      {track && <TrackMenuButton track={track} onPress={() => openTrackMenu(track.id, track.album?.id)} />}
     </>
   );
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}

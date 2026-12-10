@@ -1,10 +1,10 @@
 import { Button, Capsule, Host, Image, Menu, Rectangle, Text, VStack } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, animation, Animation, background, blur,
+  accessibilityAddTraits, accessibilityHint, accessibilityLabel, animation, Animation, blur,
   dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, onLongPressGesture, onTapGesture, opacity,
-  padding, shapes,
+  padding,
 } from '@expo/ui/swift-ui/modifiers';
-import { memo, useMemo, type ComponentProps } from 'react';
+import { memo, type ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction } from '../library/trackActions';
@@ -21,33 +21,14 @@ import { lineSpacing, lyricSpans, writtenBy } from './lyrics';
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
 // the song playing rides with the page, its insets pushed their symbols out of the 44 pt frame
 // at accessibility text sizes.
-export function PlayerButton({ icon, label, size, color, onPress, style, selected, busy, filled, circle }: PlayerButtonProps) {
+export function PlayerButton({ icon, label, size, color, onPress, style, selected, busy, filled }: PlayerButtonProps) {
   const colors = useColors();
   const { width = 44, height = 44 } = StyleSheet.flatten(style) ?? {};
-  if (circle) {
-    return <Host ignoreSafeArea="container" style={[styles.icon, style]}>
-      <Button onPress={onPress} modifiers={[...circleButton, accessibilityLabel(label), ...(selected ? [accessibilityAddTraits(['isSelected'])] : [])]}>
-        <Image systemName={icon as SymbolName} size={circleSymbol} color={color ?? colors.text}
-          modifiers={[...circleLook(colors.chip), hitShape, accessibilityHidden(true)]} />
-      </Button>
-    </Host>;
-  }
   return <Host ignoreSafeArea="container" style={[styles.icon, style]}>
     <IconButton symbol={icon} label={label} size={size} color={color ?? colors.text} onPress={onPress} selected={selected} busy={busy} filled={filled}
       width={Number(width)} height={Number(height)} />
   </Host>;
 }
-
-/**
- * Now Playing's heart and ⋯ over its backdrop: the symbol on a small translucent circle (the palette's
- * `chip`, stronger with Increase Contrast), as Apple Music's sit on its stage. Not Liquid Glass: they are part of the page, not
- * controls floating over it. A 32 pt circle in the 44 pt target, held at the default text size, as
- * the system's own circular buttons are. The queue's song playing (`NowPlayingCell`, `modules/lists`)
- * draws the same circles.
- */
-const circleButton = [plainButton, dynamicTypeSize({ max: 'large' })];
-const circleSymbol = 16;
-const circleLook = (fill: string) => [frame({ width: 32, height: 32 }), background(fill, shapes.circle()), frame({ width: 44, height: 44 })];
 
 /** The grabber, 14 pt from the top of a 44 pt target that reaches below the 32 pt row it is drawn in. */
 export function CollapseButton({ onPress }: { onPress: () => void }) {
@@ -66,23 +47,21 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
  * it, one list of where it leads and the player's Playback Speed and Sleep Timer, and last, in
  * red, Block. Its entries go to the native menu as one prop and become items only as it opens.
  */
-export function TrackMenuButton({ track, circle = false }: TrackMenuButtonProps) {
-  return <TrackMenu track={track} circle={circle} />;
+export function TrackMenuButton({ track }: TrackMenuButtonProps) {
+  return <TrackMenu track={track} />;
 }
 
 const noEntries: [] = [];
+// The same modifiers from render to render, so a new menu (a speed or timer changed) is the one prop that changes.
+const trackMenuModifiers = [plainButton, menuIndicator('hidden'), accessibilityLabel('More options')];
 
 // Memoized on the song: the player renders its title row twice (full and compact) and re-renders on every page switch.
-const TrackMenu = memo(function TrackMenu({ track, circle }: Pick<TrackMenuButtonProps, 'track'> & { circle: boolean }) {
+const TrackMenu = memo(function TrackMenu({ track }: Pick<TrackMenuButtonProps, 'track'>) {
   const colors = useColors();
   const { entries, select } = useNowPlayingMenu(track);
-  // The same modifiers from render to render, so a new menu (a speed or timer changed) is the one prop that changes.
-  const modifiers = useMemo(() => [...circle ? circleButton : [plainButton], menuIndicator('hidden'), accessibilityLabel('More options')], [circle]);
-  const label = circle
-    ? <Image systemName="ellipsis" size={circleSymbol} color={colors.text} modifiers={[...circleLook(colors.chip), hitShape]} />
-    : <Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />;
+  const label = <Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />;
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    <ActionMenu trigger="tap" entries={track ? entries : noEntries} onSelect={select} anchor={label} modifiers={modifiers} />
+    <ActionMenu trigger="tap" entries={track ? entries : noEntries} onSelect={select} anchor={label} modifiers={trackMenuModifiers} />
   </Host>;
 });
 
@@ -93,9 +72,9 @@ const TrackMenu = memo(function TrackMenu({ track, circle }: Pick<TrackMenuButto
 export function LyricsAlternatesButton({ available, shown, onToggle }: LyricsAlternatesButtonProps) {
   const colors = useColors();
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    {/* A circle as the heart's and the ⋯'s beside it. */}
-    <Menu label={<Image systemName="translate" size={circleSymbol} color={colors.text} modifiers={[...circleLook(colors.chip), hitShape]} />}
-      modifiers={[...circleButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('Translation and romanization')]}>
+    {/* A plain symbol, as the heart and the ⋯ beside it. */}
+    <Menu label={<Image systemName="translate" size={20} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
+      modifiers={[plainButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('Translation and romanization')]}>
       {lyricAlternates.filter(({ field }) => available.includes(field)).map(({ field, label }) =>
         <Button key={field} label={label} systemImage={shown[field] ? 'checkmark' : undefined} onPress={() => onToggle(field)} />)}
     </Menu>

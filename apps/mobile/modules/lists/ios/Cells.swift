@@ -433,7 +433,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
 /**
  * The song playing, at the top of the queue: its artwork, title and artist, heart and ⋯ menu.
  * Set and placed as Now Playing's compact header over the lyrics and the queue (its fonts, the
- * circles behind the heart and ⋯), so nothing changes as the player hands its header over to this row.
+ * plain heart and ⋯), so nothing changes as the player hands its header over to this row.
  */
 final class NowPlayingCell: UICollectionViewCell {
   static let reuseId = "nowPlaying"
@@ -446,14 +446,8 @@ final class NowPlayingCell: UICollectionViewCell {
   /** The title and artist open a menu of where they lead (the album, each artist). */
   private let linksButton = UIButton(type: .custom)
   private let statusButton = UIButton(type: .system)
-  private let heartButton = SymbolButton(size: 16)
-  private let menuButton = SymbolButton(size: 16)
-  /**
-   * The circles behind the heart and the ⋯: the palette's `chip`, a plain translucent fill, as
-   * Now Playing's compact header draws them (`PlayerButton`'s `circle`). Not Liquid Glass: they
-   * are part of the page, as Apple Music's are on its stage.
-   */
-  private let circles = [UIView(), UIView()]
+  private let heartButton = SymbolButton(size: 20)
+  private let menuButton = SymbolButton(size: 19)
   private(set) var content: ItemContent?
   private var category = UIContentSizeCategory.large
 
@@ -477,11 +471,6 @@ final class NowPlayingCell: UICollectionViewCell {
     contentView.addSubview(detailLabel)
     contentView.addSubview(linksButton)
     contentView.addSubview(statusButton)
-    for circle in circles {
-      circle.isUserInteractionEnabled = false
-      circle.layer.cornerRadius = 16
-      contentView.addSubview(circle)
-    }
     contentView.addSubview(heartButton)
     contentView.addSubview(menuButton)
     titleLabel.isAccessibilityElement = false
@@ -509,7 +498,6 @@ final class NowPlayingCell: UICollectionViewCell {
     self.category = category
     artwork.apply(colors: colors)
     artwork.setCover(content?.cover)
-    circles.forEach { $0.backgroundColor = colors.chip }
     titleLabel.font = ListMetrics.nowTitleFont(category)
     titleLabel.textColor = colors.text
     titleLabel.text = content?.title ?? ""
@@ -586,10 +574,6 @@ final class NowPlayingCell: UICollectionViewCell {
       trailing -= 44
       button.frame = CGRect(x: trailing, y: centre - 22, width: 44, height: 44)
       trailing -= 5
-    }
-    for (circle, button) in zip(circles, [heartButton, menuButton]) {
-      circle.frame = button.frame.insetBy(dx: 6, dy: 6)
-      circle.isHidden = button.isHidden
     }
     if !statusButton.isHidden {
       let width = max(44, ceil(statusButton.intrinsicContentSize.width) + 16)
