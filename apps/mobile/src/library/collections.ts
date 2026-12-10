@@ -47,7 +47,7 @@ export type Collection = {
 type Link = (page: Page, id: string) => Href;
 
 /**
- * The built-in lists' symbols, and the colours an Android or TV page without a cover sits on
+ * The built-in lists' symbols, and the colours a page without a cover sits on, on every device
  * (`collectionBackdrop`). Their covers are client-core's fixed ones (`SpecialCover`, `madeCover`).
  */
 export const specialCovers = {

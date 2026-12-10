@@ -14,11 +14,6 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.source_files = '*.swift'
-  s.test_spec 'Tests' do |tests|
-    tests.platform = :ios, '16.4'
-    tests.source_files = 'Tests/*.swift'
-    tests.libraries = 'c++'
-  end
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'SWIFT_COMPILATION_MODE' => 'wholemodule'

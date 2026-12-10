@@ -2,7 +2,7 @@ import { albumPresentation, canFetch, headingTitle, searchContext, searchFilters
 import type { AlbumSummary, ArtistSummary, HomeSection, LibraryItem, MixSummary, PlaybackContext, PlaylistSummary, TrackSummary } from '@squirmy/contracts';
 import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
-import { StyleSheet, Text, useWindowDimensions, View, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
 import { shade } from './data/color';
 import {
@@ -123,6 +123,16 @@ function useTabRetap(onRetap: () => void) {
 const titleRowHeight = 48;
 
 /**
+ * iOS: how far under a tab's title row its first tiles start, as Home's do (its title row's 19
+ * points and the recently played grid's 4).
+ */
+const contentUnderTitle = 19 + 4;
+/** How far a list row, a collection's or a song's, pads its cover from its top (`BrowseMetrics.rowPadding`). */
+const rowCoverPadding = 7;
+/** Under the Library's title, the search field and folder rows sit closer, as Search's field does under its own. */
+const controlsUnderTitle = 10;
+
+/**
  * Where a tab's title row goes: `rowTop`, `gap` under `top`, the safe area's, which the status
  * bar's soft edge covers (on iPad with the tabs at the top, under them). Home, the Library and
  * Search all put theirs here, so their titles sit at the same place on every tab.
@@ -133,7 +143,7 @@ function useTitleRow(gap: number): { top: number; rowTop: number } {
 }
 
 /** A tab's title, then the offline mark and the buttons, on one row that scrolls with the page. */
-function TitleRow({ title, style, children }: PropsWithChildren<{ title: ReactNode; style?: ViewStyle }>) {
+function TitleRow({ title, style, children }: PropsWithChildren<{ title: ReactNode; style?: StyleProp<ViewStyle> }>) {
   const styles = useStyles();
   return <View style={[styles.pageHeader, style]}>
     <View style={[styles.titleSlot, styles.flex]}>{title}</View>
@@ -421,6 +431,12 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
   // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
   const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
+  // iOS: the first tiles stand as far under the title as Home's, and rows' covers too (rows pad
+  // their own). The search field and folder rows sit closer, and a group's title (Your Mixes)
+  // keeps its own room above it (`groupTop`).
+  const foldersShown = Boolean(currentFolder) || (playlistScope && !query.trim() && Boolean(folders.data?.length));
+  const titleGap = showSearch || foldersShown || Boolean(groups?.[0]?.title) ? controlsUnderTitle
+    : showSongs || !grid ? contentUnderTitle - rowCoverPadding : contentUnderTitle;
   const newPlaylist = () => {
     tapFeedback();
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
@@ -544,7 +560,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>
         {states}
       </> : <>
-        <TitleRow style={styles.libraryHeader} title={server
+        <TitleRow style={[styles.libraryHeader, { marginBottom: titleGap }]} title={server
           ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
           : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value={category} onChange={next => {
             tapFeedback();
@@ -852,7 +868,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   titleEnd: { flexDirection: 'row', alignItems: 'center', gap: 12, marginLeft: 'auto', minHeight: titleRowHeight },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
   navEnd: { marginLeft: 'auto' },
-  libraryHeader: { marginHorizontal: 0, marginBottom: 10 },
+  libraryHeader: { marginHorizontal: 0, marginBottom: contentUnderTitle },
   // Where the list puts its header (`LibraryList`'s slot): the gutter on each side.
   placeholderHeader: { paddingHorizontal: gutter },
   librarySearch: { paddingBottom: 8 },

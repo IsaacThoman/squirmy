@@ -8,7 +8,6 @@
       "NowPlayingModule",
       "SystemVolumeModule",
       "ScrubberTimesModule",
-      "ColorFieldModule",
       "DarkStageModule",
       "LyricBreaksModule"
     ]
