@@ -2,16 +2,11 @@ import ObjectiveC
 import UIKit
 
 /**
- * A tab's navigation bar (Search's large title and field) on the pages' own margin. The app's
- * pages lay their content out on a 22-point gutter (`gutter` in `src/library/gridLayout.ts`),
- * where Home's and the Library's titles are; UIKit's margins put the bar's title and field at 16
- * on a phone, so switching tabs moved the title and Search had two leading edges. A tab's stack
- * takes the gutter on both sides.
- *
- * It also keeps the bar off a docked iPad sidebar's edge: UIKit gives the views beside a docked
- * sidebar no leading minimum margin, counting on the sidebar's own width in their safe area. The
- * app lays a tab's stack out where the sidebar ends (`SidebarClearance` in `BrowseRoutes.tsx`), so
- * that safe area is gone, and the title sat flush against the sidebar.
+ * A tab's navigation stack on the pages' own margin. The app's pages lay their content out on a
+ * 22-point gutter (`gutter` in `src/library/gridLayout.ts`), where Home's, the Library's and
+ * Search's titles are; UIKit's margins put anything the system draws in the stack (a navigation
+ * bar's title, the search tab's field) at 16 on a phone, so it would stand on another leading edge
+ * than the page's. A tab's stack takes the gutter on both sides.
  */
 extension UINavigationController {
   private static var clearing = false
@@ -19,7 +14,7 @@ extension UINavigationController {
   /** The pages' gutter (`src/library/gridLayout.ts`). */
   static let pageGutter: CGFloat = 22
 
-  static func clearSidebarEdges() {
+  static func matchPageGutter() {
     guard !clearing else { return }
     clearing = true
     let original = #selector(UIViewController.viewWillLayoutSubviews)

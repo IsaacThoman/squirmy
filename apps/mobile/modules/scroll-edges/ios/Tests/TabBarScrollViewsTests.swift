@@ -87,7 +87,7 @@ final class TabBarScrollViewsTests: XCTestCase {
   }
 
   func testTabNavigationStackPreservesVerticalMargins() {
-    UINavigationController.clearSidebarEdges()
+    UINavigationController.matchPageGutter()
     let tab = UITabBarController()
     let stack = UINavigationController(rootViewController: UIViewController())
     tab.viewControllers = [stack]
