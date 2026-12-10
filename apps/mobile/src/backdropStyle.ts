@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import { accountItem } from './data/accountStorage';
 
 /**
- * How an iOS page over a cover (an album's, an artist's, a playlist's, a mix's) is coloured.
+ * How an iOS page over a cover (Now Playing, an album's, an artist's, a playlist's, a mix's) is coloured.
  * `blur`: the cover's own colours, blurred past recognition (client-core's backdrop); off, one
  * hue from the cover (`pageBackdrop`). `vibrant`: the blurred colours as bright as Dark's band
  * allows rather than dimmed; it only applies with `blur`. Kept on this device only.
@@ -46,6 +46,6 @@ export const backdropVibrantLabel = 'Vibrant';
 /** The footer under them, for whether pages are blurred. */
 export function backdropStyleNote(blur: boolean): string {
   return blur
-    ? 'Album, artist and playlist pages show their artwork’s colours, blurred; Vibrant shows them brighter.'
-    : 'Album, artist and playlist pages take one colour from their artwork.';
+    ? 'Now Playing and album, artist, playlist and mix pages show their artwork’s colours, blurred; Vibrant shows them brighter.'
+    : 'Now Playing and album, artist, playlist and mix pages take one colour from their artwork.';
 }

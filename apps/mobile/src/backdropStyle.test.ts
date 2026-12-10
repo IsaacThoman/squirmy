@@ -52,9 +52,12 @@ describe('the backdrop style', () => {
     expect(backdropStyleAvailable()).toBe(false);
   });
 
-  it('says in its footer what blurring does', async () => {
+  it('says in its footer what blurring does, and which pages it colours', async () => {
     const { backdropStyleNote } = await import('./backdropStyle');
     expect(backdropStyleNote(true)).toContain('blurred');
     expect(backdropStyleNote(false)).toContain('one colour');
+    for (const blur of [true, false]) {
+      expect(backdropStyleNote(blur)).toMatch(/^Now Playing and album, artist, playlist and mix pages /);
+    }
   });
 });

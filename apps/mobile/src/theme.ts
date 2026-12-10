@@ -75,7 +75,7 @@ export type Palette = { [K in keyof typeof base.dark]: (typeof base.dark)[K] ext
  * Over a cover's backdrop: the plain palettes with the artwork text colours (client-core's
  * `artworkText`). A liked heart stays the app's purple there, where the accent turns white or
  * black. In dark mode the pale one, which keeps 4.5:1 or more over any backdrop white text reads
- * on at 8:1 (`backdropImage`, Now Playing's `colorField`), where the deeper accent fell to 2:1;
+ * on at 8:1 (`backdropImage`, behind collection pages and Now Playing), where the deeper accent fell to 2:1;
  * in light mode a step deeper than the accent, for 3:1 over any backdrop black text reads on.
  */
 const artwork = {

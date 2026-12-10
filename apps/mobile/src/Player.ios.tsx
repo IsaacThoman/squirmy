@@ -11,6 +11,7 @@ import Animated, {
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { formatDuration, formatRemaining } from '@squirmy/client-core';
+import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
 import { OfflineBadge } from './library/shared';
@@ -25,7 +26,6 @@ import {
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
-import { NowPlayingBackdrop } from './player/NowPlayingBackdrop';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
 import { playbackStatus, useStatusLines } from './player/usePlaybackStatus';
 import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
@@ -556,9 +556,10 @@ function NowPlaying() {
         <Glass tint="systemThinMaterial" animatedProps={glassProps} style={StyleSheet.absoluteFill} />
         <Animated.View style={[styles.page, { width, height }, pageStyle]}>
           <Stage style={styles.stage}>
-          {/* The cover's colours, as behind its album's page: the text over them takes the artwork palette. */}
+          {/* The cover's colours, as behind its album's page and following the same Appearance settings, always
+            * as in Dark: the text over them takes the dark artwork palette. */}
           <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
-            <NowPlayingBackdrop artwork={artwork} />
+            <ArtworkBackdrop artwork={artwork} dark />
           </Animated.View>
           {/* The footer reaches a little into the home indicator's margin, as Apple Music's does. */}
           <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: Math.max(0, bottom - 14), paddingLeft: insets.left,
