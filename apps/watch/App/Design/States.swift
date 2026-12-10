@@ -208,16 +208,17 @@ struct OfflineNote: View {
   }
 }
 
-/// Liked Songs' tile: the heart on Squirmy's lavender gradient (it has no cover).
+/// Liked Songs' tile: its heart in white on one flat purple, the same picture as on the phone and the web.
 struct LikedSongsTile: View {
   var cornerRadius: CGFloat = 6
 
   var body: some View {
     GeometryReader { proxy in
       ZStack {
-        LinearGradient(colors: [Color(hex: 0x6E_5C_D6), Theme.accent], startPoint: .bottomLeading, endPoint: .topTrailing)
+        Color(CollectionCovers.likedTone)
+        // 28% of the cover, as the phone's, but never under 18 points while that is at most half of it.
         Image(systemName: "heart.fill")
-          .font(.system(size: proxy.size.width * 0.44, weight: .semibold))
+          .font(.system(size: max(proxy.size.width * 0.28, min(18, proxy.size.width * 0.5)), weight: .semibold))
           .foregroundStyle(.white)
       }
     }

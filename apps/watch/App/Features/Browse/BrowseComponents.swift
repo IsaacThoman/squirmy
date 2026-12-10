@@ -191,11 +191,17 @@ struct CollectionRow: View {
   }
 }
 
-/// What stands for a collection: a cover, a round portrait, a mosaic of covers, or Liked Songs' heart.
+/**
+ * What stands for a collection, the same picture as on the phone and the web: a cover, a round
+ * portrait, a playlist's mosaic (or its made cover while it has no covers), a mix's made cover,
+ * or Liked Songs' heart.
+ */
 enum CollectionArt {
   case cover(Artwork?, symbol: String = "square.stack")
   case portrait(Artwork?)
-  case mosaic([Artwork], symbol: String = "music.note.list")
+  case playlist(String, [Artwork])
+  /// A mix's: its name (`MixSummary.coverName`) on its first cover's colour over a row of its covers.
+  case made(String, [Artwork])
   case liked
 
   /// `square` draws a portrait as a rounded square too, for a grid of one tile shape.
@@ -205,7 +211,9 @@ enum CollectionArt {
     case .cover(let artwork, let symbol): CoverView(artwork: artwork, points: points, cornerRadius: radius, symbol: symbol)
     case .portrait(let artwork) where square: CoverView(artwork: artwork, points: points, cornerRadius: radius, symbol: "music.mic")
     case .portrait(let artwork): CoverView(artwork: artwork, points: points, circle: true, symbol: "music.mic")
-    case .mosaic(let artworks, let symbol): MosaicCover(artworks: artworks, points: points, cornerRadius: radius, symbol: symbol)
+    case .playlist(let name, let artworks) where artworks.isEmpty: MadeCover(name: name, artworks: [], points: points, cornerRadius: radius)
+    case .playlist(_, let artworks): MosaicCover(artworks: artworks, points: points, cornerRadius: radius)
+    case .made(let name, let artworks): MadeCover(name: name, artworks: artworks, points: points, cornerRadius: radius)
     case .liked: LikedSongsTile(cornerRadius: radius)
     }
   }
@@ -214,8 +222,57 @@ enum CollectionArt {
 }
 
 /**
- * A playlist's or mix's cover: four of its covers in a square when it has four, else its first,
- * as the iPhone app draws them.
+ * A made cover (client-core's `cover-art`, SquirmyKit's `CollectionCovers`): a mix's, or a
+ * playlist's with no covers. Its name in white at the top left on one colour of its first cover
+ * (a deep neutral without one), over a row of up to three of its covers, in the phone's
+ * proportions (`MadeCoverLayout`). In a row too small to read a name in (under 72 points), the
+ * name gives way and the rest of the picture stays. Never one album's cover standing for a mix.
+ */
+struct MadeCover: View {
+  let name: String
+  let artworks: [Artwork]
+  var points: CGFloat
+  var cornerRadius: CGFloat = 8
+
+  var body: some View {
+    let covers = Self.unique(artworks)
+    let layout = MadeCoverLayout(size: Double(points))
+    let row = Array(covers.prefix(CollectionCovers.madeCount))
+    ZStack(alignment: .topLeading) {
+      Color(CollectionCovers.artTone(color: covers.first?.color, thumbhash: covers.first?.thumbhash))
+      if Double(points) >= MadeCoverLayout.nameMinimum {
+        Text(name)
+          .font(.system(size: layout.font, weight: .bold))
+          .lineLimit(layout.lines)
+          .minimumScaleFactor(0.7)
+          .foregroundStyle(.white)
+          .frame(width: points - layout.inset * 2, alignment: .topLeading)
+          .offset(x: layout.inset, y: layout.top)
+      }
+      if !row.isEmpty {
+        HStack(spacing: layout.gap) {
+          ForEach(row, id: \.id) { artwork in
+            CoverView(artwork: artwork, points: layout.tile, cornerRadius: layout.tileRadius)
+          }
+        }
+        .offset(x: layout.inset, y: points - layout.inset - layout.tile)
+      }
+    }
+    .frame(width: points, height: points)
+    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    .accessibilityHidden(true)
+  }
+
+  /// Each picture once, as a mosaic shows them.
+  static func unique(_ artworks: [Artwork]) -> [Artwork] {
+    var seen = Set<String>()
+    return artworks.filter { seen.insert($0.id).inserted }
+  }
+}
+
+/**
+ * A playlist's cover: four of its covers in a square when it has four, else its first, as the
+ * iPhone app draws them.
  */
 struct MosaicCover: View {
   let artworks: [Artwork]
