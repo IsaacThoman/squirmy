@@ -27,7 +27,8 @@ function PlayerError({ retry }: { retry: () => void }) {
   const { close } = usePlayerTransition();
   const shown = usePlayerShown();
   if (!shown) return null;
-  return <View style={[StyleSheet.absoluteFill, styles.page, { paddingTop: top }]} aria-modal>
+  return <View collapsable={false} style={[StyleSheet.absoluteFill, styles.page, { paddingTop: top }]}
+    accessibilityViewIsModal aria-modal onAccessibilityEscape={() => { close(); retry(); }}>
     <View style={styles.grabber}><CollapseButton onPress={() => { close(); retry(); }} /></View>
     <EmptyState icon="exclamationmark.triangle" title="Something went wrong"
       description="Now Playing hit an error. Try again, or close it; the music goes on." action={{ title: 'Try again', onPress: retry }} />

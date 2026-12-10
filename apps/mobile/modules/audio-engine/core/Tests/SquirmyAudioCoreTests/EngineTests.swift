@@ -571,4 +571,78 @@ final class EngineTests: XCTestCase {
     XCTAssertEqual(harness.status.state, .playing)
     XCTAssertEqual(harness.output.rate, 1)
   }
+
+  func testCrossingIntoPreloadedEntryWhilePausedStaysPausedAndCanResume() {
+    let harness = Harness()
+    let pair = Fixtures.pair("flac", "flac")
+    harness.engine.load(harness.item("a", pair.a), autoplay: true)
+    harness.engine.preload(harness.item("b", pair.b))
+    harness.settle()
+    // Advance until "b" is queued in the lead, then simulate the hardware clock crossing the
+    // queued boundary right before a pause lands on the feed queue (before the next feed tick).
+    harness.run(seconds: 1.1)
+    let decodedA = decodeFile(pair.a)
+    let first = start(of: decodedA, in: harness.output.heard) ?? 0
+    let boundary = first + split
+    harness.engine.queue.sync {
+      let current = Int(harness.output.currentFrame())
+      if current < boundary { harness.output.advance(boundary - current + 16) }
+    }
+    harness.engine.pause()
+    harness.settle()
+    harness.engine.tickNow()
+    XCTAssertEqual(harness.status.entryId, "b")
+    XCTAssertEqual(harness.status.state, .paused, "crossing a boundary while paused must not leave the engine in .playing")
+    XCTAssertFalse(harness.status.playing)
+    XCTAssertEqual(harness.output.rate, 0)
+
+    // Pressing play afterwards must start playback instead of being ignored.
+    harness.engine.play()
+    harness.settle()
+    XCTAssertEqual(harness.status.state, .playing)
+    XCTAssertTrue(harness.status.playing)
+    XCTAssertEqual(harness.output.rate, 1)
+  }
+
+  func testLoadDoesNotReuseAFailedPreload() {
+    let harness = Harness()
+    let pair = Fixtures.pair("flac", "flac")
+    harness.factory.failing = [pair.b]
+    harness.engine.load(harness.item("a", pair.a), autoplay: true)
+    harness.engine.preload(harness.item("b", pair.b))
+    // Wait for preload pipeline to fail before the next feed tick drops it.
+    harness.engine.settle()
+    // Source recovers before user skips directly to "b".
+    harness.factory.failing = []
+    harness.engine.load(harness.item("b", pair.b), autoplay: true)
+    harness.settle()
+    harness.run(seconds: 0.2)
+    XCTAssertEqual(harness.status.entryId, "b")
+    XCTAssertEqual(harness.status.state, .playing)
+    XCTAssertGreaterThan(harness.status.positionMs, 100)
+  }
+
+  func testSetRateUpdatesStatusRateAndResetsToUnityOnAirPlay() {
+    let harness = Harness()
+    harness.engine.load(harness.item("a", Fixtures.pair("flac", "flac").a), autoplay: true)
+    harness.settle()
+    XCTAssertEqual(harness.status.rate, 1)
+
+    harness.clearEvents()
+    harness.engine.setRate(1.5)
+    harness.settle()
+    XCTAssertEqual(harness.status.rate, 1.5)
+    XCTAssertTrue(harness.events.contains {
+      if case .status(let status) = $0 { return status.rate == 1.5 }
+      return false
+    }, "changing playback rate should emit a status update for lock screen sync")
+
+    harness.engine.routeChanged(airPlay: true, sampleRate: Fixtures.rate)
+    harness.settle()
+    XCTAssertEqual(harness.status.rate, 1)
+
+    harness.engine.routeChanged(airPlay: false, sampleRate: Fixtures.rate)
+    harness.settle()
+    XCTAssertEqual(harness.status.rate, 1.5)
+  }
 }

@@ -953,6 +953,37 @@ describe('DownloadManager sync', () => {
     await settle();
     expect(manager.playback(id(2), false)).toMatchObject({ fileId: id(902) });
   });
+
+  it('does not write to the index when checkSongs or checkFiles settles after dispose', async () => {
+    const { manager, source, index, files, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    files.transfers[0]!.complete();
+    await settle();
+
+    // Force both checkSongs (via single-song collection) and checkFiles (via stale checkedAt).
+    manager.recheck([id(1)]);
+    const summaries = Promise.withResolvers<TrackSummary[]>();
+    const describe = Promise.withResolvers<PlaybackDescriptor>();
+    source.summaries.mockReturnValueOnce(summaries.promise);
+    source.describe.mockReturnValueOnce(describe.promise);
+
+    const syncing = manager.sync();
+    await Promise.resolve();
+    const putSpy = vi.spyOn(index, 'putDownloads');
+    manager.dispose();
+
+    summaries.resolve([]);
+    describe.resolve({
+      trackId: id(1), albumId, fileId: id(999), url: `/api/v1/stream/${id(999)}?download=1`,
+      expiresAt: '2030-01-01T00:00:00.000Z', profile: 'original', transcoded: false, mime: 'audio/flac',
+      codec: 'flac', lossless: true, bitrate: 900_000, sampleRate: 44_100, bitDepth: 16, durationMs: 1000,
+      bytes: 1000, normalization: null, source: { codec: 'flac', lossless: true, bitrate: 900_000, sampleRate: 44_100, bitDepth: 16, channels: 2, bytes: 1000, versionId: null },
+      transcodeReason: null, timing: null,
+    });
+    await syncing;
+    expect(putSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('DownloadManager lyrics', () => {

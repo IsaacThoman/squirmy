@@ -16,7 +16,8 @@ public class TVMenuModule: Module {
     }
 
     View(TVButtonView.self) {
-      Events("onPress", "onAction")
+      // Avoid `onPress`: react-native-tvos registers `topPress` as a bubbling event on every view.
+      Events("onButtonPress", "onAction")
       Prop("title") { (view: TVButtonView, title: String?) in
         view.title = title
       }
@@ -152,7 +153,7 @@ final class TVMenuView: ExpoView, UIContextMenuInteractionDelegate {
  * system's motion. With `actions` it opens that menu when clicked, as "More" buttons do.
  */
 final class TVButtonView: ExpoView {
-  let onPress = EventDispatcher()
+  let onButtonPress = EventDispatcher()
   let onAction = EventDispatcher()
   let button = UIButton(type: .system)
   var title: String? { didSet { configure() } }
@@ -165,7 +166,7 @@ final class TVButtonView: ExpoView {
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     clipsToBounds = false
-    button.addAction(UIAction { [weak self] _ in self?.onPress([:]) }, for: .primaryActionTriggered)
+    button.addAction(UIAction { [weak self] _ in self?.onButtonPress([:]) }, for: .primaryActionTriggered)
     addSubview(button)
     configure()
   }

@@ -8,9 +8,9 @@ import { useAccount, useServerUrl, useSignedInApi } from '../account/AccountProv
 import { useTrackStore } from '../data/library';
 import { useHome } from '../data/queries';
 import { useRealtime } from '../data/realtime';
-import { useAvailability, useDownloadManager, useViewer } from '../downloads/DownloadsProvider';
+import { useAvailabilityNow, useDownloadManager, useViewer } from '../downloads/DownloadsProvider';
 import { pageHref } from '../library/links';
-import { usePlaybackState, useSessionRuntime } from '../playback';
+import { useCurrentTrack, usePlaybackActions, useSessionRuntime, useSessionSelection, type PlaybackActions } from '../playback';
 import { present, settle, usePlayerTransition } from '../player/transition';
 import { useStreamingCache } from '../streamingCache/context';
 import { nextDownloadActivity, type DownloadActivity } from './downloadActivity';
@@ -44,10 +44,28 @@ function Surfaces({ native }: { native: Native }) {
   const serverUrl = useServerUrl();
   const { offline, holdOpen } = useRealtime();
   const viewer = useViewer();
-  const { canPlay } = useAvailability();
+  const { canPlay } = useAvailabilityNow();
   const tracks = useTrackStore();
   const runtime = useSessionRuntime();
-  const playback = usePlaybackState();
+  const actions = usePlaybackActions();
+  const track = useCurrentTrack();
+  // Read only what widgets and Siri donations show: queue edits, volume changes, audio route
+  // updates and other devices' heartbeats do not re-render this root listener.
+  const playback = useSessionSelection(snapshot => {
+    const { session, devices, isActiveDevice } = snapshot;
+    const remoteDevice = session.activeDeviceId && !isActiveDevice
+      ? devices.find(device => device.id === session.activeDeviceId)?.name ?? null
+      : null;
+    return {
+      current: session.current,
+      playing: session.playing,
+      positionMs: session.positionMs,
+      anchorAt: session.anchorAt,
+      context: session.context,
+      remoteDevice,
+    };
+  }, (a, b) => a.current === b.current && a.playing === b.playing && a.positionMs === b.positionMs
+    && a.anchorAt === b.anchorAt && a.context === b.context && a.remoteDevice === b.remoteDevice);
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
   // Jump Back In needs fresh Home data even while the app shows another tab.
@@ -55,8 +73,8 @@ function Surfaces({ native }: { native: Native }) {
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
-  const live = useRef({ state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, playback });
-  live.current = { state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, playback };
+  const live = useRef({ state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current });
+  live.current = { state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current };
   const [waiters] = useState(() => new Waiters());
   useEffect(() => waiters.notify());
 
@@ -94,7 +112,7 @@ function Surfaces({ native }: { native: Native }) {
   }, [holdOpen, native, waiters]);
 
   // The widgets: written when what they show changes, Home's Jump back in included.
-  const { session, track, remote, output } = playback;
+  const { current, playing, positionMs, context, remoteDevice } = playback;
   const signedIn = state.status === 'signedIn';
   const written = useRef<string | null>(null);
   const writeWidgets = useRef(async () => undefined as void);
@@ -103,9 +121,9 @@ function Surfaces({ native }: { native: Native }) {
     const built = surfaceSnapshot({
       signedIn, serverUrl, now: Date.now(), home,
       playing: {
-        current: session.current, track, playing: session.playing,
-        positionMs: live.current.runtime?.positionMs() ?? session.positionMs,
-        device: remote ? output.name : null,
+        current, track, playing,
+        positionMs: live.current.runtime?.positionMs() ?? positionMs,
+        device: remoteDevice,
       },
       keptArtwork: artworkId => downloads?.artworkUri(artworkId) ?? cache?.artworkUri(artworkId) ?? null,
     });
@@ -119,10 +137,9 @@ function Surfaces({ native }: { native: Native }) {
   useEffect(() => {
     const timer = setTimeout(() => void writeWidgets.current(), writeDelayMs);
     return () => clearTimeout(timer);
-  }, [cache, downloads, home, native, output.name, remote, serverUrl, session, signedIn, state.status, track]);
+  }, [cache, current, downloads, home, native, playback, playing, positionMs, remoteDevice, serverUrl, signedIn, state.status, track]);
 
   // What the session plays from, for Siri's suggestions; not what a relaunch restored.
-  const context = session.context;
   const donated = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (!signedIn) return;
@@ -161,7 +178,7 @@ function Surfaces({ native }: { native: Native }) {
     pendingLink.current = null;
     if (state.status !== 'signedIn') return;
     if (link.kind === 'nowPlaying') {
-      if (!playback.current) return;
+      if (!live.current.current) return;
       scheduleOnUI(() => {
         'worklet';
         if (!motion.active.value) present(motion, null);
@@ -196,14 +213,14 @@ type Live = {
   viewer: IntentDeps['viewer'];
   canPlay: IntentDeps['canPlay'];
   tracks: ReturnType<typeof useTrackStore>;
-  playback: ReturnType<typeof usePlaybackState>;
+  actions: PlaybackActions;
 };
 
-function intentDeps({ api, serverUrl, offline, viewer, canPlay, tracks, playback }: Live): IntentDeps {
+function intentDeps({ api, serverUrl, offline, viewer, canPlay, tracks, actions }: Live): IntentDeps {
   return {
     api, serverUrl, offline, viewer, canPlay,
     prime: list => tracks.prime(list),
-    actions: playback.actions,
+    actions,
   };
 }
 

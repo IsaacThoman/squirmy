@@ -43,7 +43,7 @@ export function useAlbumPlayer() {
     if (!api) return;
     starts.run(albumId, () => load(api, albumId).then(({ album, list }) => {
       actions.playTracks(list, { shuffle, context: { type: 'album', id: album.id, title: album.title } });
-    }));
+    }, () => playbackStatus.report({ message: 'Couldn’t play this album' })));
   };
   const enqueue = (albumId: string, title: string, placement: 'next' | 'last') => {
     if (!api) return;

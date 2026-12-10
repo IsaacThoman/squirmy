@@ -44,6 +44,7 @@ import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, LyricsAlternatesButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
 import { holdFeedback, selectionFeedback } from './player/design';
+import { playbackRoutePicker } from './player/destination';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
   metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide,
@@ -769,7 +770,9 @@ function Overlay({ children }: PropsWithChildren) {
   }));
 
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, style]} aria-modal={expanded} aria-hidden={!expanded}>
+    <Animated.View collapsable={false} style={[StyleSheet.absoluteFill, style]}
+      accessibilityViewIsModal={expanded} aria-modal={expanded} aria-hidden={!expanded}
+      onAccessibilityEscape={expanded ? close : undefined}>
       {children}
     </Animated.View>
   );
@@ -932,7 +935,9 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
   const colors = useColors();
   const styles = useStyles();
   const playing = useIsPlaying();
-  const { output, volume, remote, detached } = usePlaybackOutput();
+  const playback = usePlaybackOutput();
+  const { output, volume, remote, detached } = playback;
+  const routePicker = playbackRoutePicker(playback, NowPlayingModule);
   // Apple Music's route button: AirPlay's symbol while this phone plays on its own speaker, the
   // output's own (AirPods, a car, another of the user's devices) and its name once it plays elsewhere.
   const route = useAudioRoute();
@@ -989,11 +994,11 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
             onPress={() => onToggle('lyrics')} />
         </View>
         <View style={styles.output}>
-          {/* A tap goes straight to the system's AirPlay and Bluetooth picker, a hold to the Playback Device sheet. */}
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
+            opensRoutePicker={routePicker !== null}
             onPress={() => {
               selectionFeedback();
-              if (NowPlayingModule) void NowPlayingModule.showRoutePicker(); else onDevices();
+              if (routePicker) void routePicker.showRoutePicker(); else onDevices();
             }}
             onLongPress={() => { holdFeedback(); onDevices(); }} />
         </View>

@@ -17,14 +17,9 @@ enum MarkBitmaps {
   /** What every mark is as big as, ring or symbol, so a row does not move as its state changes. */
   private static let frameSymbol = "arrow.down.circle.fill"
 
+  /** The frame symbol's box: its circle, the ring and every other mark are centred in it. */
   static func size(points: CGFloat) -> CGSize {
-    let size = SongRowLayout.symbolSize(frameSymbol, points: points)
-    return CGSize(width: size.width, height: size.height)
-  }
-
-  /** Where the symbol's baseline is from the bottom of its box, to sit a mark on a line of text. */
-  static func baseline(points: CGFloat) -> CGFloat {
-    SongRowLayout.symbolSize(frameSymbol, points: points).baseline
+    SongRowLayout.symbolSize(frameSymbol, points: points)
   }
 
   /** `faded`: on a song that can't play, where everything takes the faded colour. */

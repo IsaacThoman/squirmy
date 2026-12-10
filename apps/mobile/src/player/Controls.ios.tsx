@@ -1,7 +1,7 @@
 import { Button, Capsule, Host, Image, Menu, Rectangle, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, animation, Animation, blur,
-  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, onLongPressGesture, onTapGesture, opacity,
+  dynamicTypeSize, fixedSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, onLongPressGesture, onTapGesture, opacity,
   padding,
 } from '@expo/ui/swift-ui/modifiers';
 import { memo, type ComponentProps } from 'react';
@@ -10,6 +10,7 @@ import { trackActionKey, trackLinks } from '../library/trackActionList';
 import { useRunTrackAction } from '../library/trackActions';
 import { IconButton, Symbol, hitShape, plainButton } from '../native/Controls';
 import { ActionMenu } from '../native/ActionMenu';
+import { playbackDestinationAccessibility } from './destination';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import type {
   DeviceButtonProps, LyricButtonProps, LyricsAlternatesButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps,
@@ -114,11 +115,10 @@ const LinksMenu = memo(function LinksMenu({ track, label }: { track: NonNullable
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 
 /**
- * Where the sound plays. A tap opens the system's AirPlay and Bluetooth picker and a long press
- * Squirmy's Playback Device sheet (`onLongPress`), as Apple Music's button does. VoiceOver reads
- * one button with both: activating it is the tap, its "Playback Devices" action the long press.
+ * Where the sound plays. Holding opens Playback Device. When a tap opens the system route
+ * picker, VoiceOver offers Playback Devices as a separate action.
  */
-export function DeviceButton({ icon, name, highlighted, onPress, onLongPress }: DeviceButtonProps) {
+export function DeviceButton({ icon, name, highlighted, opensRoutePicker = false, onPress, onLongPress }: DeviceButtonProps) {
   const colors = useColors();
   const color = highlighted ? colors.accent : colors.muted;
   const label = `Playback device: ${name}`;
@@ -137,12 +137,10 @@ export function DeviceButton({ icon, name, highlighted, onPress, onLongPress }: 
     </Host>;
   }
   return <View style={styles.device} accessible accessibilityRole="button" accessibilityLabel={label}
-    accessibilityHint="Chooses AirPlay or Bluetooth" accessibilityActions={deviceActions}
-    onAccessibilityAction={event => event.nativeEvent.actionName === 'activate' ? onPress() : onLongPress()}>
+    {...playbackDestinationAccessibility(opensRoutePicker, onPress, onLongPress)}>
     <Host style={StyleSheet.absoluteFill}>{content}</Host>
   </View>;
 }
-const deviceActions = [{ name: 'activate' }, { name: 'devices', label: 'Playback Devices' }];
 
 /**
  * One line of lyrics: the line in large bold type, and under it, apart and quieter, its
@@ -166,8 +164,11 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
   // string into runs (which printed it twice); one without word times is never anything but its string.
   const runs = words?.length ? spans.map((span, index) => <Text key={index}
     modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>) : line;
+  // Keep multi-line lyrics from compressing to one truncated line when translation + romanization wrap.
+  const verticalWrap = fixedSize({ horizontal: false, vertical: true });
   const lineLook = [
     foregroundStyle(active || shown !== undefined ? colors.text : colors.quiet), font({ textStyle: 'largeTitle', weight: 'bold' }),
+    verticalWrap,
     ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), sung)] : []),
   ];
   // A line without a translation or romanization is the one text (as many views as before);
@@ -176,7 +177,7 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
     ? <VStack alignment="leading" spacing={6} modifiers={layout}>
       <Text modifiers={lineLook}>{runs}</Text>
       {/* A step under the line, not the muted grey: under a coming line's dim it still reads ahead. */}
-      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(`${colors.text}D9`)]}>{translation}</Text>
+      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(`${colors.text}D9`), verticalWrap]}>{translation}</Text>
     </VStack>
     : <Text modifiers={[...lineLook, ...layout]}>{runs}</Text>;
   return <View style={styles.lyricRow}>

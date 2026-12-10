@@ -303,6 +303,7 @@ struct ListTheme: Decodable, Equatable {
 
 /** The theme's colours as `UIColor`s, converted once per theme rather than per row. */
 struct ListColors {
+  let id = UUID()
   let text: UIColor
   let muted: UIColor
   let quiet: UIColor

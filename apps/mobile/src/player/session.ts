@@ -333,3 +333,11 @@ export function currentRowRestart(
   if (!session.playing || (away !== null && session.activeDeviceId !== deviceId)) return 'restart-and-play';
   return 'restart';
 }
+
+/**
+ * Whether an engine event's `entryId` belongs to the session's active entry. Guards against
+ * `session.current === null` matching an `undefined` `entryId` (`undefined === undefined`).
+ */
+export function matchesCurrentEntry(current: QueueEntry | null, entryId: string | null | undefined): current is QueueEntry {
+  return current !== null && current.id === entryId;
+}

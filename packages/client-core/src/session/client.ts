@@ -1803,6 +1803,11 @@ export class SessionClient {
       case 'ended':
         if (this.isActive() && event.entryId === this.local.current?.id) {
           const status = this.player!.engine.getStatus()
+          if (status.entryId !== event.entryId) {
+            // The engine moved gaplessly into a preloaded entry whose gain may be stale if
+            // volume or normalization changed after preload; force applyGain to re-apply.
+            this.gain = null
+          }
           if (this.preloadTarget && this.preloadTrackId && status.entryId === this.preloadTarget) {
             this.loadedTrack = { entryId: this.preloadTarget, trackId: this.preloadTrackId }
           }

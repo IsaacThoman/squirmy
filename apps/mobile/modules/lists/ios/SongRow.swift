@@ -81,10 +81,10 @@ struct SongRowLayout {
     let stacked = large && !editing
     let textEnd = stacked || editing ? end - Self.spacer : end - buttonsWidth - Self.spacer
     let textWidth = max(0, textEnd - textX)
-    // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, on the title's first baseline.
+    // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, centred on the title's first line's capitals.
     let badgeSize = content?.explicit == true ? Self.symbolSize(Self.badgeSymbol, points: Self.badgePoints) : nil
-    let markSize = content?.mark.map { _ in (size: MarkBitmaps.size(points: Self.markPoints), baseline: MarkBitmaps.baseline(points: Self.markPoints)) }
-    let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.size.width + Self.badgeGap } ?? 0)
+    let markSize = content?.mark.map { _ in MarkBitmaps.size(points: Self.markPoints) }
+    let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.width + Self.badgeGap } ?? 0)
     let titleRoom = max(0, textWidth - after)
     let titleText = content?.title ?? ""
     // A title too long for its line beside the heart and ⋯ takes a second one, as Apple Music's
@@ -113,20 +113,19 @@ struct SongRowLayout {
     number = CGRect(x: Self.pixel((leadingSize.width - numberWidth) / 2, scale), y: 0, width: numberWidth, height: leadingSize.height)
     let top = Self.pixel(mid - block / 2, scale)
     title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
-    // On the title's first baseline, as SwiftUI's `.firstTextBaseline` puts it.
-    let baseline = top + Self.firstBaseline(titleFont, scale)
+    let capMiddle = Self.capMiddle(titleFont, top: top, scale: scale)
     var x = titleWraps ? textX + min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale)) : textX + titleWidth
     if titleWraps { x = min(x, textX + titleRoom) }
     if let badgeSize {
-      badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - badgeSize.height + badgeSize.baseline, scale),
+      badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(capMiddle - badgeSize.height / 2, scale),
                      width: badgeSize.width, height: badgeSize.height)
       x += Self.badgeGap + badgeSize.width
     } else {
       badge = nil
     }
     if let markSize {
-      mark = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - markSize.size.height + markSize.baseline, scale),
-                    width: markSize.size.width, height: markSize.size.height)
+      mark = CGRect(x: x + Self.badgeGap, y: Self.pixel(capMiddle - markSize.height / 2, scale),
+                    width: markSize.width, height: markSize.height)
     } else {
       mark = nil
     }
@@ -216,6 +215,15 @@ struct SongRowLayout {
     font.ascender + max(0, line(font, scale) - (font.ascender - font.descender)) / 2
   }
 
+  /**
+   * The middle of the capitals on a title's first line, from the title's top: where a symbol after
+   * it is centred, as a symbol in a line of text sits. Sitting a smaller symbol on the title's
+   * baseline instead centres it on its own, smaller capitals, lower than the title's.
+   */
+  static func capMiddle(_ font: UIFont, top: CGFloat, scale: CGFloat) -> CGFloat {
+    top + firstBaseline(font, scale) - font.capHeight / 2
+  }
+
   static func pixel(_ value: CGFloat, _ scale: CGFloat) -> CGFloat {
     (value * scale).rounded() / scale
   }
@@ -236,14 +244,16 @@ struct SongRowLayout {
     return line(font, scale) * CGFloat(count)
   }
 
-  private static var symbols: [String: (width: CGFloat, height: CGFloat, baseline: CGFloat)] = [:]
+  private static var symbols: [String: CGSize] = [:]
 
-  /** An SF Symbol's size at a point size, and how far its baseline is above its bottom. */
-  static func symbolSize(_ name: String, points: CGFloat) -> (width: CGFloat, height: CGFloat, baseline: CGFloat) {
+  /**
+   * An SF Symbol's size at a point size. The square and circle symbols a row draws after its title
+   * (`e.square.fill`, the marks' circles) are centred in that box, so the box's middle is theirs.
+   */
+  static func symbolSize(_ name: String, points: CGFloat) -> CGSize {
     let key = "\(name)@\(points)"
     if let known = symbols[key] { return known }
-    let image = symbolImage(name, points: points)
-    let size = (image?.size.width ?? points, image?.size.height ?? points, image?.baselineOffsetFromBottom ?? 0)
+    let size = symbolImage(name, points: points)?.size ?? CGSize(width: points, height: points)
     symbols[key] = size
     return size
   }
@@ -490,6 +500,9 @@ final class SongRowCell: UICollectionViewListCell {
     traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
   }
 
+  private var configured = false
+  private var configuredSwipes: [SwipeSpec] = []
+
   /**
    * `reorders`: the row shows the reorder handle while the list is editing. `separatorTrailing`:
    * how far before the row's end its separator stops. `swipes`: VoiceOver's names for its swipe
@@ -497,12 +510,20 @@ final class SongRowCell: UICollectionViewListCell {
    */
   func configure(id: String, content: ItemContent?, colors: ListColors, reorders: Bool, category: UIContentSizeCategory, covered: Bool,
                  separatorTrailing: CGFloat, swipes: [SwipeSpec]) {
+    if configured, id == itemId, content == self.content, colors.id == self.colors.id,
+       reorders == !accessories.isEmpty, category == self.category, covered == self.covered,
+       separatorTrailing == self.separatorTrailing, configuredSwipes == swipes {
+      return
+    }
+    configured = true
+    configuredSwipes = swipes
     itemId = id
     self.content = content
     self.colors = colors
     self.category = category
     self.covered = covered
     cachedLayout = nil
+    invalidatedHeight = nil
     let scale = displayScale
     let song = content?.song
     let unavailable = song?.unavailable == true
@@ -663,17 +684,27 @@ final class SongRowCell: UICollectionViewListCell {
    * While the list is editing, SwiftUI's List put the reorder handle 8 pt further in than UIKit's
    * list cell does, and left 8 pt more between the row's content and the handle.
    */
-  private static let editingRoom: CGFloat = 8
+  static let editingRoom: CGFloat = 8
   private var editing = false
+  /** Last layout height we invalidated for, preventing repeated invalidations before UIKit resizes the cell. */
+  private var invalidatedHeight: CGFloat?
 
   override func layoutSubviews() {
     super.layoutSubviews()
     let bounds = contentView.bounds
     let scale = displayScale
     let layout = rowLayout(width: bounds.width)
-    // The reorder handle came or went after the row was measured, and its text wraps differently
-    // at the width left (a long title wraps at any size): the list measures it again.
-    if editing, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
+    // Content or editing width changed after the row was measured (for example a download mark
+    // wrapping a 1-line title to 2 lines, or the reorder handle coming/going): ask the list to
+    // measure the cell again instead of drawing into its stale height.
+    if !measuring, bounds.width > 0, self.bounds.height > 0, abs(layout.height - self.bounds.height) > 0.5 {
+      if invalidatedHeight != layout.height {
+        invalidatedHeight = layout.height
+        invalidateIntrinsicContentSize()
+      }
+    } else if abs(layout.height - self.bounds.height) <= 0.5 {
+      invalidatedHeight = nil
+    }
     // While the list is editing the row is its song beside the reorder handle: no heart, ⋯ or Continue.
     for button in [heartButton, menuButton, continueButton].compactMap({ $0 }) { button.alpha = editing ? 0 : 1; button.isUserInteractionEnabled = !editing }
     songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: layout.song.height == layout.height ? bounds.height : layout.song.height)
@@ -736,6 +767,8 @@ final class SongRowCell: UICollectionViewListCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    configured = false
+    invalidatedHeight = nil
     hideBars()
     leading.spinnerView?.stopAnimating()
     if reordering {
@@ -756,6 +789,7 @@ final class SongRowCell: UICollectionViewListCell {
       updateAccessibilityElements()
       directionalLayoutMargins.trailing = editing ? Self.editingRoom : 0
       cachedLayout = nil
+      invalidatedHeight = nil
       setNeedsLayout()
       // Out of editing, wrapped text has its buttons' room back: the list measures the row again.
       if !editing { invalidateIntrinsicContentSize() }

@@ -26,10 +26,10 @@ import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
-import { activeLine, wordsStarted, type LyricLine } from './player/lyrics';
+import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
-  currentRowRestart, deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
+  currentRowRestart, deviceRows, findEntry, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
   qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
@@ -162,12 +162,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const engine = createPlayerEngine({
         onInterrupted: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();
-          if (isActiveDevice && session.current?.id === entryId) send({ type: 'pause' });
+          if (isActiveDevice && matchesCurrentEntry(session.current, entryId)) send({ type: 'pause' });
         },
         // Only the entry the call paused, and only if nothing has moved playback since.
         onResumed: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();
-          if (isActiveDevice && !session.playing && session.current?.id === entryId) send({ type: 'play' });
+          if (isActiveDevice && !session.playing && matchesCurrentEntry(session.current, entryId)) send({ type: 'play' });
         },
       });
       const stopAudioSession = connectAudioSession();
@@ -450,9 +450,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         if (live.current.offline && session.playing && session.current?.state === 'preparing') skipToDownload(true);
       });
 
-      const failed = (entryId: string, message: string, error?: unknown) => {
+      const failed = (entryId: string | null | undefined, message: string, error?: unknown) => {
         const { session, connection } = client.getSnapshot();
-        if (session.current?.id !== entryId || (live.current.offline && skipToDownload(true))) return;
+        if (!matchesCurrentEntry(session.current, entryId) || (live.current.offline && skipToDownload(true))) return;
         const title = tracks.get(session.current.trackId, session.current.albumId)?.title;
         // In someone else's jam skipping and pausing are the host's: the phone sits the song
         // out silently and plays along again from the next one (explicit songs, for a
@@ -888,12 +888,11 @@ export function useSessionQueue(): SessionClientSnapshot['queue'] {
 
 /** The session's play order settings and what it plays from, as the queue shows them. */
 export function usePlaybackModes() {
-  return {
-    shuffle: useSessionValue(({ session }) => session.shuffle),
-    repeat: useSessionValue(({ session }) => session.repeat),
-    autoplay: useSessionValue(({ session }) => session.autoplay),
-    context: useSessionValue(({ session }) => session.context),
-  };
+  const shuffle = useSessionValue(({ session }) => session.shuffle);
+  const repeat = useSessionValue(({ session }) => session.repeat);
+  const autoplay = useSessionValue(({ session }) => session.autoplay);
+  const context = useSessionValue(({ session }) => session.context);
+  return useMemo(() => ({ shuffle, repeat, autoplay, context }), [autoplay, context, repeat, shuffle]);
 }
 
 /** What the device playing says it plays (`SessionClientSnapshot.signal`). */
@@ -931,6 +930,7 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
   return useMemo(() => runtime && {
+    thisDeviceId: runtime.device.id,
     snapshot: () => runtime.client.getSnapshot(),
     positionMs: () => runtime.seeks.position(),
     settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),
@@ -1189,6 +1189,7 @@ function usePositionValue(intervalMs: number, enabled: boolean, project: (positi
 export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | undefined, enabled = true): number {
   const runtime = useContext(RuntimeContext);
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
+  const rate = useSessionValue(({ session }) => session.rate ?? 1);
   // Seeks and track changes move the clock without a word starting.
   const anchor = useSessionValue(({ session }) => `${session.current?.id ?? ''}:${session.positionMs}:${session.anchorAt}`);
   const active = useAppActive();
@@ -1201,7 +1202,7 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
       const at = runtime.seeks.position();
       const { count, nextAt } = wordsStarted(words, at);
       setReading(current => current.words === words && current.enabled === enabled && current.count === count ? current : { words, enabled, count });
-      if (enabled && active && moving && nextAt !== null) timer = setTimeout(read, Math.max(16, nextAt - at));
+      if (enabled && active && moving && nextAt !== null) timer = setTimeout(read, nextWordDelayMs(at, nextAt, rate));
     };
     read();
     const stopSeeks = runtime.seeks.subscribe(read);
@@ -1209,7 +1210,7 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
       stopSeeks();
       clearTimeout(timer);
     };
-  }, [active, anchor, enabled, moving, runtime, words]);
+  }, [active, anchor, enabled, moving, rate, runtime, words]);
   return reading.words === words && (reading.enabled || !enabled)
     ? reading.count
     : (words ? wordsStarted(words, runtime?.seeks.position() ?? 0).count : 0);

@@ -13,6 +13,7 @@ struct EngineStatus: Equatable {
   /// Asked to play, and not paused since: true while loading or buffering to play.
   var playing: Bool
   var airPlay: Bool
+  var rate: Double = 1
 }
 
 /**
@@ -31,6 +32,7 @@ struct StatusSource {
   var state: EngineState
   var playing: Bool
   var airPlay: Bool
+  var rate: Double = 1
   var sampleRate: Double
   /// The entry's frame while it does not follow the clock (nothing loaded, loading, seeking,
   /// ended); otherwise nil, and the frame follows the clock through `spans`.
@@ -40,7 +42,7 @@ struct StatusSource {
   var clock: () -> Double
 
   func status() -> EngineStatus {
-    EngineStatus(entryId: entryId, state: state, positionMs: Double(position()) / sampleRate * 1000, playing: playing, airPlay: airPlay)
+    EngineStatus(entryId: entryId, state: state, positionMs: Double(position()) / sampleRate * 1000, playing: playing, airPlay: airPlay, rate: rate)
   }
 
   private func position() -> Int64 {
@@ -365,7 +367,7 @@ final class Engine {
     loads += 1
     epoch += 1
     ordered = 0
-    loading = StatusSource(entryId: item.entryId, state: .loading, playing: autoplay, airPlay: shown.airPlay, sampleRate: shown.sampleRate,
+    loading = StatusSource(entryId: item.entryId, state: .loading, playing: autoplay, airPlay: shown.airPlay, rate: shown.rate, sampleRate: shown.sampleRate,
                            frame: Int64((max(0, item.startMs) / 1000 * shown.sampleRate).rounded()), spans: [], clock: shown.clock)
     // Queued under the lock, so commands reach the queue in the order they were counted.
     queue.async {
@@ -377,8 +379,10 @@ final class Engine {
     guard rate.isFinite, (0.5...2).contains(rate) else { return }
     perform {
       guard self.playbackRate != rate else { return }
+      let before = self.effectiveRate
       self.playbackRate = rate
       self.tick()
+      if self.current != nil, self.effectiveRate != before { self.emitStatus() }
     }
   }
 
@@ -499,10 +503,14 @@ final class Engine {
     advance()
     let previous = current
     let slot: Slot
-    if let next, next.entryId == item.entryId, next.pipeline.item.url == item.url {
+    if let next, next.entryId == item.entryId, next.pipeline.item.url == item.url, next.pipeline.error == nil {
       slot = next
       self.next = nil
     } else {
+      if let next, next.entryId == item.entryId, next.pipeline.error != nil {
+        next.pipeline.release()
+        self.next = nil
+      }
       slot = makeSlot(item)
     }
     slot.gain = item.gain
@@ -769,8 +777,8 @@ final class Engine {
     // Fading out under the next one, it plays on until its last frame.
     if crossfade?.from !== current { current.pipeline.release() }
     segments.removeAll { $0.slot === current }
-    log("\(current.entryId) ended; \(next.entryId) playing")
-    state = buffering ? .buffering : .playing
+    log("\(current.entryId) ended; \(next.entryId) \(wantsPlay ? "playing" : "paused")")
+    state = !wantsPlay ? .paused : (buffering ? .buffering : .playing)
     emit(.ended(entryId: current.entryId))
     emitStatus()
   }
@@ -1718,7 +1726,7 @@ final class Engine {
     } else {
       frame = 0
     }
-    return StatusSource(entryId: current?.entryId, state: state, playing: wantsPlay, airPlay: airPlay, sampleRate: output.sampleRate,
+    return StatusSource(entryId: current?.entryId, state: state, playing: wantsPlay, airPlay: airPlay, rate: effectiveRate, sampleRate: output.sampleRate,
                         frame: frame, spans: spans, clock: output.clock)
   }
 

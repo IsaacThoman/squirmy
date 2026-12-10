@@ -132,7 +132,7 @@ public class AudioEngineModule: Module {
   }
 
   private static func payload(_ status: EngineStatus) -> [String: Any] {
-    ["entryId": status.entryId ?? NSNull(), "state": status.state.rawValue, "positionMs": status.positionMs, "playing": status.playing, "airPlay": status.airPlay]
+    ["entryId": status.entryId ?? NSNull(), "state": status.state.rawValue, "positionMs": status.positionMs, "playing": status.playing, "airPlay": status.airPlay, "rate": status.rate]
   }
 
   private func forward(_ event: EngineEvent) {

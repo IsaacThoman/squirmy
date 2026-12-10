@@ -104,18 +104,19 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
       return item ? menuFor(item) : [];
     },
   });
+  const { onAction: onSongAction, onMenuRequest: onSongMenuRequest, onVisibleRange: onSongVisibleRange } = rows;
   const onAction = useCallback<NativeListProps['onAction']>(event => {
     // An earlier search's results, faded, neither play nor open.
     if (stale) return;
-    if (!rows.onAction(event.nativeEvent)) browse.onAction(event);
-  }, [browse, rows, stale]);
+    if (!onSongAction(event.nativeEvent)) browse.onAction(event);
+  }, [browse, onSongAction, stale]);
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
     if (stale) {
       void Lists?.provideMenu(event.nativeEvent.request, '[]');
       return;
     }
-    if (!rows.onMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
-  }, [browse, rows, stale]);
+    if (!onSongMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
+  }, [browse, onSongMenuRequest, stale]);
   const last = snapshot.sections.at(-2);
   // The next page loads as the end of the results comes near.
   const loadNearEnd = useCallback((ranges: VisibleRanges) => {
@@ -129,9 +130,9 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const lastRanges = useRef({ ranges: {} as VisibleRanges, endKey: '' });
   const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
     lastRanges.current = { ranges, endKey };
-    rows.onVisibleRange(ranges);
+    onSongVisibleRange(ranges);
     loadNearEnd(ranges);
-  }, [endKey, loadNearEnd, rows]);
+  }, [endKey, loadNearEnd, onSongVisibleRange]);
   useEffect(() => {
     if (lastRanges.current.endKey === endKey) loadNearEnd(lastRanges.current.ranges);
   }, [endKey, loadNearEnd]);

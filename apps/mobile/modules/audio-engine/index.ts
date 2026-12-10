@@ -47,6 +47,8 @@ export type NativeStatus = {
   playing: boolean;
   /** The sound goes to AirPlay. iOS and tvOS only. */
   airPlay?: boolean;
+  /** Effective playback speed when playing (1 on AirPlay). iOS and tvOS only. */
+  rate?: number;
 };
 
 export type SquirmyAudio = {

@@ -40,20 +40,21 @@ enum BrowseMetrics {
     return ceil(value * scale - 0.01) / scale
   }
 
+  private static let leadingSizes: [UIContentSizeCategory] = [
+    .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
+    .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
+  ]
+  private static let footnoteLeading: [CGFloat] = [16, 16, 16, 18, 20, 22, 24, 29, 33, 40, 45, 52]
+  private static let subheadlineLeading: [CGFloat] = [16, 18, 19, 20, 22, 24, 28, 31, 37, 43, 50, 58]
+
   /**
    * How far apart SwiftUI sets the lines of wrapped text in a text style: the style's leading (its
    * line height in the Dynamic Type table), which is more than the font's own line height. One
    * line is the font's height; each further line adds the leading.
    */
   static func leading(_ style: UIFont.TextStyle, _ category: UIContentSizeCategory) -> CGFloat {
-    let sizes: [UIContentSizeCategory] = [
-      .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
-      .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
-    ]
-    let table: [CGFloat] = style == .footnote
-      ? [16, 16, 16, 18, 20, 22, 24, 29, 33, 40, 45, 52]
-      : [16, 18, 19, 20, 22, 24, 28, 31, 37, 43, 50, 58]
-    return table[sizes.firstIndex(of: category) ?? 3]
+    let table = style == .footnote ? footnoteLeading : subheadlineLeading
+    return table[leadingSizes.firstIndex(of: category) ?? 3]
   }
 
   /** The room between two lines of `style` set in `font`, past the font's own line height. */
@@ -73,12 +74,14 @@ enum BrowseMetrics {
 
   /** The height of up to `lines` lines of `text` in `width`, as SwiftUI's `Text` with `lineLimit(lines)`. */
   static func textHeight(_ text: String, font: UIFont, width: CGFloat, lines: Int, spacing: CGFloat = 0) -> CGFloat {
-    textHeight(NSAttributedString(string: text, attributes: [.font: font]), font: font, width: width, lines: lines, spacing: spacing)
+    // A single-line cap always resolves to one line height; skip NSAttributedString and CoreText measurement.
+    guard lines > 1, !text.isEmpty, width > 0 else { return pixels(font.lineHeight) }
+    return textHeight(NSAttributedString(string: text, attributes: [.font: font]), font: font, width: width, lines: lines, spacing: spacing)
   }
 
   static func textHeight(_ text: NSAttributedString, font: UIFont, width: CGFloat, lines: Int, spacing: CGFloat = 0) -> CGFloat {
     let line = font.lineHeight
-    guard text.length > 0, width > 0 else { return pixels(line) }
+    guard lines > 1, text.length > 0, width > 0 else { return pixels(line) }
     let bounds = text.boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
     let count = max(1, min(lines, Int((bounds.height / line).rounded())))
     return pixels(line * CGFloat(count) + spacing * CGFloat(count - 1))
@@ -87,6 +90,7 @@ enum BrowseMetrics {
   /** `mark`: the title ends in a download's mark (`MarkBitmaps.appending`), which it wraps with. */
   static func titleHeight(_ text: String, mark: Bool = false, width: CGFloat, lines: Int, category: UIContentSizeCategory) -> CGFloat {
     let font = titleFont(category)
+    guard lines > 1, !text.isEmpty, width > 0 else { return pixels(font.lineHeight) }
     return textHeight(MarkBitmaps.measuring(text, mark: mark, font: font), font: font, width: width, lines: lines,
                       spacing: lineSpacing(.subheadline, category, font: font))
   }
@@ -157,8 +161,11 @@ enum BrowseMetrics {
 
   static var hairline: CGFloat { 1 / UIScreen.main.scale }
 
-  static func chevronWidth() -> CGFloat {
+  private static let cachedChevronWidth: CGFloat =
     UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: chevronSize))?.size.width ?? 7
+
+  static func chevronWidth() -> CGFloat {
+    cachedChevronWidth
   }
 
   /** How wide a row's titles may be. */

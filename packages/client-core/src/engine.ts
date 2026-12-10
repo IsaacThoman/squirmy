@@ -138,6 +138,8 @@ export type EngineStatus = {
   positionMs: number
   /** The local output is routed over AirPlay and runs at 1×. */
   airPlay?: boolean
+  /** Effective playback speed when playing (1 on AirPlay). */
+  rate?: number
 }
 
 /**

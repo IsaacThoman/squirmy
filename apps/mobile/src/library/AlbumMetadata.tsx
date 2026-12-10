@@ -1,8 +1,9 @@
-import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { ActionSheetIOS, PixelRatio, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
+import { explicitMarkLift } from './explicitMark';
 
 /**
  * A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its
@@ -63,7 +64,8 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   return <View style={[styles.metadata, under && styles.under]} onLayout={onLayout}>
     {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title} lineBreakStrategyIOS="standard"
       accessibilityLabel={explicit ? `${title}, Explicit` : undefined}>
-      {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : 28} /></>}
+      {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : titleSize}
+        lineHeight={beside || under ? besideTitleLine : titleLine} /></>}
     </Text>}
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
@@ -91,13 +93,15 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
 
 /**
  * The explicit mark inside the title's text, so it follows the last word onto its line: a rounded
- * square with an "E", the size of the title's capitals, in the secondary colour.
+ * square with an "E", the size of the title's capitals, in the secondary colour, centred on them.
  */
-function ExplicitMark({ size }: { size: number }) {
+function ExplicitMark({ size, lineHeight }: { size: number; lineHeight: number }) {
   const styles = useMarkStyles();
   const scale = Math.min(useWindowDimensions().fontScale, displayFontScale);
   const side = Math.round(size * 0.68 * scale);
-  return <View style={[styles.mark, { width: side, height: side, borderRadius: Math.round(side / 4.5) }]}>
+  // Only iOS marks a title (`Pages`); the lift is its text layout's.
+  const lift = Platform.OS === 'ios' ? PixelRatio.roundToNearestPixel(explicitMarkLift(lineHeight * scale, side)) : 0;
+  return <View style={[styles.mark, { width: side, height: side, borderRadius: Math.round(side / 4.5), transform: [{ translateY: -lift }] }]}>
     <Text allowFontScaling={false} style={[styles.markText, { fontSize: Math.round(side * 0.72), lineHeight: side }]}>E</Text>
   </View>;
 }
@@ -127,6 +131,8 @@ export function titleFitsBeside(title: string, artist: string | undefined, { wid
   return titleLines <= 4 && height <= size;
 }
 
+const titleSize = 28;
+const titleLine = 34;
 const besideTitleSize = 24;
 const besideTitleLine = 29;
 const besideArtistSize = 18;
@@ -137,7 +143,7 @@ const besideLine = 20;
 // accessibility text sizes.
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { alignSelf: 'stretch', alignItems: 'center', gap: 4 },
-  title: { color: colors.text, fontSize: 28, lineHeight: 34, fontWeight: '700', letterSpacing: 0.2, textAlign: 'center' },
+  title: { color: colors.text, fontSize: titleSize, lineHeight: titleLine, fontWeight: '700', letterSpacing: 0.2, textAlign: 'center' },
   artistPress: { alignSelf: 'center' },
   artist: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '400', textAlign: 'center' },
   // The artist opens their page: a link, in the accent colour (white or black over a cover, as Apple Music's).

@@ -45,20 +45,29 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
   const [picked, setPicked] = useState(!fromStart);
   // Back on the starting points, the changes are left behind: picking one starts over, and closing loses nothing.
   const [atStart, setAtStart] = useState(fromStart);
-  // Once saved, the sheet closes without asking (`allowClose`, set below).
+  // Once saved or discarded, closing is allowed and `preventRemove` flips to `false` in the same handler.
+  const [closing, setClosing] = useState(false);
   const allowClose = useRef<() => void>(() => undefined);
   const editor = useCustomMixEditor({
     mix, template, preview: picked, titleNames: true,
     onSaved: (made, created) => {
+      setClosing(true);
       allowClose.current();
       onSaved(made, created);
     },
   });
   // A swipe down or ✕ with changes made asks first, as Apple's editors do: Discard Changes or keep
   // editing. The system holds the sheet up while it asks (react-native-screens' preventNativeDismiss).
-  allowClose.current = usePreventRemove(editor.changed && !atStart, ({ repeat }) => {
+  allowClose.current = usePreventRemove(editor.changed && !atStart && !closing, ({ repeat }) => {
     showAlert('Discard Changes?', undefined, [
-      { text: 'Discard Changes', style: 'destructive', onPress: repeat },
+      {
+        text: 'Discard Changes',
+        style: 'destructive',
+        onPress: () => {
+          setClosing(true);
+          repeat();
+        },
+      },
       { text: 'Keep Editing', style: 'cancel' },
     ], { sheet: true });
   });

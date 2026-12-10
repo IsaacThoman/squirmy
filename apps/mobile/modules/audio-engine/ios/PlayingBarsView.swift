@@ -195,14 +195,15 @@ public final class PlayingBarsLayerView: UIView {
     let size = bounds.size
     guard size.width > 0, size.height > 0 else { return }
     let width = PlayingBarsView.barWidth * scale
+    let radius = width / 2
     let pitch = (size.width - width) / CGFloat(PlayingBarsMotion.bars - 1)
-    let path = UIBezierPath()
+    let path = CGMutablePath()
     for (index, level) in motion.levels.enumerated() {
       let height = width + (size.height - width) * CGFloat(level)
       let rect = CGRect(x: CGFloat(index) * pitch, y: (size.height - height) / 2, width: width, height: height)
-      path.append(UIBezierPath(roundedRect: rect, cornerRadius: width / 2))
+      path.addRoundedRect(in: rect, cornerWidth: radius, cornerHeight: radius)
     }
-    shape.path = path.cgPath
+    shape.path = path
   }
 }
 

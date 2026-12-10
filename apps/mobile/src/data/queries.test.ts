@@ -6,14 +6,15 @@ import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
 import { splitId } from '../library/pageIds';
-import { useGenres, useHome, usePagePrefetch, useLyrics, useSimilarMix, type KeptLyrics } from './queries';
+import { useGenres, useHome, usePagePrefetch, useLyrics, useSimilarMix, useUpdateSettings, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
   radio: { trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
   catalog: { lyrics: vi.fn(), album: vi.fn() },
+  userdata: { updateSettings: vi.fn() },
   prime: vi.fn(),
 }));
-vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio, catalog: fake.catalog }) }));
+vi.mock('../account/AccountProvider', () => ({ useSignedInApi: () => ({ radio: fake.radio, catalog: fake.catalog, userdata: fake.userdata }) }));
 vi.mock('./library', () => ({ useTrackStore: () => ({ prime: fake.prime }) }));
 
 const track: TrackSummary = {
@@ -172,5 +173,33 @@ describe('disabled queries', () => {
     renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
     expect(homeEnabled).toBe(false);
     expect(genresEnabled).toBe(false);
+  });
+});
+
+describe('useUpdateSettings', () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it('invalidates all explicit-affected queries even when combined with libraryIncludesServerMusic', async () => {
+    const client = new QueryClient();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    fake.userdata.updateSettings.mockResolvedValue({ allowExplicit: false, libraryIncludesServerMusic: true });
+    let mutateAsync!: ReturnType<typeof useUpdateSettings>['mutateAsync'];
+    function Probe() {
+      mutateAsync = useUpdateSettings().mutateAsync;
+      return null;
+    }
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    await mutateAsync({ libraryIncludesServerMusic: true, allowExplicit: false });
+
+    const invalidated = invalidate.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(invalidated).toContainEqual(queryKeys.me());
+    expect(invalidated).toContainEqual(queryKeys.home());
+    expect(invalidated).toContainEqual(queryKeys.library());
+    expect(invalidated).toContainEqual(queryKeys.likes());
+    expect(invalidated).toContainEqual(queryKeys.playlists());
+    expect(invalidated).toContainEqual(queryKeys.search());
+    expect(invalidated).toContainEqual(['album']);
+    expect(invalidated).toContainEqual(['artist']);
+    expect(invalidated).toContainEqual(['track']);
   });
 });

@@ -445,6 +445,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     DispatchQueue.main.async { [weak self] in
       guard let self, !self.isMoving else { return }
       self.applyPendingSnapshot()
+      if self.isListMode, !self.pendingReconfigure.isEmpty {
+        var diffable = self.dataSource.snapshot()
+        let valid = self.pendingReconfigure.filter { diffable.indexOfItem($0) != nil }
+        self.pendingReconfigure.removeAll()
+        if !valid.isEmpty {
+          diffable.reconfigureItems(Array(valid))
+          self.dataSource.apply(diffable, animatingDifferences: false)
+        }
+      }
       if self.remeasureWhenDropped {
         self.remeasureWhenDropped = false
         self.remeasureRows()
@@ -569,10 +578,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     placeIfNeeded()
   }
 
+  /** Content width of a song row in `spec` after subtracting section horizontal insets. */
+  private func songRowWidth(for spec: SectionSpec?) -> CGFloat {
+    max(0, collectionView.bounds.width - CGFloat(spec?.inset ?? 0) - CGFloat(spec?.insetTrailing ?? spec?.inset ?? 0))
+  }
+
   /**
-   * List mode: rows on screen whose content changed are drawn again in place; a row whose height
-   * or separator changed (the song playing hides its separator) is reconfigured through the data
-   * source, so the list measures it and lays its separator out again.
+   * List mode: rows on screen whose content changed are drawn again in place; any row whose
+   * measured height or separator changed (or an off-screen song row whose cached self-sized height
+   * may now be stale) is reconfigured through the data source so the list measures it again.
    */
   private func listItemsChanged(_ ids: [String]) {
     defer { fitHeight() }
@@ -580,14 +594,27 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     var visible: [String: SongRowCell] = [:]
     for case let cell as SongRowCell in collectionView.visibleCells { visible[cell.itemId] = cell }
     var relayout: [String] = []
-    let width = collectionView.bounds.width
-    for id in ids where sectionOfItem[id] != nil {
-      guard let cell = visible[id] else { continue }
-      let before = cell.content?.song
-      configure(cell, id: id)
-      let after = store?.items[id]?.song
-      if before?.separator != after?.separator
-        || SongRowLayout(before, width: width, category: category, scale: displayScale).height != SongRowLayout(after, width: width, category: category, scale: displayScale).height {
+    var seen = Set<String>()
+    let trailing = editing ? SongRowCell.editingRoom : 0
+    let currentSnapshot = dataSource.snapshot()
+    for id in ids where seen.insert(id).inserted {
+      guard let sectionId = sectionOfItem[id], let spec = specs[sectionId],
+            !BrowseRegistrations.kinds.contains(spec.kind ?? "") else { continue }
+      if let cell = visible[id] {
+        let before = cell.content?.song
+        configure(cell, id: id)
+        let after = store?.items[id]?.song
+        let width = cell.contentView.bounds.width > 0 ? cell.contentView.bounds.width : songRowWidth(for: spec)
+        let beforeHeight = SongRowLayout(before, width: width, category: category, scale: displayScale, trailing: trailing, editing: editing).height
+        let afterHeight = SongRowLayout(after, width: width, category: category, scale: displayScale, trailing: trailing, editing: editing).height
+        if before?.separator != after?.separator
+          || abs(beforeHeight - afterHeight) > 0.5
+          || (cell.bounds.height > 0 && abs(afterHeight - cell.bounds.height) > 0.5) {
+          relayout.append(id)
+        }
+      } else if currentSnapshot.indexOfItem(id) != nil {
+        // An off-screen song row may still hold a cached self-sized height in the compositional
+        // layout; reconfiguring clears that cache without instantiating a cell until it appears.
         relayout.append(id)
       }
     }
@@ -597,8 +624,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       pendingReconfigure.formUnion(relayout)
       return
     }
-    var diffable = dataSource.snapshot()
-    diffable.reconfigureItems(relayout)
+    var diffable = currentSnapshot
+    let valid = relayout.filter { diffable.indexOfItem($0) != nil }
+    guard !valid.isEmpty else { return }
+    diffable.reconfigureItems(valid)
     dataSource.apply(diffable, animatingDifferences: false)
   }
 

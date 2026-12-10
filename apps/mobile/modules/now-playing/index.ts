@@ -26,7 +26,7 @@ export type AudioRouteChange = { reason: 'oldDeviceUnavailable' | 'other' };
 
 type NowPlayingModule = {
   setItem(item: NowPlayingItem): Promise<void>;
-  setPlayback(playing: boolean, positionMs: number): Promise<void>;
+  setPlayback(playing: boolean, positionMs: number, rate?: number): Promise<void>;
   setQueuePosition(index: number | null, count: number | null): Promise<void>;
   setCarPlayConnected(connected: boolean): Promise<void>;
   /**

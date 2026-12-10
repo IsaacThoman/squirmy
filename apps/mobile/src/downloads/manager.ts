@@ -884,7 +884,7 @@ export class DownloadManager {
       ...current, state: 'done', file: job.name, art: art ?? current.art, bytes: written, descriptor: kept, attempts: 0,
       retryAt: null, error: null, gone: false, doneAt: this.now, checkedAt: this.now,
     }]);
-    if (row.file && row.file !== job.name) this.ports.files.remove(row.file);
+    if (current.file && current.file !== job.name) this.ports.files.remove(current.file);
     job.transfer?.finish();
     this.filesChanged();
     this.pump();
@@ -999,6 +999,7 @@ export class DownloadManager {
   private async checkSongs(): Promise<void> {
     const ids = this.collections.get(songsId)?.trackIds ?? [];
     for (let start = 0; start < ids.length; start += summaryBatch) {
+      if (this.disposed) return;
       const batch = ids.slice(start, start + summaryBatch).flatMap(id => {
         const row = this.rows.get(id);
         return row ? [{ id, albumId: row.albumId }] : [];
@@ -1009,6 +1010,7 @@ export class DownloadManager {
       } catch {
         return;
       }
+      if (this.disposed) return;
       const byId = new Map(found.map(track => [track.id, track]));
       this.put(batch.flatMap(({ id }) => {
         const row = this.rows.get(id);
@@ -1058,10 +1060,12 @@ export class DownloadManager {
       try {
         descriptor = await this.ports.source.describe(row.trackId, row.albumId, row.quality);
       } catch (error) {
+        if (this.disposed) return;
         const current = this.rows.get(row.trackId);
         if (current && error instanceof ApiError && error.status === 404) this.put([{ ...current, gone: true, checkedAt: this.now }]);
         return;
       }
+      if (this.disposed) return;
       const current = this.rows.get(row.trackId);
       if (!current || current.state !== 'done') return;
       const replaced = descriptor.fileId !== current.descriptor?.fileId || descriptor.profile !== current.descriptor?.profile;
