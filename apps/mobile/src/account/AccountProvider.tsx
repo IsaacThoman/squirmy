@@ -3,12 +3,13 @@ import { ApiError, createApiClient } from '@squirmy/client-core';
 import { queryKeys, TwoFactorChallenge, type DeleteAccountRequest } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
+  createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import Constants from 'expo-constants';
 import { AppState, Keyboard, Platform } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
 import { clearHandoffs } from '../data/handoff';
+import { clearPrefetchQueue } from '../data/prefetchQueue';
 import { installPlayedOrdering } from '../data/played';
 import {
   cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
@@ -130,8 +131,12 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const [store] = useState(createAccountStore);
   const accounts = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [state, dispatch] = useReducer(reduceAuth, { status: 'restoring' });
-  const [reach] = useState(() => new HttpReach());
   const server = state.status === 'signIn' || hasSession(state) ? state.server : null;
+  const serverUrl = server?.url ?? null;
+  const reach = useMemo(() => {
+    void serverUrl;
+    return new HttpReach();
+  }, [serverUrl]);
   const token = hasSession(state) ? state.token : null;
 
   useEffect(() => {
@@ -183,15 +188,28 @@ export function AccountProvider({ children }: PropsWithChildren) {
 
   useEffect(() => store.follow(state), [state, store]);
 
+  // What is unsaved of the account's library is written under its key before the queries are
+  // cleared, so they never mix with the next account's.
+  const release = useCallback(() => {
+    saver.current?.flush();
+    saver.current?.stop();
+    saver.current = null;
+    stopRestoring();
+    clearHandoffs();
+    clearPrefetchQueue();
+    queryClient.clear();
+    pagesRead.current = null;
+  }, [queryClient]);
+
   // Keyed on the URL, not the server object: a rename or update must not replace the client,
   // since playback and downloads are built on it.
-  const serverUrl = server?.url ?? null;
   const api = useMemo(() => serverUrl === null ? null : apiFor(serverUrl, token, requestTimeoutMs, token ? () => {
     // The server no longer takes this token: it is dropped, and the account waits for its sign-in.
     const key = currentRef.current;
     if (key && store.token(key) === token) store.signOut(key);
+    release();
     dispatch({ type: 'unauthorized', token });
-  } : undefined, reach), [reach, serverUrl, store, token]);
+  } : undefined, reach), [reach, release, serverUrl, store, token]);
 
   // Keeps the user fresh and notices a revoked session (a 401 signs out through `onUnauthorized`).
   const me = useQuery({
@@ -216,20 +234,12 @@ export function AccountProvider({ children }: PropsWithChildren) {
   }, [server, status.data]);
 
   const value = useMemo<AccountContextValue>(() => {
-    // What is unsaved of the account's library is written under its key before the queries are
-    // cleared, so they never mix with the next account's.
-    const release = () => {
-      saver.current?.flush();
-      stopRestoring();
-      clearHandoffs();
-      queryClient.clear();
-      pagesRead.current = null;
-    };
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
     const open = async (user: { id: string }) => {
       if (Platform.OS === 'android') Keyboard.dismiss();
       stopRestoring();
       clearHandoffs();
+      clearPrefetchQueue();
       queryClient.clear();
       pagesRead.current = null;
       if (server) await restoreCache(queryClient, accountKey(server.url, user.id));
@@ -238,14 +248,17 @@ export function AccountProvider({ children }: PropsWithChildren) {
       const account = store.account(key);
       if (!account || key === current || switching.current) return;
       switching.current = true;
-      const next = store.token(key);
-      if (current) release();
-      // Every screen and the player close first, so nothing asks either server meanwhile.
-      dispatch({ type: 'switching' });
-      if (next) await restoreCache(queryClient, key);
-      else rememberUsername(account.server.url, account.user.username);
-      switching.current = false;
-      dispatch({ type: 'restored', server: account.server, token: next, user: next ? account.user : null });
+      try {
+        const next = store.token(key);
+        if (current) release();
+        // Every screen and the player close first, so nothing asks either server meanwhile.
+        dispatch({ type: 'switching' });
+        if (next) await restoreCache(queryClient, key);
+        else rememberUsername(account.server.url, account.user.username);
+        dispatch({ type: 'restored', server: account.server, token: next, user: next ? account.user : null });
+      } finally {
+        switching.current = false;
+      }
     };
     return {
       state,
@@ -344,7 +357,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
         removeAccountItems(key);
       },
     };
-  }, [accounts, api, current, queryClient, reach, returnTo, server, state, store, token, unsaved]);
+  }, [accounts, api, current, queryClient, reach, release, returnTo, server, setAddingFrom, state, store, token, unsaved]);
 
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }

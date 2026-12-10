@@ -361,3 +361,9 @@ export function planLyricsPrepare(
   if (held === null || held.entryId === current.entryId) return { kind: 'now', target: current };
   return { kind: 'delay', target: current, ms: lyricsPrepareDelayMs };
 }
+
+/** Milliseconds of wall-clock time until `nextAt` at playback speed `rate`, clamped to a frame. */
+export function nextWordDelayMs(at: number, nextAt: number, rate: number): number {
+  const speed = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  return Math.max(16, (nextAt - at) / speed);
+}

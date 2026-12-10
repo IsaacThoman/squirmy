@@ -2713,4 +2713,23 @@ describe('SessionClient playback reliability', () => {
     await vi.advanceTimersByTimeAsync(10_000)
     expect(client.getPositionMs()).toBe(0)
   })
+
+  it('re-applies engine gain on gapless transition when volume changed after preload', async () => {
+    const { client, engine, calls, settle } = setup()
+    await settle()
+    client.dispatch({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 })
+    await settle()
+    expect(engine.preloaded).toMatchObject({ gain: 1 })
+
+    // Lower volume while track 1 is playing and track 2 is already preloaded at gain 1.
+    client.dispatch({ type: 'setVolume', deviceId: PHONE, value: 0.5 })
+    await settle()
+    const gainCallsBeforeEnd = calls('setGain').length
+
+    // Engine moves gaplessly into track 2 (whose preload still carried gain 1).
+    engine.finish()
+    await settle()
+    expect(calls('setGain').length).toBeGreaterThan(gainCallsBeforeEnd)
+    expect(calls('setGain').at(-1)).toEqual(['setGain', 0.5])
+  })
 })

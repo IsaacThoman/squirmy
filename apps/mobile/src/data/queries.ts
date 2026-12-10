@@ -10,6 +10,7 @@ import { albumPlaceholder, awaitsTrackList, findAlbumSummary, playlistPlaceholde
 import { artistPlaceholder, findArtistSummary, pendingArtistFollowMs } from './artists';
 import { useFollowPending } from './followPending';
 import { handedOff } from './handoff';
+import { enqueuePrefetch } from './prefetchQueue';
 import { albumMixAvailable } from '../library/albumActions';
 import type { AlbumMembership } from '../library/librarySearch';
 import type { LibraryStore } from '../library-store/store';
@@ -461,26 +462,6 @@ export function usePlaylist(id: string, enabled = true) {
 export type PageKind = 'album' | 'artist' | 'playlist';
 
 /**
- * Pages fetched ahead in the background (`usePagePrefetch`'s `later`): at most `laterAtOnce` on
- * their way, and the `laterQueued` most lately asked for waiting; older ones are dropped.
- */
-const laterAtOnce = 2;
-const laterQueued = 8;
-const later: { run: () => Promise<unknown>; key: string }[] = [];
-let laterRunning = 0;
-
-function runLater() {
-  while (laterRunning < laterAtOnce && later.length) {
-    const next = later.shift()!;
-    laterRunning += 1;
-    void next.run().finally(() => {
-      laterRunning -= 1;
-      runLater();
-    });
-  }
-}
-
-/**
  * Starts loading a page before it is opened, so it is there when it draws: the page a tile is
  * about to open, as a finger lands on it, at once; with `later`, one likely to be opened next
  * (an artist's releases on screen), a few at a time behind whatever else is loading. A page
@@ -521,11 +502,7 @@ export function usePagePrefetch(availability?: { offline: boolean; viewer: Viewe
       }
       return;
     }
-    const key = `${kind}:${id}`;
-    if (later.some(item => item.key === key)) return;
-    later.push({ key, run: fetch });
-    if (later.length > laterQueued) later.shift();
-    runLater();
+    enqueuePrefetch(`${kind}:${id}`, fetch);
   }, [api, availability, prime, queryClient, store]);
 }
 
@@ -777,15 +754,16 @@ export function useUpdateSettings() {
     },
     onSuccess: (settings, change) => {
       queryClient.setQueryData(queryKeys.settings(), settings);
-      // Whether the server's music is in the library changes every list and page that says
-      // what is in it. The server tells this phone too; the Library need not wait for that.
-      if (change.libraryIncludesServerMusic !== undefined) {
-        return Promise.all([queryKeys.library(), queryKeys.home()].map(queryKey => queryClient.invalidateQueries({ queryKey })));
-      }
-      // The user says whether explicit songs play (`allowsExplicit`), which grays them everywhere.
-      if (change.allowExplicit !== undefined) {
-        return Promise.all([queryKeys.me(), queryKeys.home(), ['album']].map(queryKey => queryClient.invalidateQueries({ queryKey })));
-      }
+      const keys: (readonly unknown[])[] = [
+        // Whether the server's music is in the library changes every list and page that says
+        // what is in it. The server tells this phone too; the Library need not wait for that.
+        ...change.libraryIncludesServerMusic !== undefined ? [queryKeys.library(), queryKeys.home()] : [],
+        // The user says whether explicit songs play (`allowsExplicit`), which grays them everywhere.
+        ...change.allowExplicit !== undefined
+          ? [queryKeys.me(), queryKeys.home(), queryKeys.library(), queryKeys.likes(), queryKeys.playlists(), queryKeys.search(), ['album'], ['artist'], ['track']]
+          : [],
+      ];
+      if (keys.length) return Promise.all(keys.map(queryKey => queryClient.invalidateQueries({ queryKey })));
     },
   });
 }

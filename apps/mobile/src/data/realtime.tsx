@@ -312,6 +312,7 @@ export function useScanProgress(): ScanProgress | null {
   const { socket } = useContext(RealtimeContext);
   const [roots, setRoots] = useState<ScanRoots>({});
   useEffect(() => {
+    setRoots({});
     if (!socket) return;
     const onEvent = (event: ServerEvent) => {
       if (event.type === 'scan.progress') setRoots(current => scanRoots(current, event));

@@ -81,7 +81,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const heart = useCurrentTrackHeart();
   const nowItem = useNowPlayingItem(nowPlaying, heart.heart);
   const status = useStatusLines().line;
-  const { runQueued, run } = useQueueHandlers();
+  const { runQueued, run } = useQueueHandlers(queue.manual.length);
   const likes = useLikeChanges();
   const likeFailures = useLikeFailures();
   const rangesRef = useRef<Ranges | null>(null);
@@ -394,17 +394,22 @@ function useNowPlayingItem(enabled: boolean, heart: HeartButton): Extract<ListIt
 }
 
 /** What queue rows do: a queued row's menu moves its entry, rather than queue the song again. */
-function useQueueHandlers() {
+function useQueueHandlers(manualLength: number) {
   const actions = usePlaybackActions();
   const { run } = useTrackActionRunner();
+  const manualCount = useRef(manualLength);
+  manualCount.current = manualLength;
   return useMemo(() => ({
     run,
-    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, { total, list }: QueuePosition) => {
+    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, { list }: QueuePosition) => {
       switch (queuedEntryCommand(action.id)) {
         case 'playEntry': return actions.playQueueEntry(entry.id);
         case 'promote': return actions.promote(entry, track, joinsQueue(list));
         case 'moveToEnd':
-          if (!joinsQueue(list)) return actions.moveInQueue(entry.id, total - 1);
+          if (!joinsQueue(list)) {
+            const end = manualCount.current - 1;
+            return end >= 0 ? actions.moveInQueue(entry.id, end) : undefined;
+          }
           // A song of the context or a suggestion joins the end of Next in queue and leaves its own list, as Play next takes it to the front.
           actions.enqueue([track], 'last');
           return actions.removeFromQueue(entry.id);

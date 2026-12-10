@@ -26,7 +26,7 @@ import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
-import { activeLine, wordsStarted, type LyricLine } from './player/lyrics';
+import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
   currentRowRestart, deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
@@ -1189,6 +1189,7 @@ function usePositionValue(intervalMs: number, enabled: boolean, project: (positi
 export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | undefined, enabled = true): number {
   const runtime = useContext(RuntimeContext);
   const moving = useSessionValue(({ session }) => session.playing && !session.stalled);
+  const rate = useSessionValue(({ session }) => session.rate ?? 1);
   // Seeks and track changes move the clock without a word starting.
   const anchor = useSessionValue(({ session }) => `${session.current?.id ?? ''}:${session.positionMs}:${session.anchorAt}`);
   const active = useAppActive();
@@ -1201,7 +1202,7 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
       const at = runtime.seeks.position();
       const { count, nextAt } = wordsStarted(words, at);
       setReading(current => current.words === words && current.enabled === enabled && current.count === count ? current : { words, enabled, count });
-      if (enabled && active && moving && nextAt !== null) timer = setTimeout(read, Math.max(16, nextAt - at));
+      if (enabled && active && moving && nextAt !== null) timer = setTimeout(read, nextWordDelayMs(at, nextAt, rate));
     };
     read();
     const stopSeeks = runtime.seeks.subscribe(read);
@@ -1209,7 +1210,7 @@ export function useWordsStarted(words: readonly Pick<LyricWord, 'startMs'>[] | u
       stopSeeks();
       clearTimeout(timer);
     };
-  }, [active, anchor, enabled, moving, runtime, words]);
+  }, [active, anchor, enabled, moving, rate, runtime, words]);
   return reading.words === words && (reading.enabled || !enabled)
     ? reading.count
     : (words ? wordsStarted(words, runtime?.seeks.position() ?? 0).count : 0);

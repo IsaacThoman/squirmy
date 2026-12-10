@@ -132,21 +132,22 @@ public class NowPlayingModule: Module {
       }
     }.runOnQueue(.main)
 
-    AsyncFunction("setPlayback") { (playing: Bool, positionMs: Double) in
+    AsyncFunction("setPlayback") { (playing: Bool, positionMs: Double, rate: Double?) in
       let center = MPNowPlayingInfoCenter.default()
       let elapsed = positionMs / 1000
-      let rate = playing ? 1.0 : 0.0
+      let speed = rate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0
+      let playbackRate = playing ? speed : 0.0
       let now = CFAbsoluteTimeGetCurrent()
       // Skip duplicate XPC writes when the native audio clock already pushed the same rate/position.
-      if center.nowPlayingInfo != nil, let lastRate = self.lastClockRate, let lastElapsed = self.lastClockElapsed, lastRate == rate {
+      if center.nowPlayingInfo != nil, let lastRate = self.lastClockRate, let lastElapsed = self.lastClockElapsed, lastRate == playbackRate {
         let projected = lastElapsed + lastRate * max(0, now - self.lastClockAt)
         if abs(projected - elapsed) < 0.25 { return }
       }
       var info = center.nowPlayingInfo ?? [:]
       info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
-      info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+      info[MPNowPlayingInfoPropertyPlaybackRate] = playbackRate
       self.lastClockElapsed = elapsed
-      self.lastClockRate = rate
+      self.lastClockRate = playbackRate
       self.lastClockAt = now
       center.nowPlayingInfo = info
     }.runOnQueue(.main)

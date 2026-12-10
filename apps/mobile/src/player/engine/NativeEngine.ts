@@ -47,6 +47,8 @@ export class NativeEngine implements PlayerEngine {
   private readonly subscriptions: { remove(): void }[];
   /** Whether the sound goes to AirPlay, as the engine last said: `load` reports it without asking. */
   private airPlay: boolean | undefined;
+  /** Effective playback speed, as the engine last said: `load` reports it without asking. */
+  private rate: number | undefined;
   /** What the engine last said, read or reported: the answer while it cannot be asked (`read`). */
   private last: NativeStatus = { entryId: null, state: 'idle', positionMs: 0, playing: false };
   readonly androidNowPlaying?: AndroidNowPlaying;
@@ -62,9 +64,21 @@ export class NativeEngine implements PlayerEngine {
       // Each one as it happened, so the client sees every state, but none for an entry that is
       // no longer loaded: it crossed a newer `load` on its way here.
       this.native.addListener('status', status => {
-        const { entryId, state, positionMs, airPlay } = status;
+        const { entryId, state, positionMs, airPlay, rate } = status;
         this.airPlay = airPlay;
-        if (entryId === this.read(status).entryId) this.emit({ type: 'status', status: { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) } });
+        this.rate = rate;
+        if (entryId === this.read(status).entryId) {
+          this.emit({
+            type: 'status',
+            status: {
+              entryId,
+              state,
+              positionMs,
+              ...(airPlay === undefined ? {} : { airPlay }),
+              ...(rate === undefined ? {} : { rate }),
+            },
+          });
+        }
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
       this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
@@ -77,12 +91,28 @@ export class NativeEngine implements PlayerEngine {
   load(request: EngineLoad): void {
     const startMs = Math.max(0, request.startMs);
     this.native.load({ ...item(request), startMs, autoplay: request.autoplay });
-    this.last = { entryId: request.entryId, state: 'loading', positionMs: startMs, playing: request.autoplay, ...(this.airPlay === undefined ? {} : { airPlay: this.airPlay }) };
+    this.last = {
+      entryId: request.entryId,
+      state: 'loading',
+      positionMs: startMs,
+      playing: request.autoplay,
+      ...(this.airPlay === undefined ? {} : { airPlay: this.airPlay }),
+      ...(this.rate === undefined ? {} : { rate: this.rate }),
+    };
     // At once, as the contract has it: the client follows `loading` to know when to look again.
     // It is what the engine reports once it has the load, said without asking: asked now, the
     // engine would hold JavaScript until its feed queue has done the load (up to 60 ms a skip).
-    const { airPlay } = this;
-    this.emit({ type: 'status', status: { entryId: request.entryId, state: 'loading', positionMs: startMs, ...(airPlay === undefined ? {} : { airPlay }) } });
+    const { airPlay, rate } = this;
+    this.emit({
+      type: 'status',
+      status: {
+        entryId: request.entryId,
+        state: 'loading',
+        positionMs: startMs,
+        ...(airPlay === undefined ? {} : { airPlay }),
+        ...(rate === undefined ? {} : { rate }),
+      },
+    });
   }
 
   preload(request: EnginePreload | null): void {
@@ -122,9 +152,16 @@ export class NativeEngine implements PlayerEngine {
   }
 
   getStatus(): EngineStatus {
-    const { entryId, state, positionMs, airPlay } = this.read();
+    const { entryId, state, positionMs, airPlay, rate } = this.read();
     this.airPlay = airPlay;
-    return { entryId, state, positionMs, ...(airPlay === undefined ? {} : { airPlay }) };
+    this.rate = rate;
+    return {
+      entryId,
+      state,
+      positionMs,
+      ...(airPlay === undefined ? {} : { airPlay }),
+      ...(rate === undefined ? {} : { rate }),
+    };
   }
 
   subscribe(listener: (event: EngineEvent) => void): () => void {
