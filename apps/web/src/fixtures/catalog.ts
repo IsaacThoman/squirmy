@@ -465,7 +465,7 @@ export const personalHome: HomeResponse = {
       { kind: 'liked' },
     ] },
     { kind: 'items', id: 'made-for-you', title: 'Made for you', items: mixSummaries.map(item => ({ kind: 'mix' as const, mix: item })) },
-    { kind: 'artists', id: 'because-you-listened', title: `Because you listened to ${artists[0]!.name}`, artists: libraryArtists.slice(1, 6) },
+    { kind: 'artists', id: 'because-you-listened', title: `Similar to ${artists[0]!.name}`, artists: libraryArtists.slice(1, 6) },
     { kind: 'artists', id: 'top-artists', title: 'Your top artists', artists: libraryArtists.slice(0, 6) },
     { kind: 'tracks', id: 'rediscover', title: 'Rediscover', tracks: ['passing-glass', 'mile-marker', 'fifth-platform'].map(track) },
     { kind: 'albums', id: 'recently-added', title: 'New on this server',

@@ -106,14 +106,13 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
       // The server's titles are sentence case; iOS labels its headers in title case, on one line:
-      // "Because You Listened To" with the artist under it (`homeRailHeading`), and the server's new
-      // music as the page it opens is named (`serverPageTitle`).
-      const heading = homeRailHeading(section);
-      const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(heading.title);
+      // "Similar to <artist>" in the one font, the artist as written (`homeRailHeading`), and the
+      // server's new music as the page it opens is named (`serverPageTitle`).
+      const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(homeRailHeading(section).title);
       // A list of songs' title ends where its rows do, so See All stays over them in a wide window.
       const titleEnd = section.kind === 'tracks' ? readableTrailing(width, songListInset, songListInset) + gutter - songListInset : gutter;
       parts.push(titleSection(`title:${section.id}`, {
-        title, top: sectionTop, ...heading.subtitle ? { detail: heading.subtitle } : {},
+        title, top: sectionTop,
         ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
       }, gutter, titleEnd));
       const songs = rows.ids.get(section.id);
