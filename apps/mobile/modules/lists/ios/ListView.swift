@@ -450,7 +450,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         let valid = self.pendingReconfigure.filter { diffable.indexOfItem($0) != nil }
         self.pendingReconfigure.removeAll()
         if !valid.isEmpty {
-          diffable.reconfigureItems(valid)
+          diffable.reconfigureItems(Array(valid))
           self.dataSource.apply(diffable, animatingDifferences: false)
         }
       }
