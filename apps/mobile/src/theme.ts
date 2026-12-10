@@ -245,6 +245,16 @@ export function createThemedStyles<T>(create: (colors: Palette) => T) {
 }
 
 /**
+ * An iOS sheet's fill and its rows', the system's grouped background and grouped row colours as a
+ * sheet shows them at full height. A sheet keeps them at every height: the system would otherwise
+ * draw it glass at half height, with see-through rows, and switch to these as it is dragged up.
+ */
+export const iosSheetColors = {
+  background: { light: '#F2F2F7', dark: '#1C1C1E' },
+  row: { light: '#FFFFFF', dark: '#2C2C2E' },
+} as const;
+
+/**
  * Corner radii, from Apple Music's: artwork is only softly rounded, smaller the smaller it is,
  * and cards and rows sit a step under the system's grouped lists. Round things (pills,
  * circles) stay round; their radius is half their height.

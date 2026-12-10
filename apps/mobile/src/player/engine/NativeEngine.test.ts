@@ -248,6 +248,19 @@ describe('NativeEngine', () => {
     expect(logs[0]).toMatch(/getStatus failed/);
   });
 
+  it('advances the cached status past loading when getStatus times out as playing arrives', () => {
+    const logs: string[] = [];
+    const native = new FakeNative();
+    const engine = new NativeEngine({ native, log: message => logs.push(message) });
+    engine.load(load);
+    native.ready();
+    vi.spyOn(native, 'getStatus').mockImplementation(() => { throw new Error('timeout'); });
+    native.deliver();
+    expect(engine.getStatus()).toEqual({ entryId: 'a', state: 'playing', positionMs: 0 });
+    expect(engine.isTryingToPlay()).toBe(false);
+    expect(logs.length).toBeGreaterThan(0);
+  });
+
   it('drops a status for an entry a newer load replaced', () => {
     const { native, engine, events } = setup();
     engine.load(load);

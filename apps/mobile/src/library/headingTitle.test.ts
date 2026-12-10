@@ -11,8 +11,10 @@ describe('headingTitle', () => {
   });
 
   it('keeps a name inside a title as it is written', () => {
-    expect(headingTitle('Because you listened to bôa')).toBe('Because You Listened to bôa');
-    expect(headingTitle('Because you listened to The Orchard')).toBe('Because You Listened to The Orchard');
+    expect(headingTitle('Similar to Magdalena Bay')).toBe('Similar to Magdalena Bay');
+    expect(headingTitle('Similar to bôa')).toBe('Similar to bôa');
+    expect(headingTitle('Similar to The Orchard')).toBe('Similar to The Orchard');
+    expect(headingTitle('Similar to new order')).toBe('Similar to new order');
   });
 
   it('keeps an empty title empty', () => {

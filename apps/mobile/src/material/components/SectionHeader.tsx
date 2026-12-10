@@ -9,7 +9,7 @@ import { Text } from './Text';
 /**
  * A section's heading. `rail` (the default) heads a shelf of covers or a block of a page:
  * titleLarge, emphasized, on one line, with an optional subtitle under it (bodyLarge in
- * `onSurfaceVariant`: whom "Because you listened to" is about) and a "See all" text button or a
+ * `onSurfaceVariant`: what the section is about) and a "See all" text button or a
  * chevron at the end. `list` is the small subheader inside a list or a settings group:
  * titleSmall in `primary`.
  */

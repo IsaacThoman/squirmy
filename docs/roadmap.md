@@ -101,7 +101,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Scrobbling to ListenBrainz and Last.fm, compatible ListenBrainz destinations and optional two-way heart sync
 - [x] Webhooks, MQTT with Home Assistant discovery and scoped native API tokens
 - [x] Autoplay and Subsonic similar songs (server, API, web and iOS)
-- [x] A personal Home: Jump back in, daily mixes (Made for you) with their own page, Because you listened to, Your top artists, Rediscover, ordered by the time of day (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
+- [x] A personal Home: Jump back in, daily mixes (Made for you) with their own page, Similar to (an artist), Your top artists, Rediscover, ordered by the time of day (server, web, iOS and Apple TV; iOS and tvOS not yet checked on a device)
 - [x] Recommended albums on genre pages, new to the listener and mostly by artists like the ones they play in the genre, on demand included for requesters (server, web, iOS and Apple TV; tvOS not yet checked on a device)
 - [x] Sonic analysis: tempo, key, energy, danceability, intro and outro, and timbre vectors from Squirmy's own DSP; tempo, key and mood tags; Deezer's tempo as a fallback. Mixes and autoplay rank with it ([sonic-analysis.md](./server/sonic-analysis.md))
 - [x] Tempo and key in Track info on Apple TV

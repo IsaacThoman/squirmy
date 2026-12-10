@@ -1,22 +1,23 @@
 import {
-  Button, Form, Host, HStack, Image, NavigationDestination, NavigationLink, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
+  Button, Form, Group, Host, HStack, Image, NavigationDestination, NavigationLink, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, listSectionSpacing, navigationTitle, scrollDismissesKeyboard, tint,
-  toolbarTitleDisplayMode,
+  accessibilityLabel, background, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, listRowBackground, listSectionSpacing, navigationTitle,
+  scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
 import { isAccessibilitySize } from './fontScale';
 import { hitShape, Symbol } from './native/Controls';
-import { useAppearance, useColors, type Palette } from './theme';
+import { iosSheetColors, useAppearance, useColors, type Palette } from './theme';
 
 /*
  * iOS only (imported by `.ios` files and the iOS-only account screens): a sheet as the system
  * draws one (docs/ios-design.md, Sheets). A navigation stack with the inline title, the system
  * close button, and a prominent ✓ where the sheet has something to confirm, over an inset-grouped
- * form. The sheet sets no background or corner radius of its own, so it is glass at a partial
- * height and opaque at full height. `SheetFrame` (SheetUI.ios.tsx) is a stack of one page.
+ * form. The sheet is the same opaque gray at every height (`iosSheetColors`: the route's fill in
+ * app/_layout.tsx, the rows' here), never glass at half height that turns gray as it is dragged
+ * up. `SheetFrame` (SheetUI.ios.tsx) is a stack of one page.
  */
 
 /**
@@ -79,12 +80,18 @@ export function SheetStack({ pages, children }: { pages?: (page: string) => Reac
 export function SheetPage({ title, onClose, children }: { title: string; onClose?: () => void; children?: ReactNode }) {
   const colors = useColors();
   const prominent = useProminentTint();
+  // The form fills the page with the sheet's gray and its rows take the full-height row colour
+  // (a row that sets its own, a clear one, still does), so the system's half-height glass fills
+  // never show.
+  const appearance = useAppearance();
   const [confirm, setConfirm] = useState<SheetConfirm | null>(null);
   const close = onClose && <Button role="close" onPress={onClose} />;
   return <Toolbar>
     <Form modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), scrollDismissesKeyboard('interactively'),
-      listSectionSpacing('compact'), tint(colors.accent)]}>
-      <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
+      listSectionSpacing('compact'), scrollContentBackground('hidden'), background(iosSheetColors.background[appearance]), tint(colors.accent)]}>
+      <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
+        <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
+      </Group>
     </Form>
     <Toolbar.Content>
       {confirm

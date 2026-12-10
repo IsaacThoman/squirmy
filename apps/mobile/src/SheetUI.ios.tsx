@@ -23,8 +23,8 @@ import { radii, useColors } from './theme';
 /*
  * iOS sheets as the system draws them (docs/ios-design.md, Sheets): a navigation stack with the
  * inline title, the system close button, and a prominent ✓ where the sheet has something to
- * confirm, over an inset-grouped form. The sheet sets no background or corner radius of its own,
- * so it is glass at a partial height and opaque at full height. Every part keeps the API of
+ * confirm, over an inset-grouped form. The sheet is the same opaque gray at every height
+ * (SheetStack.tsx), never glass at a partial height. Every part keeps the API of
  * Android's sheets (SheetUI.tsx), so the shared sheets (SessionSheets.tsx) take this look
  * without changing.
  */

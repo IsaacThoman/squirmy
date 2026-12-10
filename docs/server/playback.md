@@ -93,7 +93,7 @@ Squirmy records app plays with less than five seconds of listening as early skip
 
 Home's **Most played** counts the past 90 days of plays that reached half the song or four minutes, whichever came first; so do mixes, **Your top artists** (30 days) and **Rediscover**, and Subsonic's `frequent` album list (all time). Scrobbles use the same listening threshold. Subsonic's `recent` list counts every play but early skips. **Jump back in** follows where playback was started from, as the Library's **Recently played** does, not each play.
 
-Mixes, **Because you listened to**, **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 UTC for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from Deezer, and ListenBrainz with a token (see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes use genres, listening and the sound of analysed files and **Because you listened to** is not shown.
+Mixes, **Similar to** (an artist you play a lot), **Your top artists**, **Rediscover** and the time-of-day order are worked out once a day per listener, in the background: at 05:00 UTC for everyone who played something in the past 90 days, and when someone opens Home after listening since theirs were made on an earlier day (or over an hour ago, when that run made no mixes). Similar artists come from Deezer, and ListenBrainz with a token (see [Metadata and privacy](./metadata-and-privacy.md)); with both off, mixes use genres, listening and the sound of analysed files and **Similar to** is not shown.
 
 ## The queue
 
