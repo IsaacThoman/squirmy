@@ -11,10 +11,15 @@ final class SongRowLayoutTests: XCTestCase {
     return try JSONDecoder().decode(SongContent.self, from: data)
   }
 
-  /** The middle of the title's first line's capitals, in the row: where the badge and the mark are centred. */
-  private func capMiddle(_ layout: SongRowLayout, _ category: UIContentSizeCategory, scale: CGFloat) -> CGFloat {
+  /** The middle of the capitals on the title's first line, or on its `line`th (from 0), in the row. */
+  private func capMiddle(_ layout: SongRowLayout, _ category: UIContentSizeCategory, scale: CGFloat, line: Int = 0) -> CGFloat {
     let font = SongRowLayout.titleFont(category)
-    return layout.title.minY + SongRowLayout.firstBaseline(font, scale) - font.capHeight / 2
+    return layout.title.minY + SongRowLayout.firstBaseline(font, scale) - font.capHeight / 2 + CGFloat(line) * font.lineHeight
+  }
+
+  /** How many lines the title takes. */
+  private func lines(_ layout: SongRowLayout, _ category: UIContentSizeCategory, scale: CGFloat) -> Int {
+    Int((layout.title.height / SongRowLayout.line(SongRowLayout.titleFont(category), scale)).rounded())
   }
 
   func testBadgeAndMarkAreCentredOnTheTitlesCapitals() throws {
@@ -23,7 +28,8 @@ final class SongRowLayoutTests: XCTestCase {
     for category in categories {
       for title in ["Barely Legal", "A Title Long Enough to Take a Second Line Beside the Heart and the Menu"] {
         let layout = SongRowLayout(try song(title), width: 390, category: category, scale: scale)
-        let middle = capMiddle(layout, category, scale: scale)
+        // A wrapped title's marks follow its last line.
+        let middle = capMiddle(layout, category, scale: scale, line: lines(layout, category, scale: scale) - 1)
         let badge = try XCTUnwrap(layout.badge)
         let mark = try XCTUnwrap(layout.mark)
         // Within the pixel the frames are rounded to.
@@ -32,6 +38,34 @@ final class SongRowLayoutTests: XCTestCase {
         XCTAssertGreaterThan(mark.minX, badge.maxX)
       }
     }
+  }
+
+  func testBadgeFollowsTheEndOfAWrappedTitlesLastLine() throws {
+    // Two lines whose last is short: the marks follow its words, not the line's far end.
+    let scale: CGFloat = 3
+    let layout = SongRowLayout(try song("Streetlights Streetlights Glass"), width: 390, category: .large, scale: scale)
+    XCTAssertEqual(lines(layout, .large, scale: scale), 2)
+    let badge = try XCTUnwrap(layout.badge)
+    let mark = try XCTUnwrap(layout.mark)
+    let font = SongRowLayout.titleFont(.large)
+    let last = SongRowLayout.lastLine("Streetlights Streetlights Glass", font: font, width: layout.title.width, lines: 2, scale: scale)
+    XCTAssertEqual(last.index, 1)
+    XCTAssertEqual(badge.minX, layout.title.minX + last.end + SongRowLayout.badgeGap, accuracy: 0.01)
+    // The last line is far shorter than the room for it.
+    XCTAssertLessThan(badge.minX, layout.title.minX + layout.title.width * 0.75)
+    XCTAssertGreaterThan(last.end, SongRowLayout.textWidth("Glass", font: font, scale: scale) - 0.01)
+    // On the last line's capitals, a line below the first's.
+    XCTAssertEqual(badge.midY, capMiddle(layout, .large, scale: scale, line: 1), accuracy: 0.5 / scale + 0.01)
+    XCTAssertEqual(mark.minX, badge.maxX + SongRowLayout.badgeGap, accuracy: 0.01)
+    XCTAssertLessThanOrEqual(mark.maxX, layout.title.maxX + SongRowLayout.badgeGap * 2 + badge.width + mark.width)
+  }
+
+  func testBadgeOfAOneLineTitleFollowsIt() throws {
+    let scale: CGFloat = 3
+    let layout = SongRowLayout(try song("Barely Legal"), width: 390, category: .large, scale: scale)
+    let badge = try XCTUnwrap(layout.badge)
+    XCTAssertEqual(badge.minX, layout.title.maxX + SongRowLayout.badgeGap, accuracy: 0.01)
+    XCTAssertEqual(layout.title.width, SongRowLayout.textWidth("Barely Legal", font: SongRowLayout.titleFont(.large), scale: scale), accuracy: 0.01)
   }
 
   func testBadgeSitsAsHighAsTheCapitals() throws {

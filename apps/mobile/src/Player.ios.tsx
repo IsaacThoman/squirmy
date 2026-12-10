@@ -379,7 +379,9 @@ function NowPlaying() {
       // holding only the artwork; it opens out again as they come back, right under the cover
       // (`pageStyle`).
       height: Math.max(bubble.height, art.y + art.size + art.margin + (floor - edge - art.y - art.size - art.margin) * playerShown(lead)),
-      borderRadius: interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, cardRadius, screenCorner]),
+      // Open, square: the display's own corners are rounder than `screenCorner`, so the change is unseen,
+      // and the page under it never shows in the corners (a screenshot isn't rounded).
+      borderRadius: follow >= 1 ? 0 : interpolate(follow, [0, 0.3, 1], [bubble.radius ?? bubble.height / 2, cardRadius, screenCorner]),
       opacity: 1,
     };
   });

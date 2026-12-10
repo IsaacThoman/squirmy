@@ -55,7 +55,9 @@ export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes =
   const detail = loading === 'slow' && current ? STILL_LOADING_LABEL : secondLine || undefined;
   const heart = heartButton(state.liked, track.title, state.likeFailure);
   const unavailable = row.forceUnavailable ?? state.reason;
-  const label = `${playable ? `${pressVerb(state.elsewhere ? null : current)} ` : ''}${track.title} by ${track.artistCredit}${
+  // The song, as VoiceOver names it beside the reorder handle while the list is edited; the row's label says what a tap does first.
+  const editLabel = `${track.title} by ${track.artistCredit}`;
+  const label = `${playable ? `${pressVerb(state.elsewhere ? null : current)} ` : ''}${editLabel}${
     row.addedByName ? `, added by ${row.addedByName}` : ''}${track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${
     playable ? '' : `, ${unavailable ?? ''}${row.opens ? '. Opens its album' : ''}`}`;
   const song: ListSong = {
@@ -69,6 +71,7 @@ export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes =
     heart: { icon: heart.icon, label: heart.label, selected: heart.selected, ...heart.failed ? { tone: 'danger' as const } : heart.selected ? { tone: 'liked' as const } : {} },
     ...state.elsewhere && playable ? { continueLabel: continueAction.title } : {},
     label,
+    editLabel,
     menuLabel: `More options for ${track.title}`,
     ...!noSwipes && playable && !current ? { leading: [songSwipes.next.id] } : {},
     ...!noSwipes ? { trailing: trailingSwipes(Boolean(row.playlist), playable, current !== null) } : {},

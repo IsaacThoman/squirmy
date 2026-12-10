@@ -70,7 +70,7 @@ export function collectionTile(item: Collection, cover: CoverArt, { menu, mark, 
     ...item.dim ? { dim: true } : {},
     ...item.pinned ? { pinned: true } : {},
     ...mark ? { mark } : {},
-    ...menu ? { menu: true, menuLabel: `More options for ${item.title}` } : {},
+    ...menu ? { menu: true, menuLabel: `More options for ${shown.title}` } : {},
     zoom: true,
     label: collectionLabel(shown),
   };

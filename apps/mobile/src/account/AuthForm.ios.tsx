@@ -168,13 +168,15 @@ export function AuthNote({ text }: AuthNoteProps) {
 export function AuthServer({ server, onChange }: AuthServerProps) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
+  // A symbol in a row is never the accent on the iPhone and iPad (`docs/ios-design.md`): the purple is Change's.
+  const symbol = Platform.isTV ? colors.accent : colors.muted;
   // At accessibility sizes the card stacks, so the address gets the full width: it is how the
   // person knows which server is asking for their password.
   if (isAccessibilitySize(fontScale)) {
     return <Section title="Server">
       <VStack alignment="leading" spacing={4}>
         <HStack spacing={12}>
-          <Symbol name="server.rack" size={20} color={colors.accent} />
+          <Symbol name="server.rack" size={20} color={symbol} />
           <Text modifiers={[font({ textStyle: 'body', weight: 'semibold' })]}>{server.name}</Text>
         </HStack>
         {/* On one line, shrunk to fit: wrapped, SwiftUI hyphenates it ("death-grips.org"), which misnames the host. */}
@@ -187,7 +189,7 @@ export function AuthServer({ server, onChange }: AuthServerProps) {
   }
   return <Section title="Server">
     <HStack spacing={12}>
-      <Symbol name="server.rack" size={20} color={colors.accent} />
+      <Symbol name="server.rack" size={20} color={symbol} />
       <VStack alignment="leading" spacing={2}>
         <Text modifiers={[font({ textStyle: 'body', weight: 'semibold' }), lineLimit(1)]}>{server.name}</Text>
         <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), lineLimit(1), truncationMode('middle')]}>

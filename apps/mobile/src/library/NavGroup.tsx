@@ -39,11 +39,14 @@ export function PageMenuEntries({ entries, run }: { entries: readonly MenuEntry[
 export function NavChoices({ choices }: Pick<Required<AlbumNavProps>, 'choices'>) {
   return choices.map((group, index) => <Section key={index} title={group.heading}>
     {group.options.map(choice => choice.checked === undefined
-      ? <Button key={choice.id} label={choice.title} onPress={choice.onPress} />
-      : <Toggle key={choice.id} isOn={choice.checked} onIsOnChange={choice.onPress}>
-        <Text>{choice.title}</Text>
-        {choice.subtitle ? <Text>{choice.subtitle}</Text> : null}
-      </Toggle>)}
+      ? <Button key={choice.id} label={choice.title} systemImage={choice.icon as SymbolName} onPress={choice.onPress} />
+      // A symbol beside the title (the Library's views); a toggle with a subtitle has its two lines instead.
+      : choice.icon && !choice.subtitle
+        ? <Toggle key={choice.id} label={choice.title} systemImage={choice.icon as SymbolName} isOn={choice.checked} onIsOnChange={choice.onPress} />
+        : <Toggle key={choice.id} isOn={choice.checked} onIsOnChange={choice.onPress}>
+          <Text>{choice.title}</Text>
+          {choice.subtitle ? <Text>{choice.subtitle}</Text> : null}
+        </Toggle>)}
   </Section>);
 }
 

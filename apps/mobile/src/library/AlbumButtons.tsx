@@ -9,9 +9,10 @@ import { useBrowseBackLabel } from './links';
 /**
  * One of the choices a nav button offers, such as a version of an album: `checked` on the one
  * in force; `subtitle` tells it from the others, on lines of its own. `id` keys it, since two
- * choices can share a title (one edition in two qualities).
+ * choices can share a title (one edition in two qualities). `icon`, an SF Symbol, is drawn beside
+ * the title on iOS (the Library's views, each with its symbol).
  */
-export type NavChoice = { id: string; title: string; subtitle?: string; checked?: boolean; onPress: () => void };
+export type NavChoice = { id: string; title: string; subtitle?: string; icon?: string; checked?: boolean; onPress: () => void };
 
 export type AlbumNavProps = {
   icon: string;

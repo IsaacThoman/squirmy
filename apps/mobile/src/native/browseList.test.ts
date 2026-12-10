@@ -86,6 +86,14 @@ describe('collectionTile', () => {
     expect(tile.menuLabel).toBe('More options for Sky Light');
   });
 
+  it('names a daily mix by its title in what VoiceOver reads, as the tile shows it', () => {
+    const mix = { ...album, key: 'mx1', kind: 'mix', title: 'Mix 1 · Dream Pop & Synthwave', subtitle: 'Mix' } as unknown as Collection;
+    const tile = collectionTile(mix, { covers: [] }, { menu: true });
+    expect(tile.title).toBe('Dream Pop & Synthwave Mix');
+    expect(tile.menuLabel).toBe('More options for Dream Pop & Synthwave Mix');
+    expect(tile.label).not.toContain('Mix 1');
+  });
+
   it('leaves out what is not so', () => {
     const tile = collectionTile(album, { covers: [] }, { menu: false });
     expect(tile).not.toHaveProperty('dim');

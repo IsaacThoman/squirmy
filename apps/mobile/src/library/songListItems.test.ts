@@ -20,7 +20,7 @@ describe('songListItem', () => {
     const [row] = songRows({ tracks: [track('a')], numbered: true, album: { id: 'album', artistCredit: 'Artist' } });
     const { song } = songListItem(row!, idle);
     expect(song).toEqual({
-      title: 'Song a', number: '3', label: 'Play Song a by Artist, 3 minutes 7 seconds',
+      title: 'Song a', number: '3', label: 'Play Song a by Artist, 3 minutes 7 seconds', editLabel: 'Song a by Artist',
       heart: { icon: 'heart', label: 'Save Song a to library', selected: false }, menuLabel: 'More options for Song a',
       leading: ['next'], trailing: ['next', 'last'],
     });
