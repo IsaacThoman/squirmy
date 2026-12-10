@@ -7,6 +7,20 @@ afterEach(() => vi.useRealTimers());
 const message = (store: PlaybackStatusStore) => store.current()?.message ?? null;
 
 describe('PlaybackStatusStore', () => {
+  it('retains a newer event over a reconnect and drops only the offline explanation below it', () => {
+    const store = new PlaybackStatusStore();
+    store.report({ message: 'Only downloads play' }, { lasting: true, aside: true });
+    store.report({ message: 'Added to queue' });
+    store.reconnected();
+    expect(store.current()?.message).toBe('Added to queue');
+    vi.advanceTimersByTime(eventShownMs);
+    expect(store.current()).toBeNull();
+
+    store.report({ message: 'The server could not fetch music' }, { lasting: true });
+    store.reconnected();
+    expect(store.current()?.message).toBe('The server could not fetch music');
+  });
+
   it('shows a one-off event for a few seconds, and announces it', () => {
     const announce = vi.fn();
     const store = new PlaybackStatusStore(announce);
@@ -52,6 +66,14 @@ describe('PlaybackStatusStore', () => {
     expect(store.current()).toMatchObject({ message: 'Can’t load music right now', detail: 'Playback is paused.', lasting: true });
     store.resume();
     expect(store.current()).toBeNull();
+  });
+
+  it('marks an aside, which the iPhone keeps out of the artist line, and only that', () => {
+    const store = new PlaybackStatusStore();
+    store.report({ message: 'Only downloaded or cached songs play offline.' }, { lasting: true, aside: true });
+    expect(store.current()).toMatchObject({ lasting: true, aside: true });
+    store.report({ message: 'Added to queue' });
+    expect(store.current()).not.toHaveProperty('aside');
   });
 
   it('shows an event over a lasting status, then the lasting one again', () => {

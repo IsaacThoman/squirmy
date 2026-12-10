@@ -66,6 +66,7 @@ const sidebar = [
       { text: 'Detached playback UI', link: '/detached-playback-ui' },
       { text: 'Audio engine', link: '/audio-engine' },
       { text: 'Android design system', link: '/android-design' },
+      { text: 'iOS design system', link: '/ios-design' },
       { text: 'Tray app and relay', link: '/tray-and-relay' },
     ],
   },

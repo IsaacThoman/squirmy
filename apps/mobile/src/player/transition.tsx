@@ -109,10 +109,15 @@ export function present(motion: Motion, bubble: Bubble | null) {
 
 const TransitionContext = createContext<{
   motion: Motion;
-  variants: BubbleVariant[];
   registerBubble: (variant: BubbleVariant) => void;
   close: () => void;
 } | null>(null);
+
+/**
+ * The mini-player's shapes, apart from the rest: they change on every frame of the tab bar minimizing (the
+ * accessory resizes), and only the player's growing bubble reads them.
+ */
+const VariantsContext = createContext<BubbleVariant[]>([]);
 
 export function PlayerTransitionProvider({ children }: PropsWithChildren) {
   const lead = useSharedValue(0);
@@ -151,16 +156,22 @@ export function PlayerTransitionProvider({ children }: PropsWithChildren) {
     if (motion.active.value) settle(motion, false);
   }), [motion]);
 
-  const value = useMemo(
-    () => ({ motion, variants, registerBubble, close }),
-    [motion, variants, registerBubble, close],
+  const value = useMemo(() => ({ motion, registerBubble, close }), [motion, registerBubble, close]);
+  return (
+    <TransitionContext.Provider value={value}>
+      <VariantsContext.Provider value={variants}>{children}</VariantsContext.Provider>
+    </TransitionContext.Provider>
   );
-  return <TransitionContext.Provider value={value}>{children}</TransitionContext.Provider>;
 }
 
 /** The player's transition, or null outside its provider. */
 export function useOptionalPlayerTransition() {
   return useContext(TransitionContext);
+}
+
+/** Every shape the mini-player has taken, for the player to grow from. */
+export function useBubbleVariants() {
+  return useContext(VariantsContext);
 }
 
 export function usePlayerTransition() {

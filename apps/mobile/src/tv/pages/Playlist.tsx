@@ -162,6 +162,6 @@ function UserPlaylistPage({ id }: { id: string }) {
     addedBy={addedBy}
     rowMenu={rowMenu}
     onPlay={onPlay}
-    empty={<ListEmptyMessage {...emptyPlaylist} />}
+    empty={<ListEmptyMessage {...emptyPlaylist('other')} />}
   />;
 }

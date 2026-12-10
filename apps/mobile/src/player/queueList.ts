@@ -1,6 +1,6 @@
 import { MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle, queueBehind, type Viewer } from '@squirmy/client-core';
 import type { Artwork, PlaybackContext, QueueEntry, TrackSummary } from '@squirmy/contracts';
-import type { ListCover, ListItem, ListSection, ListSnapshot } from '../../modules/lists';
+import type { ListCover, ListHeart, ListItem, ListSection, ListSnapshot } from '../../modules/lists';
 import { pendingQueueRow, queuePlacementEntries, queueRow, type QueueList, type QueuePosition } from './session';
 
 /** Where the rows and headings stand in from the edges of the queue, as Apple Music's do. */
@@ -67,6 +67,8 @@ export type QueueListInput = {
   /** Who added an entry, in a listening session. */
   addedBy: (entry: QueueEntry) => string | null;
   cover: (artwork: Artwork) => ListCover | undefined;
+  /** A song's heart, as on a song row; none while its summary is loading. */
+  heart?: (track: TrackSummary) => ListHeart;
 };
 
 /** Where an entry of what plays next sits, for its menu and VoiceOver's actions. */
@@ -85,7 +87,7 @@ export function queuePartEntries(queue: QueueListInput['queue'], part: QueuePart
 /**
  * The queue as a native list, laid out and scrolled as Apple Music's queue: the history and
  * Previous from above, out of view, then the song playing (where the list rests), the row of
- * toggles, Next in queue (while there is any), Next from and the Autoplay suggestions. The
+ * toggles, Next in queue and Next from (each while it has songs) and the Autoplay suggestions. The
  * heading of the part in view pins to the top, under the toggles once the song playing has
  * scrolled away; Next in queue's and Next from's fade as the next heading pushes them off.
  * Each list reorders within itself.
@@ -141,12 +143,14 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     });
   }
 
-  const upNextDetail = queue.queue.length ? songCount(queue.queue.length) : queue.manual.length ? null : 'Songs you queue appear here.';
-  items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), ...upNextDetail ? { detail: upNextDetail } : {} };
-  sections.push({
-    id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
-    inset: queueInset, reorder: queue.queue.length > 1, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
-  });
+  // Next from only while the context has songs left: a heading over nothing reads as songs to come.
+  if (queue.queue.length) {
+    items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), detail: songCount(queue.queue.length) };
+    sections.push({
+      id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
+      inset: queueInset, reorder: queue.queue.length > 1, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
+    });
+  }
 
   const suggestions = modes.autoplay ? queue.autoplayQueue : [];
   items[queueIds.autoplay] = {
@@ -165,7 +169,8 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
 }
 
 /**
- * A queue row: the song and its menu, which holds Save to library with the rest. A failed entry
+ * A queue row: the song, its heart, and its menu (a press and hold). A queued row (not the
+ * history) swipes away. A failed entry
  * is gray and will be skipped, as is one that is not on the phone while offline. Without its
  * summary a row says why it is empty; a queued one can still be moved or taken out of the queue.
  */
@@ -187,7 +192,8 @@ function queueItem(input: QueueListInput, entry: QueueEntry, track: TrackSummary
     ...cover ? { cover } : {},
     label: [pending?.title ?? title, detail].filter(Boolean).join(', '),
     ...track || position ? { menu: true, menuLabel: `More options for ${title || 'this song'}` } : {},
-    ...position ? { actions: queuePlacementEntries(position).map(({ id, title: name }) => ({ id, title: name })) } : {},
+    ...track && input.heart ? { heart: input.heart(track) } : {},
+    ...position ? { removable: true, actions: queuePlacementEntries(position).map(({ id, title: name }) => ({ id, title: name })) } : {},
   };
 }
 

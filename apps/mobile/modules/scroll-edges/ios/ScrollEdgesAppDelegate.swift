@@ -4,8 +4,10 @@ import UIKit
 
 /**
  * Turns off the edge effects iOS 26 draws on scroll views (a dimming blur under the status bar
- * and the bars) in every scroll view, from launch. The app draws its own edges: `ScrollEdge`
- * at the top and `TabBarEdge` under the tab bar.
+ * and the bars) by default. The queue's Soft Edge mode manages its own top effect. The app draws
+ * its own edges: `ScrollEdge` at the top and `TabBarEdge` under the tab bar. It also lets the tab
+ * bar follow each page's scroll view (`TabBarScrollViews.swift`), and keeps navigation bars off
+ * a docked iPad sidebar's edge (`SidebarMargins.swift`).
  */
 public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
   public func application(
@@ -13,6 +15,8 @@ public class ScrollEdgesAppDelegate: ExpoAppDelegateSubscriber {
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     UIScrollView.hideSystemEdgeEffects()
+    UIScrollView.followPageScrollViews()
+    UINavigationController.clearSidebarEdges()
     return true
   }
 }
@@ -39,10 +43,15 @@ extension UIScrollView {
 
   @objc private func squirmy_didMoveToWindow() {
     squirmy_didMoveToWindow()
-    guard #available(iOS 26, *), window != nil else { return }
-    topEdgeEffect.isHidden = true
-    bottomEdgeEffect.isHidden = true
-    leftEdgeEffect.isHidden = true
-    rightEdgeEffect.isHidden = true
+    guard window != nil else { return }
+    squirmy_hideEdgeEffects()
+  }
+
+  /// The four edge effects hidden: the system's dimming blur under the bars, iOS 27's uniform top bar included.
+  func squirmy_hideEdgeEffects() {
+    guard #available(iOS 26, *) else { return }
+    for effect in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] where !effect.isHidden {
+      effect.isHidden = true
+    }
   }
 }

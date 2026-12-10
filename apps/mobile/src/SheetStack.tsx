@@ -1,0 +1,144 @@
+import {
+  Button, Form, Host, HStack, Image, NavigationDestination, NavigationLink, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
+} from '@expo/ui/swift-ui';
+import {
+  accessibilityLabel, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, listSectionSpacing, navigationTitle, scrollDismissesKeyboard, tint,
+  toolbarTitleDisplayMode,
+} from '@expo/ui/swift-ui/modifiers';
+import { createContext, useContext, useState, type ReactNode } from 'react';
+import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
+import { isAccessibilitySize } from './fontScale';
+import { hitShape, Symbol } from './native/Controls';
+import { useAppearance, useColors, type Palette } from './theme';
+
+/*
+ * iOS only (imported by `.ios` files and the iOS-only account screens): a sheet as the system
+ * draws one (docs/ios-design.md, Sheets). A navigation stack with the inline title, the system
+ * close button, and a prominent ✓ where the sheet has something to confirm, over an inset-grouped
+ * form. The sheet sets no background or corner radius of its own, so it is glass at a partial
+ * height and opaque at full height. `SheetFrame` (SheetUI.ios.tsx) is a stack of one page.
+ */
+
+/**
+ * The fill of the one prominent button on a screen, which carries white text. The accent itself
+ * is a light lavender in dark mode, which made those buttons the only light ones there.
+ */
+export function prominentTint(colors: Palette, dark: boolean): string {
+  return dark ? prominentDark : colors.accent;
+}
+
+/** The dark-mode accent's hue, deep enough for white text over it (5.6:1). */
+const prominentDark = '#6A50C4';
+
+export function useProminentTint(): string {
+  return prominentTint(useColors(), useAppearance() === 'dark');
+}
+
+/** What a page's ✓ does; the ✓ is labelled with the action for VoiceOver. */
+export type SheetConfirm = { title: string; disabled?: boolean; run: { current: () => void } };
+/** Set by a `SheetAction` that `confirms`, to put its ✓ in the page's toolbar. */
+export const ConfirmSlot = createContext<((confirm: SheetConfirm | null) => void) | null>(null);
+
+/** The pages pushed inside a sheet, and a way to push or pop one from code. */
+type SheetNavigation = { path: readonly string[]; push: (page: string) => void; pop: () => void };
+const SheetNav = createContext<SheetNavigation>({ path: [], push: () => undefined, pop: () => undefined });
+
+export function useSheetNavigation(): SheetNavigation {
+  return useContext(SheetNav);
+}
+
+/**
+ * A sheet's navigation stack in its host. `pages` draws each page pushed inside the sheet (the
+ * account sheet's Settings, a setting's own page), so closing the sheet is one tap, never a
+ * second sheet to close. Only the pages on the path are built.
+ */
+export function SheetStack({ pages, children }: { pages?: (page: string) => ReactNode; children: ReactNode }) {
+  const [path, setPath] = useState<string[]>([]);
+  const [navigation] = useState(() => ({
+    push: (page: string) => setPath(current => [...current, page]),
+    pop: () => setPath(current => current.slice(0, -1)),
+  }));
+  // The form is hosted in a React Native view, which is what has to make room for the keyboard.
+  return <KeyboardAvoidingView behavior="padding" style={styles.page}>
+    <Host style={styles.page}>
+      <SheetNav.Provider value={{ ...navigation, path }}>
+        <NavigationStack path={path} onPathChange={setPath}>
+          {children}
+          {pages && path.map(page => <NavigationDestination key={page} value={page}>{pages(page)}</NavigationDestination>)}
+        </NavigationStack>
+      </SheetNav.Provider>
+    </Host>
+  </KeyboardAvoidingView>;
+}
+
+/**
+ * One page of a sheet: its inline title, its toolbar and its form. `onClose` puts the system
+ * close button in the toolbar: trailing on its own, leading when a `SheetAction` that `confirms`
+ * puts its ✓ trailing. A pushed page leaves it out and gets the system back button.
+ */
+export function SheetPage({ title, onClose, children }: { title: string; onClose?: () => void; children?: ReactNode }) {
+  const colors = useColors();
+  const prominent = useProminentTint();
+  const [confirm, setConfirm] = useState<SheetConfirm | null>(null);
+  const close = onClose && <Button role="close" onPress={onClose} />;
+  return <Toolbar>
+    <Form modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), scrollDismissesKeyboard('interactively'),
+      listSectionSpacing('compact'), tint(colors.accent)]}>
+      <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
+    </Form>
+    <Toolbar.Content>
+      {confirm
+        ? <>
+          {close && <ToolbarItem placement="cancellationAction">{close}</ToolbarItem>}
+          <ToolbarItem placement="confirmationAction">
+            <Button onPress={() => confirm.run.current()} modifiers={[buttonStyle('glassProminent'), tint(prominent),
+              disabled(Boolean(confirm.disabled)), accessibilityLabel(confirm.title)]}>
+              <Image systemName="checkmark" modifiers={[foregroundStyle('white')]} />
+            </Button>
+          </ToolbarItem>
+        </>
+        : close && <ToolbarItem placement="topBarTrailing">{close}</ToolbarItem>}
+    </Toolbar.Content>
+  </Toolbar>;
+}
+
+/**
+ * A row's icon, title and what it holds: the leading symbol in the secondary colour (chrome is
+ * monochrome), then the title, an optional second line, and `value` or `trailing` at the end.
+ */
+export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value, trailing }: {
+  title: string; subtitle?: string; icon?: string; destructive?: boolean; value?: string; trailing?: ReactNode;
+  /** A picture (hosted React Native view) in the symbol's place, such as a playlist's cover. */
+  cover?: ReactNode;
+}) {
+  const colors = useColors();
+  // At accessibility sizes a title and its value side by side squeeze the title until it breaks
+  // mid-word ("Normaliza-tion"), so the value goes under the title, as Apple's Settings do.
+  const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
+  const valueText = value && <Text modifiers={[foregroundStyle(colors.muted), ...(stacked ? [] : [lineLimit(1)])]}>{value}</Text>;
+  return <HStack spacing={cover ? 12 : 14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
+    {cover}
+    {icon && <HStack modifiers={[frame({ width: 26 })]}>
+      <Symbol name={icon} size={19} color={destructive ? colors.danger : colors.muted} />
+    </HStack>}
+    <VStack alignment="leading" spacing={2}>
+      <Text modifiers={[font({ textStyle: 'body' }), foregroundStyle(destructive ? colors.danger : colors.text)]}>{title}</Text>
+      {subtitle && <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted)]}>{subtitle}</Text>}
+      {stacked && valueText}
+    </VStack>
+    <Spacer minLength={8} />
+    {!stacked && valueText}
+    {trailing}
+  </HStack>;
+}
+
+/** A row that pushes `page` inside the sheet, with the system's chevron. */
+export function SheetLink({ page, title, icon, value }: { page: string; title: string; icon?: string; value?: string }) {
+  return <NavigationLink value={page}>
+    <SheetRowLabel title={title} icon={icon} value={value} />
+  </NavigationLink>;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+});

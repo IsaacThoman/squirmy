@@ -1384,7 +1384,7 @@ index 0000000..880ea04
 +        android:duration="400" />
 +</set>
 diff --git a/node_modules/react-native-screens/ios/RNSScreenStack.mm b/node_modules/react-native-screens/ios/RNSScreenStack.mm
-index 5da1196..12ddbdc 100644
+index 5da1196..dab149b 100644
 --- a/node_modules/react-native-screens/ios/RNSScreenStack.mm
 +++ b/node_modules/react-native-screens/ios/RNSScreenStack.mm
 @@ -258,6 +258,7 @@ @implementation RNSScreenStackView {
@@ -1395,7 +1395,79 @@ index 5da1196..12ddbdc 100644
    RNSPercentDrivenInteractiveTransition *_interactionController;
    __weak RNSScreenStackManager *_manager;
    BOOL _updateScheduled;
-@@ -662,6 +663,30 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -337,11 +338,71 @@ - (void)navigationController:(UINavigationController *)navigationController
+     return;
+   }
+   auto *screenView = static_cast<RNSScreenView *>(viewController.view);
++#if !TARGET_OS_TV
++  [self keepBarBehindClosingZoom:navigationController animated:animated];
++#endif // !TARGET_OS_TV
+   [RNSScreenStackHeaderConfig willShowViewController:viewController
+                                             animated:animated
+                                           withConfig:screenView.findHeaderConfig];
+ }
+ 
++#if !TARGET_OS_TV
++// Squirmy: a page that zoomed open shrinks back into a card over the page under it as it closes,
++// with a pull down too. The navigation bar is the navigation controller's, above every page, so the
++// page under it brought its bar (Search's large title, field and filter) in over the shrinking card.
++// While a zoom closes, the bar goes behind the pages, so the page under the card is drawn whole
++// behind it; once the page under it is in front, the bar is put back and fades in. A cancelled
++// close puts it back as it was. When the coordinator takes no completion (it would never run),
++// the bar is put back at once, so it is never left behind the pages. iOS only: tvOS has no zoom.
++- (void)keepBarBehindClosingZoom:(UINavigationController *)navigationController animated:(BOOL)animated
++{
++  if (!animated) {
++    return;
++  }
++  if (@available(iOS 18.0, *)) {
++    id<UIViewControllerTransitionCoordinator> coordinator = navigationController.transitionCoordinator;
++    if (coordinator == nil || coordinator.presentationStyle != UIModalPresentationNone) {
++      return;
++    }
++    UIViewController *from = [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
++    if (from == nil || from.preferredTransition == nil || [navigationController.viewControllers containsObject:from]) {
++      return;
++    }
++    UINavigationBar *bar = navigationController.navigationBar;
++    UIView *container = bar.superview;
++    NSUInteger index = container != nil ? [container.subviews indexOfObject:bar] : NSNotFound;
++    if (index == NSNotFound || index == 0) {
++      return;
++    }
++    [container sendSubviewToBack:bar];
++    BOOL scheduled = [coordinator
++        animateAlongsideTransition:nil
++                        completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
++                          if (bar.superview != container) {
++                            return;
++                          }
++                          [container insertSubview:bar atIndex:MIN(index, container.subviews.count - 1)];
++                          if (context.isCancelled || bar.isHidden) {
++                            return;
++                          }
++                          CGFloat alpha = bar.alpha;
++                          bar.alpha = 0;
++                          [UIView animateWithDuration:0.2
++                                                delay:0
++                                              options:UIViewAnimationOptionBeginFromCurrentState |
++                                              UIViewAnimationOptionAllowUserInteraction
++                                           animations:^{
++                                             bar.alpha = alpha;
++                                           }
++                                           completion:nil];
++                        }];
++    if (!scheduled && bar.superview == container) {
++      [container insertSubview:bar atIndex:MIN(index, container.subviews.count - 1)];
++    }
++  }
++}
++#endif // !TARGET_OS_TV
++
+ - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController
+ {
+   // We don't directly set presentation delegate but instead rely on the ScreenView's delegate to
+@@ -662,6 +723,30 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
    finish();
  }
  
@@ -1426,7 +1498,7 @@ index 5da1196..12ddbdc 100644
  - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
  {
    // when there is no change we return immediately
-@@ -681,6 +706,10 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -681,6 +766,10 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    // making any updated when transition is ongoing and schedule updates for when the transition
    // is complete.
    if (_controller.transitionCoordinator != nil) {
@@ -1437,7 +1509,7 @@ index 5da1196..12ddbdc 100644
      if (!_updateScheduled) {
        _updateScheduled = YES;
        __weak RNSScreenStackView *weakSelf = self;
-@@ -854,7 +883,9 @@ - (void)layoutSubviews
+@@ -854,7 +943,9 @@ - (void)layoutSubviews
        // otherwise the screen will be just popped immediately due to no animation
        ((operation == UINavigationControllerOperationPop && shouldCancelDismiss) || _isFullWidthSwipingWithPanGesture ||
         [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation] || _customAnimation)) {
@@ -1448,7 +1520,7 @@ index 5da1196..12ddbdc 100644
    }
    return nil;
  }
-@@ -885,23 +916,34 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
+@@ -885,23 +976,34 @@ - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer
  #else
  
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]]) {
@@ -1491,7 +1563,7 @@ index 5da1196..12ddbdc 100644
      return NO;
    }
  
-@@ -975,7 +1017,8 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -975,7 +1077,8 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
    float translation;
    float velocity;
    float distance;
@@ -1501,7 +1573,7 @@ index 5da1196..12ddbdc 100644
      translation = [gestureRecognizer translationInView:gestureRecognizer.view].y;
      velocity = [gestureRecognizer velocityInView:gestureRecognizer.view].y;
      distance = gestureRecognizer.view.bounds.size.height;
-@@ -990,13 +1033,29 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -990,13 +1093,29 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
      }
    }
  
@@ -1532,7 +1604,7 @@ index 5da1196..12ddbdc 100644
        _interactionController = [RNSPercentDrivenInteractiveTransition new];
        [_controller popViewControllerAnimated:YES];
        break;
-@@ -1009,13 +1068,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -1009,13 +1128,16 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
  
      case UIGestureRecognizerStateCancelled: {
        [_interactionController cancelInteractiveTransition];
@@ -1550,7 +1622,7 @@ index 5da1196..12ddbdc 100644
        float gestureDistance = translation + velocity * 0.3;
        gestureDistance = isInverted ? gestureDistance * -1 : gestureDistance;
        BOOL shouldFinishTransition = gestureDistance > snapPoint;
-@@ -1026,6 +1088,7 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -1026,6 +1148,7 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
        }
        _interactionController = nil;
        _isFullWidthSwipingWithPanGesture = NO;
@@ -1558,7 +1630,7 @@ index 5da1196..12ddbdc 100644
      }
      default: {
        break;
-@@ -1037,6 +1100,11 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
+@@ -1037,6 +1160,11 @@ - (void)handleSwipe:(UIPanGestureRecognizer *)gestureRecognizer
                           interactionControllerForAnimationController:
                               (id<UIViewControllerAnimatedTransitioning>)animationController
  {
@@ -1570,7 +1642,7 @@ index 5da1196..12ddbdc 100644
    RNSScreenView *fromView = [_controller.transitionCoordinator viewForKey:UITransitionContextFromViewKey];
    RNSScreenView *toView = [_controller.transitionCoordinator viewForKey:UITransitionContextToViewKey];
    // we can intercept clicking back button here, we check reactSuperview since this method also fires when
-@@ -1142,6 +1210,114 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
+@@ -1142,6 +1270,121 @@ - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event
  
  #if !TARGET_OS_TV && !TARGET_OS_VISION
  
@@ -1665,6 +1737,13 @@ index 5da1196..12ddbdc 100644
 +  if (fromEdge < RNSBackSwipeEdgeWidth) {
 +    return NO;
 +  }
++  // Squirmy: a pull that starts on a view marked to stretch (an artist's picture, `testID`
++  // "squirmy-pull-stretches") stretches it, as the page's scroll view bounces, and never closes the page.
++  for (UIView *hit = [view hitTest:start withEvent:nil]; hit != nil && hit != view; hit = hit.superview) {
++    if ([hit.accessibilityIdentifier isEqualToString:@"squirmy-pull-stretches"]) {
++      return NO;
++    }
++  }
 +  UIScrollView *scrollView = [self verticalScrollViewAtPoint:start];
 +  if (scrollView != nil) {
 +    if (scrollView.refreshControl != nil || [self showsSwipeActions:scrollView depth:3]) {
@@ -1685,7 +1764,7 @@ index 5da1196..12ddbdc 100644
  - (BOOL)isScrollViewPanGestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  {
    // NOTE: This hack is required to restore native behavior of edge swipe (interactive pop gesture)
-@@ -1187,18 +1363,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
+@@ -1187,18 +1430,31 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceive
    BOOL customAnimationOnSwipePropSetAndSelectedAnimationIsCustom =
        topScreen.customAnimationOnSwipe && [RNSScreenStackAnimator isCustomAnimation:topScreen.stackAnimation];
  
@@ -1721,7 +1800,7 @@ index 5da1196..12ddbdc 100644
      }
    } else {
      // We want to pass events to RNSPanGestureRecognizer iff full screen swipe is enabled.
-@@ -1233,8 +1422,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1233,8 +1489,8 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    if ([gestureRecognizer isKindOfClass:[RNSPanGestureRecognizer class]] &&
        [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
      RNSPanGestureRecognizer *panGestureRecognizer = (RNSPanGestureRecognizer *)gestureRecognizer;
@@ -1732,7 +1811,7 @@ index 5da1196..12ddbdc 100644
  
      if (otherGestureRecognizer.state == UIGestureRecognizerStateBegan ||
          gestureRecognizer.state == UIGestureRecognizerStateBegan || isBackGesture) {
-@@ -1251,6 +1440,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1251,6 +1507,11 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
  - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
      shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer
  {
@@ -1744,7 +1823,7 @@ index 5da1196..12ddbdc 100644
    if (@available(iOS 26, *)) {
      if (gestureRecognizer == _controller.interactiveContentPopGestureRecognizer &&
          [self isScrollViewPanGestureRecognizer:otherGestureRecognizer]) {
-@@ -1280,6 +1474,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+@@ -1280,6 +1541,13 @@ - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
    }
  #endif // check for iOS >= 26
  

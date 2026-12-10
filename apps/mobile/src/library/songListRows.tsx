@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Dimensions, Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { interpolate, useAnimatedStyle, useSharedValue, withSpring, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -192,30 +192,33 @@ function RowButton({ icon, label, color, filled, selected, onPress }: {
 /**
  * A row that swipes sideways, Gmail's way: the row follows the finger over a coloured track
  * showing what letting go will do, which turns solid with a tick of haptics once past the
- * threshold; letting go there runs it and the row springs home. The gesture and its value are
- * the row's own, made only for rows that have something to swipe to.
+ * threshold; letting go there runs it and the row springs home. The track stays mounted so
+ * it can follow the row from the first frame, even while the JS thread is busy.
  */
 function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: Swipe | null; colors: M3Colors; children: React.ReactNode }) {
-  const { width } = useWindowDimensions();
   const x = useSharedValue(0);
   const armed = useSharedValue(0);
-  const threshold = width * swipeThreshold;
+  const threshold = useSharedValue(Dimensions.get('window').width * swipeThreshold);
   const runStart = () => start?.run();
   const runEnd = () => end?.run();
+  const measureThreshold = () => threshold.set(Dimensions.get('window').width * swipeThreshold);
   const pan = usePanGesture({
     activeOffsetX: [-14, 14],
     failOffsetY: [-10, 10],
+    onBegin: () => {
+      scheduleOnRN(measureThreshold);
+    },
     onUpdate: event => {
       const next = event.translationX;
       x.value = next > 0 ? (start ? next : 0) : (end ? next : 0);
-      const past = Math.abs(x.value) > threshold ? 1 : 0;
+      const past = Math.abs(x.value) > threshold.value ? 1 : 0;
       if (past !== armed.value) {
         armed.value = past;
         scheduleOnRN(haptics.segmentTick);
       }
     },
     onDeactivate: event => {
-      const fired = !event.canceled && Math.abs(x.value) > threshold;
+      const fired = !event.canceled && Math.abs(x.value) > threshold.value;
       if (fired) scheduleOnRN(x.value > 0 ? runStart : runEnd);
       armed.value = 0;
       x.value = withSpring(0, motion.spatial.default);
@@ -224,28 +227,34 @@ function SwipeRow({ start, end, colors, children }: { start: Swipe | null; end: 
   // The row is see-through over its page (a cover's colours); while it moves it is solid, over the track.
   const surface = colors.surfaceContainerLow;
   const moving = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }], backgroundColor: x.value === 0 ? 'transparent' : surface }));
-  const track = useAnimatedStyle(() => ({ opacity: x.value === 0 ? 0 : 1 }));
   return <View style={styles.swipe}>
-    <Animated.View style={[StyleSheet.absoluteFill, track]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-      {start && <SwipeTrack swipe={start} side="start" x={x} threshold={threshold} colors={colors} />}
-      {end && <SwipeTrack swipe={end} side="end" x={x} threshold={threshold} colors={colors} />}
-    </Animated.View>
+    <SwipeTracks start={start} end={end} x={x} threshold={threshold} colors={colors} />
     <GestureDetector gesture={pan} touchAction="pan-y">
       <Animated.View style={moving}>{children}</Animated.View>
     </GestureDetector>
   </View>;
 }
 
+function SwipeTracks({ start, end, x, threshold, colors }: {
+  start: Swipe | null; end: Swipe | null; x: SharedValue<number>; threshold: SharedValue<number>; colors: M3Colors;
+}) {
+  const track = useAnimatedStyle(() => ({ opacity: x.value === 0 ? 0 : 1 }));
+  return <Animated.View style={[StyleSheet.absoluteFill, track]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+    {start && <SwipeTrack swipe={start} side="start" x={x} threshold={threshold} colors={colors} />}
+    {end && <SwipeTrack swipe={end} side="end" x={x} threshold={threshold} colors={colors} />}
+  </Animated.View>;
+}
+
 /** What a swipe to one side will do: its icon and name on a container that fills in once past the threshold. */
-function SwipeTrack({ swipe, side, x, threshold, colors }: { swipe: Swipe; side: 'start' | 'end'; x: SharedValue<number>; threshold: number; colors: M3Colors }) {
+function SwipeTrack({ swipe, side, x, threshold, colors }: { swipe: Swipe; side: 'start' | 'end'; x: SharedValue<number>; threshold: SharedValue<number>; colors: M3Colors }) {
   const container = swipe.tone === 'remove' ? colors.errorContainer : colors.secondaryContainer;
   const content = swipe.tone === 'remove' ? colors.onErrorContainer : colors.onSecondaryContainer;
   const solid = swipe.tone === 'remove' ? colors.error : colors.primary;
   const onSolid = swipe.tone === 'remove' ? colors.onError : colors.onPrimary;
   const sign = side === 'start' ? 1 : -1;
   const shown = useAnimatedStyle(() => ({ opacity: sign * x.value > 0 ? 1 : 0 }));
-  const fill = useAnimatedStyle(() => ({ opacity: interpolate(sign * x.value, [threshold * 0.9, threshold], [0, 1], 'clamp') }));
-  const icon = useAnimatedStyle(() => ({ transform: [{ scale: interpolate(sign * x.value, [threshold * 0.9, threshold], [0.85, 1.1], 'clamp') }] }));
+  const fill = useAnimatedStyle(() => ({ opacity: interpolate(sign * x.value, [threshold.value * 0.9, threshold.value], [0, 1], 'clamp') }));
+  const icon = useAnimatedStyle(() => ({ transform: [{ scale: interpolate(sign * x.value, [threshold.value * 0.9, threshold.value], [0.85, 1.1], 'clamp') }] }));
   const body = (tone: string) => <View style={[styles.trackBody, side === 'end' && styles.trackEnd]}>
     <Animated.View style={icon}><Icon name={swipe.action.icon} size={24} color={tone} /></Animated.View>
     <Text numberOfLines={1} style={[styles.trackLabel, { color: tone }]}>{swipe.action.title}</Text>

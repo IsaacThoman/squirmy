@@ -26,6 +26,21 @@ enum ListMetrics {
     }
   }
 
+  private static let categories: [UIContentSizeCategory] = [
+    .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
+    .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
+  ]
+
+  /**
+   * `category` `steps` sizes larger, no larger than the largest standard size unless it already was
+   * (smaller for negative `steps`, no smaller than the smallest).
+   */
+  static func stepped(_ category: UIContentSizeCategory, by steps: Int) -> UIContentSizeCategory {
+    guard steps != 0, let at = categories.firstIndex(of: category) else { return category }
+    let ceiling = category.isAccessibilityCategory ? categories.count - 1 : categories.firstIndex(of: .extraExtraExtraLarge)!
+    return categories[max(0, min(max(at, ceiling), at + steps))]
+  }
+
   /** A text style's font, as SwiftUI's `.font(.system(style))`, no larger than `limit`. */
   static func font(_ style: UIFont.TextStyle, _ category: UIContentSizeCategory, limit: UIContentSizeCategory? = nil, weight: UIFont.Weight? = nil) -> UIFont {
     var size = category
@@ -57,8 +72,9 @@ enum ListMetrics {
   // MARK: Queue rows (the SwiftUI row they replace: `QueueRowView`)
 
   static let rowCover: CGFloat = 48
-  static let rowMenuWidth: CGFloat = 44
-  /** The cover, then 12 pt, then the text, then at least 4 pt before the menu. */
+  /** The heart's column, as wide as a song row's (`SongRowLayout.heartWidth`). */
+  static let rowHeartWidth: CGFloat = 38
+  /** The cover, then 12 pt, then the text, then at least 4 pt before the heart. */
   static let rowTextLead: CGFloat = rowCover + 12
   static let rowTextTrail: CGFloat = 4
 
@@ -76,7 +92,7 @@ enum ListMetrics {
     let title = font(.body, category)
     let detail = font(.subheadline, category)
     let wraps = rowWraps(category)
-    let textWidth = width - rowTextLead - rowTextTrail - rowMenuWidth
+    let textWidth = width - rowTextLead - rowTextTrail - rowHeartWidth
     let titleHeight = wraps ? textHeight(content.title ?? "", font: title, width: textWidth, lines: 0) : lineHeight(title)
     var text = max(titleHeight, lineHeight(title))
     if let line = content.detail, !line.isEmpty {

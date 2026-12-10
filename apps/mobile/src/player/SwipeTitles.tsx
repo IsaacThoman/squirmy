@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
-  StyleSheet, Text, View, type AccessibilityActionEvent, type AccessibilityActionInfo, type LayoutChangeEvent, type StyleProp, type TextStyle,
+  StyleSheet, Text, View, type AccessibilityActionEvent, type AccessibilityActionInfo, type LayoutChangeEvent, type StyleProp, type TextStyle, type ViewStyle,
 } from 'react-native';
 import { usePanGesture, type PanGesture } from 'react-native-gesture-handler';
 import Animated, {
@@ -196,7 +196,7 @@ const sameNeighbours = (a: Neighbours, b: Neighbours) => a.previous === b.previo
  * session rather than the song) stays where it is while the titles slide.
  */
 export function SwipeTitles({
-  swipe, current, previous, next, twoLines, statusShown, titleStyle, subtitleStyle, maxFontSizeMultiplier,
+  swipe, current, previous, next, twoLines, statusShown, titleStyle, subtitleStyle, maxFontSizeMultiplier, onlyInView = false,
 }: {
   swipe?: SkipSwipe;
   current: TitleLine;
@@ -208,6 +208,12 @@ export function SwipeTitles({
   titleStyle: StyleProp<TextStyle>;
   subtitleStyle: StyleProp<TextStyle>;
   maxFontSizeMultiplier?: number;
+  /**
+   * Draw a neighbour's title only while the strip brings it into view. The iOS accessory changes
+   * width as the tab bar minimizes, a frame or two before the strip hears of it, which uncovered
+   * the next song's title beside the one playing.
+   */
+  onlyInView?: boolean;
 }) {
   const [width, setWidth] = useState(0);
   const [shown, setShown] = useState<Shown>(() => ({ id: current.key, page: swipe?.shown.current.page ?? 0 }));
@@ -264,12 +270,24 @@ export function SwipeTitles({
     <View style={styles.lines}>{lines(current, fixedSubtitle, false)}</View>
     <Animated.View style={[StyleSheet.absoluteFill, slide]}>
       {pages.map(({ slot, line }) => (
-        <View key={page + slot} style={[styles.page, width > 0 ? { left: (page + slot) * width, width } : styles.fill]}>
+        <StripPage key={page + slot} index={page + slot} swipe={onlyInView && slot !== 0 ? swipe : undefined}
+          style={[styles.page, width > 0 ? { left: (page + slot) * width, width } : styles.fill]}>
           {lines(line, !fixedSubtitle)}
-        </View>
+        </StripPage>
       ))}
     </Animated.View>
   </View>;
+}
+
+/**
+ * One page of the strip. Given `swipe`, it shows only while the strip puts some of it in view, by
+ * the strip's own shared values: a page the strip rests beside stays hidden whatever the view's width.
+ */
+function StripPage({ index, swipe, style, children }: { index: number; swipe?: SkipSwipe; style: StyleProp<ViewStyle>; children: ReactNode }) {
+  const scroll = swipe?.scroll;
+  const span = swipe?.width;
+  const inView = useAnimatedStyle(() => (scroll && span ? { opacity: Math.abs(scroll.value + index * span.value) < span.value - 0.5 ? 1 : 0 } : {}));
+  return <Animated.View style={[style, inView]}>{children}</Animated.View>;
 }
 
 const styles = StyleSheet.create({

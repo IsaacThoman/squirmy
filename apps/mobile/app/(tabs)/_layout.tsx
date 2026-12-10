@@ -4,6 +4,8 @@ import { NativeTabs } from 'expo-router/native-tabs';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MiniPlayer } from '../../src/MiniPlayer';
+import { minimizeBehavior, useTabBarMinimizes } from '../../src/tabBarMinimize';
+import { useTabBarHidden } from '../../src/tabBarHidden';
 import { miniPlayerMaxWidth, TabWindowInsets, usesNativeTabs } from '../../src/tabChrome';
 import { useColors } from '../../src/theme';
 import { Icon } from '../../src/ui';
@@ -24,15 +26,26 @@ function Accessory() {
 }
 
 export default function TabLayout() {
-  const colors = useColors();
-  const insets = useSafeAreaInsets();
   if (MaterialTabs) return <MaterialTabs tabs={tabs} />;
   if (!usesNativeTabs()) return <FallbackTabs />;
+  return <NativeTabLayout />;
+}
+
+function NativeTabLayout() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const minimizes = useTabBarMinimizes();
+  // Hidden while a playlist is reordered (src/tabBarHidden.ts).
+  const hidden = useTabBarHidden();
 
   return (
     <TabWindowInsets.Provider value={insets}>
-      <NativeTabs tintColor={colors.accent} labelStyle={{ color: colors.muted }} minimizeBehavior="never">
-        <NativeTabs.BottomAccessory><Accessory /></NativeTabs.BottomAccessory>
+      {/* As Apple Music's: the bar shrinks as a page scrolls down, and the mini-player moves in beside it.
+          On iPad the tabs at the top turn into a sidebar, as Apple Music's do (the phone is portrait only). */}
+      <NativeTabs tintColor={colors.accent} labelStyle={{ color: colors.muted }} minimizeBehavior={minimizeBehavior(minimizes)} hidden={hidden}
+        sidebarAdaptable={Platform.OS === 'ios' && Platform.isPad}>
+        {/* Gone with the tab bar while a list is edited: alone it would still float over the rows' handles. */}
+        {!hidden && <NativeTabs.BottomAccessory><Accessory /></NativeTabs.BottomAccessory>}
         <NativeTabs.Trigger name="(home)" disableAutomaticContentInsets>
           <NativeTabs.Trigger.Icon sf={{ default: 'music.note.house', selected: 'music.note.house.fill' }} />
           <NativeTabs.Trigger.Label>Home</NativeTabs.Trigger.Label>
@@ -41,8 +54,9 @@ export default function TabLayout() {
           <NativeTabs.Trigger.Icon sf="music.note.list" />
           <NativeTabs.Trigger.Label>Library</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
-        <NativeTabs.Trigger name="(search)" disableAutomaticContentInsets disableScrollToTop>
-          <NativeTabs.Trigger.Icon sf="magnifyingglass" />
+        {/* The system's search tab with a landing page (genres, recently viewed): selecting it shows
+            the page with its field at the top, unfocused, and keeps the tab in the bar (iOS 27). */}
+        <NativeTabs.Trigger name="(search)" role="search" disableAutomaticSearchActivation disableAutomaticContentInsets disableScrollToTop>
           <NativeTabs.Trigger.Label>Search</NativeTabs.Trigger.Label>
         </NativeTabs.Trigger>
       </NativeTabs>

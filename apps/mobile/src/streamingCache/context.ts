@@ -28,5 +28,5 @@ export function useCacheFilesVersion(): number {
 /** Whether the track has a cached file; re-renders only when that changes. */
 export function useCached(trackId: string | undefined): boolean {
   const cache = useStreamingCache();
-  return useSyncExternalStore(useShownSubscription(cache?.subscribe ?? noSubscription), () => Boolean(trackId && cache?.has(trackId)));
+  return useSyncExternalStore(useShownSubscription(trackId && cache ? cache.subscribe : noSubscription), () => Boolean(trackId && cache?.has(trackId)));
 }

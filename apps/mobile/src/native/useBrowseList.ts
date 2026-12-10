@@ -1,6 +1,7 @@
 import type { Href } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
 import { Lists, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
+import { findRowAction, rowMenuEntries } from './menuEntries';
 import { handOff } from '../data/handoff';
 import { prefetchPage } from '../data/queries';
 import type { RowAction } from '../library/BrowseControls';
@@ -68,7 +69,8 @@ export function useBrowseEvents(listId: string, { find, actionsFor, onOpen, onTi
         return;
       }
       case 'select': {
-        menus.current.get(event.item)?.find(action => action.title === event.id)?.onPress();
+        const actions = menus.current.get(event.item);
+        if (actions) findRowAction(actions, event.id)?.onPress();
         return;
       }
       case 'action': {
@@ -82,10 +84,8 @@ export function useBrowseEvents(listId: string, { find, actionsFor, onOpen, onTi
     const target = latest.current.find(nativeEvent.item);
     const actions = target ? latest.current.actionsFor(target) : [];
     menus.current.set(nativeEvent.item, actions);
-    // Titles name the entries, as they are unique in a menu (`ActionMenu`'s entries were named so too).
-    const entries: ListMenuEntry[] = actions.map(action => ({
-      id: action.title, title: action.title, ...action.icon ? { icon: action.icon } : {}, ...action.destructive ? { destructive: true } : {},
-    }));
+    // In sections, named by their titles, as they are unique in a menu (as `ActionMenu`'s are).
+    const entries: ListMenuEntry[] = rowMenuEntries(actions);
     void Lists?.provideMenu(nativeEvent.request, JSON.stringify(entries));
   }, []);
 

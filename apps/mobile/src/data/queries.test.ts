@@ -6,7 +6,7 @@ import { renderToString } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { similarSongsId, similarSongsSeed } from '../library/similarSongs';
 import { splitId } from '../library/pageIds';
-import { usePagePrefetch, useLyrics, useSimilarMix, type KeptLyrics } from './queries';
+import { useGenres, useHome, usePagePrefetch, useLyrics, useSimilarMix, type KeptLyrics } from './queries';
 
 const fake = vi.hoisted(() => ({
   radio: { trackMix: vi.fn(), albumMix: vi.fn(), artistMix: vi.fn() },
@@ -156,5 +156,21 @@ describe('useLyrics', () => {
     fake.catalog.lyrics.mockRejectedValue(new ApiError(404, 'lyrics_not_found', 'No lyrics for this track'));
     expect((await lyrics.refetch()).data).toBeNull();
     expect(keep).toHaveBeenCalledExactlyOnceWith(null);
+  });
+});
+
+describe('disabled queries', () => {
+  it('leaves useHome(false) and useGenres(false) disabled without claiming screen ownership', () => {
+    const client = new QueryClient();
+    let homeEnabled: boolean | undefined;
+    let genresEnabled: boolean | undefined;
+    function Probe() {
+      homeEnabled = useHome(false).isEnabled;
+      genresEnabled = useGenres(false).isEnabled;
+      return null;
+    }
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    expect(homeEnabled).toBe(false);
+    expect(genresEnabled).toBe(false);
   });
 });

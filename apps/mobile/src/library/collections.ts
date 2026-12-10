@@ -37,6 +37,11 @@ export type Collection = {
   preview?: PagePreview;
   /** A mix the user made (a custom mix), which its menu can refresh, edit and delete. */
   custom?: boolean;
+  /**
+   * A list made from songs rather than drawn (Top Songs, a Home section): iOS makes it a cover
+   * of its name and art (`madeCover`), as it does every mix's.
+   */
+  made?: boolean;
 };
 
 type Link = (page: Page, id: string) => Href;
@@ -48,6 +53,13 @@ export const specialCovers = {
   playlist: { colors: ['#6C5A8E', '#47395F', '#272033'], icon: 'music.note.list' },
   mix: { colors: ['#5E5A7A', '#3D3A56', '#252338'], icon: 'waveform' },
 } as const satisfies Record<NonNullable<Collection['special']>, { colors: readonly string[]; icon: string }>;
+
+/**
+ * Liked Songs' cover on iPhone and iPad: its heart in white on one flat tone of the app's purple,
+ * as Apple's Favorite Songs is one colour and its star. The other built-in lists have no
+ * picture of their own there and show the system's placeholder, their symbol on gray.
+ */
+export const likedCoverTone = '#7862B4';
 
 export const likedId = 'liked';
 export const recentId = 'recent';

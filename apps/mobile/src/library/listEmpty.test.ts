@@ -10,7 +10,7 @@ describe('emptyLiked', () => {
 
 describe('emptyPlaylist', () => {
   it('asks for songs in a playlist of your own making', () => {
-    expect(emptyPlaylist.title).toBe('No songs yet');
-    expect(emptyPlaylist.description).toContain('Add to playlist');
+    expect(emptyPlaylist('other')).toEqual({ title: 'No songs yet', description: 'Add songs from any song’s menu with Add to playlist.' });
+    expect(emptyPlaylist('ios').description).toBe('Add songs with Add to Playlist in any song’s menu.');
   });
 });

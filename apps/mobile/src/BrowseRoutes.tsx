@@ -3,18 +3,21 @@ import { Stack, useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { useNavigation, useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { createContext, memo, use, useCallback, useEffect, useLayoutEffect, useMemo, useState, type PropsWithChildren } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
-import { HomeScreen, LibraryScreen, SearchScreen } from './Library';
+import { HomeScreen, LibraryPlaceholder, LibraryScreen, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
+import { searchHeaderOptions } from './library/SystemSearchBar';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen, keepsCollectionOrder } from './frontScreen';
 import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
-import { useTabChrome } from './tabChrome';
+import { useSidebarInset, usesNativeTabs, useTabChrome } from './tabChrome';
+import { ContentWidth } from './library/contentWidth';
 import { useColors } from './theme';
 
 /** `visible`: this tab is the selected one. `mounted`: it has been shown, so its first screen draws. */
@@ -49,10 +52,13 @@ export function BrowseStack() {
   // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
   const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
+  // Search's root has the system's navigation bar and search field on iOS (`SystemSearchBar`).
+  const searchRoot = Platform.OS === 'ios' && !Platform.isTV && route.name === '(search)';
   const thawed = useThawOnSchemeChange(colors.background);
   const left = useJustLeft(front);
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string; name: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
+    ...searchRoot && screen.name === 'index' ? searchHeaderOptions(colors.text) : {},
     contentStyle: { backgroundColor: colors.background },
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
     scrollEdgeEffects: noScrollEdgeEffects,
@@ -62,9 +68,42 @@ export function BrowseStack() {
       shouldFreeze: mounted && !keepsCollectionOrder(route.name, screen.name) && !thawed && screen.key !== left
         && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
     },
-  }), [colors.background, front, left, mounted, route.name, thawed, visible]);
+  }), [colors.background, colors.text, front, left, mounted, route.name, searchRoot, thawed, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
-  return <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
+  const content = <Stack screenOptions={screenOptions} />;
+  const stack = <TabContext value={tab}>{Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() ? <SidebarClearance>{content}</SidebarClearance> : content}</TabContext>;
+  return usesNativeTabs() ? <SteadyTabInsets>{stack}</SteadyTabInsets> : stack;
+}
+
+/**
+ * The tab's safe area without the tab bar minimizing: its bottom inset shrinks as the bar
+ * minimizes and grows back as it expands, and each change re-rendered every screen in the tab's
+ * stack (the native stack reads the insets) twice in a scroll. Pages make room for the bar
+ * themselves (`useTabChrome`, from the window's insets), so the stack keeps the largest bottom
+ * inset seen at this window size: the expanded bar's, as with a bar that never minimizes.
+ */
+function SteadyTabInsets({ children }: PropsWithChildren) {
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const [held, setHeld] = useState({ width, height, insets });
+  const sameWindow = held.width === width && held.height === height;
+  const bottom = sameWindow ? Math.max(insets.bottom, held.insets.bottom) : insets.bottom;
+  const steady = held.insets.top === insets.top && held.insets.left === insets.left && held.insets.right === insets.right
+    && held.insets.bottom === bottom;
+  if (!sameWindow || !steady) setHeld({ width, height, insets: { ...insets, bottom } });
+  return <SafeAreaInsetsContext value={held.insets}>{children}</SafeAreaInsetsContext>;
+}
+
+/**
+ * A tab's pages start where a docked iPad sidebar ends, and lay out in the width left
+ * (`useContentWidth`). The same views with no sidebar, so docking one never remounts the stack.
+ */
+function SidebarClearance({ children }: PropsWithChildren) {
+  const sidebar = useSidebarInset();
+  const { width } = useWindowDimensions();
+  return <ContentWidth value={sidebar ? width - sidebar : null}>
+    <View style={[styles.fill, { paddingLeft: sidebar }]}>{children}</View>
+  </ContentWidth>;
 }
 
 /**
@@ -172,8 +211,16 @@ export function ServerMusicRoute({ tab }: { tab: Tab }) {
 
 export function BrowseIndex({ tab }: { tab: Tab }) {
   const { mounted } = use(TabContext);
-  if (!mounted) return null;
+  if (!mounted) return tab === 'library' && iosPlaceholder ? <LibraryIndexPlaceholder /> : null;
   return <InFront><BrowseTab tab={tab} /></InFront>;
+}
+
+/** iOS draws the Library's top in its place until it is first shown (Search's bar is the system's, already there). */
+const iosPlaceholder = Platform.OS === 'ios' && !Platform.isTV;
+
+function LibraryIndexPlaceholder() {
+  const { onOpenDownloads } = useBrowseProps('library');
+  return <LibraryPlaceholder onOpenDownloads={onOpenDownloads} />;
 }
 
 /** Memoized: `BrowseIndex` re-renders when its tab is shown or hidden, the tab's screen need not. */
@@ -205,5 +252,5 @@ export function PageRoute({ tab, page }: { tab: Tab; page: Page }) {
   </ZoomPageContext></InFront>;
 }
 
-const styles = StyleSheet.create({ page: { flex: 1 } });
+const styles = StyleSheet.create({ page: { flex: 1 }, fill: { flex: 1 } });
 

@@ -27,13 +27,13 @@ final class TileMenuInteraction: NSObject, UIContextMenuInteractionDelegate {
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
     guard enabled else { return nil }
     let id = tileId
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+    return ListMenus.fixed(UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { [weak self] id, number in
         self?.delegate?.browseRequestMenu(id, number: number)
       }, select: { [weak self] id, entry in
         self?.delegate?.browse(id, didSelect: entry)
       })
-    }
+    })
   }
 
   func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
@@ -144,7 +144,7 @@ final class CollectionTitles {
       label.isAccessibilityElement = false
       view.addSubview(label)
     }
-    title.lineBreakMode = .byTruncatingMiddle
+    title.lineBreakMode = .byTruncatingTail
     subtitle.lineBreakMode = .byTruncatingTail
     pin.isUserInteractionEnabled = false
     view.addSubview(pin)
@@ -157,18 +157,18 @@ final class CollectionTitles {
     let scale = title.traitCollection.displayScale > 0 ? title.traitCollection.displayScale : UIScreen.main.scale
     title.numberOfLines = titleLines
     title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: titleFont,
-      spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: dim ? colors.fadedTitle : .label),
+      spacing: BrowseMetrics.lineSpacing(.subheadline, category, font: titleFont), color: .label),
       font: titleFont, colors: colors, faded: dim, scale: scale)
-    // Cut in the middle, on the last line: editions of a release differ at the end of the title.
-    title.lineBreakMode = .byTruncatingMiddle
+    // Cut at the end of its last line, as Apple's titles are: it has wrapped as far as it may first.
+    title.lineBreakMode = .byTruncatingTail
     subtitle.numberOfLines = subtitleLines
     subtitle.attributedText = BrowseMetrics.lines(tile.subtitle, font: subtitleFont, spacing: BrowseMetrics.lineSpacing(.footnote, category, font: subtitleFont),
-                                                  color: dim ? colors.fadedCredit : colors.muted)
+                                                  color: colors.muted)
     subtitle.lineBreakMode = .byTruncatingTail
     pin.isHidden = tile.pinned != true
     if tile.pinned == true {
       pin.image = UIImage(systemName: "pin.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: BrowseMetrics.pinSize))?
-        .withTintColor(colors.accent, renderingMode: .alwaysOriginal)
+        .withTintColor(colors.muted, renderingMode: .alwaysOriginal)
     }
   }
 
@@ -191,9 +191,9 @@ final class CollectionTitles {
 }
 
 /**
- * A collection as a tile (`TileButton`): its cover, then its title (up to two lines, three at
- * accessibility sizes, cut in the middle, where editions of a release differ) and subtitle.
- * A tap opens it, zooming out of the cover; a long press shows its menu.
+ * A collection as a tile (`TileButton`): its cover, then its title (up to two lines, three from
+ * XXXL on) and subtitle; a `compact` tile has one line of title and no subtitle. A tap opens it,
+ * zooming out of the cover; a long press shows its menu.
  */
 final class TileView: BrowsePressControl {
   let cover = CollectionCoverView()
@@ -203,7 +203,7 @@ final class TileView: BrowsePressControl {
   private(set) var tile: TileSpec?
   private var size: CGFloat = 0
   private var category = UIContentSizeCategory.large
-  private var pill = false
+  private var compact = false
   weak var delegate: BrowseCellDelegate? {
     didSet { menu.delegate = delegate }
   }
@@ -224,36 +224,18 @@ final class TileView: BrowsePressControl {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  func configure(_ tile: TileSpec, size: CGFloat, item: String, colors: ListColors, category: UIContentSizeCategory, pill: Bool = false) {
+  func configure(_ tile: TileSpec, size: CGFloat, item: String, colors: ListColors, category: UIContentSizeCategory, compact: Bool = false) {
     self.item = item
-    let changed = tile != self.tile || size != self.size || category != self.category || pill != self.pill
+    let changed = tile != self.tile || size != self.size || category != self.category || compact != self.compact
     self.tile = tile
     self.size = size
     self.category = category
-    self.pill = pill
-    titles.configure(tile, colors: colors, category: category, titleLines: BrowseMetrics.titleLines(category), subtitleLines: BrowseMetrics.subtitleLines(category))
-    if pill {
-      // A pill: its cover as tall as it (inset when round), and two lines of its title beside it with no subtitle.
-      cover.configure(tile.cover, size: pillCoverSide(tile), colors: colors, dim: tile.dim == true)
-      let font = BrowseMetrics.pillTitleFont(category)
-      titles.title.numberOfLines = 2
-      let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
-      titles.title.attributedText = MarkBitmaps.appending(tile.mark, to: BrowseMetrics.lines(tile.title, font: font, spacing: 0, color: tile.dim == true ? colors.fadedTitle : .label),
-                                                          font: font, colors: colors, faded: tile.dim == true, scale: scale)
-      // Cut at the end, unless that would cut off the download's mark.
-      titles.title.lineBreakMode = tile.mark == nil ? .byTruncatingTail : .byTruncatingMiddle
-      backgroundColor = colors.chip
-      layer.cornerRadius = BrowseMetrics.pillRadius
-      layer.cornerCurve = .continuous
-      clipsToBounds = true
-    } else {
-      cover.configure(tile.cover, size: size, colors: colors, dim: tile.dim == true)
-      backgroundColor = nil
-      layer.cornerRadius = 0
-      clipsToBounds = false
-    }
-    titles.subtitle.isHidden = pill
-    if pill { titles.pin.isHidden = true }
+    self.compact = compact
+    let titleLines = compact ? BrowseMetrics.compactTitleLines(category) : BrowseMetrics.titleLines(category)
+    titles.configure(tile, colors: colors, category: category, titleLines: titleLines, subtitleLines: BrowseMetrics.subtitleLines(category))
+    cover.configure(tile.cover, size: size, colors: colors, dim: tile.dim == true)
+    titles.subtitle.isHidden = compact
+    if compact { titles.pin.isHidden = true }
     // A station while another starts, or offline: it takes no touches, and looks as it did.
     isEnabled = tile.disabled != true
     accessibilityLabel = tile.label ?? tile.title
@@ -272,28 +254,12 @@ final class TileView: BrowsePressControl {
     if changed { setNeedsLayout() }
   }
 
-  /** A pill's cover: as tall as the pill, or inset from its edges when round (an artist's). */
-  private func pillCoverSide(_ tile: TileSpec) -> CGFloat {
-    let height = BrowseMetrics.pillTileHeight(category)
-    return tile.cover.round == true ? height - BrowseMetrics.pillInset * 2 : height
-  }
-
   override func layoutSubviews() {
     super.layoutSubviews()
     guard let tile else { return }
-    if pill {
-      let height = bounds.height
-      let side = pillCoverSide(tile)
-      let inset = tile.cover.round == true ? BrowseMetrics.pillInset : 0
-      cover.frame = CGRect(x: inset, y: (height - side) / 2, width: side, height: side)
-      let x = inset + side + BrowseMetrics.pillTextGap
-      let width = max(0, bounds.width - x - BrowseMetrics.pillTextGap)
-      let titleHeight = ceil(titles.title.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-      titles.title.frame = CGRect(x: x, y: (height - titleHeight) / 2, width: width, height: titleHeight)
-      return
-    }
     cover.frame = CGRect(x: 0, y: 0, width: size, height: size)
-    let titleHeight = BrowseMetrics.titleHeight(tile.title, mark: tile.mark != nil, width: size, lines: BrowseMetrics.titleLines(category), category: category)
+    let lines = compact ? BrowseMetrics.compactTitleLines(category) : BrowseMetrics.titleLines(category)
+    let titleHeight = BrowseMetrics.titleHeight(tile.title, mark: tile.mark != nil, width: size, lines: lines, category: category)
     let subtitleHeight = BrowseMetrics.subtitleHeight(tile.subtitle, width: size - BrowseMetrics.pinWidth(tile.pinned),
                                                       lines: BrowseMetrics.subtitleLines(category), category: category)
     titles.layout(at: CGPoint(x: 0, y: size + BrowseMetrics.tileSpacing), width: size, titleHeight: titleHeight,
@@ -308,14 +274,13 @@ final class TileRowCell: UICollectionViewCell {
   private(set) var content: ItemContent?
   private var tiles: [TileView] = []
   private var size: CGFloat = 0
-  private var pill = false
 
   func configure(id: String, content: ItemContent?, colors: ListColors, category: UIContentSizeCategory) {
     itemId = id
     self.content = content
     let specs = content?.browse?.tiles ?? []
     size = CGFloat(content?.browse?.size ?? 0)
-    pill = content?.browse?.pill == true
+    let compact = content?.browse?.compact == true
     while tiles.count < specs.count {
       let tile = TileView()
       contentView.addSubview(tile)
@@ -325,9 +290,10 @@ final class TileRowCell: UICollectionViewCell {
       tile.delegate = delegate
       if index < specs.count {
         tile.isHidden = false
-        tile.configure(specs[index], size: size, item: id, colors: colors, category: category, pill: pill)
-      } else {
+        tile.configure(specs[index], size: size, item: id, colors: colors, category: category, compact: compact)
+      } else if !tile.isHidden {
         tile.isHidden = true
+        tile.cover.clear()
       }
     }
     setNeedsLayout()
@@ -349,10 +315,10 @@ final class TileRowCell: UICollectionViewCell {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // A row of pills may have room above it, standing in for a section title it has none of.
-    let top = pill ? CGFloat(content?.browse?.top ?? 0) : 0
-    let height = contentView.bounds.height - top - (pill ? BrowseMetrics.pillGap : BrowseMetrics.gridRowGap)
-    let gap = pill ? BrowseMetrics.pillGap : BrowseMetrics.tileGap
+    // A grid's first row may have room above it, standing in for a section title it has none of.
+    let top = CGFloat(content?.browse?.top ?? 0)
+    let height = contentView.bounds.height - top - BrowseMetrics.gridRowGap
+    let gap = BrowseMetrics.tileGap
     for (index, tile) in tiles.enumerated() where !tile.isHidden {
       tile.frame = CGRect(x: CGFloat(index) * (size + gap), y: top, width: size, height: max(0, height))
     }
@@ -364,9 +330,10 @@ final class TileRowCell: UICollectionViewCell {
 }
 
 /**
- * A collection as a list row (`RowButton`): its cover, title (two lines, cut in the middle) and
+ * A collection as a list row (`RowButton`): its cover, title (two lines, three from XXXL on) and
  * subtitle, then a chevron, or with a menu its ⋯ (a long press on the row opens the same menu).
- * A separator under it starts where the titles do.
+ * A separator under it starts where the titles do, in the theme's separator colour, which
+ * Increase Contrast strengthens.
  */
 final class CollectionRowCell: UICollectionViewCell {
   weak var delegate: BrowseCellDelegate? {
@@ -394,6 +361,7 @@ final class CollectionRowCell: UICollectionViewCell {
     button.dims = [cover, titles.title, titles.subtitle, titles.pin, chevron]
     contentView.addSubview(menuButton)
     menuButton.showsMenuAsPrimaryAction = true
+    menuButton.preferredMenuElementOrder = .fixed
     contentView.addSubview(separator)
     menu.preview = button
     button.onTap = { [weak self] in
@@ -408,16 +376,21 @@ final class CollectionRowCell: UICollectionViewCell {
     itemId = id
     self.content = content
     self.category = category
-    guard let row = content?.browse?.row else { return }
+    guard let row = content?.browse?.row else {
+      contentView.isHidden = true
+      cover.clear()
+      return
+    }
+    contentView.isHidden = false
     size = CGFloat(content?.browse?.size ?? 50)
     cover.configure(row.cover, size: size, colors: colors, dim: row.dim == true)
-    titles.configure(row, colors: colors, category: category, titleLines: 2, subtitleLines: 1)
+    titles.configure(row, colors: colors, category: category, titleLines: BrowseMetrics.rowTitleLines(category), subtitleLines: BrowseMetrics.rowSubtitleLines(category))
     button.accessibilityLabel = row.label ?? row.title
     // An earlier search's results, faded while the next load, take no touches.
     button.isEnabled = row.disabled != true
     menuButton.isEnabled = row.disabled != true
     menu.enabled = button.isEnabled
-    separator.backgroundColor = BrowseMetrics.separator
+    separator.backgroundColor = colors.stroke
     let hasMenu = row.menu == true
     chevron.isHidden = hasMenu
     if !hasMenu {
@@ -461,11 +434,11 @@ final class CollectionRowCell: UICollectionViewCell {
     menuButton.frame = CGRect(x: buttonWidth, y: (height - 44) / 2, width: BrowseMetrics.rowMenuWidth, height: 44)
     cover.frame = CGRect(x: 0, y: (height - size) / 2, width: size, height: size)
     let textWidth = BrowseMetrics.rowTextWidth(row, size: size, width: bounds.width)
-    let titleHeight = BrowseMetrics.titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: 2, category: category)
-    let subtitleHeight = BrowseMetrics.subtitleHeight(row.subtitle, width: textWidth - BrowseMetrics.pinWidth(row.pinned), lines: 1, category: category)
-    let textHeight = titleHeight + BrowseMetrics.rowTitleSpacing + subtitleHeight
+    let titleHeight = BrowseMetrics.titleHeight(row.title, mark: row.mark != nil, width: textWidth, lines: BrowseMetrics.rowTitleLines(category), category: category)
+    let subtitle = BrowseMetrics.rowSubtitle(row, textWidth: textWidth, category: category)
+    let textHeight = titleHeight + subtitle.spacing + subtitle.height
     titles.layout(at: CGPoint(x: size + BrowseMetrics.rowSpacing, y: (height - textHeight) / 2), width: textWidth,
-                  titleHeight: titleHeight, subtitleHeight: subtitleHeight, spacing: BrowseMetrics.rowTitleSpacing)
+                  titleHeight: titleHeight, subtitleHeight: subtitle.height, spacing: subtitle.spacing)
     if let image = chevron.image, !chevron.isHidden {
       chevron.frame = CGRect(x: buttonWidth - image.size.width, y: (height - image.size.height) / 2, width: image.size.width, height: image.size.height)
     }
@@ -524,7 +497,7 @@ final class RowMenuButton: UIButton {
   }
 }
 
-/** A section's title (`SectionTitle`): bold, with "See all ›" at the end when the section leads somewhere. */
+/** A section's title: Title 2, bold, with "See All" in the secondary colour at the end when the section leads somewhere. */
 final class BrowseTitleCell: UICollectionViewCell {
   weak var delegate: BrowseCellDelegate?
   private(set) var itemId = ""
@@ -571,11 +544,11 @@ final class BrowseTitleCell: UICollectionViewCell {
     if let spec = browse?.action {
       action.isHidden = false
       action.accessibilityLabel = spec.label
-      actionLabel.font = BrowseMetrics.titleFont(category)
-      actionLabel.textColor = colors.accent
+      actionLabel.font = BrowseMetrics.actionFont(category)
+      actionLabel.textColor = colors.muted
       actionLabel.text = spec.title
       actionIcon.image = spec.icon.flatMap {
-        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14))?.withTintColor(colors.accent, renderingMode: .alwaysOriginal)
+        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(font: BrowseMetrics.actionFont(category), scale: .small))?.withTintColor(colors.muted, renderingMode: .alwaysOriginal)
       }
     } else {
       action.isHidden = true

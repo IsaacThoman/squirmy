@@ -37,6 +37,42 @@ describe('patchEntities', () => {
     expect(twice.tracks[1]!.availability).toBe('none')
     expect(twice.albums[0]!.ownedTrackCount).toBe(3)
   })
+
+  it('patches large arrays via index across consecutive updates and shared nested ids', () => {
+    const items = Array.from({ length: 120 }, (_, i) => ({
+      id: uuid(i + 1),
+      liked: false,
+      album: { id: uuid(1000 + (i % 10)), title: `Album ${i % 10}` },
+    }))
+    const data = { pages: [{ items }] }
+    const p1 = patchEntities(data, new Map([[uuid(75), { liked: true }]]))
+    expect(p1.pages[0]!.items[74]!.liked).toBe(true)
+    expect(p1.pages[0]!.items[0]).toBe(items[0])
+    const p2 = patchEntities(p1, new Map([[uuid(1004), { title: 'Updated' }]]))
+    expect(p2.pages[0]!.items[4]!.album.title).toBe('Updated')
+    expect(p2.pages[0]!.items[14]!.album.title).toBe('Updated')
+    expect(p2.pages[0]!.items[74]!.album.title).toBe('Updated')
+    expect(p2.pages[0]!.items[74]!.liked).toBe(true)
+    expect(p2.pages[0]!.items[0]).toBe(items[0])
+    // Changing an id re-indexes properly on subsequent patches.
+    const p3 = patchEntities(p2, new Map([[uuid(1), { id: uuid(9999) }]]))
+    const p4 = patchEntities(p3, new Map([[uuid(9999), { liked: true }]]))
+    expect(p4.pages[0]!.items[0]!.liked).toBe(true)
+  })
+
+  it('reindexes nested replacements and removals through a large indexed array', () => {
+    const parent = { id: uuid(100), children: [{ id: uuid(101), name: 'Old' }], featured: { id: uuid(102), name: 'Featured' } }
+    const rows = [...Array.from({ length: 63 }, (_, i) => ({ id: uuid(i) })), parent]
+    const old = { rows }
+    const replaced = patchEntities(old, new Map([[parent.id, {
+      children: [{ id: uuid(103), name: 'New' }], featured: null,
+    }]]))
+    expect(entityIds(replaced)).not.toContain(uuid(101))
+    expect(entityIds(replaced)).not.toContain(uuid(102))
+    const patched = patchEntities(replaced, new Map([[uuid(103), { name: 'Updated' }]]))
+    expect(patched.rows[63]).toMatchObject({ children: [{ id: uuid(103), name: 'Updated' }], featured: null })
+    expect(patched.rows[0]).toBe(rows[0])
+  })
 })
 
 describe('entityIds', () => {

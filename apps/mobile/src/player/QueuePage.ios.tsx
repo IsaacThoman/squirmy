@@ -1,36 +1,41 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Platform, StyleSheet, View } from 'react-native';
+import MaskedViewClass from '@react-native-masked-view/masked-view';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from 'react';
+import { Alert, Platform, StyleSheet, View, type ViewProps } from 'react-native';
 import Animated, { useAnimatedProps } from 'react-native-reanimated';
 import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { Lists, NativeList, type ListItem, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
 import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
 import { useArtworkImage, useArtworkSources } from '../data/artwork';
-import { useLiked, useLikeFailure, useTrack, useTrackStore, useWanted, useWantFailure } from '../data/library';
+import { useLikeChanges, useLikeFailures, useLiked, useLikeFailure, useTrack, useTrackStore, useWanted, useWantFailure } from '../data/library';
 import { useRatingsEnabled } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useAvailability, useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
 import { trackLinks } from '../library/trackActionList';
 import {
-  trackActionKey, trackActions, useDownloadedOnItsOwn, useRunTrackAction, useTrackActionRunner, useTrackActions, type TrackAction,
+  trackActionKey, trackActions, useDownloadedOnItsOwn, useRunTrackAction, useTrackActionRunner, type TrackAction,
 } from '../library/trackActions';
-import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
+import { quickActions } from '../library/songListItems';
+import { runTrackEntry } from '../native/menuEntries';
 import { useListData, useListId } from '../native/nativeList';
 import {
-  useCurrentEntryId, useCurrentTrack, useCurrentTrackState, useJam, usePlaybackActions, usePlaybackModes, usePlaybackSpeed, useSessionQueue,
-  useSleepTimer, useSlowLoading,
+  useCurrentEntryId, useCurrentTrack, useCurrentTrackState, useJam, usePlaybackActions, usePlaybackModes, useSessionQueue, useSlowLoading,
 } from '../playback';
 import { unavailableOpacity, useColors } from '../theme';
 import { selectionFeedback } from './design';
 import { tabletArtworkLimit } from './layout';
+import { listHeart } from './liked';
+import { playerMenuEntries } from './playerMenu';
+import { useNowPlayingMenu } from './useNowPlayingMenu';
+import { usePlayerTransition } from './transition';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
 import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
 import type { QueueProps } from './QueuePage';
 import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
-import { PLAYBACK_SPEEDS } from './speed';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
-import { usePlaybackStatus } from './usePlaybackStatus';
+import { useStatusLines } from './usePlaybackStatus';
 
 /** The page lays out the song playing itself, which scrolls with the queue. */
 export const queueShowsNowPlaying = true;
@@ -54,8 +59,9 @@ const AnimatedList = NativeList && Animated.createAnimatedComponent(NativeList);
  * under its name) and the Autoplay suggestions as headed lists whose rows carry reorder handles. The history is above, out of view: scrolled into and let go of partway, the
  * page settles back on the song playing or a full screen into the history. The heading of the
  * part in view pins to the top, under the toggles once the song playing has scrolled away. A
- * row is the song and one menu button, which holds what its heart did with the rest of its
- * actions. Nothing in the list is a React view: rows are UIKit cells drawn from data
+ * row is the song, its heart (filled purple while liked, as everywhere) and the handle; a swipe
+ * to the left removes it and a press and hold opens its menu, as in Apple Music. Nothing in the
+ * list is a React view: rows are UIKit cells drawn from data
  * (`queueListSnapshot`), and only rows near the view load their songs.
  */
 export default function QueuePage({ selected = true, nowPlaying = false, nowPlayingShift, nowPlayingArtwork }: QueueProps) {
@@ -72,8 +78,10 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const listId = useListId('queue');
   const nowItem = useNowPlayingItem(nowPlaying);
   const heart = useCurrentTrackHeart();
-  const status = usePlaybackStatus();
+  const status = useStatusLines().line;
   const { runQueued, run } = useQueueHandlers();
+  const likes = useLikeChanges();
+  const likeFailures = useLikeFailures();
   const [ranges, setRanges] = useState<Ranges | null>(null);
   const [requests, setRequests] = useState<MenuRequest[]>([]);
   const [homeRequest, setHomeRequest] = useState(0);
@@ -103,13 +111,14 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       viewer: availability.viewer,
       addedBy: entry => jam ? addedByName({ jam }, entry) : null,
       cover: artwork => artworkSource(artwork, rowCover),
+      heart: track => listHeart(likes.get(`track:${track.id}`) ?? track.liked ?? false, track.title, likeFailures.get(`track:${track.id}`)),
     });
-  }, [artworkSource, availability, jam, modes, nowItem, queue, ranges, store, summaries]);
+  }, [artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, ranges, store, summaries]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.
-  const latest = useRef({ items, queue, heart, status });
-  latest.current = { items, queue, heart, status };
+  const latest = useRef({ items, queue, heart, status, likes });
+  latest.current = { items, queue, heart, status, likes };
 
   // Opened again, the page is back on the song playing, as Apple Music's queue is. Left, the
   // player's own artwork and lines start from where the page has them: read once, now.
@@ -145,6 +154,13 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     selectors.current.get(item)?.(id);
   }, [actions]);
 
+  /** The song of a row, if its summary is in. */
+  const rowTrack = useCallback((item: string): TrackSummary | undefined => {
+    const entry = queueItemEntry(item);
+    const found = entry && findEntry(latest.current.queue, entry.part, entry.entryId);
+    return found ? store.peek(found.trackId, found.albumId) : undefined;
+  }, [store]);
+
   const onAction = useCallback<NativeListProps['onAction']>(({ nativeEvent: event }) => {
     switch (event.type) {
       case 'play': {
@@ -178,10 +194,23 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
         else if (event.id === 'repeat') actions.cycleRepeat();
         else if (event.id === 'autoplay') actions.toggleAutoplay();
         return;
-      case 'heart': return latest.current.heart.toggle();
+      case 'heart': {
+        if (event.item === 'now') return latest.current.heart.toggle();
+        const track = rowTrack(event.item);
+        if (!track) return;
+        selectionFeedback();
+        const saved = latest.current.likes.get(`track:${track.id}`) ?? track.liked ?? false;
+        return run(track, saved ? quickActions.unlike : quickActions.like);
+      }
+      case 'swipe': {
+        const entry = queueItemEntry(event.item);
+        if (event.id !== 'remove' || !entry || entry.part === 'history' || entry.part === 'previous') return;
+        const row = latest.current.items[event.item];
+        return actions.removeWithUndo(entry.entryId, row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined);
+      }
       case 'status': return latest.current.status?.action?.run();
     }
-  }, [actions, select, store]);
+  }, [actions, rowTrack, run, select, store]);
 
   // The list says which row the moved one now follows; its place is worked out against the queue
   // as it is now, which may have changed (a song ended) since the drag began.
@@ -239,16 +268,31 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const theme = useMemo(() => JSON.stringify({
     text: colors.text, muted: colors.muted, quiet: colors.quiet, accent: colors.accent, onAccent: colors.onAccent, danger: colors.danger,
     chip: colors.chip, surface: colors.surface, fadedTitle: colors.fadedTitle, fadedCredit: colors.fadedCredit, fadedOpacity: unavailableOpacity,
+    stroke: colors.stroke, liked: colors.liked,
   }), [colors]);
 
-  // The song playing's artwork is the player's own while it flies to or from the list.
-  const artworkProps = useAnimatedProps(() => ({ nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true }));
+  // In an iPad's side pane (where the player doesn't hand its song to the list) the rows are set two
+  // sizes larger, as the player's own type is there, and read from as far away.
+  const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying ? 2 : 0;
+
+  // The song playing's artwork is the player's own while it flies to or from the list. The list is
+  // on screen while its page is the one shown and Now Playing is open: set on the animation's own
+  // thread, so opening and closing re-render nothing here.
+  const { motion } = usePlayerTransition();
+  const listProps = useAnimatedProps(() => ({
+    nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true,
+    onScreen: selected && motion.active.value,
+  }), [selected]);
 
   if (!AnimatedList) return null;
   return <View style={styles.page}>
-    <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest}
-      animatedProps={artworkProps}
-      onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
+    {/* The rows fade out over the last few points above the transport, rather than be cut through
+        their text there. A mask on the list's content, not a scroll edge effect (those stay off). */}
+    <MaskedView style={styles.page} maskElement={bottomFade}>
+      <AnimatedList style={styles.page} listId={listId} theme={theme} headerMode={headerMode} homeRequest={homeRequest} textStep={paneTextStep}
+        animatedProps={listProps}
+        onAction={onAction} onMove={onMove} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onRest={onRest} />
+    </MaskedView>
     {requests.map(request => {
       if (request.item === 'now') return <NowPlayingMenu key={request.request} request={request} onAnswer={answer} />;
       const entry = queueItemEntry(request.item);
@@ -281,7 +325,7 @@ function useNowPlayingItem(enabled: boolean): Extract<ListItem, { kind: 'nowPlay
   const track = useCurrentTrack();
   const currentId = useCurrentEntryId();
   const slowLoading = useSlowLoading();
-  const status = usePlaybackStatus();
+  const status = useStatusLines().line;
   const { heart } = useCurrentTrackHeart();
   const artwork = useArtworkImage(track?.album?.artwork, Platform.OS === 'ios' && Platform.isPad ? tabletArtworkLimit : 440);
   return useMemo(() => {
@@ -301,7 +345,7 @@ function useNowPlayingItem(enabled: boolean): Extract<ListItem, { kind: 'nowPlay
       label: [title, statusLabel ?? subtitle].filter(Boolean).join(', '),
       ...uri ? { cover: { uri, ...key ? { key } : {}, ...thumbhash ? { thumbhash } : {} } } : {},
       ...track ? {
-        heart: { icon: heart.icon, label: heart.label, selected: heart.selected, ...heart.failed ? { tone: 'danger' as const } : heart.selected ? { tone: 'accent' as const } : {} },
+        heart: { icon: heart.icon, label: heart.label, selected: heart.selected, ...heart.failed ? { tone: 'danger' as const } : heart.selected ? { tone: 'liked' as const } : {} },
         menu: true,
         menuLabel: 'Song options',
       } : {},
@@ -359,7 +403,7 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
   useLayoutEffect(() => {
     const listed = track ? trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
     const actions = position ? queuedEntryActions(listed, position) : listed;
-    const entries = [...trackMenuEntries(actions), ...position ? queuePlacementEntries(position) : []];
+    const entries = playerMenuEntries(actions, { extra: position ? queuePlacementEntries(position) : [] });
     onAnswer(request, entries, id => runTrackEntry(actions, id, action => {
       if (!track) return;
       if (position) runQueued(entry, track, action, position);
@@ -371,58 +415,41 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
 }
 
 /**
- * The song playing's menus: its ⋯ (the song's actions, then the playback speed and the sleep
- * timer, each set apart as Now Playing's menu has them), or the title's links to its album and
- * artists.
+ * The song playing's menus: its ⋯ (Now Playing's own, `nowPlayingMenuEntries`, with the playback
+ * speed and the sleep timer), or the title's links to its album and artists.
  */
 function NowPlayingMenu({ request, onAnswer }: { request: MenuRequest; onAnswer: Answer }) {
   const track = useCurrentTrack();
-  const actions = useTrackActions(track);
   const runAction = useRunTrackAction(false);
-  const speed = usePlaybackSpeed();
-  const sleep = useSleepTimer();
-  const playback = usePlaybackActions();
+  const menu = useNowPlayingMenu(track);
   useLayoutEffect(() => {
     if (request.menu === 'links') {
       const links = track ? trackLinks(track) : [];
       onAnswer(request, links.map(link => ({
-        id: trackActionKey(link), title: link.id === 'album' ? 'Go to album' : 'Go to artist',
+        id: trackActionKey(link), title: link.id === 'album' ? 'Go to Album' : 'Go to Artist',
         ...link.subtitle ? { subtitle: link.subtitle } : {}, ...link.icon ? { icon: link.icon } : {},
       })), id => runTrackEntry(links, id, runAction));
       return;
     }
-    const entries: ListMenuEntry[] = [...trackMenuEntries(actions)];
-    if (speed.available) {
-      entries.push({ id: 'speed', title: '', inline: true, children: [{
-        id: 'speed:menu', title: `Playback speed, ${speed.rate}×`,
-        children: PLAYBACK_SPEEDS.map(value => ({ id: `speed:${value}`, title: `${value}×`, ...value === speed.rate ? { icon: 'checkmark' } : {} })),
-      }] });
-    }
-    if (sleep.canSet) {
-      entries.push({ id: 'sleep', title: '', inline: true, children: [{
-        id: 'sleep:menu', title: sleep.label ? `Sleep timer, ${sleep.label}` : 'Sleep timer', icon: 'moon.zzz',
-        ...sleep.spoken ? { label: sleep.spoken } : {},
-        children: [
-          ...sleep.choices.map(choice => ({ id: `sleep:${choice.id}`, title: choice.label, ...choice.id === sleep.chosen ? { icon: 'checkmark' } : {} })),
-          ...sleep.timer ? [{ id: 'sleep:off-section', title: '', inline: true, children: [{ id: 'sleep:off', title: 'Turn off timer', icon: 'moon.zzz' }] }] : [],
-        ],
-      }] });
-    }
-    onAnswer(request, entries, id => {
-      if (id.startsWith('speed:')) return speed.setRate(Number(id.slice(6)));
-      if (id === 'sleep:off') return playback.setSleepTimer(null);
-      if (id.startsWith('sleep:')) {
-        const choice = sleep.choices.find(option => `sleep:${option.id}` === id);
-        if (choice) playback.setSleepTimer(choice.request);
-        return;
-      }
-      runTrackEntry(actions, id, runAction);
-    });
+    onAnswer(request, menu.entries, menu.select);
     // Answered once, as the menu opens.
   }, []);
   return null;
 }
 
+/** How far the rows fade out above the transport. */
+const fadeHeight = 28;
+
+/** The package's own types predate this React Native's (they extend `NativeMethods`); its props are these. */
+const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
+
 const styles = StyleSheet.create({
   page: { flex: 1 },
+  solid: { flex: 1, backgroundColor: '#000' },
+  fade: { height: fadeHeight },
 });
+
+const bottomFade = <View style={styles.page}>
+  <View style={styles.solid} />
+  <LinearGradient colors={['#000000', '#00000000']} style={styles.fade} />
+</View>;

@@ -1,14 +1,20 @@
 import type { Artwork } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { memo, useMemo } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { backdropColor } from '@squirmy/client-core';
-import { backdropImage } from './backdrop';
+import { backdropImage, contrastBackdropColor, pageBackdrop } from './backdrop';
 import { fallbackTint } from './data/color';
-import { useAppearance } from './theme';
+import { useAccessibilityLook, useAppearance } from './theme';
 
 /** The cover's colours fade from one cover's to the next's over this long, as Now Playing moves on. */
 const fadeMs = 600;
+
+/**
+ * iOS pages take one hue from the cover, held per appearance (`pageBackdrop`); Android's artwork
+ * viewer keeps the cover's blurred colours (`backdropImage`).
+ */
+const oneHue = Platform.OS === 'ios';
 
 /**
  * A cover's backdrop (`backdrop.ts`): its flat colour, the image when the cover has a
@@ -16,13 +22,20 @@ const fadeMs = 600;
  */
 export function useBackdrop(artwork: Artwork | null | undefined) {
   const appearance = useAppearance();
+  // Increase Contrast holds the backdrop further from its text (`contrastHold`).
+  const { contrast } = useAccessibilityLook();
   const tint = artwork?.color ?? fallbackTint;
   const thumbhash = artwork?.thumbhash;
   return useMemo(() => {
-    const color = backdropColor(tint, appearance);
-    const image = thumbhash ? backdropImage(thumbhash, appearance) : null;
+    if (oneHue) {
+      const page = pageBackdrop({ color: tint, thumbhash }, appearance, contrast);
+      return { color: page.color, uri: page.uri || null, top: page.top };
+    }
+    const flat = backdropColor(tint, appearance);
+    const color = contrast ? contrastBackdropColor(flat, appearance) : flat;
+    const image = thumbhash ? backdropImage(thumbhash, appearance, contrast) : null;
     return { color, uri: image?.uri ?? null, top: image?.top ?? color };
-  }, [appearance, thumbhash, tint]);
+  }, [appearance, contrast, thumbhash, tint]);
 }
 
 /**

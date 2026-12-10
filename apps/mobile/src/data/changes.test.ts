@@ -34,6 +34,10 @@ describe('applyChanges', () => {
     expect(fetch).toHaveBeenLastCalledWith({ queryKey: queryKeys.album(id(9)), refetchType: 'active' });
     applyChanges(client, planChanges(changes), { own: true });
     expect(fetch).toHaveBeenLastCalledWith({ queryKey: queryKeys.album(id(9)), refetchType: 'none' });
+
+    const refetch = vi.fn();
+    applyChanges(client, planChanges(changes), { own: false, refetch });
+    expect(refetch).toHaveBeenCalledExactlyOnceWith([queryKeys.album(id(9))]);
   });
 
   it('drops the old copy of a playlist deleted on another device', async () => {

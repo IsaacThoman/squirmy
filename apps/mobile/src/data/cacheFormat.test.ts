@@ -6,7 +6,7 @@ const hour = 3600_000;
 const now = 100 * hour;
 
 function query(queryKey: unknown[], data: unknown, dataUpdatedAt = now) {
-  return { queryKey, queryHash: JSON.stringify(queryKey), state: { data, dataUpdatedAt, status: 'success' } } as unknown as DehydratedState['queries'][number];
+  return { queryKey, queryHash: JSON.stringify(queryKey), dehydratedAt: now, state: { data, dataUpdatedAt, status: 'success' } } as unknown as DehydratedState['queries'][number];
 }
 
 const state = (...queries: DehydratedState['queries']): DehydratedState => ({ queries, mutations: [] });
@@ -80,11 +80,12 @@ describe('dataSerialiser', () => {
 });
 
 describe('encodeSaved and decodeSaved', () => {
-  const lines = [JSON.stringify(query(['home'], { text: 'two\nlines' }))];
+  const lines = serialiseQueries(state(query(['home'], { text: 'two\nlines' }))).lists;
 
   it('reads back what was saved for the same account', () => {
     const saved = encodeSaved({ buster: 'me', timestamp: now }, lines);
-    expect(decodeSaved(saved, 'me', now + hour, 24 * hour)).toEqual(lines);
+    expect(decodeSaved(saved, 'me', now + hour, 24 * hour)?.map(line => JSON.parse(line) as unknown))
+      .toEqual([{ ...JSON.parse(lines[0]!), dehydratedAt: now }]);
     expect(decodeSaved(encodeSaved({ buster: 'me', timestamp: now }, []), 'me', now, hour)).toEqual([]);
   });
 
