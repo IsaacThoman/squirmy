@@ -114,15 +114,20 @@ public class NowPlayingModule: Module {
       info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
       info[MPMediaItemPropertyArtwork] = item.artworkUrl == self.artworkUrl ? self.artwork : nil
       MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-      if let url = item.artworkUrl, url != self.artworkUrl {
-        self.loadArtwork(url)
+      if item.artworkUrl != self.artworkUrl {
+        self.artworkUrl = item.artworkUrl
+        self.artwork = nil
+        if let url = item.artworkUrl {
+          self.loadArtwork(url)
+        }
       }
     }.runOnQueue(.main)
 
-    AsyncFunction("setPlayback") { (playing: Bool, positionMs: Double) in
+    AsyncFunction("setPlayback") { (playing: Bool, positionMs: Double, rate: Double?) in
       var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
       info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = positionMs / 1000
-      info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? 1.0 : 0.0
+      let speed = rate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1.0
+      info[MPNowPlayingInfoPropertyPlaybackRate] = playing ? speed : 0.0
       MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }.runOnQueue(.main)
 

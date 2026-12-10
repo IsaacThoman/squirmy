@@ -368,4 +368,16 @@ describe('NativeEngine', () => {
     native.deliver();
     expect(events).toEqual([]);
   });
+
+  it('forwards playback rate from status events and preserves it across loads', () => {
+    const { native, engine, events } = setup();
+    native.status = { ...native.status, rate: 1.5 };
+    expect(engine.getStatus()).toEqual({ entryId: null, state: 'idle', positionMs: 0, rate: 1.5 });
+    engine.load(load);
+    expect(events.at(-1)).toEqual({ type: 'status', status: { entryId: 'a', state: 'loading', positionMs: 0, rate: 1.5 } });
+    native.status = { entryId: 'a', state: 'playing', positionMs: 500, playing: true, rate: 1.5 };
+    native.send('status', native.status);
+    native.deliver();
+    expect(events.at(-1)).toEqual({ type: 'status', status: { entryId: 'a', state: 'playing', positionMs: 500, rate: 1.5 } });
+  });
 });

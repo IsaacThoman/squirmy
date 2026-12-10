@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TrackSummary } from '@squirmy/contracts';
 import {
   activeLine, blurReach, legibleLook, lyricSpans, edgeFade, writtenBy, blurReachFor, chromeDeadline, initialChrome, lineInView, lineLook, lyricCredits, lyricLines, lyricsChrome,
-  lyricsPrepareDelayMs, lyricTiming, planLyricsPrepare, scrollRun, scrollTurn, shouldAnimateLyricMove, springRemaining, sungLineTop, waveDuration,
+  lyricsPrepareDelayMs, lyricTiming, nextWordDelayMs, planLyricsPrepare, scrollRun, scrollTurn, shouldAnimateLyricMove, springRemaining, sungLineTop, waveDuration,
   wordsStarted, type ChromeEvent, type ChromeRules, type LyricsChrome,
 } from './lyrics';
 
@@ -440,5 +440,15 @@ describe('planLyricsPrepare', () => {
       kind: 'delay', target: null, ms: lyricsPrepareDelayMs,
     });
     expect(planLyricsPrepare(null, none, { visible: true, selected: true, settled: true, shown: true })).toEqual({ kind: 'now', target: none });
+  });
+});
+
+describe('nextWordDelayMs', () => {
+  it('scales wall-clock delay by playback speed and clamps to a frame', () => {
+    expect(nextWordDelayMs(1000, 2000, 1)).toBe(1000);
+    expect(nextWordDelayMs(1000, 2000, 2)).toBe(500);
+    expect(nextWordDelayMs(1000, 2000, 0.5)).toBe(2000);
+    expect(nextWordDelayMs(1000, 1010, 2)).toBe(16);
+    expect(nextWordDelayMs(1000, 2000, 0)).toBe(1000);
   });
 });

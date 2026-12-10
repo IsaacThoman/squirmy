@@ -146,7 +146,10 @@ final class StreamStore: SourceFactory {
   private func finished(_ stream: Stream, _ outcome: Result<Int64, EngineError>) {
     lock.lock()
     let current = streams[stream.key] === stream
-    if current { streams.removeValue(forKey: stream.key) }
+    if current {
+      streams.removeValue(forKey: stream.key)
+      stream.prefetched = false
+    }
     let idle = stream.readers == 0 && !stream.prefetched
     lock.unlock()
     // Cancelled or abandoned meanwhile: said already.

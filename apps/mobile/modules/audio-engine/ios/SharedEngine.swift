@@ -94,7 +94,7 @@ final class SharedEngine {
       if case .status(let status) = event, status.entryId != nil {
         NotificationCenter.default.post(name: Self.clockNotification, object: nil, userInfo: [
           "elapsed": status.positionMs / 1000,
-          "rate": status.state == .playing ? 1.0 : 0.0,
+          "rate": status.state == .playing ? status.rate : 0.0,
         ])
       }
       all.forEach { $0(event) }

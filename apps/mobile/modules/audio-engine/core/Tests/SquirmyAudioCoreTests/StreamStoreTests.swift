@@ -116,6 +116,17 @@ final class StreamStoreTests: XCTestCase {
     store.prefetch(cacheKey: "gone:original", url: url("gone"))
     XCTAssertEqual(reports.wait(for: 1), [.dropped(cacheKey: "gone:original", message: "The server answered HTTP 404")])
     XCTAssertEqual(store.downloading, [])
+    XCTAssertEqual(files(), [], "a failed prefetch must delete its cache file")
+  }
+
+  func testAPrefetchedStreamWithAReaderThatFailsDeletesItsFileOnceDiscarded() throws {
+    let store = makeStore()
+    store.prefetch(cacheKey: "gone:original", url: url("gone"))
+    let source = try store.source(for: item("gone", key: "gone:original"))
+    XCTAssertEqual(reports.wait(for: 1), [.dropped(cacheKey: "gone:original", message: "The server answered HTTP 404")])
+    store.discard(source)
+    XCTAssertEqual(store.downloading, [])
+    XCTAssertEqual(files(), [], "a failed prefetched stream must delete its cache file after the last reader discards it")
   }
 
   func testPlayingTwoTracksFetchesEachOnceAndKeepsBoth() throws {

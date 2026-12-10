@@ -75,7 +75,7 @@ export function connectNowPlaying(
       showFavorite();
     }
     // While buffering the clock stands still, so the lock screen should not run ahead.
-    if (!mediaSession) void native?.setPlayback(status.state === 'playing', status.positionMs);
+    if (!mediaSession) void native?.setPlayback(status.state === 'playing', status.positionMs, status.rate);
   };
 
   const commands = remoteSource.addListener('onRemoteCommand', remote => {
