@@ -127,19 +127,24 @@ function useTabRetap(onRetap: () => void) {
 const titleRowHeight = 48;
 /** The room a tab's buttons need beside the iPad's tabs: the Library's four, the offline mark, and a little air. */
 const tabRowButtonsWidth = 190;
+/**
+ * How far over the safe area's edge a title row under the iPad's tabs starts, so its text is as
+ * close under them as Search's navigation-bar large title.
+ */
+const tabTitleLift = 8;
 
 /**
  * Where a tab's title row goes: `rowTop`, under `top`, the safe area's, which the status bar's
  * edge covers. iOS: a navigation bar's large-title layout. The buttons are in a bar row
  * (`BarRow`, at `barTop`), where they stay as the page scrolls, and the large title is under that
  * row. On iPad that row is the tab bar's (`inTabBar`), the buttons after the tabs, and the large
- * title goes `gap` under the tabs, where iPadOS puts it, as Search's does.
+ * title goes right under the tabs, where iPadOS puts it, level with Search's.
  */
 function useTitleRow(gap: number): { top: number; rowTop: number; barRow?: boolean; barTop: number; inTabBar?: boolean } {
   const nav = useFloatingNav(gap);
   const top = nav.contentTop;
   if (!iosTopBar) return { top, rowTop: top + gap, barTop: top };
-  if (nav.inTabBar && nav.side - gutter >= tabRowButtonsWidth) return { top, rowTop: top + gap, barRow: true, barTop: nav.top, inTabBar: true };
+  if (nav.inTabBar && nav.side - gutter >= tabRowButtonsWidth) return { top, rowTop: top - tabTitleLift, barRow: true, barTop: nav.top, inTabBar: true };
   return { top, rowTop: top + barRowHeight + 2, barRow: true, barTop: top };
 }
 
@@ -150,6 +155,7 @@ function useTitleRow(gap: number): { top: number; rowTop: number; barRow?: boole
  */
 function rootTopBar(title: string, { top, rowTop, inTabBar }: Pick<ReturnType<typeof useTitleRow>, 'top' | 'rowTop' | 'inTabBar'>, trailing: number): ListTopBar | undefined {
   if (!iosTopBar) return undefined;
+  // The band is the page's colour, so it may be in at rest, where the title starts just under it.
   if (inTabBar) return listTopBar({ height: top, band: bandReveal(rowTop, top) });
   const height = rootBarHeight(top);
   // The large title's text starts a little inside its row.
