@@ -46,6 +46,17 @@ describe('trackMenuEntries', () => {
     expect(entries[1]!.children![0]).toEqual({ id: 'want', title: 'Add to Wantlist', icon: 'bookmark' });
   });
 
+  it('does not mark an Unblock submenu as destructive', () => {
+    const entries = trackMenuEntries([
+      { id: 'play', title: 'Play now', icon: 'play.fill' },
+      { id: 'unblockTrack', title: 'Unblock song', icon: 'checkmark.circle' },
+      { id: 'unblockArtist', title: 'Unblock artist', icon: 'checkmark.circle' },
+    ]);
+    expect(entries[1]!.children).toEqual([{ id: 'section:block', title: 'Unblock', icon: 'checkmark.circle', children: [
+      { id: 'unblockTrack', title: 'Unblock Song', icon: 'checkmark.circle' },
+      { id: 'unblockArtist', title: 'Unblock Artist', icon: 'person' }] }]);
+  });
+
   it('lays what plays out as a row across the top when it is two or three entries', () => {
     const entries = trackMenuEntries([
       { id: 'play', title: 'Play now', icon: 'play.fill' },

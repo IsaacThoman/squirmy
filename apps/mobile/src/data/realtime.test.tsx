@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { track } from '../library-store/testRows';
 import { HttpReach } from './reachability';
-import { RealtimeProvider, useRealtime } from './realtime';
+import { RealtimeProvider, useRealtime, useScanProgress } from './realtime';
 
 const mocks = vi.hoisted(() => ({ account: vi.fn(), io: vi.fn() }));
 vi.mock('../account/AccountProvider', () => ({ useAccount: mocks.account }));
@@ -128,6 +128,38 @@ describe('realtime entity batches', () => {
     } finally {
       stop();
       close();
+    }
+  });
+
+  it('clears scan progress when switching sessions', async () => {
+    const reach = new HttpReach();
+    const first = new Socket();
+    const second = new Socket();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    let progress: ReturnType<typeof useScanProgress> = null;
+    function Probe() {
+      progress = useScanProgress();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    const render = async (token: string, socket: Socket) => {
+      mocks.account.mockReturnValue({ state: { status: 'signedIn', server: { url: 'http://localhost' }, token }, reach });
+      mocks.io.mockReturnValue(socket);
+      await act(async () => root.render(<QueryClientProvider client={client}>
+        <RealtimeProvider><Probe /></RealtimeProvider>
+      </QueryClientProvider>));
+    };
+    try {
+      await render('first', first);
+      await act(async () => {
+        first.emit('event', { type: 'scan.progress', rootId: 'r1', phase: 'scanning', processed: 4, total: 10 });
+      });
+      expect(progress).toMatchObject({ processed: 4, total: 10 });
+
+      await render('second', second);
+      expect(progress).toBeNull();
+    } finally {
+      act(() => root.unmount());
     }
   });
 });

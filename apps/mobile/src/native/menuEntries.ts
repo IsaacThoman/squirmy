@@ -167,7 +167,7 @@ function blockSubmenu(entries: readonly TrackEntry[]): TrackEntry[] {
   const blocking = blocks.some(entry => entry.action === 'blockTrack' || entry.action === 'blockArtist');
   const menu: TrackEntry = {
     action: blocks[0]!.action, id: 'section:block', title: blocking ? 'Block' : 'Unblock', icon: blocking ? 'nosign' : 'checkmark.circle',
-    destructive: true, children: blocks.map(plain),
+    ...blocking ? { destructive: true } : {}, children: blocks.map(plain),
   };
   return entries.flatMap((entry): TrackEntry[] => (entry === blocks[0] ? [menu] : blocks.includes(entry) ? [] : [entry]));
 }

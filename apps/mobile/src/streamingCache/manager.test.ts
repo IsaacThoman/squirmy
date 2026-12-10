@@ -981,4 +981,39 @@ describe('StreamingCache with the native engine', () => {
     // Different fileId (e.g. Dolby Atmos): confirm returns null so playback streams the new file.
     expect(cache.confirm(id(3), 'original', descriptorFor(id(3), 'original', id(999)))).toBeNull();
   });
+
+  it('drops in-flight streams and file adoptions when a track is forgotten or all copies are rechecked', async () => {
+    const { cache, index, files, streams, source, play, settle } = await setup({ native: true });
+    // 1) A stream already handed to the native engine completes after forget(track): it must be discarded.
+    const key1 = play(1)!;
+    cache.forget([id(1)]);
+    const uri1 = streams.complete(key1, 1000);
+    await settle();
+    expect(index.row(1)).toBeUndefined();
+    expect(files.discardedOutside).toContain(uri1);
+
+    // 2) An adoption paused on track metadata lookup is cancelled by forget(track).
+    const deferred2 = Promise.withResolvers<TrackSummary>();
+    source.track.mockImplementationOnce(() => deferred2.promise);
+    const key2 = play(2)!;
+    streams.complete(key2, 1000);
+    await Promise.resolve();
+    cache.forget([id(2)]);
+    deferred2.resolve(track(2));
+    await settle();
+    expect(index.row(2)).toBeUndefined();
+    expect(files.audio()).toEqual([]);
+
+    // 3) An adoption paused on track metadata lookup is also cancelled by recheckAll().
+    const deferred3 = Promise.withResolvers<TrackSummary>();
+    source.track.mockImplementationOnce(() => deferred3.promise);
+    const key3 = play(3)!;
+    streams.complete(key3, 1000);
+    await Promise.resolve();
+    cache.recheckAll();
+    deferred3.resolve(track(3));
+    await settle();
+    expect(index.row(3)).toBeUndefined();
+    expect(files.audio()).toEqual([]);
+  });
 });

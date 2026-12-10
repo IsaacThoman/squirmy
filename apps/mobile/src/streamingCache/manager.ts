@@ -87,7 +87,7 @@ export type CacheSettings = {
 
 export type CacheSummary = { usedBytes: number; count: number };
 
-type Job = { quality: StreamQuality; cancelled: boolean; cancel: (() => void) | null; art: string | null };
+type Job = { trackId?: string; quality: StreamQuality; cancelled: boolean; cancel: (() => void) | null; art: string | null };
 /** A stream the engine fills that the cache will keep: what the file is, for its row. */
 type Stream = { trackId: string; albumId: string | null; quality: StreamQuality; descriptor: PlaybackDescriptor };
 
@@ -399,6 +399,7 @@ export class StreamingCache {
   clear(): void {
     if (this.afterLoad(() => this.clear())) return;
     for (const trackId of [...this.jobs.keys()]) this.cancel(trackId);
+    this.streams.clear();
     for (const job of this.keeping) job.cancelled = true;
     this.held = true;
     this.drop([...this.rows.values()]);
@@ -413,7 +414,10 @@ export class StreamingCache {
    */
   forget(trackIds: readonly string[]): void {
     if (this.afterLoad(() => this.forget(trackIds))) return;
-    for (const trackId of trackIds) this.cancel(trackId);
+    const dropped = new Set(trackIds);
+    for (const trackId of dropped) this.cancel(trackId);
+    for (const [key, stream] of this.streams) if (dropped.has(stream.trackId)) this.streams.delete(key);
+    for (const job of this.keeping) if (job.trackId && dropped.has(job.trackId)) job.cancelled = true;
     this.drop(trackIds.flatMap(trackId => this.copies(trackId)));
     this.pump();
   }
@@ -427,6 +431,7 @@ export class StreamingCache {
     if (this.afterLoad(() => this.recheckAll())) return;
     for (const trackId of [...this.jobs.keys()]) this.cancel(trackId);
     this.streams.clear();
+    for (const job of this.keeping) job.cancelled = true;
     const stale = [...this.rows.values()].filter(row => row.checkedAt !== 0).map(row => ({ ...row, checkedAt: 0 }));
     if (stale.length) {
       for (const row of stale) this.rows.set(keyOf(row), row);
@@ -635,7 +640,7 @@ export class StreamingCache {
     } catch {
       return files.discardOutside(uri);
     }
-    const job: Job = { quality, cancelled: false, cancel: null, art: null };
+    const job: Job = { trackId, quality, cancelled: false, cancel: null, art: null };
     this.keeping.add(job);
     let kept = false;
     try {

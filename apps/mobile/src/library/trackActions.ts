@@ -5,7 +5,7 @@ import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
 import { useServerUrl, useSharingEnabled, useSignedInApi, useWantlistEnabled } from '../account/AccountProvider';
 import { closeSheet } from '../closeSheet';
-import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, useWanted, useWantFailure } from '../data/library';
+import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, useTrackStore, useWanted, useWantFailure } from '../data/library';
 import { useRatingsEnabled } from '../data/queries';
 import { applyChanges } from '../data/changes';
 import { useRealtime } from '../data/realtime';
@@ -30,16 +30,24 @@ export { continueAction, trackActionKey, trackActions, type TrackAction, type Tr
 export function useSetRating() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
+  const tracks = useTrackStore();
+  const sequence = useRef(new Map<string, number>());
   return useCallback((track: TrackSummary, stars: number) => {
     if (!api) return;
-    const patch = (rating: number | null) =>
-      applyChanges(queryClient, planChanges([{ kind: 'patch', entity: 'track', id: track.id, fields: { rating } }]), { own: true });
+    const token = (sequence.current.get(track.id) ?? 0) + 1;
+    sequence.current.set(track.id, token);
+    const patch = (rating: number | null) => {
+      const plan = planChanges([{ kind: 'patch', entity: 'track', id: track.id, fields: { rating } }]);
+      tracks.patch(plan.patches);
+      applyChanges(queryClient, plan, { own: true });
+    };
     patch(stars || null);
     api.userdata.rate('track', track.id, stars).catch(() => {
+      if (sequence.current.get(track.id) !== token) return;
       patch(track.rating ?? null);
       playbackStatus.report({ message: `Couldn’t rate “${track.title}”` });
     });
-  }, [api, queryClient]);
+  }, [api, queryClient, tracks]);
 }
 
 /** Whether the track was downloaded on its own, as opposed to with an album or playlist. */

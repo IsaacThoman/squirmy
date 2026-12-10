@@ -131,26 +131,38 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   // Another device changed a like: the pages refetch on their own, so only the cached
   // track summaries (queue rows, Now Playing) need the new value, and what this device
   // remembered for albums and artists gives way to the server's.
-  useEffect(() => onInvalidate((keys, { own }) => {
-    if (own) return;
-    for (const key of keys) {
-      const [root, id] = key;
-      if (root === 'home' && id === 'mix' && typeof key[2] === 'string') {
-        remember(`mix:${key[2]}`, undefined);
-        continue;
+  useEffect(() => {
+    let live = true;
+    const stop = onInvalidate((keys, { own }) => {
+      if (own) return;
+      for (const key of keys) {
+        const [root, id] = key;
+        if (root === 'home' && id === 'mix' && typeof key[2] === 'string') {
+          remember(`mix:${key[2]}`, undefined);
+          continue;
+        }
+        if (typeof id !== 'string') continue;
+        if (root === 'track' && api) {
+          api.catalog.track(id).then(track => {
+            if (!live) return;
+            tracks.prime([track]);
+            remember(`track:${id}`, track.liked);
+          }, () => undefined);
+        } else if (root === 'album' || root === 'artist') {
+          remember(`${root}:${id}`, undefined);
+        }
       }
-      if (typeof id !== 'string') continue;
-      if (root === 'track' && api) {
-        api.catalog.track(id).then(track => {
-          tracks.prime([track]);
-          remember(`track:${id}`, track.liked);
-        }, () => undefined);
-      } else if (root === 'album' || root === 'artist') {
-        remember(`${root}:${id}`, undefined);
-      }
-    }
-  }), [api, onInvalidate, remember, tracks]);
+    });
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [api, onInvalidate, remember, tracks]);
 
+  const activeQueue = useRef(queue);
+  activeQueue.current = queue;
+  const activeApi = useRef(api);
+  activeApi.current = api;
   const isOffline = useRef(offline);
   isOffline.current = offline;
   const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; failedTries: number }>({ failedTries: 0 });
@@ -159,6 +171,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     if (!queue) return;
     clearTimeout(retry.current.timer);
     void queue.flush().then(({ applied, refused }) => {
+      if (activeQueue.current !== queue) return;
       // The server has these now, and every cached copy was patched: what is remembered
       // here gives way, so a later change from another device shows (Q47's cause).
       for (const like of applied) {
@@ -167,6 +180,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
         patchLike(queryClient, like.type, like.id, like.liked);
       }
       const rollBack = (like: QueuedLike) => {
+        if (queue.pending.some(item => item.type === like.type && item.id === like.id)) return;
         remember(`${like.type}:${like.id}`, undefined);
         patchLike(queryClient, like.type, like.id, !like.liked, heartRollback(like.type, like.liked, like.inLibrary));
         // The heart shows it, and a tap on it sends the same change again.
@@ -231,6 +245,9 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   const wantedIds = useMemo(() => new Set(wants.data?.items.map(item => item.type === 'album' ? item.album.id : item.track.id)), [wants.data]);
   // Changes made here, shown until the server's list has them.
   const [wantChanges, setWantChanges] = useState<ReadonlyMap<string, boolean>>(new Map());
+  useEffect(() => {
+    setWantChanges(current => current.size ? new Map() : current);
+  }, [account]);
   const changeWant = useCallback((id: string, wanted: boolean | undefined) => setWantChanges(current => {
     if (wanted === undefined ? !current.has(id) : current.get(id) === wanted) return current;
     const next = new Map(current);
@@ -249,8 +266,14 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     };
     patchAlbum(wanted);
     (wanted ? api.userdata.want(type, id) : api.userdata.unwant(type, id)).then(
-      () => queryClient.invalidateQueries({ queryKey: queryKeys.wants() }).then(() => changeWant(id, undefined)),
       () => {
+        if (activeApi.current !== api) return;
+        return queryClient.invalidateQueries({ queryKey: queryKeys.wants() }).then(() => {
+          if (activeApi.current === api) changeWant(id, undefined);
+        });
+      },
+      () => {
+        if (activeApi.current !== api) return;
         changeWant(id, undefined);
         patchAlbum(!wanted);
         // The control shows it, and a tap on it sends the same change again.
