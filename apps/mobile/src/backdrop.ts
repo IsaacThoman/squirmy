@@ -62,10 +62,11 @@ export function contrastBackdropColor(hex: string, appearance: BackdropAppearanc
 
 /**
  * The backdrop for a cover's ThumbHash, its image as a PNG data URI; null for a hash that does
- * not decode. `contrast`: as Increase Contrast draws it, further from its text.
+ * not decode. `contrast`: as Increase Contrast draws it, further from its text. `vibrant`: as
+ * bright as the band allows (client-core's `BackdropOptions`).
  */
-export function backdropImage(thumbhash: string, appearance: BackdropAppearance, contrast = false): Backdrop | null {
-  const key = `${appearance}:${contrast ? 'contrast:' : ''}${thumbhash}`;
+export function backdropImage(thumbhash: string, appearance: BackdropAppearance, contrast = false, vibrant = false): Backdrop | null {
+  const key = `${appearance}:${contrast ? 'contrast:' : ''}${vibrant ? 'vibrant:' : ''}${thumbhash}`;
   const cached = made.get(key);
   if (cached !== undefined) {
     // Most recently used last, so the oldest goes first.
@@ -78,7 +79,7 @@ export function backdropImage(thumbhash: string, appearance: BackdropAppearance,
     const decoded = decodeThumbhash(thumbhash);
     if (!decoded) throw new RangeError('ThumbHash does not decode');
     const { w, h, rgba } = decoded;
-    backdropPixels(rgba, appearance);
+    backdropPixels(rgba, appearance, { vibrant });
     if (contrast) holdPixels(rgba, appearance);
     const band = Math.max(1, Math.round(h * 0.12));
     backdrop = { uri: rgbaToDataURL(w, h, rgba), top: bandColor(w, rgba, 0, band), bottom: bandColor(w, rgba, h - band, h) };

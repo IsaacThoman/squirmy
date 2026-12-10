@@ -8,6 +8,9 @@ import {
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useState } from 'react';
 import { useWindowDimensions } from 'react-native';
+import {
+  backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
+} from '../backdropStyle';
 import { isAccessibilitySize } from '../fontScale';
 import { plainButton, Symbol } from '../native/Controls';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
@@ -60,6 +63,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const [crossfade] = useCrossfadeSetting();
   const queueHeaders = useQueueHeaderMode();
   const tabBarMinimizes = useTabBarMinimizes();
+  const backdropStyle = useBackdropStyle();
   const watch = useWatchSnapshot();
   const toggle = [tint(colors.accent)];
 
@@ -134,7 +138,16 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
       {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
     </Section>}
     {lastFm && !lastFm.available && screen.isAdmin && <Section footer={<Footer>{lastFmAdminNote}</Footer>}>{null}</Section>}
-    {/* This device's own, so it shows without the account's settings. */}
+    {/* This device's own, so they show without the account's settings. */}
+    {backdropStyleAvailable() && <Section title="Appearance" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
+      <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
+        <Text>{backdropBlurLabel}</Text>
+      </Toggle>
+      {/* Only the blurred colours have a brighter way to draw. */}
+      {backdropStyle.blur && <Toggle isOn={backdropStyle.vibrant} onIsOnChange={vibrant => setBackdropStyle({ vibrant })} modifiers={toggle}>
+        <Text>{backdropVibrantLabel}</Text>
+      </Toggle>}
+    </Section>}
     {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
       <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>
         <Text>{tabBarMinimizeLabel}</Text>

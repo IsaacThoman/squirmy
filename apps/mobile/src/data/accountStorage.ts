@@ -7,6 +7,7 @@ type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLim
   | 'queueHeaders'
   | 'libraryView' | 'libraryCategory'
   | 'tabBarMinimizes'
+  | 'backdropStyle'
   | 'tvNowPlayingView'
   | 'tvIdleReturn'
   | 'dolbyAtmosCache'

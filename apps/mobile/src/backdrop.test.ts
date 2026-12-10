@@ -41,6 +41,21 @@ describe('backdropImage', () => {
     const light = backdropImage(thumbhash, 'light')!;
     expect(contrastRatio('#000000', backdropImage(thumbhash, 'light', true)!.top)).toBeGreaterThan(contrastRatio('#000000', light.top));
   });
+  it('draws a vibrant backdrop brighter, kept apart in the cache, with white text still at 7:1', () => {
+    const thumbhash = hash();
+    const plain = backdropImage(thumbhash, 'dark')!;
+    const vibrant = backdropImage(thumbhash, 'dark', false, true)!;
+    expect(vibrant).not.toBe(plain);
+    expect(backdropImage(thumbhash, 'dark', false, true)).toBe(vibrant);
+    expect(contrastRatio('#FFFFFF', vibrant.top)).toBeLessThan(contrastRatio('#FFFFFF', plain.top));
+    expect(contrastRatio('#FFFFFF', vibrant.top)).toBeGreaterThanOrEqual(7);
+    expect(contrastRatio('#FFFFFF', vibrant.bottom)).toBeGreaterThanOrEqual(7);
+    // Increase Contrast still holds a vibrant one further from its text.
+    const held = backdropImage(thumbhash, 'dark', true, true)!;
+    expect(contrastRatio('#FFFFFF', held.top)).toBeGreaterThan(contrastRatio('#FFFFFF', vibrant.top));
+    // Light is drawn the same either way.
+    expect(backdropImage(thumbhash, 'light', false, true)!.uri).toBe(backdropImage(thumbhash, 'light')!.uri);
+  });
 });
 
 describe('contrastBackdropColor', () => {

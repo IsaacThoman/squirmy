@@ -24,6 +24,19 @@ export const backdropBand: Readonly<Record<BackdropAppearance, number>> = { dark
  */
 export const backdropDim = 0.4
 
+/**
+ * The brightest a vibrant dark backdrop gets (`BackdropOptions.vibrant`): the band before
+ * `backdropDim`, where a dark pixel keeps its doubled saturation as it is and only the brightest
+ * are held. White text still keeps 7:1 or more over it (`backdrop.test.ts`).
+ */
+export const vibrantBackdropBand = 0.085
+
+/**
+ * How a backdrop is drawn. `vibrant`: a dark backdrop as bright as the band allows, its darker
+ * parts left as they are rather than dimmed (`vibrantBackdropBand`). A light one is the same either way.
+ */
+export type BackdropOptions = { vibrant?: boolean }
+
 const toLinear = (value: number) => {
   const c = value / 255
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
@@ -36,13 +49,18 @@ const toByte = (linear: number) => {
 /**
  * One pixel of the backdrop from one of the cover: saturated as SwiftUI's `saturation` and CSS's
  * `saturate()` do (away from its luma, in the encoded values), then darkened (or lightened)
- * toward the band, keeping its hue. A dark one is dimmed by `backdropDim` first.
+ * toward the band, keeping its hue. A dark one is dimmed by `backdropDim` first, unless it is vibrant.
  */
-export function backdropPixel(r: number, g: number, b: number, appearance: BackdropAppearance): [number, number, number] {
+export function backdropPixel(r: number, g: number, b: number, appearance: BackdropAppearance, options: BackdropOptions = {}): [number, number, number] {
   const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
   const saturated = [r, g, b].map(c => Math.min(255, Math.max(0, luma + backdropSaturation * (c - luma))))
   const linear = saturated.map(toLinear) as [number, number, number]
   const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+  if (appearance === 'dark' && options.vibrant) {
+    if (luminance <= vibrantBackdropBand) return saturated.map(Math.round) as [number, number, number]
+    const scale = vibrantBackdropBand / luminance
+    return linear.map(c => toByte(c * scale)) as [number, number, number]
+  }
   const band = backdropBand[appearance]
   if (appearance === 'dark') {
     const scale = luminance * backdropDim <= band ? backdropDim : band / luminance
@@ -55,9 +73,9 @@ export function backdropPixel(r: number, g: number, b: number, appearance: Backd
 }
 
 /** Makes RGBA pixels (a decoded ThumbHash, a cover drawn small) a backdrop, in place. */
-export function backdropPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: BackdropAppearance): void {
+export function backdropPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: BackdropAppearance, options: BackdropOptions = {}): void {
   for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = backdropPixel(rgba[at]!, rgba[at + 1]!, rgba[at + 2]!, appearance)
+    const [r, g, b] = backdropPixel(rgba[at]!, rgba[at + 1]!, rgba[at + 2]!, appearance, options)
     rgba[at] = r
     rgba[at + 1] = g
     rgba[at + 2] = b
@@ -67,10 +85,10 @@ export function backdropPixels(rgba: Uint8Array | Uint8ClampedArray, appearance:
 }
 
 /** `#RRGGBB` through `backdropPixel`: the backdrop's flat colour, for a cover with no picture to draw or before it draws. */
-export function backdropColor(hex: string, appearance: BackdropAppearance): string {
+export function backdropColor(hex: string, appearance: BackdropAppearance, options: BackdropOptions = {}): string {
   const match = /^#?([0-9a-f]{6})/i.exec(hex)
   const value = match ? parseInt(match[1]!, 16) : 0x3f4854
-  const pixel = backdropPixel(value >> 16 & 255, value >> 8 & 255, value & 255, appearance)
+  const pixel = backdropPixel(value >> 16 & 255, value >> 8 & 255, value & 255, appearance, options)
   return `#${pixel.map(c => c.toString(16).padStart(2, '0')).join('')}`
 }
 
