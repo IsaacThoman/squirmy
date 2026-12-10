@@ -169,6 +169,56 @@ final class CellReuseTests: XCTestCase {
       XCTAssertTrue(showsImage(try XCTUnwrap(tiles.cover(of: "a"))))
     }
   }
+
+  func testDownloadedSongRowWrappingInvalidatesStaleHeightOutsideEditing() throws {
+    // Pick a title that fits on 1 line at the cell's width without a download mark, then wraps to
+    // 2 lines once the download mark reduces `titleRoom`.
+    let rowWidth: CGFloat = 320
+    let title = "Shibuya Midnight (東京の雨)"
+    let baseSong = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject: [
+      "kind": "song",
+      "song": ["title": title, "detail": "Kuroi Ame", "label": "Play \(title)", "cover": ["uri": "https://example.invalid/c.jpg"], "menuLabel": "Options"],
+    ]))
+    let downloadedSong = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject: [
+      "kind": "song",
+      "song": [
+        "title": title, "detail": "Kuroi Ame", "label": "Play \(title)", "cover": ["uri": "https://example.invalid/c.jpg"], "menuLabel": "Options",
+        "mark": ["symbol": "arrow.down.circle.fill", "tone": "accent"],
+      ],
+    ]))
+    let beforeHeight = SongRowLayout(baseSong.song, width: rowWidth, category: .large, scale: 3).height
+    let afterHeight = SongRowLayout(downloadedSong.song, width: rowWidth, category: .large, scale: 3).height
+    // Confirm the downloaded mark actually changes the measured height at a width where it wraps.
+    // Find a width right at the 1-line/2-line boundary so the test is independent of simulator font metrics.
+    var boundaryWidth = rowWidth
+    for candidate in stride(from: CGFloat(240), through: CGFloat(420), by: 2) {
+      let h1 = SongRowLayout(baseSong.song, width: candidate, category: .large, scale: 3).height
+      let h2 = SongRowLayout(downloadedSong.song, width: candidate, category: .large, scale: 3).height
+      if h2 > h1 + 0.5 {
+        boundaryWidth = candidate
+        break
+      }
+    }
+    let oneLine = SongRowLayout(baseSong.song, width: boundaryWidth, category: .large, scale: 3).height
+    let twoLines = SongRowLayout(downloadedSong.song, width: boundaryWidth, category: .large, scale: 3).height
+    XCTAssertGreaterThan(twoLines, oneLine + 0.5, "Expected download mark to wrap title (\(beforeHeight) -> \(afterHeight))")
+
+    let cell = SongRowCell(frame: CGRect(x: 0, y: 0, width: boundaryWidth, height: oneLine))
+    cell.configure(id: "track", content: baseSong, colors: colors, reorders: false, category: .large,
+                   covered: false, separatorTrailing: 0, swipes: [])
+    cell.layoutIfNeeded()
+    let attrsBefore = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+    attrsBefore.size = CGSize(width: boundaryWidth, height: oneLine)
+    XCTAssertEqual(cell.preferredLayoutAttributesFitting(attrsBefore).size.height, oneLine, accuracy: 0.5)
+
+    // Update content in place to the downloaded state while cell still has its stale 1-line bounds.
+    cell.configure(id: "track", content: downloadedSong, colors: colors, reorders: false, category: .large,
+                   covered: false, separatorTrailing: 0, swipes: [])
+    cell.layoutIfNeeded()
+    let attrsAfter = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: 0, section: 0))
+    attrsAfter.size = CGSize(width: boundaryWidth, height: oneLine)
+    XCTAssertEqual(cell.preferredLayoutAttributesFitting(attrsAfter).size.height, twoLines, accuracy: 0.5)
+  }
 }
 
 private extension UIView {

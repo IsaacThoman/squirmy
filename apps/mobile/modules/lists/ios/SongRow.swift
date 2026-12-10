@@ -523,6 +523,7 @@ final class SongRowCell: UICollectionViewListCell {
     self.category = category
     self.covered = covered
     cachedLayout = nil
+    invalidatedHeight = nil
     let scale = displayScale
     let song = content?.song
     let unavailable = song?.unavailable == true
@@ -683,17 +684,27 @@ final class SongRowCell: UICollectionViewListCell {
    * While the list is editing, SwiftUI's List put the reorder handle 8 pt further in than UIKit's
    * list cell does, and left 8 pt more between the row's content and the handle.
    */
-  private static let editingRoom: CGFloat = 8
+  static let editingRoom: CGFloat = 8
   private var editing = false
+  /** Last layout height we invalidated for, preventing repeated invalidations before UIKit resizes the cell. */
+  private var invalidatedHeight: CGFloat?
 
   override func layoutSubviews() {
     super.layoutSubviews()
     let bounds = contentView.bounds
     let scale = displayScale
     let layout = rowLayout(width: bounds.width)
-    // The reorder handle came or went after the row was measured, and its text wraps differently
-    // at the width left (a long title wraps at any size): the list measures it again.
-    if editing, !measuring, abs(layout.height - self.bounds.height) > 0.5 { invalidateIntrinsicContentSize() }
+    // Content or editing width changed after the row was measured (for example a download mark
+    // wrapping a 1-line title to 2 lines, or the reorder handle coming/going): ask the list to
+    // measure the cell again instead of drawing into its stale height.
+    if !measuring, bounds.width > 0, self.bounds.height > 0, abs(layout.height - self.bounds.height) > 0.5 {
+      if invalidatedHeight != layout.height {
+        invalidatedHeight = layout.height
+        invalidateIntrinsicContentSize()
+      }
+    } else if abs(layout.height - self.bounds.height) <= 0.5 {
+      invalidatedHeight = nil
+    }
     // While the list is editing the row is its song beside the reorder handle: no heart, ⋯ or Continue.
     for button in [heartButton, menuButton, continueButton].compactMap({ $0 }) { button.alpha = editing ? 0 : 1; button.isUserInteractionEnabled = !editing }
     songArea.frame = CGRect(x: 0, y: 0, width: layout.song.width, height: layout.song.height == layout.height ? bounds.height : layout.song.height)
@@ -757,6 +768,7 @@ final class SongRowCell: UICollectionViewListCell {
   override func prepareForReuse() {
     super.prepareForReuse()
     configured = false
+    invalidatedHeight = nil
     hideBars()
     leading.spinnerView?.stopAnimating()
     if reordering {
@@ -777,6 +789,7 @@ final class SongRowCell: UICollectionViewListCell {
       updateAccessibilityElements()
       directionalLayoutMargins.trailing = editing ? Self.editingRoom : 0
       cachedLayout = nil
+      invalidatedHeight = nil
       setNeedsLayout()
       // Out of editing, wrapped text has its buttons' room back: the list measures the row again.
       if !editing { invalidateIntrinsicContentSize() }

@@ -1,4 +1,5 @@
-import { useNavigation, useRouter, type ErrorBoundaryProps } from 'expo-router';
+import { useRouter, type ErrorBoundaryProps } from 'expo-router';
+import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { Component, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { closeSheet } from './closeSheet';
@@ -21,6 +22,11 @@ function useLogged(where: string, error: unknown) {
   useEffect(() => logRenderError(where, error), [where, error]);
 }
 
+/** Whether `routeKey` has a screen behind it in its own stack (not a parent tab's history). */
+export function canGoBackInStack(state: { routes: readonly { key: string }[] } | undefined, routeKey: string): boolean {
+  return Boolean(state && state.routes.findIndex(route => route.key === routeKey) > 0);
+}
+
 /**
  * A page that hit an error, in place of the page: the back button when there is a page to go
  * back to, as a page that failed to load has, and a way to try again. Exported by every
@@ -30,13 +36,13 @@ function useLogged(where: string, error: unknown) {
 export function PageError({ error, retry }: ErrorBoundaryProps) {
   const styles = useStyles();
   const router = useRouter();
-  const navigation = useNavigation();
+  const route = useRoute();
   const floatingNav = useFloatingNav(8);
   const { contentTop: top } = floatingNav;
   useLogged('A page', error);
-  // The page's own stack: the router's root state may not have the page in it yet when the
-  // error is in the page's first render, and would say there is nothing to go back to.
-  const back = navigation.canGoBack();
+  // Read the page's own stack state via `useNavigationState` rather than `navigation.canGoBack()`,
+  // which warns during render and walks up to the parent tab navigator on a root tab.
+  const back = useNavigationState(state => canGoBackInStack(state, route.key));
   return <View style={[styles.page, { paddingTop: top + 8 }]}>
     {/* In the tab bar's row on iPad, as on the pages; above the message everywhere else. */}
     {back && <View style={[styles.nav, floatingNav.inTabBar && [styles.inTabBar, { top: floatingNav.top }]]}>

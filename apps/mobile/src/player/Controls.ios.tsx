@@ -1,7 +1,7 @@
 import { Button, Capsule, Host, Image, Menu, Rectangle, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityHint, accessibilityLabel, animation, Animation, blur,
-  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, onLongPressGesture, onTapGesture, opacity,
+  dynamicTypeSize, fixedSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, onLongPressGesture, onTapGesture, opacity,
   padding,
 } from '@expo/ui/swift-ui/modifiers';
 import { memo, type ComponentProps } from 'react';
@@ -164,8 +164,11 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
   // string into runs (which printed it twice); one without word times is never anything but its string.
   const runs = words?.length ? spans.map((span, index) => <Text key={index}
     modifiers={span.sung ? [] : [foregroundStyle(comingColor(colors.text))]}>{span.text}</Text>) : line;
+  // Keep multi-line lyrics from compressing to one truncated line when translation + romanization wrap.
+  const verticalWrap = fixedSize({ horizontal: false, vertical: true });
   const lineLook = [
     foregroundStyle(active || shown !== undefined ? colors.text : colors.quiet), font({ textStyle: 'largeTitle', weight: 'bold' }),
+    verticalWrap,
     ...(spelled ? [animation(Animation.easeOut({ duration: 0.24 }), sung)] : []),
   ];
   // A line without a translation or romanization is the one text (as many views as before);
@@ -174,7 +177,7 @@ export function LyricButton({ line, active, onPress, opacity: shown, blur: blurr
     ? <VStack alignment="leading" spacing={6} modifiers={layout}>
       <Text modifiers={lineLook}>{runs}</Text>
       {/* A step under the line, not the muted grey: under a coming line's dim it still reads ahead. */}
-      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(`${colors.text}D9`)]}>{translation}</Text>
+      <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), foregroundStyle(`${colors.text}D9`), verticalWrap]}>{translation}</Text>
     </VStack>
     : <Text modifiers={[...lineLook, ...layout]}>{runs}</Text>;
   return <View style={styles.lyricRow}>

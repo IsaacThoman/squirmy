@@ -29,7 +29,7 @@ import { followOutputSettings } from './player/engine/output';
 import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
-  currentRowRestart, deviceRows, findEntry, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
+  currentRowRestart, deviceRows, findEntry, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
   qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
@@ -162,12 +162,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const engine = createPlayerEngine({
         onInterrupted: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();
-          if (isActiveDevice && session.current?.id === entryId) send({ type: 'pause' });
+          if (isActiveDevice && matchesCurrentEntry(session.current, entryId)) send({ type: 'pause' });
         },
         // Only the entry the call paused, and only if nothing has moved playback since.
         onResumed: entryId => {
           const { session, isActiveDevice } = client.getSnapshot();
-          if (isActiveDevice && !session.playing && session.current?.id === entryId) send({ type: 'play' });
+          if (isActiveDevice && !session.playing && matchesCurrentEntry(session.current, entryId)) send({ type: 'play' });
         },
       });
       const stopAudioSession = connectAudioSession();
@@ -450,9 +450,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         if (live.current.offline && session.playing && session.current?.state === 'preparing') skipToDownload(true);
       });
 
-      const failed = (entryId: string, message: string, error?: unknown) => {
+      const failed = (entryId: string | null | undefined, message: string, error?: unknown) => {
         const { session, connection } = client.getSnapshot();
-        if (session.current?.id !== entryId || (live.current.offline && skipToDownload(true))) return;
+        if (!matchesCurrentEntry(session.current, entryId) || (live.current.offline && skipToDownload(true))) return;
         const title = tracks.get(session.current.trackId, session.current.albumId)?.title;
         // In someone else's jam skipping and pausing are the host's: the phone sits the song
         // out silently and plays along again from the next one (explicit songs, for a

@@ -770,7 +770,9 @@ function Overlay({ children }: PropsWithChildren) {
   }));
 
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, style]} aria-modal={expanded} aria-hidden={!expanded}>
+    <Animated.View collapsable={false} style={[StyleSheet.absoluteFill, style]}
+      accessibilityViewIsModal={expanded} aria-modal={expanded} aria-hidden={!expanded}
+      onAccessibilityEscape={expanded ? close : undefined}>
       {children}
     </Animated.View>
   );

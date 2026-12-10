@@ -114,7 +114,7 @@ export function SystemButton({ label, icon, accessibilityLabel, prominent, selec
     tint={tint}
     enabled={!disabled}
     actions={menu?.actions}
-    onPress={onPress}
+    onButtonPress={onPress}
     onAction={event => menu?.onAction(event.nativeEvent.id)}
     style={round ? styles.nativeRound : [styles.nativePill, { width: width ?? pillWidth(label, Boolean(icon)) }]}
   />;
