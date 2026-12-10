@@ -64,7 +64,7 @@ export function TabAppBar({ title, scrollY, actions = noActions, account, onBack
   return <TopAppBar title={title} variant="large" scrollY={scrollY} collapseAt={onBack ? undefined : inlineCollapse}
     navigation={onBack ? { accessibilityLabel: 'Back', onPress: onBack } : undefined}
     actions={actions.map(action => ({ icon: action.icon, accessibilityLabel: action.label, onPress: action.onPress, selected: action.selected }))}
-    trailing={<><OfflineMark labelled />{account ? <AccountButton onPress={account} /> : null}</>} />;
+    trailing={<><OfflineMark labelled last={!account} />{account ? <AccountButton onPress={account} /> : null}</>} />;
 }
 
 /** The room an inline tab title leaves at its end for the labelled offline mark (`OfflineMark labelled`). */
@@ -74,8 +74,10 @@ const offlineChipRoom = 112;
  * Says the server cannot be reached, among the app bar's actions. `labelled`, in every page's
  * app bar, it is an "Offline" assist chip, as iOS says it in words; where there is no room for
  * it (Now Playing's top row) it is the symbol alone. Pressed, either explains in a dialog, with the way to the music that still plays.
+ * `last` in its bar (nothing after it), the chip keeps the gutter from the screen's edge that a
+ * button's own touch target gives it, rather than sitting against the edge.
  */
-export function OfflineMark({ color, style, labelled = false }: { color?: string; style?: StyleProp<ViewStyle>; labelled?: boolean } = {}) {
+export function OfflineMark({ color, style, labelled = false, last = false }: { color?: string; style?: StyleProp<ViewStyle>; labelled?: boolean; last?: boolean } = {}) {
   const colors = useM3Colors();
   const router = useRouter();
   const { offline } = useRealtime();
@@ -84,7 +86,7 @@ export function OfflineMark({ color, style, labelled = false }: { color?: string
   const close = () => setOpen(false);
   return <>
     {labelled
-      ? <Chip kind="assist" icon="wifi.slash" label="Offline" onPress={() => setOpen(true)} style={[styles.offlineChip, style]} />
+      ? <Chip kind="assist" icon="wifi.slash" label="Offline" onPress={() => setOpen(true)} style={[styles.offlineChip, last && styles.offlineChipLast, style]} />
       : <IconButton icon="wifi.slash" accessibilityLabel="Offline" accessibilityHint="Says what plays without the server"
         color={color ?? colors.onSurfaceVariant} onPress={() => setOpen(true)} style={style} />}
     <Dialog visible={open} icon="wifi.slash" title="You're offline"
@@ -338,7 +340,7 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     <Animated.View pointerEvents={active ? 'none' : 'auto'} importantForAccessibility={active ? 'no-hide-descendants' : 'auto'} style={titleBox}>
       <View onLayout={event => { titleHeight.value = event.nativeEvent.layout.height; }} style={styles.searchTitle}>
         <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={styles.flex}>{title}</Text>
-        <OfflineMark labelled style={styles.offlineAtEdge} />
+        <OfflineMark labelled last />
       </View>
     </Animated.View>
     <Animated.View style={[styles.searchBar, { backgroundColor: colors.surfaceContainerHigh }, bar]}>
@@ -356,8 +358,8 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   title: { paddingBottom: 12 },
   offlineChip: { alignSelf: 'center', marginHorizontal: 4 },
+  offlineChipLast: { marginEnd: gutter - appBar.padding },
   // Alone at the bar's end, on the page's 16 dp keyline.
-  offlineAtEdge: { marginEnd: gutter - appBar.padding },
   inlineTitle: { paddingStart: gutter, paddingBottom: 8, justifyContent: 'center' },
   account: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginEnd: 4 },
   avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },

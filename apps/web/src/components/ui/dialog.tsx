@@ -5,6 +5,7 @@ import { errorMessage } from '@/api/errors'
 import { cn } from '@/lib/utils'
 import { Button } from './button'
 import { FormError } from './input'
+import { menuOpeners } from './menu-opener'
 import { closeTooltips } from './tooltip-signal'
 
 /**
@@ -14,9 +15,9 @@ import { closeTooltips } from './tooltip-signal'
  */
 function openerOf(element: Element | null): HTMLElement | null {
   let opener = element instanceof HTMLElement && element !== document.body ? element : null
-  for (let menu = opener?.closest('[role="menu"]'); opener && menu; menu = opener?.closest('[role="menu"]')) {
-    const trigger = document.getElementById(menu.getAttribute('aria-labelledby') ?? '')
-    opener = trigger instanceof HTMLElement && trigger !== opener ? trigger : null
+  for (let menu = opener?.closest<HTMLElement>('[role="menu"]'); menu; menu = opener?.closest<HTMLElement>('[role="menu"]')) {
+    const trigger = document.getElementById(menu.getAttribute('aria-labelledby') ?? '') ?? menuOpeners.get(menu)
+    opener = trigger instanceof HTMLElement && !menu.contains(trigger) ? trigger : null
   }
   return opener
 }

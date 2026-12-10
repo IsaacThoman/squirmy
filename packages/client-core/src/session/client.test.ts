@@ -20,7 +20,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type EngineEvent, FakeEngine, type ResolvedPlayback } from '../engine.js'
 import { ApiError } from '../api/client.js'
-import { type SavedSession, SessionClient, type SessionPlayer } from './client.js'
+import { type SavedSession, SessionClient, type SessionClientOptions, type SessionPlayer } from './client.js'
 import { diffQueue, queueLengths } from './queue-ops.js'
 import { createInitialSession, positionAt, queueChanged, reduceSession, splitSession } from './reducer.js'
 import { bringSession, forkSession } from './scope.js'
@@ -400,11 +400,12 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
   canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
   clock?: { now: () => number; steadyNow: () => number }
   engine?: FakeEngine
+  onCollectionPlay?: SessionClientOptions['onCollectionPlay']
 } = {}) {
   const transport = new FakeTransport(server)
   const engine = given ?? (fading ? new FadingEngine() : new FakeEngine())
@@ -417,6 +418,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
     player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter } : undefined,
     restore,
     onDetachedEnded: ended,
+    onCollectionPlay,
     ...clock,
   })
   client.start()
@@ -436,6 +438,48 @@ beforeEach(() => {
   vi.setSystemTime(1_000_000)
 })
 afterEach(() => vi.useRealTimers())
+
+describe('SessionClient collection starts', () => {
+  it('shows a row play and Continue from here before the server confirms either command', async () => {
+    const confirmation = vi.fn()
+    const onCollectionPlay = vi.fn(() => confirmation)
+    const { client, server, settle } = setup({ onCollectionPlay })
+    await settle()
+    const album = { type: 'album' as const, id: track(10), title: 'Album' }
+    client.dispatch({ type: 'playTracks', startedFrom: 'song', tracks: seeds(1, 2), startIndex: 1, seed: 1, context: album })
+    expect(onCollectionPlay).toHaveBeenCalledWith(album)
+    expect(confirmation).not.toHaveBeenCalled()
+    expect(server.session.current).toBeNull()
+    await settle()
+    expect(confirmation).toHaveBeenCalledExactlyOnceWith(true)
+    client.dispatch({ type: 'play' })
+    expect(onCollectionPlay).toHaveBeenCalledTimes(1)
+
+    const mix = { type: 'mix' as const, id: track(11), title: 'Mix' }
+    client.dispatch({ type: 'continueFrom', tracks: seeds(1, 2), index: 1, seed: 1, context: mix })
+    expect(onCollectionPlay).toHaveBeenLastCalledWith(mix)
+    expect(confirmation).toHaveBeenCalledTimes(1)
+    await settle()
+    expect(confirmation.mock.calls).toEqual([[true], [true]])
+  })
+
+  it('holds a play dispatched offline until reconnect and settles a rejected command', async () => {
+    const confirmation = vi.fn()
+    const { client, server, transport, settle } = setup({ connect: false, onCollectionPlay: () => confirmation })
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1, shuffle: true, context: { type: 'liked', id: null, title: 'Liked Songs' } })
+    await settle()
+    expect(server.commands).toHaveLength(0)
+    expect(confirmation).not.toHaveBeenCalled()
+    transport.connect()
+    await settle()
+    expect(confirmation).toHaveBeenCalledExactlyOnceWith(true)
+
+    server.rejecting = true
+    client.dispatch({ type: 'playTracks', tracks: seeds(2), seed: 1, context: { type: 'artist', id: track(12), title: 'Artist' } })
+    await settle()
+    expect(confirmation.mock.calls).toEqual([[true], [false]])
+  })
+})
 
 describe('SessionClient playback speed', () => {
   it('applies a speed change optimistically to the engine and preserves the playhead', async () => {
@@ -1486,6 +1530,31 @@ describe('SessionClient engine', () => {
     expect(server.session).toBe(paused)
     expect(client.getSnapshot().session).toMatchObject({ playing: false, positionMs: 25_000, activeDeviceId: null })
     expect(client.save().pending).toEqual([])
+  })
+
+  it('comes back paused where the server stopped its clock when relaunched within the grace period', async () => {
+    const first = await playingHere(3)
+    await vi.advanceTimersByTimeAsync(10_000)
+    const saved = JSON.parse(JSON.stringify(first.client.save())) as SavedSession
+    // Killed 5 s after its last save. As the server does in the grace period, the clock
+    // stops where the device went away, then runs on again when the device says hello.
+    await vi.advanceTimersByTimeAsync(5_000)
+    first.transport.disconnect()
+    first.client.dispose()
+    const entryId = first.server.session.current!.id
+    first.server.apply({ type: 'syncPosition', entryId, positionMs: 15_000, stalled: true })
+    await vi.advanceTimersByTimeAsync(1_500)
+    first.server.apply({ type: 'syncPosition', entryId, positionMs: 15_000, stalled: false })
+    expect(first.server.session).toMatchObject({ playing: true, activeDeviceId: PHONE })
+
+    const { server, transport, client, engine, calls, settle } = setup({ restore: saved, connect: false, server: first.server })
+    transport.connect()
+    await settle()
+    expect(server.session).toMatchObject({ playing: false, positionMs: 15_000, activeDeviceId: PHONE })
+    expect(client.getSnapshot().session).toMatchObject({ playing: false, positionMs: 15_000 })
+    expect(engine.getStatus()).toMatchObject({ entryId, state: 'paused' })
+    expect(calls('load').every(([, load]) => (load as { autoplay: boolean }).autoplay === false)).toBe(true)
+    expect(calls('play')).toEqual([])
   })
 
   it('drops a saved command that is no longer valid, keeping the rest', async () => {

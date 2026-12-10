@@ -21,6 +21,7 @@ import './index.css'
 
 startAppearance()
 startDensity()
+// Start precaching as soon as the entry module runs, even before the first tab is controlled.
 void registerServiceWorker()
 // The player waits for this tab's device; asked now, it is usually settled before the first
 // render, which then does not stop at the splash screen.

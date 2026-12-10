@@ -459,6 +459,26 @@ describe('custom mixes', () => {
       vi.restoreAllMocks()
     })
 
+    it.each(['overflow button', 'context menu'])('returns focus after cancelling Delete mix from the %s', async opening => {
+      const { services, api } = withMixes()
+      renderWithApp(<AppRoutes />, '/library?filter=mixes', services)
+      const library = within(await screen.findByRole('main'))
+      const opener = opening === 'overflow button'
+        ? await library.findByRole('button', { name: 'More options for Morning Focus' })
+        : await library.findByRole('link', { name: 'Morning Focus' })
+      opener.focus()
+      await userEvent.keyboard(opening === 'overflow button' ? '{ArrowDown}' : '{Shift>}{F10}{/Shift}')
+      const menu = await screen.findByRole('menu')
+      if (opening === 'overflow button') expect(menu).toHaveAccessibleName('More options for Morning Focus')
+      within(menu).getByRole('menuitem', { name: 'Delete mix…' }).focus()
+      await userEvent.keyboard('{Enter}')
+
+      const confirm = await screen.findByRole('dialog', { name: 'Delete “Morning Focus”?' })
+      await userEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(opener).toHaveFocus())
+      expect(api.radio.deleteMix).not.toHaveBeenCalled()
+    })
+
     it('lists custom mixes under Mixes, saying when they refresh, with their own menu', async () => {
       const { services, api } = withMixes()
       renderWithApp(<AppRoutes />, '/library?filter=mixes', services)

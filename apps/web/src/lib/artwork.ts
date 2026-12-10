@@ -25,6 +25,18 @@ export function useArtUrl() {
   return useContext(ArtUrlContext)
 }
 
+/** Bounds in-memory artwork caches across long browsing sessions. */
+export const MAX_ARTWORK_CACHE = 2000
+
+function touchLru(cache: Map<string, string>, key: string, value: string, max = MAX_ARTWORK_CACHE) {
+  if (cache.has(key)) cache.delete(key)
+  else if (cache.size >= max) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
 const placeholders = new Map<string, string>()
 
 /** Decodes a base64 ThumbHash into a tiny data URL, once per hash. */
@@ -36,7 +48,9 @@ export function thumbhashUrl(hash: string): string | undefined {
     } catch {
       url = ''
     }
-    placeholders.set(hash, url)
+    touchLru(placeholders, hash, url)
+  } else {
+    touchLru(placeholders, hash, url)
   }
   return url || undefined
 }
@@ -50,10 +64,18 @@ const loaded = new Map<string, string>()
 
 /** Notes a rendition the browser has shown, so a larger one can start from it. */
 export function rememberLoadedArt(artworkId: string, url: string) {
-  if (url) loaded.set(artworkId, url)
+  if (url) touchLru(loaded, artworkId, url)
 }
 
 /** A rendition of this artwork already in the browser's cache, to show while another size loads. */
 export function loadedArtUrl(artworkId: string): string | undefined {
-  return loaded.get(artworkId)
+  const url = loaded.get(artworkId)
+  if (url !== undefined) touchLru(loaded, artworkId, url)
+  return url
+}
+
+/** Whether a rendition of this artwork (matching `src`) was already loaded in this session. */
+export function isArtUrlLoaded(artworkId: string, src: string): boolean {
+  const existing = loaded.get(artworkId)
+  return Boolean(existing && (existing === src || existing.endsWith(src)))
 }

@@ -3,11 +3,12 @@ import {
   SyncTracks, TrackPage, queryKeys, syncLibraryParts, syncTrackKey, type LibraryItem,
 } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { FastifyInstance } from 'fastify'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
-import { db } from '../../database/client.js'
-import { likes, mixes } from '../../database/schema.js'
+import { db, getDb } from '../../database/client.js'
+import { likes, mixes, playlists } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { body, errorCode, signIn } from '../../test/api.js'
@@ -56,6 +57,39 @@ describe('library sync', () => {
   async function getChanges(headers: Record<string, string>, since: string, library?: string) {
     return body(await app.inject({ url: '/api/v1/sync/changes', headers, query: { since, ...library && { library } } }), SyncChanges)
   }
+
+  it('bounds playlist lookahead and resumes after an oversized first playlist', async () => {
+    const user = await signIn({ settings: { libraryIncludesServerMusic: false } })
+    const album = await createAlbum()
+    const ids = Array.from({ length: 60 }, () => newId()).sort()
+    const firstId = ids[0]!
+    await db.insert(playlists).values(ids.map((id) => ({ id, ownerId: user.id, name: 'Playlist' })))
+    await db.execute(sql`
+      insert into playlist_items (id, playlist_id, position, recording_id, album_id)
+      select gen_random_uuid(), ${firstId}, n, ${album.tracks[0]!.recordingId}, ${album.albumId}
+      from generate_series(0, 2000) as n`)
+
+    const start = await getSnapshot(user.headers)
+    const execute = vi.spyOn(getDb(), 'execute')
+    try {
+      const first = await getSnapshot(user.headers, start.nextCursor!)
+      expect(first.playlists.map(({ id }) => id)).toEqual([firstId])
+      expect(first.playlists[0]!.items).toHaveLength(2001)
+      expect(first.nextCursor).toBeTruthy()
+
+      const dialect = new PgDialect()
+      const lookahead = execute.mock.calls.flatMap(([query]) => typeof query === 'string' ? [] : [dialect.sqlToQuery(query.getSQL())])
+        .filter((query) => query.sql.includes('as "itemCount"'))
+      expect(lookahead).toHaveLength(1)
+      expect(lookahead[0]!.params.at(-1)).toBeLessThanOrEqual(50)
+
+      const second = await getSnapshot(user.headers, first.nextCursor!)
+      expect(second.playlists.map(({ id }) => id)).toEqual(ids.slice(1))
+      expect(second.nextCursor).toBeNull()
+    } finally {
+      execute.mockRestore()
+    }
+  })
 
   it('pages the library and matches the album, playlist, Likes and All reads', async () => {
     const user = await signIn()
@@ -289,19 +323,20 @@ describe('library sync', () => {
     await likeEntity(user.id, 'album', own.albumId)
     await likeEntity(user.id, 'artist', own.artist.id)
     const playlist = await createPlaylist(user.id, { name: 'Mine' })
+    const empty = await createPlaylist(user.id, { name: 'Also mine' })
     await addPlaylistItems(user.id, playlist.id, [{ trackId: outside.tracks[0]!.recordingId, albumId: outside.albumId }])
     const hidden = await createPlaylist(other.id, { name: 'Private' })
     const request = (payload: Record<string, unknown>, headers: Record<string, string> = user.headers) =>
       app.inject({ method: 'POST', url: '/api/v1/sync/rows', headers, payload })
     const rows = body(await request({
-      albums: [own.albumId, outside.albumId], artists: [own.artist.id, outside.artist.id], playlists: [playlist.id, hidden.id],
+      albums: [own.albumId, outside.albumId], artists: [own.artist.id, outside.artist.id], playlists: [empty.id, hidden.id, playlist.id.toUpperCase()],
     }), SyncRows)
     expect(rows.albums.map((album) => album.id)).toEqual([own.albumId])
     expect(rows.artists.map((artist) => artist.id)).toEqual([own.artist.id])
-    expect(rows.playlists.map((one) => one.id)).toEqual([playlist.id])
+    expect(rows.playlists.map((one) => one.id)).toEqual([empty.id, playlist.id])
     const keys = rows.tracks.map(syncTrackKey)
     for (const disc of rows.albums[0]!.discs) for (const track of disc.tracks) expect(keys).toContain(track.key)
-    expect(keys).toContain(rows.playlists[0]!.items[0]!.key)
+    expect(keys).toContain(rows.playlists[1]!.items[0]!.key)
     expect((await request({ albums: Array.from({ length: SYNC_ROWS_LIMIT + 1 }, () => own.albumId) })).statusCode).toBe(400)
     expect((await request({}, {})).statusCode).toBe(401)
   })

@@ -1,0 +1,219 @@
+# Tray app and relay
+
+Technical design for Squirmy's zero-Docker desktop controller (`apps/tray`), optional remote access relay (`apps/relay`, `packages/relay-go`), runtime bundler (`scripts/bundle-runtime`) and platform packaging (`packaging/`). Operator guides are in [Desktop app](./server/desktop.md) and [Remote access relay](./server/relay.md).
+
+## Workspace layout
+
+The Go modules live alongside the existing npm workspaces and are built with Go 1.24 (`apps/tray` and `apps/relay` depend on `packages/relay-go` via a local `replace` directive):
+
+```
+apps/tray/
+  cmd/squirmy-tray/     CLI entry point, single-instance lock, tray vs --headless lifecycle
+  internal/autostart/   OS login hooks (LaunchAgent plist, HKCU Run, XDG autostart)
+  internal/backup/      .tar.gz backup/restore (pg_dump/pg_restore + secret.key + assets/)
+  internal/browser/     OS browser & file-manager launchers
+  internal/config/      OS paths, config.json atomic persistence, single-instance file lock
+  internal/dialog/      native folder pickers
+  internal/lan/         local IPv4 interface discovery for Connect Devices
+  internal/postgres/    embedded PostgreSQL 17 cluster lifecycle
+  internal/power/       sleep inhibition (caffeinate, SetThreadExecutionState, systemd-inhibit) + wake watcher
+  internal/proc/        OS process-tree isolation (Win32 Job Objects, Unix process groups)
+  internal/runtime/     binary resolution across versioned runtime/, app bundle, env overrides and PATH
+  internal/supervisor/  state machine orchestrating Postgres, Node server, relay, logs and disk usage
+  internal/tray/        native menu bar / system tray integration
+  internal/updater/     Ed25519 manifest verification, SHA-256 download, safe extraction, rollback
+  internal/webui/       loopback-only supervisor HTTP API and minimal static Boot & Recovery fallback page
+
+apps/relay/
+  cmd/squirmy-relay/    CLI entry point: serve, connect, healthcheck, version
+  internal/limits/      sliding-window registration rate limiter + token-bucket per-tunnel bandwidth limiter
+  internal/server/      HTTP/WebSocket control plane, subdomain ReverseProxy, admin API, idle slug reaper
+  internal/store/       pure-Go bbolt persistent slug registry (<data-dir>/registry.db)
+  Dockerfile            static distroless multi-arch container image
+  compose.yaml          example self-hosted deployment
+
+packages/relay-go/
+  identity.go           Ed25519 keypair persistence (PKCS#8 PEM, 0600), fingerprints, auth signing/verification
+  protocol.go           wire structs, DefaultYamuxConfig, POST /v1/register client
+  slug.go               slug validation, reserved names and readable random slug generator
+  client.go             persistent outbound tunnel client with jittered backoff and raw TCP splice
+
+scripts/bundle-runtime/
+  versions.json         pinned versions & SHA-256 digests (Node 24.23.0, PG 17.12.0 via theseus-rs/postgresql-binaries, FFmpeg 9.1, fpcalc 1.6.2)
+  bundle.mjs            assembles a self-contained runtime tree (bin/, postgres/, app/, LICENSES/)
+  sign-manifest.mjs     keypair generator, manifest.json + manifest.json.sig + manifest-envelope.json signer/verifier
+
+packaging/
+  macos/                Squirmy.app + .dmg assembler, Info.plist template, entitlements, codesign & notarytool
+  windows/              Inno Setup (.iss) installer + portable .zip builder, signtool Authenticode signing
+  linux/                .tar.gz, nfpm (.deb, .rpm), optional .AppImage, squirmy.desktop, squirmy.service
+```
+
+## Process supervision
+
+`apps/tray/internal/supervisor` drives a single serialized state machine (`stopped` → `starting_pg` → `starting_server` → `running` → `stopping` → `stopped`, plus `error`). All `Start`, `Stop`, `Restart`, `SwitchRuntimeVersion` and restore operations acquire `opMu` so child lifecycles never interleave.
+
+### Process-tree isolation (`internal/proc`)
+
+Desktop servers spawn grandchild processes (PostgreSQL background workers, `ffmpeg`, `ffprobe`, `fpcalc`). To guarantee no orphan survives if the tray crashes or is killed:
+
+- **Windows (`proc_windows.go`):** every managed child is created with `HideWindow: true` and `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and assigned to a dedicated Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Closing the job handle (including kernel cleanup on tray crash) or calling `TerminateJobObject` kills the entire child tree immediately.
+- **macOS and Linux (`proc_unix.go`, `proc_linux.go`):** every managed child is placed in its own process group (`Setpgid: true`). Graceful termination signals `-pid` with `SIGTERM` and escalates to `SIGKILL` on `-pid` after the timeout. On Linux, `Pdeathsig: syscall.SIGTERM` asks the kernel to signal the child automatically if the parent dies.
+
+### Graceful Node shutdown (`SQUIRMY_SUPERVISED=1`)
+
+Windows has no POSIX `SIGTERM` for console children. Rather than relying on console control events or forced kills, the supervisor owns the server's `stdin` pipe and launches Node with `SQUIRMY_SUPERVISED=1`:
+
+- In `apps/server/src/index.ts`, when `SQUIRMY_SUPERVISED` is enabled, `watchSupervisor` (`apps/server/src/lib/supervisor.ts`) monitors `process.stdin`.
+- Receiving a `shutdown\n` line, `end` (EOF) or `close` triggers the same `shutdown()` path as `SIGTERM`/`SIGINT`, unwinding module `stop` hooks, pg-boss and the database pool inside the server's 20-second deadline.
+- On stop, `supervisor.stopServerProcess()` writes `shutdown\n`, closes `stdin`, and waits up to 22 seconds (`stopTimeout`) before falling back to `TerminateGracefully`. If `squirmy-tray` itself crashes, the OS closes the `stdin` pipe and the Node server shuts itself down cleanly.
+
+### Crash recovery
+
+After the server is ready, the supervisor watches the server process and embedded PostgreSQL, if used. Either process exiting triggers shutdown of the server and relay as needed, followed by a restart with exponential backoff (`1s`, `2s`, `4s`, `8s`, `16s`). A run that stays healthy for at least 60 seconds clears the crash count. After five automatic restarts, another crash transitions to `error`.
+
+### Embedded PostgreSQL 17 lifecycle (`internal/postgres`)
+
+When `config.DatabaseURL` is empty, `postgres.Manager` manages a bundled PostgreSQL 17.12.0 cluster (sourced from `theseus-rs/postgresql-binaries` for all 6 runtime targets — `darwin-arm64`, `darwin-x64`, `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`) in `<data-dir>/pgdata`:
+
+1. **Credentials:** generates a 24-byte random hex password on first run and writes it atomically to `<data-dir>/pg.pass` (`0600`).
+2. **Bootstrap:** if `pgdata/PG_VERSION` is absent and `pgdata` is empty or missing (a non-empty folder is refused, never removed), runs `initdb --username=squirmy --encoding=UTF8 --auth=scram-sha-256 --pwfile=<pg.pass> --no-instructions --locale-provider=builtin --builtin-locale=C.UTF-8` (falling back to `--locale=C.UTF-8` and then `--locale=C` if needed). Each attempt runs in its own new sibling folder, and only a finished cluster is renamed into place. The tray never removes `postmaster.pid`: if its PID is still alive, startup stops with an error. Using PostgreSQL 17's builtin `C.UTF-8` provider gives consistent UTF-8 tokenization and search ranking across macOS, Windows and Linux without depending on host OS locales. The bundled runtime keeps `initdb`, `postgres`, `pg_ctl`, `pg_isready`, `pg_dump`, `pg_restore`, `createdb`, `psql` and the `pg_trgm` and `plpgsql` extensions.
+3. **Configuration:** writes loopback-only `postgresql.conf` (`listen_addresses = '127.0.0.1'`, `unix_socket_directories = ''`, `max_connections = 64`, `shared_buffers = '64MB'`, `work_mem = '8MB'`, `effective_cache_size = '256MB'`, `password_encryption = 'scram-sha-256'`) and `pg_hba.conf` (`127.0.0.1/32` and `::1/128`, `scram-sha-256`). The tray sets `jit = off`, so the runtime excludes the LLVM and JIT libraries.
+4. **Port selection and stale PID recovery:** probes ports starting at `pgPort` (default `54329`, trying 25 sequential ports before falling back to an ephemeral port). If a stale `postmaster.pid` exists from a prior crash and `pg_isready` returns false, removes it before starting `postgres -D <pgdata> -h 127.0.0.1 -p <port>` (adding `-k ""` on Unix).
+5. **Readiness and database creation:** polls `pg_isready` up to 30 seconds, then creates the `squirmy` database if missing. All `PG*` variables from the host environment are stripped before running any Postgres binary so host settings cannot interfere.
+6. **Shutdown:** stops Node first, then runs `pg_ctl -D <pgdata> -m fast -w stop` (15-second timeout) before verifying process exit.
+
+### Environment passed to Squirmy
+
+`buildNodeCommand` sets `NODE_ENV=production`, `SQUIRMY_SUPERVISED=1`, `SQUIRMY_SUPERVISOR_URL`, `SQUIRMY_SUPERVISOR_TOKEN`, `SQUIRMY_ROLE=all`, `HOST` (`0.0.0.0` or `127.0.0.1`; always `127.0.0.1`, with `SQUIRMY_LAN_DISCOVERY=false`, until `<data-dir>/setup-complete` records that the first admin exists), `PORT`, `DATABASE_URL`, `SQUIRMY_DATA_DIR`, `SQUIRMY_WEB_DIST`, `FFMPEG_PATH`, `FFPROBE_PATH`, `FPCALC_PATH`, `SQUIRMY_LAN_DISCOVERY`, `LOG_LEVEL`, plus any configured `SQUIRMY_LIBRARY_PATHS`, `SQUIRMY_MANAGED_LIBRARY_PATHS`, `SQUIRMY_INBOX_PATH` and `PUBLIC_URL`. When the relay is enabled, it also sets `TRUST_PROXY=loopback` (and `PUBLIC_URL` to the relay URL unless overridden).
+
+### Loopback supervisor proxy and unified Admin UI
+
+Day-2 desktop management lives natively inside Squirmy's Admin UI rather than in a separate tray dashboard:
+
+- **Loopback proxy (`SQUIRMY_SUPERVISOR_URL` + `SQUIRMY_SUPERVISOR_TOKEN`):** `internal/webui` binds strictly to `127.0.0.1` (refusing any non-loopback `--control-addr` or `Host` header), generates a fresh 32-byte random hex token on every launch, and passes its URL and token to Node. `apps/server/src/config.ts` validates that `SQUIRMY_SUPERVISOR_URL` is an `http://` loopback URL (`127.0.0.1`, `localhost` or `::1`), and `GET /api/v1/setup/status` reports `supervised: true` when both are set.
+- **Admin proxy routes (`apps/server/src/modules/admin/host.ts`):** all routes sit inside the admin scope (`requireAdmin`). `GET /api/v1/admin/connect` works on both supervised desktop installs and standalone/Docker installs (rendering Local, LAN and `PUBLIC_URL` SVG QR codes plus Bonjour state, and merging live relay status when supervised). `/api/v1/admin/host/*` proxies status, config, restart, relay registration/toggle/reconnect/key rotation, backups, restore, signed updates, logs, diagnostics and native folder actions over loopback with `X-Tray-Token` and matching loopback `Origin` headers (returning `409 host_not_supervised` outside `squirmy-tray`).
+- **CSRF and cookie auth (`internal/webui`):** server-to-server requests carrying the valid `X-Tray-Token` header are exempt from browser CSRF checks (`validCSRF`), while cookie-authenticated browser requests to the Boot & Recovery page (`squirmy_tray_token`, `HttpOnly`, `SameSite=Strict`, set via `/?token=<token>` with `303 See Other` preserving safe `?next=...` paths) enforce `Sec-Fetch-Site` (`same-origin` or `none`) and loopback `Origin` validation.
+- **Async restart, restore and update lifecycle:** because Admin UI actions are proxied through the Node process itself, any supervisor endpoint that stops or restarts Node (`POST /api/server/restart`, `POST /api/server/stop`, `PUT /api/config` when restart-requiring settings change, `POST /api/relay/register`, `POST /api/relay/toggle`, `POST /api/restore` and `POST /api/updates/install`) completes all validation and staging first (such as `backup.StageRestore` or `PrepareUpdateInstall`), writes HTTP `200 OK` back to Node immediately, and schedules the shutdown/restart asynchronously in a goroutine after a `150ms` delay. That lets Squirmy return a clean response to the browser before Node closes connections. Only one restore runs at a time (a second gets `409 restore_in_progress`), and it holds `opMu` from stopping Node until Node is running again. The Node route for restore is `local_only`.
+- **Localhost-only guards (`403 local_only`):** endpoints that open native OS dialogs or file-manager windows on the host computer (`POST /api/v1/admin/host/pick-folder` and `POST /api/v1/admin/host/open-folder`) check `isLoopbackIp(request.ip)` (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) and reject remote clients with `403 local_only`.
+- **Reorganized Admin UI sections:** desktop and connection management are split across **Admin → Connect & remote** (`/admin/connect`), **Admin → Host & runtime** (`/admin/host`), **Admin → Backups** (`/admin/backups`) and **Admin → Logs** (`/admin/logs`), with native **Choose folder…** pickers integrated into `/setup` and **Admin → Library** when accessed locally.
+- **Minimal Boot & Recovery fallback page:** `internal/webui/static/` serves only a lightweight status and crash-recovery page driven by `/api/events` (SSE). While booting, it redirects automatically to `localUrl` (preserving `?next=...` for tray menu links like `/admin/connect` and `/admin/host`) once `state === 'running'`. Only when `stopped` or in `error` does it reveal **Start / Retry**, **Download Diagnostics**, **Open Logs Folder**, **Open Data Folder** and filterable **Recent Logs**.
+
+## Relay wire protocol
+
+`packages/relay-go` implements the client and wire definitions shared by `apps/tray` and `apps/relay`.
+
+### Identity and registration
+
+- Each server holds an Ed25519 keypair stored as PKCS#8 PEM (`0600`). Its SHA-256 fingerprint is `SHA256:<base64url-no-pad>`.
+- Slugs must be 3–42 characters of `[a-z0-9-]`, cannot start or end with `-`, and cannot match the reserved set (`www`, `api`, `relay`, `admin`, `status`, `health`, `docs`, `mail`, `ftp`, `ns1`, `ns2`, `static`, `cdn`). Omitting a slug generates `<adjective>-<noun>-<4-char-suffix>`.
+- `POST /v1/register` accepts `{ slug?, publicKey, token?, requestedDomain? }` and returns `{ slug, publicUrl, baseDomain }`. Claims are persisted in `bbolt` (`<data-dir>/registry.db`). Re-registering an existing slug with the same public key is idempotent; a different public key receives `409 slug_taken`.
+
+### Tunnel handshake and multiplexing
+
+1. The client opens an outbound WebSocket to `wss://<relay>/v1/tunnel?slug=<slug>` with WebSocket compression disabled (`CompressionDisabled`, so audio streams are never double-compressed).
+2. Within a 15-second handshake timeout, the relay sends a JSON `TunnelChallenge`:
+   ```json
+   { "nonce": "<32-byte base64url>", "timestamp": 1765140000, "publicUrl": "https://<slug>.<domain>" }
+   ```
+3. The client signs the canonical domain-separated message with its Ed25519 private key:
+   ```text
+   squirmy-relay-auth-v1\n<slug>\n<nonce>\n<timestamp>
+   ```
+   and replies with `TunnelAuthResponse` (`{ "publicKey": "<base64>", "signature": "<base64>" }`).
+4. The relay verifies the slug exists, is not banned, matches the registered public key (constant-time compare) and passes `ed25519.Verify`, then replies with `TunnelAuthResult` (`{ "ok": true, "publicUrl": "..." }`).
+5. Both sides disable WebSocket read limits (`SetReadLimit(-1)`), wrap the WebSocket as a binary `net.Conn`, and start a `hashicorp/yamux` session over it:
+   - **Relay server** runs `yamux.Client` (opens streams for incoming public requests).
+   - **Tunnel client** runs `yamux.Server` (accepts streams and splices them to the local Squirmy server).
+   - Shared `DefaultYamuxConfig()`: `MaxStreamWindowSize = 1 MiB`, `EnableKeepAlive = true`, `KeepAliveInterval = 20s`, `ConnectionWriteTimeout = 30s`, `StreamOpenTimeout = 30s`, `StreamCloseTimeout = 5m`.
+6. If a second authenticated session connects for the same slug, the relay atomically swaps it in and closes the previous session. On disconnect, the client reconnects with jittered exponential backoff (`500ms` to `30s`, `[0.8, 1.2)` jitter; auth rejections wait at least `15s`). `ReconnectNow()` interrupts backoff immediately (used on system wake).
+
+### Proxying, unbuffered streaming and WebSocket passthrough
+
+Each connected tunnel owns a dedicated `httputil.ReverseProxy` whose `http.Transport.DialContext` opens a new `yamux` stream instead of a TCP socket:
+
+- **`FlushInterval: -1`** flushes every write immediately so live FFmpeg transcodes and Server-Sent Events stream with no buffering delay.
+- **`DisableCompression: true`** and **`DisableKeepAlives: true`** keep one `yamux` stream per HTTP request or upgraded WebSocket connection and let Squirmy handle its own compression and `Range` responses untouched.
+- **WebSocket passthrough (`/socket.io`):** Go's `httputil.ReverseProxy` natively handles `101 Switching Protocols` upgrades over the `yamux` stream. On the client side, `handleStream` dials the local target over TCP (or TLS if `TargetURL` is `https://`) and splices bytes bidirectionally with 32 KiB buffers (`io.CopyBuffer`). Closing the `yamux` stream when a public client cancels immediately closes the local TCP connection so abandoned live transcodes stop at once.
+- **Forwarded headers:** `Rewrite` sets `Host` and `X-Forwarded-Host` to `<slug>.<baseDomain>`, `X-Forwarded-Proto` to the public scheme (`https` when TLS), `X-Forwarded-For` and `X-Real-IP` to the real client IP (extracted from `RELAY_CLIENT_IP_HEADER`, `X-Forwarded-For` or `X-Real-IP` only when `RELAY_BEHIND_PROXY=true`, otherwise `RemoteAddr`), and strips any inbound `Forwarded` header.
+- **Limits:** a per-tunnel semaphore channel caps concurrent streams (`RELAY_MAX_STREAMS_PER_TUNNEL`, default 64, returning `503` + `Retry-After: 1` when full), and `limits.WrapConn` enforces the optional token-bucket bandwidth cap (`RELAY_MAX_BYTES_PER_SECOND`) while tracking `bytesIn`/`bytesOut` counters.
+
+## Signed updates and release pipeline
+
+### Runtime bundle layout
+
+`scripts/bundle-runtime/bundle.mjs` downloads pinned toolchains from `scripts/bundle-runtime/versions.json` (verifying every SHA-256 digest), builds `@squirmy/contracts`, `@squirmy/client-core`, `@squirmy/server` and `@squirmy/web`, installs pruned production dependencies for the target OS/CPU (pruning unused `argon2` prebuilds), and writes:
+
+```
+<runtime>/
+  bin/               node, ffmpeg, ffprobe, fpcalc
+  postgres/          bin/, lib/ (with pg_trgm & plpgsql), share/
+  app/               compiled server, Drizzle migrations, web dist, pruned node_modules
+  LICENSES/          SQUIRMY-GPL-3.0.txt, THIRD-PARTY-NOTICES.txt
+  runtime-meta.json  version, target, nodeVersion, pgVersion, createdAt
+```
+
+For portable updates, `.github/workflows/desktop.yml` packages `<runtime>/` as `squirmy-runtime-<version>-<target>.tar.gz` (dereferencing symlinks with `tar -czhf` so the updater's strict extractor only sees regular files and directories) on Unix, and `squirmy-runtime-<version>-windows-<arch>.zip` on Windows.
+
+### Signed manifest format
+
+`scripts/bundle-runtime/sign-manifest.mjs` generates three files from a release directory:
+
+1. `manifest.json` — full release catalog (`schemaVersion: 1`, `version`, `publishedAt`, `releaseNotesUrl`, `platforms` keyed by bundle target such as `darwin-arm64`, and flat `artifacts` array with `sha256` and `size`).
+2. `manifest.json.sig` — base64-encoded detached Ed25519 signature over the exact bytes of `manifest.json`.
+3. `manifest-envelope.json` — self-contained `SignedEnvelope` consumed directly by `apps/tray/internal/updater`:
+
+```json
+{
+  "payload": {
+    "version": "1.2.3",
+    "releasedAt": "2026-12-07T00:00:00.000Z",
+    "changelog": "",
+    "platforms": {
+      "darwin-arm64": {
+        "url": "https://github.com/IsaacThoman/squirmy/releases/download/v1.2.3/squirmy-runtime-1.2.3-darwin-arm64.tar.gz",
+        "sha256": "<64-hex-sha256>",
+        "size": 123456789
+      },
+      "darwin-amd64": { "...": "..." },
+      "windows-amd64": { "...": "..." },
+      "windows-arm64": { "...": "..." },
+      "linux-amd64": { "...": "..." },
+      "linux-arm64": { "...": "..." }
+    }
+  },
+  "signature": "<base64 Ed25519 signature over the exact raw JSON bytes of payload>"
+}
+```
+
+Platform keys inside `manifest-envelope.json` use Go's `GOOS-GOARCH` naming (`darwin-arm64`, `darwin-amd64`, `windows-amd64`, `windows-arm64`, `linux-amd64`, `linux-arm64`).
+
+### Verification and automatic rollback (`internal/updater`)
+
+1. `VerifyManifest` decodes the envelope, verifies the Ed25519 signature over the raw `json.RawMessage` bytes of `payload` against `DefaultPublicKeyBase64` (injected at build time via `-ldflags`), and only then parses `Manifest`.
+2. `Install` streams the platform archive to a temporary file while computing its SHA-256 digest and rejects any mismatch.
+3. Extraction (`extractTarGzSafe` / `extractZipSafe`) into a temporary staging directory under `<data-dir>/runtime/.staging-*` rejects path traversal (`..`, absolute paths, escapes outside destination) and any non-regular/non-directory tar entry (such as symlinks or device nodes).
+4. The staged directory is atomically renamed to `<data-dir>/runtime/<version>`, `<data-dir>/runtime/active-version` is updated, and `supervisor.SwitchRuntimeVersion` restarts Node against the new runtime. The supervisor checks `/ready` for database access and `/health` for the Squirmy service identifier.
+5. If startup or the readiness probes fail, `Install` rewrites `active-version` back to the previous version and restarts the previous runtime automatically.
+
+### CI workflows and signing secrets
+
+Two workflows build and publish releases:
+
+- `.github/workflows/desktop.yml` builds `darwin-arm64`, `darwin-x64`, `windows-x64`, `linux-x64` and `linux-arm64`, packages installers (`.dmg`, Inno Setup `.exe` + portable `.zip`, `.deb` + `.rpm` + `.tar.gz`), generates `SHA256SUMS.txt` and the signed manifests, and uploads assets to GitHub Releases on `v*` tags, published releases or `workflow_dispatch`.
+- `.github/workflows/relay.yml` runs `go vet` and `go test -race` on `packages/relay-go` and `apps/relay`, and publishes `ghcr.io/isaacthoman/squirmy-relay` (`linux/amd64`, `linux/arm64`) on releases and `v*` / `relay-v*` tags.
+
+Optional repository secrets and variables used by `.github/workflows/desktop.yml` (omitting signing secrets produces unsigned artifacts rather than failing the build):
+
+| Name | Kind | Purpose |
+|---|---|---|
+| `SQUIRMY_UPDATE_SIGNING_KEY` | Secret | Base64 Ed25519 private signing key for `sign-manifest.mjs`. Generate with `node scripts/bundle-runtime/sign-manifest.mjs --generate-keypair`. |
+| `SQUIRMY_UPDATE_PUBLIC_KEY` | Variable | Base64 Ed25519 public key embedded into `squirmy-tray` via `-ldflags "-X github.com/IsaacThoman/squirmy/apps/tray/internal/updater.DefaultPublicKeyBase64=..."`. |
+| `APPLE_DEVELOPER_ID_APP` | Secret | macOS Developer ID Application signing identity name. |
+| `APPLE_DEVELOPER_ID_P12_BASE64` | Secret | Base64-encoded Developer ID `.p12` certificate. |
+| `APPLE_DEVELOPER_ID_P12_PASSWORD` | Secret | Password for the `.p12` certificate. |
+| `APPLE_NOTARY_ISSUER_ID` | Secret | App Store Connect API issuer UUID for `xcrun notarytool`. |
+| `APPLE_NOTARY_KEY_ID` | Secret | App Store Connect API key ID. |
+| `APPLE_NOTARY_PRIVATE_KEY` | Secret | App Store Connect API `.p8` private key (PEM). |
+| `WINDOWS_SIGN_CERT_BASE64` | Secret | Base64-encoded PKCS#12 (`.pfx`) Authenticode certificate. |
+| `WINDOWS_SIGN_CERT_PASSWORD` | Secret | Password for the `.pfx` certificate. |

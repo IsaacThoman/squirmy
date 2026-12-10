@@ -36,8 +36,10 @@ final class PairingUITests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment = ["SQUIRMY_PHONE": "wake", "SQUIRMY_ROUTE": "now-playing"]
     app.launch()
-    // The line under the artist names the other device ("Playing on …") only once playback is there.
-    let status = app.descendants(matching: .any)["playerStatus"]
+    // The chip or artist-line fallback names the other device ("Playing on …") only once playback is there.
+    let status = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "identifier == %@ OR identifier == %@", "playerStatus", "nowPlayingDevice"))
+      .firstMatch
     XCTAssertTrue(
       waitUntil(90) { status.exists && (status.label.hasPrefix("Playing on ") || status.label.hasPrefix("Paused on ")) },
       "playback never moved to the iPhone: \(status.exists ? status.label : "no status line")"

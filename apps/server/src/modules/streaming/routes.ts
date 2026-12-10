@@ -1,9 +1,9 @@
 import { Id, PlaybackQuery, StreamIntent, StreamProfile, type PlaybackDescriptor } from '@squirmy/contracts'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
-import { mediaFiles } from '../../database/schema.js'
+import { libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
 import { requireUser } from '../../lib/auth.js'
 import { forbidden, notFound, unauthorized } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
@@ -11,7 +11,7 @@ import { assertFileAllowed } from '../catalog/explicit.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { measureOnPlay } from '../loudness/index.js'
 import { streamSignal } from './files.js'
-import { buildPlaybackDescriptor, verifyStreamSignature } from './playback.js'
+import { buildPlaybackDescriptor, verifyStreamSignature, verifyStreamToken } from './playback.js'
 import { isFragmented } from './profiles.js'
 import { selectFile } from './select.js'
 import { openStream } from './stream.js'
@@ -28,12 +28,76 @@ const StreamQuery = z.object({
   start: z.coerce.number().nonnegative().max(Number.MAX_SAFE_INTEGER / 1000).optional(),
 })
 
-/** A valid signature for this file and profile, or else a signed-in session. */
-async function authorizeStream(request: FastifyRequest, fileId: string, profile: StreamProfile, query: z.infer<typeof StreamQuery>) {
-  const signedUser = query.sig ? await verifyStreamSignature(fileId, profile, query) : null
-  if (signedUser) return signedUser
+function streamSessionUser(request: FastifyRequest, signature: string | undefined): string {
   if (request.user) return requireUser(request).id
-  throw query.sig ? forbidden('This link is invalid or has expired', 'invalid_signature') : unauthorized()
+  throw signature ? forbidden('This link is invalid or has expired', 'invalid_signature') : unauthorized()
+}
+
+/**
+ * Resolves stream authorization, file metadata, library root path, and block/explicit
+ * guards in a single database query on the hot Range-request path.
+ */
+async function resolveStreamAccess(request: FastifyRequest, fileId: string, profile: StreamProfile, query: z.infer<typeof StreamQuery>) {
+  const signedUid = query.sig ? verifyStreamToken(fileId, profile, query) : null
+  const checkUserId = signedUid ?? streamSessionUser(request, query.sig)
+  const [row] = await db.select({
+    file: mediaFiles,
+    rootPath: libraryRoots.path,
+    signedUserValid: signedUid !== null
+      ? sql<boolean>`exists (select 1 from users u where u.id = ${checkUserId} and u.disabled_at is null and u.role <> 'pending')`
+      : sql<boolean>`true`,
+    allowsExplicit: sql<boolean>`coalesce((
+      select not u.explicit_restricted and coalesce((u.settings ->> 'allowExplicit')::boolean, true)
+      from users u where u.id = ${checkUserId}
+    ), true)`,
+    recordingExplicit: recordings.explicit,
+    artistBlocked: sql<boolean>`case
+      when ${mediaFiles.recordingId} is not null then
+        exists (select 1 from blocked_artists ba where ba.user_id = ${checkUserId} and ba.artist_id = ${recordings.primaryArtistId})
+        or exists (
+          select 1 from recording_artists ra
+          join blocked_artists ba on ba.user_id = ${checkUserId} and ba.artist_id = ra.artist_id
+          where ra.recording_id = ${mediaFiles.recordingId}
+        )
+      when ${mediaFiles.albumId} is not null then
+        exists (
+          select 1 from albums a
+          where a.id = ${mediaFiles.albumId} and (
+            exists (select 1 from blocked_artists ba where ba.user_id = ${checkUserId} and ba.artist_id = a.primary_artist_id)
+            or exists (
+              select 1 from album_artists aa
+              join blocked_artists ba on ba.user_id = ${checkUserId} and ba.artist_id = aa.artist_id
+              where aa.album_id = a.id
+            )
+          )
+        )
+      else false
+    end`,
+    trackBlocked: sql<boolean>`${mediaFiles.recordingId} is not null and exists (
+      select 1 from blocked_tracks bt where bt.user_id = ${checkUserId} and bt.recording_id = ${mediaFiles.recordingId}
+    )`,
+  })
+    .from(mediaFiles)
+    .leftJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
+    .leftJoin(recordings, eq(recordings.id, mediaFiles.recordingId))
+    .where(eq(mediaFiles.id, fileId))
+
+  if (!row) {
+    if (signedUid && !await verifyStreamSignature(fileId, profile, query)) streamSessionUser(request, query.sig)
+    throw notFound('No such file', 'not_available')
+  }
+
+  let userId = checkUserId
+  if (signedUid && !row.signedUserValid) {
+    userId = streamSessionUser(request, query.sig)
+    await assertFileAllowed(userId, row.file)
+  } else {
+    if (row.artistBlocked) throw forbidden('You have blocked this artist', 'artist_blocked')
+    if (row.trackBlocked) throw forbidden('You have blocked this song', 'track_blocked')
+    const explicit = typeof row.file.tags?.explicit === 'boolean' ? row.file.tags.explicit : row.recordingExplicit === true
+    if (explicit && !row.allowsExplicit) throw forbidden('Explicit content is turned off for this account', 'explicit_not_allowed')
+  }
+  return { userId, file: row.file, rootPath: row.rootPath }
 }
 
 async function stream(request: FastifyRequest, reply: FastifyReply) {
@@ -41,10 +105,7 @@ async function stream(request: FastifyRequest, reply: FastifyReply) {
   if (!params.success) throw notFound()
   const { fileId, profile } = params.data
   const query = StreamQuery.parse(request.query)
-  const userId = await authorizeStream(request, fileId, profile, query)
-  const [file] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, fileId))
-  if (!file) throw notFound('No such file', 'not_available')
-  await assertFileAllowed(userId, file)
+  const { userId, file, rootPath } = await resolveStreamAccess(request, fileId, profile, query)
   const response = await openStream(file, profile, {
     range: request.headers.range,
     ifRange: [request.headers['if-range']].flat()[0],
@@ -53,6 +114,7 @@ async function stream(request: FastifyRequest, reply: FastifyReply) {
     intent: query.intent,
     startMs: isFragmented(profile) ? query.start : undefined,
     userId,
+    rootPath,
     signal: profile === 'original' ? undefined : streamSignal(reply.raw),
   })
   if (response.body && !query.download) {

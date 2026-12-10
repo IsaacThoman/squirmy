@@ -21,7 +21,7 @@ import {
   type HostProps,
   type ModalBottomSheetRef,
 } from '@expo/ui/jetpack-compose';
-import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, selectable, selectableGroup, Shapes, verticalScroll, weight, type ModifierConfig } from '@expo/ui/jetpack-compose/modifiers';
+import { background, clip, defaultMinSize, size as sized, fillMaxWidth, padding, semantics, selectable, selectableGroup, Shapes, verticalScroll, weight, type ModifierConfig } from '@expo/ui/jetpack-compose/modifiers';
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { StyleSheet, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { sentenceCase } from '../../dialogButtons';
@@ -93,7 +93,7 @@ export function Switch({ value, onValueChange, disabled = false, accessibilityLa
  * dragged, the gap around the handle and the stop indicator at the end. `steps` adds ticks
  * with a segment haptic at each. Values report while dragging; `onSlidingComplete` at the end.
  */
-export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, style, colors, size = 'default' }: {
+export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max = 1, steps = 0, disabled = false, accessibilityLabel, valueDescription, style, colors, size = 'default' }: {
   value: number;
   onValueChange?: (value: number) => void;
   onSlidingComplete?: () => void;
@@ -103,6 +103,7 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
   disabled?: boolean;
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
+  valueDescription?: string;
   /**
    * The roles' colours by default. On a cover-coloured page the inactive track
    * (`secondaryContainer`) can sit at the page's own tone and vanish: give it one that shows.
@@ -118,9 +119,9 @@ export function Slider({ value, onValueChange, onSlidingComplete, min = 0, max =
     thumbColor: colors.active, activeTrackColor: colors.active, activeTickColor: colors.inactive,
     inactiveTrackColor: colors.inactive, inactiveTickColor: colors.active,
   }, [colors]);
-  return <View style={[styles.slider, style]} accessibilityLabel={accessibilityLabel}>
+  return <View style={[styles.slider, style]}>
     <M3Host style={styles.fill}>
-      <ComposeSlider value={value} min={min} max={max} steps={steps} enabled={!disabled} colors={sliderColors}
+      <ComposeSlider modifiers={[semantics({ contentDescription: accessibilityLabel, stateDescription: valueDescription })]} value={value} min={min} max={max} steps={steps} enabled={!disabled} colors={sliderColors}
         {...size === 'quiet' ? quietSlider : null}
         onValueChange={next => {
           if (steps > 0) haptics.segmentTick();
@@ -422,9 +423,10 @@ export const sheetEnd = (bottomInset: number) => bottomInset + 16;
  * foot) and fades its content into its surface over the bottom `bottomFade` dp while it runs on
  * below the screen (`halfDetent` in `songSheet.ts`); the fade goes as the sheet rises to its end.
  */
-export function BottomSheet({ children, onDismiss, halfDetent = false, detent, sheetRef }: {
+export function BottomSheet({ children, title, onDismiss, halfDetent = false, detent, sheetRef }: {
   children: ReactNode;
   onDismiss: () => void;
+  title: string;
   halfDetent?: boolean;
   detent?: { partialHeight: number; bottomFade: number } | null;
   /** `hide()` animates it away (then call what follows yourself: it does not call `onDismiss`). */
@@ -436,7 +438,7 @@ export function BottomSheet({ children, onDismiss, halfDetent = false, detent, s
   // than ending in an ellipsis.
   const { width } = useWindowDimensions();
   return <M3Host style={styles.zero}>
-    <ModalBottomSheet ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!halfDetent}
+    <ModalBottomSheet modifiers={[semantics({ paneTitle: title })]} ref={sheetRef} onDismissRequest={onDismiss} skipPartiallyExpanded={!halfDetent}
       partialHeight={halfDetent ? detent?.partialHeight : undefined} bottomFade={halfDetent ? detent?.bottomFade : undefined}
       containerColor={sheetSurface(colors, dark)} contentColor={colors.onSurface} showDragHandle
       scrimColor={withAlpha(colors.scrim.slice(0, 7), dark ? sheetScrim.dark : sheetScrim.light)}>

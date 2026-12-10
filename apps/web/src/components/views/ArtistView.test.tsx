@@ -80,6 +80,28 @@ describe('artist sections', () => {
 })
 
 describe('see all', () => {
+  it('updates a mounted release’s Wantlist bookmark in both directions', async () => {
+    const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(900)
+    onTestFinished(() => height.mockRestore())
+    const { fake } = await renderPage(artist => artist, {
+      requester: false,
+      route: `/artist/${id}/releases/album`,
+      setup: ({ api }) => {
+        api.catalog.artistReleases.mockResolvedValue({ items: [lowTide], nextCursor: null })
+        api.userdata.wants.mockResolvedValue({ items: [], nextCursor: null })
+      },
+    })
+    const add = await screen.findByRole('button', { name: 'Add Low Tide to Wantlist' })
+    await userEvent.click(add)
+    const remove = await screen.findByRole('button', { name: 'Remove Low Tide from Wantlist' })
+    expect(remove).toBe(add)
+    expect(remove).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(remove)
+    expect(await screen.findByRole('button', { name: 'Add Low Tide to Wantlist' })).toHaveAttribute('aria-pressed', 'false')
+    expect(fake.api.userdata.want).toHaveBeenCalledWith('album', lowTide.id)
+    expect(fake.api.userdata.unwant).toHaveBeenCalledWith('album', lowTide.id)
+  })
+
   it('pages one section as it scrolls and leads back to the artist', async () => {
     // jsdom lays nothing out; the grid renders the rows a window of this size shows.
     const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(900)

@@ -83,7 +83,9 @@ final class SystemSurfacesUITests: XCTestCase {
     phone.tap()
     RunLoop.current.run(until: Date().addingTimeInterval(1))
     shot("phone-2-waking")
-    let status = app.descendants(matching: .any)["playerStatus"]
+    let status = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "identifier == %@ OR identifier == %@", "playerStatus", "nowPlayingDevice"))
+      .firstMatch
     XCTAssertTrue(
       waitUntil(60) { status.exists && status.label.hasPrefix("Playing on ") },
       "playback never moved to \(name): \(status.exists ? status.label : "no status line")"

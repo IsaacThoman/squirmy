@@ -9,7 +9,7 @@ Squirmy serves everything from one port (4747): the web app, the API under `/api
 | Traffic | What it needs from the proxy |
 |---|---|
 | `/socket.io` | **WebSocket upgrades.** Playback state, device lists and live updates use one long-lived socket per open app. Without upgrades the web app shows "Reconnecting to the server…" and playback control between devices stops working. |
-| `/api/v1/imports/…/files`, `/api/v1/acquisition/deliveries/…` | **Large request bodies.** Uploads are streamed, up to 4 GiB per file by default (`importMaxFileBytes`, which an admin can raise). The proxy must not cap or buffer them. |
+| `/api/v1/imports/…/files`, `/api/v1/acquisition/deliveries/…` | **Large request bodies.** Stream the request body. Imports allow 4 GiB per file by default. Provider deliveries also enforce the acquisition policy’s per-file limit (500 MiB by default). Set the proxy limit high enough for the whole request. |
 | `/api/v1/stream/…`, `/rest/stream` | **Range requests** for seeking, passed through untouched, and **unbuffered responses**: a transcode is sent while ffmpeg encodes it, so buffering delays the start of playback. |
 | Everything | `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, so the server knows the client and that the request was HTTPS. |
 
@@ -193,7 +193,7 @@ It changes three things:
 
 Anyone who can reach port 4747 directly can write any `X-Forwarded-*` headers. `true` ignores them from internet addresses that reach Squirmy as themselves, but Docker's published ports often present outside clients as the bridge address (see [step 1](#_1-configure-squirmy)), and a number trusts any peer. So keep the port bound to localhost or the Compose network whenever `TRUST_PROXY` is set. Docker's published ports also bypass host firewalls such as ufw. If the proxy reaches Squirmy from a global IPv6 address (a Docker IPv6 network on a public prefix), `true` does not trust it: list its address or prefix instead.
 
-`CLIENT_IP_HEADER` needs `TRUST_PROXY`; the server refuses to start with one and not the other.
+You can set `TRUST_PROXY` on its own. Setting `CLIENT_IP_HEADER` while `TRUST_PROXY=false` prevents the server from starting.
 
 ## HTTPS and the apps
 

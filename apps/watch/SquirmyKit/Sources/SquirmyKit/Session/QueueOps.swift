@@ -9,18 +9,6 @@ import Foundation
 /// The entry lists in the order refs are resolved against the base queue.
 private let entryLists: [QueueListName] = [.manual, .queue, .history, .autoplayQueue, .playedInCycle]
 
-private enum Item: Equatable {
-  case entry(QueueEntry)
-  case id(String)
-
-  var key: String {
-    switch self {
-    case .entry(let entry): entry.id
-    case .id(let id): id
-    }
-  }
-}
-
 /// The entries a ref may name: those inlined so far (the latest wins), then the base queue's, first of each id.
 private final class Entries {
   private var inlined: [String: QueueEntry] = [:]
@@ -60,10 +48,6 @@ private func entries(of queue: SessionQueue, _ list: QueueListName) -> [QueueEnt
   }
 }
 
-private func items(of queue: SessionQueue, _ list: QueueListName) -> [Item] {
-  list == .playOrder ? queue.playOrder.map(Item.id) : entries(of: queue, list).map(Item.entry)
-}
-
 /**
  * The queue after `ops`, or nil when they do not apply: an index past the end, an unknown
  * ref, an item of the wrong kind for its list, a patch that changes an entry's id, or (when
@@ -71,89 +55,73 @@ private func items(of queue: SessionQueue, _ list: QueueListName) -> [Item] {
  */
 public func applyQueueOps(_ base: SessionQueue, _ ops: [QueueOp], lengths: QueueLengths? = nil) -> SessionQueue? {
   let resolver = Entries(base)
-  var lists: [QueueListName: [Item]] = [:]
-  for op in ops {
-    let list = listName(op)
-    guard let applied = applyOp(op, lists[list] ?? items(of: base, list), resolver) else { return nil }
-    lists[list] = applied
-  }
   var result = base
-  for (list, values) in lists {
+  for op in ops {
+    let list: QueueListName
+    switch op {
+    case .splice(let name, _, _, _), .permute(let name, _, _), .patch(let name, _, _), .removeIds(let name, _): list = name
+    }
     if list == .playOrder {
-      var ids: [String] = []
-      for value in values {
-        guard case .id(let id) = value else { return nil }
-        ids.append(id)
-      }
-      result.playOrder = ids
+      if case .patch = op { return nil }
+      guard apply(op, to: &result.playOrder, id: { $0 }, resolve: { item in
+        if case .id(let id) = item { return id }
+        return nil
+      }) else { return nil }
     } else {
-      var listEntries: [QueueEntry] = []
-      for value in values {
-        guard case .entry(let entry) = value else { return nil }
-        listEntries.append(entry)
+      func applyEntries(_ items: inout [QueueEntry]) -> Bool {
+        apply(op, to: &items, id: { $0.id }) { item in
+          switch item {
+          case .entry(let entry):
+            resolver.inline(entry)
+            return entry
+          case .ref(let id): return resolver.get(id)
+          case .id: return nil
+          }
+        }
       }
-      switch list {
-      case .manual: result.manual = listEntries
-      case .queue: result.queue = listEntries
-      case .history: result.history = listEntries
-      case .autoplayQueue: result.autoplayQueue = listEntries
-      case .playedInCycle: result.playedInCycle = listEntries
-      case .playOrder: break
+      let applied: Bool = switch list {
+      case .manual: applyEntries(&result.manual)
+      case .queue: applyEntries(&result.queue)
+      case .history: applyEntries(&result.history)
+      case .autoplayQueue: applyEntries(&result.autoplayQueue)
+      case .playedInCycle: applyEntries(&result.playedInCycle)
+      case .playOrder: false
       }
+      if !applied { return nil }
     }
   }
   if let lengths, result.lengths != lengths { return nil }
   return result
 }
 
-private func listName(_ op: QueueOp) -> QueueListName {
+private func apply<Element>(_ op: QueueOp, to items: inout [Element], id: (Element) -> String, resolve: (QueueOpItem) -> Element?) -> Bool {
   switch op {
-  case .splice(let list, _, _, _), .removeIds(let list, _), .permute(let list, _, _), .patch(let list, _, _): list
-  }
-}
-
-private func applyOp(_ op: QueueOp, _ items: [Item], _ entries: Entries) -> [Item]? {
-  switch op {
-  case .splice(let list, let at, let remove, let insert):
-    guard at >= 0, remove >= 0, at + remove <= items.count else { return nil }
-    var inserted: [Item] = []
+  case .splice(_, let at, let remove, let insert):
+    guard at >= 0, at <= items.count, remove >= 0, remove <= items.count - at else { return false }
+    var inserted: [Element] = []
+    inserted.reserveCapacity(insert.count)
     for item in insert {
-      guard let resolved = resolve(list, item, entries) else { return nil }
-      inserted.append(resolved)
+      guard let value = resolve(item) else { return false }
+      inserted.append(value)
     }
-    return Array(items[..<at]) + inserted + Array(items[(at + remove)...])
+    items.replaceSubrange(at..<at + remove, with: inserted)
   case .removeIds(_, let ids):
     let removed = Set(ids)
-    return items.filter { !removed.contains($0.key) }
+    items.removeAll { removed.contains(id($0)) }
   case .permute(_, let at, let from):
-    guard at >= 0, at + from.count <= items.count else { return nil }
+    guard at >= 0, at <= items.count, from.count <= items.count - at else { return false }
     var seen = [Bool](repeating: false, count: from.count)
+    var reordered: [Element] = []
+    reordered.reserveCapacity(from.count)
     for index in from {
-      guard index >= 0, index < from.count, !seen[index] else { return nil }
+      guard from.indices.contains(index), !seen[index] else { return false }
       seen[index] = true
+      reordered.append(items[at + index])
     }
-    var result = items
-    for (i, index) in from.enumerated() { result[at + i] = items[at + index] }
-    return result
-  case .patch(let list, let at, let entry):
-    guard list != .playOrder, at >= 0, at < items.count else { return nil }
-    guard let resolved = resolve(list, entry, entries), resolved.key == items[at].key else { return nil }
-    var result = items
-    result[at] = resolved
-    return result
+    items.replaceSubrange(at..<at + from.count, with: reordered)
+  case .patch(_, let at, let entry):
+    guard items.indices.contains(at), let value = resolve(entry), id(value) == id(items[at]) else { return false }
+    items[at] = value
   }
-}
-
-private func resolve(_ list: QueueListName, _ item: QueueOpItem, _ entries: Entries) -> Item? {
-  if list == .playOrder {
-    if case .id(let id) = item { return .id(id) }
-    return nil
-  }
-  switch item {
-  case .id: return nil
-  case .ref(let ref): return entries.get(ref).map(Item.entry)
-  case .entry(let entry):
-    entries.inline(entry)
-    return .entry(entry)
-  }
+  return true
 }

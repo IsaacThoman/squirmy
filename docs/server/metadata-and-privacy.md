@@ -1,10 +1,10 @@
 # Metadata and privacy
 
-Squirmy identifies music and fills in covers, images, biographies and lyrics by asking public services. This page lists every service the server can contact, exactly what it sends, and how to turn each off. It also covers the API keys you can add and the optional local search index.
+Squirmy identifies music and fills in covers, images, biographies and lyrics by asking public services. This page describes the metadata and search services, what they receive and how to turn them off. It also covers the API keys you can add and the optional local search index.
 
 ## Who talks to whom
 
-The web app and the iOS app talk only to your server. Covers and artist images are downloaded by the server and served from `/api/v1/art`, so a listener's browser or phone never contacts a third party for them. The server downloads images only over HTTPS and only from public addresses, never from your own machine or network, whatever a link in a service's data points to. (Some admin screens link to MusicBrainz pages, which open only if you click them.)
+For library browsing and playback the apps contact your server. Covers and artist images are downloaded by the server and served from `/api/v1/art`, so a listener's browser or phone never contacts a third party for them. The server downloads images only over HTTPS and only from public addresses, never from your own machine or network, whatever a link in a service's data points to. (Some admin screens link to MusicBrainz pages, which open only if you click them.)
 
 The server contacts the services below. Each sees the server's IP address and this User-Agent, which names the software but nothing about you or your users:
 
@@ -18,11 +18,11 @@ Responses are cached in the database (`http_cache`), so the same question is not
 
 | Service | Contacted when | What is sent | Default | Turn it off |
 |---|---|---|---|---|
-| **MusicBrainz** (`musicbrainz.org`, or your mirror) | Identifying albums after a scan or import; **Fix match** searches; opening an artist or album page; catalog search when Deezer is off and there is no local index | Album artist and title, track counts, barcodes and ISRCs from your tags, MusicBrainz ids, Deezer links and barcodes being bridged to MusicBrainz, and the search text an admin types in Fix match (or any user's search text, when it answers catalog search) | On | **Admin → Server settings → MusicBrainz**. Nothing new is identified while it is off; switching it back on starts on what waited. |
+| **MusicBrainz** (`musicbrainz.org`, or your mirror) | Identifying albums after a scan or import; **Fix match** searches; opening an artist or album page; catalog search when earlier providers are unavailable or fail | Album artist and title, track counts, barcodes and ISRCs from your tags, MusicBrainz ids, Deezer links and barcodes being bridged to MusicBrainz, and the search text an admin types in Fix match (or any user's search text, when it answers catalog search) | On | **Admin → Server settings → MusicBrainz**. Nothing new is identified while it is off; switching it back on starts on what waited. |
 | **Cover Art Archive** (`coverartarchive.org`, images served from `archive.org`) | Fetching covers for identified albums, and for albums you browse | MusicBrainz release and release-group ids | On | **Cover Art Archive** |
-| **Deezer** (`api.deezer.com`, images from Deezer's image servers) | **Every catalog search**, as users type, unless the local search index is ready; artist pages; covers MusicBrainz lacks; mixes and autoplay (similar artists and Deezer's related-track radio of an artist, whose songs become catalog entries); the tempo of songs whose tags and [sonic analysis](./sonic-analysis.md) give none | Users' search text; artist names; album credits and titles (to find the songs of an album MusicBrainz alone listed); album barcodes (UPC); ISRCs; Deezer ids | On | **Deezer**. Catalog search then falls back to MusicBrainz, which matches titles only. |
+| **Deezer** (`api.deezer.com`, images from Deezer's image servers) | Catalog searches when the local index is unavailable or fails; artist pages; covers MusicBrainz lacks; mixes and autoplay (similar artists and Deezer's related-track radio of an artist, whose songs become catalog entries); the tempo of songs whose tags and [sonic analysis](./sonic-analysis.md) give none | Users' search text; artist names; album credits and titles (to find the songs of an album MusicBrainz alone listed); album barcodes (UPC); ISRCs; Deezer ids | On | **Deezer**. If the local index cannot answer, catalog search can use MusicBrainz, including searches for a title with its artist. |
 | **Wikidata, Wikipedia, Wikimedia Commons** | Artist images and biographies, album descriptions | Wikidata ids taken from MusicBrainz, Wikipedia page titles | On | **Wikidata and Wikipedia** |
-| **LRCLIB** (`lrclib.net`) | Lyrics for owned tracks without lyrics in the file or a `.lrc` file, and when lyrics are opened | Track title, artist, album and length | On | **LRCLIB** |
+| **LRCLIB** (`lrclib.net`) | Lyrics for owned tracks without usable embedded or sidecar lyrics (`.lrc` or `.ttml`), and when lyrics are opened | Track title, artist, album and length | On | **LRCLIB** |
 | **ListenBrainz** (`api.listenbrainz.org`, `labs.api.listenbrainz.org`) | With a server token: artist pages (top songs when Deezer has none, popularity), mixes and autoplay (similar artists) | MusicBrainz artist and recording ids, the server token | Off until an admin adds a token | **API keys → ListenBrainz → Remove key** |
 | **ListenBrainz**, per user | A user connects ListenBrainz in their settings | That user's plays: title, artist, album, track number, length, start time, MusicBrainz ids, with the user's own token | Off until a user connects | The user disconnects it |
 | **AcoustID** (`api.acoustid.org`) | Identifying files when tags and search do not produce a confident match | An audio fingerprint (computed on the server with `fpcalc`) and the length, with the key | Off until an admin adds a key | **API keys → AcoustID → Remove key** |
@@ -31,11 +31,11 @@ Responses are cached in the database (`http_cache`), so the same question is not
 | **MetaBrainz data** (`data.metabrainz.org`) | Only when an admin starts a **Search index** import | Nothing beyond the download request | Off | Do not start an import |
 | **Acquisition providers** (addresses you add) | Only after an admin adds one | Title, artist, length, album and ids of tracks being shown or requested | Off | See [Acquisition providers](./acquisition.md) |
 
-[Sonic analysis](./sonic-analysis.md) runs on the server: no audio, and nothing measured from it, is sent anywhere.
+[Sonic analysis](./sonic-analysis.md) measures audio locally. The separate AcoustID lookup sends a fingerprint only when you configure its key.
 
 Turning a service off stops new requests to it, including downloads of covers and photos it listed earlier that nobody had opened yet; those show no image until the service is back on. What it already provided (downloaded covers, ids, lyrics) stays.
 
-To run a server that sends nothing about your library anywhere, turn off all five sources under **Metadata sources** and add no keys. Music then stays as its tags describe it ("From tags only"), with embedded and folder artwork, embedded and `.lrc` lyrics, and search over your own library.
+To keep metadata lookups local, turn off all five sources under **Metadata sources** and leave the optional metadata keys unset. Music remains playable from tags, folder and embedded artwork, and embedded or sidecar lyrics. Search still covers your files and any installed local index. [Scrobbling](./scrobbling.md), [webhooks and MQTT](./integrations.md), and [acquisition providers](./acquisition.md) each have their own connections.
 
 ## API keys
 
@@ -62,7 +62,7 @@ If you run your own [MusicBrainz mirror](https://musicbrainz.org/doc/MusicBrainz
 
 ## The local search index
 
-Catalog search (finding music you do not own) normally asks Deezer as users type. The local search index is an optional copy of MusicBrainz's catalog in your own database, so searching for any artist, album or song is answered on your server in milliseconds and no search text leaves it.
+Catalog search (finding music you do not own) normally asks Deezer as users type. The local search index is an optional copy of MusicBrainz's catalog in your own database, so catalog search normally runs on your server. If the index query fails, search tries the next enabled provider. For local-only searches, turn off both Deezer and MusicBrainz.
 
 It is worth it when you want search to stay private, when you turned Deezer off, or when you want catalog search that does not depend on an outside service. It costs disk space and an import:
 

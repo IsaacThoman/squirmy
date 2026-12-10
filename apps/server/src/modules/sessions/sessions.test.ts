@@ -1,7 +1,7 @@
 import type { AddressInfo } from 'node:net'
 import { applyQueueOps, positionAt } from '@squirmy/client-core'
 import {
-  COMMAND_TRACK_LIMIT, QUEUE_LIMIT,
+  COMMAND_TRACK_LIMIT, LIKED_SONGS_ID, QUEUE_LIMIT,
   type ClientToServerEvents, type CommandAck, type EngineReport, type PlaybackContext, type QueueSeed, type ServerToClientEvents, type SessionCommand, type SessionHello, type SessionHelloAck,
   type ServerEvent, type SessionHandoffPrepare, type SessionQueue, type SessionState, type SignalReport,
 } from '@squirmy/contracts'
@@ -21,6 +21,9 @@ import { requestRecording } from '../acquisition/coverage.js'
 import { createSession } from '../auth/service.js'
 import { mergeRecording } from '../matching/merge.js'
 import { suggestAutoplay } from '../radio/suggest.js'
+import { changes as syncChanges } from '../sync/changes.js'
+import { currentSeq } from '../sync/log.js'
+import { syncLibrary } from '../sync/rows.js'
 import { onPlayStart, sessionsModule } from './index.js'
 import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, recordExternalPlay, replaceQueue } from './service.js'
 
@@ -211,7 +214,7 @@ describe('sessions', () => {
   }
 
   const seeds = (tracks = album.tracks): QueueSeed[] => tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 1 }))
-  const playAlbum = (startIndex?: number): SessionCommand => ({ type: 'playTracks', tracks: seeds(), startIndex, seed: 1, context: { type: 'album', id: album.albumId, title: album.title } })
+  const playAlbum = (startIndex?: number): Extract<SessionCommand, { type: 'playTracks' }> => ({ type: 'playTracks', tracks: seeds(), startIndex, seed: 1, context: { type: 'album', id: album.albumId, title: album.title } })
   const get = (path: string, token = user.token) => app.inject({ method: 'GET', url: `/api/v1${path}`, headers: { authorization: `Bearer ${token}` } })
 
   it('answers hello with the server time, the snapshot and the connected devices', async () => {
@@ -1835,7 +1838,7 @@ describe('sessions', () => {
 
     // A song row of the album page counts for the album.
     await a.send(playFrom({ type: 'album', id: album.albumId, title: album.title }, 1))
-    await eventually(playedRows, (rows) => expect(rows).toEqual([{ type: 'album', id: album.albumId, at: new Date(clock.now()) }]))
+    expect(await playedRows()).toEqual([{ type: 'album', id: album.albumId, at: new Date(clock.now()) }])
     await eventually(itemsInvalidations, (count) => expect(count).toBe(1))
 
     // Carrying on, pausing, resuming and skipping are not new plays.
@@ -1882,6 +1885,21 @@ describe('sessions', () => {
     await eventually(itemsInvalidations, (count) => expect(count).toBe(6))
   })
 
+  it('makes the latest collection’s new timestamp available to sync at acknowledgment', async () => {
+    const clock = stoppedClock()
+    const a = await device('device-played-at')
+    const liked = { type: 'liked' as const, id: null, title: 'Liked Songs' }
+    await a.send({ ...playAlbum(), context: liked })
+    const since = await currentSeq()
+    const library = await syncLibrary(user.id)
+
+    clock.advance(1000)
+    await a.send({ ...playAlbum(), context: liked })
+    const delta = await syncChanges(user.id, { since, library: library.hash })
+    expect(delta.library?.playedAt?.[LIKED_SONGS_ID]).toBe(new Date(clock.now()).toISOString())
+    expect(delta.library?.order).toEqual({})
+  })
+
   it('re-anchors on engine reports that drift or stall, and ignores the rest', async () => {
     const clock = stoppedClock()
     const a = await device('device-a-0015')
@@ -1919,7 +1937,7 @@ describe('sessions', () => {
     a.socket.emit('session:signal', { ...report, delivery: { ...report.delivery, profile: 'nonsense' } } as unknown as SignalReport)
     a.socket.emit('session:signal', report)
     await eventually(() => b.events('session:signal'), (events) => expect(events).toEqual([{ ...report, deviceId: 'device-a-0017' }]))
-    expect(a.events('session:signal')).toHaveLength(1)
+    await eventually(() => a.events('session:signal'), (events) => expect(events).toHaveLength(1))
 
     const c = await open('device-c-0017')
     const reply = await c.hello(false)

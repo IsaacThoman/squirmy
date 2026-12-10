@@ -17,3 +17,66 @@ describe('service worker registration', () => {
     await expect(registerServiceWorker(true, { register } as unknown as ServiceWorkerContainer)).resolves.toBeUndefined()
   })
 })
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+
+const origin = 'https://squirmy.test'
+
+function worker(shells: Record<string, Record<string, Response>>, artwork: Record<string, Response> = {}) {
+  const storage: Record<string, Record<string, Response>> = { ...shells, 'squirmy-artwork-v1': artwork }
+  const pathOf = (key: string | Request) => new URL(typeof key === 'string' ? key : key.url, origin).pathname
+  const open = async (name: string) => ({
+    match: async (key: string | Request) => storage[name]?.[pathOf(key)],
+    keys: async () => Object.keys(storage[name] ?? {}).map(path => new Request(origin + path)),
+  })
+  const fetch = vi.fn(async (_path: string) => { throw new TypeError('Offline') })
+  const handlers = new Map<string, (event: unknown) => void>()
+  runInNewContext(readFileSync('public/sw.js', 'utf8'), {
+    BUILD_REVISION: 'old',
+    SHELL_PATHS: ['/index.html', '/assets/old.js'],
+    URL, Request, Response, fetch,
+    caches: {
+      open,
+      keys: async () => Object.keys(storage),
+      match: async (path: string, { cacheName }: { cacheName: string }) => (await open(cacheName)).match(path),
+    },
+    self: {
+      location: { origin },
+      addEventListener: (event: string, handler: (event: unknown) => void) => handlers.set(event, handler),
+    },
+  })
+  return {
+    fetch,
+    request(path: string, destination = 'script') {
+      let response: Promise<Response> | undefined
+      handlers.get('fetch')!({
+        request: { url: origin + path, method: 'GET', headers: new Headers(), destination },
+        respondWith: (work: Promise<Response>) => { response = work },
+        waitUntil: () => {},
+      })
+      return response
+    },
+  }
+}
+
+describe('offline worker fetches', () => {
+  it('serves the exact chunk from a waiting worker’s precache', async () => {
+    const newChunk = new Response('new chunk')
+    const old = worker({
+      'squirmy-shell-old': { '/assets/old.js': new Response('old chunk') },
+      'squirmy-shell-new': { '/assets/new.js': newChunk },
+    })
+    await expect(old.request('/assets/new.js')).resolves.toBe(newChunk)
+    expect(old.fetch).not.toHaveBeenCalled()
+    await expect(old.request('/assets/uncached.js')).rejects.toThrow('Offline')
+  })
+
+  it('uses a cached rendition for the same artwork when the smaller one cannot load offline', async () => {
+    const cover = new Response('cover')
+    const old = worker({}, { '/art/sample/600.webp': cover, '/art/sample-other/1200.webp': new Response('different cover') })
+    await expect(old.request('/art/sample/96.webp', 'image')).resolves.toBe(cover)
+    await expect(old.request('/art/sample/300.webp', 'image')).resolves.toBe(cover)
+    expect(old.fetch).toHaveBeenCalledWith('/api/v1/art/sample/96.webp', { credentials: 'omit' })
+    await expect(old.request('/art/missing/96.webp', 'image')).rejects.toThrow('Offline')
+  })
+})

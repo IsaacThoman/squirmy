@@ -2,9 +2,9 @@ import { JUMP_BACK_IN } from '@squirmy/client-core'
 import {
   queryKeys, type AlbumDetail, type AlbumSummary, type HomeResponse, type LibraryItem, type Page, type PlaylistSummary,
 } from '@squirmy/contracts'
-import { QueryClient, type InfiniteData } from '@tanstack/react-query'
-import { describe, expect, it } from 'vitest'
-import { markPlayedOptimistically } from './played'
+import { QueryClient, QueryObserver, type InfiniteData } from '@tanstack/react-query'
+import { describe, expect, it, vi } from 'vitest'
+import { installPlayedOrdering, markPlayedOptimistically } from './played'
 
 const album = (id: string): AlbumSummary => ({
   id, mbid: null, title: `Album ${id}`, artistCredit: 'Artist', artists: [], year: 2024, type: 'album',
@@ -75,5 +75,47 @@ describe('markPlayedOptimistically (web)', () => {
     const first = home.sections[0]!.kind === 'items' ? home.sections[0]!.items[0] : undefined
     expect(first).toEqual({ kind: 'album', album: { ...album('a5'), liked: false } })
     expect(first && first.kind === 'album' && 'discs' in first.album).toBe(false)
+  })
+
+  it('keeps active lists and genre-filtered cached pages ordered before and after the acknowledgment', async () => {
+    const client = new QueryClient()
+    installPlayedOrdering(client)
+    const playedKey = [...queryKeys.libraryItems(), { sort: 'played', genre: 'rock' }]
+    const homeKey = queryKeys.home()
+    const first = { kind: 'album' as const, album: album('a1') }
+    const second = { kind: 'album' as const, album: album('a2') }
+    const library = (items: typeof first[]): InfiniteData<Page<LibraryItem>> => ({
+      pages: [{ items: items.map(item => ({ ...item, playedAt: '2026-12-08T00:00:00.000Z', pinned: false })), nextCursor: null }],
+      pageParams: [undefined],
+    })
+    const home = (items: typeof first[]): HomeResponse => ({ sections: [{ kind: 'items', id: JUMP_BACK_IN, title: 'Jump back in', items }] })
+    let resolveStale!: (home: HomeResponse) => void
+    let resolveConfirmed!: (home: HomeResponse) => void
+    const staleHome = new Promise<HomeResponse>(resolve => { resolveStale = resolve })
+    const confirmedHome = new Promise<HomeResponse>(resolve => { resolveConfirmed = resolve })
+    let serverConfirmed = false
+    client.setQueryData(playedKey, library([first, second]))
+    client.setQueryData(homeKey, home([first, second]))
+    const observer = new QueryObserver(client, { queryKey: homeKey, queryFn: () => serverConfirmed ? confirmedHome : staleHome })
+    const release = observer.subscribe(() => {})
+    const listRead = client.fetchQuery({ queryKey: playedKey, queryFn: async () => library([first, second]) })
+
+    const settle = markPlayedOptimistically(client, { type: 'album', id: second.album.id, title: second.album.title }, () => Date.UTC(2026, 11, 8))!
+    expect(observer.getCurrentResult().data).toEqual(home([second, first]))
+    expect(client.getQueryData(playedKey)).toEqual(library([second, first]))
+    await listRead
+    expect(client.getQueryData(playedKey)).toEqual(library([second, first]))
+
+    // The old Home request outlives the acknowledgment, even after the replacement read finishes.
+    serverConfirmed = true
+    settle(true)
+    resolveConfirmed(home([second, first]))
+    await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false))
+    resolveStale(home([first, second]))
+    await staleHome
+    expect(observer.getCurrentResult().data).toEqual(home([second, first]))
+    await client.fetchQuery({ queryKey: playedKey, queryFn: async () => library([second, first]) })
+    expect(client.getQueryData(playedKey)).toEqual(library([second, first]))
+    release()
   })
 })

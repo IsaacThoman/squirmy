@@ -41,7 +41,7 @@ import { similarSongsId } from './library/similarSongs';
 import { useContentWidth } from './library/contentWidth';
 import { chooseLibraryView, gridLayout, gridSizesFor, libraryViewOption, libraryViewTitles, wrapGridScale } from './library/gridLayout';
 import { genreColumns as wideGenreColumns } from './library/regularLayout';
-import { setLibraryView, useLibraryView } from './library/libraryView';
+import { libraryCategories, setLibraryView, useLibraryCategory, useLibraryView, type LibraryCategory } from './library/libraryView';
 import { displayFontScale, isAccessibilitySize } from './fontScale';
 import {
   albumCollection, artistCollection, BusyIndicator, EmptyState, gutter, largeTextScale, likedCollection, matches,
@@ -251,9 +251,6 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
 }
 
 
-// What the Library shows, chosen from its title. 'Library' is everything.
-const libraryCategories = ['Library', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'] as const;
-type LibraryCategory = typeof libraryCategories[number];
 const librarySections = [{ options: libraryCategories }];
 /** iOS: each category's symbol in the title's menu, as Apple Music's Library lists them. */
 const categoryIcons: Record<LibraryCategory, string> = {
@@ -324,7 +321,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   useTabRetap(() => list.current?.scrollToTop(true));
   const [sortName, setSortName] = useState<SortName>(server ? serverDefaultSort : defaultSort);
   const [songSortName, setSongSortName] = useState<SortName>(serverDefaultSort);
-  const [category, setCategory] = useState<LibraryCategory>('Library');
+  const [category, setCategory] = useLibraryCategory(materialTabs && !server);
   const showSongs = category === 'Songs';
   const view = useLibraryView();
   const gridView = !view.list;
@@ -400,20 +397,23 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const listed = useMemo(() => {
     const found = (item: Collection) => !filtering || matches(query, item.title, item.subtitle);
     if (showSongs) return [];
+    const playedOrder = sort === 'played' && (playlistScope || mixScope)
+      ? new Map(allItems.map((item, index) => [item.key, index]))
+      : undefined;
     if (playlistScope) {
       if (offline && !playlists.data && !currentFolder) {
         return allItems.filter(item => (item.kind === 'playlist' || item.kind === 'liked') && found(item)).map(collectionDim);
       }
       const nested = playlistsShown(playlists.items, { folder: currentFolder, folders: folders.data, searching: filtering });
       const pins = new Set(allItems.filter(item => item.pinned && (item.kind === 'playlist' || item.kind === 'liked')).map(item => item.key));
-      return pinnedFirst([...(currentFolder ? [] : [liked]), ...nested.map(playlistItem)].filter(found).map(collectionDim), pins);
+      return pinnedFirst([...(currentFolder ? [] : [liked]), ...nested.map(playlistItem)].filter(found).map(collectionDim), pins, playedOrder);
     }
     if (mixScope) {
       if (offline && !likedMixes.data) {
         return allItems.filter(item => item.kind === 'mix' && found(item)).map(collectionDim);
       }
       const pins = new Set(allItems.filter(item => item.pinned && item.kind === 'mix').map(item => item.key));
-      return pinnedFirst(likedMixes.items.map(mix => ({ ...mixItem(mix), pinned: pins.has(mix.id) })).filter(found).map(collectionDim), pins);
+      return pinnedFirst(likedMixes.items.map(mix => mixItem(mix)).filter(found).map(collectionDim), pins, playedOrder);
     }
     const categoryMatches = (item: Collection) => category === 'Library' || (category === 'Albums' ? item.kind === 'album' : item.kind === 'artist');
     if (!searching) return allItems.filter(item => categoryMatches(item) && found(item)).map(collectionDim);
@@ -426,7 +426,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
       ...(matched?.artists ?? []).map(artistItem),
     ].filter(categoryMatches).map(collectionDim);
   }, [albumItem, allItems, artistItem, category, collectionDim, currentFolder, filtering, folders.data, liked, likedMixes.data, likedMixes.items,
-    matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs]);
+    matched, mixItem, mixScope, offline, playlistItem, playlistScope, playlists.data, playlists.items, query, searching, server, showSongs, sort]);
   // iOS: offline, what plays comes before what can't (Android's order stays).
   const items = useMemo(() => offline && !materialTabs ? playableFirst(listed) : listed, [listed, offline]);
   const tracks = useMemo(() => {

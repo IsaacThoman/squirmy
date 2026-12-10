@@ -1,10 +1,12 @@
 import { LinearGradient } from 'expo-linear-gradient';
+import { useIsFocused } from 'expo-router';
 import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
 import { useCallback, useMemo } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
 import Player from '../../Player';
+import { usePlayerShown } from '../../player/visibility';
 import { PlayerErrorBoundary } from '../../player/PlayerError';
 import { NavigationBar, type NavigationItem } from '../components/NavigationBar';
 import { useCrossFade, useEasedBackground } from '../easedColor';
@@ -52,13 +54,17 @@ const tabScreenOptions = { headerShown: false, ...fadeThrough };
  */
 export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
+  const focused = useIsFocused();
+  const playerShown = usePlayerShown();
   const renderTabBar = useCallback((props: BottomTabBarProps) => <ChromeScheme><BottomChrome {...props} tabs={tabs} /></ChromeScheme>, [tabs]);
-  return <View style={[styles.root, { backgroundColor: colors.surface }]}>
-    <Tabs
-      tabBar={renderTabBar}
-      screenOptions={tabScreenOptions}>
-      {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
-    </Tabs>
+  return <View style={[styles.root, { backgroundColor: colors.surface }]} aria-hidden={!focused}>
+    <View style={styles.root} aria-hidden={playerShown}>
+      <Tabs
+        tabBar={renderTabBar}
+        screenOptions={tabScreenOptions}>
+        {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
+      </Tabs>
+    </View>
     {/*
       Now Playing covers the tabs from here rather than from the root layout (as on iOS), so the
       sheets the root stack presents (the device picker, a song's menu) show over it.
@@ -102,7 +108,11 @@ function BottomChrome({ state, emitter, navigateToTab, tabs }: BottomTabBarProps
   };
   // A full-screen mode (reordering a playlist) has the screen to itself.
   if (hidden) return null;
-  return <View pointerEvents="box-none" style={styles.chrome}>
+  // Never flattened: the card's elevation must order it within the chrome only. Flattened, the
+  // card became a sibling of Now Playing's overlay, and Android hands touches to the higher Z
+  // first, so the hidden card under Now Playing took every native touch in its rectangle (the
+  // volume slider's Compose view, which React Native's own hit testing does not cover).
+  return <View collapsable={false} pointerEvents="box-none" style={styles.chrome}>
     <View pointerEvents="box-none" style={styles.above}>
       <Reanimated.View pointerEvents="none" style={[StyleSheet.absoluteFill, fade.underOpacity]}>
         <LinearGradient colors={under} locations={fadeStops} style={StyleSheet.absoluteFill} />

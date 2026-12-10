@@ -7,8 +7,7 @@ struct SchedulerTests {
   @Test func aOneShotTimerFiresWhenItsHandleIsDropped() async throws {
     var fired = false
     SystemScheduler.shared.after(5) { fired = true }
-    try await Task.sleep(for: .milliseconds(100))
-    #expect(fired)
+    try await waitUntil { fired }
   }
 
   @Test func aCancelledTimerDoesNotFire() async throws {
@@ -22,8 +21,7 @@ struct SchedulerTests {
   @Test func aRepeatingTimerStopsWithItsHandle() async throws {
     var count = 0
     var timer: Cancellable? = SystemScheduler.shared.every(5) { count += 1 }
-    try await Task.sleep(for: .milliseconds(60))
-    #expect(count > 0)
+    try await waitUntil { count > 0 }
     _ = timer
     timer = nil
     let stopped = count
@@ -33,16 +31,18 @@ struct SchedulerTests {
 
   @Test func theTrackStoreFetchesWithTheRealScheduler() async throws {
     let calls = Calls()
-    let store = TrackStore { _ in
-      calls.add()
-      return try JSONDecoder().decode(TrackSummariesResponse.self, from: Data(#"{"tracks":[],"requestedIds":[]}"#.utf8))
+    let store = TrackStore { keys in
+      if keys.contains(where: { $0.id == "t1" }) { calls.add() }
+      return TrackSummariesResponse(tracks: [], requestedIds: [])
     }
     #expect(store.summary("t1", "a1") == nil)
-    try await Task.sleep(for: .milliseconds(100))
+    try await waitUntil { store.isConfirmedMissing("t1", "a1") }
     #expect(calls.count == 1)
     // Answered with nothing: known missing, not asked again.
     #expect(store.summary("t1", "a1") == nil)
-    try await Task.sleep(for: .milliseconds(50))
+    // A new miss flushes the next batch, including any accidental repeat of t1.
+    #expect(store.summary("t2", "a1") == nil)
+    try await waitUntil { store.isConfirmedMissing("t2", "a1") }
     #expect(calls.count == 1)
   }
 }

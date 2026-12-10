@@ -18,9 +18,11 @@ const noStore = () => () => undefined;
  * object while what it reads is unchanged (the index's compositions do), so a change
  * elsewhere in the library does not re-render this reader.
  */
-function useStoreRead<T>(read: (index: LibraryIndex) => T | undefined): T | undefined {
+function useStoreRead<T>(read: (index: LibraryIndex) => T | undefined, whileCovered = false): T | undefined {
   const store = useLibraryStore();
-  return useSyncExternalStore(useShownSubscription(store?.subscribe ?? noStore), () => (store ? read(store.index) : undefined));
+  const subscribe = store?.subscribe ?? noStore;
+  const shown = useShownSubscription(subscribe);
+  return useSyncExternalStore(whileCovered ? subscribe : shown, () => (store ? read(store.index) : undefined));
 }
 
 /** A library album's page from the device, less its other versions; undefined for an album outside the library. */
@@ -53,9 +55,9 @@ export function useStoredLiked(): readonly TrackSummary[] | undefined {
 }
 
 /** The Library's All in `sort`'s order, from the device, as for `useStoredLiked`. */
-export function useStoredLibraryItems(sort: LibraryItemsSort): readonly LibraryItem[] | undefined {
+export function useStoredLibraryItems(sort: LibraryItemsSort, whileCovered: boolean): readonly LibraryItem[] | undefined {
   const store = useLibraryStore();
-  return useStoreRead(index => (store?.serves() ? index.libraryItems(sort) : undefined));
+  return useStoreRead(index => (store?.serves() ? index.libraryItems(sort) : undefined), whileCovered);
 }
 
 /** Visible playlists, newest updated first, from the device once the library has synced. */

@@ -5,6 +5,7 @@ import { createContext, use, useEffect, useRef, useState, type ComponentProps, t
 import { errorMessage } from '@/api/errors'
 import { cn } from '@/lib/utils'
 import { Spinner } from './feedback'
+import { menuOpeners } from './menu-opener'
 import { useTapToOpen } from './use-tap-to-open'
 
 export const menuContentClass = 'z-50 min-w-44 max-w-[calc(100vw-1rem)] origin-(--radix-popper-transform-origin) animate-enter overflow-y-auto overflow-x-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-md data-[state=closed]:animate-exit'
@@ -247,6 +248,8 @@ export function ContextMenu({ entries, children, onOpenChange: givenChange }: { 
 
 type AnchoredMenuProps = {
   id: string
+  triggerId?: string
+  opener: HTMLElement | null
   entries: MenuEntry[]
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -257,7 +260,7 @@ type AnchoredMenuProps = {
 }
 
 /** A menu whose trigger stays in the DOM while the Radix root is mounted on demand. */
-export function AnchoredMenu({ id, entries, open: givenOpen, onOpenChange: givenChange, anchor, context, keyboard, onCloseAutoFocus }: AnchoredMenuProps) {
+export function AnchoredMenu({ id, triggerId, opener, entries, open: givenOpen, onOpenChange: givenChange, anchor, context, keyboard, onCloseAutoFocus }: AnchoredMenuProps) {
   const { open, onOpenChange, feedback } = useMenuState({ open: givenOpen, onOpenChange: givenChange })
   return (
     <MenuPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -265,6 +268,12 @@ export function AnchoredMenu({ id, entries, open: givenOpen, onOpenChange: given
       <MenuPrimitive.Portal>
         <MenuPrimitive.Content
           id={id}
+          aria-labelledby={triggerId}
+          ref={menu => {
+            if (!menu) return
+            if (opener) menuOpeners.set(menu, opener)
+            else menuOpeners.delete(menu)
+          }}
           align={context ? 'start' : 'end'}
           side={context ? 'right' : 'bottom'}
           sideOffset={context ? 2 : 4}

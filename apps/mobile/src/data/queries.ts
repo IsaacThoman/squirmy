@@ -177,7 +177,7 @@ export function useSimilarMix(seed: MixSeed, { enabled = true, quiet = false }: 
 
 /** Albums, artists, playlists and Liked Songs in one list, in `sort`'s order: whole from the library store once it has synced. */
 export function useLibraryItems(sort: LibraryItemsSort, enabled = true) {
-  const stored = useStoredLibraryItems(sort);
+  const stored = useStoredLibraryItems(sort, enabled && sort === 'played');
   const query = usePagedQuery([...queryKeys.libraryItems(), sort], (api, cursor) => api.catalog.items({ sort, cursor, limit: pageSize }),
     enabled && !stored);
   return useStoredPages(query, enabled ? stored : undefined);

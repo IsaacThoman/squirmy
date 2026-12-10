@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Squirmy
+GenericName=Personal Music Server
+Comment=Self-hosted music server and system tray controller
+Exec=/usr/bin/squirmy-tray
+Icon=squirmy
+Terminal=false
+StartupNotify=false
+Categories=AudioVideo;Audio;Music;
+Keywords=music;server;streaming;audio;library;

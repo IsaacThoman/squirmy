@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { halfDetent, songSheet } from './songSheet';
+import { halfDetent, leftSheetEntry, songSheet } from './songSheet';
 import type { TrackAction, TrackActionId } from './trackActionList';
 
 const actions = (...ids: TrackActionId[]): TrackAction[] => ids.map(id => ({ id, title: id, icon: 'circle' }));
@@ -85,11 +85,18 @@ describe('halfDetent', () => {
   it('rests the sheet at the first row ending past half the screen, the next row fading under the gesture bar', () => {
     // 900 tall: half is 450. 48 handle + 160 song and quick row = 208; rows of 56 end at 64, 120, ...
     const rowEnds = [64, 120, 176, 232, 288, 344];
-    expect(halfDetent({ screen: 900, above: 208, rowEnds, bottomInset: 24 })).toEqual({ partialHeight: 208 + 232 + 48, bottomFade: 48 });
+    expect(halfDetent({ screen: 900, above: 208, rowEnds, bottomInset: 24 })).toEqual({ partialHeight: 208 + 232 + 48, bottomFade: 48, lastRowEnd: 232 });
   });
 
   it('takes the rows in any order, and gives none when no row ends past half the screen', () => {
     expect(halfDetent({ screen: 900, above: 208, rowEnds: [232, 64, 176], bottomInset: 24 })?.partialHeight).toBe(488);
     expect(halfDetent({ screen: 900, above: 208, rowEnds: [64, 120], bottomInset: 24 })).toBeNull();
   });
+});
+
+it('closes the Now Playing menu when its queue entry leaves, keeping ordinary song menus open', () => {
+  expect(leftSheetEntry('first play', 'first play')).toBe(false);
+  expect(leftSheetEntry('first play', 'second play of the same song')).toBe(true);
+  expect(leftSheetEntry('first play', undefined)).toBe(true);
+  expect(leftSheetEntry(undefined, 'another song')).toBe(false);
 });

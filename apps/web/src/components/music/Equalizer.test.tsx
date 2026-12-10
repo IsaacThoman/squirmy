@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EngineContext } from '@/player/engine/engine-context'
 import type { BrowserEngine } from '@/player/engine/types'
+import { PlaybackVisibilityContext, PositionClock } from '@/player/player-context'
 import { Equalizer } from './Equalizer'
 
 const bars = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-slot="equalizer-bar"]')]
@@ -30,13 +31,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 /** An engine whose analyser hears one band (`loudBin` and nothing else), in the state given. */
-function engine(state: EngineStatus['state'], loudBin: number | null): BrowserEngine {
+function engine(state: EngineStatus['state'], loudBin: number | null, loudness = () => -20): BrowserEngine {
   const analyser = {
     frequencyBinCount: 1024,
     context: { sampleRate: 48_000 },
     getFloatFrequencyData(bins: Float32Array) {
       bins.fill(-140)
-      if (loudBin !== null) bins[loudBin] = -20
+      if (loudBin !== null) bins[loudBin] = loudness()
     },
   } as unknown as AnalyserNode
   return { getStatus: () => ({ state }) as EngineStatus, analyser: () => analyser } as unknown as BrowserEngine
@@ -82,5 +83,80 @@ describe('Equalizer', () => {
     const still = heights(container)
     advance(400)
     expect(heights(container)).toEqual(still)
+  })
+
+  it('pauses animation frames while covered and resumes when visible again', () => {
+    const { container, rerender } = render(
+      withEngine(engine('playing', 3), (
+        <PlaybackVisibilityContext value={false}>
+          <Equalizer playing />
+        </PlaybackVisibilityContext>
+      )),
+    )
+    expect(frames).toHaveLength(0)
+    const still = heights(container)
+    advance(400)
+    expect(heights(container)).toEqual(still)
+
+    rerender(
+      withEngine(engine('playing', 3), (
+        <PlaybackVisibilityContext value={true}>
+          <Equalizer playing />
+        </PlaybackVisibilityContext>
+      )),
+    )
+    expect(frames.length).toBeGreaterThan(0)
+    advance(400)
+    expect(parseFloat(heights(container)[0]!)).toBe(100)
+  })
+
+  it('follows a quieter passage when it scrolls back into view', () => {
+    const time = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    let intersect!: IntersectionObserverCallback
+    const observer = { observe: () => {}, disconnect: () => {} } as unknown as IntersectionObserver
+    vi.stubGlobal('IntersectionObserver', function (callback: IntersectionObserverCallback) {
+      intersect = callback
+      return observer
+    })
+    try {
+      let loudness = -10
+      const { container } = render(withEngine(engine('playing', 3, () => loudness), <Equalizer playing />))
+      advance(400)
+      expect(heights(container)[0]).toBe('100%')
+
+      act(() => intersect([{ isIntersecting: false } as IntersectionObserverEntry], observer))
+      frames = []
+      loudness = -52
+      advance(20_000)
+      act(() => intersect([{ isIntersecting: true } as IntersectionObserverEntry], observer))
+      advance(400)
+
+      expect(parseFloat(heights(container)[0]!)).toBeGreaterThan(70)
+      expect(heights(container).slice(1)).toEqual(Array(5).fill('18%'))
+    } finally {
+      vi.unstubAllGlobals()
+      time.mockRestore()
+    }
+  })
+
+  it('only schedules PositionClock frames while listeners are subscribed', () => {
+    let pos = 100
+    const positionClock = new PositionClock(() => pos)
+    positionClock.setRunning(true)
+    expect(frames).toHaveLength(0)
+
+    const listener = vi.fn()
+    const unsubscribe = positionClock.subscribe(listener)
+    expect(frames).toHaveLength(1)
+    pos = 250
+    advance(16)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(positionClock.get()).toBe(250)
+
+    unsubscribe()
+    frames = []
+    pos = 500
+    advance(64)
+    expect(listener).toHaveBeenCalledTimes(1)
   })
 })

@@ -324,7 +324,7 @@ function DetailPageContent({
       ? <ReorderBar reorder={plan.reorder} title={title} />
       : <TopAppBar title={title} scrollY={scrollOffset} collapseAt={collapseAt} fillColor={scrolledFill(hero ? tint : mesh.top, colors.onSurface)} fillAt={banner || hero ? undefined : 8} overArt={banner}
         navigation={{ accessibilityLabel: 'Back', onPress: onBack }}
-        trailing={<><OfflineMark labelled />{barActions}</>} />}
+        trailing={<><OfflineMark labelled last={!barActions} />{barActions}</>} />}
     {viewer}
   </View>;
 }
@@ -471,7 +471,7 @@ export function PageFallback({ query, what, onBack }: { query: Parameters<typeof
     {query.isPending ? <View style={styles.loading}><LoadingIndicator accessibilityLabel={`Loading ${what}`} /></View>
       : query.isError ? <QueryState query={query} what={what} />
         : <EmptyState icon="music.note" title="Not available" description="Go back to browse your library." />}
-    <TopAppBar title="" navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled />} />
+    <TopAppBar title="" navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled last />} />
   </View>;
 }
 
@@ -637,7 +637,7 @@ function GridPage({ title, detail, genre, sections, header, footer, onBack, onEn
       ListFooterComponent={listFooter} />
     {/* Under a genre's card, the bar's title shows once the card's has gone under it. */}
     <TopAppBar title={title} variant={genre !== undefined ? 'small' : 'medium'} collapseAt={genre !== undefined ? genreHeroHeight - 40 : undefined}
-      scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled />} />
+      scrollY={scrollOffset} navigation={{ accessibilityLabel: 'Back', onPress: onBack }} trailing={<OfflineMark labelled last />} />
   </View>;
 }
 

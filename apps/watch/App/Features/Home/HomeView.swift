@@ -18,11 +18,16 @@ struct HomeView: View {
     let sections = (home.value?.sections ?? []).filter { !$0.isEmpty }
     ScrollView {
       LazyVStack(spacing: 8) {
+        ContentTitle(Self.title)
         if app.isOffline, home.value != nil {
           OfflineNote(text: "Offline · downloads still play").padding(.horizontal, 6)
         }
         ForEach(sections) { section in
-          HomeSectionBlock(section: section, limit: section.isTracks ? 4 : 3)
+          Section {
+            sectionItems(section, limit: section.isTracks ? 4 : 3)
+          } header: {
+            if section.isTitled { BrowseHeader(title: section.title) }
+          }
         }
         if home.value == nil {
           if let error = home.error {
@@ -35,10 +40,29 @@ struct HomeView: View {
           EmptyStateView(title: "Nothing here yet", message: "Play some music and Home fills with what you love.", action: ("Search", "magnifyingglass", { navigator.open(.search(nil)) }))
         }
       }
+      .padding(.horizontal, ScreenSize.isCompact ? 2 : 4)
       .padding(.bottom, 6)
     }
-    .browseTitle(Self.title)
+    .browseTitle(Self.title, inContent: true)
     .task { await home.load(app, .home()) }
+    .refreshable { await home.load(app, .home(), refresh: true) }
+  }
+
+  @ViewBuilder private func sectionItems(_ section: HomeSection, limit: Int) -> some View {
+    switch section {
+    case .tracks(let id, let title, let tracks, let mix):
+      HomeSongs(tracks: tracks, shown: limit, context: HomeSection.songsContext(id: id, title: title, mix: mix))
+      if tracks.count > limit || mix != nil {
+        SeeAllLink(route: .browse(.homeSection(id)), subject: title)
+      }
+    default:
+      let cards = section.cards
+      ForEach(cards.prefix(limit)) { item in HomeCard(item: item) }
+      if cards.count > limit {
+        SeeAllLink(route: .browse(.homeSection(section.id)), subject: section.title)
+          .padding(.top, 2)
+      }
+    }
   }
 
   /// The page's title on the iPhone and the web, and the root's row for it.
@@ -60,37 +84,6 @@ struct HomeFailure: View {
       )
     } else {
       EmptyStateView.failed(error, retry: retry)
-    }
-  }
-}
-
-/// One section of Home: its name, its first cards (or songs), and See All when there are more.
-struct HomeSectionBlock: View {
-  let section: HomeSection
-  var limit: Int
-
-  var body: some View {
-    VStack(spacing: 8) {
-      if section.isTitled {
-        BrowseHeader(title: section.title)
-      }
-      switch section {
-      case .tracks(let id, let title, let tracks, let mix):
-        HomeSongs(tracks: tracks, shown: limit, context: HomeSection.songsContext(id: id, title: title, mix: mix))
-        // A rail that is a mix always has See all, as on the iPhone.
-        if tracks.count > limit || mix != nil {
-          SeeAllLink(route: .browse(.homeSection(id)), subject: title)
-        }
-      default:
-        let cards = section.cards
-        ForEach(cards.prefix(limit)) { item in
-          HomeCard(item: item)
-        }
-        if cards.count > limit {
-          SeeAllLink(route: .browse(.homeSection(section.id)), subject: section.title)
-            .padding(.top, 2)
-        }
-      }
     }
   }
 }
@@ -181,10 +174,11 @@ extension HomeItem {
   }
 
   /// Art other than one cover: mosaics and Liked Songs' heart.
-  var tile: AnyView? {
-    switch self {
-    case .playlist(let playlist) where playlist.artworks.count >= 4: AnyView(MosaicCover(artworks: playlist.artworks, points: 46, cornerRadius: 7))
-    case .mix(let mix): AnyView(MosaicCover(artworks: mix.artworks, points: 46, cornerRadius: 7, symbol: "sparkles"))
+  @MainActor var tile: AnyView? {
+    let points: CGFloat = ScreenSize.isCompact ? 40 : 46
+    return switch self {
+    case .playlist(let playlist) where playlist.artworks.count >= 4: AnyView(MosaicCover(artworks: playlist.artworks, points: points, cornerRadius: 7))
+    case .mix(let mix): AnyView(MosaicCover(artworks: mix.artworks, points: points, cornerRadius: 7, symbol: "sparkles"))
     case .liked: AnyView(LikedSongsTile(cornerRadius: 7))
     default: nil
     }
@@ -232,6 +226,7 @@ struct HomeSectionView: View {
             ContentTitle(section.title)
             ForEach(section.cards) { HomeCard(item: $0) }
           }
+          .padding(.horizontal, ScreenSize.isCompact ? 2 : 4)
         }
       case nil:
         ScrollView {

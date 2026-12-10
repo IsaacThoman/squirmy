@@ -7,7 +7,9 @@ import { pillClass } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { fitSections } from './admin-sections'
 
-const sections = [
+type Section = { to: string; label: string }
+
+const sections: Section[] = [
   { to: '/admin/library', label: 'Library' },
   { to: '/admin/uploads', label: 'Uploads' },
   { to: '/admin/reviews', label: 'Review queue' },
@@ -18,27 +20,38 @@ const sections = [
   { to: '/admin/providers', label: 'Providers' },
   { to: '/admin/users', label: 'Users' },
   { to: '/admin/sharing', label: 'Sharing' },
+  { to: '/admin/connect', label: 'Connect & remote' },
   { to: '/admin/settings', label: 'Server settings' },
   { to: '/admin/integrations', label: 'Integrations' },
   { to: '/admin/jobs', label: 'Jobs' },
 ]
 
+/** Only a server run by the desktop app has a host to manage, so these show under it alone. */
+const desktopSections: Section[] = [
+  { to: '/admin/host', label: 'Host & runtime' },
+  { to: '/admin/backups', label: 'Backups' },
+  { to: '/admin/logs', label: 'Logs' },
+]
+
+const supervisedSections = [...sections, ...desktopSections]
+
 type Counts = Record<string, number | undefined>
 
-/** `counts` puts a small number beside a section, keyed by its path: open reviews, say. `version` is the server's. */
-export function AdminLayout({ counts, version }: { counts?: Counts; version?: string }) {
+/**
+ * `counts` puts a small number beside a section, keyed by its path: open reviews, say. `version` is the server's.
+ * `supervised` is true when the desktop app runs the server, which adds its host sections.
+ */
+export function AdminLayout({ counts, version, supervised = false }: { counts?: Counts; version?: string; supervised?: boolean }) {
   return (
     <div className="flex min-h-full flex-col">
       <PageHeader title="Admin" controls="fill">
-        <AdminNav counts={counts} />
+        <AdminNav key={supervised ? 'desktop' : 'server'} sections={supervised ? supervisedSections : sections} counts={counts} />
       </PageHeader>
       <Page className="max-w-6xl flex-1"><Outlet /></Page>
       {version && <p className="mx-auto w-full max-w-6xl px-(--gutter) pb-6 text-xs text-muted-foreground">Squirmy {version}</p>}
     </div>
   )
 }
-
-const everySection = sections.map((_, index) => index)
 
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, index) => value === b[index])
 
@@ -47,7 +60,8 @@ const same = (a: readonly number[], b: readonly number[]) => a.length === b.leng
  * More menu at its end, so every section is one click away and none hides past an edge. The
  * links are measured in a hidden copy of the row, which keeps its size whichever links show.
  */
-function AdminNav({ counts }: { counts?: Counts }) {
+function AdminNav({ sections, counts }: { sections: Section[]; counts?: Counts }) {
+  const everySection = sections.map((_, index) => index)
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const area = useRef<HTMLElement>(null)
@@ -65,7 +79,7 @@ function AdminNav({ counts }: { counts?: Counts }) {
       const style = getComputedStyle(nav)
       const room = nav.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
       // Before layout (and in tests) there is nothing to measure: every section shows.
-      const next = room > 0 ? fitSections(widths, more, room, current) : everySection
+      const next = room > 0 ? fitSections(widths, more, room, current) : sections.map((_, index) => index)
       setShown(previous => (same(previous, next) ? previous : next))
     }
     fit()
@@ -73,7 +87,7 @@ function AdminNav({ counts }: { counts?: Counts }) {
     observer.observe(nav)
     observer.observe(copy)
     return () => observer.disconnect()
-  }, [current])
+  }, [current, sections])
 
   const hidden = sections.filter((_, index) => !shown.includes(index))
   const hiddenCount = hidden.reduce((total, section) => total + (counts?.[section.to] ?? 0), 0)

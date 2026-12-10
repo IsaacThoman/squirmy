@@ -9,6 +9,8 @@ const sidebar = [
     text: 'Run a server',
     items: [
       { text: 'Quick start', link: '/server/quick-start' },
+      { text: 'Desktop app (macOS, Windows, Linux)', link: '/server/desktop' },
+      { text: 'Remote access relay', link: '/server/relay' },
       { text: 'Configuration', link: '/server/configuration' },
       { text: 'Reverse proxies and HTTPS', link: '/server/reverse-proxy' },
       { text: 'Deploying on Coolify', link: '/server/coolify' },
@@ -65,6 +67,7 @@ const sidebar = [
       { text: 'Audio engine', link: '/audio-engine' },
       { text: 'Android design system', link: '/android-design' },
       { text: 'iOS design system', link: '/ios-design' },
+      { text: 'Tray app and relay', link: '/tray-and-relay' },
     ],
   },
 ]

@@ -27,7 +27,7 @@
     }
 
     private let cases = [
-      Case(name: "Playing", entry: entry(title: "Tidepools", artist: "Fennel Moon", playing: true)),
+      Case(name: "Playing", entry: .sample),
       Case(name: "Paused", entry: entry(title: "Tidepools", artist: "Fennel Moon", playing: false)),
       Case(name: "Long title", entry: entry(title: "The Train Timetable We Kept on the Refrigerator", artist: "Glass Orchard", playing: true)),
       Case(name: "Nothing playing", entry: .empty),
@@ -39,14 +39,16 @@
           // At accessibility sizes the bar has no room for the title: it is the first row.
           ContentTitle("Widget gallery")
           family("Inline") { entry in
-            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryInline).frame(height: 22)
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryInline)
+              .font(.caption2).lineLimit(1)
+              .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
           }
           family("Rectangular") { entry in rectangular(entry) }
           family("Circular") { entry in
-            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCircular).frame(width: 42, height: 42).clipShape(Circle())
           }
           family("Corner") { entry in
-            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCorner).frame(width: 60, height: 60)
+            NowPlayingWidgetView(entry: entry, familyOverride: .accessoryCorner).frame(width: 32, height: 32)
           }
           Text("Smart Stack suggestion").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
           Text("Offered by itself while music plays, with headphones on or in a workout.").font(.caption2).foregroundStyle(Theme.quiet)
@@ -59,8 +61,8 @@
           }
           Text("Launcher").font(.footnote.weight(.semibold)).foregroundStyle(Theme.secondary)
           HStack {
-            LauncherWidgetView(familyOverride: .accessoryCircular).frame(width: 60, height: 60).clipShape(Circle())
-            LauncherWidgetView(familyOverride: .accessoryCorner).frame(width: 60, height: 60)
+            LauncherWidgetView(familyOverride: .accessoryCircular).frame(width: 42, height: 42).clipShape(Circle())
+            LauncherWidgetView(familyOverride: .accessoryCorner).frame(width: 32, height: 32)
           }
         }
         // Every row within the screen's width, so the page never runs off its edges on 40 mm.
@@ -71,11 +73,13 @@
       .accessibilityIdentifier("widgetGallery")
     }
 
-    /// The rectangular widget at a face's size, narrower where the screen is (40 mm).
+    /// Keep the 40 mm Smart Stack slot visible at its actual size, even on a larger watch.
     private func rectangular(_ entry: NowPlayingWidgetEntry) -> some View {
       NowPlayingWidgetView(entry: entry, familyOverride: .accessoryRectangular)
-        .frame(maxWidth: 172)
-        .frame(height: 76)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .frame(maxWidth: 152)
+        .frame(height: 69.5)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -90,8 +94,9 @@
             .foregroundStyle(playing ? Theme.onAccent : .white)
             .frame(width: 54, height: 54)
             .background(Circle().fill(playing ? Theme.accent : Color.white.opacity(0.18)))
-          Text(playing ? "Playing" : "Paused").font(.caption2).foregroundStyle(Theme.secondary)
+          Text(playing ? "Playing" : "Paused").font(.caption2).foregroundStyle(Theme.secondary).lineLimit(1)
         }
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
       }
     }

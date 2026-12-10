@@ -216,3 +216,50 @@ struct ServerPayloadTests {
     #expect(context.type == .other)
   }
 }
+
+@Suite("lightweight model reads")
+struct ModelPerformanceTests {
+  @Test func dropsInvalidElementsIncludingNullWithoutLosingLaterValues() throws {
+    let data = Data(#"[1,null,{"array":[[1,2],{"other":false}]},"number",false,2]"#.utf8)
+    #expect(try SquirmyJSON.decoder().decode(Lossy<Int>.self, from: data).wrappedValue == [1, 2])
+    let section = HomeSection.albums(id: "albums", title: "Albums", albums: [AlbumSummary(id: "a", title: "A", artistCredit: "Artist")])
+    #expect(!section.isEmpty)
+    #expect(HomeSection.artists(id: "ar", title: "", artists: []).isEmpty)
+    #expect(HomeSection.playlists(id: "p", title: "", playlists: []).isEmpty)
+    #expect(HomeSection.items(id: "i", title: "", items: []).isEmpty)
+    #expect(HomeSection.tracks(id: "t", title: "", tracks: [], mix: nil).isEmpty)
+  }
+
+  @Test func mutableAndDecodedDescriptorsKeepTheirExpiryWithoutChangingWireFormat() throws {
+    var value = PlaybackDescriptor(trackId: "t", fileId: "f", url: "", expiresAt: "1970-01-01T00:00:01.125Z")
+    #expect(value.expiresAtMs == 1125)
+    value.expiresAt = "1970-01-01T00:00:02Z"
+    #expect(value.expiresAtMs == 2000)
+    let data = try JSONEncoder().encode(value)
+    #expect(!String(decoding: data, as: UTF8.self).contains("expiresAtMs"))
+    var restored = try JSONDecoder().decode(PlaybackDescriptor.self, from: data)
+    #expect(restored.expiresAtMs == 2000)
+    restored.expiresAt = "invalid"
+    #expect(restored.expiresAtMs == 0)
+  }
+
+  @Test func validatesQRDimensionsBeforeAllocatingModules() {
+    func matrix(_ w: String, _ h: String, pixel: Int = 1) -> QRMatrix? {
+      QRMatrix(svgDataURL: #"<svg viewBox="0 0 \#(w) \#(h)"><path d="M0,0h\#(pixel)v\#(pixel)h-\#(pixel)z"/></svg>"#)
+    }
+    #expect(matrix("370", "370", pixel: 2)?.size == 185)
+    #expect(matrix("20", "21") == nil)
+    #expect(matrix("0", "0") == nil)
+    #expect(matrix("21", "21", pixel: 0) == nil)
+    #expect(matrix("21", "21", pixel: 2) == nil)
+    #expect(matrix("999999999999", "999999999999") == nil)
+    #expect(matrix("99999999999999999999999", "99999999999999999999999") == nil)
+  }
+
+  @Test func formatsUnwrappedMinutesAndLocalizedCounts() {
+    #expect(formatDuration(6_309_999) == "105:09")
+    #expect(formatDuration(6_310_000) == "105:10")
+    #expect(formatDuration(Double.nan) == "0:00")
+    #expect(plural(12001, "copy", "copies") == 12001.formatted(.number) + nbsp + "copies")
+  }
+}

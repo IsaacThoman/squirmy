@@ -56,6 +56,8 @@ import {
 import { BackdropContext, backdropColorAt, coverBackdrop, queueChroma, type Backdrop as BackdropColors } from './player/backdrop';
 import { SystemBack } from './systemBack';
 import { Icon } from './ui';
+import { libraryToggle, playbackPositionLabel, volumePercent } from './material/playbackAccessibility';
+import { useTalkBackFocus } from './material/useTalkBackFocus';
 import { useColors } from './theme';
 
 /** The top bar: collapse, what plays from, and the sleep timer and speed. */
@@ -457,8 +459,8 @@ function NowPlaying() {
   };
   const openTrackMenu = (id: string, albumId?: string | null) => pushSheet(router, { pathname: '/track-actions', params: { id, albumId: albumId ?? '' } });
   // The song playing's menu, without Play: the player's own button plays it.
-  const trackMenu = track
-    ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying' } })
+  const trackMenu = track && currentId
+    ? () => pushSheet(router, { pathname: '/track-actions', params: { id: track.id, albumId: track.album?.id ?? '', from: 'nowPlaying', entryId: currentId } })
     : undefined;
 
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
@@ -488,10 +490,10 @@ function NowPlaying() {
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
               <Backdrop backdrop={shownBackdrop} />
             </Animated.View>
-            <Animated.View style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
+            <Animated.View aria-hidden={sheet !== null} style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
               <GestureDetector gesture={topBarDismiss}>
                 <Animated.View style={[styles.topBar, topBarStyle]}>
-                  <TopBar onCollapse={close} onSheet={setSheet} />
+                  <TopBar onCollapse={close} onSheet={setSheet} settled={settled} title={title} artist={track?.artistCredit} />
                 </Animated.View>
               </GestureDetector>
               <View style={styles.stage}>
@@ -611,12 +613,15 @@ function BackdropFill({ backdrop }: { backdrop: BackdropColors }) {
 }
 
 /** Collapse, where the music plays from, and the sleep timer and speed, which iOS keeps in its ⋯ menu. */
-const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () => void; onSheet: (sheet: Sheet) => void }) {
+const TopBar = memo(function TopBar({ onCollapse, onSheet, settled, title, artist }: {
+  onCollapse: () => void; onSheet: (sheet: Sheet) => void; settled: boolean; title: string; artist?: string;
+}) {
   const colors = useM3Colors();
   const { context } = usePlaybackModes();
   const fromAutoplay = useCurrentFromAutoplay();
   // A song queued by hand plays from the queue, not from the album or playlist that started the session.
   const fromManual = useCurrentFromManual();
+  const heading = useTalkBackFocus(settled);
   const label = playingFromLabel(context, fromAutoplay ? { autoplay: true } : null, { fromManual });
   const sleep = useSleepTimer();
   const speed = usePlaybackSpeed();
@@ -624,7 +629,8 @@ const TopBar = memo(function TopBar({ onCollapse, onSheet }: { onCollapse: () =>
   return <View style={styles.topBarRow}>
     <IconButton icon="chevron.down" accessibilityLabel="Collapse player" onPress={onCollapse} color={colors.onSurface} />
     <OfflineMark />
-    <View style={styles.context} accessible accessibilityLabel={label ? `${label.heading}, ${label.title}` : undefined}>
+    <View ref={heading} style={styles.context} accessible accessibilityRole="header"
+      accessibilityLabel={['Now Playing', artist ? `${title} by ${artist}` : title, label && `${label.heading}, ${label.title}`].filter(Boolean).join(', ')}>
       {label && <>
         <Text variant="labelMedium" color={colors.onSurfaceVariant} numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}>{label.heading}</Text>
         <Text variant="titleSmallEmphasized" numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}>{label.title}</Text>
@@ -709,7 +715,7 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, on
     {status?.action && <Button variant="text" size="s" label={status.action.label} onPress={status.action.run} />}
     {/* The heart and the menu beside the title, as iOS has them. */}
     <Animated.View style={[styles.titleActions, actionsStyle]}>
-      {!status?.action && track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+      {!status?.action && track && <IconButton icon={heart.icon} {...libraryToggle(heart, track.title)}
         color={heartColor(heart, palette, colors.onSurfaceVariant)} onPress={() => {
           (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
           toggleLiked();
@@ -1090,12 +1096,12 @@ function Scrubber({ inline }: { inline: boolean }) {
   const timeVariant = scrubbing ? 'labelLargeEmphasized' : 'labelMedium';
   // One tree either way (the times only move), so the bar is never made again as the queue comes and goes.
   return <View style={inline ? styles.inlineScrubber : undefined}>
-    {inline && <Text variant={timeVariant} color={timeColor} style={[styles.time, styles.inlineTime]} maxFontSizeMultiplier={secondaryFontScale}>
+    {inline && <Text importantForAccessibility="no-hide-descendants" variant={timeVariant} color={timeColor} style={[styles.time, styles.inlineTime]} maxFontSizeMultiplier={secondaryFontScale}>
       {formatDuration(shown)}
     </Text>}
     <View style={inline ? styles.inlineBar : undefined}>
       <WavyScrubber clock={clock} running={shownPlayer} playing={live.rate > 0 && pinned === null}
-        label="Playback position" valueText={formatDuration(shown)} accessibilityStep={10_000}
+        label={playbackPositionLabel(shown, duration)} accessibilityStep={10_000}
         onChange={value => {
           if (!current) return;
           setLanding(value);
@@ -1104,15 +1110,15 @@ function Scrubber({ inline }: { inline: boolean }) {
         onPreview={setDraft}
         onScrubbing={setScrubbing} />
     </View>
-    {inline && <Text variant={timeVariant} color={timeColor} style={[styles.time, styles.inlineTime, styles.timeEnd]} maxFontSizeMultiplier={secondaryFontScale}>
+    {inline && <Text importantForAccessibility="no-hide-descendants" variant={timeVariant} color={timeColor} style={[styles.time, styles.inlineTime, styles.timeEnd]} maxFontSizeMultiplier={secondaryFontScale}>
       {formatRemaining(shown, duration)}
     </Text>}
     {!inline && <View style={styles.timeRow}>
-      <Text variant={timeVariant} color={timeColor} style={styles.time} maxFontSizeMultiplier={secondaryFontScale}>
+      <Text importantForAccessibility="no-hide-descendants" variant={timeVariant} color={timeColor} style={styles.time} maxFontSizeMultiplier={secondaryFontScale}>
         {formatDuration(shown)}
       </Text>
       <View style={styles.timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-      <Text variant={timeVariant} color={timeColor} style={[styles.time, styles.timeEnd]} maxFontSizeMultiplier={secondaryFontScale}>
+      <Text importantForAccessibility="no-hide-descendants" variant={timeVariant} color={timeColor} style={[styles.time, styles.timeEnd]} maxFontSizeMultiplier={secondaryFontScale}>
         {formatRemaining(shown, duration)}
       </Text>
     </View>}
@@ -1192,7 +1198,7 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
           {/* This phone's volume, or another device's: the session's either way. A device that went away has none to set. */}
           {!output.reconnecting && !detailed && <View style={styles.volumeRow}>
             <Icon name="speaker.fill" size={20} color={colors.onSurfaceVariant} />
-            <Slider style={styles.volumeSlider} size="quiet" value={shownVolume} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} colors={volumeColors} />
+            <Slider style={styles.volumeSlider} size="quiet" value={shownVolume} valueDescription={volumePercent(shownVolume)} accessibilityLabel={`Volume, ${output.name}`} onValueChange={setVolume} colors={volumeColors} />
             <Icon name="speaker.wave.3.fill" size={20} color={colors.onSurfaceVariant} />
           </View>}
           {/* Lyrics, where it plays and the queue, as iOS lays them out: wide icon buttons (48 dp and

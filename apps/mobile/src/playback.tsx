@@ -13,7 +13,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { AppState, Platform } from 'react-native';
-import { useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
+import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { clientDevice } from './account/storage';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
@@ -21,6 +21,8 @@ import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
+import NativeAudio from '../modules/audio-engine';
+import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
@@ -52,7 +54,6 @@ export type { QueueEntry };
 type Runtime = {
   client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
   updateStreamQuality: () => void;
-  markPlayed: (context: PlaybackContext | null | undefined) => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
   /** The engine has the equalizer. */
@@ -68,8 +69,13 @@ type StartHereCommand = Extract<SessionCommand, { type: 'playTracks' | 'playQueu
 /** Two failures this close together mean the server, not the file, is the problem. */
 const errorSkipWindowMs = 8000;
 const lockScreenArtSize = 600;
-/** The session is saved this long after it last changed, and when the app leaves the screen. */
-const saveDelayMs = 5000;
+/**
+ * The session is saved at most this long after a change, and when the app leaves the screen.
+ * Measured from the first change since the last save, not the latest: the client changes
+ * every second or so while it reconnects or plays, which would put a save off for good, and a
+ * force-stop then restores whatever played minutes before.
+ */
+const saveDelayMs = 2000;
 
 const idle: SessionClientSnapshot = (() => {
   const { state, queue } = splitSession(createInitialSession());
@@ -103,6 +109,10 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   const account = useAccountKey();
+  const { state: auth } = useAccount();
+  useEffect(() => {
+    if (Platform.OS === 'android' && auth.status !== 'restoring' && !account) NativeAudio?.forgetMediaSession?.();
+  }, [account, auth.status]);
   const serverUrl = useServerUrl();
   const { socket, offline, setPlayingHere } = useRealtime();
   const tracks = useTrackStore();
@@ -170,6 +180,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         transport: createSocketTransport(socket),
         device,
         restore: saved?.session,
+        onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
         onJamEvent: event => {
           if (event.type === 'jam.left') {
             return report({ message: event.reason === 'ended' ? 'The listening session ended.' : 'You were removed from the listening session.' });
@@ -259,6 +270,16 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const { session } = client.getSnapshot();
         return !getCarPlayState().connected || !session.activeDeviceId || session.activeDeviceId === device.id;
       };
+      const describe = (entry: QueueEntry, track: TrackSummary) => ({
+        title: track.title,
+        artist: track.artistCredit,
+        album: track.album?.title,
+        artworkUrl: (track.album?.artwork
+          && (live.current.downloads?.artworkUri(track.album.artwork.id) ?? live.current.cache?.artworkUri(track.album.artwork.id)))
+          || (artworkUrl(serverUrl, track.album?.artwork, lockScreenArtSize) ?? undefined),
+        durationMs: entry.durationMs || track.durationMs,
+      });
+
       const nowPlaying = connectNowPlaying(engine, entryId => {
         const { session, queue } = client.getSnapshot();
         const entry = findEntry({ ...session, ...queue }, entryId);
@@ -266,18 +287,14 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         waitingForItem = !track;
         shown = track ? { entryId, track } : null;
         if (!track) return null;
-        return {
-          title: track.title,
-          artist: track.artistCredit,
-          album: track.album?.title,
-          artworkUrl: (track.album?.artwork
-            && (live.current.downloads?.artworkUri(track.album.artwork.id) ?? live.current.cache?.artworkUri(track.album.artwork.id)))
-            || (artworkUrl(serverUrl, track.album?.artwork, lockScreenArtSize) ?? undefined),
-          durationMs: entry.durationMs || track.durationMs,
-        };
+        return describe(entry, track);
       }, {
         onPlay: () => {
           const snapshot = client.getSnapshot();
+          if (engine.androidNowPlaying) {
+            if (snapshot.isActiveDevice || !snapshot.session.activeDeviceId) send({ type: 'play', playHere: true });
+            return;
+          }
           if (!getCarPlayState().connected) return send({ type: 'play' });
           // Resuming this phone (or an unowned session) can wake a parked or reconnecting socket.
           if (canCarPlayPlay(snapshot, live.current.offline)) {
@@ -467,11 +484,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const saveSession = sessionSaver(account, client, tracks);
       const save = () => {
         clearTimeout(saveTimer);
+        saveTimer = undefined;
         saveSession();
       };
       const stopSaving = client.subscribe(() => {
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(save, saveDelayMs);
+        saveTimer ??= setTimeout(save, saveDelayMs);
       });
       const appState = AppState.addEventListener('change', status => {
         if (status !== 'active') save();
@@ -487,12 +504,14 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const stopFollowing = client.subscribe(followPlaying);
       const stopFollowingEngine = engine.subscribe(followPlaying);
 
+      const android = engine.androidNowPlaying;
+      android?.attachMediaSession(account);
       client.start();
+      const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
       followPlaying();
       holdWhilePlaying();
       setRuntime({
         client, device, loading, seeks, updateStreamQuality,
-        markPlayed: context => markPlayedOptimistically(queryClient, context),
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -529,6 +548,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopQueueMetadata();
         stopQueueEngine();
         void NowPlaying?.setCarPlayConnected(false);
+        stopRecent?.();
+        android?.detachMediaSession();
         nowPlaying.disconnect();
         client.dispose();
         engine.dispose?.();
@@ -581,11 +602,7 @@ function createActions(
   canPlay: (track: TrackSummary) => boolean,
   viewerOf: () => Viewer | null | undefined,
 ) {
-  const send = (command: SessionCommand) => {
-    const id = runtime?.client.dispatch(command);
-    if (id && (command.type === 'playTracks' || command.type === 'continueFrom')) runtime?.markPlayed(command.context);
-    return id;
-  };
+  const send = (command: SessionCommand) => runtime?.client.dispatch(command);
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
   const keepBlocked = (track: TrackSummary) => {
     const viewer = viewerOf();

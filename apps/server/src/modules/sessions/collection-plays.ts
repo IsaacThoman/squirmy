@@ -2,7 +2,7 @@ import { LIKED_SONGS_ID, queryKeys, type PlaybackContext } from '@squirmy/contra
 import { sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
-import { invalidate } from '../../realtime/index.js'
+import { prepareInvalidation } from '../../realtime/index.js'
 import { resolveOne, type MergeableTable } from '../catalog/redirects.js'
 
 /**
@@ -43,11 +43,11 @@ export function playedCollection(context: PlaybackContext | null | undefined): P
 const mergeable: Partial<Record<Played['type'], MergeableTable>> = { album: 'albums', artist: 'artists' }
 
 /**
- * Records that the user started playback from `context` at `at` (epoch milliseconds). Tells
- * the user's open Libraries and Homes to list it again, unless it was already the latest
- * played and so the order is the same. Album and artist ids follow merges.
+ * Records that the user started playback from `context` at `at` (epoch milliseconds).
+ * Returns the notification for the user's open Libraries and Homes when the order moved.
+ * Album and artist ids follow merges.
  */
-export async function recordCollectionPlay(userId: string, context: PlaybackContext | null | undefined, at: number): Promise<void> {
+export async function recordCollectionPlay(userId: string, context: PlaybackContext | null | undefined, at: number) {
   const played = playedCollection(context)
   if (!played) return
   const table = mergeable[played.type]
@@ -63,7 +63,13 @@ export async function recordCollectionPlay(userId: string, context: PlaybackCont
       on conflict (user_id, entity_type, entity_id) do update set played_at = greatest(collection_plays.played_at, excluded.played_at)
     )
     select exists (select 1 from latest where entity_type = ${played.type} and entity_id = ${id}) as "wasLatest"`)
-  if (!row?.wasLatest) await invalidate({ user: userId }, [queryKeys.libraryItems(), queryKeys.home()])
+  if (row?.wasLatest) {
+    // A repeat start only changes the timestamp. Make it available to the issuing device's
+    // reads and sync without asking every open Home and Library to refresh.
+    await prepareInvalidation({ user: userId }, [queryKeys.libraryItems()])
+    return
+  }
+  return prepareInvalidation({ user: userId }, [queryKeys.libraryItems(), queryKeys.home()])
 }
 
 /**

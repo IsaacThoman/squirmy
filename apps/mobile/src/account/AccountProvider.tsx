@@ -6,9 +6,10 @@ import {
   createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import Constants from 'expo-constants';
-import { AppState } from 'react-native';
+import { AppState, Keyboard, Platform } from 'react-native';
 import { removeAccountItems } from '../data/accountStorage';
 import { clearHandoffs } from '../data/handoff';
+import { installPlayedOrdering } from '../data/played';
 import {
   cacheMaxAgeMs, detailMemoryMs, removeCache, restoreCache, restorePages, saveCache, stopRestoring, type CacheSaver,
 } from '../data/cache';
@@ -44,6 +45,7 @@ export function createQueryClient() {
   queryClient.setQueryDefaults(['playlists', 'list'], { gcTime: cacheMaxAgeMs });
   queryClient.setQueryDefaults(['home', 'mix'], { gcTime: detailMemoryMs });
   queryClient.setQueryDefaults(['home', 'similar'], { gcTime: detailMemoryMs });
+  installPlayedOrdering(queryClient);
   return queryClient;
 }
 
@@ -225,6 +227,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     };
     // Whatever is cached may belong to whoever signed in before; the account's own saved library comes back.
     const open = async (user: { id: string }) => {
+      if (Platform.OS === 'android') Keyboard.dismiss();
       stopRestoring();
       clearHandoffs();
       queryClient.clear();

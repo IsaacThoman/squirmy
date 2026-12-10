@@ -9,7 +9,7 @@ import { Icon } from '../../ui';
 import { Text } from './Text';
 
 export type QuickAction = {
-  key: string; title: string; icon: string; onPress: () => void; accessibilityLabel?: string;
+  key: string; title: string; icon: string; onPress: () => void;
   /** Kept in its slot but unavailable (the song playing can't be played next): Material's disabled button. */
   disabled?: boolean;
 };
@@ -26,8 +26,7 @@ export type QuickAction = {
  * stay list items.
  *
  * Every label fits one line, so they all sit on one baseline: long names take their short form
- * here ("Add to queue" is Queue, the icon says the rest; the full name is the accessibility
- * label). At large font sizes every label gets a two-line slot, the same for all, rather than
+ * here ("Add to queue" is Queue), including for TalkBack. At large font sizes every label gets a two-line slot, the same for all, rather than
  * shrinking. The label sits in that slot rather than in the flow: a bottom sheet measures its
  * content at its natural width first, and a label in the flow gave each button its own width.
  */
@@ -40,6 +39,7 @@ export function QuickActions({ actions }: { actions: readonly QuickAction[] }) {
 
 const QuickButton = memo(function QuickButton({ action, first, last }: { action: QuickAction; first: boolean; last: boolean }) {
   const { colors } = useM3Scheme();
+  const label = shortLabels[action.title] ?? action.title;
   const disabled = Boolean(action.disabled);
   const container = disabled ? withAlpha(colors.onSurface, state.disabledContainer) : withAlpha(colors.secondaryContainer, quietFill);
   const content = disabled ? withAlpha(colors.onSurface, state.disabledContent) : colors.onSecondaryContainer;
@@ -60,12 +60,12 @@ const QuickButton = memo(function QuickButton({ action, first, last }: { action:
   };
   return <Animated.View style={[styles.button, { backgroundColor: container }, corners]}>
     <Pressable onPress={action.onPress} onPressIn={() => press(true)} onPressOut={() => press(false)} disabled={disabled}
-      accessibilityRole="button" accessibilityLabel={action.accessibilityLabel ?? action.title} accessibilityState={{ disabled }}
+      accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
       android_ripple={{ color: withAlpha(content, state.pressed * 1.6), foreground: true }} style={styles.content}>
       <Icon name={action.icon} size={24} color={content} />
       <View style={[styles.slot, { height: Math.ceil(lines * typeScale.labelMedium.lineHeight * scale) }]}>
         <Text variant="labelMedium" color={content} numberOfLines={lines} maxFontSizeMultiplier={displayFontScale} style={styles.label}>
-          {shortLabels[action.title] ?? action.title}
+          {label}
         </Text>
       </View>
     </Pressable>

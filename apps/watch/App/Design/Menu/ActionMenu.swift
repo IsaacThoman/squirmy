@@ -53,6 +53,7 @@ private struct ActionMenuModifier: ViewModifier {
  * blurred colours of what it is about, with a close button. Pickers push inside it.
  */
 struct SheetContainer: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(Navigator.self) private var navigator
   @Environment(AppModel.self) private var app
 
@@ -66,7 +67,7 @@ struct SheetContainer: View {
         case nil: Color.clear
         }
       }
-      .transition(.blurReplace)
+      .transition(reduceMotion ? AnyTransition.opacity : AnyTransition(.blurReplace))
       .animation(.easeInOut(duration: 0.3), value: navigator.sheetRoot)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
@@ -197,11 +198,13 @@ struct ActionMenuView: View {
   var screen: MenuScreen = .first
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
-  @State private var output = AudioOutput.shared
-  @State private var pins: [String: Bool] = [:]
+  @State private var memberAlbumId: String?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let builder = MenuBuilder(app: app, output: outputDescription, pins: pins)
+    let albumId = app.menuAlbumId(subject)
+    let pinned = app.menuPin(for: subject, albumId: albumId, memberAlbumId: memberAlbumId)
+    let builder = MenuBuilder(app: app, pinned: pinned)
     let items = builder.items(for: subject, on: screen)
     ScrollView {
       VStack(spacing: 8) {
@@ -222,27 +225,17 @@ struct ActionMenuView: View {
     .scrollIndicators(.hidden)
     .modifier(MoreTitle(shown: screen == .more))
     .accessibilityIdentifier(screen == .more ? "actionMenuMore" : "actionMenu")
-    .animation(.easeOut(duration: 0.2), value: pins)
+    .animation(Motion.snappy(reduceMotion), value: pinned)
     .task {
-      guard subject.looksUpPins else { return }
-      // What the watch already knows shows with the menu; an album's page and the server's
-      // Library page follow.
-      var inLibrary: Bool?
-      pins = app.menuPins(for: subject, albumInLibrary: inLibrary)
-      if let album = app.menuAlbumId(subject) {
-        inLibrary = await app.albumInLibrary(album)
-        pins = app.menuPins(for: subject, albumInLibrary: inLibrary)
-      }
-      await app.refreshPinBook()
-      pins = app.menuPins(for: subject, albumInLibrary: inLibrary)
+      if subject.looksUpPins { await app.refreshPinBook() }
     }
-  }
-
-  /// "AirPods Pro" on this watch, the device's name when another one plays.
-  private var outputDescription: (name: String, symbol: String) {
-    if let remote = app.remoteDevice { return (remote.name, deviceKindSymbol(remote.kind)) }
-    if let lost = app.lostOutput { return (lost.name, deviceKindSymbol(lost.kind)) }
-    return (output.name, output.symbol)
+    .task(id: albumId) {
+      guard let albumId else { return }
+      let generation = app.accountGeneration
+      let member = await app.albumInLibrary(albumId)
+      guard !Task.isCancelled, app.accountGeneration == generation, app.menuAlbumId(subject) == albumId else { return }
+      memberAlbumId = member == true ? albumId : nil
+    }
   }
 
   private func choose(_ item: MenuItem) {
@@ -316,27 +309,15 @@ struct MenuRow: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 4) {
-        VStack(alignment: .leading, spacing: 1) {
-          if typeSize.isAccessibilitySize {
-            // At accessibility sizes a label wraps as far as it needs.
-            title(item.title).fixedSize(horizontal: false, vertical: true)
-          } else {
-            // One line always; a label a little too long ("Remove from library" on 40 mm) gets
-            // slightly smaller rather than broken over two lines.
-            title(item.title).lineLimit(1).minimumScaleFactor(0.75)
+      Group {
+        if typeSize.isAccessibilitySize {
+          label(showsSymbol: !ScreenSize.isSmallOrRegular)
+        } else {
+          // Give a long title the glyph's space before scaling its single line.
+          ViewThatFits(in: .horizontal) {
+            label(showsSymbol: true)
+            label(showsSymbol: false)
           }
-          if let text = item.subtitle { subtitle(text) }
-        }
-        Spacer(minLength: 2)
-        // At accessibility sizes on 40 and 41 mm the label takes the glyph's room too, so a
-        // one-word label ("Download") stays whole instead of breaking over two lines.
-        if !(typeSize.isAccessibilitySize && ScreenSize.isCompact), !item.symbol.isEmpty {
-          Image(systemName: item.symbol)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
-            .frame(width: 18)
-            .accessibilityHidden(true)
         }
       }
       .padding(.leading, ScreenSize.isCompact ? 11 : 13)
@@ -351,17 +332,34 @@ struct MenuRow: View {
     .accessibilityIdentifier("menu-\(item.id)")
   }
 
-  private func title(_ text: String) -> some View {
-    Text(text)
-      .font(.body)
-      .foregroundStyle(item.destructive ? Theme.danger : .white)
-  }
-
-  private func subtitle(_ text: String) -> some View {
-    Text(text)
-      .font(.footnote)
-      .foregroundStyle(palette?.secondary ?? Theme.secondary)
-      .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+  private func label(showsSymbol: Bool) -> some View {
+    HStack(spacing: 4) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(item.title)
+          .font(.body)
+          .foregroundStyle(item.destructive ? Theme.danger : .white)
+          .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+          .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.85)
+          .fixedSize(horizontal: false, vertical: true)
+        if let subtitle = item.subtitle {
+          Text(subtitle)
+            .font(.footnote)
+            .foregroundStyle(palette?.secondary ?? Theme.secondary)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .fixedSize(horizontal: false, vertical: true)
+            // Only the title decides whether the glyph fits; a long subtitle can truncate.
+            .frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if showsSymbol, !item.symbol.isEmpty {
+        Image(systemName: item.symbol)
+          .font(.system(size: 14, weight: .medium))
+          .foregroundStyle(item.destructive ? Theme.danger : .white.opacity(0.9))
+          .frame(width: 18)
+          .accessibilityHidden(true)
+      }
+    }
   }
 }
 
@@ -376,11 +374,13 @@ struct AddToPlaylistView: View {
   @Environment(AppModel.self) private var app
   @Environment(Navigator.self) private var navigator
   @State private var playlists: [PlaylistSummary]?
+  @State private var loadError: APIError?
+  @State private var reload = 0
   @State private var adding: String?
 
   var body: some View {
     ScrollView {
-      VStack(spacing: 8) {
+      LazyVStack(spacing: 8) {
         ContentTitle("Add to playlist")
         TextFieldLink(prompt: Text("Playlist name")) {
           Label("New playlist", systemImage: "plus")
@@ -410,13 +410,27 @@ struct AddToPlaylistView: View {
           if playlists.isEmpty {
             Text("You have no playlists yet.").font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
           }
+        } else if let loadError {
+          EmptyStateView.loadFailed(loadError) {
+            self.loadError = nil
+            reload += 1
+          }
         } else {
           SkeletonRows(count: 3)
         }
       }
     }
     .pageTitle("Add to playlist")
-    .task { playlists = await app.editablePlaylists() }
+    .task(id: reload) {
+      loadError = nil
+      do {
+        playlists = try await app.loadEditablePlaylists()
+      } catch {
+        guard !Task.isCancelled else { return }
+        let apiError = error.asAPIError
+        if apiError != .cancelled { loadError = apiError }
+      }
+    }
   }
 
   private func add(_ perform: ([TrackSummary]) async -> Bool) async {

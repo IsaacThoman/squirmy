@@ -1,7 +1,7 @@
 import { fileSection, plural } from '@squirmy/client-core';
 import { PLAYLIST_NAME_MAX_LENGTH, type Artwork, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, type ErrorBoundaryProps } from 'expo-router';
+import { useLocalSearchParams, useRouter, type ErrorBoundaryProps } from 'expo-router';
 import { Fragment, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Dimensions, FlatList, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useAccount } from '../account/AccountProvider';
@@ -13,11 +13,12 @@ import { useRealtime } from '../data/realtime';
 import { useCanPlay, useViewer } from '../downloads/DownloadsProvider';
 import { unavailableReason } from '../downloads/model';
 import { announce } from '../inlineFeedback';
+import { useTalkBackFocus } from '../material/useTalkBackFocus';
 import {
   BottomSheet, Button, CircularProgress, ShownPageScheme, gutter, haptics, IconButton, list, ListItem, LoadingIndicator, QuickActions, SearchBar, SectionHeader, shape, sheetEnd,
   Text, TextField, useM3Colors, type ModalBottomSheetRef, type TextFieldHandle,
 } from '../material';
-import { usePlaybackState } from '../playback';
+import { usePlaybackState, useSessionSelection } from '../playback';
 import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versionPickFailure, versionsNote, type VersionRow } from '../player/trackInfo';
 import { logRenderError } from '../ScreenError';
 import { Cover, Icon } from '../ui';
@@ -27,7 +28,7 @@ import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
 import { creditEntries, starsLabel } from './trackActionList';
 import { trackActionKey, useTrackActionRunner, useTrackActions, type TrackAction } from './trackActions';
-import { halfDetent as restingDetent, songSheet, type SongSheetRow } from './songSheet';
+import { halfDetent as restingDetent, leftSheetEntry, songSheet, type SongSheetRow } from './songSheet';
 import { takeContinueOffer } from './continueOffer';
 import { useVersionPick } from './useVersionPick';
 
@@ -122,11 +123,11 @@ function inOpenerScheme<Props extends object>(Body: (props: Props) => ReactNode)
   };
 }
 
-function Sheet({ control, halfDetent = false, detent, children }: {
-  control: SheetControl; halfDetent?: boolean; detent?: ReturnType<typeof restingDetent>; children: ReactNode;
+function Sheet({ control, title, halfDetent = false, detent, children }: {
+  control: SheetControl; title: string; halfDetent?: boolean; detent?: ReturnType<typeof restingDetent>; children: ReactNode;
 }) {
   if (control.gone) return null;
-  return <BottomSheet sheetRef={control.ref} onDismiss={control.dismissed} halfDetent={halfDetent} detent={detent}>{children}</BottomSheet>;
+  return <BottomSheet title={title} sheetRef={control.ref} onDismiss={control.dismissed} halfDetent={halfDetent} detent={detent}>{children}</BottomSheet>;
 }
 
 /**
@@ -135,18 +136,23 @@ function Sheet({ control, halfDetent = false, detent, children }: {
  * or album under it as a smaller cover, title and artist; a song's menu is about the song, so
  * the song is its headline.
  */
-function SheetHeader({ artwork, cover, headline, title, subtitle }: {
-  artwork?: Artwork | null; cover?: ReactNode; headline?: string; title: string; subtitle?: string | null;
+function SheetHeader({ artwork, cover, headline, title, subtitle, onExpand }: {
+  artwork?: Artwork | null; cover?: ReactNode; headline?: string; title: string; subtitle?: string | null; onExpand?: () => void;
 }) {
   const colors = useM3Colors();
+  const heading = useTalkBackFocus(true);
   const size = headline ? subjectCover : headerCover;
   return <View style={styles.headerBlock}>
-    {headline ? <Text variant="titleLargeEmphasized" numberOfLines={2} accessibilityRole="header" style={styles.headline}>{headline}</Text> : null}
+    {headline ? <Text ref={heading} variant="titleLargeEmphasized" numberOfLines={2} accessibilityRole="header" style={styles.headline}>{headline}</Text> : null}
     <View style={[styles.header, headline ? styles.subject : null]}>
       {cover ?? <Cover artwork={artwork} size={size} radius={headline ? shape.small : shape.medium} />}
       <View style={styles.headerText}>
-        <Text variant={headline ? 'bodyLargeEmphasized' : 'titleMediumEmphasized'} numberOfLines={headline ? 1 : 2}
-          accessibilityRole={headline ? undefined : 'header'}>{title}</Text>
+        <Text ref={headline ? undefined : heading} variant={headline ? 'bodyLargeEmphasized' : 'titleMediumEmphasized'} numberOfLines={headline ? 1 : 2}
+          accessibilityRole={headline ? undefined : 'header'}
+          accessibilityActions={onExpand ? [{ name: 'expand', label: 'Expand for more actions' }] : undefined}
+          onAccessibilityAction={onExpand && (event => {
+            if (event.nativeEvent.actionName === 'expand') onExpand();
+          })}>{title}</Text>
         {subtitle ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={headline ? 1 : 2}>{subtitle}</Text> : null}
       </View>
     </View>
@@ -171,6 +177,9 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
   nowPlaying?: boolean;
 }) {
   const control = useSheetControl();
+  const { entryId } = useLocalSearchParams<{ entryId?: string }>();
+  const changed = useSessionSelection(({ session }) => nowPlaying && leftSheetEntry(entryId, session.current?.id), Object.is);
+  useEffect(() => { if (changed) control.leave(); }, [changed, control]);
   const colors = useM3Colors();
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -204,10 +213,13 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
     control.leave(() => open(action));
   };
   const { quick, groups } = songSheet(actions, { nowPlaying });
-  const item = (action: TrackAction, child = false) => {
+  // Rows opened in place (an artist each, the stars) come up under the half-height sheet's foot,
+  // out of sight: the sheet grows to full height to show them. A no-op when it is there already.
+  const reveal = () => { void control.ref.current?.expand(); };
+  const item = (action: TrackAction, child = false, onAccessibilityFocus?: () => void) => {
     if (action.children) {
-      return <RatingItem key={trackActionKey(action)} action={action} expanded={rating}
-        onToggle={() => setRating(shown => !shown)} onRate={rate} />;
+      return <RatingItem key={trackActionKey(action)} action={action} expanded={rating} onAccessibilityFocus={onAccessibilityFocus}
+        onToggle={() => { if (!rating) reveal(); setRating(!rating); }} onRate={rate} />;
     }
     const tone = action.destructive ? colors.error : undefined;
     // In a submenu Go to artist's rows name the artist (Block's say what they do to whom); the icon is the parent's, beside it.
@@ -215,17 +227,17 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
     const artistId = child ? (action.page?.page === 'artist' ? action.page.id : action.artistRef?.id) : undefined;
     const artistName = action.id === 'artist' ? action.subtitle ?? action.title : action.artistRef?.name ?? action.title;
     return <ListItem key={trackActionKey(action)} headline={child && action.id === 'artist' ? artistName : action.title}
-      supporting={child ? undefined : action.subtitle} headlineColor={tone} style={child ? styles.child : undefined}
+      onAccessibilityFocus={onAccessibilityFocus} supporting={child ? undefined : action.subtitle} headlineColor={tone} style={child ? styles.child : undefined}
       leading={artistId ? { node: <ArtistAvatar id={artistId} name={artistName} /> }
         : child ? undefined : { icon: action.icon, color: tone ?? colors.onSurfaceVariant }} onPress={() => choose(action)} />;
   };
-  const row = (entry: SongSheetRow) => entry.kind === 'action' ? item(entry.action)
+  const row = (entry: SongSheetRow, onAccessibilityFocus?: () => void) => entry.kind === 'action' ? item(entry.action, false, onAccessibilityFocus)
     : <Fragment key={entry.key}>
-      <ListItem headline={entry.title} supporting={entry.subtitle} headlineColor={entry.destructive ? colors.error : undefined}
+      <ListItem onAccessibilityFocus={onAccessibilityFocus} headline={entry.title} supporting={entry.subtitle} headlineColor={entry.destructive ? colors.error : undefined}
         leading={{ icon: entry.icon, color: entry.destructive ? colors.error : colors.onSurfaceVariant }}
         trailing={<Icon name={expanded === entry.key ? 'chevron.up' : 'chevron.down'} size={list.icon} color={colors.onSurfaceVariant} />}
         accessibilityHint={expanded === entry.key ? 'Hides the artists' : 'Shows each artist'}
-        onPress={() => setExpanded(shown => shown === entry.key ? null : entry.key)} />
+        onPress={() => { if (expanded !== entry.key) reveal(); setExpanded(expanded === entry.key ? null : entry.key); }} />
       {expanded === entry.key && entry.children.map(child => item(child, true))}
     </Fragment>;
   // The sheet opens at about half the screen's height when it is taller (Material's partially
@@ -250,13 +262,13 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
       screen: Dimensions.get('screen').height, above: sheetHandle + chrome, rowEnds: [...rowEnds.current.values()], bottomInset: insets.bottom,
     }));
   }, [chrome, chromeMeasured, insets.bottom, rowCount, rowsMeasured, track]);
-  return <Sheet control={control} halfDetent detent={detent}>
+  return <Sheet title={track ? `Song options, ${track.title}` : 'Song options'} control={control} halfDetent detent={detent}>
     <View onLayout={event => {
       setChrome(event.nativeEvent.layout.height);
       setChromeMeasured(true);
     }}>
       {track
-        ? <SheetHeader artwork={track.album?.artwork} title={track.title}
+        ? <SheetHeader artwork={track.album?.artwork} title={track.title} onExpand={reveal}
           subtitle={playable ? track.artistCredit : `${track.artistCredit} · ${unavailableReason(track, offline, viewer)}`} />
         : <SheetHeader title="Track options" />}
       {track && quick.length > 0 && <QuickActions actions={quick.map(slot => ({
@@ -273,8 +285,11 @@ export const TrackActionSheet = inOpenerScheme(function TrackActionSheet({ id, a
           {index > 0 && <Divider />}
           {group.map((entry, at) => {
             const key = `${index}-${at}`;
+            // The next linear swipe can only see rows inside the window. Reveal the rest
+            // as TalkBack reaches the last whole row, using the same detent as a drag.
+            const atFold = detent !== null && rowEnds.current.get(key) === detent.lastRowEnd;
             return <View key={entry.kind === 'action' ? trackActionKey(entry.action) : entry.key}
-              onLayout={event => measureRow(key, event.nativeEvent.layout.y + event.nativeEvent.layout.height)}>{row(entry)}</View>;
+              onLayout={event => measureRow(key, event.nativeEvent.layout.y + event.nativeEvent.layout.height)}>{row(entry, atFold ? reveal : undefined)}</View>;
           })}
         </Fragment>)}
       </ScrollView>}
@@ -297,13 +312,13 @@ const artistAvatar = 32;
  * Rating, a submenu elsewhere: here a row that opens in place to five stars, filled up to the
  * song's rating. A star rates the song; the current one takes the rating away, as No rating does.
  */
-function RatingItem({ action, expanded, onToggle, onRate }: {
-  action: TrackAction; expanded: boolean; onToggle: () => void; onRate: (action: TrackAction) => void;
+function RatingItem({ action, expanded, onToggle, onRate, onAccessibilityFocus }: {
+  action: TrackAction; expanded: boolean; onToggle: () => void; onRate: (action: TrackAction) => void; onAccessibilityFocus?: () => void;
 }) {
   const colors = useM3Colors();
   const current = action.children?.find(child => child.checked)?.rating ?? 0;
   return <>
-    <ListItem headline="Rating" supporting={current ? starsLabel(current) : 'Not rated'} leading={{ icon: 'star', color: colors.onSurfaceVariant }}
+    <ListItem onAccessibilityFocus={onAccessibilityFocus} headline="Rating" supporting={current ? starsLabel(current) : 'Not rated'} leading={{ icon: 'star', color: colors.onSurfaceVariant }}
       trailing={<Icon name={expanded ? 'chevron.up' : 'chevron.down'} size={list.icon} color={colors.onSurfaceVariant} />}
       accessibilityHint={expanded ? 'Hides the stars' : 'Shows the stars to rate the song'} onPress={onToggle} />
     {expanded && <View style={styles.stars}>
@@ -327,7 +342,7 @@ export const TrackCreditsSheet = inOpenerScheme(function TrackCreditsSheet({ id,
   const { bottom } = useSafeAreaInsets();
   const track = useTrack(id, albumId || null);
   const { open } = useTrackActionRunner(true);
-  return <Sheet control={control}>
+  return <Sheet title="Credits" control={control}>
     <SheetHeader artwork={track?.album?.artwork} headline="Credits" title={track?.title ?? 'Credits'} subtitle={track?.artistCredit} />
     <Divider />
     {/* Compose's sheet draws under the gesture bar: the list's end scrolls above it. */}
@@ -357,7 +372,7 @@ export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
   const sections = signal || !file ? reported : [...reported, fileSection(file)];
   const note = trackInfoNote(where);
   const analysis = analysisRows(useTrackSonic(track?.id).data);
-  return <Sheet control={control}>
+  return <Sheet title="Track info" control={control}>
     <SheetHeader artwork={track?.album?.artwork} headline="Track info" title={track?.title ?? 'Not playing'}
       subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
     <Divider />
@@ -534,7 +549,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
     : track?.artistCredit;
 
   if (question) {
-    return <Sheet control={control}>
+    return <Sheet title={question.title} control={control}>
       <View style={styles.form}>
         <Text variant="headlineSmallEmphasized" accessibilityRole="header">{question.title}</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{question.message}</Text>
@@ -550,7 +565,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
     </Sheet>;
   }
 
-  return <Sheet control={control}>
+  return <Sheet title="Add to playlist" control={control}>
     <SheetHeader headline="Add to playlist" title={album?.title ?? track?.title ?? ''} subtitle={what}
       artwork={album ? album.artwork : track?.album?.artwork} />
     {many && <SearchBar value={query} onChangeText={setQuery} placeholder="Find a playlist" style={styles.search}
@@ -648,7 +663,7 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
       }, fail(`Made “${playlist.name}”, but couldn’t add ${songs?.length === 1 ? 'the song' : 'the songs'}. Try again.`));
     }, fail('Couldn’t create the playlist. Try again.'));
   };
-  return <Sheet control={control}>
+  return <Sheet title={mode === 'rename' ? 'Rename playlist' : 'New playlist'} control={control}>
     <View style={styles.form}>
       <Text variant="headlineSmallEmphasized" accessibilityRole="header">{mode === 'rename' ? 'Rename playlist' : 'New playlist'}</Text>
       <TextField label="Playlist name" value={value} onChangeText={setValue} ref={input} maxLength={PLAYLIST_NAME_MAX_LENGTH} counter
@@ -674,7 +689,7 @@ export function TrackSheetError({ error, retry }: ErrorBoundaryProps) {
   const control = useSheetControl();
   const colors = useM3Colors();
   useEffect(() => logRenderError('A sheet', error), [error]);
-  return <Sheet control={control}>
+  return <Sheet title="Something went wrong" control={control}>
     <View style={styles.form}>
       <Text variant="headlineSmallEmphasized" accessibilityRole="header">Something went wrong</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant}>This hit an error. Try again, or close it.</Text>

@@ -7,9 +7,9 @@ import { filterKind, searchContext, searchFilters, searchItemsOfKind, type Searc
 import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
-import { Compass, Download, Folder, Image, Layers, Users } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Download, Folder, Image, Layers, Users } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
@@ -17,26 +17,17 @@ import {
   useCustomMixes, useCustomMixMutations, useLikedMixes, useLikedTracks, useMix, useMixRefreshing, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { errorMessage } from '@/api/errors'
-import { MixRunsDialog } from '@/components/views/MixRunsDialog'
 import { recipeFromMix } from '@/lib/mix-recipe'
 import { useApi } from '@/api/services'
 import { useMergedSearch, useSearchPages } from '@/api/use-search'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
-import { Page } from '@/components/layout/Page'
-import {
-  CollaboratorsDialog, DedupePlaylistDialog, ExportPlaylistDialog, LibraryPlaylistFolders, MovePlaylistDialog, PlaylistCoverDialog,
-} from '@/components/layout/PlaylistTools'
-import { PlaylistDialog } from '@/components/layout/PlaylistDialog'
 import { CollectionSkeleton } from '@/components/music/Skeletons'
-import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { type MenuEntry } from '@/components/ui/menu'
-import { EmptyState } from '@/components/ui/feedback'
-import { LoadError, QueryState } from '@/components/ui/query-state'
+import { QueryState } from '@/components/ui/query-state'
 import { AlbumView } from '@/components/views/AlbumView'
 import { ArtistReleasesView, ArtistView } from '@/components/views/ArtistView'
 import { GenreView } from '@/components/views/GenreView'
-import { HomeView, type ScanProgress } from '@/components/views/HomeView'
 import { LibraryView, type LibraryItem } from '@/components/views/LibraryView'
 import {
   defaultSort, isLibraryFilter, isLibrarySort, matches, pinTarget, readLibraryLayout, sortFor, sortsFor, writeLibraryLayout,
@@ -47,7 +38,7 @@ import { HomeSongsView, LikedView, MixView, PlaylistView } from '@/components/vi
 import { AlbumPreview, ArtistPreview } from '@/components/views/Previews'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { WantlistView } from '@/components/views/WantlistView'
-import { artistBlocked, canFetch, isArtistSectionKey, isPlayable } from '@/lib/catalog'
+import { artistBlocked, isArtistSectionKey, isPlayable } from '@/lib/catalog'
 import { usePageTitle } from '@/lib/document-title'
 import { plural } from '@/lib/format'
 import { useRecentSearches } from '@/lib/recent-searches'
@@ -56,25 +47,17 @@ import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls, type PlayOptions } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
-import { useServerEvent } from '@/realtime/realtime-context'
+import { ErrorPage, NotFoundPage } from './home'
 
-export function NotFoundPage() {
-  usePageTitle('Nothing here')
-  return (
-    <Page>
-      <EmptyState icon={<Compass />} title="Nothing here" description="This page does not exist, or the music it pointed to is gone." headingLevel={1} action={<Button asChild variant="primary"><Link to="/">Go home</Link></Button>} />
-    </Page>
-  )
-}
-
-function ErrorPage({ error, onRetry, retrying }: { error: unknown; onRetry: () => void; retrying?: boolean }) {
-  usePageTitle('Page did not load')
-  return (
-    <Page>
-      <LoadError variant="page" title="This page did not load" error={error} onRetry={onRetry} retrying={retrying} />
-    </Page>
-  )
-}
+const MixRunsDialog = lazy(() => import('@/components/views/MixRunsDialog').then(module => ({ default: module.MixRunsDialog })))
+const PlaylistDialog = lazy(() => import('@/components/layout/PlaylistDialog').then(module => ({ default: module.PlaylistDialog })))
+const playlistTool = <K extends keyof typeof import('@/components/layout/PlaylistTools')>(name: K) => lazy(() => import('@/components/layout/PlaylistTools').then(module => ({ default: module[name] })))
+const CollaboratorsDialog = playlistTool('CollaboratorsDialog')
+const DedupePlaylistDialog = playlistTool('DedupePlaylistDialog')
+const ExportPlaylistDialog = playlistTool('ExportPlaylistDialog')
+const LibraryPlaylistFolders = playlistTool('LibraryPlaylistFolders')
+const MovePlaylistDialog = playlistTool('MovePlaylistDialog')
+const PlaylistCoverDialog = playlistTool('PlaylistCoverDialog')
 
 /** A page's main query: its skeleton while loading, "Nothing here" for a 404, a retry for other failures. */
 function Loaded<T>({ query, skeleton, children }: { query: UseQueryResult<T>; skeleton: ReactNode; children: (data: T) => ReactNode }) {
@@ -89,55 +72,6 @@ function Loaded<T>({ query, skeleton, children }: { query: UseQueryResult<T>; sk
       {children}
     </QueryState>
   )
-}
-
-/** Files read so far by the scans running now, from the server's progress events. */
-function useScanProgress(): ScanProgress | null {
-  const [roots, setRoots] = useState<Record<string, ScanProgress>>({})
-  useServerEvent('scan.progress', event => setRoots(current => {
-    const { [event.rootId]: _, ...rest } = current
-    return event.phase === 'idle' ? rest : { ...rest, [event.rootId]: { processed: event.processed, total: event.total } }
-  }))
-  const scans = Object.values(roots)
-  return scans.length ? { processed: scans.reduce((sum, scan) => sum + scan.processed, 0), total: scans.reduce((sum, scan) => sum + scan.total, 0) } : null
-}
-
-export function HomePage() {
-  const { playAlbum, playPlaylist, playMix, playLoaded } = usePlayCollections()
-  const controls = usePlayerControls()
-  // The sidebar's Liked Songs keeps this list loaded already.
-  const liked = useLikedTracks()
-  const playLiked = () => void playLoaded(liked, 5000, tracks => controls.playTracks(tracks, 0, { type: 'liked', id: null, title: 'Liked Songs' }, { collection: true }))
-  const user = useCurrentUser()
-  const home = useHome()
-  const scan = useScanProgress()
-  // A failed refetch keeps the last answer on screen; only a first answer that failed replaces the page.
-  if (home.error && !home.data) return <ErrorPage error={home.error} retrying={home.isFetching} onRetry={() => void home.refetch()} />
-  return (
-    <HomeView
-      sections={home.data?.sections}
-      empty={Boolean(home.data) && home.data!.sections.every(isEmptySection)}
-      canAddMusic={user.role === 'admin'}
-      canFindMusic={canFetch(user)}
-      scan={scan}
-      onPlayAlbum={album => void playAlbum(album)}
-      onPlayPlaylist={playlist => void playPlaylist(playlist)}
-      onPlayMix={mix => void playMix(mix)}
-      onPlayLiked={playLiked}
-    />
-  )
-}
-
-const isEmptySection = (section: HomeSection) => {
-  switch (section.kind) {
-    case 'albums': return !section.albums.length
-    case 'artists': return !section.artists.length
-    case 'playlists': return !section.playlists.length
-    case 'tracks': return !section.tracks.length
-    case 'items': return !section.items.length
-    // A kind from a newer server than this app shows nothing.
-    default: return true
-  }
 }
 
 /** `/mix/:id`: a mix made for the user, read-only, from Home's Made for you or Jump back in. */
@@ -210,12 +144,14 @@ function MixPageView({ mix }: { mix: MixDetail }) {
             : undefined,
         })}
       />
-      {mix.custom && (
-        <MixRunsDialog
-          mix={runsOpen ? mix : null}
-          onOpenChange={setRunsOpen}
-          onRestore={run => mixes.restore.mutateAsync({ mix, runId: run.id })}
-        />
+      {mix.custom && runsOpen && (
+        <Suspense fallback={null}>
+          <MixRunsDialog
+            mix={mix}
+            onOpenChange={setRunsOpen}
+            onRestore={run => mixes.restore.mutateAsync({ mix, runId: run.id })}
+          />
+        </Suspense>
       )}
     </>
   )
@@ -457,12 +393,14 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
         }}
         failure={failure}
       />
-      {dialog === 'collaborators' && <CollaboratorsDialog id={playlist.id} onClose={() => setDialog(null)} />}
-      {dialog === 'cover' && <PlaylistCoverDialog playlist={playlist} onClose={() => setDialog(null)} />}
-      {dialog === 'folder' && <MovePlaylistDialog playlist={playlist} onClose={() => setDialog(null)} />}
-      {dialog === 'dedupe' && <DedupePlaylistDialog id={playlist.id} onClose={() => setDialog(null)} />}
-      {dialog === 'export' && <ExportPlaylistDialog id={playlist.id} onClose={() => setDialog(null)} />}
-      <PlaylistDialog open={dialog === 'edit'} onOpenChange={open => setDialog(open ? 'edit' : null)} playlist={playlist} onSubmit={request => update.mutateAsync(request)} />
+      <Suspense fallback={null}>
+        {dialog === 'collaborators' && <CollaboratorsDialog id={playlist.id} onClose={() => setDialog(null)} />}
+        {dialog === 'cover' && <PlaylistCoverDialog playlist={playlist} onClose={() => setDialog(null)} />}
+        {dialog === 'folder' && <MovePlaylistDialog playlist={playlist} onClose={() => setDialog(null)} />}
+        {dialog === 'dedupe' && <DedupePlaylistDialog id={playlist.id} onClose={() => setDialog(null)} />}
+        {dialog === 'export' && <ExportPlaylistDialog id={playlist.id} onClose={() => setDialog(null)} />}
+        {dialog === 'edit' && <PlaylistDialog open onOpenChange={open => setDialog(open ? 'edit' : null)} playlist={playlist} onSubmit={request => update.mutateAsync(request)} />}
+      </Suspense>
       <ConfirmDialog
         open={dialog === 'delete'}
         onOpenChange={open => setDialog(open ? 'delete' : null)}
@@ -636,17 +574,6 @@ function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = 
   const genre = params.get('genre')
   if (genre && GENRE_FILTERS.includes(filter)) next.set('genre', genre)
   return next.size ? `${base}?${next}` : base
-}
-
-/**
- * The old list pages (`/library/albums`, …) and links from before the combined Library: the
- * combined view with that filter chosen, keeping a sort or genre they carried.
- */
-export function LibraryRedirect({ filter }: { filter: LibraryFilterName }) {
-  const [params] = useSearchParams()
-  const next = new URLSearchParams(params)
-  next.set('filter', filter)
-  return <Navigate to={`/library?${next}`} replace />
 }
 
 /** `/library`: All, unless the address names another filter. */
@@ -837,9 +764,13 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       genre={genre}
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
-      playlistFolders={filter === 'playlists' && folders && <LibraryPlaylistFolders folders={folders} selected={selectedFolder}
-        canMove={id => Boolean(playlists?.some(playlist => playlist.id === id && playlist.ownerId === user.id))}
-        onOpen={id => { setQuery(''); setParam('folder', id) }} />}
+      playlistFolders={filter === 'playlists' && folders && (
+        <Suspense fallback={null}>
+          <LibraryPlaylistFolders folders={folders} selected={selectedFolder}
+            canMove={id => Boolean(playlists?.some(playlist => playlist.id === id && playlist.ownerId === user.id))}
+            onOpen={id => { setQuery(''); setParam('folder', id) }} />
+        </Suspense>
+      )}
       tracks={tracks}
       // All lists collections; a search also finds songs, which follow them rather than going unsaid.
       songMatches={filter === 'all' ? matched?.tracks : undefined}

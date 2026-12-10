@@ -2,10 +2,13 @@ import type { EngineEvent, EngineLoad, EnginePreload, EngineStatus, PlayerEngine
 import type { PlaybackTiming } from '@squirmy/contracts';
 import type { NativeEqualizer, NativeItem, NativeStatus, NativeTiming, SquirmyAudio } from '../../../modules/audio-engine';
 import type { NowPlayingItem, RemoteCommand } from '../../../modules/now-playing';
+import type { AndroidResumption } from './androidResumption';
 import { playbackErrorMessage } from './state';
 
 /** Android's Media3 player owns position and play state for its MediaSession. */
-export type AndroidNowPlaying = {
+export type AndroidNowPlaying = AndroidResumption & {
+  attachMediaSession(account: string): void;
+  detachMediaSession(): void;
   setNowPlayingItem(entryId: string, item: NowPlayingItem): Promise<void>;
   setNowPlayingFavorite(entryId: string, available: boolean, active: boolean, label: string): Promise<void>;
   clearNowPlaying(): Promise<void>;

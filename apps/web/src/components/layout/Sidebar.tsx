@@ -19,7 +19,7 @@ import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { usePlayer } from '@/player/player-context'
 import { useDroppedMusic } from '@/player/use-dropped-music'
 import { usePlayCollections } from '@/player/use-play-collections'
-import { FolderTarget } from './PlaylistTools'
+import { FolderTarget } from './FolderTarget'
 import { LogoMark } from './Logo'
 
 function ListeningNow({ user }: { user: User }) {
@@ -370,7 +370,7 @@ const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, coll
     <PlaylistRow
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
-      art={<PlaylistCover artworks={playlist.artworks} className="size-6 rounded-cover-sm" />}
+      art={<PlaylistCover artworks={playlist.artworks} size={96} className="size-6 rounded-cover-sm" />}
       playing={playing}
       entries={entries}
       collapsed={collapsed}
@@ -402,7 +402,7 @@ const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onN
     <PlaylistRow
       to={`/mix/${mix.id}`}
       title={mix.name}
-      art={<MixCover artworks={mix.artworks} className="size-6 rounded-cover-sm" />}
+      art={<MixCover artworks={mix.artworks} size={96} className="size-6 rounded-cover-sm" />}
       playing={playing}
       entries={entries}
       collapsed={collapsed}

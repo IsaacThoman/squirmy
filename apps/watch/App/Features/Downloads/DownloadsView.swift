@@ -8,6 +8,14 @@ private extension DownloadPauseReason {
     case .storage: "Free up space to continue downloads"
     }
   }
+
+  var symbol: String {
+    switch self {
+    case .offline: "wifi.slash"
+    case .cellular: "wifi"
+    case .storage: "externaldrive.badge.exclamationmark"
+    }
+  }
 }
 
 /**
@@ -19,6 +27,7 @@ private extension DownloadPauseReason {
 struct DownloadsView: View {
   @Environment(AppModel.self) private var app
   @State private var confirmRemoveAll = false
+  @State private var storageSample: (free: Int64, total: Int64)?
 
   var body: some View {
     let downloads = app.downloads
@@ -26,23 +35,26 @@ struct DownloadsView: View {
     let collections = index.orderedCollections.filter { $0.kind != .track }
     let singles = index.orderedCollections.filter { $0.kind == .track }
     let songs = index.downloadedTracks
-    let failed = index.orderedCollections.contains { downloads.progress($0.kind, $0.entityId)?.state == .failed }
+    let failed = index.orderedCollections.contains { downloads.state(of: $0.id) == .failed }
+    let freeBytes = storageSample.flatMap { $0.free > 0 || $0.total > 0 ? $0.free : nil }
+    let totalBytes = storageSample.flatMap { $0.total > 0 ? $0.total : nil }
     List {
+      ContentTitle("Downloads")
       if let reason = downloads.pausedReason {
-        OfflineNote(text: reason.message).listRowBackground(Color.clear)
+        OfflineNote(text: reason.message, symbol: reason.symbol).listRowBackground(Color.clear)
       }
       if index.orderedCollections.isEmpty {
         EmptyStateView(title: "Nothing downloaded", message: "Download albums and playlists from their “…” menu, or from Squirmy on your iPhone.")
           .listRowBackground(Color.clear)
         // Before anything is saved: what room there is for it.
-        if let free = DeviceStorage.freeBytes {
-          FreeSpaceLine(free: free, total: DeviceStorage.totalBytes)
+        if let free = freeBytes {
+          FreeSpaceLine(free: free, total: totalBytes)
             .frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
             .accessibilityIdentifier("storage")
         }
       } else {
-        StorageSummary(bytes: downloads.storageBytes, songs: songs.count)
+        StorageSummary(bytes: downloads.storageBytes, songs: songs.count, storageSample: storageSample)
         if !songs.isEmpty {
           PlayShuffleButtons(tracks: songs, context: DownloadedSongsView.context)
           NavigationLink(value: Route.browse(.downloadedSongs)) {
@@ -76,14 +88,21 @@ struct DownloadsView: View {
           .buttonStyle(.glass)
           .accessibilityIdentifier("removeAll")
           NavigationLink(value: Route.settings) {
-            Text("Download settings").font(.footnote).foregroundStyle(Theme.accent).frame(maxWidth: .infinity)
+            Text("Download settings")
+              .font(.footnote)
+              .foregroundStyle(Theme.accent)
+              .frame(maxWidth: .infinity, minHeight: 38)
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
         }
         .listRowBackground(Color.clear)
       }
     }
-    .browseTitle("Downloads")
+    .browseTitle("Downloads", inContent: true)
+    .task(id: app.downloads.storageBytes) {
+      storageSample = await DeviceStorage.sampleAsync()
+    }
     .confirmationDialog("Remove every download from this watch?", isPresented: $confirmRemoveAll, titleVisibility: .visible) {
       Button("Remove all", role: .destructive) {
         downloads.removeAll()
@@ -102,29 +121,42 @@ struct DownloadsView: View {
 private struct StorageSummary: View {
   let bytes: Int64
   let songs: Int
+  let storageSample: (free: Int64, total: Int64)?
+  @Environment(\.dynamicTypeSize) private var typeSize
   /// Free space the watch counts as low.
   static let lowBytes: Int64 = 1_000_000_000
 
   var body: some View {
-    let free = DeviceStorage.freeBytes
-    let total = DeviceStorage.totalBytes
+    let free = storageSample.flatMap { $0.free > 0 || $0.total > 0 ? $0.free : nil }
+    let total = storageSample.flatMap { $0.total > 0 ? $0.total : nil }
     let low = free.map { $0 < Self.lowBytes } ?? false
     VStack(alignment: .leading, spacing: 5) {
-      HStack(alignment: .firstTextBaseline) {
-        Text(formatBytes(bytes)).font(.headline.monospacedDigit())
-        Spacer(minLength: 4)
-        Text(plural(songs, "song")).font(.footnote).foregroundStyle(Theme.secondary)
+      if typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(formatBytes(bytes)).font(.headline.monospacedDigit())
+          Text(plural(songs, "song")).font(.footnote).foregroundStyle(Theme.secondary)
+        }
+      } else {
+        HStack(alignment: .firstTextBaseline) {
+          Text(formatBytes(bytes)).font(.headline.monospacedDigit())
+          Spacer(minLength: 4)
+          Text(plural(songs, "song")).font(.footnote).foregroundStyle(Theme.secondary)
+        }
       }
       if let free {
         if let total, total > 0 {
           GeometryReader { proxy in
             let width = proxy.size.width
-            let squirmy = max(4, width * Double(bytes) / Double(total))
+            let squirmy = bytes > 0 ? max(4, width * Double(bytes) / Double(total)) : 0
             let other = max(0, width * Double(max(0, total - free - bytes)) / Double(total))
             ZStack(alignment: .leading) {
-              Capsule().fill(Theme.surface)
-              Capsule().fill(Theme.quiet.opacity(0.55)).frame(width: min(width, other + squirmy))
-              Capsule().fill(low ? Theme.danger : Theme.accent).frame(width: min(width, squirmy))
+              Capsule().fill(Color.white.opacity(0.16))
+              if other + squirmy > 0 {
+                Capsule().fill(Theme.quiet.opacity(0.55)).frame(width: min(width, other + squirmy))
+              }
+              if squirmy > 0 {
+                Capsule().fill(low ? Theme.danger : Theme.accent).frame(width: min(width, squirmy))
+              }
             }
           }
           .frame(height: 5)
@@ -135,7 +167,7 @@ private struct StorageSummary: View {
     .padding(.vertical, 4)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel("Downloads use \(formatBytes(bytes)), \(plural(songs, "song"))" + (free.map { ". \(formatBytes($0)) free" + (total.map { " of \(formatBytes($0))" } ?? "") + (low ? ". Low on space" : "") } ?? ""))
-    .accessibilityIdentifier("storage")
+    .accessibilityIdentifier(storageSample == nil ? "storageLoading" : "storage")
   }
 }
 
@@ -143,6 +175,7 @@ private struct StorageSummary: View {
 private struct DownloadRow: View {
   let collection: DownloadCollection
   @Environment(AppModel.self) private var app
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var confirmRemove = false
 
   var body: some View {
@@ -170,7 +203,7 @@ private struct DownloadRow: View {
   }
 
   private func remove() {
-    withAnimation { app.removeDownload(collection.kind, collection.entityId) }
+    withAnimation(Motion.snappy(reduceMotion)) { app.removeDownload(collection.kind, collection.entityId) }
     Haptics.tap()
   }
 
@@ -202,6 +235,7 @@ struct DownloadedSongsView: View {
   var body: some View {
     let songs = app.downloads.index.downloadedTracks
     List {
+      ContentTitle("Downloaded")
       if !songs.isEmpty { PlayShuffleButtons(tracks: songs, context: Self.context) }
       ForEach(Array(songs.enumerated()), id: \.element.id) { offset, track in
         Button { app.tapSong(songs, at: offset, context: Self.context) } label: { SongRow(track: track) }
@@ -213,7 +247,7 @@ struct DownloadedSongsView: View {
           .listRowBackground(Color.clear)
       }
     }
-    .browseTitle("Downloaded")
+    .browseTitle("Downloaded", inContent: true)
   }
 }
 

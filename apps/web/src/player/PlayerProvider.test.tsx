@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ApiError } from '@squirmy/client-core'
 import { queryKeys, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
@@ -48,6 +48,25 @@ describe('PlayerProvider', () => {
     await userEvent.click(within(panel).getByRole('button', { name: 'Remove Soft Signal from queue' }))
     await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(blueHour.discs[0].tracks[1].id))
     expect(within(next).queryByRole('button', { name: 'Play Soft Signal' })).toBeNull()
+  })
+
+  it('retries unresolved summaries when the queue is reopened', async () => {
+    const { services, socket, api } = fakeServices()
+    const song = track('soft-signal')
+    renderWithApp(<AppRoutes />, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
+    api.catalog.trackSummaries.mockRejectedValueOnce(new TypeError('Connection lost'))
+    act(() => socket.serverApply({
+      type: 'enqueue', placement: 'last', tracks: [{ trackId: song.id, albumId: song.album!.id, durationMs: song.durationMs }],
+    }))
+    await waitFor(() => expect(api.catalog.trackSummaries).toHaveBeenCalledTimes(1))
+    const panel = () => within(screen.getByRole('complementary', { name: 'Queue' }))
+    expect(panel().queryByRole('button', { name: 'Play Soft Signal' })).toBeNull()
+
+    await userEvent.click(panel().getByRole('button', { name: 'Close queue' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    expect(await panel().findByRole('button', { name: 'Play Soft Signal' })).toBeInTheDocument()
+    expect(api.catalog.trackSummaries).toHaveBeenCalledTimes(2)
   })
 
   it('offers Undo on the status line after a queue edit, and the server puts it back', async () => {

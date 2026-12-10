@@ -65,6 +65,7 @@ vi.mock('@squirmy/client-core', async original => ({
 vi.mock('expo-network', () => ({ useNetworkState: () => ({ type: 'wifi' }), NetworkStateType: { WIFI: 'wifi', CELLULAR: 'cellular' } }));
 vi.mock('../src/data/realtime', () => ({ useRealtime: () => ({ socket, offline: useOffline(), setPlayingHere: nothing }) }));
 vi.mock('../src/account/AccountProvider', () => ({
+  useAccount: () => ({ state: { status: 'signedIn' } }),
   useAccountKey: () => 'account', useServerUrl: () => 'https://music.example', useSignedInApi: () => ({}),
 }));
 vi.mock('../src/account/storage', () => ({ clientDevice: async () => ({ id: 'phone', kind: 'ios', name: 'Phone' }) }));
@@ -92,6 +93,7 @@ vi.mock('../src/player/engine/launchCheck', () => ({ runLaunchCheck: () => {} })
 vi.mock('../src/player/engine/output', () => ({ followOutputSettings: unsubscribe }));
 vi.mock('../src/player/savedSession', () => ({ loadSession: () => null, sessionSaver: unsubscribe }));
 vi.mock('../src/carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: unsubscribe }));
+vi.mock('../modules/audio-engine', () => ({ default: null }));
 vi.mock('../modules/now-playing', () => ({ default: null, SystemVolume: null }));
 vi.mock('../src/dialog', () => ({}));
 

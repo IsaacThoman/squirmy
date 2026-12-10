@@ -1,6 +1,6 @@
 # Subsonic clients
 
-Squirmy speaks the [OpenSubsonic](https://opensubsonic.netlify.app/) API, so apps written for Subsonic, Navidrome and similar servers can play your library. This is also the way to use Squirmy on Android today. The API lives under `/rest` on the same address as the web app.
+Squirmy speaks the [OpenSubsonic](https://opensubsonic.netlify.app/) API, so apps written for Subsonic, Navidrome and similar servers can play your library. Android listeners can also use the [Squirmy app](../use/android.md). The API lives under `/rest` on the same address as the web app.
 
 The API was tested against py-opensonic, py-sonic, subsonic-api (Node) and the Airsonic Refix web client. Other apps (Symfonium, Amperfy, play:Sub, Substreamer, DSub, Feishin, Supersonic and so on) speak the same API but have not been tried; reports are welcome.
 
@@ -24,7 +24,7 @@ On first play, download or transcode negotiation, the request waits for delivery
 
 ## Connect an app
 
-1. In Squirmy's web app, open **Settings → App passwords** and choose **Create** (the iOS app doesn't make app passwords). Name it after the app ("Symfonium on my phone"), enter your account password, and choose **Create**.
+1. In Squirmy's web app, open **Settings → App passwords** and choose **Create** (the iOS app doesn't make app passwords). Name it after the app ("Symfonium on my phone"), confirm with your account password and choose **Create**. Passwordless accounts need a sign-in from the last ten minutes.
 2. Copy the password. It is shown once.
 3. In the app, add a Subsonic (or OpenSubsonic, or Navidrome) server:
    - **Server address**: the address you open Squirmy at, such as `https://music.example.com`. Do not add `/rest`.
@@ -102,7 +102,7 @@ A cover that cannot be served right now (its download failed within the last hou
 
 ## What does not
 
-- **Podcasts, internet radio, bookmarks, shares, jukebox, chat and video.** Squirmy has none of these. `getPodcasts`, `getNewestPodcasts`, `getInternetRadioStations`, `getBookmarks` and `getShares` answer with empty lists so apps that ask at startup are content; the rest answer with an error.
+- **Podcasts, internet radio, bookmarks, shares, jukebox, chat and video.** The Subsonic API does not expose these features. Squirmy’s own apps can create [public share links](./sharing.md). `getPodcasts`, `getNewestPodcasts`, `getInternetRadioStations`, `getBookmarks` and `getShares` answer with empty lists so apps that ask at startup are content; the rest answer with an error.
 - **User management** (`getUsers`, `createUser`, `updateUser`, `deleteUser`, `changePassword`). Manage accounts and passwords in Squirmy's admin settings.
 - **Downloading a whole album or artist** with `download`. Download songs one by one, or let the app do it.
 - **Negotiated HLS and podcast episode metadata.** Transcode negotiation supports audio over HTTP.

@@ -34,7 +34,27 @@ self.addEventListener('fetch', event => {
       const cache = await caches.open(artworkCache)
       const cached = await cache.match(path)
       if (cached) return { response: cached }
-      const response = await fetch('/api/v1' + path, { credentials: 'omit' })
+      let response
+      try {
+        response = await fetch('/api/v1' + path, { credentials: 'omit' })
+      } catch (error) {
+        // A build may change its requested sizes while the browser still holds an older rendition.
+        const prefix = path.slice(0, path.lastIndexOf('/') + 1)
+        let largest = null
+        let largestSize = 0
+        for (const key of await cache.keys()) {
+          const cachedPath = new URL(key.url).pathname
+          if (!cachedPath.startsWith(prefix)) continue
+          const rendition = /^(\d+)\.webp$/.exec(cachedPath.slice(prefix.length))
+          if (rendition && Number(rendition[1]) > largestSize) {
+            largest = key
+            largestSize = Number(rendition[1])
+          }
+        }
+        const fallback = largest && await cache.match(largest)
+        if (fallback) return { response: fallback }
+        throw error
+      }
       if (response.ok && response.headers.get('content-type')?.startsWith('image/')) {
         const copy = response.clone()
         const save = (async () => {
@@ -56,5 +76,16 @@ self.addEventListener('fetch', event => {
     }))
   } else if (shellPaths.has(path)) {
     event.respondWith(caches.open(shellCache).then(async cache => await cache.match(path) ?? fetch(request)))
+  } else if (path.startsWith('/assets/')) {
+    event.respondWith((async () => {
+      // A network navigation can load a newer page while its worker waits to activate.
+      // Fingerprinted assets can be served by any installed shell that has that exact URL.
+      for (const name of await caches.keys()) {
+        if (!name.startsWith('squirmy-shell-') || name === shellCache) continue
+        const cached = await caches.match(path, { cacheName: name })
+        if (cached) return cached
+      }
+      return fetch(request)
+    })())
   }
 })

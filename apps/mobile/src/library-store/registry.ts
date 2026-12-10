@@ -1,5 +1,5 @@
-import type { ChangePlan, PlayedCollection } from '@squirmy/client-core';
-import type { HomeItem, PlaybackContext } from '@squirmy/contracts';
+import type { ChangePlan, OptimisticCollectionPlay, PlayedCollection } from '@squirmy/client-core';
+import type { HomeItem } from '@squirmy/contracts';
 import type { QueryClient } from '@tanstack/react-query';
 
 /** What the data layer asks of the library store that keeps the same account as a query client. */
@@ -9,7 +9,7 @@ export type PatchTarget = {
   /** Whether the store keeps the page under `key` current itself, so a reconnect need not fetch it. */
   covers: (key: readonly unknown[]) => boolean;
   /** Optimistically bumps a library collection to the front of Recently played when playback starts here. */
-  markPlayed?: (context: PlaybackContext | null | undefined) => void;
+  markPlayed?: (play: OptimisticCollectionPlay) => ((ok: boolean) => void) | undefined;
   /** Looks up a library collection as a `HomeItem` for optimistic Jump back in updates. */
   homeItem?: (played: PlayedCollection) => HomeItem | undefined;
 };

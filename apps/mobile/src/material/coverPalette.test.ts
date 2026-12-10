@@ -159,41 +159,45 @@ describe('cover colours', () => {
     }
   });
 
-  it('keeps a dark page to one rich hue family, tones 20 to 30 at chroma 24 and up, every pixel readable', () => {
-    const covers = [nightSky, paleFruit, blackWithLime, sepia, limeAndLilac, tealWithSpeck, ...Object.values(demoCovers)];
-    for (const thumbhash of covers) {
-      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
-      const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
-      const family = hct(mesh.top).hue;
-      const pixel = (x: number, y: number) => {
-        const at = (y * mesh.w + x) * 4;
-        return `#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`;
-      };
-      for (const color of meshPixels(mesh)) {
-        expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(scheme.primary, color)).toBeGreaterThanOrEqual(3);
-        const { hue, chroma, tone } = hct(color);
-        // Rich, not muted: tone 20 to 30 (a rounding step either side), chroma 24 and up.
-        expect(tone).toBeGreaterThanOrEqual(19);
-        expect(tone).toBeLessThanOrEqual(31);
-        expect(chroma).toBeGreaterThanOrEqual(22);
-        // A second colour only within reach of the first, so nothing blends to mud.
-        expect(hueApart(hue, family)).toBeLessThanOrEqual(secondGlow.reach + 8);
-      }
-      // A second colour is a glow at the start edge, never a band through the page: the end edge
-      // and the foot stay the page's own hue all the way down and across.
-      for (let y = 0; y < mesh.h; y++) expect(hueApart(hct(pixel(mesh.w - 1, y)).hue, family)).toBeLessThanOrEqual(8);
-      for (let y = Math.ceil(mesh.h * 0.86); y < mesh.h; y++) {
-        for (let x = 0; x < mesh.w; x++) {
-          // The foot is the plain ground the bottom chrome takes, so rows run into the bar.
-          expect(contrast(pixel(x, y), mesh.bottom)).toBeLessThan(1.04);
-        }
-      }
-      expect(hct(mesh.top).chroma).toBeGreaterThanOrEqual(darkMeshTones.floor - 1);
-      // An artist's page keeps the quiet ground.
-      expect(hct(mesh.ground).chroma).toBeLessThanOrEqual(21);
+  const darkCovers = {
+    nightSky, paintedFruit: paleFruit, blackWithLime, sepia, limeAndLilac, tealWithSpeck, ...demoCovers,
+  };
+  it.each(Object.entries(darkCovers))('keeps every dark mesh pixel readable and in one rich hue family for %s', (_name, thumbhash) => {
+    const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
+    const mesh = pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
+    const family = hct(mesh.top).hue;
+    const pixel = (x: number, y: number) => {
+      const at = (y * mesh.w + x) * 4;
+      return `#${[0, 1, 2].map(c => mesh.rgba[at + c]!.toString(16).padStart(2, '0')).join('')}`;
+    };
+    // Equal RGB values have identical contrast, hue, chroma and tone.
+    for (const color of new Set(meshPixels(mesh))) {
+      expect(contrast(scheme.onSurface, color)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(scheme.primary, color)).toBeGreaterThanOrEqual(3);
+      const { hue, chroma, tone } = hct(color);
+      // Rich, not muted: tone 20 to 30 (a rounding step either side), chroma 24 and up.
+      expect(tone).toBeGreaterThanOrEqual(19);
+      expect(tone).toBeLessThanOrEqual(31);
+      expect(chroma).toBeGreaterThanOrEqual(22);
+      // A second colour only within reach of the first, so nothing blends to mud.
+      expect(hueApart(hue, family)).toBeLessThanOrEqual(secondGlow.reach + 8);
     }
+    // A second colour is a glow at the start edge, never a band through the page: the end edge
+    // and the foot stay the page's own hue all the way down and across.
+    for (let y = 0; y < mesh.h; y++) expect(hueApart(hct(pixel(mesh.w - 1, y)).hue, family)).toBeLessThanOrEqual(8);
+    for (let y = Math.ceil(mesh.h * 0.86); y < mesh.h; y++) {
+      for (let x = 0; x < mesh.w; x++) {
+        // The foot is the plain ground the bottom chrome takes, so rows run into the bar.
+        expect(contrast(pixel(x, y), mesh.bottom)).toBeLessThan(1.04);
+      }
+    }
+    expect(hct(mesh.top).chroma).toBeGreaterThanOrEqual(darkMeshTones.floor - 1);
+    // An artist's page keeps the quiet ground.
+    expect(hct(mesh.ground).chroma).toBeLessThanOrEqual(21);
+  });
+
+  it('uses the distinctive hues of the demo covers on dark pages', () => {
     const dark = (thumbhash: string) => {
       const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, true, 'content');
       return pageMesh(coverSwatches(thumbhash), { hue: 0, chroma: 0 }, true, readableUnder(scheme));
@@ -203,11 +207,13 @@ describe('cover colours', () => {
       if (hct(color).chroma > 6) expect(hueApart(hct(color).hue, 162)).toBeLessThanOrEqual(10);
     }
     // Concrete Gospel is its neon lime turned green, not slate or violet from its black.
-    expect(hct(dark(demoCovers.concreteGospel).top).hue).toBeGreaterThan(120);
-    expect(hct(dark(demoCovers.concreteGospel).top).hue).toBeLessThan(160);
+    const lime = hct(dark(demoCovers.concreteGospel).top);
+    expect(lime.hue).toBeGreaterThan(120);
+    expect(lime.hue).toBeLessThan(160);
     // Sleep Cycles is a deep, electric blue, not slate.
-    expect(hct(dark(demoCovers.sleepCycles).top).hue).toBeGreaterThan(250);
-    expect(hct(dark(demoCovers.sleepCycles).top).chroma).toBeGreaterThanOrEqual(30);
+    const blue = hct(dark(demoCovers.sleepCycles).top);
+    expect(blue.hue).toBeGreaterThan(250);
+    expect(blue.chroma).toBeGreaterThanOrEqual(30);
     // Night Drive is its sunset: warm, with its magenta as a glow at the start edge.
     const night = dark(demoCovers.afterglowDrive);
     expect(isWarm(night.top)).toBe(true);

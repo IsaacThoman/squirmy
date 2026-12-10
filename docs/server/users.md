@@ -1,6 +1,6 @@
 # Users and access
 
-Everyone on a server shares one library. Likes, playlists, listening history, the wantlist and the playback session are each person's own. This page covers the first admin, new accounts and approving them, roles and permissions, deleting accounts, and app passwords.
+Everyone can play the server’s collection. Each person’s library holds their saved music, their uploads and their playlists. They can include the whole collection under **Settings → Library**. Listening history, wantlists and playback sessions belong to each account. This page covers the first admin, new accounts and approving them, roles and permissions, deleting accounts, and app passwords.
 
 ## The first admin
 
@@ -27,7 +27,7 @@ With explicit content off, explicit songs are gray and never play: the server le
 
 ## New accounts
 
-Anyone who can reach the server can sign up with a username and a password, from **Create an account** on the web app's sign-in page or the iOS app's sign-in screen. No email address is needed. Apple TV only signs in; make the account on a phone or in a browser first.
+Anyone who can reach the server can sign up with a username and a password, from **Create an account** on the web app's sign-in page or the iOS or Android sign-in screen. No email address is needed. Apple TV only signs in; make the account on a phone or in a browser first.
 
 **Admin → Server settings → Accounts → New accounts** decides what happens next:
 
@@ -82,7 +82,7 @@ Sign-in allows 20 attempts a minute per address. Wrong passwords are also counte
 App passwords are for [Subsonic apps](./subsonic.md), which need a password of their own. They work only on the Subsonic API under `/rest`; they cannot sign in to the web app or the iOS app, and your account password does not work in Subsonic apps.
 
 1. In the web app, open **Settings → App passwords** and choose **Create**.
-2. Name it after the app that will use it ("Symfonium on my phone"), enter your account password, and choose **Create**. Asking for the password means someone who only borrowed a signed-in browser cannot make a credential that outlives the session.
+2. Name it after the app that will use it ("Symfonium on my phone"), confirm with your account password, and choose **Create**. If your account has no password, use a session opened in the last ten minutes.
 3. Copy it. This is the only time it is shown.
 
 The list shows when each was created and last used. **Revoke** signs that one app out without touching anything else. An account can hold 50 app passwords; revoke unused ones to make more. Squirmy also remembers the 100 most recently used devices per account and forgets older ones. App passwords are stored encrypted with the server secret, because Subsonic's login scheme needs the original text.

@@ -56,6 +56,8 @@ func toLinear(_ value: Double) -> Double {
   return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
 }
 
+private let linearBytes = (0...255).map { toLinear(Double($0)) }
+
 func toByte(_ linear: Double) -> UInt8 {
   let c = min(1, max(0, linear))
   return UInt8((255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055)).rounded())
@@ -69,21 +71,21 @@ private func jsRound(_ value: Double) -> UInt8 { UInt8(min(255, max(0, (value + 
  * from its luma, in the encoded values), then darkened (or lightened) toward the band, keeping its hue.
  */
 public func backdropPixel(_ color: RGB, _ appearance: BackdropAppearance) -> RGB {
-  let channels = [Double(color.r), Double(color.g), Double(color.b)]
-  let luma = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
-  let saturated = channels.map { min(255, max(0, luma + backdropSaturation * ($0 - luma))) }
-  let linear = saturated.map(toLinear)
-  let luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+  let luma = 0.2126 * Double(color.r) + 0.7152 * Double(color.g) + 0.0722 * Double(color.b)
+  func saturate(_ channel: UInt8) -> Double { min(255, max(0, luma + backdropSaturation * (Double(channel) - luma))) }
+  let r = saturate(color.r), g = saturate(color.g), b = saturate(color.b)
+  let lr = toLinear(r), lg = toLinear(g), lb = toLinear(b)
+  let luminance = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
   let band = backdropBand(appearance)
   if appearance == .dark {
-    if luminance <= band { return RGB(jsRound(saturated[0]), jsRound(saturated[1]), jsRound(saturated[2])) }
+    if luminance <= band { return RGB(jsRound(r), jsRound(g), jsRound(b)) }
     let scale = band / luminance
-    return RGB(toByte(linear[0] * scale), toByte(linear[1] * scale), toByte(linear[2] * scale))
+    return RGB(toByte(lr * scale), toByte(lg * scale), toByte(lb * scale))
   }
-  if luminance >= band { return RGB(jsRound(saturated[0]), jsRound(saturated[1]), jsRound(saturated[2])) }
+  if luminance >= band { return RGB(jsRound(r), jsRound(g), jsRound(b)) }
   // Toward white: scaling the distance from white keeps the hue, and luminance is linear in it.
   let keep = (1 - band) / (1 - luminance)
-  return RGB(toByte(1 - (1 - linear[0]) * keep), toByte(1 - (1 - linear[1]) * keep), toByte(1 - (1 - linear[2]) * keep))
+  return RGB(toByte(1 - (1 - lr) * keep), toByte(1 - (1 - lg) * keep), toByte(1 - (1 - lb) * keep))
 }
 
 /// Makes RGBA pixels a backdrop, in place, opaque.
@@ -205,19 +207,19 @@ public struct Backdrop: Sendable, Equatable {
 
   /// The mean in linear light of the pixels in the box, clipped to the image.
   static func mean(_ image: RGBAImage, x: ClosedRange<Int>, y: ClosedRange<Int>) -> RGB {
-    var sums = [0.0, 0.0, 0.0]
+    var r = 0.0, g = 0.0, b = 0.0
     var count = 0.0
     for row in max(0, y.lowerBound)...min(image.height - 1, y.upperBound) {
       for column in max(0, x.lowerBound)...min(image.width - 1, x.upperBound) {
         let pixel = image.pixel(x: column, y: row)
-        sums[0] += toLinear(Double(pixel.r))
-        sums[1] += toLinear(Double(pixel.g))
-        sums[2] += toLinear(Double(pixel.b))
+        r += linearBytes[Int(pixel.r)]
+        g += linearBytes[Int(pixel.g)]
+        b += linearBytes[Int(pixel.b)]
         count += 1
       }
     }
     let divisor = max(1, count)
-    return RGB(toByte(sums[0] / divisor), toByte(sums[1] / divisor), toByte(sums[2] / divisor))
+    return RGB(toByte(r / divisor), toByte(g / divisor), toByte(b / divisor))
   }
 }
 

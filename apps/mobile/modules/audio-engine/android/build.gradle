@@ -11,6 +11,7 @@ android {
 }
 
 dependencies {
+  implementation 'com.facebook.react:react-android'
   def media3 = '1.9.1'
   implementation "androidx.media3:media3-exoplayer:$media3"
   implementation "androidx.media3:media3-session:$media3"

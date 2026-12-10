@@ -2,7 +2,7 @@
 
 Squirmy has two kinds of settings:
 
-- **Environment variables**, read once when the process starts. They say where things are: the database, the data folder, the address the server is reached at. Change them in `compose.yaml` or `.env` and restart.
+- **Environment variables**, read once when the process starts. They say where things are: the database, the data folder, the address the server is reached at. Change them in the app service’s environment and recreate the container with `docker compose up -d`. Compose reads the variables listed below from `.env`.
 - **Server settings**, stored in the database and changed while the server runs, in **Admin → Server settings**. They control metadata sources, API keys, matching and limits. Every setting can also be changed through the API.
 
 ## The ones that matter
@@ -33,12 +33,12 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 | `SQUIRMY_LIBRARY_PATHS` | unset (compose: `/music`) | Comma-separated absolute paths. On every start, each one that is not already a library folder is added as a **read-only** folder, watched, and scanned. A path that does not exist or overlaps another folder is skipped with a warning in the log. Removing a path from this variable does not remove the folder from the library. |
 | `SQUIRMY_MANAGED_LIBRARY_PATHS` | unset | The same, but each folder is added as a **managed** folder, which Squirmy may organize and file uploads into ([Organizing files](./organizing.md)). The folder must be writable by the server. A path in both variables is added as managed. Either variable only adds folders: a folder that is already in the library keeps the mode it has; change it in **Admin → Library**. |
 | `SQUIRMY_INBOX_PATH` | unset | A folder watched for music to import, used while the `inboxPath` server setting is unset. See [Adding music](./adding-music.md#the-inbox-folder). |
-| `SQUIRMY_WEB_DIST` | unset (image: `/app/apps/web/dist`) | The built web app to serve. Unset, the server serves only the API; the Vite dev server proxies to it during development. |
+| `SQUIRMY_WEB_DIST` | unset (image: `/app/apps/web/dist`) | The built web app to serve. Without a web build the API, Subsonic and realtime endpoints still run. The Vite dev server proxies to them during development. |
 | `SQUIRMY_READ_CACHE_MB` | `64` | Memory the API process may use to keep recent answers for Home, the library lists and album, artist and playlist pages, per user. Changes drop the affected answers at once; anything else is recomputed after five minutes at most. `0` turns the cache off. |
 | `SQUIRMY_ADMIN_PASSWORD_LOGIN` | unset | Recovery for a server with [password sign-in turned off](./authentication.md#turning-password-sign-in-off): `true` lets admins (only) sign in with their password again. Remove it once single sign-on works. |
 | `SQUIRMY_DB_POOL_SIZE` | `10` | Database connections each Squirmy process keeps for queries, from 2 to 200. Background jobs keep 6 more of their own, and each process uses one more for locks. Raise it only for a big install where the API is slow while many jobs run, and keep the total for every process under PostgreSQL's `max_connections` (100 by default). |
 | `LOG_LEVEL` | `info` | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. |
-| `FFMPEG_PATH` | `ffmpeg` | The `ffmpeg` binary. Any build from FFmpeg 4 on works; files are opened with `-protocol_whitelist` and `-format_whitelist`, so only local files in audio formats are read. |
+| `FFMPEG_PATH` | `ffmpeg` | The `ffmpeg` binary. Squirmy opens audio files with `-protocol_whitelist` and `-format_whitelist`, so only local files in audio formats are read. |
 | `FFPROBE_PATH` | `ffprobe` | The `ffprobe` binary, opened with the same restrictions. |
 | `FPCALC_PATH` | `fpcalc` | The `fpcalc` binary (Chromaprint), used for AcoustID fingerprints. It never opens a file itself: ffmpeg decodes the file and fpcalc reads the samples. |
 | `NODE_ENV` | `development` (image: `production`) | Only when it is set to `development` explicitly does the API also accept cross-origin requests with credentials from the Vite dev server on port 5173. The dev server proxies the API, so `npm run dev` does not need it. |
@@ -52,7 +52,7 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 | `MUSIC_DIR` | `./music` | The host folder mounted at `/music`. |
 | `POSTGRES_PASSWORD` | `squirmy` | The database password. It takes effect only when the database volume is first created. |
 | `SQUIRMY_PORT` | `4747` | The host port. |
-| `PUBLIC_URL` | unset | Passed through to the app. |
+| `SQUIRMY_LAN_DISCOVERY` | unset | Passed through to the app. |
 | `TRUST_PROXY` | `false` | Passed through to the app. |
 | `PUBLIC_URL` | unset | Passed through to the app. Empty counts as unset. |
 | `CLIENT_IP_HEADER` | unset | Passed through to the app. |
@@ -101,12 +101,14 @@ Stored in the `server_settings` table, from `ServerSettings` in `packages/contra
 | | Last.fm | `lastFmKey`, `lastFmSecret` | not set | Lets users connect Last.fm for scrobbling. |
 | Matching | Accept matches automatically above | `matchAutoAcceptScore` | 90% | Matches at or above this score are applied; lower ones (down to 50%) wait in the review queue. |
 | Library | Keep missing files for | `missingFileGraceDays` | 14 days | How long a vanished file stays in the library before it is removed. 0 to 365. |
+| | Check file health every | `fileHealthIntervalDays` | 7 days | Days between audio integrity checks (0 to 365). Set to 0 for manual checks only. |
+| | Sonic analysis | `sonicAnalysisEnabled` | on | Measure tempo, key, energy and timbre in the background. Turning it off keeps existing measurements. |
 | Imports | Import into | `importRootId` | not chosen | The managed library folder uploads and inbox imports are filed into. Not chosen means the only enabled managed folder, when there is exactly one. |
 | | Inbox folder | `inboxPath` | not set | The [inbox](./adding-music.md#the-inbox-folder). Empty falls back to `SQUIRMY_INBOX_PATH`. It must be a folder of its own: not `/`, a home folder or a system folder (`/etc`, `/usr`, `/var` and the folders directly in it, and so on), and not inside a library folder or the data folder; the screen says why a folder is refused. |
-| | Largest file | `importMaxFileBytes` | 4 GB | Largest single file an import accepts, zip archives included. |
-| | Largest import | `importMaxBytes` | 64 GB | Largest import, counting what its archives extract to. |
+| | Largest file | `importMaxFileBytes` | 4 GiB | Largest single file an import accepts, zip archives included. |
+| | Largest import | `importMaxBytes` | 64 GiB | Largest import, counting what its archives extract to. |
 | | Uploads at once | `importMaxActivePerUser` | 3 | Uploads one member may have receiving or processing at once. Admins are not limited. API only for now. |
-| Transcoding | Transcode cache | `transcodeCacheMaxBytes` | 10 GB | Converted streams kept on disk; the least recently used go first. |
+| Transcoding | Transcode cache | `transcodeCacheMaxBytes` | 10 GiB | Converted streams kept on disk; the least recently used go first. |
 
 Turning a metadata source off stops new requests to it; what it already provided stays. API keys are stored encrypted and are never shown again: the screen says **Set** or **Not set**, with **Change** or **Add key**, and **Remove key** in the dialog.
 
@@ -128,15 +130,15 @@ curl -X PATCH https://music.example.com/api/v1/admin/settings \
   -d '{"inboxPath": "/inbox", "importMaxFileBytes": 8589934592}'
 ```
 
-Sizes are in bytes, and `importRootId` takes a folder id from `GET /api/v1/admin/library/roots`.
+For accounts with two-factor authentication, complete the sign-in as described in [Signing in and security](./authentication.md#two-factor-authentication) before using the token. Sizes are in bytes, and `importRootId` takes a folder id from `GET /api/v1/admin/library/roots`.
 
-`GET /api/v1/admin/settings` returns every setting; secrets come back only as `listenBrainzTokenSet`, `acoustIdKeySet`, `fanartKeySet` and `lastFmKeySet`. A secret set to `null` or `""` is removed.
+`GET /api/v1/admin/settings` returns every setting; secrets come back only as `listenBrainzTokenSet`, `acoustIdKeySet`, `fanartKeySet`, `lastFmKeySet` and `ssoClientSecretSet`. A secret set to `null` or `""` is removed.
 
 Acquisition has its own policy settings; see [Acquisition providers](./acquisition.md#policy).
 
 ### Per-user settings
 
-Each user has their own, in **Settings** in the web app and in the iOS app's account sheet: volume normalization (default Automatic) and its target loudness (default Standard, -18 LUFS), streaming quality on Wi-Fi (default Original) and on cellular (default High), scrobbling switches, and for the iOS app's downloads, the download quality (default Original) and Wi-Fi only (default on). The iOS storage limit for downloads is kept on the phone, not on the server. See [Playback](./playback.md).
+Each user has their own, in **Settings** in the web app and in the phone apps’ account settings: volume normalization (default Automatic) and its target loudness (default Standard, -18 LUFS), streaming quality on Wi-Fi (default Original) and on cellular (default High), adaptive quality (on by default), scrobbling switches, and for phone downloads, the download quality (default Original) and Wi-Fi only (default on). Each phone keeps its own storage limit for downloads. See [Playback](./playback.md).
 
 ## Splitting the API and the worker
 
@@ -144,7 +146,7 @@ By default one process serves HTTP and runs the background jobs (scans, identifi
 
 - Run **exactly one** `api` process. Playback sessions are held in that process's memory, so two API processes would disagree about what is playing.
 - Run one or more `worker` processes. A worker opens no HTTP port. File watching and the inbox run in workers.
-- Every process needs the **same** `DATABASE_URL`, the **same data folder** (artwork written by the worker is served by the API; uploads land in the API's staging folder and are processed by a worker), the **same music paths**, the **same secret** (a shared data folder gives them the same `secret.key`, or set `SQUIRMY_SECRET` on all of them), and the **same `PUBLIC_URL`**: a worker builds the delivery addresses handed to [acquisition providers](./acquisition.md), and without it they would point at `http://localhost:4747`, the worker itself.
+- Every process needs the **same** `DATABASE_URL`, the **same data folder** (artwork written by the worker is served by the API; uploads land in the API's staging folder and are processed by a worker), the **same music paths**, the **same secret** (a shared data folder gives them the same `secret.key`, or set `SQUIRMY_SECRET` on all of them), and the **same `PUBLIC_URL`**: a worker builds the delivery addresses handed to [acquisition providers](./acquisition.md), using the policy’s delivery address, then `PUBLIC_URL`, then `http://localhost:<PORT>` on the worker.
 
 A Compose sketch, added to the existing `compose.yaml`:
 
@@ -198,10 +200,13 @@ These run on their own; nothing needs configuring. Times are UTC.
 | Measure loudness of files that have none | every 10 minutes |
 | [Analyse](./sonic-analysis.md) files not analysed yet, and read their tempo, key and mood tags | every 10 minutes |
 | Fill in covers, images and lyrics still missing | every 30 minutes |
-| Trim the transcode cache to its size | hourly |
+| Trim the transcode cache to its size | hourly at :17 |
 | Trim the [fetched-music cache](./acquisition.md#the-cache) to its limit | hourly at :17 |
 | Clean up stale imports | every 15 minutes |
-| Send scrobbles; check acquisition jobs | every minute |
+| Send scrobbles, check acquisition jobs and queue due file health checks | every minute |
+| Sync hearts for connected scrobbling accounts and check for custom mixes due to refresh | every 15 minutes |
+| Prepare personal Home picks for recent listeners | daily at 05:00 |
+| Clean up expired share links and unused audio previews | daily at 04:35 |
 | Resume a [search index import](../local-search-index.md#restarts) a restart or crash stopped | every minute, and when the server starts |
 | Ask enabled [providers](./acquisition.md#tracks-a-provider-could-not-supply) for their capabilities, noticing new versions | every 5 minutes |
 

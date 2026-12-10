@@ -1,5 +1,5 @@
-import type { ChangePlan, PlayedCollection } from '@squirmy/client-core';
-import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, type AlbumDetail, type HomeItem, type MixDetail, type PlaybackContext, type PlaylistDetail, type SyncChanges, type SyncRows, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
+import { playedCollection, type ChangePlan, type OptimisticCollectionPlay, type PlayedCollection } from '@squirmy/client-core';
+import { SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, type AlbumDetail, type HomeItem, type MixDetail, type PlaylistDetail, type SyncChanges, type SyncRows, type SyncSnapshotPage, type SyncTracks } from '@squirmy/contracts';
 import type { LibraryStorage } from './database';
 import { LibraryIndex, type Dirty } from './model';
 
@@ -73,6 +73,7 @@ export class LibraryStore {
   private saving: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<() => void>();
   private readonly pulledListeners = new Set<(pulled: Pulled) => void>();
+  private readonly localPlays = new Map<OptimisticCollectionPlay, { id: string; confirmed: boolean }>();
   private unsubscribeIndex: () => void;
   private version = 0;
   lastSync: SyncReport | null = null;
@@ -299,6 +300,7 @@ export class LibraryStore {
     this.unsubscribeIndex();
     this.index.forgetComposed();
     this.index = next;
+    this.applyLocalPlays();
     this.unsubscribeIndex = next.subscribe(this.emit);
     next.takeDirty();
     this.emit();
@@ -311,6 +313,7 @@ export class LibraryStore {
   private async catchUp(resync = true): Promise<boolean> {
     const started = this.now();
     const index = this.index;
+    const confirmed = [...this.localPlays].flatMap(([play, state]) => state.confirmed ? [play] : []);
     const changes = await this.api.changes({ since: index.seq!, ...index.library ? { library: index.library.hash } : {} });
     if (this.stopped || index !== this.index) return false;
     if (changes.resync) return resync ? this.snapshot() : false;
@@ -324,6 +327,10 @@ export class LibraryStore {
     }
     const fetched = await this.fillMissing(index);
     if (this.stopped || index !== this.index) return false;
+    if (confirmed.length) {
+      for (const play of confirmed) this.localPlays.delete(play);
+      this.applyLocalPlays();
+    }
     if (removes) index.dropUnlisted();
     this.lastSync = { kind: 'changes', ms: this.now() - started, pages: 1, tracks: changes.tracks.length + fetched };
     index.changed();
@@ -388,9 +395,33 @@ export class LibraryStore {
   }
 
   /** Optimistically moves a library collection to the front of Recently played when playback starts here. */
-  markPlayed(context: PlaybackContext | null | undefined): void {
-    if (this.stopped || !this.index.markPlayed(context, new Date(this.now()).toISOString())) return;
+  markPlayed(play: OptimisticCollectionPlay): ((ok: boolean) => void) | undefined {
+    const collection = playedCollection(play.context);
+    if (this.stopped || !collection) return;
+    const state = { id: collection.id, confirmed: false };
+    this.localPlays.set(play, state);
+    this.applyLocalPlays();
     this.index.changed();
+    return ok => {
+      if (this.stopped) return;
+      if (ok) state.confirmed = true;
+      else {
+        this.localPlays.delete(play);
+        this.applyLocalPlays();
+        this.index.changed();
+      }
+      // Even a missed acknowledgment can have reached the server. The next read settles it.
+      this.requestPull();
+    };
+  }
+
+  private applyLocalPlays(): void {
+    const byId = new Map<string, string>();
+    for (const [play, { id }] of this.localPlays) {
+      byId.delete(id);
+      byId.set(id, play.at);
+    }
+    this.index.setLocalPlays(byId);
   }
 
   /** Looks up a library collection as a `HomeItem` for optimistic Jump back in updates. */

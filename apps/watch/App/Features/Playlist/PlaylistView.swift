@@ -15,17 +15,19 @@ struct PlaylistView: View {
         let summary = value.summary
         let palette = ArtworkPalette.of(summary.artworks.first)
         let context = PlaybackContext.playlist(summary)
+        let tracks = value.tracks
+        let hasPlayable = tracks.contains(where: app.canPlay)
         DetailPager(palette: palette) {
           HeroPage(
             title: summary.name, subtitle: summary.ownerName.isEmpty ? "Playlist" : summary.ownerName, palette: palette,
-            canPlay: value.tracks.contains(where: app.canPlay), download: (.playlist, summary.id),
-            play: { app.play(value.tracks, context: context) }, menu: .playlist(summary)
+            canPlay: hasPlayable, download: (.playlist, summary.id),
+            play: { app.play(tracks, context: context) }, menu: .playlist(summary)
           ) {
             MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0)
           }
         } content: {
           SongsPage(
-            items: value.items.map { ($0.itemId, $0.track) }, context: context, download: (.playlist, summary.id, summary.name),
+            tracks: tracks, rowIDs: value.items.map(\.itemId), hasPlayable: hasPlayable, context: context, download: (.playlist, summary.id, summary.name),
             footer: footer(summary), empty: ("No songs yet", "Add songs from a song’s “…” menu.")
           )
           .refreshable { await playlist.load(app, .playlist(id), refresh: true) }
@@ -54,8 +56,10 @@ struct PlaylistView: View {
  * and the details.
  */
 struct SongsPage: View {
-  /// Each song with an id of its own in the list (a playlist may hold a song twice).
-  let items: [(id: String, track: TrackSummary)]
+  let tracks: [TrackSummary]
+  /// Each position has its own row identity, even when a playlist holds a recording twice.
+  let rowIDs: [String]
+  let hasPlayable: Bool
   let context: PlaybackContext
   var download: (kind: DownloadKind, id: String, title: String)?
   var footer: [String] = []
@@ -69,41 +73,41 @@ struct SongsPage: View {
   /// A long list (Liked Songs pages in thousands) puts Shuffle and Download first, where the
   /// crown does not have to travel to every song to reach them; a short one keeps them under
   /// its songs, as an album's page does.
-  private var actionsFirst: Bool { paged != nil || items.count > 25 }
+  private var actionsFirst: Bool { paged != nil || tracks.count > 25 }
 
   var body: some View {
-    let tracks = items.map(\.track)
     List {
-      if actionsFirst, !items.isEmpty {
-        actions(tracks)
+      if actionsFirst, !tracks.isEmpty {
+        actions
         if let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
       }
-      ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-        Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: item.track) }
-          .actionMenu(.track(item.track, in: tracks, at: index, context: context))
+      ForEach(rowIDs.enumerated(), id: \.element) { index, _ in
+        let track = tracks[index]
+        Button { app.tapSong(tracks, at: index, context: context) } label: { SongRow(track: track) }
+          .actionMenu(.track(track, in: tracks, at: index, context: context))
           .accessibilityIdentifier("track-\(index)")
-          .onAppear { if let paged { paged.appeared(item.track, app) } }
+          .onAppear { paged?.appeared(index: index, app) }
       }
       if let paged { LoadMoreRow(loader: paged) }
-      if !actionsFirst, !items.isEmpty { actions(tracks) }
-      if items.isEmpty, paged?.isLoading != true {
+      if !actionsFirst, !tracks.isEmpty { actions }
+      if tracks.isEmpty, paged?.isLoading != true {
         EmptyStateView(title: empty.title, message: empty.message, symbol: "music.note.list").listRowBackground(Color.clear)
       }
       if !actionsFirst, let download { DownloadStatusRow(kind: download.kind, id: download.id, title: download.title) }
-      if !footer.isEmpty, !items.isEmpty { DetailsFooter(lines: footer) }
+      if !footer.isEmpty, !tracks.isEmpty { DetailsFooter(lines: footer) }
     }
   }
 
-  private func actions(_ tracks: [TrackSummary]) -> some View {
+  private var actions: some View {
     HStack(spacing: 6) {
       // A long list's actions come first, so its Play is here too (a short list's is on its first page, with its Shuffle under the songs).
       if actionsFirst {
         PageActionButton(symbol: "play.fill", label: "Play \(context.title ?? "")") { app.play(tracks, context: context) }
-          .disabled(!tracks.contains(where: app.canPlay))
+          .disabled(!hasPlayable)
           .accessibilityIdentifier("playAll")
       }
       PageActionButton(symbol: "shuffle", label: "Shuffle \(context.title ?? "")", busy: shuffling) { shuffle(tracks) }
-        .disabled(!tracks.contains(where: app.canPlay) || shuffling)
+        .disabled(!hasPlayable || shuffling)
         .accessibilityIdentifier("shuffle")
       if let download { DownloadButton(kind: download.kind, id: download.id, title: download.title) }
     }

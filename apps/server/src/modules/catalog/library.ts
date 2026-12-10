@@ -385,7 +385,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
         union all
         (select s.entity_id, null::uuid, s.created_at, ''::text
         from likes s join recordings r on r.id = s.entity_id
-        where s.user_id = ${userId} and s.entity_type = 'recording'
+        where s.user_id = ${userId} and s.entity_type = 'recording' and ${leadingBound(ownSaves, query.cursor)}
           and not (${counts} and exists (
             select 1 from media_files later
             where later.recording_id = s.entity_id and ${collectionFile('later')} and later.added_at >= s.created_at
@@ -393,7 +393,8 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
           and not ${albumSavedAfter('s.entity_id', 's.created_at', false)}
           and ${recordingHasGenre('s.entity_id', query.genre)}
           and ${after(ownSaves, query.cursor)}
-        order by ${orderBy(ownSaves)} limit ${limit})
+        -- Omitting the constant ''::text keeps the sort on likes_user_recent so Postgres stops at limit.
+        order by s.created_at desc, s.entity_id desc limit ${limit})
         union all
         (select p.recording_id, s.entity_id, s.created_at, p.path
         -- Lateral, so each save is walked newest first and its files are found by album, never by scanning all files.

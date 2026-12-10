@@ -87,6 +87,8 @@ export const SetupStatus = z.object({
   ssoName: z.string().nullable(),
   /** False when the admin turned password sign-in off: sign-in offers single sign-on and passkeys only. */
   passwordLoginEnabled: z.boolean(),
+  /** True when the server is managed by a desktop tray supervisor. */
+  supervised: z.boolean().default(false),
 })
 export type SetupStatus = z.infer<typeof SetupStatus>
 

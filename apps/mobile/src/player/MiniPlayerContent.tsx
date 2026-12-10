@@ -5,7 +5,8 @@ import { WavyBar } from '../../modules/now-playing';
 import { useCurrentDurationMs, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionClock } from '../playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
-import { Cover } from '../ui';
+import { Cover, coverTransitionMs } from '../ui';
+import { useMiniPlayerTitle } from './useMiniPlayerTitle';
 import { usePlayerTransition } from './transition';
 import { useColors } from '../theme';
 import { IconButton } from '../material/components/IconButton';
@@ -17,6 +18,8 @@ import { floatingMiniPlayer, state } from '../material/tokens';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
+import { libraryToggle } from '../material/playbackAccessibility';
+import { useTalkBackFocus } from '../material/useTalkBackFocus';
 import { usePlayerShown } from './visibility';
 import { skipActions, SwipeTitles, useSkipNeighbours, type SkipSwipe } from './SwipeTitles';
 import { PlayPauseButton } from './PlayPauseButton';
@@ -45,6 +48,7 @@ export type MiniPlayerContentProps = Appearance & {
  * `compact` and `native` are iOS's.
  */
 export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = false, titles = true, swipe }: MiniPlayerContentProps) {
+  const openButton = useTalkBackFocus(!usePlayerShown() && !preview, false);
   const palette = useColors();
   const colors = useM3Colors();
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
@@ -60,7 +64,11 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
   // Until the current song's details load, say nothing rather than claim nothing is playing.
   const title = track?.title ?? (current ? '' : 'Not Playing');
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
-  const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
+  const { line, setLoaded } = useMiniPlayerTitle({
+    key: current ?? '', title, subtitle: track?.artistCredit ?? '',
+    art: preview ? null : track?.album?.artwork?.id ?? null,
+  }, coverTransitionMs);
+  const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : line.subtitle;
   const deviceLabel = detached ? `${DETACHED_LABEL}. Playback devices` : `Playback device, ${output.name}`;
   const size = floatingMiniPlayer.coverSize;
   const { motion } = usePlayerTransition();
@@ -76,15 +84,15 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
       importantForAccessibility={preview ? 'no-hide-descendants' : 'auto'}
       style={styles.flex}>
       <Animated.View style={[styles.container, visibility]}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
+        <Pressable ref={openButton} accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
           {...skipActions(swipe, onOpen, previous !== null, next !== null)} onPress={onOpen}
           android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
           style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
-            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} holdPrevious />
+            <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} holdPrevious onLoadArtwork={setLoaded} />
           )}
           <View style={styles.copy}>
-            {titles && <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
+            {titles && <SwipeTitles swipe={swipe} current={{ key: line.key, title: line.title, subtitle }} previous={previous} next={next}
               twoLines statusShown={status !== null || loading === 'slow'} maxFontSizeMultiplier={1.3}
               titleStyle={[styles.title, { color: colors.onSurface }]}
               subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />}
@@ -94,7 +102,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
             heart read as an empty box, and this phone needs no saying). Now Playing always shows it. */}
         {(remote || detached) && <IconButton icon={detached ? DETACHED_SYMBOL : output.icon} accessibilityLabel={deviceLabel} onPress={onDevices}
           color={colors.primary} />}
-        {track && <IconButton icon={heart.icon} accessibilityLabel={heart.label} selected={heart.selected}
+        {track && <IconButton icon={heart.icon} {...libraryToggle(heart, track.title)}
           onPress={preview ? undefined : () => {
             (heart.selected ? haptics.toggleOff : haptics.toggleOn)();
             toggleLiked();

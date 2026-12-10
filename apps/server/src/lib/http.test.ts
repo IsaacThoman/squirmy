@@ -10,6 +10,8 @@ import { useTestDatabase } from '../test/database.js'
 import { inLane } from './lane.js'
 import { cachedFetch, ProviderError, publicDispatcher, rateLimit, RefusedUrlError, requestPublic, userAgent } from './http.js'
 
+vi.mock('node:timers/promises', { spy: true })
+
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response>
 
 /** Stubs fetch with `handler` and returns the list of URLs it was called with. */
@@ -174,24 +176,27 @@ describe('lib/http', () => {
   })
 
   it('moves a background request to the interactive lane when someone starts waiting on it', async () => {
+    const key = 'test:upgrade'
     const interval = 200
-    const finished: string[] = []
-    const take = (name: string, lane: 'interactive' | 'background') => rateLimit('test:upgrade', interval, lane).then(() => finished.push(name))
-    await take('first', 'interactive')
+    // Keep the slot occupied. Only an interactive caller can reserve it before it is free.
+    const reserved = new Date(Date.now() + 60_000)
+    await db.insert(rateLimits).values({ key, nextAt: reserved }).onConflictDoUpdate({
+      target: rateLimits.key, set: { nextAt: reserved },
+    })
     let lane: 'interactive' | 'background' = 'background'
-    const run = inLane(() => lane, () => rateLimit('test:upgrade', interval)).then(() => finished.push('run'))
-    // It looked once and sleeps until the next slot frees.
-    await sleep(30)
-    // Pages keep the next slots taken: in the background lane the run would wait them all out.
-    const pages = [take('b', 'interactive'), take('c', 'interactive')]
-    await sleep(70)
-    lane = 'interactive'
-    await sleep(200)
-    pages.push(take('d', 'interactive'))
-    await Promise.all([run, ...pages])
-    // A page started waiting on the run: it reserved the next slot at its next look, ahead of a later page.
-    expect([...finished.slice(0, 3)].sort()).toEqual(['b', 'c', 'first'])
-    expect(finished.slice(3)).toEqual(['run', 'd'])
+    const sleeps = vi.mocked(sleep)
+    sleeps.mockClear()
+    try {
+      sleeps.mockImplementationOnce(async () => { lane = 'interactive' })
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('The promoted request polled the occupied slot again'))
+      await inLane(() => lane, () => rateLimit(key, interval))
+      expect(sleeps).toHaveBeenCalledTimes(2)
+      const [slot] = await db.select().from(rateLimits).where(eq(rateLimits.key, key))
+      expect(slot!.nextAt.getTime()).toBe(reserved.getTime() + interval)
+    } finally {
+      sleeps.mockRestore()
+    }
   })
 
   it('rate-limits each network attempt of cachedFetch but not cache hits', async () => {

@@ -1,20 +1,26 @@
 import Foundation
 
-/// What the watch's storage has, for the Downloads screen and for warning before a download would not fit.
+/// What the watch's storage has, for the Downloads screen and for checking whether a download fits.
 enum DeviceStorage {
-  /// Bytes free for new files. DEBUG `SQUIRMY_FREE_BYTES=<n>` stands in for it, to show a nearly full watch.
-  static var freeBytes: Int64? {
+  private static func attributes() -> (free: Int64?, total: Int64?) {
+    let values = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+    var free = (values?[.systemFreeSize] as? NSNumber)?.int64Value
     #if DEBUG
-      if let text = ProcessInfo.processInfo.environment["SQUIRMY_FREE_BYTES"], let bytes = Int64(text) { return bytes }
+      if let text = ProcessInfo.processInfo.environment["SQUIRMY_FREE_BYTES"], let bytes = Int64(text) { free = bytes }
     #endif
-    return attribute(.systemFreeSize)
+    return (free, (values?[.systemSize] as? NSNumber)?.int64Value)
   }
 
-  /// The whole storage of the watch.
-  static var totalBytes: Int64? { attribute(.systemSize) }
-
-  private static func attribute(_ key: FileAttributeKey) -> Int64? {
-    let attributes = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
-    return (attributes?[key] as? NSNumber)?.int64Value
+  /// Reads both counters together. Zero denotes an unavailable counter.
+  static func sample() -> (free: Int64, total: Int64) {
+    let values = attributes()
+    return (values.free ?? 0, values.total ?? 0)
   }
+
+  static func sampleAsync() async -> (free: Int64, total: Int64) {
+    await Task.detached(priority: .utility) { sample() }.value
+  }
+
+  static var freeBytes: Int64? { attributes().free }
+  static var totalBytes: Int64? { attributes().total }
 }

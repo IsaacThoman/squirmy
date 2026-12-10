@@ -1,8 +1,8 @@
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca0932..889444f 100644
+index 9ca0932..843e3a0 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -6,23 +6,60 @@ import android.app.Activity
+@@ -6,23 +6,66 @@ import android.app.Activity
  import android.app.Dialog
  import android.content.Context
  import android.graphics.Color
@@ -17,8 +17,13 @@ index 9ca0932..889444f 100644
  import android.view.inputmethod.InputMethodManager
 +import androidx.compose.foundation.gestures.awaitEachGesture
 +import androidx.compose.foundation.gestures.awaitFirstDown
++import androidx.activity.ComponentDialog
++import androidx.activity.OnBackPressedCallback
 +import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.WindowInsets
 +import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.isImeVisible
  import androidx.compose.material3.BottomSheetDefaults
  import androidx.compose.material3.ExperimentalMaterial3Api
  import androidx.compose.material3.MaterialTheme
@@ -30,6 +35,7 @@ index 9ca0932..889444f 100644
  import androidx.compose.runtime.Composable
  import androidx.compose.runtime.DisposableEffect
  import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.SideEffect
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableIntStateOf
 +import androidx.compose.runtime.mutableStateOf
@@ -63,7 +69,7 @@ index 9ca0932..889444f 100644
  import androidx.compose.ui.window.DialogWindowProvider
  import expo.modules.kotlin.records.Field
  import expo.modules.kotlin.records.Record
-@@ -31,7 +68,11 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
+@@ -31,7 +74,11 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
  import expo.modules.kotlin.views.ComposeProps
  import expo.modules.kotlin.views.FunctionalComposableScope
  import expo.modules.kotlin.views.OptimizedComposeProps
@@ -75,7 +81,7 @@ index 9ca0932..889444f 100644
  import kotlin.coroutines.cancellation.CancellationException
  
  @OptimizedRecord
-@@ -49,6 +90,14 @@ data class ModalBottomSheetViewProps(
+@@ -49,6 +96,14 @@ data class ModalBottomSheetViewProps(
    val scrimColor: Color? = null,
    val showDragHandle: Boolean = true,
    val sheetGesturesEnabled: Boolean = true,
@@ -90,7 +96,7 @@ index 9ca0932..889444f 100644
    val properties: ModalBottomSheetPropertiesRecord = ModalBottomSheetPropertiesRecord(),
    val modifiers: ModifierList = emptyList()
  ) : ComposeProps
-@@ -75,7 +124,8 @@ private fun Activity.isAcceptingText(): Boolean {
+@@ -75,7 +130,8 @@ private fun Activity.isAcceptingText(): Boolean {
   */
  @Composable
  private fun ForwardKeyEventsToActivity(activity: Activity?) {
@@ -100,10 +106,60 @@ index 9ca0932..889444f 100644
    if (dialog == null || activity == null) {
      return
    }
-@@ -94,6 +144,391 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,6 +150,441 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
++/**
++ * Back on a sheet, ahead of the sheet's own handler (added after it, this one goes first while
++ * it is enabled):
++ * - While the keyboard is up for a field in the sheet, Back hides it and nothing else, as
++ *   everywhere on Android. The sheet's own Back is registered with its dialog window, which
++ *   Android asks ahead of the keyboard, so one Back hid the keyboard and closed the sheet (and
++ *   whatever flow it was in, such as Add to playlist's new playlist).
++ * - On a sheet dragged (or opened) to full height, Back closes it. Material's own Back only took
++ *   it down to half height, which read as Back not working, and the next tap above it (on the
++ *   same ⋮, say) went to the scrim and closed it instead of doing what it was for.
++ */
++@OptIn(ExperimentalLayoutApi::class)
++@Composable
++private fun SheetBack(sheetState: SheetState, closesOnBack: Boolean, dismiss: () -> Unit) {
++  val view = LocalView.current
++  val window = (view.parent as? DialogWindowProvider)?.window ?: return
++  val dialog = (window.callback as? ComponentDialog ?: (window.callback as? WatchingTouches)?.dialog as? ComponentDialog) ?: return
++  val imeShown = WindowInsets.isImeVisible
++  val expanded = closesOnBack && sheetState.currentValue == SheetValue.Expanded && sheetState.hasPartiallyExpandedState
++  val keyboard = rememberUpdatedState(imeShown)
++  val close = rememberUpdatedState(dismiss)
++  val callback = remember(dialog) {
++    object : OnBackPressedCallback(false) {
++      override fun handleOnBackPressed() {
++        if (!keyboard.value) {
++          close.value()
++          return
++        }
++        val focused = view.rootView.findFocus()
++        val inputMethodManager = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
++        inputMethodManager?.hideSoftInputFromWindow((focused ?: view).windowToken, 0)
++        focused?.clearFocus()
++      }
++    }
++  }
++  val enabled = imeShown || expanded
++  SideEffect {
++    // The newest enabled callback is the one asked. Material adds its own once the dialog has
++    // started, after this one, so this one goes back on top each time it takes over.
++    if (enabled && !callback.isEnabled) {
++      callback.remove()
++      dialog.onBackPressedDispatcher.addCallback(callback)
++    }
++    callback.isEnabled = enabled
++  }
++  DisposableEffect(dialog, callback) {
++    onDispose { callback.remove() }
++  }
++}
++
 +/**
 + * A sheet on its way out (dragged or tapped away, or hidden by JS) and a hidden one whose
 + * composable has yet to leave lets touches through its window to the screen beneath: a tap there
@@ -492,7 +548,7 @@ index 9ca0932..889444f 100644
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -153,6 +588,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -153,6 +644,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      }
    val resolvedScrimColor = props.scrimColor.composeOrNull ?: BottomSheetDefaults.ScrimColor
    val dragHandleSlotView = findChildSlotView(view, "dragHandle")
@@ -500,7 +556,7 @@ index 9ca0932..889444f 100644
  
    ModalBottomSheet(
      sheetState = sheetState,
-@@ -174,10 +610,76 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -174,10 +666,87 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
        shouldDismissOnBackPress = props.properties.shouldDismissOnBackPress,
        shouldDismissOnClickOutside = props.properties.shouldDismissOnClickOutside
      ),
@@ -514,6 +570,16 @@ index 9ca0932..889444f 100644
 +    PassTouchesThroughWhileHidden(sheetState)
 +    LeaveAtOnce(sheetState)
 +    val root = LocalView.current
++    // TalkBack speaks the handle's current state on click, before its animation has settled.
++    LaunchedEffect(sheetState, root) {
++      var previous = SheetValue.Hidden
++      snapshotFlow { sheetState.currentValue }.collect { value ->
++        if (previous != SheetValue.Hidden && value != SheetValue.Hidden && value != previous) {
++          root.announceForAccessibility(if (value == SheetValue.Expanded) "Expanded" else "Collapsed")
++        }
++        previous = value
++      }
++    }
 +    // The drag handle (48 dp) is above the content: the sheet's top is above the content's.
 +    val handle = with(LocalDensity.current) { 48.dp.toPx() }
 +    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -523,6 +589,7 @@ index 9ca0932..889444f 100644
 +      }
 +      Unit
 +    }
++    SheetBack(sheetState, props.properties.shouldDismissOnBackPress, dismissNow)
 +    if (props.sheetGesturesEnabled && props.properties.shouldDismissOnClickOutside) {
 +      DismissOnDragFromScrim(
 +        sheetTop = { coordinates?.takeIf { it.isAttached }?.localToWindow(Offset.Zero)?.y?.minus(handle) },
@@ -580,7 +647,7 @@ index 9ca0932..889444f 100644
  
    LaunchedEffect(Unit) {
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
-index debff9b..88414e2 100644
+index debff9b..c7a8174 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/ModifierRegistry.kt
 @@ -48,6 +48,11 @@ import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -595,7 +662,7 @@ index debff9b..88414e2 100644
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.draw.alpha
  import androidx.compose.ui.draw.blur
-@@ -68,9 +73,14 @@ import androidx.compose.ui.layout.onVisibilityChanged
+@@ -68,9 +73,16 @@ import androidx.compose.ui.layout.onVisibilityChanged
  import androidx.compose.ui.layout.positionInWindow
  import androidx.compose.ui.platform.LocalDensity
  import androidx.compose.ui.semantics.Role
@@ -605,12 +672,27 @@ index debff9b..88414e2 100644
 +import androidx.compose.ui.semantics.role
  import androidx.compose.ui.semantics.contentDescription
  import androidx.compose.ui.semantics.contentType
++import androidx.compose.ui.semantics.paneTitle
++import androidx.compose.ui.semantics.stateDescription
  import androidx.compose.ui.semantics.semantics
 +import androidx.compose.ui.semantics.selected
  import androidx.compose.ui.unit.DpOffset
  import androidx.compose.ui.unit.dp
  import androidx.compose.ui.zIndex
-@@ -748,6 +758,51 @@ object ModifierRegistry {
+@@ -738,16 +750,63 @@ object ModifierRegistry {
+       val params = recordFromMap<SemanticsParams>(map, appContext)
+       val type = params.contentType.toContentType()
+       val description = params.contentDescription
+-      if (type == null && description == null) {
++      if (type == null && description == null && params.stateDescription == null && params.paneTitle == null) {
+         Modifier
+       } else {
+         Modifier.semantics {
+           type?.let { contentType = it }
+           description?.let { contentDescription = it }
++          params.stateDescription?.let { stateDescription = it }
++          params.paneTitle?.let { paneTitle = it }
+         }
        }
      }
  
@@ -694,13 +776,19 @@ index d1fe94a..840c419 100644
        // This view handles the JS side of its gestures, so the `Host` must not cancel them.
        findAncestorHostView()?.reactNativeContentHit = true
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
-index 6c36d1f..f6afeae 100644
+index 6c36d1f..67e1298 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
 +++ b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SemanticsModifier.kt
-@@ -11,6 +11,16 @@ internal data class SemanticsParams(
-   @Field val contentDescription: String? = null
- ) : Record
- 
+@@ -8,7 +8,19 @@ import expo.modules.kotlin.types.OptimizedRecord
+ @OptimizedRecord
+ internal data class SemanticsParams(
+   @Field val contentType: String? = null,
+-  @Field val contentDescription: String? = null
++  @Field val contentDescription: String? = null,
++  @Field val stateDescription: String? = null,
++  @Field val paneTitle: String? = null
++) : Record
++
 +@OptimizedRecord
 +internal data class ButtonSemanticsParams(
 +  @Field val label: String = ""
@@ -709,11 +797,9 @@ index 6c36d1f..f6afeae 100644
 +internal data class RadioSemanticsParams(
 +  @Field val label: String = "",
 +  @Field val selected: Boolean = false
-+) : Record
-+
+ ) : Record
+
  internal fun String?.toContentType(): ContentType? = when (this) {
-   "email" -> ContentType.EmailAddress
-   "username" -> ContentType.Username
 diff --git a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt b/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
 index b3f5314..369cdb7 100644
 --- a/node_modules/@expo/ui/android/src/main/java/expo/modules/ui/SliderView.kt
@@ -879,6 +965,19 @@ index 60e1171..1e7a5bf 100644
      /**
       * Callback triggered on dragging along the slider.
       */
+diff --git a/node_modules/@expo/ui/build/jetpack-compose/modifiers/index.d.ts b/node_modules/@expo/ui/build/jetpack-compose/modifiers/index.d.ts
+index 5a667d6..7405ff2 100644
+--- a/node_modules/@expo/ui/build/jetpack-compose/modifiers/index.d.ts
++++ b/node_modules/@expo/ui/build/jetpack-compose/modifiers/index.d.ts
+@@ -344,6 +344,8 @@ export type SemanticsConfig = {
+      * content does not read well aloud, as with an abbreviation or a glyph.
+      */
+     contentDescription?: string;
++    stateDescription?: string;
++    paneTitle?: string;
+ };
+ /**
+  * Applies semantic properties. Wraps `Modifier.semantics { ... }`.
 diff --git a/node_modules/@expo/ui/ios/DataListForEachView.swift b/node_modules/@expo/ui/ios/DataListForEachView.swift
 index 54537d4..f897d80 100644
 --- a/node_modules/@expo/ui/ios/DataListForEachView.swift
@@ -928,3 +1027,16 @@ index af75772..ed7d9d7 100644
    /**
     * Callback triggered on dragging along the slider.
     */
+diff --git a/node_modules/@expo/ui/src/jetpack-compose/modifiers/index.ts b/node_modules/@expo/ui/src/jetpack-compose/modifiers/index.ts
+index 91a0e72..9c3c49a 100644
+--- a/node_modules/@expo/ui/src/jetpack-compose/modifiers/index.ts
++++ b/node_modules/@expo/ui/src/jetpack-compose/modifiers/index.ts
+@@ -488,6 +488,8 @@ export type SemanticsConfig = {
+    * content does not read well aloud, as with an abbreviation or a glyph.
+    */
+   contentDescription?: string;
++  stateDescription?: string;
++  paneTitle?: string;
+ };
+
+ /**

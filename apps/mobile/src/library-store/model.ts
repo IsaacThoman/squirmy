@@ -1,7 +1,7 @@
-import { playedCollection, type ChangePlan, type PlayedCollection } from '@squirmy/client-core';
+import type { ChangePlan, PlayedCollection } from '@squirmy/client-core';
 import {
   LIKED_SONGS_ID, syncTrackKey,
-  type AlbumDetail, type AlbumSummary, type ArtistSummary, type HomeItem, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaybackContext, type PlaylistDetail, type PlaylistSummary,
+  type AlbumDetail, type AlbumSummary, type ArtistSummary, type HomeItem, type LibraryItem, type LibraryItemsSort, type MixDetail, type MixSummary, type PlaylistDetail, type PlaylistSummary,
   type SyncAlbum, type SyncArtist, type SyncChanges, type SyncLibrary, type SyncLibraryChange, type SyncLike, type SyncMix, type SyncPlaylist, type SyncSnapshotPage, type TrackSummary,
 } from '@squirmy/contracts';
 
@@ -96,6 +96,7 @@ export class LibraryIndex {
   private rowsVersion = 0;
   private libraryVersion = 0;
   private likedOrder: { version: number; size: number; value: SyncLike[] } | null = null;
+  private localPlays: ReadonlyMap<string, string> = new Map();
   private readonly composed = new Map<string, Composed<unknown>>();
   private readonly detailComposed = new Map<string, Composed<unknown>>();
   private readonly listeners = new Set<() => void>();
@@ -401,35 +402,9 @@ export class LibraryIndex {
     return changed;
   }
 
-  /**
-   * Optimistically bumps a library collection to the front of `played` (after `pins`) when
-   * playback starts from it on this device. Keeps `library.hash` as the server's last-known
-   * hash and does not mark `dirty.state`, so the `/sync/changes` delta that follows reconciles
-   * authoritatively and persists it.
-   */
-  markPlayed(context: PlaybackContext | null | undefined, playedAtIso: string): boolean {
-    const library = this.library;
-    if (!library || !this.synced) return false;
-    const id = playedCollection(context)?.id ?? null;
-    if (!id) return false;
-    const played = library.order.played ?? [];
-    const index = played.indexOf(id);
-    if (index === -1) {
-      // Pinned items stay in `pins` in pin order; items outside the library are never added by play.
-      if (!library.pins.includes(id)) return false;
-      this.library = { ...library, playedAt: { ...library.playedAt, [id]: playedAtIso } };
-      this.libraryVersion += 1;
-      return true;
-    }
-    if (index === 0) return false;
-    const nextPlayed = [id, ...played.slice(0, index), ...played.slice(index + 1)];
-    this.library = {
-      ...library,
-      order: { ...library.order, played: nextPlayed },
-      playedAt: { ...library.playedAt, [id]: playedAtIso },
-    };
-    this.libraryVersion += 1;
-    return true;
+  /** Plays awaiting sync, in tap order. Only the displayed list uses them. */
+  setLocalPlays(plays: ReadonlyMap<string, string>): void {
+    this.localPlays = plays;
   }
 
   // Pages out.
@@ -567,13 +542,17 @@ export class LibraryIndex {
     const v3 = this.artists.size;
     const v4 = this.playlists.size + this.mixes.size;
     const cached = this.composed.get(key) as Composed<readonly LibraryItem[]> | undefined;
-    if (cached && cached.from[0] === library && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3 && cached.v4 === v4) return cached.value;
-    const ids = [...library.pins, ...library.order[sort] ?? []];
+    if (cached && cached.from[0] === library && cached.from[1] === this.localPlays && cached.v1 === v1 && cached.v2 === v2 && cached.v3 === v3 && cached.v4 === v4) return cached.value;
+    const order = library.order[sort] ?? [];
+    const recent = sort === 'played' ? [...this.localPlays.keys()].reverse().filter(id => order.includes(id)) : [];
+    const ids = recent.length
+      ? [...library.pins, ...recent, ...order.filter(id => !this.localPlays.has(id))]
+      : [...library.pins, ...order];
     const pins = new Set(library.pins);
     const rows = ids.map(id => this.albums.get(id) ?? this.artists.get(id) ?? this.playlists.get(id) ?? this.mixes.get(id) ?? id);
-    return this.compose(key, [library, ...rows], v1, v2, v3, v4, () => rows.flatMap((row, index): LibraryItem[] => {
+    return this.compose(key, [library, this.localPlays, ...rows], v1, v2, v3, v4, () => rows.flatMap((row, index): LibraryItem[] => {
       const id = ids[index]!;
-      const playedAt = library.playedAt[id] ?? null;
+      const playedAt = this.localPlays.get(id) ?? library.playedAt[id] ?? null;
       const pinned = pins.has(id);
       if (typeof row === 'string') return id === LIKED_SONGS_ID ? [this.libraryItem(this.likedRow, playedAt, pinned, () => ({ kind: 'liked', playedAt, pinned }))] : [];
       // Each row keeps its item while it and its place in the Library stay, so the Library

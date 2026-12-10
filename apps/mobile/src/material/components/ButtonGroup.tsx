@@ -74,7 +74,7 @@ function Segment<K extends string>({ option, position, selected, size, look, fil
       android_ripple={{ color: withAlpha(content0, state.pressed * 1.6), foreground: true }}
       accessibilityRole={look === 'segmented' ? 'radio' : toggle ? 'togglebutton' : 'button'}
       accessibilityLabel={option.accessibilityLabel ?? option.label}
-      accessibilityState={{ selected, checked: selected, disabled }}
+      accessibilityState={toggle ? { checked: selected, disabled } : { selected, checked: selected, disabled }}
       // A button under 48 dp tall (extra small) still takes touches over 48.
       hitSlop={spec.height < 48 ? { top: (48 - spec.height) / 2, bottom: (48 - spec.height) / 2 } : undefined}
       style={[styles.segmentContent, { paddingHorizontal: fill ? 4 : look === 'segmented' ? 12 : spec.padding, gap: spec.gap }]}>

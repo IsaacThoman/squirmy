@@ -316,7 +316,7 @@ export function MaterialGallery() {
       onDismiss={() => setDialog(false)} />
     <ChoiceDialog visible={choice} title="Streaming quality" value={quality} onChange={setQuality} onDismiss={() => setChoice(false)}
       options={[{ value: 'low', label: 'Low' }, { value: 'high', label: 'High', description: 'AAC 256 kbps' }, { value: 'lossless', label: 'Lossless' }]} />
-    {sheet && <BottomSheet onDismiss={() => setSheet(false)}>
+    {sheet && <BottomSheet title="Bottom sheet" onDismiss={() => setSheet(false)}>
       <View style={styles.sheetBody}>
         <Text variant="titleLarge">Bottom sheet</Text>
         <Text variant="bodyMedium" color={colors.onSurfaceVariant}>React Native content in Compose's modal sheet: drag it down, tap the scrim, or swipe back.</Text>

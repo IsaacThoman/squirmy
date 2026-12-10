@@ -189,22 +189,18 @@ describe('LibraryIndex', () => {
     expect(index.tracks.size).toBe(0);
   });
 
-  it('optimistically bumps played library collections to the top of Recently played without changing the server hash', () => {
+  it('projects local plays onto Recently played without changing the stored server order', () => {
     const { index } = filled();
-    const originalHash = index.library!.hash;
-    // Initial: pl1 is pinned; unpinned played order is [al1, ar1, LIKED_SONGS_ID].
-    expect(index.markPlayed({ type: 'liked', id: null, title: 'Liked Songs' }, '2026-12-01T00:00:00.000Z')).toBe(true);
-    expect(index.library!.hash).toBe(originalHash);
-    expect(index.library!.order.played![0]).toBe(LIKED_SONGS_ID);
+    const originalLibrary = index.library;
+    // Warm the composition cache so `setLocalPlays` must invalidate the fast path.
+    expect(index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'album', 'artist', 'liked']);
+    const at = '2026-12-01T00:00:00.000Z';
+    const pinnedAt = '2026-12-01T00:03:00.000Z';
+    index.setLocalPlays(new Map([[LIKED_SONGS_ID, at], [id('outside'), at], [id('pl1'), pinnedAt]]));
+    expect(index.library).toBe(originalLibrary);
     expect(index.libraryItems('played')!.map(item => item.kind)).toEqual(['playlist', 'liked', 'album', 'artist']);
-    // Already at the top: no-op.
-    expect(index.markPlayed({ type: 'liked', id: null, title: 'Liked Songs' }, '2026-12-01T00:01:00.000Z')).toBe(false);
-    // Playing something outside the library never adds it.
-    expect(index.markPlayed({ type: 'album', id: id('outside'), title: 'Outside' }, '2026-12-01T00:02:00.000Z')).toBe(false);
-    // Playing a pinned item keeps it pinned and updates playedAt.
-    expect(index.markPlayed({ type: 'playlist', id: id('pl1'), title: 'pl1' }, '2026-12-01T00:03:00.000Z')).toBe(true);
-    expect(index.library!.pins).toEqual([id('pl1')]);
-    expect(index.library!.playedAt[id('pl1')]).toBe('2026-12-01T00:03:00.000Z');
+    expect(index.libraryItems('played')?.[0]).toMatchObject({ pinned: true, playedAt: pinnedAt });
+    expect(index.libraryItems('played')?.[1]).toMatchObject({ pinned: false, playedAt: at });
   });
 
   it('composes visible playlist summaries newest-updated first and saved mix summaries in pin + recent order', () => {
@@ -234,7 +230,16 @@ describe('LibraryIndex', () => {
     expect(mixes.map(item => item.id)).toEqual([m1.id, m2.id]);
     expect(index.mixSummaries()).toBe(mixes);
     // Unrelated library play updates keep the same mixSummaries identity when mix order is unchanged.
-    index.markPlayed({ type: 'playlist', id: plNew.id, title: 'pl2' }, '2026-12-02T00:00:00.000Z');
+    index.setLocalPlays(new Map([[plNew.id, '2026-12-02T00:00:00.000Z']]));
+    expect(index.mixSummaries()).toBe(mixes);
+    index.applyChanges(changes({
+      seq: '2',
+      library: {
+        hash: 'h2',
+        order: { played: [plNew.id, m2.id, plOld.id] },
+        playedAt: { [plNew.id]: '2026-12-02T00:00:00.000Z' },
+      },
+    }));
     expect(index.mixSummaries()).toBe(mixes);
   });
 

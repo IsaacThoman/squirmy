@@ -32,6 +32,8 @@ final class NetworkMonitor {
     monitor.start(queue: DispatchQueue(label: "squirmy.network"))
   }
 
+  deinit { monitor.cancel() }
+
   /// Called on every change of path.
   func onChange(_ listener: @escaping (Path) -> Void) {
     listeners.append(listener)

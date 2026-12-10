@@ -91,8 +91,10 @@ export function Icon({ name, size = 22, color, style, filled }: {
   />;
 }
 
+export const coverTransitionMs = 120;
+
 /** Artwork from the server, its placeholder while it loads, or a note on the surface color without any. */
-export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note', holdPrevious = false }: {
+export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music.note', holdPrevious = false, onLoadArtwork }: {
   artwork: Artwork | null | undefined;
   size: number;
   style?: ComponentProps<typeof Image>['style'];
@@ -103,6 +105,7 @@ export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music
    * one has decoded, rather than the view clearing to the blurred placeholder in between.
    */
   holdPrevious?: boolean;
+  onLoadArtwork?: (id: string) => void;
 }) {
   const colors = useColors();
   const image = useArtworkImage(artwork, size);
@@ -121,8 +124,14 @@ export function Cover({ artwork, size, style, radius = radii.tile, icon = 'music
     contentFit="cover"
     cachePolicy="memory-disk"
     recyclingKey={holdPrevious ? undefined : artwork?.id}
-    transition={120}
-    onError={() => setFailed(image.source.uri ?? null)}
+    transition={coverTransitionMs}
+    onLoad={onLoadArtwork && artwork ? event => {
+      if (event.source.url === image.source.uri || event.source.url === image.source.cacheKey) onLoadArtwork(artwork.id);
+    } : undefined}
+    onError={() => {
+      setFailed(image.source.uri ?? null);
+      if (artwork) onLoadArtwork?.(artwork.id);
+    }}
     style={[frame, style]}
   />;
 }

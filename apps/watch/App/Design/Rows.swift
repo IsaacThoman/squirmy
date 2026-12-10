@@ -26,12 +26,14 @@ struct SongRow: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    let playable = app.canPlay(track)
-    let isCurrent = app.snapshot.session.current?.trackId == track.id
-    let playing = isCurrent && app.snapshot.session.playing
-    // At accessibility sizes on 40 and 41 mm a cover goes above the title, as the system's own
+    let grayReason = app.grayReason(track)
+    let playable = grayReason == nil
+    let downloadState = app.downloadState(of: track)
+    let isCurrent = app.currentTrackId == track.id
+    let playing = isCurrent && app.isSessionPlaying
+    // At accessibility sizes on 40–44 mm a cover goes above the title, as the system's own
     // lists put their icons, so the title has the row's whole width and a long word stays whole.
-    let stacked = leading == .artwork && typeSize.isAccessibilitySize && ScreenSize.isCompact
+    let stacked = leading == .artwork && typeSize.isAccessibilitySize && ScreenSize.isSmallOrRegular
     let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
     layout {
       leadingView(isCurrent: isCurrent, playing: playing, faded: !playable)
@@ -53,15 +55,15 @@ struct SongRow: View {
               // Where many rows must fit (Search), a little smaller before the kind and artist are cut.
               .minimumScaleFactor(compact ? 0.85 : 1)
             Spacer(minLength: 0)
-            DownloadGlyph(state: app.downloadState(of: track))
+            DownloadGlyph(state: downloadState)
           }
         }
       }
-      if line == nil { DownloadGlyph(state: app.downloadState(of: track)) }
+      if line == nil { DownloadGlyph(state: downloadState) }
     }
     .padding(.vertical, compact ? 0 : 2)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(accessibilityText(playable: playable, isCurrent: isCurrent, playing: playing))
+    .accessibilityLabel(accessibilityText(grayReason: grayReason, downloadState: downloadState, isCurrent: isCurrent, playing: playing))
     .accessibilityAddTraits(.isButton)
   }
 
@@ -97,13 +99,13 @@ struct SongRow: View {
     }
   }
 
-  private func accessibilityText(playable: Bool, isCurrent: Bool, playing: Bool) -> String {
+  private func accessibilityText(grayReason: String?, downloadState: DownloadState, isCurrent: Bool, playing: Bool) -> String {
     var parts = [track.title]
     if showsSubtitle { parts.append(subtitle ?? track.artistCredit) }
     if track.explicit == true { parts.append("Explicit") }
     if isCurrent { parts.append(playing ? "Now playing" : "Paused") }
-    if let download = app.downloadState(of: track).label { parts.append(download) }
-    if !playable, let reason = app.grayReason(track) { parts.append(reason) }
+    if let download = downloadState.label { parts.append(download) }
+    if let grayReason { parts.append(grayReason) }
     return parts.filter { !$0.isEmpty }.joined(separator: ", ")
   }
 }
@@ -123,7 +125,12 @@ struct NavigationRow: View {
         .frame(width: 24)
       VStack(alignment: .leading, spacing: 0) {
         Text(title).font(.body).foregroundStyle(Theme.text)
-        if let detail { Text(detail).font(.footnote).foregroundStyle(Theme.secondary).lineLimit(1) }
+        if let detail {
+          Text(detail)
+            .font(.footnote)
+            .foregroundStyle(Theme.secondary)
+            .lineLimit(2)
+        }
       }
       Spacer(minLength: 0)
     }

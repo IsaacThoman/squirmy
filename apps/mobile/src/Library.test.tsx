@@ -42,7 +42,14 @@ vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
 vi.mock('./tabChrome', () => ({ useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
 vi.mock('./library/topBar', () => ({ listTopBar: vi.fn() }));
 vi.mock('./library/MaterialTab', () => ({ materialTabs: false, tabGutter: 22, useTabScroll: vi.fn() }));
-vi.mock('./library/libraryView', () => ({ useLibraryView: () => ({ list: true, size: 'medium' }) }));
+vi.mock('./library/libraryView', async () => {
+  const { useState } = await import('react');
+  return {
+    libraryCategories: ['Library', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'],
+    useLibraryCategory: () => useState('Library'),
+    useLibraryView: () => ({ list: true, size: 'medium' }),
+  };
+});
 vi.mock('./library/useLocalSearch', () => ({ useLocalSearch: () => null }));
 vi.mock('./playback', () => ({ usePlaybackActions: () => ({}) }));
 // The other tabs exported from Library.tsx have their own native screens and data providers.
