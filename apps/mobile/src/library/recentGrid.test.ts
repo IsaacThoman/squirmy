@@ -17,4 +17,10 @@ describe('recentGrid', () => {
     expect(wide.columns).toBeGreaterThan(4);
     expect(wide.limit).toBe(Math.min(8, wide.columns));
   });
+
+  it('shows all eight in one row wherever they stay a readable size', () => {
+    expect(recentGrid(1032, 1)).toEqual({ columns: 8, size: 113, limit: 8 });
+    expect(recentGrid(1376, 1)).toEqual({ columns: 8, size: 156, limit: 8 });
+    expect(recentGrid(744, 1)).toEqual({ columns: 5, size: 130, limit: 5 });
+  });
 });

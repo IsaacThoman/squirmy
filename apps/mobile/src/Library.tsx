@@ -280,7 +280,6 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const contentGap = 12;
   const titleRow = useTitleRow(contentGap);
   const { fontScale } = useWindowDimensions();
-  // Beside the iPad's sidebar, the room it leaves.
   const width = useContentWidth();
   const actions = usePlaybackActions();
   const list = useRef<LibraryListHandle>(null);
@@ -673,11 +672,8 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const recents = useRecentSearches();
   const genres = useGenres();
   const link = useStableLink(anyLink);
-  // One genre a row at accessibility text sizes, so its name fits on the tile; on iOS more in a wide window.
-  const genreColumns = materialTabs ? fontScale >= largeTextScale ? 1 : 2 : wideGenreColumns(width, fontScale);
   // At accessibility sizes the history's Clear button goes under its heading, so each word of it keeps a whole line.
   const stackHeading = isAccessibilitySize(fontScale);
-  const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
   const { offline } = useRealtime();
   const actions = usePlaybackActions();
   const albumPlayer = useAlbumPlayer();
@@ -783,6 +779,10 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const collectionDim = useCollectionDim();
 
   const genreNames = useMemo(() => (genres.data ?? []).slice(0, 6).map(genre => genre.name), [genres.data]);
+  // One genre a row at accessibility text sizes, so its name fits on the tile; on iOS more in a wide
+  // window, spread so the last row is as full as the others.
+  const genreColumns = materialTabs ? fontScale >= largeTextScale ? 1 : 2 : wideGenreColumns(width, fontScale, genreNames.length);
+  const genreWidth = Math.floor((width - tabGutter * 2 - 12 * (genreColumns - 1)) / genreColumns);
   const genreCovers = useGenreCovers(genreNames);
 
   const retry = () => void list.refetch();

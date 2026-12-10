@@ -19,6 +19,8 @@ import { mosaicCovers } from './mosaic';
 import { MadeCover } from './MadeCover';
 import { madeCover } from './madeArt';
 import { gutter, largeTextScale } from './gridLayout';
+import { wideRailSize, wideRailTile } from './regularLayout';
+import { useContentWidth } from './contentWidth';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { createThemedStyles, radii, useColors } from '../theme';
@@ -45,10 +47,14 @@ export const albumTypeLabels: Record<AlbumSummary['type'], string> = {
 };
 /**
  * How wide a rail's tiles are: `size`, or at accessibility text sizes most of the screen's
- * width, so a title wraps into words rather than letters and the next tile still peeks in.
+ * width, so a title wraps into words rather than letters and the next tile still peeks in. Given
+ * a `wideTile`, an iPad's wide window fills the rail with whole tiles about that wide instead
+ * (`wideRailSize`), as Apple Music's shelves do there.
  */
-export function railTileSize(size: number, width: number, fontScale: number): number {
-  return fontScale >= largeTextScale ? Math.max(size, Math.floor((width - gutter * 2) * 0.72)) : size;
+export function railTileSize(size: number, width: number, fontScale: number, wideTile?: number): number {
+  if (fontScale >= largeTextScale) return Math.max(size, Math.floor((width - gutter * 2) * 0.72));
+  const wide = wideTile && Platform.OS === 'ios' && !Platform.isTV ? wideRailSize(width, wideTile) : null;
+  return wide ?? size;
 }
 
 export function tapFeedback() {
@@ -191,8 +197,10 @@ function RailGap() {
  * those near the screen: an artist with thousands of releases mounted them all and froze.
  * A long press on a tile shows its menu.
  */
-export function CollectionRail({ items, size: baseSize = 131, onVisible }: {
+export function CollectionRail({ items, size: baseSize = 131, wideSize = wideRailTile, onVisible }: {
   items: readonly Collection[]; size?: number;
+  /** About how wide the tiles are in an iPad's wide window, which they fill (`railTileSize`). */
+  wideSize?: number;
   /** Told which tiles are on screen whenever that changes, as the rail is drawn and scrolled. */
   onVisible?: (items: readonly Collection[]) => void;
 }) {
@@ -205,8 +213,9 @@ export function CollectionRail({ items, size: baseSize = 131, onVisible }: {
     onViewableItemsChanged: ({ viewableItems }: { viewableItems: { item: Collection | null }[] }) =>
       visible.current?.(viewableItems.flatMap(token => token.item ? [token.item] : [])),
   } : undefined);
-  const { width, fontScale } = useWindowDimensions();
-  const size = railTileSize(baseSize, width, fontScale);
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
+  const size = railTileSize(baseSize, width, fontScale, wideSize);
   const collectionDim = useCollectionDim();
   const actionsFor = useCollectionActions();
   const data = useMemo(() => items.map(collectionDim), [items, collectionDim]);

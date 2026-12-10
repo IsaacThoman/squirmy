@@ -7,10 +7,26 @@ import { gutter, largeTextScale } from './gridLayout';
  * window lays out as a phone does, and a phone keeps its own layout.
  */
 
-/** From this width a collection page puts its cover and title in a column of their own, beside the songs. */
+/**
+ * From this width a window is a wide one: Home's and the artist pages' rails fill it with whole
+ * tiles, genres and an artist's top songs spread into columns, and the hero banners grow.
+ */
 export const twoColumnWidth = 700;
-/** The widest a collection page's song list gets beside its header column: past it, a title and its heart drift apart. */
+/**
+ * From this width a collection page (an album's, a playlist's, a mix's) puts its cover and title in
+ * a column of their own beside the songs. Narrower, as an iPad mini's portrait window, the songs
+ * beside a column of cover had too little room for their titles, and the page reads better as a
+ * phone's: the cover with the title beside it, the songs across the window under them.
+ */
+export const collectionColumnsWidth = 800;
+/** The widest a list of rows gets in a wide window, from its leading edge: past it, a title and its heart drift apart. */
 export const songColumnMaxWidth = 760;
+/**
+ * The widest a collection page's song column gets beside its header column. It takes the rest of
+ * the window up to this, so a landscape window has no empty band at its trailing edge; past it,
+ * as in a large Stage Manager window, the two columns stay together in the middle.
+ */
+export const collectionListMaxWidth = 920;
 
 /**
  * The trailing inset that stops a list's rows `leading` points in from the edge at
@@ -23,12 +39,32 @@ export function readableTrailing(width: number, leading: number, trailing: numbe
 
 /**
  * Search's genres: two to a row on a phone, one at accessibility text sizes; in a wide window as
- * many as fit tiles of about 300 points, so they stay banners rather than stretch.
+ * many as fit tiles of about 300 points, so they stay banners rather than stretch, spread so the
+ * last row is as full as the others (six genres make two rows of three, not four and two).
  */
-export function genreColumns(width: number, fontScale: number): number {
+export function genreColumns(width: number, fontScale: number, count = 0): number {
   if (fontScale >= largeTextScale) return 1;
   if (width < twoColumnWidth) return 2;
-  return Math.max(2, Math.floor((width - gutter * 2 + 12) / 312));
+  const fit = Math.max(2, Math.floor((width - gutter * 2 + 12) / 312));
+  if (count <= 0) return fit;
+  return Math.max(2, Math.ceil(count / Math.ceil(count / fit)));
+}
+
+/** About how wide a cover rail's tiles are in a wide window: as many as fit across the pane, filling it. */
+export const wideRailTile = 180;
+const railGap = 12;
+
+/**
+ * A rail's tiles' side in a wide window (an iPad's): whole tiles across the pane, edge to edge, as
+ * Apple Music's shelves are, as near `tile` as a whole number of them allows (an iPad mini's
+ * portrait window fits four, not three large ones). Null in a narrower window, where the rails
+ * keep a phone's tiles that end midway.
+ */
+export function wideRailSize(width: number, tile = wideRailTile): number | null {
+  if (width < twoColumnWidth) return null;
+  const room = width - gutter * 2;
+  const columns = Math.max(3, Math.round((room + railGap) / (tile + railGap)));
+  return Math.floor((room - railGap * (columns - 1)) / columns);
 }
 
 export type CollectionColumns = {
@@ -36,19 +72,23 @@ export type CollectionColumns = {
   side: number;
   /** The cover's side, across that column between its gutters. */
   cover: number;
-  /** The song list's width beside it: what is left, up to `songColumnMaxWidth`. */
+  /** The song list's width beside it: what is left, up to `collectionListMaxWidth`. */
   list: number;
+  /** Room on either side of the two columns, where the window is wider than both together. */
+  margin: number;
 };
 
 /**
  * Apple Music's album page in a regular width: the cover and the title block in a column on the
- * leading side, the songs beside it, so a song's heart and ⋯ stay near its title. Null on a phone,
- * in a narrow window and at accessibility text sizes, where the page stays one column.
+ * leading side, the songs beside it to the window's trailing edge. Null on a phone, in a narrow
+ * window (an iPad mini's portrait one among them) and at accessibility text sizes, where the page
+ * stays one column.
  */
 export function collectionColumns(width: number, fontScale: number): CollectionColumns | null {
-  if (width < twoColumnWidth || isAccessibilitySize(fontScale)) return null;
+  if (width < collectionColumnsWidth || isAccessibilitySize(fontScale)) return null;
   const side = Math.round(Math.min(480, Math.max(300, width * 0.38)));
-  return { side, cover: side - gutter * 2, list: Math.min(songColumnMaxWidth, width - side) };
+  const list = Math.min(collectionListMaxWidth, width - side);
+  return { side, cover: side - gutter * 2, list, margin: Math.floor((width - side - list) / 2) };
 }
 
 /** Columns of an artist's top songs: about 400 points each, at least three rows to a column, so five songs make 3 + 2. */

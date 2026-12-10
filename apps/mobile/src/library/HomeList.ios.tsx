@@ -21,8 +21,8 @@ import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
-import { readableTrailing, twoColumnWidth } from './regularLayout';
-import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
+import { readableTrailing, wideRailTile } from './regularLayout';
+import { gutter, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
 
@@ -35,20 +35,7 @@ const sectionTop = 26;
 const recentTop = 4;
 /** Every rail's tiles, whatever they hold, so the rails line up as Apple Music's do: two and a part across a phone. */
 const railTile = 146;
-/** In a wide window, about how wide a rail's tiles are: as many as fit across the pane, filling it. */
-const wideRailTile = 180;
-const tileGap = 12;
 
-/**
- * A rail's tiles' side. In a wide window (an iPad's pane) the rails fill it as Apple Music's
- * shelves do: whole tiles across it, edge to edge, rather than a phone's tiles that end midway.
- */
-function railSize(width: number, fontScale: number): number {
-  if (width < twoColumnWidth || fontScale >= largeTextScale) return railTileSize(railTile, width, fontScale);
-  const room = width - gutter * 2;
-  const columns = Math.max(3, Math.floor((room + tileGap) / (wideRailTile + tileGap)));
-  return Math.floor((room - tileGap * (columns - 1)) / columns);
-}
 
 /**
  * Home on iOS: one native list (`modules/lists`, list mode). Each section is its title (with See
@@ -130,7 +117,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         }
         continue;
       }
-      const size = railSize(width, fontScale);
+      const size = railTileSize(railTile, width, fontScale, wideRailTile);
       const tiles = (rails.get(section.id) ?? []).map(item =>
         cache.tile(`rail:${section.id}`, item, { size, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true }));
       parts.push(cache.railSection(`rail:${section.id}`, tiles, size));
