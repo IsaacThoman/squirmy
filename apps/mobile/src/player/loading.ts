@@ -1,4 +1,4 @@
-import type { SessionClientSnapshot } from '@squirmy/client-core';
+import type { EngineStatus, SessionClientSnapshot } from '@squirmy/client-core';
 import type { SessionState } from '@squirmy/contracts';
 
 /**
@@ -20,16 +20,28 @@ export type Loading = { trackId: string | null; phase: LoadingPhase };
 
 const none: Loading = { trackId: null, phase: 'none' };
 
+type ActiveEngine = { isActiveDevice: boolean; engine: Pick<EngineStatus, 'entryId' | 'state'> };
+
 /**
  * Whether the session should be playing but has no sound yet: the current entry is being
- * fetched (`preparing`) or the device playing it is buffering (`stalled`). A fetch is shown
- * exactly like buffering; where the bytes come from is not the listener's concern.
+ * fetched (`preparing`) or the device playing it is buffering (`stalled`). On the active
+ * device, once the local engine holds the current entry, its own state is the truth so the
+ * spinner clears immediately on playback start and shows offline buffering without waiting
+ * for a server round trip. A fetch is shown exactly like buffering; where the bytes come
+ * from is not the listener's concern.
  */
-export function waitsForAudio(session: Pick<SessionState, 'playing' | 'stalled' | 'current'>): boolean {
-  return session.playing && session.current !== null && (session.current.state === 'preparing' || session.stalled);
+export function waitsForAudio(session: Pick<SessionState, 'playing' | 'stalled' | 'current'>, active?: ActiveEngine): boolean {
+  if (!session.playing || session.current === null) return false;
+  if (session.current.state === 'preparing') return true;
+  if (active?.isActiveDevice && active.engine.entryId === session.current.id) {
+    if (active.engine.state === 'playing') return false;
+    if (active.engine.state === 'loading' || active.engine.state === 'buffering') return true;
+  }
+  return session.stalled;
 }
 
 type Source = { getSnapshot: () => SessionClientSnapshot; subscribe: (listener: () => void) => () => void };
+type EngineSource = { getStatus: () => Pick<EngineStatus, 'entryId' | 'state'>; subscribe: (listener: () => void) => () => void };
 type Timers = { now: () => number; setTimeout: (run: () => void, ms: number) => unknown; clearTimeout: (timer: unknown) => void };
 
 const systemTimers: Timers = {
@@ -43,7 +55,7 @@ const systemTimers: Timers = {
  * `useSyncExternalStore`. Its snapshot changes only when the phase does, so a component
  * that shows it re-renders twice per slow track at most.
  */
-export function watchLoading(source: Source, timers: Timers = systemTimers) {
+export function watchLoading(source: Source, engine?: EngineSource, timers: Timers = systemTimers) {
   let state = none;
   let waiting: { entryId: string; trackId: string; since: number } | null = null;
   let timer: unknown = null;
@@ -58,9 +70,10 @@ export function watchLoading(source: Source, timers: Timers = systemTimers) {
   const update = () => {
     if (timer !== null) timers.clearTimeout(timer);
     timer = null;
-    const { session } = source.getSnapshot();
+    const { session, isActiveDevice } = source.getSnapshot();
     const current = session.current;
-    if (!current || !waitsForAudio(session)) {
+    const active = engine ? { isActiveDevice, engine: engine.getStatus() } : undefined;
+    if (!current || !waitsForAudio(session, active)) {
       waiting = null;
       return set(none);
     }
@@ -70,7 +83,8 @@ export function watchLoading(source: Source, timers: Timers = systemTimers) {
     if (phase !== 'slow') timer = timers.setTimeout(update, (phase === 'none' ? loadingDelayMs : slowLoadingMs) - waited);
     set({ trackId: current.trackId, phase });
   };
-  const stop = source.subscribe(update);
+  const stopSession = source.subscribe(update);
+  const stopEngine = engine?.subscribe(update);
   update();
 
   return {
@@ -80,7 +94,8 @@ export function watchLoading(source: Source, timers: Timers = systemTimers) {
       return () => listeners.delete(listener);
     },
     dispose: () => {
-      stop();
+      stopSession();
+      stopEngine?.();
       if (timer !== null) timers.clearTimeout(timer);
       timer = null;
       listeners.clear();

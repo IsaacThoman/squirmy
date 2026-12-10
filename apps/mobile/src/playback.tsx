@@ -389,7 +389,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       notices(client.getSnapshot());
       const stopWatching = client.subscribe(() => notices(client.getSnapshot()));
       const stopSeeking = client.subscribe(() => seeks.update());
-      const loading = watchLoading(client);
+      const loading = watchLoading(client, engine);
       const systemVolume = SystemVolume;
       const stopVolume = systemVolume ? syncSystemVolume({
         system: {

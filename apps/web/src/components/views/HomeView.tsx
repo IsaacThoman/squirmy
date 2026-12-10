@@ -67,7 +67,7 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
                 </Rail>
               )
             case 'artists':
-              // Your top artists and Because you listened to are the whole list; no page holds more.
+              // Your top artists and Similar to (an artist) are the whole list; no page holds more.
               return (
                 <Rail key={section.id} title={section.title}>
                   {section.artists.map(artist => <RailItem key={artist.id}><ArtistCard artist={artist} /></RailItem>)}

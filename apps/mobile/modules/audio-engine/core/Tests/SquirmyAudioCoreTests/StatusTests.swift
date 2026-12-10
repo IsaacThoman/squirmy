@@ -88,4 +88,65 @@ final class StatusTests: XCTestCase {
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { hold.release() }
     XCTAssertEqual(harness.status.state, .idle)
   }
+
+  func testPublishesPlayingBeforeStatusEventInTick() throws {
+    let harness = Harness()
+    let url = Fixtures.pair("flac", "flac").a
+    let gate = try GatedSource(url: url, allowed: 0)
+    harness.factory.gates[url] = gate
+
+    var seenOnPlayingEvent: EngineStatus?
+    let previous = harness.engine.listener
+    harness.engine.listener = { event in
+      previous?(event)
+      if case .status(let status) = event, status.entryId == "a", status.state == .playing {
+        // Read `status()` as another thread does when `.playing` arrives, before `tick()`'s
+        // trailing `defer { publish() }` runs.
+        seenOnPlayingEvent = harness.engine.status()
+      }
+    }
+
+    harness.engine.load(harness.item("a", url), autoplay: true)
+    harness.engine.queue.sync {}
+    XCTAssertEqual(harness.status.state, .loading)
+
+    gate.allow(Int64.max)
+    harness.settle()
+    harness.engine.tickNow()
+
+    XCTAssertEqual(seenOnPlayingEvent?.entryId, "a")
+    XCTAssertEqual(seenOnPlayingEvent?.state, .playing)
+  }
+
+  func testPublishesPlayingDuringSynchronousPreloadedLoad() {
+    let harness = playing()
+    // Preload "b" has already decoded frames, so loading "b" transitions to `.playing` inside `doLoad`.
+    var seenOnPlayingEvent: EngineStatus?
+    let previous = harness.engine.listener
+    harness.engine.listener = { event in
+      previous?(event)
+      if case .status(let status) = event, status.entryId == "b", status.state == .playing {
+        seenOnPlayingEvent = harness.engine.status()
+      }
+    }
+    harness.engine.load(harness.item("b", Fixtures.pair("flac", "flac").b), autoplay: true)
+    harness.engine.queue.sync {}
+    XCTAssertEqual(seenOnPlayingEvent?.entryId, "b")
+    XCTAssertEqual(seenOnPlayingEvent?.state, .playing)
+  }
+
+  func testPublishesNextEntryBeforeGaplessEndedEvent() {
+    let harness = playing()
+    var seenOnEnded: EngineStatus?
+    let previous = harness.engine.listener
+    harness.engine.listener = { event in
+      previous?(event)
+      if case .ended(let entryId) = event, entryId == "a" {
+        seenOnEnded = harness.engine.status()
+      }
+    }
+    harness.run(seconds: 2.0)
+    XCTAssertEqual(seenOnEnded?.entryId, "b")
+    XCTAssertEqual(seenOnEnded?.state, .playing)
+  }
 }

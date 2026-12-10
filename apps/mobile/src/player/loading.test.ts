@@ -1,4 +1,4 @@
-import type { SessionClientSnapshot } from '@squirmy/client-core';
+import type { EngineStatus, SessionClientSnapshot } from '@squirmy/client-core';
 import { createInitialSession, splitSession } from '@squirmy/client-core';
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
@@ -16,8 +16,24 @@ function fakeSession() {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    set: (session: Partial<SessionClientSnapshot['session']>) => {
-      snapshot = { ...snapshot, session: { ...snapshot.session, ...session } };
+    set: (session: Partial<SessionClientSnapshot['session']>, extra?: Partial<Pick<SessionClientSnapshot, 'isActiveDevice'>>) => {
+      snapshot = { ...snapshot, ...extra, session: { ...snapshot.session, ...session } };
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
+
+function fakeEngine(initial: Pick<EngineStatus, 'entryId' | 'state'> = { entryId: null, state: 'idle' }) {
+  let status = initial;
+  const listeners = new Set<() => void>();
+  return {
+    getStatus: () => status,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set: (next: Pick<EngineStatus, 'entryId' | 'state'>) => {
+      status = next;
       for (const listener of [...listeners]) listener();
     },
   };
@@ -59,13 +75,40 @@ describe('waitsForAudio', () => {
     expect(waitsForAudio({ playing: false, stalled: true, current: entry('a', 'preparing') })).toBe(false);
     expect(waitsForAudio({ playing: true, stalled: true, current: null })).toBe(false);
   });
+
+  it('trusts the local engine on the active device when it holds the current entry', () => {
+    // Playing locally clears a stale server stall at once.
+    expect(waitsForAudio(
+      { playing: true, stalled: true, current: entry('a') },
+      { isActiveDevice: true, engine: { entryId: 'a', state: 'playing' } },
+    )).toBe(false);
+    // Loading or buffering locally still waits even if the session has not marked it stalled yet.
+    expect(waitsForAudio(
+      { playing: true, stalled: false, current: entry('a') },
+      { isActiveDevice: true, engine: { entryId: 'a', state: 'loading' } },
+    )).toBe(true);
+    expect(waitsForAudio(
+      { playing: true, stalled: false, current: entry('a') },
+      { isActiveDevice: true, engine: { entryId: 'a', state: 'buffering' } },
+    )).toBe(true);
+    // Remote devices still follow session.stalled.
+    expect(waitsForAudio(
+      { playing: true, stalled: true, current: entry('a') },
+      { isActiveDevice: false, engine: { entryId: 'a', state: 'playing' } },
+    )).toBe(true);
+    // An entry still being fetched on the server always waits.
+    expect(waitsForAudio(
+      { playing: true, stalled: false, current: entry('a', 'preparing') },
+      { isActiveDevice: true, engine: { entryId: 'a', state: 'playing' } },
+    )).toBe(true);
+  });
 });
 
 describe('watchLoading', () => {
   it('shows nothing for a short wait, then the spinner, then "Still loading" after 8 seconds', () => {
     const session = fakeSession();
     const timers = fakeTimers();
-    const watch = watchLoading(session, timers);
+    const watch = watchLoading(session, undefined, timers);
     session.set({ playing: true, current: entry('a', 'preparing'), stalled: true });
     expect(watch.getSnapshot().phase).toBe('none');
     timers.advance(loadingDelayMs);
@@ -79,7 +122,7 @@ describe('watchLoading', () => {
   it('starts over for the next entry and clears once audio plays or playback pauses', () => {
     const session = fakeSession();
     const timers = fakeTimers();
-    const watch = watchLoading(session, timers);
+    const watch = watchLoading(session, undefined, timers);
     session.set({ playing: true, current: entry('a', 'preparing'), stalled: true });
     timers.advance(slowLoadingMs);
     expect(watch.getSnapshot().phase).toBe('slow');
@@ -96,10 +139,29 @@ describe('watchLoading', () => {
     expect(watch.getSnapshot().phase).toBe('none');
   });
 
+  it('clears immediately when the active local engine starts playing even before session.stalled clears', () => {
+    const session = fakeSession();
+    const engine = fakeEngine({ entryId: 'a', state: 'loading' });
+    const timers = fakeTimers();
+    const watch = watchLoading(session, engine, timers);
+    session.set({ playing: true, current: entry('a'), stalled: true });
+    timers.advance(loadingDelayMs);
+    expect(watch.getSnapshot()).toEqual({ trackId: 'track-a', phase: 'loading' });
+    // Local audio starts while the server's session snapshot still says stalled.
+    engine.set({ entryId: 'a', state: 'playing' });
+    expect(watch.getSnapshot().phase).toBe('none');
+    // A real mid-song buffer still shows the spinner after the delay.
+    engine.set({ entryId: 'a', state: 'buffering' });
+    expect(watch.getSnapshot().phase).toBe('none');
+    timers.advance(loadingDelayMs);
+    expect(watch.getSnapshot()).toEqual({ trackId: 'track-a', phase: 'loading' });
+    watch.dispose();
+  });
+
   it('tells its listeners only when the phase changes', () => {
     const session = fakeSession();
     const timers = fakeTimers();
-    const watch = watchLoading(session, timers);
+    const watch = watchLoading(session, undefined, timers);
     let calls = 0;
     watch.subscribe(() => { calls += 1; });
     session.set({ playing: true, current: entry('a', 'preparing'), stalled: true });

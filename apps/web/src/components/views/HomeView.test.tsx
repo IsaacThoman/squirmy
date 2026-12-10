@@ -68,7 +68,7 @@ describe('personal home', () => {
 
   it('shows artist rails without a See all, since no page holds more of them', async () => {
     renderHome(personalHome)
-    const because = await screen.findByRole('region', { name: `Because you listened to ${artists[0]!.name}` })
+    const because = await screen.findByRole('region', { name: `Similar to ${artists[0]!.name}` })
     expect(within(because).queryByRole('link', { name: /see all/i })).toBeNull()
     expect(screen.getByRole('region', { name: 'Your top artists' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 2, name: 'Rediscover' })).toBeInTheDocument()

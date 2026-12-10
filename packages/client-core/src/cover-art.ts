@@ -88,8 +88,8 @@ const minorWords = new Set(['a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 
 
 /**
  * The words of the server's own section titles and the app's own labels ("Made for you", "Your
- * top artists", "Because you listened to …", "Recently played"). Only these are capitalised: a
- * name inside a title ("Because you listened to bôa") is the artist's and stays as written.
+ * top artists", "Similar to …", "Recently played"). Only these are capitalised: a name inside a
+ * title ("Similar to bôa") is the artist's and stays as written.
  */
 const headingWords = new Set([
   'made', 'you', 'your', 'top', 'artists', 'artist', 'rediscover', 'most', 'played', 'jump', 'back', 'playlists', 'mixes', 'mix',
@@ -97,12 +97,16 @@ const headingWords = new Set([
   'similar', 'appears', 'singles', 'title', 'year', 'saved', 'pinned', 'result', 'results', 'viewed', 'everything', 'words',
 ])
 
+const similarPrefix = 'Similar to '
+
 /**
  * `title` (sentence case, as the server writes it) in Apple's title case: each of its own words
  * capitalised but the short ones within it. A title with a word it doesn't know past the first
  * keeps that word as it is, so a name stays the artist's.
  */
 export function headingTitle(title: string): string {
+  // "Similar to <artist>": everything after it is the artist's name, even a word of ours ("you").
+  if (title.startsWith(similarPrefix) && title.length > similarPrefix.length) return title
   return title.split(' ').map((word, index) => {
     if (!headingWords.has(word) && !minorWords.has(word)) return word
     if (index > 0 && minorWords.has(word)) return word
