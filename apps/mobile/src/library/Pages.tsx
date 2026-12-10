@@ -677,7 +677,7 @@ function ArtistBody({ artist, blocked, settled, link, onOpen, context, onPlay, o
       <ReleaseRail group={group} artistId={artist.id} blocked={blocked} link={link} onVisible={prefetchVisible} />
     </PageSection>)}
     {settled && artist.similar.length > 0 && <PageSection title="Similar Artists">
-      <CollectionRail items={artist.similar.map(similar => artistCollection(similar, link))} size={110} />
+      <CollectionRail items={artist.similar.map(similar => artistCollection(similar, link))} size={110} wideSize={150} />
     </PageSection>}
     {/* Three lines, with More for the rest, and Read more for where the biography comes from. */}
     {settled && artist.bio && <PageSection title="About">

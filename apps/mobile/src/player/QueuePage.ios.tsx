@@ -1,7 +1,7 @@
 import MaskedViewClass from '@react-native-masked-view/masked-view';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from 'react';
-import { Alert, Platform, StyleSheet, View, type ViewProps } from 'react-native';
+import { Alert, Platform, StyleSheet, useWindowDimensions, View, type ViewProps } from 'react-native';
 import Animated, { useAnimatedProps } from 'react-native-reanimated';
 import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
@@ -24,7 +24,7 @@ import {
 } from '../playback';
 import { unavailableOpacity, useColors } from '../theme';
 import { selectionFeedback } from './design';
-import { tabletArtworkLimit } from './layout';
+import { tabletArtworkLimit, tabletPaneTextStep, tabletPaneWidth } from './layout';
 import { listHeart } from './liked';
 import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
@@ -296,9 +296,11 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     stroke: colors.stroke, liked: colors.liked,
   }), [colors]);
 
-  // In an iPad's side pane (where the player doesn't hand its song to the list) the rows are set two
-  // sizes larger, as the player's own type is there, and read from as far away.
-  const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying ? 2 : 0;
+  // In an iPad's side pane (where the player doesn't hand its song to the list) the rows are set
+  // larger, as the player's own type is there, and read from as far away (`tabletPaneTextStep`).
+  const dimensions = useWindowDimensions();
+  const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying
+    ? tabletPaneTextStep(tabletPaneWidth(dimensions.width, dimensions.height, dimensions.fontScale)) : 0;
 
   // The song playing is the player's own (its artwork and compact header) while they are on their way
   // to or from the list: the row shows only once they have landed, so the two are never drawn at

@@ -133,7 +133,7 @@ function DetailPageContent({
   const floatingNav = useFloatingNav(6);
   const { contentTop: top } = floatingNav;
   const { height: windowHeight, fontScale } = useWindowDimensions();
-  // The tab's width: the window's, less a docked iPad sidebar.
+  // The page's width: the window's (`useContentWidth`).
   const width = useContentWidth();
   // In a wide window an album's, playlist's or mix's cover and title take a column of their own beside the songs.
   const columns = songs && !hero && !Platform.isTV ? collectionColumns(width, fontScale) : null;
@@ -277,7 +277,7 @@ function DetailPageContent({
       * (tapping its tab goes back instead).
       */}
     {onArtwork && <ArtworkBackdrop artwork={backdrop} />}
-    {columns ? <View style={styles.columns}>
+    {columns ? <View style={[styles.columns, { paddingHorizontal: columns.margin }]}>
       {/* The header column scrolls on its own when it is taller than the window, under its own edge. */}
       <View style={{ width: columns.side }}>
         <Animated.ScrollView contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16} alwaysBounceVertical={false}

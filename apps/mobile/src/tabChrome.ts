@@ -51,8 +51,12 @@ export function useTabChrome(): { contentInset: number } {
 
 /** The pushed pages' floating buttons: the back button and the round buttons beside it. */
 export const navButtonHeight = 44;
-/** The room the system's tab bar, with its sidebar button, takes in the middle of the top row of a wide iPad window. */
-const tabBarWidth = 330;
+/**
+ * The room the system's tab bar takes in the middle of the top row of a wide iPad window: its three
+ * tabs (about 270 points with no sidebar button) and a little clearance either side, so a page's
+ * buttons beside it never touch its glass.
+ */
+export const tabBarWidth = 300;
 
 function useBrowseWindow() {
   const { top } = useSafeAreaInsets();
@@ -87,15 +91,4 @@ export function useFloatingNav(gap: number): { top: number; contentTop: number; 
   return { top: top + gap, contentTop: top, inTabBar: false, side };
 }
 
-/**
- * How far a docked iPad sidebar reaches over a tab's page: the system lays the page out under it,
- * the whole window wide, and says so in the page's leading safe area. Zero with the tab bar at the
- * top, and with the sidebar over the page as a portrait window shows it, where it adds no inset.
- */
-export function useSidebarInset(): number {
-  const insets = useSafeAreaInsets();
-  const windowInsets = useContext(TabWindowInsets);
-  if (Platform.OS !== 'ios' || !Platform.isPad || !windowInsets || !usesNativeTabs()) return 0;
-  return Math.max(0, insets.left - windowInsets.left);
-}
 

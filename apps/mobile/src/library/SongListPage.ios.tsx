@@ -13,6 +13,7 @@ import { gutter, railTileSize, useCollectionDim } from './shared';
 import type { SongListPageProps, SongPageRail } from './SongListPage';
 import { useSongListView } from './useSongListView';
 import { useContentWidth } from './contentWidth';
+import { wideRailTile } from './regularLayout';
 
 export { shortListSeparatorEnd } from './songListItems';
 export type { SongListPageProps, SongPageRail, SongPageSection } from './SongListPage';
@@ -50,7 +51,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
 
   const builtRails = useMemo(() => {
     if (!dimmedRails?.length) return undefined;
-    const size = railTileSize(railBaseSize, width, fontScale);
+    const size = railTileSize(railBaseSize, width, fontScale, wideRailTile);
     const parts = [];
     for (const rail of dimmedRails) {
       parts.push(titleSection(`title:${rail.id}`, {
