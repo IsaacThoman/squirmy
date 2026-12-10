@@ -7,9 +7,8 @@ import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { SafeAreaInsetsContext, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSharedPagePrefetch } from './data/queries';
 import { useAvailabilityFlags } from './downloads/DownloadsProvider';
-import { HomeScreen, LibraryPlaceholder, LibraryScreen, SearchScreen } from './Library';
+import { HomeScreen, LibraryPlaceholder, LibraryScreen, SearchPlaceholder, SearchScreen } from './Library';
 import { pageHref, type Page, type Tab } from './library/links';
-import { searchHeaderOptions } from './library/SystemSearchBar';
 import { takeZoom, zoomPageId, ZoomPageContext } from './library/zoomHandoff';
 import { frontScreen, keepsCollectionOrder } from './frontScreen';
 import { useChromeFront } from './material/MaterialTheme';
@@ -52,13 +51,10 @@ export function BrowseStack() {
   // its first frame, so nothing it drew later (its songs, the answer it waited for) ever showed.
   const front = useNavigationState(state => frontScreen(state, route.key));
   const mounted = useTabMounted(visible);
-  // Search's root has the system's navigation bar and search field on iOS (`SystemSearchBar`).
-  const searchRoot = Platform.OS === 'ios' && !Platform.isTV && route.name === '(search)';
   const thawed = useThawOnSchemeChange(colors.background);
   const left = useJustLeft(front);
   const screenOptions = useCallback(({ route: screen, navigation }: { route: { key?: string; name: string }; navigation: { getState: () => StackState } }) => ({
     headerShown: false,
-    ...searchRoot && screen.name === 'index' ? searchHeaderOptions(colors.text) : {},
     contentStyle: { backgroundColor: colors.background },
     // The app draws its own edges (modules/scroll-edges hides the system's); keep the stack from showing them again.
     scrollEdgeEffects: noScrollEdgeEffects,
@@ -68,7 +64,7 @@ export function BrowseStack() {
       shouldFreeze: mounted && !keepsCollectionOrder(route.name, screen.name) && !thawed && screen.key !== left
         && !(visible && (front === undefined ? isFront(navigation.getState(), screen.key) : screen.key === front)),
     },
-  }), [colors.background, colors.text, front, left, mounted, route.name, searchRoot, thawed, visible]);
+  }), [colors.background, front, left, mounted, route.name, thawed, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
   const content = <Stack screenOptions={screenOptions} />;
   const stack = <TabContext value={tab}>{Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() ? <SidebarClearance>{content}</SidebarClearance> : content}</TabContext>;
@@ -211,11 +207,14 @@ export function ServerMusicRoute({ tab }: { tab: Tab }) {
 
 export function BrowseIndex({ tab }: { tab: Tab }) {
   const { mounted } = use(TabContext);
-  if (!mounted) return tab === 'library' && iosPlaceholder ? <LibraryIndexPlaceholder /> : null;
+  if (!mounted) {
+    if (!iosPlaceholder) return null;
+    return tab === 'library' ? <LibraryIndexPlaceholder /> : tab === 'search' ? <SearchPlaceholder /> : null;
+  }
   return <InFront><BrowseTab tab={tab} /></InFront>;
 }
 
-/** iOS draws the Library's top in its place until it is first shown (Search's bar is the system's, already there). */
+/** iOS draws the Library's and Search's tops in their places until they are first shown. */
 const iosPlaceholder = Platform.OS === 'ios' && !Platform.isTV;
 
 function LibraryIndexPlaceholder() {

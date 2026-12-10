@@ -40,7 +40,6 @@ vi.mock('expo-router', () => ({ useNavigation: () => ({ addListener: () => () =>
 vi.mock('./theme', () => ({ createThemedStyles: () => () => ({}), radii: {} }));
 vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
 vi.mock('./tabChrome', () => ({ useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
-vi.mock('./library/topBar', () => ({ listTopBar: vi.fn() }));
 vi.mock('./library/MaterialTab', () => ({ materialTabs: false, tabGutter: 22, useTabScroll: vi.fn() }));
 vi.mock('./library/libraryView', async () => {
   const { useState } = await import('react');
@@ -58,7 +57,6 @@ vi.mock('./downloads/DownloadsProvider', () => ({}));
 vi.mock('./data/library', () => ({}));
 vi.mock('./library/HomeList', () => ({}));
 vi.mock('./library/SearchList', () => ({}));
-vi.mock('./library/SystemSearchBar', () => ({}));
 vi.mock('./library/useSearchList', () => ({}));
 vi.mock('./library/AlbumButtons', () => ({}));
 vi.mock('./library/collectionActions', () => ({}));

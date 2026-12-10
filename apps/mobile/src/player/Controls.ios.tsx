@@ -1,7 +1,8 @@
 import { Button, Capsule, Host, Image, Menu, Rectangle, Text, VStack } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, animation, Animation, blur, buttonBorderShape, buttonStyle,
-  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, opacity, padding,
+  accessibilityAddTraits, accessibilityHidden, accessibilityHint, accessibilityLabel, animation, Animation, background, blur,
+  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, minimumScaleFactor, onLongPressGesture, onTapGesture, opacity,
+  padding, shapes,
 } from '@expo/ui/swift-ui/modifiers';
 import { memo, useMemo, type ComponentProps } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -14,20 +15,20 @@ import type {
   DeviceButtonProps, LyricButtonProps, LyricsAlternatesButtonProps, PlayerButtonProps, TrackLinksMenuProps, TrackMenuButtonProps,
 } from './Controls';
 import { lyricAlternates } from '@squirmy/client-core';
-import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useColors } from '../theme';
 import { lineSpacing, lyricSpans, writtenBy } from './lyrics';
 
 // The heart and menu buttons ignore the safe area: inside the iOS queue's scroll view, where
 // the song playing rides with the page, its insets pushed their symbols out of the 44 pt frame
 // at accessibility text sizes.
-export function PlayerButton({ icon, label, size, color, onPress, style, selected, busy, filled, glass }: PlayerButtonProps) {
+export function PlayerButton({ icon, label, size, color, onPress, style, selected, busy, filled, circle }: PlayerButtonProps) {
   const colors = useColors();
   const { width = 44, height = 44 } = StyleSheet.flatten(style) ?? {};
-  if (glass && isLiquidGlassAvailable()) {
+  if (circle) {
     return <Host ignoreSafeArea="container" style={[styles.icon, style]}>
-      <Button onPress={onPress} modifiers={[...glassCircle, accessibilityLabel(label), ...(selected ? [accessibilityAddTraits(['isSelected'])] : [])]}>
-        <Image systemName={icon as SymbolName} size={glassSymbol} color={color ?? colors.text} modifiers={[glassFrame, hitShape, accessibilityHidden(true)]} />
+      <Button onPress={onPress} modifiers={[...circleButton, accessibilityLabel(label), ...(selected ? [accessibilityAddTraits(['isSelected'])] : [])]}>
+        <Image systemName={icon as SymbolName} size={circleSymbol} color={color ?? colors.text}
+          modifiers={[...circleLook(colors.chip), hitShape, accessibilityHidden(true)]} />
       </Button>
     </Host>;
   }
@@ -38,13 +39,15 @@ export function PlayerButton({ icon, label, size, color, onPress, style, selecte
 }
 
 /**
- * Now Playing's heart and ⋯ over its backdrop: a small glass circle each, as Apple Music has them
- * on iOS 26. The glass pads its content by 7 on each side, so 24 inside is a 38 pt circle in the
- * 44 pt target; held at the default text size, as the system's own circular buttons are.
+ * Now Playing's heart and ⋯ over its backdrop: the symbol on a small translucent circle (the palette's
+ * `chip`, stronger with Increase Contrast), as Apple Music's sit on its stage. Not Liquid Glass: they are part of the page, not
+ * controls floating over it. A 32 pt circle in the 44 pt target, held at the default text size, as
+ * the system's own circular buttons are. The queue's song playing (`NowPlayingCell`, `modules/lists`)
+ * draws the same circles.
  */
-const glassCircle = [buttonStyle('glass'), buttonBorderShape('circle'), dynamicTypeSize({ max: 'large' })];
-const glassFrame = frame({ width: 24, height: 24 });
-const glassSymbol = 17;
+const circleButton = [plainButton, dynamicTypeSize({ max: 'large' })];
+const circleSymbol = 16;
+const circleLook = (fill: string) => [frame({ width: 32, height: 32 }), background(fill, shapes.circle()), frame({ width: 44, height: 44 })];
 
 /** The grabber, 14 pt from the top of a 44 pt target that reaches below the 32 pt row it is drawn in. */
 export function CollapseButton({ onPress }: { onPress: () => void }) {
@@ -63,20 +66,20 @@ export function CollapseButton({ onPress }: { onPress: () => void }) {
  * it, one list of where it leads and the player's Playback Speed and Sleep Timer, and last, in
  * red, Block. Its entries go to the native menu as one prop and become items only as it opens.
  */
-export function TrackMenuButton({ track, glass = false }: TrackMenuButtonProps) {
-  return <TrackMenu track={track} glass={glass && isLiquidGlassAvailable()} />;
+export function TrackMenuButton({ track, circle = false }: TrackMenuButtonProps) {
+  return <TrackMenu track={track} circle={circle} />;
 }
 
 const noEntries: [] = [];
 
 // Memoized on the song: the player renders its title row twice (full and compact) and re-renders on every page switch.
-const TrackMenu = memo(function TrackMenu({ track, glass }: Pick<TrackMenuButtonProps, 'track'> & { glass: boolean }) {
+const TrackMenu = memo(function TrackMenu({ track, circle }: Pick<TrackMenuButtonProps, 'track'> & { circle: boolean }) {
   const colors = useColors();
   const { entries, select } = useNowPlayingMenu(track);
   // The same modifiers from render to render, so a new menu (a speed or timer changed) is the one prop that changes.
-  const modifiers = useMemo(() => [...glass ? glassCircle : [plainButton], menuIndicator('hidden'), accessibilityLabel('More options')], [glass]);
-  const label = glass
-    ? <Image systemName="ellipsis" size={glassSymbol} color={colors.text} modifiers={[glassFrame, hitShape]} />
+  const modifiers = useMemo(() => [...circle ? circleButton : [plainButton], menuIndicator('hidden'), accessibilityLabel('More options')], [circle]);
+  const label = circle
+    ? <Image systemName="ellipsis" size={circleSymbol} color={colors.text} modifiers={[...circleLook(colors.chip), hitShape]} />
     : <Image systemName="ellipsis" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />;
   return <Host ignoreSafeArea="container" style={styles.icon}>
     <ActionMenu trigger="tap" entries={track ? entries : noEntries} onSelect={select} anchor={label} modifiers={modifiers} />
@@ -89,13 +92,10 @@ const TrackMenu = memo(function TrackMenu({ track, glass }: Pick<TrackMenuButton
  */
 export function LyricsAlternatesButton({ available, shown, onToggle }: LyricsAlternatesButtonProps) {
   const colors = useColors();
-  const glass = isLiquidGlassAvailable();
   return <Host ignoreSafeArea="container" style={styles.icon}>
-    {/* A glass circle beside the heart's and the ⋯'s. */}
-    <Menu label={glass
-      ? <Image systemName="translate" size={glassSymbol} color={colors.text} modifiers={[glassFrame, hitShape]} />
-      : <Image systemName="translate" size={19} color={colors.text} modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
-      modifiers={[...glass ? glassCircle : [plainButton], menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('Translation and romanization')]}>
+    {/* A circle as the heart's and the ⋯'s beside it. */}
+    <Menu label={<Image systemName="translate" size={circleSymbol} color={colors.text} modifiers={[...circleLook(colors.chip), hitShape]} />}
+      modifiers={[...circleButton, menuIndicator('hidden'), menuOrder('fixed'), accessibilityLabel('Translation and romanization')]}>
       {lyricAlternates.filter(({ field }) => available.includes(field)).map(({ field, label }) =>
         <Button key={field} label={label} systemImage={shown[field] ? 'checkmark' : undefined} onPress={() => onToggle(field)} />)}
     </Menu>
@@ -134,22 +134,36 @@ const LinksMenu = memo(function LinksMenu({ track, label }: { track: NonNullable
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 
-export function DeviceButton({ icon, name, highlighted, onPress }: DeviceButtonProps) {
+/**
+ * Where the sound plays. A tap opens the system's AirPlay and Bluetooth picker and a long press
+ * Squirmy's Playback Device sheet (`onLongPress`), as Apple Music's button does. VoiceOver reads
+ * one button with both: activating it is the tap, its "Playback Devices" action the long press.
+ */
+export function DeviceButton({ icon, name, highlighted, onPress, onLongPress }: DeviceButtonProps) {
   const colors = useColors();
   const color = highlighted ? colors.accent : colors.muted;
-  return <Host style={styles.device}>
-    <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(`Playback device: ${name}`)]}>
-      {/* The footer is a fixed 56 pt tall, so the label stops growing before it overflows it. */}
-      <VStack spacing={5} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape, dynamicTypeSize({ max: 'xxxLarge' })]}>
-        <Symbol name={icon} size={21} color={color} />
-        {/* Named only when the sound goes somewhere other than this phone, as in Apple Music. Shrinks a
-            little rather than cut "Only on this device" short at the largest sizes. */}
-        {highlighted && <Text modifiers={[foregroundStyle(color), font({ textStyle: 'caption2', weight: 'semibold' }), lineLimit(1),
-          minimumScaleFactor(0.8)]}>{name}</Text>}
-      </VStack>
-    </Button>
-  </Host>;
+  const label = `Playback device: ${name}`;
+  // The footer is a fixed 56 pt tall, so the label stops growing before it overflows it.
+  const content = <VStack spacing={5} modifiers={[frame({ maxWidth: Infinity, minHeight: 44 }), hitShape, dynamicTypeSize({ max: 'xxxLarge' }),
+    ...onLongPress ? [onTapGesture(onPress), onLongPressGesture(onLongPress, 0.4)] : []]}>
+    <Symbol name={icon} size={21} color={color} />
+    {/* Named only when the sound goes somewhere other than this phone, as in Apple Music. Shrinks a
+        little rather than cut "Only on this device" short at the largest sizes. */}
+    {highlighted && <Text modifiers={[foregroundStyle(color), font({ textStyle: 'caption2', weight: 'semibold' }), lineLimit(1),
+      minimumScaleFactor(0.8)]}>{name}</Text>}
+  </VStack>;
+  if (!onLongPress) {
+    return <Host style={styles.device}>
+      <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(label)]}>{content}</Button>
+    </Host>;
+  }
+  return <View style={styles.device} accessible accessibilityRole="button" accessibilityLabel={label}
+    accessibilityHint="Chooses AirPlay or Bluetooth" accessibilityActions={deviceActions}
+    onAccessibilityAction={event => event.nativeEvent.actionName === 'activate' ? onPress() : onLongPress()}>
+    <Host style={StyleSheet.absoluteFill}>{content}</Host>
+  </View>;
 }
+const deviceActions = [{ name: 'activate' }, { name: 'devices', label: 'Playback Devices' }];
 
 /**
  * One line of lyrics: the line in large bold type, and under it, apart and quieter, its

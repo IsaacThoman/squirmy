@@ -47,11 +47,11 @@ describe('songListItem', () => {
     expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit');
   });
 
-  it('shows the song playing: bars or a spinner, no separator, no Play next, and what a press does', () => {
+  it('shows the song playing: bars or a spinner, its separator, no Play next, and what a press does', () => {
     const [row] = songRows({ tracks: [track('a')], numbered: true });
     const playing = songListItem(row!, { ...idle, current: 'playing' }).song;
     expect(playing.state).toBe('playing');
-    expect(playing.separator).toBe(false);
+    expect(playing).not.toHaveProperty('separator');
     expect(playing.leading).toBeUndefined();
     expect(playing.trailing).toEqual(['last']);
     expect(playing.label.startsWith('Restart Song a')).toBe(true);

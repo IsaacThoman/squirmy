@@ -248,13 +248,25 @@ final class SearchFieldProps: ExpoSwiftUI.ViewProps {
   /** Raised to focus the field (a tab tapped again), and to put the keyboard away. */
   @Field var focusRequest: Int = 0
   @Field var blurRequest: Int = 0
+  /**
+   * A ✕ beside the field while it has the keyboard, as the system's search field has on iOS 26:
+   * it empties the field and puts the keyboard away (Search's own field).
+   */
+  @Field var cancels: Bool = false
   @Field var surfaceColor: Color = .gray
+  @Field var textColor: Color = .primary
   @Field var mutedColor: Color = .secondary
   @Field var radius: Double = 10
   var onChangeText = EventDispatcher()
+  /** The field took the keyboard, or gave it up. */
+  var onFocusChange = EventDispatcher()
 }
 
-/** A rounded search field with its magnifying glass and, once it holds text, a clear button (`SearchField`). */
+/**
+ * A search field with its magnifying glass and, once it holds text, a clear button (`SearchField`).
+ * From iOS 26 a capsule of Liquid Glass, as the system's own search field is, with its ✕ beside it
+ * while it has the keyboard (`cancels`); earlier, a rounded field in the surface colour, with Cancel.
+ */
 struct SearchFieldView: ExpoSwiftUI.View {
   @ObservedObject var props: SearchFieldProps
   @State private var text: String?
@@ -275,7 +287,7 @@ struct SearchFieldView: ExpoSwiftUI.View {
     )
   }
 
-  var body: some View {
+  private var field: some View {
     HStack(spacing: 9) {
       BrowseSymbol(name: "magnifyingglass", size: 17, color: props.mutedColor)
       TextField(props.placeholder, text: binding, prompt: nil, axis: .horizontal)
@@ -299,12 +311,60 @@ struct SearchFieldView: ExpoSwiftUI.View {
         .accessibilityLabel("Clear search")
       }
     }
-    .padding(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+    .padding(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: binding.wrappedValue.isEmpty ? 14 : 2))
     .frame(height: 46)
-    .background(props.surfaceColor)
-    .clipShape(RoundedRectangle(cornerRadius: CGFloat(props.radius)))
+    // A tap anywhere on the field, not only on its text, gives it the keyboard.
+    .contentShape(Capsule())
+    .onTapGesture { focused = true }
+  }
+
+  /** Empties the field and puts the keyboard away. */
+  private func cancel() {
+    binding.wrappedValue = ""
+    focused = false
+  }
+
+  var body: some View {
+    Group {
+      if #available(iOS 26.0, *) {
+        GlassEffectContainer(spacing: 8) {
+          HStack(spacing: 8) {
+            field.glassEffect(.regular, in: .capsule)
+            if props.cancels && focused {
+              SwiftUI.Button(action: cancel) {
+                Image(systemName: "xmark")
+                  .font(.system(size: 17, weight: .medium, design: .default))
+                  .foregroundStyle(props.textColor)
+                  .frame(width: 46, height: 46)
+                  .hitShape()
+              }
+              .buttonStyle(.plain)
+              .glassEffect(.regular.interactive(), in: .circle)
+              .accessibilityLabel("Cancel")
+              .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+          }
+        }
+      } else {
+        HStack(spacing: 12) {
+          field
+            .background(props.surfaceColor)
+            .clipShape(RoundedRectangle(cornerRadius: CGFloat(props.radius)))
+          if props.cancels && focused {
+            SwiftUI.Button("Cancel", action: cancel)
+              .buttonStyle(.plain)
+              .foregroundStyle(props.textColor)
+              .transition(.move(edge: .trailing).combined(with: .opacity))
+          }
+        }
+      }
+    }
+    .animation(.smooth(duration: 0.25), value: focused)
     .onAppear {
       if props.autoFocus { focused = true }
+    }
+    .onChange(of: focused) { focused in
+      props.onFocusChange(["focused": focused])
     }
     .onChange(of: props.textRequest) { request in
       guard let request else { return }

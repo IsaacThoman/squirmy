@@ -28,7 +28,6 @@ import { tabletArtworkLimit } from './layout';
 import { listHeart } from './liked';
 import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
-import { usePlayerTransition } from './transition';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
 import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
@@ -275,14 +274,12 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   // sizes larger, as the player's own type is there, and read from as far away.
   const paneTextStep = Platform.OS === 'ios' && Platform.isPad && !nowPlaying ? 2 : 0;
 
-  // The song playing's artwork is the player's own while it flies to or from the list. The list is
-  // on screen while its page is the one shown and Now Playing is open: set on the animation's own
-  // thread, so opening and closing re-render nothing here.
-  const { motion } = usePlayerTransition();
+  // The song playing is the player's own (its artwork and compact header) while they are on their way
+  // to or from the list: the row shows only once they have landed, so the two are never drawn at
+  // once. Set on the animation's own thread, so the hand-over re-renders nothing here.
   const listProps = useAnimatedProps(() => ({
-    nowPlayingArtworkShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true,
-    onScreen: selected && motion.active.value,
-  }), [selected]);
+    nowPlayingRowShown: nowPlayingArtwork ? nowPlayingArtwork.value === 1 : true,
+  }));
 
   if (!AnimatedList) return null;
   return <View style={styles.page}>

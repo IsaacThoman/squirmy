@@ -1,6 +1,5 @@
 import SDWebImage
 import SquirmyAudioEngine
-import SwiftUI
 import UIKit
 import XCTest
 @testable import SquirmyLists
@@ -67,60 +66,44 @@ final class CellReuseTests: XCTestCase {
     XCTAssertEqual((cell.contentView.accessibilityElements as? [UIView])?.compactMap(\.accessibilityLabel), ["Play Track", "Options"])
   }
 
-  @available(iOS 26.0, *)
-  func testHiddenTogglesWakeOnAncestorVisibilityAndReleaseOnRemoval() throws {
-    let window = UIWindow(frame: frame)
-    let parent = UIViewController()
-    window.rootViewController = parent
-    window.isHidden = false
-    defer { window.isHidden = true }
-    let pane = UIView(frame: frame)
-    parent.view.addSubview(pane)
-    pane.isHidden = true
-    pane.alpha = 0
-    let item = ItemContent(kind: "toggles", toggles: [ToggleSpec(id: "repeat", symbol: "repeat", label: "Repeat", active: false)])
-    weak var removed: TogglesView?
-    autoreleasepool {
-      let header = TogglesView(frame: frame)
-      removed = header
-      pane.addSubview(header)
-      header.configure(id: "modes", content: item, colors: colors)
-      header.layoutIfNeeded()
-      header.removeFromSuperview()
+  func testTogglesAreFlatCapsulesThatToggle() throws {
+    final class Listener: NSObject, ListHeaderDelegate {
+      var toggled: [String] = []
+      func header(_ id: String, didToggle toggle: String) { toggled.append(toggle) }
+      func header(_ id: String, didAct action: String) {}
     }
-    XCTAssertNil(removed)
+    let header = TogglesView(frame: frame)
+    let listener = Listener()
+    header.delegate = listener
+    let item = ItemContent(kind: "toggles", toggles: [
+      ToggleSpec(id: "shuffle", symbol: "shuffle", label: "Shuffle", active: true),
+      ToggleSpec(id: "repeat", symbol: "repeat", label: "Repeat", active: false),
+    ])
+    header.configure(id: "modes", content: item, colors: colors)
+    header.layoutIfNeeded()
+    let toggles = header.subviews.compactMap { $0 as? CapsuleToggle }
+    XCTAssertEqual(toggles.count, 2)
+    XCTAssertTrue(toggles[0].accessibilityTraits.contains(.selected))
+    XCTAssertFalse(toggles[1].accessibilityTraits.contains(.selected))
+    // No glass hosted in the row: the toggles are drawn on the page.
+    XCTAssertTrue(header.descendants(of: UIVisualEffectView.self).isEmpty)
+    toggles[1].sendActions(for: .touchUpInside)
+    XCTAssertEqual(listener.toggled, ["repeat"])
+  }
 
-    let reused = TogglesView(frame: frame)
-    pane.addSubview(reused)
-    reused.configure(id: "modes", content: item, colors: colors)
-    reused.layoutIfNeeded()
-    let hit = try XCTUnwrap(reused.subviews.compactMap { $0 as? UIControl }.first)
-    hit.sendActions(for: .touchDown)
-    reused.prepareForReuse()
-    reused.configure(id: "modes", content: item, colors: colors)
-    reused.layoutIfNeeded()
-    func host() -> UIHostingController<GlassToggles>? {
-      Mirror(reflecting: reused).children.compactMap { $0.value as? UIHostingController<GlassToggles> }.first
-    }
-    XCTAssertNil(host())
-    pane.isHidden = false
-    pane.layoutIfNeeded()
-    XCTAssertNil(host())
-    pane.alpha = 1
-    pane.layoutIfNeeded()
-    let glass = try XCTUnwrap(host())
-    XCTAssertTrue(glass.view.superview === reused)
-    XCTAssertTrue(glass.parent === parent)
-    XCTAssertNil(glass.rootView.pressed)
-
-    reused.removeFromSuperview()
-    XCTAssertNil(glass.parent)
-    XCTAssertNil(glass.view.superview)
-    XCTAssertTrue(parent.children.isEmpty)
-    pane.addSubview(reused)
-    XCTAssertTrue(glass.parent === parent)
-    XCTAssertTrue(glass.view.superview === reused)
-    XCTAssertTrue(host() === glass)
+  func testNowPlayingRowShowsNothingUntilHandedOver() throws {
+    let cell = NowPlayingCell(frame: CGRect(x: 0, y: 0, width: 320, height: 70))
+    let item = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject: [
+      "kind": "nowPlaying", "title": "Track", "detail": "Artist", "label": "Track, Artist", "menu": true, "menuLabel": "Song options",
+      "heart": ["icon": "heart", "label": "Like", "selected": false],
+    ]))
+    cell.configure(id: "now", content: item, colors: colors, category: .large)
+    cell.handedOver = false
+    XCTAssertTrue(cell.contentView.isHidden)
+    XCTAssertEqual((cell.accessibilityElements ?? []).count, 0)
+    cell.handedOver = true
+    XCTAssertFalse(cell.contentView.isHidden)
+    XCTAssertFalse((cell.accessibilityElements ?? []).isEmpty)
   }
 
   func testReusedQueueRowCancelsRemoveSpring() throws {

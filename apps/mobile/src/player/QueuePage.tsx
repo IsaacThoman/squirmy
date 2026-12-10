@@ -36,7 +36,7 @@ export type QueueProps = {
    * and as the page is left, so the player's artwork starts from there. Never while it scrolls.
    */
   nowPlayingShift?: SharedValue<number>;
-  /** 1 while the page's own artwork of the song playing shows; 0 while the player's flies to or from it. */
+  /** 1 while the page's own song playing (its artwork and lines) shows; 0 while the player's are on their way to or from it. */
   nowPlayingArtwork?: Readonly<Pick<SharedValue<number>, 'value'>>;
 };
 

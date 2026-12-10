@@ -25,6 +25,10 @@ export type SearchFieldProps = {
   placeholder: string;
   autoFocus?: boolean;
   inputRef?: Ref<SearchHandle>;
+  /** The field took the keyboard (true), or gave it up. */
+  onFocusChange?: (focused: boolean) => void;
+  /** iOS: a ✕ beside the field while it has the keyboard, which empties it and puts the keyboard away (Search's field). */
+  cancels?: boolean;
 };
 
 /** `tonal` (Android): a labelled tonal button, for a page's main way to make something (New playlist). */

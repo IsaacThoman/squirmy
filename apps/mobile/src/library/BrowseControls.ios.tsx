@@ -47,7 +47,7 @@ const viewIcons: Record<LibraryViewOption, string> = { large: 'square.grid.2x2',
  * and says each change (`onChange`); `inputRef` focuses it, puts the keyboard away, or sets its
  * text.
  */
-export function SearchField({ value, onChange, placeholder, autoFocus, inputRef }: SearchFieldProps) {
+export function SearchField({ value, onChange, placeholder, autoFocus, inputRef, onFocusChange, cancels }: SearchFieldProps) {
   const colors = useColors();
   const [initialText] = useState(value);
   const [requests, setRequests] = useState<{ focus: number; blur: number; text?: { request: number; text: string } }>({ focus: 0, blur: 0 });
@@ -61,8 +61,9 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef 
   }), [onChange]);
   return <Host ignoreSafeArea="container" style={styles.search}>
     {SearchFieldView && <SearchFieldView placeholder={placeholder} initialText={initialText} autoFocus={autoFocus} textRequest={requests.text}
-      focusRequest={requests.focus} blurRequest={requests.blur} surfaceColor={colors.surface} mutedColor={colors.muted} radius={radii.row}
-      onChangeText={event => onChange(event.nativeEvent.text)} />}
+      focusRequest={requests.focus} blurRequest={requests.blur} cancels={cancels} surfaceColor={colors.surface} textColor={colors.text}
+      mutedColor={colors.muted} radius={radii.row} onChangeText={event => onChange(event.nativeEvent.text)}
+      onFocusChange={onFocusChange && (event => onFocusChange(event.nativeEvent.focused))} />}
   </Host>;
 }
 

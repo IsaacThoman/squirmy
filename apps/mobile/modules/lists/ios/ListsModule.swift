@@ -79,8 +79,8 @@ public final class ListsModule: Module {
         view.homeRequest = request
       }
 
-      Prop("nowPlayingArtworkShown") { (view: ListView, shown: Bool) in
-        view.nowPlayingArtworkShown = shown
+      Prop("nowPlayingRowShown") { (view: ListView, shown: Bool) in
+        view.nowPlayingRowShown = shown
       }
 
       Prop("layoutMode") { (view: ListView, mode: String) in
@@ -89,10 +89,6 @@ public final class ListsModule: Module {
 
       Prop("editing") { (view: ListView, editing: Bool) in
         view.editing = editing
-      }
-
-      Prop("onScreen") { (view: ListView, shown: Bool?) in
-        view.onScreen = shown ?? true
       }
 
       Prop("covered") { (view: ListView, covered: Bool) in
