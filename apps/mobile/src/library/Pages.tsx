@@ -1,6 +1,8 @@
 import { LIKED_SONGS_ID, queryKeys, type AlbumDetail, type ArtistDetail, type HistoryItem, type HomeSection, type MixSeed, type PlaybackContext, type TrackSummary, type VersionPickRequest } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
-import { albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, isArtistBlocked, isPlayable, releaseSubtitle, songCountLabel } from '@squirmy/client-core';
+import {
+  albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, releaseSubtitle, songCountLabel,
+} from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, Share, useWindowDimensions } from 'react-native';
@@ -41,8 +43,6 @@ import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
 import { songCount, songCountSentence } from './songCount';
 import { useOverdue } from './useOverdue';
-import { headingTitle } from './headingTitle';
-import { mixTitle } from './mixTitle';
 import { emptyCustomMix, emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { mixInfo, mixMeta, updatedLabel } from './customMix';
 import { mixActions, runChoice } from './mixActions';
@@ -823,11 +823,9 @@ function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProp
   const artist = useArtist(artistId);
   if (!artist.data || artist.isPlaceholderData) return <PageFallback query={artist} what="these songs" onBack={props.onBack} />;
   const data = artist.data;
-  // iOS: a cover made of the list's name and its songs' covers (`madeCover`), square as a list's
-  // is; the artist's round portrait in a list's cover slot reads as a missing picture.
-  const item = onIos
-    ? { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) }
-    : artistCollection(data, props.link);
+  // A cover made of the list's name and its songs' covers (`madeCover`), square as a list's is;
+  // the artist's round portrait in a list's cover slot reads as a missing picture.
+  const item = { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) };
   return <TrackListPage item={item} title="Top Songs" {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={data.topTracks}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
     empty={emptyTopSongs} props={props} />;
@@ -851,8 +849,8 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
   }
   const item: Collection = {
     key: section.id, kind: 'playlist', special: 'playlist', title: section.title, subtitle: 'Home', href: props.link('songs', props.id),
-    // iOS: a cover made of its name and its songs' covers (`madeCover`).
-    ...onIos && { made: true, artworks: section.tracks.flatMap(track => track.album?.artwork ?? []) },
+    // A cover made of its name and its songs' covers (`madeCover`).
+    made: true, artworks: section.tracks.flatMap(track => track.album?.artwork ?? []),
   };
   return <TrackListPage item={item} title={onIos ? headingTitle(section.title) : section.title} info="From Home" tracks={section.tracks}
     context={{ type: 'other', id: section.id, title: section.title }} loadMore={noop} loadingMore={false}

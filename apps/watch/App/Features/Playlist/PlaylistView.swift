@@ -23,7 +23,11 @@ struct PlaylistView: View {
             canPlay: hasPlayable, download: (.playlist, summary.id),
             play: { app.play(tracks, context: context) }, menu: .playlist(summary)
           ) {
-            MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0)
+            if summary.artworks.isEmpty {
+              MadeCover(name: summary.name, artworks: [], points: 140, cornerRadius: 0)
+            } else {
+              MosaicCover(artworks: summary.artworks, points: 140, cornerRadius: 0)
+            }
           }
         } content: {
           SongsPage(

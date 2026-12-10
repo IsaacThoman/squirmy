@@ -1,27 +1,14 @@
-import { backdropBand, backdropPixels, gradientPixels, type BackdropAppearance } from '@squirmy/client-core';
-import { rgbaToDataURL, rgbaToThumbHash, thumbHashToRGBA } from 'thumbhash';
+import {
+  backdropBand, backdropPixels, coverTone, decodeThumbhash, gradientPixels, isWarmHue, linearHex, linearToOklab, linearToSrgb as toByte,
+  oklabToLinear, relativeLuminance, srgbToLinear as toLinear, type BackdropAppearance, type CoverTone,
+} from '@squirmy/client-core';
+import { rgbaToDataURL, rgbaToThumbHash } from 'thumbhash';
 
 /**
  * The backdrop behind an album page and Now Playing (client-core's `backdropPixel`: the cover's
  * ThumbHash, saturated and held in a band of brightness) as an image for `expo-image`. Nothing is
  * drawn on the GPU per frame: it is one small image, scaled up and left still.
  */
-
-const toLinear = (value: number) => {
-  const c = value / 255;
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-};
-const toByte = (linear: number) => {
-  const c = Math.min(1, Math.max(0, linear));
-  return Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055));
-};
-
-function base64Bytes(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-}
 
 /** A backdrop drawn: the image, and the colours along its top and bottom edges, which the screen's edges fade into. */
 export type Backdrop = { uri: string; top: string; bottom: string };
@@ -89,10 +76,9 @@ export function backdropImage(thumbhash: string, appearance: BackdropAppearance,
   }
   let backdrop: Backdrop | null = null;
   try {
-    const bytes = base64Bytes(thumbhash);
-    // The header alone is five bytes; anything shorter decodes to an empty image.
-    if (bytes.length < 5) throw new RangeError('ThumbHash too short');
-    const { w, h, rgba } = thumbHashToRGBA(bytes);
+    const decoded = decodeThumbhash(thumbhash);
+    if (!decoded) throw new RangeError('ThumbHash does not decode');
+    const { w, h, rgba } = decoded;
     backdropPixels(rgba, appearance, { vibrant });
     if (contrast) holdPixels(rgba, appearance);
     const band = Math.max(1, Math.round(h * 0.12));
@@ -109,32 +95,6 @@ export function backdropImage(thumbhash: string, appearance: BackdropAppearance,
 // iOS pages: one hue from the cover (`pageBackdrop`)
 // ---------------------------------------------------------------------------
 
-/** OKLab (L, a, b) of linear sRGB. */
-function linearToOklab(r: number, g: number, b: number): [number, number, number] {
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [
-    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-  ];
-}
-
-/** Linear sRGB of OKLab (L, a, b), unclamped. */
-function oklabToLinear(L: number, a: number, b: number): [number, number, number] {
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  return [
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
-  ];
-}
-
-const relativeLuminance = ([r, g, b]: readonly number[]) => 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-
 /**
  * How an iOS page is coloured from its cover, per appearance: the lightness the page sits at
  * (OKLab), how far the cover's light and shade may move it, and the most chroma it may carry.
@@ -147,68 +107,10 @@ export const pageTone = {
   light: { lightness: 0.9, swing: 0.025, chroma: 0.06, warmChroma: 0.05 },
 } as const satisfies Record<BackdropAppearance, { lightness: number; swing: number; chroma: number; warmChroma: number }>;
 
-/**
- * Hues (OKLCH degrees) that turn brown or olive when held dark: oranges, ambers, yellows and
- * limes. A dark page prefers another hue of the cover to these and keeps them close to gray.
- */
-const isWarm = (hue: number) => hue >= 42 && hue <= 128;
-const hueBins = 36;
-
-/** One cover's tone for a page: the hue it takes, how much of it, and how light the cover is on average. */
-type CoverTone = { hue: number; chroma: number; lightness: number };
-
-/**
- * The hue a page takes from a cover's pixels (linear sRGB, RGBA order): the hue most of the
- * cover's colour is, weighted by how coloured each pixel is, so a small vivid spot doesn't
- * outweigh a large field. Its chroma is the cover's average, so a mostly gray cover makes a
- * mostly gray page. Never a blend of two hues, which is what made a pink and green cover brown.
- */
-function coverTone(linear: Float32Array, appearance: BackdropAppearance): CoverTone {
-  const count = linear.length / 3;
-  const hues = new Float32Array(count);
-  const chromas = new Float32Array(count);
-  const weights = new Float64Array(hueBins);
-  let chromaSum = 0;
-  let lightnessSum = 0;
-  for (let index = 0; index < count; index++) {
-    const [L, a, b] = linearToOklab(linear[index * 3]!, linear[index * 3 + 1]!, linear[index * 3 + 2]!);
-    const chroma = Math.hypot(a, b);
-    const hue = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360;
-    hues[index] = hue;
-    chromas[index] = chroma;
-    chromaSum += chroma;
-    lightnessSum += L;
-    if (chroma >= 0.02) weights[Math.floor(hue / (360 / hueBins)) % hueBins] += chroma;
-  }
-  let best = -1;
-  let bestWeight = 0;
-  for (let bin = 0; bin < hueBins; bin++) {
-    // A bin with its neighbours, so a hue split across two bins still counts whole.
-    let weight = weights[(bin + hueBins - 1) % hueBins]! * 0.5 + weights[bin]! + weights[(bin + 1) % hueBins]! * 0.5;
-    if (appearance === 'dark' && isWarm((bin + 0.5) * (360 / hueBins))) weight *= 0.5;
-    if (weight > bestWeight) {
-      best = bin;
-      bestWeight = weight;
-    }
-  }
-  if (best < 0) return { hue: 0, chroma: 0, lightness: lightnessSum / count };
-  // The cover's own hue within the winning bins (their pixels' mean, weighted by chroma), not the bin's middle.
-  const centre = (best + 0.5) * (360 / hueBins);
-  let x = 0;
-  let y = 0;
-  for (let index = 0; index < count; index++) {
-    const off = Math.abs(((hues[index]! - centre + 540) % 360) - 180);
-    if (chromas[index]! < 0.02 || off > 360 / hueBins * 1.5) continue;
-    x += chromas[index]! * Math.cos(hues[index]! * Math.PI / 180);
-    y += chromas[index]! * Math.sin(hues[index]! * Math.PI / 180);
-  }
-  return { hue: (Math.atan2(y, x) * 180 / Math.PI + 360) % 360, chroma: chromaSum / count, lightness: lightnessSum / count };
-}
-
 /** The page's colour at lightness `L` (linear sRGB), in gamut and inside the band its text needs. */
 function pagePixel(L: number, tone: CoverTone, appearance: BackdropAppearance): [number, number, number] {
   const limits = pageTone[appearance];
-  const most = isWarm(tone.hue) ? limits.warmChroma : limits.chroma;
+  const most = isWarmHue(tone.hue) ? limits.warmChroma : limits.chroma;
   const radians = tone.hue * Math.PI / 180;
   const inGamut = (rgb: readonly number[]) => rgb.every(channel => channel >= -0.0005 && channel <= 1.0005);
   let chroma = Math.min(most, tone.chroma * (appearance === 'dark' ? 1.3 : 1));
@@ -236,8 +138,6 @@ function pageLightness(L: number, tone: CoverTone, appearance: BackdropAppearanc
   return lightness + Math.max(-swing, Math.min(swing, (L - tone.lightness) * 0.25));
 }
 
-const hexOf = (linear: readonly number[]) => `#${linear.map(channel => toByte(channel).toString(16).padStart(2, '0')).join('')}`;
-
 const pages = new Map<string, Backdrop & { color: string }>();
 
 /**
@@ -257,13 +157,7 @@ export function pageBackdrop(artwork: { color?: string | null; thumbhash?: strin
     pages.set(key, cached);
     return cached;
   }
-  let decoded: { w: number; h: number; rgba: Uint8Array } | null = null;
-  try {
-    const bytes = artwork.thumbhash ? base64Bytes(artwork.thumbhash) : null;
-    if (bytes && bytes.length >= 5) decoded = thumbHashToRGBA(bytes);
-  } catch {
-    decoded = null;
-  }
+  const decoded = artwork.thumbhash ? decodeThumbhash(artwork.thumbhash) : null;
   // The cover's colour alone when there is no picture of it.
   const source = decoded ?? { w: 1, h: 1, rgba: new Uint8Array([...[1, 3, 5].map(at => parseInt(color.slice(at, at + 2), 16)), 255]) };
   const pixels = source.w * source.h;
@@ -273,7 +167,7 @@ export function pageBackdrop(artwork: { color?: string | null; thumbhash?: strin
   }
   const tone = coverTone(linear, appearance);
   const flatLinear = pagePixel(pageTone[appearance].lightness, tone, appearance);
-  let flat = hexOf(flatLinear);
+  let flat = linearHex(flatLinear);
   if (contrast) flat = contrastBackdropColor(flat, appearance);
   let made: Backdrop & { color: string };
   if (decoded) {
@@ -305,69 +199,4 @@ export function gradientThumbhash(colors: readonly string[]): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary);
-}
-
-// ---------------------------------------------------------------------------
-// iOS covers made from art (`artTone`)
-// ---------------------------------------------------------------------------
-
-/**
- * A made cover's field (a mix's, Top Songs') and a genre card's name band: the lightness and
- * the most chroma of the one colour they take from the art. Deep enough that white text on it
- * keeps 4.5:1, coloured enough to read as the art's, the same in light and dark appearance:
- * a cover is a picture, not a page.
- */
-export const artToneLimits = { lightness: 0.42, chroma: 0.11, warmChroma: 0.085 } as const;
-
-/** A made cover's field with no art to take a colour from: a deep neutral. */
-export const blankTone = '#2E2C33';
-
-/** The most relative luminance white text keeps 4.5:1 on. */
-const whiteTextLuminance = 1.05 / 4.5 - 0.05;
-
-const tones = new Map<string, string>();
-
-/**
- * The one colour (`#RRGGBB`) a made cover or a genre card's name band takes from `artwork`:
- * the hue most of the cover's colour is (as a page's, `pageBackdrop`), at `artToneLimits`.
- * `blankTone` without art. Same in light and dark appearance.
- */
-export function artTone(artwork: { color?: string | null; thumbhash?: string | null } | null | undefined): string {
-  if (!artwork) return blankTone;
-  const color = /^#?[0-9a-f]{6}/i.test(artwork.color ?? '') ? artwork.color!.replace(/^#?/, '#').slice(0, 7) : null;
-  if (!color && !artwork.thumbhash) return blankTone;
-  const key = artwork.thumbhash ?? color!;
-  const cached = tones.get(key);
-  if (cached) return cached;
-  let decoded: { w: number; h: number; rgba: Uint8Array } | null = null;
-  try {
-    const bytes = artwork.thumbhash ? base64Bytes(artwork.thumbhash) : null;
-    if (bytes && bytes.length >= 5) decoded = thumbHashToRGBA(bytes);
-  } catch {
-    decoded = null;
-  }
-  const source = decoded ?? (color ? { w: 1, h: 1, rgba: new Uint8Array([...[1, 3, 5].map(at => parseInt(color.slice(at, at + 2), 16)), 255]) } : null);
-  if (!source) return blankTone;
-  const pixels = source.w * source.h;
-  const linear = new Float32Array(pixels * 3);
-  for (let index = 0; index < pixels; index++) {
-    for (let channel = 0; channel < 3; channel++) linear[index * 3 + channel] = toLinear(source.rgba[index * 4 + channel]!);
-  }
-  // Light's weighting: a cover's warm hue is its colour here, held deep but not near black.
-  const tone = coverTone(linear, 'light');
-  const radians = tone.hue * Math.PI / 180;
-  const inGamut = (rgb: readonly number[]) => rgb.every(channel => channel >= -0.0005 && channel <= 1.0005);
-  let chroma = Math.min(isWarm(tone.hue) ? artToneLimits.warmChroma : artToneLimits.chroma, tone.chroma * 1.4);
-  let rgb = oklabToLinear(artToneLimits.lightness, chroma * Math.cos(radians), chroma * Math.sin(radians));
-  for (let step = 0; step < 12 && !inGamut(rgb); step++) {
-    chroma *= 0.8;
-    rgb = oklabToLinear(artToneLimits.lightness, chroma * Math.cos(radians), chroma * Math.sin(radians));
-  }
-  let clamped = rgb.map(channel => Math.min(1, Math.max(0, channel)));
-  const luminance = relativeLuminance(clamped);
-  if (luminance > whiteTextLuminance) clamped = clamped.map(channel => channel * whiteTextLuminance / luminance);
-  const made = hexOf(clamped);
-  tones.set(key, made);
-  if (tones.size > 256) tones.delete(tones.keys().next().value!);
-  return made;
 }

@@ -25,8 +25,6 @@ import { createThemedStyles, radii, useColors } from '../theme';
 
 export { gutter, largeTextScale };
 
-/** Made covers (`madeCover`) are the iPhone's and iPad's; Android and the TV keep their covers. */
-const madeCovers = Platform.OS === 'ios' && !Platform.isTV;
 /**
  * How far a list of songs sits from the screen's edges. Less than the page's gutter, as in
  * Apple Music: a row pads its own number or cover in (`numberedRowLead`, `songRowLead`), so they line up
@@ -95,12 +93,12 @@ export function CollectionCover({ item, size, radius = radii.tile, background, n
   item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'> & Partial<Pick<Collection, 'kind' | 'title' | 'made' | 'custom'>>; size: number; radius?: number;
   /** Android: what shows until a cover decodes, when the cover has no colour of its own (its own colour otherwise). */
   background?: string;
-  /** iOS: the name a made cover shows, where it differs from the item's title (a page's shown title). */
+  /** The name a made cover shows, where it differs from the item's title (a page's shown title). */
   name?: string;
 }) {
   const styles = useStyles();
-  // iPhone and iPad: a mix, Top Songs or a list with no covers wears its name on its art's colour.
-  const made = madeCovers ? madeCover({ ...item, kind: item.kind ?? 'playlist', title: item.title ?? '' }, name) : null;
+  // A mix, Top Songs or a list with no covers wears its name on its art's colour.
+  const made = madeCover({ ...item, kind: item.kind ?? 'playlist', title: item.title ?? '' }, name);
   if (made) return <MadeCover made={made} size={size} radius={radius} />;
   const covers = mosaicCovers(item.artworks ?? []);
   const tint = (artwork: Artwork | null | undefined) => background ? { backgroundColor: artwork?.color ?? background } : undefined;

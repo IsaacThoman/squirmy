@@ -1,3 +1,4 @@
+import { headingTitle, mixCoverName } from '@squirmy/client-core';
 import type { Artwork, HomeSection, MixSeed, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import { useCallback, useMemo, type ReactElement, type ReactNode } from 'react';
 import { useLibraryActions, useLiked, useLikeFailure } from '../../data/library';
@@ -71,7 +72,8 @@ function MixSongs({ mix }: { mix: ReturnType<typeof useMix> }) {
     more={more}
     extraButtons={loaded.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
       onPress={() => setLiked('mix', loaded.id, !liked, loaded.name)} />}
-    art={<CollectionArt artworks={loaded.artworks} size={artSize} />} backdrop={collectionBackdrop({ artworks: loaded.artworks, special: 'mix' })} />;
+    art={<CollectionArt artworks={loaded.artworks} name={mixCoverName(loaded.name, loaded.custom)} made size={artSize} />}
+    backdrop={collectionBackdrop({ artworks: loaded.artworks, special: 'mix' })} />;
 }
 
 
@@ -86,8 +88,11 @@ function TopSongs({ artistId }: { artistId: string }) {
     return <QueryPageState query={artist} what="these songs" />;
   }
   const data = artist.data;
+  // A cover made of the list's name and its songs' covers, as the phone's: the artist's round
+  // portrait in a list's cover slot reads as a missing picture.
+  const artworks = data.topTracks.flatMap(track => track.album?.artwork ?? []);
   return <SongList title="Top Songs" credit={data.name} tracks={data.topTracks} context={context} empty={emptyTopSongs} rowMenu={rowMenu}
-    art={<CollectionArt artworks={[data.image]} circle size={artSize} />} backdrop={data.image ?? null} />;
+    art={<CollectionArt artworks={artworks} name="Top Songs" made size={artSize} />} backdrop={collectionBackdrop({ artworks, special: 'playlist' })} />;
 }
 
 function HomeSongs({ sectionId }: { sectionId: string }) {
@@ -110,11 +115,12 @@ function HomeSongs({ sectionId }: { sectionId: string }) {
     return <SongList title={mix.name} credit={mix.description} tracks={section.tracks} context={context} empty={emptyHomeSongs}
       extraButtons={mix.custom ? undefined : <SystemButton icon={heart.icon} tint={heart.failed ? colors.danger : undefined} accessibilityLabel={heart.label}
         onPress={() => setLiked('mix', mix.id, !liked, mix.name)} />}
-      art={<CollectionArt artworks={mix.artworks} size={artSize} />} backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
+      art={<CollectionArt artworks={mix.artworks} name={mixCoverName(mix.name, mix.custom)} made size={artSize} />}
+      backdrop={collectionBackdrop({ artworks: mix.artworks, special: 'mix' })} />;
   }
   const artworks = section.tracks.slice(0, 8).map(track => track.album?.artwork);
   return <SongList title={section.title} credit="From Home" tracks={section.tracks} context={context} empty={emptyHomeSongs}
-    art={<CollectionArt artworks={artworks} size={artSize} />}
+    art={<CollectionArt artworks={artworks} name={headingTitle(section.title)} made size={artSize} />}
     backdrop={collectionBackdrop({ artworks: artworks.flatMap(artwork => artwork ? [artwork] : []), special: 'playlist' })} />;
 }
 

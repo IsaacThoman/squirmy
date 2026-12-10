@@ -1,10 +1,10 @@
+import { likedCoverTone, madeCoverLayout, mixTitle } from '@squirmy/client-core';
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { BrowseContent, CoverArt, ListCover, ListItem, ListMark, ListSection, TileSpec } from '../../modules/lists';
-import { likedCoverTone, specialCovers, type Collection } from '../library/collections';
+import { specialCovers, type Collection } from '../library/collections';
 import { collectionLabel } from '../library/collectionLabel';
-import { madeCover, madeCoverLayout } from '../library/madeArt';
-import { mixTitle } from '../library/mixTitle';
+import { madeCover } from '../library/madeArt';
 import { mosaicCovers } from '../library/mosaic';
 
 /** A cover's source for a view of `size` points (`useArtworkSources`). */

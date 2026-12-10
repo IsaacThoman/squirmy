@@ -591,7 +591,7 @@ export const AddToPlaylistSheet = inOpenerScheme(function AddToPlaylistSheet({ t
         </View> }} />}
       ListEmptyComponent={query ? <Note>No playlists match.</Note> : undefined}
       renderItem={({ item: playlist }) => <ListItem headline={playlist.name} headlineLines={2} supporting={plural(playlist.trackCount, 'song')}
-        leading={{ node: <CollectionCover item={{ artworks: playlist.artworks }} size={list.image} radius={shape.small} /> }}
+        leading={{ node: <CollectionCover item={{ artworks: playlist.artworks, special: 'playlist', title: playlist.name }} size={list.image} radius={shape.small} /> }}
         trailing={adding === playlist.id ? <CircularProgress progress={null} /> : undefined}
         accessibilityHint={adding === playlist.id ? 'Adding' : undefined} onPress={() => add(playlist)} />} />
   </Sheet>;

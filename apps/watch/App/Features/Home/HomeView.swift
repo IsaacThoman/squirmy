@@ -173,12 +173,13 @@ extension HomeItem {
     }
   }
 
-  /// Art other than one cover: mosaics and Liked Songs' heart.
+  /// Art other than one cover: mosaics, made covers (a mix's, an empty playlist's) and Liked Songs' heart.
   @MainActor var tile: AnyView? {
     let points: CGFloat = ScreenSize.isCompact ? 40 : 46
     return switch self {
     case .playlist(let playlist) where playlist.artworks.count >= 4: AnyView(MosaicCover(artworks: playlist.artworks, points: points, cornerRadius: 7))
-    case .mix(let mix): AnyView(MosaicCover(artworks: mix.artworks, points: points, cornerRadius: 7, symbol: "sparkles"))
+    case .playlist(let playlist) where playlist.artworks.isEmpty: AnyView(MadeCover(name: playlist.name, artworks: [], points: points, cornerRadius: 7))
+    case .mix(let mix): AnyView(MadeCover(name: mix.coverName, artworks: mix.artworks, points: points, cornerRadius: 7))
     case .liked: AnyView(LikedSongsTile(cornerRadius: 7))
     default: nil
     }

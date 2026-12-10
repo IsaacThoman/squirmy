@@ -635,7 +635,7 @@ struct SearchResultRow: View {
       } label: {
         CollectionRow(
           title: playlist.name, subtitle: labelled ? "Playlist · \(playlist.detail(app))" : playlist.detail(app),
-          download: app.downloadState(.playlist, playlist.id), art: .mosaic(playlist.artworks), compact: compact
+          download: app.downloadState(.playlist, playlist.id), art: .playlist(playlist.name, playlist.artworks), compact: compact
         )
       }
       .actionMenu(.playlist(playlist))
