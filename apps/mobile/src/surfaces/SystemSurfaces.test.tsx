@@ -33,11 +33,38 @@ vi.mock('../data/realtime', () => {
   const realtime = { offline: false, holdOpen: () => () => undefined };
   return { useRealtime: () => realtime };
 });
-vi.mock('../downloads/DownloadsProvider', () => ({ useAvailability: () => ({}), useDownloadManager: () => null, useViewer: () => null }));
-vi.mock('../playback', () => {
-  const playback = { session: { current: null, context: null }, output: { name: null } };
-  return { usePlaybackState: () => playback, useSessionRuntime: () => null };
-});
+vi.mock('../downloads/DownloadsProvider', () => ({ useAvailabilityNow: () => ({ canPlay: () => true }), useDownloadManager: () => null, useViewer: () => null }));
+const fakePlayback = vi.hoisted(() => ({
+  listeners: new Set<() => void>(),
+  snapshot: {
+    session: { current: null, playing: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null, volumes: {} as Record<string, number> },
+    queue: { manual: [] as unknown[], queue: [] as unknown[], autoplayQueue: [] as unknown[], history: [] as unknown[], playedInCycle: [] as unknown[] },
+    devices: [] as { id: string; name: string }[],
+    isActiveDevice: true,
+  },
+  renders: 0,
+}));
+vi.mock('../playback', () => ({
+  useCurrentTrack: () => undefined,
+  usePlaybackActions: () => ({}),
+  useSessionRuntime: () => null,
+  useSessionSelection: <T,>(select: (snapshot: typeof fakePlayback.snapshot) => T, equal: (a: T, b: T) => boolean) => {
+    const React = require('react') as typeof import('react');
+    const last = React.useRef<{ value: T } | null>(null);
+    return React.useSyncExternalStore(
+      (listener: () => void) => {
+        fakePlayback.listeners.add(listener);
+        return () => fakePlayback.listeners.delete(listener);
+      },
+      () => {
+        const next = select(fakePlayback.snapshot);
+        if (last.current && equal(last.current.value, next)) return last.current.value;
+        last.current = { value: next };
+        return next;
+      },
+    );
+  },
+}));
 vi.mock('../player/transition', () => ({ usePlayerTransition: () => ({}) }));
 vi.mock('../streamingCache/context', () => ({ useStreamingCache: () => null }));
 
@@ -98,5 +125,33 @@ it.each([true, false])('only refreshes hidden Home for the widget when widgets a
     changes.dispose();
     stop();
     release();
+  }
+});
+
+it('ignores unrelated session updates such as queue edits and volume changes', async () => {
+  fake.native.hasWidgets = true;
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.setSnapshot).toHaveBeenCalledTimes(1);
+    fake.native.setSnapshot.mockClear();
+
+    // Queue edits, volume updates and device heartbeats must not rewrite widgets or trigger updates.
+    await act(async () => {
+      fakePlayback.snapshot = {
+        ...fakePlayback.snapshot,
+        session: { ...fakePlayback.snapshot.session, volumes: { d1: 0.4 } },
+        queue: { ...fakePlayback.snapshot.queue, manual: [{ id: 'e1' }] },
+        devices: [{ id: 'd2', name: 'Other Mac' }],
+      };
+      for (const listener of fakePlayback.listeners) listener();
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(fake.native.setSnapshot).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
   }
 });

@@ -5,7 +5,7 @@ import { useArtworkSources } from '../data/artwork';
 import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, plainTile, rowsSection, titleSection } from '../native/browseList';
+import { BrowseItemCache, joinSections, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
@@ -51,13 +51,25 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
     { onEndReached: items.length ? undefined : onEndReached });
 
   const groups: readonly LibraryGroup[] = useMemo(() => anyGroups ?? [{ id: 'all', items }], [anyGroups, items]);
+  const itemCache = useRef<BrowseItemCache | null>(null);
+  itemCache.current ??= new BrowseItemCache();
   // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
-  const collections = useMemo(() => groups.map(group => {
-    const section = mode === 'grid'
-      ? gridSection(`grid:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId }))), { columns, size: tileSize, inset: gutter })
-      : rowsSection(`rows:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId }))), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
-    return { group, section };
-  }), [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
+  const collections = useMemo(() => {
+    const cache = itemCache.current!;
+    cache.begin();
+    const built = groups.map(group => {
+      const section = mode === 'grid'
+        ? cache.gridSection(`grid:${group.id}`, group.items.map(item =>
+          cache.tile(`grid:${group.id}`, item, { size: tileSize, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true })),
+          { columns, size: tileSize, inset: gutter })
+        : cache.rowsSection(`rows:${group.id}`, group.items.map(item =>
+          cache.tile(`rows:${group.id}`, item, { size: rowCover, radius: radii.rowCover, source, mark: markOf(item), viewerId, menu: true, plain: true })),
+          { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+      return { group, section };
+    });
+    cache.finish();
+    return built;
+  }, [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -89,12 +101,13 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
     return collection && { collection };
   }, [byKey]);
   const browse = useBrowseEvents(listId, { find, onOpen, actionsFor: target => target.collection ? actionsFor(target.collection) : [] });
+  const { onAction: onSongAction, onMenuRequest: onSongMenuRequest, onVisibleRange: onSongVisibleRange } = rows;
   const onAction = useCallback<NativeListProps['onAction']>(event => {
-    if (!rows.onAction(event.nativeEvent)) browse.onAction(event);
-  }, [browse, rows]);
+    if (!onSongAction(event.nativeEvent)) browse.onAction(event);
+  }, [browse, onSongAction]);
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
-    if (!rows.onMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
-  }, [browse, rows]);
+    if (!onSongMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
+  }, [browse, onSongMenuRequest]);
   // The last group pages: the others (pins, the day's mixes) are whole.
   const collectionSection = collections.at(-1)?.section.sections[0] ?? { id: '', items: [] as string[] };
   // The collections' next page loads as their end comes near (a chunk of rows past the view).
@@ -109,9 +122,9 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   const lastRanges = useRef({ ranges: {} as VisibleRanges, endKey: '' });
   const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => {
     lastRanges.current = { ranges, endKey };
-    rows.onVisibleRange(ranges);
+    onSongVisibleRange(ranges);
     loadNearEnd(ranges);
-  }, [endKey, loadNearEnd, rows]);
+  }, [endKey, loadNearEnd, onSongVisibleRange]);
   useEffect(() => {
     if (lastRanges.current.endKey === endKey) loadNearEnd(lastRanges.current.ranges);
   }, [endKey, loadNearEnd]);

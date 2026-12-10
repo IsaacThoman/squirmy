@@ -146,3 +146,17 @@ describe('gradientPixels', () => {
     expect(toHex(rgba.slice(-4, -1))).toBe('#30274a')
   })
 })
+
+describe('backdropPixels equivalence', () => {
+  it('matches backdropPixel byte-for-byte across appearances and vibrant mode', () => {
+    const source = gradientPixels(['#FF2244', '#22DD88', '#3366FF', '#F5E6AA', '#101218'], 16)
+    for (const [appearance, options] of [['dark', {}], ['dark', { vibrant: true }], ['light', {}]] as const) {
+      const bulk = new Uint8Array(source)
+      backdropPixels(bulk, appearance, options)
+      for (let at = 0; at < source.length; at += 4) {
+        const [r, g, b] = backdropPixel(source[at]!, source[at + 1]!, source[at + 2]!, appearance, options)
+        expect([bulk[at], bulk[at + 1], bulk[at + 2], bulk[at + 3]]).toEqual([r, g, b, 255])
+      }
+    }
+  })
+})

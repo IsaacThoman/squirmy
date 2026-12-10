@@ -888,12 +888,11 @@ export function useSessionQueue(): SessionClientSnapshot['queue'] {
 
 /** The session's play order settings and what it plays from, as the queue shows them. */
 export function usePlaybackModes() {
-  return {
-    shuffle: useSessionValue(({ session }) => session.shuffle),
-    repeat: useSessionValue(({ session }) => session.repeat),
-    autoplay: useSessionValue(({ session }) => session.autoplay),
-    context: useSessionValue(({ session }) => session.context),
-  };
+  const shuffle = useSessionValue(({ session }) => session.shuffle);
+  const repeat = useSessionValue(({ session }) => session.repeat);
+  const autoplay = useSessionValue(({ session }) => session.autoplay);
+  const context = useSessionValue(({ session }) => session.context);
+  return useMemo(() => ({ shuffle, repeat, autoplay, context }), [autoplay, context, repeat, shuffle]);
 }
 
 /** What the device playing says it plays (`SessionClientSnapshot.signal`). */
@@ -931,6 +930,7 @@ export function useSessionSelection<T>(select: (snapshot: SessionClientSnapshot)
 export function useSessionRuntime() {
   const runtime = useContext(RuntimeContext);
   return useMemo(() => runtime && {
+    thisDeviceId: runtime.device.id,
     snapshot: () => runtime.client.getSnapshot(),
     positionMs: () => runtime.seeks.position(),
     settled: (wait: 'command' | 'playback', timeoutMs: number) => settled(runtime, wait, timeoutMs),

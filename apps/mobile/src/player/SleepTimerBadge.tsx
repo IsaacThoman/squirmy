@@ -3,6 +3,7 @@ import { secondaryFontScale } from '../fontScale';
 import { useSleepTimer } from '../playback';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
+import { usePlayerShown } from './visibility';
 
 /**
  * Now Playing's sign of a sleep timer while one is set, beside the grabber as the offline
@@ -11,7 +12,7 @@ import { Icon } from '../ui';
 export function SleepTimerBadge({ style }: { style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const styles = useStyles();
-  const { label, spoken } = useSleepTimer();
+  const { label, spoken } = useSleepTimer(usePlayerShown());
   if (!label) return null;
   return <View style={[styles.badge, style]} accessibilityRole="text" accessibilityLabel={spoken ?? undefined}>
     <Icon name="moon.zzz.fill" size={13} color={colors.muted} />

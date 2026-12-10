@@ -5,32 +5,57 @@ import { audioRoute, type AudioRoute } from './audioRoute';
 
 let route: AudioRoute | null = null;
 let read = false;
+const listeners = new Set<() => void>();
+const symbolCache = new Map<string, boolean>();
+let stopNative: (() => void) | null = null;
 
-function load(): AudioRoute | null {
-  const native = NowPlaying;
-  const next = native ? audioRoute(native.currentOutputs(), name => native.hasSymbol(name), Platform.isTV) : null;
-  // Keep the same object while nothing changed, so the screens that show it do not redraw.
-  if (next?.icon !== route?.icon || next?.name !== route?.name) route = next;
-  read = true;
-  return route;
+function hasSymbol(name: string): boolean {
+  const known = symbolCache.get(name);
+  if (known !== undefined) return known;
+  const available = NowPlaying ? NowPlaying.hasSymbol(name) : false;
+  symbolCache.set(name, available);
+  return available;
 }
 
-function subscribe(changed: () => void): () => void {
-  const refresh = () => {
-    load();
-    changed();
-  };
+function load(): boolean {
+  const native = NowPlaying;
+  const next = native ? audioRoute(native.currentOutputs(), hasSymbol, Platform.isTV) : null;
+  read = true;
+  // Keep the same object while nothing changed, so the screens that show it do not redraw.
+  if (next?.icon === route?.icon && next?.name === route?.name) return false;
+  route = next;
+  return true;
+}
+
+function refresh() {
+  if (!load()) return;
+  for (const listener of listeners) listener();
+}
+
+function startListening() {
+  if (stopNative) return;
   // AirPods put in an ear or a car connected while the app was away: read the route again on return.
   const routes = NowPlaying?.addListener('onRouteChange', refresh);
   const app = AppState.addEventListener('change', state => state === 'active' && refresh());
-  return () => {
+  stopNative = () => {
     routes?.remove();
     app.remove();
+    stopNative = null;
+  };
+}
+
+function subscribe(changed: () => void): () => void {
+  if (listeners.size === 0) startListening();
+  listeners.add(changed);
+  return () => {
+    listeners.delete(changed);
+    if (listeners.size === 0) stopNative?.();
   };
 }
 
 function snapshot(): AudioRoute | null {
-  return read ? route : load();
+  if (!read) load();
+  return route;
 }
 
 /** Where this phone's (or Apple TV's) own sound goes when it is not its speaker or television; null otherwise. */

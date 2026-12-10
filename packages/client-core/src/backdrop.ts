@@ -53,32 +53,81 @@ const toByte = (linear: number) => {
  */
 export function backdropPixel(r: number, g: number, b: number, appearance: BackdropAppearance, options: BackdropOptions = {}): [number, number, number] {
   const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-  const saturated = [r, g, b].map(c => Math.min(255, Math.max(0, luma + backdropSaturation * (c - luma))))
-  const linear = saturated.map(toLinear) as [number, number, number]
-  const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-  if (appearance === 'dark' && options.vibrant) {
-    if (luminance <= vibrantBackdropBand) return saturated.map(Math.round) as [number, number, number]
-    const scale = vibrantBackdropBand / luminance
-    return linear.map(c => toByte(c * scale)) as [number, number, number]
-  }
-  const band = backdropBand[appearance]
+  let sr = luma + backdropSaturation * (r - luma)
+  if (sr < 0) sr = 0; else if (sr > 255) sr = 255
+  let sg = luma + backdropSaturation * (g - luma)
+  if (sg < 0) sg = 0; else if (sg > 255) sg = 255
+  let sb = luma + backdropSaturation * (b - luma)
+  if (sb < 0) sb = 0; else if (sb > 255) sb = 255
+  const lr = toLinear(sr)
+  const lg = toLinear(sg)
+  const lb = toLinear(sb)
+  const luminance = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
   if (appearance === 'dark') {
+    if (options.vibrant) {
+      if (luminance <= vibrantBackdropBand) return [Math.round(sr), Math.round(sg), Math.round(sb)]
+      const scale = vibrantBackdropBand / luminance
+      return [toByte(lr * scale), toByte(lg * scale), toByte(lb * scale)]
+    }
+    const band = backdropBand.dark
     const scale = luminance * backdropDim <= band ? backdropDim : band / luminance
-    return linear.map(c => toByte(c * scale)) as [number, number, number]
+    return [toByte(lr * scale), toByte(lg * scale), toByte(lb * scale)]
   }
-  if (luminance >= band) return saturated.map(Math.round) as [number, number, number]
+  const band = backdropBand.light
+  if (luminance >= band) return [Math.round(sr), Math.round(sg), Math.round(sb)]
   // Toward white: scaling the distance from white keeps the hue, and luminance is linear in it.
   const keep = (1 - band) / (1 - luminance)
-  return linear.map(c => toByte(1 - (1 - c) * keep)) as [number, number, number]
+  return [toByte(1 - (1 - lr) * keep), toByte(1 - (1 - lg) * keep), toByte(1 - (1 - lb) * keep)]
 }
 
 /** Makes RGBA pixels (a decoded ThumbHash, a cover drawn small) a backdrop, in place. */
 export function backdropPixels(rgba: Uint8Array | Uint8ClampedArray, appearance: BackdropAppearance, options: BackdropOptions = {}): void {
+  const isDark = appearance === 'dark'
+  const vibrant = isDark && Boolean(options.vibrant)
+  const band = isDark ? backdropBand.dark : backdropBand.light
   for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = backdropPixel(rgba[at]!, rgba[at + 1]!, rgba[at + 2]!, appearance, options)
-    rgba[at] = r
-    rgba[at + 1] = g
-    rgba[at + 2] = b
+    const r = rgba[at]!
+    const g = rgba[at + 1]!
+    const b = rgba[at + 2]!
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    let sr = luma + backdropSaturation * (r - luma)
+    if (sr < 0) sr = 0; else if (sr > 255) sr = 255
+    let sg = luma + backdropSaturation * (g - luma)
+    if (sg < 0) sg = 0; else if (sg > 255) sg = 255
+    let sb = luma + backdropSaturation * (b - luma)
+    if (sb < 0) sb = 0; else if (sb > 255) sb = 255
+    const lr = toLinear(sr)
+    const lg = toLinear(sg)
+    const lb = toLinear(sb)
+    const luminance = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+    if (isDark) {
+      if (vibrant) {
+        if (luminance <= vibrantBackdropBand) {
+          rgba[at] = Math.round(sr)
+          rgba[at + 1] = Math.round(sg)
+          rgba[at + 2] = Math.round(sb)
+        } else {
+          const scale = vibrantBackdropBand / luminance
+          rgba[at] = toByte(lr * scale)
+          rgba[at + 1] = toByte(lg * scale)
+          rgba[at + 2] = toByte(lb * scale)
+        }
+      } else {
+        const scale = luminance * backdropDim <= band ? backdropDim : band / luminance
+        rgba[at] = toByte(lr * scale)
+        rgba[at + 1] = toByte(lg * scale)
+        rgba[at + 2] = toByte(lb * scale)
+      }
+    } else if (luminance >= band) {
+      rgba[at] = Math.round(sr)
+      rgba[at + 1] = Math.round(sg)
+      rgba[at + 2] = Math.round(sb)
+    } else {
+      const keep = (1 - band) / (1 - luminance)
+      rgba[at] = toByte(1 - (1 - lr) * keep)
+      rgba[at + 1] = toByte(1 - (1 - lg) * keep)
+      rgba[at + 2] = toByte(1 - (1 - lb) * keep)
+    }
     // A cover with transparency still fills the page.
     rgba[at + 3] = 255
   }

@@ -2,7 +2,7 @@ import { rgbaToThumbHash } from 'thumbhash'
 import { describe, expect, it } from 'vitest'
 import { gradientPixels } from './backdrop.js'
 import {
-  artTone, artToneLimits, blankTone, decodeThumbhash, headingTitle, likedCoverTone, linearToOklab, madeCoverLayout, mixCoverName, mixTitle,
+  artTone, artToneLimits, blankTone, coverTone, decodeThumbhash, headingTitle, likedCoverTone, linearToOklab, madeCoverLayout, mixCoverName, mixTitle,
   srgbToLinear,
 } from './cover-art.js'
 
@@ -111,5 +111,34 @@ describe('mixCoverName', () => {
   it('titles a daily mix and keeps a custom mix\'s name', () => {
     expect(mixCoverName('Mix 1 · Indie Folk')).toBe('Indie Folk Mix')
     expect(mixCoverName('Mix 3 · Late', true)).toBe('Mix 3 · Late')
+  })
+})
+
+describe('coverTone and srgbToLinear optimizations', () => {
+  it('matches exact sRGB transfer curve for every integer byte 0–255', () => {
+    for (let i = 0; i <= 255; i++) {
+      const c = i / 255
+      const expected = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+      expect(srgbToLinear(i)).toBe(expected)
+    }
+  })
+
+  it('writes exact OKLab lightness into lightnessOut while computing coverTone', () => {
+    const rgba = gradientPixels(['#E03C54', '#3080F0', '#F0D040'], 16)
+    const count = 16 * 16
+    const lin = new Float32Array(count * 3)
+    for (let i = 0; i < count; i++) {
+      lin[i * 3] = srgbToLinear(rgba[i * 4]!)
+      lin[i * 3 + 1] = srgbToLinear(rgba[i * 4 + 1]!)
+      lin[i * 3 + 2] = srgbToLinear(rgba[i * 4 + 2]!)
+    }
+    const lightnessOut = new Float32Array(count)
+    const toneA = coverTone(lin, 'dark')
+    const toneB = coverTone(lin, 'dark', lightnessOut)
+    expect(toneB).toEqual(toneA)
+    for (let i = 0; i < count; i++) {
+      const [L] = linearToOklab(lin[i * 3]!, lin[i * 3 + 1]!, lin[i * 3 + 2]!)
+      expect(lightnessOut[i]).toBeCloseTo(L, 6)
+    }
   })
 })
