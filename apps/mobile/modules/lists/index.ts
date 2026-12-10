@@ -90,6 +90,8 @@ export type ListSong = {
   continueLabel?: string;
   /** What VoiceOver reads for the row, which plays the song. */
   label: string;
+  /** What VoiceOver reads for the song while the list is edited ("Starlight Drift by Velvet Horizon"): the reorder handle says "Reorder" and this. */
+  editLabel?: string;
   menuLabel?: string;
   /** Swipe actions by id (`ListSnapshot.swipes`), nearest the edge first. */
   leading?: readonly string[];

@@ -7,6 +7,7 @@ import { loadFailureMessage } from '../data/errors';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { BrowseButton } from './BrowseControls';
+import { stateTitle } from './stateTitle';
 
 /*
  * Empty, loading and failed states for iOS and tvOS (re-exported by `shared.tsx`). Android's are
@@ -30,8 +31,8 @@ export function EmptyState(props: {
 type SymbolName = NonNullable<ComponentProps<typeof ContentUnavailableView>['systemImage']>;
 
 /**
- * SwiftUI's `ContentUnavailableView`, sized to what it shows. The first action is the screen's
- * prominent button; another is a plain one under it.
+ * SwiftUI's `ContentUnavailableView`, sized to what it shows, its title in title case
+ * (`stateTitle`). The first action is the screen's prominent button; another is a plain one under it.
  */
 function UnavailableState({ icon, title, description, action, actions = action ? [action] : [] }: {
   icon: string; title: string; description: string; action?: EmptyAction; actions?: readonly EmptyAction[];
@@ -45,7 +46,7 @@ function UnavailableState({ icon, title, description, action, actions = action ?
     </Button>)}
   </VStack>;
   return <Host matchContents={{ vertical: true }} style={unavailable.host}>
-    <ContentUnavailableView title={title} systemImage={icon as SymbolName} description={description} actions={buttons || undefined} />
+    <ContentUnavailableView title={stateTitle(title)} systemImage={icon as SymbolName} description={description} actions={buttons || undefined} />
   </Host>;
 }
 

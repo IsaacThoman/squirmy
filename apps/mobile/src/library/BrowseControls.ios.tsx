@@ -17,7 +17,7 @@ import type {
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { libraryViewTitles, type LibraryViewOption } from './gridLayout';
+import { libraryViewIcons, libraryViewTitles, type LibraryViewOption } from './gridLayout';
 import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { NavGroup } from './NavGroup';
@@ -39,7 +39,6 @@ const typicalText = 54;
 const largeTitleSize = 34;
 /** iOS's names for the views, with their symbols. */
 const viewLabels = libraryViewTitles;
-const viewIcons: Record<LibraryViewOption, string> = { large: 'square.grid.2x2', medium: 'square.grid.3x3', small: 'square.grid.4x3.fill', list: 'list.bullet' };
 
 /**
  * The search field, drawn natively (`SearchFieldView`): it keeps its own text as the person types
@@ -106,7 +105,7 @@ const StillNavGroup = memo(NavGroup);
 /** What a group of bar buttons draws: their symbols, labels and choices, not their handlers. */
 function barButtonsShown(buttons: BarButtonsProps['buttons']): string {
   return JSON.stringify(buttons.map(button => [button.icon, button.label, Boolean(button.onPress),
-    button.choices?.map(group => [group.heading, group.options.map(option => [option.id, option.title, option.subtitle, option.checked])])]));
+    button.choices?.map(group => [group.heading, group.options.map(option => [option.id, option.title, option.subtitle, option.icon, option.checked])])]));
 }
 
 /**
@@ -139,7 +138,7 @@ export function LibrarySort<T extends string>({ options, value, onChange }: Filt
  */
 export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
   const colors = useColors();
-  const entry = (option: LibraryViewOption) => ({ id: option, title: viewLabels[option], icon: viewIcons[option], ...option === value ? { checked: true } : {} });
+  const entry = (option: LibraryViewOption) => ({ id: option, title: viewLabels[option], icon: libraryViewIcons[option], ...option === value ? { checked: true } : {} });
   const entries = useMemo(() => [
     { id: 'grids', title: '', inline: true, children: sizes.map(entry) },
     { id: 'lists', title: '', inline: true, children: [entry('list')] },

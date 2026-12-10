@@ -6,17 +6,23 @@ const tileGap = 12;
 const recentLimit = 8;
 /** About how wide a recently played tile is on a wide window (an iPad's), which fits more of them to a row. */
 const recentTileWidth = 120;
+/** The smallest a tile gets so that one row holds every one of them rather than leave some out. */
+const recentTileMin = 100;
 
 /**
  * Home's first section, what to pick up again (the server's Jump back in), as small tiles at a
  * glance: three to a row on a phone, as Apple Music's pins are, two from the largest standard text
  * size (`wrapGridScale`), where a title takes two lines,
  * more on a wide window; two rows of them, or one where a row holds more than half of them, so
- * no row is left with a tile or two.
+ * no row is left with a tile or two. One row is never wider than the tiles in it: a landscape
+ * iPad's fits all eight, a little larger, rather than leave two columns empty at its end, and a
+ * row one short of them takes the last one too while the tiles stay a fair size.
  */
 export function recentGrid(width: number, fontScale: number): { columns: number; size: number; limit: number } {
   const room = width - gutter * 2;
-  const columns = wrapGridScale(fontScale) >= largeTextScale ? 2 : Math.max(3, Math.floor((room + tileGap) / (recentTileWidth + tileGap)));
-  const rows = columns * 2 <= recentLimit ? 2 : 1;
-  return { columns, size: Math.floor((room - tileGap * (columns - 1)) / columns), limit: Math.min(recentLimit, columns * rows) };
+  const fit = wrapGridScale(fontScale) >= largeTextScale ? 2 : Math.max(3, Math.floor((room + tileGap) / (recentTileWidth + tileGap)));
+  const rows = fit * 2 <= recentLimit ? 2 : 1;
+  const sized = (count: number) => Math.floor((room - tileGap * (count - 1)) / count);
+  const columns = rows === 1 && (fit > recentLimit || sized(recentLimit) >= recentTileMin) ? recentLimit : fit;
+  return { columns, size: sized(columns), limit: Math.min(recentLimit, columns * rows) };
 }

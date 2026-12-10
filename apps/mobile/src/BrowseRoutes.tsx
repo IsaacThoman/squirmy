@@ -15,8 +15,7 @@ import { useChromeFront } from './material/MaterialTheme';
 import { AlbumScreen, ArtistScreen, GenreScreen, PlaylistScreen, ReleasesScreen, SongsScreen } from './library/Pages';
 import { createScreenShown, forgetScreen, ScreenKeyContext, ScreenShownContext, setScreenShown, showScreen } from './screenVisibility';
 import { noScrollEdgeEffects } from './scrollEdgeEffects';
-import { useSidebarInset, usesNativeTabs, useTabChrome } from './tabChrome';
-import { ContentWidth } from './library/contentWidth';
+import { usesNativeTabs, useTabChrome } from './tabChrome';
 import { useColors } from './theme';
 
 /** `visible`: this tab is the selected one. `mounted`: it has been shown, so its first screen draws. */
@@ -66,8 +65,7 @@ export function BrowseStack() {
     },
   }), [colors.background, front, left, mounted, route.name, thawed, visible]);
   const tab = useMemo(() => ({ visible, mounted }), [mounted, visible]);
-  const content = <Stack screenOptions={screenOptions} />;
-  const stack = <TabContext value={tab}>{Platform.OS === 'ios' && Platform.isPad && usesNativeTabs() ? <SidebarClearance>{content}</SidebarClearance> : content}</TabContext>;
+  const stack = <TabContext value={tab}><Stack screenOptions={screenOptions} /></TabContext>;
   return usesNativeTabs() ? <SteadyTabInsets>{stack}</SteadyTabInsets> : stack;
 }
 
@@ -88,18 +86,6 @@ function SteadyTabInsets({ children }: PropsWithChildren) {
     && held.insets.bottom === bottom;
   if (!sameWindow || !steady) setHeld({ width, height, insets: { ...insets, bottom } });
   return <SafeAreaInsetsContext value={held.insets}>{children}</SafeAreaInsetsContext>;
-}
-
-/**
- * A tab's pages start where a docked iPad sidebar ends, and lay out in the width left
- * (`useContentWidth`). The same views with no sidebar, so docking one never remounts the stack.
- */
-function SidebarClearance({ children }: PropsWithChildren) {
-  const sidebar = useSidebarInset();
-  const { width } = useWindowDimensions();
-  return <ContentWidth value={sidebar ? width - sidebar : null}>
-    <View style={[styles.fill, { paddingLeft: sidebar }]}>{children}</View>
-  </ContentWidth>;
 }
 
 /**
@@ -251,5 +237,5 @@ export function PageRoute({ tab, page }: { tab: Tab; page: Page }) {
   </ZoomPageContext></InFront>;
 }
 
-const styles = StyleSheet.create({ page: { flex: 1 }, fill: { flex: 1 } });
+const styles = StyleSheet.create({ page: { flex: 1 } });
 

@@ -55,9 +55,10 @@ export function DownloadsPage({ onClose }: { onClose?: () => void }) {
     {screen.albums.length > 0 && <Items title="Albums" items={screen.albums} onOpen={open} />}
     {screen.playlists.length > 0 && <Items title="Playlists" items={screen.playlists} onOpen={open} />}
     {screen.songs.length > 0 && <Items title="Songs" items={screen.songs} onOpen={open} />}
+    {/* Quality last, over the footer that explains it. */}
     {settings && <Section title="Preferences" footer={<Text modifiers={[value]}>A quality change applies to new downloads.</Text>}>
-      <SheetPickerRow label="Quality" value={settings.downloadQuality} options={downloadQualityOptions} onChange={screen.setQuality} />
       <Toggle label="Wi-Fi Only" isOn={settings.downloadOnWifiOnly} onIsOnChange={screen.setWifiOnly} modifiers={[tint(colors.accent)]} />
+      <SheetPickerRow label="Quality" value={settings.downloadQuality} options={downloadQualityOptions} onChange={screen.setQuality} />
     </Section>}
     {/* The note describes a limit, so it only shows once there is one. */}
     <Section footer={screen.cap ? <Text modifiers={[value]}>{capNote}</Text> : undefined}>

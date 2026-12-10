@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { metadataHeight, rhythm, titleLines, sideBySideArtworkSize, tabletArtworkSize, tabletPaneWidth, tabletSideBySide } from './layout';
+import { metadataHeight, rhythm, titleLines, sideBySideArtworkSize, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth, tabletSideBySide } from './layout';
 
 describe('metadataHeight', () => {
   it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
@@ -81,5 +81,14 @@ describe('tablet Now Playing', () => {
     expect(sideBySideArtworkSize(1376, 970)).toBe(616);
     expect(sideBySideArtworkSize(1133, 680)).toBe(494);
     expect(sideBySideArtworkSize(2000, 2000)).toBe(640);
+  });
+});
+
+describe('tabletPaneTextStep', () => {
+  it('sets the docked queue two sizes up, one in an iPad mini’s upright pane', () => {
+    expect(tabletPaneTextStep(tabletPaneWidth(744, 1133, 1))).toBe(1);
+    expect(tabletPaneTextStep(tabletPaneWidth(1032, 1376, 1))).toBe(2);
+    expect(tabletPaneTextStep(tabletPaneWidth(1133, 744, 1))).toBe(2);
+    expect(tabletPaneTextStep(tabletPaneWidth(1376, 1032, 1))).toBe(2);
   });
 });

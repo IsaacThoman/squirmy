@@ -677,7 +677,7 @@ function ArtistBody({ artist, blocked, settled, link, onOpen, context, onPlay, o
       <ReleaseRail group={group} artistId={artist.id} blocked={blocked} link={link} onVisible={prefetchVisible} />
     </PageSection>)}
     {settled && artist.similar.length > 0 && <PageSection title="Similar Artists">
-      <CollectionRail items={artist.similar.map(similar => artistCollection(similar, link))} size={110} />
+      <CollectionRail items={artist.similar.map(similar => artistCollection(similar, link))} size={110} wideSize={150} />
     </PageSection>}
     {/* Three lines, with More for the rest, and Read more for where the biography comes from. */}
     {settled && artist.bio && <PageSection title="About">
@@ -809,7 +809,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
     : { info: mixInfo(data), meta: mixMeta(data) };
   return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
-    nav={custom ? [] : [{ ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
+    nav={custom ? [] : [{ ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
       {runsSheet.sheet}
@@ -843,7 +843,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
     // The server's names are sentence case ("Most played"); iOS titles them as Home's headings.
     const title = onIos ? headingTitle(mix.name) : mix.name;
     return <TrackListPage item={mixCollection(mix, props.link)} title={title} {...onIos ? { byline: mix.description, info: 'Mix' } : { info: mix.description }} tracks={section.tracks}
-      nav={mix.custom ? [] : [{ ...heartButton(liked, mix.name, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
+      nav={mix.custom ? [] : [{ ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
       context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }

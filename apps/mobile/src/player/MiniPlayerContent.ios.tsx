@@ -60,7 +60,8 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
   const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
   const { fontScale } = useWindowDimensions();
-  const twoLines = !compact && (status !== null || fontScale < twoLineFontScale);
+  // With nothing playing there is no artist: "Not Playing" alone, centred, rather than over an empty line.
+  const twoLines = !compact && (status !== null || (current !== null && fontScale < twoLineFontScale));
   const size = miniCoverSize(compact, native);
   const { motion } = usePlayerTransition();
   // The cover crossfades to a new song's (`Cover`'s transition) as the titles land on it.

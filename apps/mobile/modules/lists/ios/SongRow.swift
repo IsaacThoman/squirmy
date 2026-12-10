@@ -96,8 +96,10 @@ struct SongRowLayout {
     let titleHeight = titleLines > 1 ? Self.wrappedHeight(titleText, font: titleFont, width: titleRoom, lines: titleLines, scale: scale) : Self.line(titleFont, scale)
     let titleWraps = titleHeight > Self.line(titleFont, scale) + 0.5
     // The title's own width places what follows it; without either the label takes the room. A
-    // wrapped title takes the room, and the badge and the mark follow its first line's end.
+    // wrapped title takes the room, and the badge and the mark follow its last line's end, as the
+    // next words of the line would (a collection header's do the same).
     let titleWidth = after == 0 || titleWraps ? titleRoom : min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale))
+    let lastLine = after > 0 && titleWraps ? Self.lastLine(titleText, font: titleFont, width: titleRoom, lines: titleLines, scale: scale) : nil
     let detailText = content?.detail
     let detailLines = large ? 3 : wraps ? 2 : 1
     let detailHeight = detailText.map { detailLines > 1 ? Self.wrappedHeight($0, font: detailFont, width: textWidth, lines: detailLines, scale: scale) : Self.line(detailFont, scale) } ?? 0
@@ -113,9 +115,9 @@ struct SongRowLayout {
     number = CGRect(x: Self.pixel((leadingSize.width - numberWidth) / 2, scale), y: 0, width: numberWidth, height: leadingSize.height)
     let top = Self.pixel(mid - block / 2, scale)
     title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
-    let capMiddle = Self.capMiddle(titleFont, top: top, scale: scale)
-    var x = titleWraps ? textX + min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale)) : textX + titleWidth
-    if titleWraps { x = min(x, textX + titleRoom) }
+    // Centred on the capitals of the line they follow: the first, or a wrapped title's last.
+    let capMiddle = Self.capMiddle(titleFont, top: top, scale: scale) + CGFloat(lastLine?.index ?? 0) * titleFont.lineHeight
+    var x = textX + (lastLine.map { min(titleRoom, $0.end) } ?? titleWidth)
     if let badgeSize {
       badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(capMiddle - badgeSize.height / 2, scale),
                      width: badgeSize.width, height: badgeSize.height)
@@ -242,6 +244,33 @@ struct SongRowLayout {
       options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil)
     let count = max(1, min(lines, Int((bounds.height / font.lineHeight).rounded())))
     return line(font, scale) * CGFloat(count)
+  }
+
+  /**
+   * A wrapped title's last line, as its label breaks it at `width` in at most `lines` lines: which
+   * line it is (from 0) and where its text ends, on the pixel grid. UILabel breaks lines with the
+   * standard strategy (no lone word on the last line where it can help it), so this does too.
+   */
+  static func lastLine(_ text: String, font: UIFont, width: CGFloat, lines: Int, scale: CGFloat) -> (index: Int, end: CGFloat) {
+    guard !text.isEmpty, width > 0 else { return (0, 0) }
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineBreakMode = .byWordWrapping
+    paragraph.lineBreakStrategy = .standard
+    let storage = NSTextStorage(string: text, attributes: [.font: font, .paragraphStyle: paragraph])
+    let manager = NSLayoutManager()
+    let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+    container.lineFragmentPadding = 0
+    container.maximumNumberOfLines = lines
+    container.lineBreakMode = .byTruncatingTail
+    manager.addTextContainer(container)
+    storage.addLayoutManager(manager)
+    var index = -1
+    var end: CGFloat = 0
+    manager.enumerateLineFragments(forGlyphRange: manager.glyphRange(for: container)) { _, used, _, _, _ in
+      index += 1
+      end = used.maxX
+    }
+    return (max(0, index), min(width, ceil(end * scale) / scale))
   }
 
   private static var symbols: [String: CGSize] = [:]
@@ -589,7 +618,7 @@ final class SongRowCell: UICollectionViewListCell {
     separator.backgroundColor = colors.stroke
     separator.isHidden = song?.separator == false
     self.separatorTrailing = separatorTrailing
-    songArea.accessibilityLabel = song?.label
+    updateSongLabel()
     if actions.map(\.name) != swipes.map(\.title) {
       actions = swipes.map { action in
         UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
@@ -760,6 +789,15 @@ final class SongRowCell: UICollectionViewListCell {
 
   private var measuring = false
 
+  /**
+   * The song's label: what a tap does and the song, or while the list is edited only the song. The
+   * reorder handle reads "Reorder" and the row's label, which said "Reorder Play …".
+   */
+  private func updateSongLabel() {
+    let song = content?.song
+    songArea.accessibilityLabel = editing ? song?.editLabel ?? song?.label : song?.label
+  }
+
   private func updateAccessibilityElements() {
     // Keep the song's controls in reading order. UIKit owns the reorder accessory outside contentView.
     contentView.accessibilityElements = editing ? [songArea] : [songArea, continueButton, heartButton, menuButton].compactMap { $0 }.filter { !$0.isHidden }
@@ -787,6 +825,7 @@ final class SongRowCell: UICollectionViewListCell {
     if editing != self.editing {
       self.editing = editing
       updateAccessibilityElements()
+      updateSongLabel()
       directionalLayoutMargins.trailing = editing ? Self.editingRoom : 0
       cachedLayout = nil
       invalidatedHeight = nil

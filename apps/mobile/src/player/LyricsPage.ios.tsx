@@ -1,7 +1,9 @@
 import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import type { LyricWord } from '@squirmy/contracts';
-import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import MaskedViewClass from '@react-native-masked-view/masked-view';
+import { LinearGradient } from 'expo-linear-gradient';
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentType, type PropsWithChildren, type ReactElement } from 'react';
+import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent, type ViewProps } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
   withTiming, type SharedValue,
@@ -297,6 +299,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             onPress: () => setShownAlternates(current => ({ ...current, [field]: !current[field] })),
           })) }]} />
       </View>}
+      {/* The lines fade out under the top edge (the compact header's), as the queue's rows do above
+          the transport, rather than be cut through there. A mask, not a scroll edge effect (those stay off). */}
+      <MaskedView style={styles.page} maskElement={topFade}>
       <Animated.ScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="never"
@@ -348,6 +353,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
           {credits && mountedLines >= lines.length && <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />}
         </Riding>
       </Animated.ScrollView>
+      </MaskedView>
     </View>
   );
 });
@@ -418,9 +424,22 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
   before.live === after.live && before.opacity === after.opacity && before.blur === after.blur && before.watched === after.watched &&
   before.index === after.index && before.onSeek === after.onSeek && before.onLayout === after.onLayout);
 
+/** How far the lines fade in from the page's top edge. */
+const fadeHeight = 24;
+
+/** The package's own types predate this React Native's (they extend `NativeMethods`); its props are these. */
+const MaskedView = MaskedViewClass as unknown as ComponentType<ViewProps & { maskElement: ReactElement }>;
+
 const styles = StyleSheet.create({
   page: { flex: 1 },
+  solid: { flex: 1, backgroundColor: '#000' },
+  fade: { height: fadeHeight },
   // Its right edge on the header's above, the ⋯'s (`artworkInset`); the first line starts below it.
   alternates: { position: 'absolute', top: 0, right: 24, zIndex: 1 },
   content: { paddingLeft: leading, paddingRight: trailing },
 });
+
+const topFade = <View style={styles.page}>
+  <LinearGradient colors={['#00000000', '#000000']} style={styles.fade} />
+  <View style={styles.solid} />
+</View>;
