@@ -48,8 +48,8 @@ describe('personal home', () => {
     const fake = renderHome(personalHome)
     const rail = await screen.findByRole('region', { name: 'Made for you' })
     expect(within(rail).getAllByRole('link').map(link => link.textContent)).toEqual(mixes.map(mix => mix.name))
-    // The cover says which mix it is, apart from the playlists.
-    expect(within(rail).getByText('Mix 1')).toBeInTheDocument()
+    // The cover wears the mix's label as a title, as the phone's does ("Dream Pop, Electronic Mix").
+    expect(within(rail).getByText('Dream Pop, Electronic Mix')).toBeInTheDocument()
     await userEvent.click(within(rail).getByRole('button', { name: `Play ${mixes[0]!.name}` }))
     await waitFor(() => expect(fake.socket.commands.find(command => command.type === 'playTracks')).toMatchObject({
       context: { type: 'mix', id: mixes[0]!.id, title: mixes[0]!.name },

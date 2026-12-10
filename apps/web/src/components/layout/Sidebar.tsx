@@ -370,7 +370,7 @@ const PlaylistItem = memo(function PlaylistItem({ playlist, playing, owned, coll
     <PlaylistRow
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
-      art={<PlaylistCover artworks={playlist.artworks} size={96} className="size-6 rounded-cover-sm" />}
+      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} size={96} className="size-6 rounded-cover-sm" />}
       playing={playing}
       entries={entries}
       collapsed={collapsed}
@@ -402,7 +402,7 @@ const MixItem = memo(function MixItem({ mix, playing, collapsed, labelClass, onN
     <PlaylistRow
       to={`/mix/${mix.id}`}
       title={mix.name}
-      art={<MixCover artworks={mix.artworks} size={96} className="size-6 rounded-cover-sm" />}
+      art={<MixCover artworks={mix.artworks} name={mix.name} custom={mix.custom} className="size-6 rounded-cover-sm" />}
       playing={playing}
       entries={entries}
       collapsed={collapsed}

@@ -1,7 +1,6 @@
 import { artworkText, backdropColor, gradientPixels } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
 import { rgbaToThumbHash } from 'thumbhash'
-import { mixHex } from './color'
 import type { ThemeAppearance } from './color-themes'
 
 /**
@@ -60,14 +59,13 @@ export function artworkVariables(appearance: ThemeAppearance, flat: string): Rec
   }
 }
 
-/** The colours of the tiles of lists with no covers of their own, which their backdrops are made from. */
-export const PLAYLIST_GRADIENT = ['#49665F', '#324747', '#212F3B'] as const
-export const MIX_GRADIENT = ['#5E5A7A', '#3D3A56', '#252338'] as const
-
-/** Liked Songs' tile (`likedGradient` in CollectionArt.tsx) for a theme's action color. */
-export function likedGradientColors(action: string): string[] {
-  return [mixHex(action, '#ffffff', 0.28), mixHex(action, '#000000', 0.32), mixHex(action, '#000000', 0.62)]
-}
+/**
+ * The colours the page of a list with no covers sits on, around its cover's (client-core's
+ * `cover-art`): Liked Songs' flat purple (`likedCoverTone`), and a made cover's deep neutral
+ * (`blankTone`) for a playlist or mix with none. Fixed, as the covers are, in every theme.
+ */
+export const LIKED_GRADIENT = ['#C6B4FA', '#7862B4', '#30274A'] as const
+export const BLANK_GRADIENT = ['#4A4850', '#2E2C33', '#1C1B20'] as const
 
 const gradients = new Map<string, Artwork>()
 
@@ -87,7 +85,7 @@ export function gradientArtwork(colors: readonly string[]): Artwork {
   return artwork
 }
 
-/** The artwork a collection's page sits on: its first cover, else its tile's gradient. */
-export function collectionBackdrop(artworks: readonly Artwork[], gradient: readonly string[]): Artwork {
-  return artworks[0] ?? gradientArtwork(gradient)
+/** The artwork a collection's page sits on: its first cover, else the neutral of a made cover without covers. */
+export function collectionBackdrop(artworks: readonly Artwork[]): Artwork {
+  return artworks[0] ?? gradientArtwork(BLANK_GRADIENT)
 }

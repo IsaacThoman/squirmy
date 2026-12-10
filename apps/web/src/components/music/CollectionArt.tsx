@@ -1,90 +1,83 @@
+import { artTone, likedCoverTone, madeCoverCount, mixCoverName, mosaicCovers } from '@squirmy/client-core'
 import type { ArtSize, Artwork } from '@squirmy/contracts'
-import { AudioLines, Heart, ListMusic } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Heart } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Cover } from './Cover'
 
+/**
+ * The covers of lists, the same pictures as the iPhone's, Android's, the TV's and the watch's
+ * (client-core's `cover-art`): a playlist's mosaic or its one cover, Liked Songs' white heart on
+ * one flat purple, and a made cover for a mix, a Home section or a list with no covers. Fixed
+ * pictures: the same in every theme and appearance.
+ */
+
 const edge = 'pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-foreground/10'
 
-/** Up to four covers in a grid; one cover alone fills the square. */
-export function PlaylistCover({ artworks, size = 300, className }: { artworks: Artwork[]; size?: ArtSize; className?: string }) {
-  return (
-    <Mosaic artworks={artworks} size={size} className={className}>
-      {/* PLAYLIST_GRADIENT (lib/backdrop.ts): its page's backdrop is made of the same colors. */}
-      <GradientArt className={className} colors="from-[#49665F] via-[#324747] to-[#212F3B]">
-        <ListMusic aria-hidden strokeWidth={1.8} />
-      </GradientArt>
-    </Mosaic>
-  )
-}
-
 /**
- * A mix: the covers of its first albums, as a playlist's. A mix made for the user has its slot
- * ("Mix 1") written across the foot, so mixes tell apart from playlists at a glance; the words
- * scale with the cover, from a card to the page header. Without a label (a custom mix, whose name
- * is always beside its cover, or a sidebar row's tiny cover) the covers show alone.
+ * Up to four covers in a grid; one cover alone fills the square. A playlist with no covers has a
+ * made cover of its name, on a deep neutral.
  */
-export function MixCover({ artworks, label, size = 300, className }: { artworks: Artwork[]; label?: string; size?: ArtSize; className?: string }) {
-  const art = (artClass?: string) => (
-    <Mosaic artworks={artworks} size={size} className={artClass}>
-      {/* MIX_GRADIENT (lib/backdrop.ts). */}
-      <GradientArt colors="from-[#5E5A7A] via-[#3D3A56] to-[#252338]" className={artClass}>
-        <AudioLines aria-hidden strokeWidth={1.8} />
-      </GradientArt>
-    </Mosaic>
-  )
-  if (!label) return art(className)
-  return (
-    <div className={cn('@container relative', className)}>
-      {art()}
-      <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-cover bg-linear-to-t from-black/70 via-black/35 to-transparent px-[7cqw] pb-[6cqw] pt-[16cqw] text-[11cqw] font-semibold leading-none tracking-tight text-white">
-        {label}
-      </span>
-    </div>
-  )
-}
-
-/** Four covers or more in a grid, one alone filling the square, none the fallback (`children`). */
-function Mosaic({ artworks, size = 300, className, children }: { artworks: Artwork[]; size?: ArtSize; className?: string; children: ReactNode }) {
-  if (artworks.length >= 4) {
+export function PlaylistCover({ artworks, name, size = 300, className }: { artworks: Artwork[]; name: string; size?: ArtSize; className?: string }) {
+  const covers = mosaicCovers(artworks)
+  if (covers.length >= 4) {
     return (
       // One hairline around the mosaic instead of one around each of its covers.
       <div className={cn('relative grid aspect-square shrink-0 grid-cols-2 overflow-hidden rounded-cover [&>*>[data-edge]]:hidden', className)}>
-        {artworks.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={size} className="rounded-none" />)}
+        {covers.slice(0, 4).map(artwork => <Cover key={artwork.id} artwork={artwork} size={size} className="rounded-none" />)}
         <span aria-hidden className={edge} />
       </div>
     )
   }
-  if (artworks.length) return <Cover artwork={artworks[0]} size={size} className={className} />
-  return children
+  if (covers[0]) return <Cover artwork={covers[0]} size={size} className={className} />
+  return <MadeCover name={name} artworks={[]} className={className} />
 }
 
 /**
- * The theme's action color as a gradient for Liked Songs: lifted toward white at the top left, held
- * toward black below, so the white heart reads on it in every theme and appearance. Its page's
- * backdrop is made of the same colors (`likedGradientColors`, lib/backdrop.ts).
+ * A mix: its made cover. A daily mix wears its label as a title ("Indie Folk Mix"), a custom mix
+ * its own name, over a row of its first covers on their colour; never one album's cover alone.
  */
-export const likedGradient = 'from-[color-mix(in_oklab,var(--theme-primary)_72%,white)] via-[color-mix(in_oklab,var(--theme-primary)_68%,black)] to-[color-mix(in_oklab,var(--theme-primary)_38%,black)]'
+export function MixCover({ artworks, name, custom, className }: { artworks: Artwork[]; name: string; custom?: boolean; className?: string }) {
+  return <MadeCover name={mixCoverName(name, custom)} artworks={artworks} className={className} />
+}
 
-/** The Liked Songs cover: the theme's color, rings and a heart. */
-export function LikedCover({ className }: { className?: string }) {
+/**
+ * A cover made for a list nobody drew one for (a mix, a Home section, an empty playlist): its
+ * name in white at the top left on one colour of its first cover (`artTone`, or a deep neutral
+ * without covers), over a row of up to three of its covers, in the proportions of client-core's
+ * `madeCoverLayout`. It scales with its box (container units), from a card to a page's header;
+ * in a row too small to read a name in (under 72px, the sidebar's), its name gives way and the
+ * rest of the picture stays: its colour over its row of covers.
+ */
+export function MadeCover({ name, artworks, className }: { name: string; artworks: Artwork[]; className?: string }) {
+  const covers = mosaicCovers(artworks)
+  const row = covers.slice(0, madeCoverCount)
   return (
-    <GradientArt className={className} colors={likedGradient}>
-      <Heart aria-hidden fill="currentColor" strokeWidth={0} />
-    </GradientArt>
+    // Its name is the card's or page's title, which is read there: the cover is a picture.
+    <div aria-hidden className={cn('@container relative aspect-square shrink-0 overflow-hidden rounded-cover', className)} style={{ backgroundColor: artTone(covers[0] ?? null) }}>
+      <span
+        className={cn(
+          'absolute left-[8.5cqw] right-[8.5cqw] top-[8cqw] line-clamp-3 text-[13.5cqw] font-bold leading-[1.08] text-white wrap-break-word hyphens-auto',
+          '@max-[4.5rem]:hidden',
+        )}
+      >
+        {name}
+      </span>
+      {row.length > 0 && (
+        <div className="absolute bottom-[8.5cqw] left-[8.5cqw] flex gap-[3cqw]">
+          {row.map(artwork => <Cover key={artwork.id} artwork={artwork} size={96} className="w-[calc((100cqw-17cqw-6cqw)/3)] rounded-[max(2px,2.5cqw)]" />)}
+        </div>
+      )}
+      <span aria-hidden className={edge} />
+    </div>
   )
 }
 
-/**
- * Art for collections that have no covers of their own. It is drawn from 24px in the sidebar to a
- * page header, so the rings only appear once there is room and the icon is larger while there is not.
- */
-function GradientArt({ colors, className, children }: { colors: string; className?: string; children: ReactNode }) {
+/** The Liked Songs cover: its heart in white on one flat purple, as on every other device. */
+export function LikedCover({ className }: { className?: string }) {
   return (
-    <div className={cn('@container relative flex aspect-square shrink-0 items-center justify-center overflow-hidden rounded-cover bg-linear-135 text-[#FFF8FF]', colors, className)}>
-      <span aria-hidden className="absolute hidden size-3/4 rounded-full border border-[#FFF8FF40] @[4rem]:block" />
-      <span aria-hidden className="absolute hidden size-[54%] rounded-full border border-[#FFF8FF40] @[4rem]:block" />
-      <span className="relative flex size-1/2 items-center justify-center @[4rem]:size-[28%] [&_svg]:size-full">{children}</span>
+    <div aria-hidden className={cn('@container relative flex aspect-square shrink-0 items-center justify-center overflow-hidden rounded-cover text-white', className)} style={{ backgroundColor: likedCoverTone }}>
+      {/* 28% of the cover, as the phone's, but never under 18px while that is at most half of it. */}
+      <Heart className="size-[max(28cqw,min(18px,50cqw))]" fill="currentColor" strokeWidth={0} />
       <span aria-hidden className={edge} />
     </div>
   )
