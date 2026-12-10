@@ -86,11 +86,17 @@ describe('trackMenuEntries', () => {
     expect(trackMenuEntries(failure)[1]!.children![0]).toMatchObject({ icon: 'exclamationmark.circle' });
   });
 
-  it('draws the library entry as ＋ and ⊖, not the heart that likes a song', () => {
+  it('draws the library entry as the heart the row and Now Playing save with, not ＋ and ⊖', () => {
     const entries = trackMenuEntries([{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'like', title: 'Save to library', icon: 'heart' }]);
-    expect(entries[1]!.children![0]).toMatchObject({ icon: 'plus' });
+    expect(entries[1]!.children![0]).toMatchObject({ icon: 'heart' });
     const removing = trackMenuEntries([{ id: 'play', title: 'Play now', icon: 'play.fill' }, { id: 'unlike', title: 'Remove from library', icon: 'heart.slash' }]);
-    expect(removing[1]!.children![0]).toMatchObject({ icon: 'minus.circle' });
+    expect(removing[1]!.children![0]).toMatchObject({ icon: 'heart.slash' });
+    const row = trackMenuEntries([
+      { id: 'like', title: 'Save to library', icon: 'heart' },
+      { id: 'download', title: 'Download', icon: 'arrow.down.circle' },
+      { id: 'playlist', title: 'Add to playlist', icon: 'text.badge.plus' },
+    ]);
+    expect(row.map(entry => entry.icon)).toEqual(['heart', 'arrow.down.circle', 'text.badge.plus']);
   });
 
   it('makes Share a submenu of how long the link works, and runs the choice with its lifetime', () => {
@@ -133,7 +139,7 @@ describe('rowMenuEntries', () => {
     const actions = [{ title: 'Share', icon: 'square.and.arrow.up', children: [{ title: 'For 1 Day', icon: '' }, week] }, { title: 'Save to library', icon: 'heart' }];
     const entries = rowMenuEntries(actions);
     expect(entries.map(entry => entry.children![0])).toEqual([
-      { id: 'Save to library', title: 'Save to Library', icon: 'plus' },
+      { id: 'Save to library', title: 'Save to Library', icon: 'heart' },
       { id: 'Share', title: 'Share', icon: 'square.and.arrow.up', children: [{ id: 'For 1 Day', title: 'For 1 Day' }, { id: 'For 7 Days', title: 'For 7 Days' }] },
     ]);
     expect(findRowAction(actions, 'For 7 Days')).toBe(week);
@@ -152,6 +158,11 @@ describe('rowMenuEntries', () => {
     expect(entries.map(entry => entry.children!.map(child => [child.id, child.title]))).toEqual([
       [['Play next', 'Play Next']], [['Save to library', 'Save to Library']], [['Share', 'Share']],
       [['Similar songs', 'Similar Songs']], [['Rename', 'Rename']], [['Delete Playlist', 'Delete Playlist']]]);
+  });
+
+  it('saves a collection with the heart and removes it with the slashed heart, as a song', () => {
+    expect(rowMenuEntries([{ title: 'Save to library', icon: 'heart' }, { title: 'Remove from library', icon: 'heart.slash' }]))
+      .toEqual([{ id: 'Save to library', title: 'Save to Library', icon: 'heart' }, { id: 'Remove from library', title: 'Remove from Library', icon: 'heart.slash' }]);
   });
 
   it('turns Block red and the wantlist\'s star into a bookmark', () => {

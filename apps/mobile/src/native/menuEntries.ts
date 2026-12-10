@@ -98,11 +98,10 @@ export const trackGroups: Record<TrackActionId, MenuGroup> = {
 /**
  * How iOS names a song's actions, title case as the system's menus are (`menuTitle`), with one
  * symbol each: Block song and Block artist no longer share ⊘, nor Rating and the wantlist ☆.
- * The library entry is Apple Music's ＋ and ⊖ (Add to Library) rather than a second heart: the
- * heart is the row's and Now Playing's button, and a heart in the menu too read as another action.
+ * Saving keeps the shared heart (and Remove from Library its slashed heart), as the row's and
+ * Now Playing's button draw it.
  */
 export const trackSymbols: Partial<Record<TrackActionId, string>> = {
-  like: 'plus', unlike: 'minus.circle',
   blockArtist: 'person.slash', unblockArtist: 'person', unblockTrack: 'checkmark.circle',
   want: 'bookmark', unwant: 'bookmark.slash',
 };
@@ -212,9 +211,9 @@ const rowGroups: Record<string, MenuGroup> = {
 
 /**
  * The symbols iOS swaps in for a collection's actions, so related entries don't repeat one (the
- * wantlist's ☆), and the library entry is not the like heart (`trackSymbols`).
+ * wantlist's ☆). Saving keeps its heart, as a song's does (`trackSymbols`).
  */
-const rowSymbols: Record<string, string> = { 'star': 'bookmark', 'star.slash': 'bookmark.slash', 'heart': 'plus', 'heart.slash': 'minus.circle' };
+const rowSymbols: Record<string, string> = { 'star': 'bookmark', 'star.slash': 'bookmark.slash' };
 
 /**
  * A collection's actions (an album, playlist, artist or mix: its page's ⋯, its tile's and its
