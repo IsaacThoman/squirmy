@@ -81,10 +81,10 @@ struct SongRowLayout {
     let stacked = large && !editing
     let textEnd = stacked || editing ? end - Self.spacer : end - buttonsWidth - Self.spacer
     let textWidth = max(0, textEnd - textX)
-    // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, on the title's first baseline.
+    // The title, then the explicit badge 5 pt after it and the download's mark 5 pt after that, centred on the title's first line's capitals.
     let badgeSize = content?.explicit == true ? Self.symbolSize(Self.badgeSymbol, points: Self.badgePoints) : nil
-    let markSize = content?.mark.map { _ in (size: MarkBitmaps.size(points: Self.markPoints), baseline: MarkBitmaps.baseline(points: Self.markPoints)) }
-    let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.size.width + Self.badgeGap } ?? 0)
+    let markSize = content?.mark.map { _ in MarkBitmaps.size(points: Self.markPoints) }
+    let after = (badgeSize.map { $0.width + Self.badgeGap } ?? 0) + (markSize.map { $0.width + Self.badgeGap } ?? 0)
     let titleRoom = max(0, textWidth - after)
     let titleText = content?.title ?? ""
     // A title too long for its line beside the heart and ⋯ takes a second one, as Apple Music's
@@ -113,20 +113,19 @@ struct SongRowLayout {
     number = CGRect(x: Self.pixel((leadingSize.width - numberWidth) / 2, scale), y: 0, width: numberWidth, height: leadingSize.height)
     let top = Self.pixel(mid - block / 2, scale)
     title = CGRect(x: textX, y: top, width: titleWidth, height: titleHeight)
-    // On the title's first baseline, as SwiftUI's `.firstTextBaseline` puts it.
-    let baseline = top + Self.firstBaseline(titleFont, scale)
+    let capMiddle = Self.capMiddle(titleFont, top: top, scale: scale)
     var x = titleWraps ? textX + min(titleRoom, Self.textWidth(titleText, font: titleFont, scale: scale)) : textX + titleWidth
     if titleWraps { x = min(x, textX + titleRoom) }
     if let badgeSize {
-      badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - badgeSize.height + badgeSize.baseline, scale),
+      badge = CGRect(x: x + Self.badgeGap, y: Self.pixel(capMiddle - badgeSize.height / 2, scale),
                      width: badgeSize.width, height: badgeSize.height)
       x += Self.badgeGap + badgeSize.width
     } else {
       badge = nil
     }
     if let markSize {
-      mark = CGRect(x: x + Self.badgeGap, y: Self.pixel(baseline - markSize.size.height + markSize.baseline, scale),
-                    width: markSize.size.width, height: markSize.size.height)
+      mark = CGRect(x: x + Self.badgeGap, y: Self.pixel(capMiddle - markSize.height / 2, scale),
+                    width: markSize.width, height: markSize.height)
     } else {
       mark = nil
     }
@@ -216,6 +215,15 @@ struct SongRowLayout {
     font.ascender + max(0, line(font, scale) - (font.ascender - font.descender)) / 2
   }
 
+  /**
+   * The middle of the capitals on a title's first line, from the title's top: where a symbol after
+   * it is centred, as a symbol in a line of text sits. Sitting a smaller symbol on the title's
+   * baseline instead centres it on its own, smaller capitals, lower than the title's.
+   */
+  static func capMiddle(_ font: UIFont, top: CGFloat, scale: CGFloat) -> CGFloat {
+    top + firstBaseline(font, scale) - font.capHeight / 2
+  }
+
   static func pixel(_ value: CGFloat, _ scale: CGFloat) -> CGFloat {
     (value * scale).rounded() / scale
   }
@@ -236,14 +244,16 @@ struct SongRowLayout {
     return line(font, scale) * CGFloat(count)
   }
 
-  private static var symbols: [String: (width: CGFloat, height: CGFloat, baseline: CGFloat)] = [:]
+  private static var symbols: [String: CGSize] = [:]
 
-  /** An SF Symbol's size at a point size, and how far its baseline is above its bottom. */
-  static func symbolSize(_ name: String, points: CGFloat) -> (width: CGFloat, height: CGFloat, baseline: CGFloat) {
+  /**
+   * An SF Symbol's size at a point size. The square and circle symbols a row draws after its title
+   * (`e.square.fill`, the marks' circles) are centred in that box, so the box's middle is theirs.
+   */
+  static func symbolSize(_ name: String, points: CGFloat) -> CGSize {
     let key = "\(name)@\(points)"
     if let known = symbols[key] { return known }
-    let image = symbolImage(name, points: points)
-    let size = (image?.size.width ?? points, image?.size.height ?? points, image?.baselineOffsetFromBottom ?? 0)
+    let size = symbolImage(name, points: points)?.size ?? CGSize(width: points, height: points)
     symbols[key] = size
     return size
   }
