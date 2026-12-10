@@ -64,7 +64,7 @@ extension Image {
   }
 }
 
-/// A cover, or a gradient with a symbol for something with none (Liked Songs, a mix).
+/// A cover, Liked Songs' heart on its flat purple, or a gradient with a symbol for anything else with none.
 struct CoverView: View {
   let image: UIImage?
   let color: String?
@@ -76,6 +76,10 @@ struct CoverView: View {
     ZStack {
       if let image {
         Image(uiImage: image).resizable().coverRendering().scaledToFill()
+      } else if symbol == "heart.fill" {
+        // Liked Songs: its heart in white on one flat purple, its cover in the app and everywhere else.
+        Color(red: 120.0 / 255, green: 98.0 / 255, blue: 180.0 / 255)
+        Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(.white)
       } else {
         LinearGradient(
           colors: [Color(hex: color) ?? Color(red: 0.62, green: 0.6, blue: 0.84), Color(red: 0.19, green: 0.15, blue: 0.29)],

@@ -6,7 +6,7 @@ import {
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Pressable, StyleSheet, Text as RNText, useWindowDimensions, View } from 'react-native';
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
-import { artTone } from '../backdrop';
+import { artTone, headingTitle } from '@squirmy/client-core';
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { ActionMenu } from '../native/ActionMenu';
@@ -18,7 +18,6 @@ import type {
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
 import { libraryViewTitles, type LibraryViewOption } from './gridLayout';
-import { headingTitle } from './headingTitle';
 import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { NavGroup } from './NavGroup';

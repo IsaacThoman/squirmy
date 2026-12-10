@@ -1,7 +1,7 @@
 import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import type { Collection } from '../library/collections';
-import { madeCoverLayout } from '../library/madeArt';
+import { madeCoverLayout } from '@squirmy/client-core';
 import { browseZoomId, collectionTile, coverArt, gridSection, joinSections, plainTile, playableFirst, railSection, rowsSection, titleSection, zoomHref } from './browseList';
 
 const art = (id: string): Artwork => ({ id, color: '#123456', thumbhash: null } as unknown as Artwork);

@@ -1,7 +1,7 @@
 import type { Artwork } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { blankTone } from '../backdrop';
-import { madeCover, madeCoverLayout } from './madeArt';
+import { blankTone } from '@squirmy/client-core';
+import { madeCover } from './madeArt';
 
 const art = (id: string): Artwork => ({ id, color: '#3366FF', thumbhash: null } as unknown as Artwork);
 
@@ -27,13 +27,5 @@ describe('madeCover', () => {
     expect(madeCover({ kind: 'album', title: 'Sky Light', artwork: art('1') })).toBeNull();
     expect(madeCover({ kind: 'playlist', title: 'Road Trip', special: 'playlist', artworks: [art('1')] })).toBeNull();
     expect(madeCover({ kind: 'liked', title: 'Liked Songs', special: 'liked' })).toBeNull();
-  });
-});
-
-describe('madeCoverLayout', () => {
-  it('fits three tiles and two gaps between its insets', () => {
-    const layout = madeCoverLayout(150);
-    expect(layout.tile * 3 + layout.gap * 2 + layout.inset * 2).toBeCloseTo(150);
-    expect(madeCoverLayout(40).tileRadius).toBe(2);
   });
 });

@@ -66,8 +66,8 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
     reportQueued(title, placement);
   });
   return <TrackListPage
-    art={<CollectionArt artworks={[]} special={special} size={artSize} />}
-    // Built-in lists have no cover: they sit on their tile's gradient, as on the phone.
+    art={<CollectionArt artworks={[]} name={title} special={special} size={artSize} />}
+    // Built-in lists have no cover: they sit on their cover's colours, as on the phone.
     backdrop={collectionBackdrop({ special })}
     title={title}
     facts={facts}
@@ -149,7 +149,7 @@ function UserPlaylistPage({ id }: { id: string }) {
   const more = mine ? [{ title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove }] : [];
 
   return <TrackListPage
-    art={<CollectionArt artworks={data.artworks} size={artSize} />}
+    art={<CollectionArt artworks={data.artworks} name={data.name} size={artSize} />}
     backdrop={collectionBackdrop({ artworks: data.artworks, special: 'playlist' })}
     title={data.name}
     credit={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}

@@ -1,3 +1,4 @@
+import { headingTitle } from '@squirmy/client-core';
 import type { AlbumDetail, Artwork, MixDetail, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import { Image } from 'expo-image';
@@ -26,7 +27,6 @@ import type { AlbumMetadataProps, DetailLine } from './AlbumMetadata';
 import { ArtistLine, HeaderBarActions, HeaderButtons } from './HeaderParts';
 import { headerTitleLayout, type HeaderTitleLayout } from './headerTitle';
 import { planHeaderActions } from './headerActions';
-import { SpecialCover } from './SpecialCover';
 import { CollectionGridRow } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { gridLayout } from './gridLayout';
@@ -41,6 +41,7 @@ import { firstScreenRows, firstScreenSections } from './firstScreen';
 import { rowHeight } from './songListRows';
 import { useTransitionSettled } from './useSettled';
 import { ArtworkViewer, viewableArtwork } from './ArtworkViewer';
+import { madeCover } from './madeArt';
 import type { Rect } from './artworkZoom';
 import { ZoomTarget } from './ZoomLink';
 import { useHideBottomChrome } from '../material/shell/bottomChrome';
@@ -212,7 +213,8 @@ function DetailPageContent({
   // A tap on the cover, or on an artist's picture, shows the artwork on its own, larger.
   const coverRef = useRef<HostInstance>(null);
   const [viewing, setViewing] = useState<{ origin: Rect; hidden: boolean } | null>(null);
-  const viewable = viewableArtwork(item).artwork !== null;
+  // A made cover (a mix's, Top Songs') is not one picture to view larger.
+  const viewable = viewableArtwork(item).artwork !== null && !madeCover(item);
   const openViewer = () => {
     tapFeedback();
     coverRef.current?.measureInWindow((x, y, w, h) => setViewing({ origin: { x, y, width: w, height: h }, hidden: false }));
@@ -277,7 +279,7 @@ function DetailPageContent({
         <ZoomTarget style={[styles.cover, { borderRadius: coverRadius }, stacked && styles.coverStacked, viewing?.hidden && styles.hidden]}>
           <Pressable ref={coverRef} onPress={viewable ? openViewer : undefined} disabled={!viewable} accessible={viewable}
             accessibilityRole="imagebutton" accessibilityLabel={`Artwork for ${title}`} accessibilityHint="Shows the artwork larger">
-            <HeaderCover item={item} size={coverSize} radius={coverRadius} />
+            <HeaderCover item={item} title={title} size={coverSize} radius={coverRadius} />
           </Pressable>
         </ZoomTarget>
         <View style={stacked ? styles.identityTextStacked : [styles.identityText, { minHeight: coverSize }]}>
@@ -384,12 +386,17 @@ function ReorderBar({ reorder, title }: { reorder: AlbumNavProps; title: string 
 }
 
 /**
- * The cover in the header. A built-in list without a cover of its own (Liked Songs) shows its
- * symbol in one of Expressive's shapes, in the page's colours, rather than a gradient tile.
+ * The cover in the header, as its tile draws it (`CollectionCover`): Liked Songs' heart on its
+ * flat tone, a mix's or an empty list's made cover, or its covers.
  */
-function HeaderCover({ item, size, radius }: { item: Collection; size: number; radius: number }) {
-  if (item.special && !item.artwork && !(item.artworks && item.artworks.length)) return <SpecialCover special={item.special} size={size} radius={radius} />;
-  return <View style={[styles.coverShadow, { borderRadius: radius }]}><CollectionCover item={item} size={size} radius={radius} /></View>;
+/**
+ * The name a made cover in the header wears: a list made from songs (Top Songs, a Home section)
+ * its page's title as iOS writes it, so the picture is the same on both; a mix or a playlist its own.
+ */
+const madeName = (item: Collection, title: string) => item.made ? headingTitle(title) : undefined;
+
+function HeaderCover({ item, title, size, radius }: { item: Collection; title: string; size: number; radius: number }) {
+  return <View style={[styles.coverShadow, { borderRadius: radius }]}><CollectionCover item={item} size={size} radius={radius} name={madeName(item, title)} /></View>;
 }
 
 /** The lines under the facts (the format, the song count, a download's status), with their actions. */

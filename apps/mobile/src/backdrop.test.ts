@@ -1,7 +1,7 @@
 import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { backdropBand } from '@squirmy/client-core';
-import { artTone, artToneLimits, backdropImage, blankTone, contrastBackdropColor, gradientThumbhash, pageBackdrop } from './backdrop';
+import { backdropImage, contrastBackdropColor, gradientThumbhash, pageBackdrop } from './backdrop';
 import { contrastRatio } from './faded';
 
 // The backdrop's colours and their contrast are client-core's (`backdrop.test.ts` there).
@@ -118,23 +118,5 @@ describe('pageBackdrop', () => {
     expect(contrastRatio('#FFFFFF', held.bottom)).toBeGreaterThan(contrastRatio('#FFFFFF', plain.bottom));
     const light = pageBackdrop({ color: '#FF8FA3', thumbhash: twoColours }, 'light');
     expect(contrastRatio('#000000', pageBackdrop({ color: '#FF8FA3', thumbhash: twoColours }, 'light', true).top)).toBeGreaterThan(contrastRatio('#000000', light.top));
-  });
-});
-
-describe('artTone', () => {
-  it('takes a cover\'s hue, deep enough for white text', () => {
-    const covers = [gradientThumbhash(['#FF8FA3', '#FF8FA3', '#7FD6B5']), gradientThumbhash(['#FFF200', '#FFF200']), gradientThumbhash(['#3366FF', '#3366FF'])];
-    for (const thumbhash of covers) expect(contrastRatio('#FFFFFF', artTone({ color: '#808080', thumbhash }))).toBeGreaterThanOrEqual(4.5);
-    expect(hueGap(lch(artTone({ color: null, thumbhash: gradientThumbhash(['#3366FF', '#3366FF']) })).hue, lch('#3366FF').hue)).toBeLessThan(10);
-  });
-
-  it('holds a loud cover\'s colour back and leaves a gray one gray', () => {
-    expect(lch(artTone({ color: '#FF0000', thumbhash: null })).chroma).toBeLessThan(artToneLimits.chroma + 0.002);
-    expect(lch(artTone({ color: '#808080', thumbhash: null })).chroma).toBeLessThan(0.005);
-  });
-
-  it('is the blank tone without art', () => {
-    expect(artTone(null)).toBe(blankTone);
-    expect(artTone({ color: null, thumbhash: null })).toBe(blankTone);
   });
 });

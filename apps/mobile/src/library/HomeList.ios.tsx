@@ -1,4 +1,4 @@
-import { homeSectionTitled } from '@squirmy/client-core';
+import { headingTitle, homeSectionTitled } from '@squirmy/client-core';
 import type { HomeSection } from '@squirmy/contracts';
 import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -16,7 +16,6 @@ import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
 import { useContentWidth } from './contentWidth';
-import { headingTitle } from './headingTitle';
 import { homeRailHeading, recentlyAddedSection, serverPageTitle } from './homeHeading';
 import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
