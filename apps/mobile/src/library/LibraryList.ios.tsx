@@ -2,61 +2,84 @@ import { useCallback, useEffect, useImperativeHandle, useMemo, useRef } from 're
 import { StyleSheet, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, rowsSection, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, plainTile, rowsSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
-import type { LibraryListProps } from './LibraryList';
+import { useContentWidth } from './contentWidth';
+import type { LibraryGroup, LibraryListProps } from './LibraryList';
 import { useNativeSongRows } from './nativeSongRows';
+import { readableTrailing } from './regularLayout';
 import { gutter, songListInset } from './shared';
 import { songSwipes } from './songListItems';
+import { TopBarSlots } from './topBar';
 
-export type { LibraryListHandle, LibraryListProps } from './LibraryList';
+export type { LibraryGroup, LibraryListHandle, LibraryListProps } from './LibraryList';
 
 /** A row's cover in the list view. */
 const rowCover = 50;
 /** The list's sections, by what they hold. */
-const ids = { header: 'header', grid: 'grid', rows: 'rows', songsTitle: 'songs-title', songs: 'songs', footer: 'footer' } as const;
+const ids = { header: 'header', songsTitle: 'songs-title', songs: 'songs', footer: 'footer' } as const;
+/** Room above a section's title among the collections (Pinned, Made for You). */
+const groupTop = 14;
 const songSection = `section:${ids.songs}`;
+
+/** The Library's group of pinned collections (`LibraryScreen`'s groups). */
+const pinnedGroup = 'pinned';
 
 /**
  * The Library's list on iOS: one native list (`modules/lists`, list mode). Its collections are a
  * grid of tiles or rows, and its songs are song rows, all UIKit cells drawn from data, so neither
- * a fling nor a change of sort, category or view mounts any React. The page's title, buttons,
- * search field and sort (`header`) and what is under the rows (`footer`) are React Native, each
+ * a fling nor a change of sort, category or view mounts any React. The page's title, buttons
+ * and search field (`header`) and what is under the rows (`footer`) are React Native, each
  * drawn once in the list (`ListSlot`); the status bar's edge shows over it as it scrolls.
  */
-export function LibraryList({ handle, mode, items, songs, showSongHeading, columns, tileSize, header, footer, onEndReached, top, contentTop, bottomInset, onOpen }: LibraryListProps) {
+export function LibraryList({ handle, mode, items, groups: anyGroups, songs, showSongHeading, columns, tileSize, header, footer, onEndReached,
+  top, contentTop, bottomInset, onOpen, bar }: LibraryListProps) {
   const listId = useListId('library');
   const theme = useListTheme();
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const markOf = useCollectionMarks();
+  const width = useContentWidth();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
   const hasSongs = songs.tracks.length > 0;
   // Collections come first, so the songs' end loads the next page only where there are only songs (the Songs category).
   const rows = useNativeSongRows(useMemo(() => hasSongs ? [{ id: ids.songs, songs }] : [], [hasSongs, songs]),
     { onEndReached: items.length ? undefined : onEndReached });
 
-  const collections = useMemo(() => mode === 'grid'
-    ? gridSection(ids.grid, items.map(item => collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item) })), { columns, size: tileSize, inset: gutter })
-    : rowsSection(ids.rows, items.map(item => collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item) })), { size: rowCover, inset: gutter }),
-  [columns, items, markOf, mode, source, tileSize]);
+  const groups: readonly LibraryGroup[] = useMemo(() => anyGroups ?? [{ id: 'all', items }], [anyGroups, items]);
+  // Each group's collections, as a grid of tiles or as rows, under its title when it has one.
+  const collections = useMemo(() => groups.map(group => {
+    // Under the Pinned heading a tile needs no pin of its own.
+    const plain = { pinnedSection: group.id === pinnedGroup };
+    const section = mode === 'grid'
+      ? gridSection(`grid:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, tileSize, radii.tile, source), { menu: true, mark: markOf(item), viewerId }), plain)), { columns, size: tileSize, inset: gutter })
+      : rowsSection(`rows:${group.id}`, group.items.map(item => plainTile(collectionTile(item, coverArt(item, rowCover, radii.rowCover, source), { menu: true, mark: markOf(item), viewerId }), plain)), { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+    return { group, section };
+  }), [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
+    const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
+    for (const { group, section } of collections) {
+      if (group.title && group.items.length) parts.push(titleSection(`title:${group.id}`, { title: group.title, top: groupTop }, gutter));
+      parts.push(section);
+    }
     const built = joinSections([
-      { sections: [{ id: ids.header, kind: 'tiles', items: [], slot: 'header' }], items: {} },
-      collections,
+      ...parts,
       ...showSongHeading && songRows?.length ? [titleSection(ids.songsTitle, { title: 'Songs', top: 18 }, gutter)] : [],
     ]);
     const sections: ListSection[] = [
       ...built.sections,
-      // Song rows start where song lists do and end on the gutter, among rows that stand on it.
-      ...songRows?.length ? [{ id: songSection, kind: 'song' as const, items: songRows, inset: songListInset, insetTrailing: gutter }] : [],
+      // Song rows start where song lists do and end on the gutter, among rows that stand on it,
+      // or at a readable width in a wide window.
+      ...songRows?.length ? [{ id: songSection, kind: 'song' as const, items: songRows, inset: songListInset, insetTrailing: readableTrailing(width, gutter, gutter) }] : [],
       { id: ids.footer, kind: 'tiles', items: [], slot: 'footer' },
     ];
     return {
@@ -66,7 +89,7 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
   }, [bottomInset, collections, rows.items, showSongHeading, songRows]);
   useListData(listId, snapshot, data);
 
-  const byKey = useMemo(() => new Map(items.map(item => [item.key, item])), [items]);
+  const byKey = useMemo(() => new Map(groups.flatMap(group => group.items.map(item => [item.key, item] as const))), [groups]);
   const find = useCallback((key: string): BrowseTarget | undefined => {
     const collection = byKey.get(key);
     return collection && { collection };
@@ -78,7 +101,8 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(event => {
     if (!rows.onMenuRequest(event.nativeEvent)) browse.onMenuRequest(event);
   }, [browse, rows]);
-  const collectionSection = collections.sections[0]!;
+  // The last group pages: the others (pins, the day's mixes) are whole.
+  const collectionSection = collections.at(-1)?.section.sections[0] ?? { id: '', items: [] as string[] };
   // The collections' next page loads as their end comes near (a chunk of rows past the view).
   const loadNearEnd = useCallback((ranges: VisibleRanges) => {
     const range = ranges[collectionSection.id];
@@ -104,9 +128,9 @@ export function LibraryList({ handle, mode, items, songs, showSongHeading, colum
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={[styles.body, { paddingTop: contentTop }]}>{header}</View></ListSlot>
       <ListSlot name="footer" style={styles.slot}><View style={styles.body}>{footer}</View></ListSlot>
-      <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentTop - top)} pointerEvents="none" style={styles.slot}>
+      {bar ? <TopBarSlots bar={bar} /> : <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentTop - top)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentTop - top} /></View>
-      </ListSlot>
+      </ListSlot>}
     </NativeList>
     {rows.menus}
   </View>;

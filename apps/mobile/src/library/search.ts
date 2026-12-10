@@ -86,6 +86,19 @@ export function searchEnd(list: NoticeInput): 'moreFailed' | 'loading' | null {
   return list.pending && list.items?.length ? 'loading' : null;
 }
 
+/**
+ * iOS: a search typed from the landing page keeps that page (`firstWait`) until its first results
+ * are in, or until a moment has passed (`waited`, `firstWait` held for the spinner's delay); then
+ * the results' spinner shows at once, as that moment is already over, so the page never blanks
+ * between the two. Later searches keep their results meanwhile.
+ */
+export function firstSearch({ ios, active, answered, failed, waited }: {
+  ios: boolean; active: boolean; answered: boolean; failed: boolean; waited: boolean;
+}): { firstWait: boolean; listActive: boolean; spinnerAtOnce: boolean } {
+  const firstWait = ios && active && !answered && !failed;
+  return { firstWait, listActive: active && (!firstWait || waited), spinnerAtOnce: firstWait && waited };
+}
+
 /** What `reuseUnchanged` keeps between answers: each item shown by its key, and its contents. */
 export type ShownItems = ReadonlyMap<string, { item: SearchItem; json: string }>;
 

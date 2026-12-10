@@ -84,7 +84,7 @@ export function useCarPlayBrowse({
   const online = observing && !offline;
   const downloaded = route && 'downloaded' in route && route.downloaded === true;
 
-  const home = useHome(online);
+  const home = useHome(online, { subscribed: observing });
   const library = useLibraryItems('played', online);
   const albums = useAlbum(route?.type === 'album' ? route.id : '', { enabled: online && route?.type === 'album' && !downloaded, background: true });
   const artist = useArtist(route?.type === 'artist' ? route.id : '', { enabled: online && route?.type === 'artist', background: true });

@@ -55,10 +55,17 @@ final class ListCollectionView: UICollectionView {
     updateEdgeEffect()
   }
 
-  func updateEdgeEffect() {
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // The scroll-view hook can hide the system effects again on the first layout in a window.
+    if softEdge { updateEdgeEffect() }
+  }
+
+  private func updateEdgeEffect() {
     guard #available(iOS 26.0, *), window != nil else { return }
-    topEdgeEffect.isHidden = !softEdge
-    if softEdge { topEdgeEffect.style = .soft }
+    let effect = topEdgeEffect
+    if softEdge, effect.style != .soft { effect.style = .soft }
+    if effect.isHidden == softEdge { effect.isHidden = !softEdge }
   }
 
   /**
@@ -118,8 +125,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private var listLayout: ListModeLayout?
   private let collectionView: ListCollectionView
   private var dataSource: UICollectionViewDiffableDataSource<String, String>!
-  /** A press and hold on a row that reorders picks it up (pinned mode: the queue). */
-  private let hold = UILongPressGestureRecognizer()
   private var store: ListRegistry.Store?
   private var snapshot: ListSnapshot?
   private var specs: [String: SectionSpec] = [:]
@@ -137,7 +142,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private var rangesOffset: CGFloat = -.greatestFiniteMagnitude
   /** Covers loading ahead of the scroll, by row id. */
   private var prefetches: [String: SDWebImageCombinedOperation] = [:]
-  /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by section. */
+  /** The soft edge's pinned headings, drawn over the list (see `EdgeOverlayView`), by header id. */
   private let overlay = EdgeOverlayView()
   private var overlayHeaders: [String: UICollectionReusableView] = [:]
   /** Where each rail was scrolled to, by its row id, while its cell shows another (`RailCell`). */
@@ -202,7 +207,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         let listLayout = self.listLayout ?? makeListLayout()
         self.listLayout = listLayout
         collectionView.setCollectionViewLayout(listLayout, animated: false)
-        hold.isEnabled = false
         // UIKit prepares cells ahead of the scroll in what it takes for idle time, and in the list
         // layout each one is measured too: on a phone a batch of them ran past the frame (most of
         // the long frames of a flung list). Cells come as they scroll in, and covers are loaded
@@ -210,7 +214,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         collectionView.isPrefetchingEnabled = false
       } else {
         collectionView.setCollectionViewLayout(layout, animated: false)
-        hold.isEnabled = true
         collectionView.isPrefetchingEnabled = true
       }
       if let snapshot { apply(snapshot: snapshot) }
@@ -266,6 +269,17 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     setShadowNodeSize(-1, height: Float(height))
   }
 
+  /**
+   * The list is on screen: false while its page is faded out or Now Playing is collapsed, where
+   * the list stays in the window, unseen. The song playing hosts its glass only once it is shown.
+   */
+  var onScreen = true {
+    didSet {
+      guard onScreen != oldValue else { return }
+      for case let cell as NowPlayingCell in collectionView.visibleCells { cell.listOnScreen = onScreen }
+    }
+  }
+
   /** The song playing's artwork shows, or is left to the player's own while it flies in or out. */
   var nowPlayingArtworkShown = true {
     didSet {
@@ -287,10 +301,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     collectionView.allowsSelection = false
     // A drag puts the keyboard away, as the browse screens' lists did (Find in your library, Search).
     collectionView.keyboardDismissMode = .onDrag
-    // A press and hold anywhere on a row that reorders picks it up, as in SwiftUI's List in edit mode.
-    hold.addTarget(self, action: #selector(held(_:)))
-    hold.minimumPressDuration = 0.5
-    collectionView.addGestureRecognizer(hold)
     collectionView.onMovingEnded = { [weak self] in
       self?.reorderingItems.removeAll()
       self?.movingEnded()
@@ -298,7 +308,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     addSubview(collectionView)
     addSubview(overlay)
     overlay.clipsToBounds = true
-    category = traitCollection.preferredContentSizeCategory
+    category = steppedCategory
     configureDataSource()
   }
 
@@ -311,7 +321,11 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if collectionView.frame != bounds {
+    // A page frozen behind another (`BrowseStack`) is hidden with React's `display: none`, which
+    // lays the list out at no size. Taking that size let the collection view drop every cell, and
+    // the page came back to the front without its rows for a few frames while they were made again
+    // (an album's songs, on a tab's return). The list keeps its last real size until it has one again.
+    if collectionView.frame != bounds && !bounds.isEmpty {
       collectionView.frame = bounds
       overlay.frame = bounds
       placeIfNeeded()
@@ -324,9 +338,25 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     fitHeight()
   }
 
+  /**
+   * Steps above the reader's text size the rows are drawn at: the queue in an iPad's side pane is
+   * read from further away, as the player's own type is set larger there (`textStep`, from JS).
+   */
+  var textStep = 0 {
+    didSet { if textStep != oldValue { applyCategory() } }
+  }
+
+  private var steppedCategory: UIContentSizeCategory {
+    ListMetrics.stepped(traitCollection.preferredContentSizeCategory, by: textStep)
+  }
+
   override func traitCollectionDidChange(_ previous: UITraitCollection?) {
     super.traitCollectionDidChange(previous)
-    let next = traitCollection.preferredContentSizeCategory
+    applyCategory()
+  }
+
+  private func applyCategory() {
+    let next = steppedCategory
     guard next != category else { return }
     category = next
     heights.removeAll()
@@ -353,6 +383,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       cell.delegate = self
       cell.configure(id: id, content: self.store?.items[id], colors: self.colors, category: self.category)
       cell.artworkHidden = !self.nowPlayingArtworkShown
+      cell.listOnScreen = self.onScreen
     }
     let songRow = UICollectionView.CellRegistration<SongRowCell, String> { [weak self] cell, _, id in
       guard let self else { return }
@@ -470,6 +501,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     // Heights of rows that left are forgotten; headings keep theirs.
     let headers = Set(next.sections.compactMap(\.header))
     heights = heights.filter { items[$0.key] != nil || headers.contains($0.key) }
+    for (header, view) in overlayHeaders where !headers.contains(header) {
+      view.removeFromSuperview()
+      overlayHeaders.removeValue(forKey: header)
+    }
     // Rows added or taken away above the view (a song finishes and joins the history) leave
     // the view where it was relative to `home`, as the page kept its place on the song playing.
     let homeBefore = isListMode ? nil : layout.homeY
@@ -716,6 +751,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     ListRegistry.shared.setShift(listId, layout.homeY.map { Double($0 - collectionView.contentOffset.y) })
   }
 
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    QueueRowCell.closeOpen()
+  }
+
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     if !isListMode { recordShift() }
     reportVisibleRange(force: false)
@@ -745,9 +784,13 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
             let header = spec.header else { continue }
       if pinned.alpha > 0.5 { edge = max(edge, pinned.frame.maxY - offset) }
       shown.insert(header)
-      let view = overlayHeaders[header] ?? {
-        let view: UICollectionReusableView
-        if spec.headerKind == "toggles" {
+      let view: UICollectionReusableView
+      let wantsToggles = spec.headerKind == "toggles"
+      if let existing = overlayHeaders[header], (existing is TogglesView) == wantsToggles {
+        view = existing
+      } else {
+        overlayHeaders[header]?.removeFromSuperview()
+        if wantsToggles {
           let toggles = TogglesView()
           toggles.delegate = self
           toggles.configure(id: header, content: store?.items[header], colors: colors)
@@ -760,15 +803,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
         }
         overlayHeaders[header] = view
         overlay.addSubview(view)
-        return view
-      }()
+      }
       view.frame = pinned.frame.offsetBy(dx: 0, dy: -offset)
       view.alpha = pinned.alpha
       view.layer.zPosition = CGFloat(pinned.zIndex)
+      if view.isHidden { view.isHidden = false }
     }
-    for (header, view) in overlayHeaders where !shown.contains(header) {
-      view.removeFromSuperview()
-      overlayHeaders.removeValue(forKey: header)
+    for (header, view) in overlayHeaders where !shown.contains(header) && !view.isHidden {
+      // Keep the glass host ready when the toggles cross the pin boundary again.
+      view.isHidden = true
     }
     updateSoftMask(edge: edge)
   }
@@ -1091,59 +1134,29 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     return configuration
   }
 
-  /** A song row's context menu, from a press and hold on its song (not its buttons): the entries of its ⋯, built as it opens. */
+  /**
+   * A row's context menu, from a press and hold: on a song row's song (not its buttons), the
+   * entries of its ⋯; on a queue row (which has no ⋯; its handle reorders it), its menu. Built as it opens.
+   */
   func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
     guard !collectionView.isEditing, indexPaths.count == 1, let indexPath = indexPaths.first, let id = dataSource.itemIdentifier(for: indexPath),
-          store?.items[id]?.song != nil, let cell = collectionView.cellForItem(at: indexPath) as? SongRowCell,
-          cell.songContains(cell.convert(point, from: collectionView)) else { return nil }
-    return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+          let content = store?.items[id], let cell = collectionView.cellForItem(at: indexPath) else { return nil }
+    if let row = cell as? QueueRowCell {
+      guard content.menu == true, row.songContains(row.convert(point, from: collectionView)) else { return nil }
+      QueueRowCell.closeOpen()
+    } else {
+      guard content.song != nil, let row = cell as? SongRowCell, row.songContains(row.convert(point, from: collectionView)) else { return nil }
+    }
+    return ListMenus.fixed(UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
       ListMenus.deferred(item: { id }, request: { id, number in
         self?.onMenuRequest(["request": number, "item": id, "menu": "row"])
       }, select: { id, entry in
         self?.onAction(["type": "select", "item": id, "id": entry])
       })
-    }
+    })
   }
 
   // MARK: Reordering
-
-  private weak var carriedCell: QueueRowCell?
-  /** How far the finger is from the centre of the row it carries, so the row doesn't jump to it. */
-  private var carryOffset: CGFloat = 0
-
-  @objc private func held(_ hold: UILongPressGestureRecognizer) {
-    let point = hold.location(in: collectionView)
-    switch hold.state {
-    case .began:
-      guard let indexPath = collectionView.indexPathForItem(at: point), let id = dataSource.itemIdentifier(for: indexPath),
-            let section = sectionOfItem[id], specs[section]?.reorder == true,
-            let cell = collectionView.cellForItem(at: indexPath) as? QueueRowCell,
-            // The handle picks the row up itself.
-            cell.convert(point, from: collectionView).x < cell.contentView.frame.maxX,
-            collectionView.beginInteractiveMovementForItem(at: indexPath) else {
-        hold.isEnabled = false
-        hold.isEnabled = true
-        return
-      }
-      carriedCell = cell
-      carryOffset = point.y - cell.center.y
-      cell.carried = true
-      UISelectionFeedbackGenerator().selectionChanged()
-    case .changed:
-      guard let cell = carriedCell else { return }
-      collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: cell.center.x, y: point.y - carryOffset))
-    case .ended:
-      guard carriedCell != nil else { return }
-      carriedCell?.carried = false
-      carriedCell = nil
-      collectionView.endInteractiveMovement()
-    default:
-      guard carriedCell != nil else { return }
-      carriedCell?.carried = false
-      carriedCell = nil
-      collectionView.cancelInteractiveMovement()
-    }
-  }
 
   func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
                       atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {
@@ -1252,7 +1265,15 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     } else if let now = cell as? NowPlayingCell {
       if now.itemId != id || now.content != content { now.configure(id: id, content: content, colors: colors, category: category) }
       now.artworkHidden = !nowPlayingArtworkShown
+      now.listOnScreen = onScreen
+      now.waitForGlass()
     }
+  }
+
+  func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    // UIKit can keep the old song's cell in the window until it needs it again.
+    (cell as? SongRowCell)?.setCovered(true)
+    (cell as? NowPlayingCell)?.stopWaitingForGlass()
   }
 
   func collectionView(_ collectionView: UICollectionView, willDisplaySupplementaryView view: UICollectionReusableView,

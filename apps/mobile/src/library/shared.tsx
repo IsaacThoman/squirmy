@@ -1,11 +1,13 @@
 import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
 import type { AlbumSummary, Artwork } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
+import { useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  FlatList, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
+  FlatList, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { gradientThumbhash } from '../backdrop';
+import { showAlert } from '../dialog';
 import { useRealtime } from '../data/realtime';
 import { useKeptCollections, useViewer } from '../downloads/DownloadsProvider';
 import { specialCovers as gradients, type Collection } from './collections';
@@ -14,12 +16,17 @@ import { Cover, Icon } from '../ui';
 import { BrowseButton, CollectionTile } from './BrowseControls';
 import { useCollectionActions } from './collectionActions';
 import { mosaicCovers } from './mosaic';
+import { MadeCover } from './MadeCover';
+import { madeCover } from './madeArt';
 import { gutter, largeTextScale } from './gridLayout';
 import { nearListEnd } from './rows';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { createThemedStyles, radii, useColors } from '../theme';
 
 export { gutter, largeTextScale };
+
+/** Made covers (`madeCover`) are the iPhone's and iPad's; Android and the TV keep their covers. */
+const madeCovers = Platform.OS === 'ios' && !Platform.isTV;
 /**
  * How far a list of songs sits from the screen's edges. Less than the page's gutter, as in
  * Apple Music: a row pads its own number or cover in (`numberedRowLead`, `songRowLead`), so they line up
@@ -59,13 +66,22 @@ export {
 const specialBackdrops = new Map<keyof typeof gradients, Artwork>();
 
 /**
+ * A page with no picture behind it on iPhone and iPad: a gray with no hue, which the page's
+ * backdrop holds at its lightness (`pageBackdrop`). Liked Songs' purple cover would otherwise
+ * make its page, its cover and its hearts all one purple.
+ */
+const neutralBackdrop: Artwork = { id: 'special-neutral', color: '#808080', thumbhash: null };
+
+/**
  * The artwork whose colours fill a collection's page behind it (`ArtworkBackdrop`): its cover,
- * the first cover of its mosaic, or, for a built-in list with no cover, its tile's gradient.
+ * the first cover of its mosaic, or, for a built-in list with no cover, its tile's gradient (on
+ * iPhone and iPad a neutral gray, its cover being a flat tone or the placeholder).
  */
 export function collectionBackdrop(item: Pick<Collection, 'artwork' | 'artworks' | 'special'>): Artwork | null {
   const cover = item.artwork ?? mosaicCovers(item.artworks ?? [])[0];
   if (cover) return cover;
   if (!item.special) return null;
+  if (Platform.OS === 'ios' && !Platform.isTV) return neutralBackdrop;
   let made = specialBackdrops.get(item.special);
   if (!made) {
     const { colors } = gradients[item.special];
@@ -75,12 +91,17 @@ export function collectionBackdrop(item: Pick<Collection, 'artwork' | 'artworks'
   return made;
 }
 
-export function CollectionCover({ item, size, radius = radii.tile, background }: {
-  item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'>; size: number; radius?: number;
+export function CollectionCover({ item, size, radius = radii.tile, background, name }: {
+  item: Pick<Collection, 'artwork' | 'artworks' | 'special' | 'round' | 'dim'> & Partial<Pick<Collection, 'kind' | 'title' | 'made' | 'custom'>>; size: number; radius?: number;
   /** Android: what shows until a cover decodes, when the cover has no colour of its own (its own colour otherwise). */
   background?: string;
+  /** iOS: the name a made cover shows, where it differs from the item's title (a page's shown title). */
+  name?: string;
 }) {
   const styles = useStyles();
+  // iPhone and iPad: a mix, Top Songs or a list with no covers wears its name on its art's colour.
+  const made = madeCovers ? madeCover({ ...item, kind: item.kind ?? 'playlist', title: item.title ?? '' }, name) : null;
+  if (made) return <MadeCover made={made} size={size} radius={radius} />;
   const covers = mosaicCovers(item.artworks ?? []);
   const tint = (artwork: Artwork | null | undefined) => background ? { backgroundColor: artwork?.color ?? background } : undefined;
   let cover;
@@ -118,32 +139,56 @@ export function collectionDim(item: Collection, { viewer, offline, kept }: {
       : item.kind === 'playlist' ? !kept.playlists.has(item.key) : item.kind === 'mix';
 }
 
-/** `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set. */
+/**
+ * `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set.
+ * iOS: one dimmed only because it is not on the device says so in place of its subtitle, its
+ * title as legible as the rest (`offlineStatus`).
+ */
 export function useCollectionDim() {
   const { offline } = useRealtime();
   const kept = useKeptCollections();
   const viewer = useViewer();
   return useCallback((item: Collection): Collection => {
     const dim = collectionDim(item, { viewer, offline, kept });
+    if (dim && offline && iosStatus && !item.dim && !collectionDim(item, { viewer, offline: false, kept })) {
+      return { ...item, dim, subtitle: offlineStatus };
+    }
     return dim === Boolean(item.dim) ? item : { ...item, dim };
   }, [kept, offline, viewer]);
 }
+const iosStatus = Platform.OS === 'ios' && !Platform.isTV;
+/** What a collection that can't play offline says under its title (iOS), short enough for a grid's tiles: the offline mark says why. */
+export const offlineStatus = 'Unavailable';
 
 /**
  * Says the server cannot be reached, beside a page's title or back button. `iconOnly` leaves the
- * word to VoiceOver, where a large title and its buttons need the room.
+ * word to VoiceOver, where a large title and its buttons need the room. On the iPhone and iPad a
+ * tap says what that means and leads to the downloads, which still play.
  */
 export function OfflineBadge({ iconOnly, style }: { iconOnly?: boolean; style?: StyleProp<ViewStyle> }) {
   const colors = useColors();
   const styles = useStyles();
   const { offline } = useRealtime();
+  const router = useRouter();
   if (!offline) return null;
-  return <View style={[styles.offline, iconOnly && styles.offlineIconOnly, style]} accessible accessibilityRole="text"
-    accessibilityLabel="Offline. Only downloaded and cached music plays.">
+  const content = <>
     <Icon name="wifi.slash" size={iconOnly ? 16 : 13} color={colors.muted} />
     {!iconOnly && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.offlineText}>Offline</Text>}
-  </View>;
+  </>;
+  if (Platform.OS !== 'ios' || Platform.isTV) {
+    return <View style={[styles.offline, iconOnly && styles.offlineIconOnly, style]} accessible accessibilityRole="text"
+      accessibilityLabel="Offline. Only downloaded and cached music plays.">{content}</View>;
+  }
+  return <Pressable style={({ pressed }) => [styles.offline, iconOnly && styles.offlineIconOnly, style, pressed && { opacity: 0.55 }]}
+    hitSlop={10} accessibilityRole="button" accessibilityLabel="Offline" accessibilityHint="Says what plays while offline"
+    onPress={() => showAlert('You’re Offline', offlineMessage, [
+      { text: 'Downloads', onPress: () => router.push('/downloads') },
+      { text: 'OK', style: 'cancel' },
+    ])}>{content}</Pressable>;
 }
+
+/** What the offline mark explains when tapped. */
+export const offlineMessage = 'Downloaded and cached music still plays. Squirmy reconnects on its own once it can reach your server.';
 
 const railKey = (item: Collection) => item.key;
 function RailGap() {
@@ -193,7 +238,7 @@ export function SectionTitle({ title, detail, onPress, style }: { title: string;
   return <View style={[styles.sectionTitle, !onPress && styles.sectionTitleText, style]}>
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.sectionText}>{title}</Text>
     {detail && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.sectionDetail}>{detail}</Text>}
-    {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title="See all" icon="chevron.right" onPress={onPress} />}
+    {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title={Platform.OS === 'ios' && !Platform.isTV ? 'See All' : 'See all'} icon="chevron.right" onPress={onPress} />}
   </View>;
 }
 

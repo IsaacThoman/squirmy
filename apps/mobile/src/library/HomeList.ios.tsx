@@ -4,34 +4,53 @@ import { useCallback, useImperativeHandle, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, Lists, NativeList, type ListSection, type ListSnapshot, type NativeListProps } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
+import { useRealtime } from '../data/realtime';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { scrollEdgeFade, scrollEdgeReveal } from '../edgeStops';
-import { coverArt, collectionTile, gridSection, joinSections, railSection, titleSection } from '../native/browseList';
+import { coverArt, collectionTile, gridSection, joinSections, plainTile, playableFirst, railSection, titleSection } from '../native/browseList';
 import { useListData, useListId } from '../native/nativeList';
 import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useBrowseList';
 import { usePlaybackActions } from '../playback';
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
-import { homeRailItems, homeRailSize, homeSeeAllPress, type HomeListProps } from './homeRails';
+import { useContentWidth } from './contentWidth';
+import { headingTitle } from './headingTitle';
+import { homeRailHeading, recentlyAddedSection, serverPageTitle } from './homeHeading';
+import { recentGrid } from './recentGrid';
+import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
+import { readableTrailing, twoColumnWidth } from './regularLayout';
 import { gutter, largeTextScale, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
 import type { SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
+import { TopBarSlots } from './topBar';
 
 export type { HomeListProps } from './homeRails';
 
 /** Room above each section of Home. */
 const sectionTop = 26;
 
-/** Jump back in is a grid of pills, two to a row (one at accessibility sizes), at most this many: what to pick up again, at a glance. */
-const pillLimit = 8;
-/** A pill's cover, as `BrowseMetrics.pillHeight` draws it; between pills (`pillGap`). */
-const pillCover = 56;
-const pillGap = 8;
-/** Room above the pills, which have no title: closer under the page's title than a section's title stands. */
-const pillTop = 8;
+/** Room above the recently played grid, which has no title: closer under the page's title than a section's title stands. */
+const recentTop = 4;
+/** Every rail's tiles, whatever they hold, so the rails line up as Apple Music's do: two and a part across a phone. */
+const railTile = 146;
+/** In a wide window, about how wide a rail's tiles are: as many as fit across the pane, filling it. */
+const wideRailTile = 180;
+const tileGap = 12;
+
+/**
+ * A rail's tiles' side. In a wide window (an iPad's pane) the rails fill it as Apple Music's
+ * shelves do: whole tiles across it, edge to edge, rather than a phone's tiles that end midway.
+ */
+function railSize(width: number, fontScale: number): number {
+  if (width < twoColumnWidth || fontScale >= largeTextScale) return railTileSize(railTile, width, fontScale);
+  const room = width - gutter * 2;
+  const columns = Math.max(3, Math.floor((room + tileGap) / (wideRailTile + tileGap)));
+  return Math.floor((room - tileGap * (columns - 1)) / columns);
+}
 
 /**
  * Home on iOS: one native list (`modules/lists`, list mode). Each section is its title (with See
@@ -39,15 +58,18 @@ const pillTop = 8;
  * scrolls sideways, or its first songs as song rows. Nothing in it is a React view but the page's
  * title and buttons (`header`, a `ListSlot`), so neither scrolling Home nor a rail runs React.
  */
-export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
+export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset, bar }: HomeListProps) {
   const listId = useListId('home');
   const theme = useListTheme();
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
+  const { offline } = useRealtime();
   const markOf = useCollectionMarks();
   const actions = usePlaybackActions();
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
 
   // Each songs section's first few, played with the rest of the section.
@@ -65,40 +87,51 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   }), [actions, onTrackMenu, sections]);
   const rows = useNativeSongRows(songSections);
 
-  /** Each rail's collections, dimmed for the viewer. */
-  const rails = useMemo(() => new Map(sections.filter(section => section.kind !== 'tracks').map(section => [section.id,
-    homeRailItems(section, link).map(collectionDim)])), [collectionDim, link, sections]);
+  /** Each rail's collections, dimmed for the viewer; offline, what plays first. */
+  const rails = useMemo(() => new Map(sections.filter(section => section.kind !== 'tracks').map(section => {
+    const items = homeRailItems(section, link).map(collectionDim);
+    return [section.id, offline ? playableFirst(items) : items];
+  })), [collectionDim, link, offline, sections]);
 
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: 'header', kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
     for (const section of sections) {
       if (!homeSectionTitled(section)) {
-        // Square covers fill the pill's start, its corners clipping them; round ones stay round.
-        // It has no title: the pills say what they are, and it leads the page. At accessibility
-        // text sizes one to a row, as the grids drop a column, so a title wraps into words.
-        const columns = fontScale >= largeTextScale ? 1 : 2;
-        const pillWidth = Math.floor((width - gutter * 2 - pillGap * (columns - 1)) / columns);
-        const pills = (rails.get(section.id) ?? []).slice(0, pillLimit).map(item =>
-          collectionTile(item, coverArt(item, pillCover, 0, source), { menu: true, mark: markOf(item) }));
-        parts.push(gridSection(`pills:${section.id}`, pills, { columns, size: pillWidth, inset: gutter, pill: true, top: pillTop }));
+        // It has no title: it leads the page, and its tiles say what they are.
+        const recent = recentGrid(width, fontScale);
+        const tiles = (rails.get(section.id) ?? []).slice(0, recent.limit).map(item =>
+          plainTile(collectionTile(item, coverArt(item, recent.size, radii.tile, source), { menu: true, mark: markOf(item), viewerId })));
+        parts.push(gridSection(`recent:${section.id}`, tiles, { columns: recent.columns, size: recent.size, inset: gutter, compact: true, top: recentTop }));
         continue;
       }
       const seeAll = homeSeeAllPress(section, { link, onOpen }, tapFeedback) !== undefined;
+      // The server's titles are sentence case; iOS labels its headers in title case, on one line:
+      // "Because You Listened To" with the artist under it (`homeRailHeading`), and the server's new
+      // music as the page it opens is named (`serverPageTitle`).
+      const heading = homeRailHeading(section);
+      const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(heading.title);
+      // A list of songs' title ends where its rows do, so See All stays over them in a wide window.
+      const titleEnd = section.kind === 'tracks' ? readableTrailing(width, songListInset, songListInset) + gutter - songListInset : gutter;
       parts.push(titleSection(`title:${section.id}`, {
-        title: section.title, top: sectionTop,
-        ...seeAll ? { action: { title: 'See all', label: `See all ${section.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
-      }, gutter));
+        title, top: sectionTop, ...heading.subtitle ? { detail: heading.subtitle } : {},
+        ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
+      }, gutter, titleEnd));
       const songs = rows.ids.get(section.id);
       if (section.kind === 'tracks') {
-        // As a short list's (`SongList`): its separators stop short of the row's end.
+        // As a short list's (`SongList`): its separators stop short of the row's end. In a wide
+        // window the rows stop at a readable width rather than cross it.
         if (songs?.length) {
-          parts.push({ sections: [{ id: `section:${section.id}`, kind: 'song', items: songs, inset: songListInset, separatorTrailing: shortListSeparatorEnd }], items: {} });
+          const trailing = readableTrailing(width, songListInset, songListInset);
+          parts.push({ sections: [{
+            id: `section:${section.id}`, kind: 'song', items: songs, inset: songListInset, separatorTrailing: shortListSeparatorEnd,
+            ...trailing !== songListInset ? { insetTrailing: trailing } : {},
+          }], items: {} });
         }
         continue;
       }
-      const size = railTileSize(homeRailSize(section), width, fontScale);
+      const size = railSize(width, fontScale);
       const tiles = (rails.get(section.id) ?? []).map(item =>
-        collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
+        plainTile(collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item), viewerId })));
       parts.push(railSection(`rail:${section.id}`, tiles, size));
     }
     const built = joinSections(parts);
@@ -106,7 +139,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
       data: { ...built.items, ...rows.items },
     };
-  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, width]);
+  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, viewerId, width]);
   useListData(listId, snapshot, data);
 
   // What a key names: a collection on a rail.
@@ -142,9 +175,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     <NativeList style={styles.page} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={{ paddingTop: top + contentGap }}>{header}</View></ListSlot>
-      <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
+      {bar ? <TopBarSlots bar={bar} /> : <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentGap} /></View>
-      </ListSlot>
+      </ListSlot>}
     </NativeList>
     {rows.menus}
   </View>;

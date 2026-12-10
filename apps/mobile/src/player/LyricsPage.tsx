@@ -1,4 +1,4 @@
-import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
+import { availableLyricAlternates, shownLyricAlternates, type LyricAlternate } from '@squirmy/client-core';
 import type { LyricWord, TrackSummary } from '@squirmy/contracts';
 import { LinearGradient } from 'expo-linear-gradient';
 import { memo, use, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PropsWithChildren, type Ref } from 'react';
@@ -43,6 +43,12 @@ export type LyricsProps = {
   bottomChrome?: number;
   /** How far down the screen the page starts, in points, open: the sung line sits a third of the way down the screen (`sungLineAnchor`). */
   screenTop?: number;
+  /**
+   * iOS: which of the lines' translation and romanization show, when Now Playing's header holds
+   * the translate button rather than the page (`onAlternates` says which the song has).
+   */
+  alternates?: Record<LyricAlternate, boolean>;
+  onAlternates?: (available: readonly LyricAlternate[]) => void;
 };
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */

@@ -1,5 +1,5 @@
 import { creditGroups, isArtistBlocked, isPlayable, isTrackBlocked, librarySave, trackBlockLabel, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
-import type { TrackSummary } from '@squirmy/contracts';
+import type { ShareExpiry, TrackSummary } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { TrackDownload } from '../downloads/model';
 import type { Page } from './links';
@@ -13,7 +13,8 @@ export type TrackAction = {
   subtitle?: string;
   icon: string;
   destructive?: boolean;
-  run?: () => void;
+  /** The bound command. Share takes how long its link works, chosen in its submenu (`withShareChoices`). */
+  run?: (expiresIn?: ShareExpiry) => void;
   href?: Href;
   /** A page in the tab on screen when the action runs. */
   page?: { page: Extract<Page, 'album' | 'artist' | 'songs'>; id: string };
@@ -26,6 +27,8 @@ export type TrackAction = {
   rating?: number;
   /** The artist targeted by Block / Unblock artist. */
   artistRef?: { id: string; name: string };
+  /** iOS: how long the link Share makes works, chosen in its submenu (`withShareChoices`); elsewhere Share asks. */
+  expiresIn?: ShareExpiry;
 };
 
 export type TrackActionId =
@@ -89,8 +92,9 @@ export function queuedNotice(title: string, placement: 'next' | 'last'): Playbac
 const failed = (what: string) => ({ title: `${what}. Try again`, icon: 'exclamationmark.circle' });
 
 /** A key for an action in a list: a track has one "Go to" action per artist, and Rating one Rate per number of stars. */
-export function trackActionKey(action: Pick<TrackAction, 'id' | 'page' | 'rating' | 'artistRef'>): string {
+export function trackActionKey(action: Pick<TrackAction, 'id' | 'page' | 'rating' | 'artistRef' | 'expiresIn'>): string {
   if (action.rating !== undefined) return `${action.id}:${action.rating}`;
+  if (action.expiresIn !== undefined) return `${action.id}:${action.expiresIn}`;
   if (action.artistRef) return `${action.id}:${action.artistRef.id}`;
   return action.page ? `${action.id}:${action.page.id}` : action.id;
 }

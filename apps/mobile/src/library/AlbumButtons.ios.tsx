@@ -1,7 +1,7 @@
-import { Button, Host, HStack, Image, Menu, ProgressView, Section, Text, Toggle } from '@expo/ui/swift-ui';
+import { Button, Host, HStack, Image, Menu, ProgressView, Text } from '@expo/ui/swift-ui';
 import {
   accessibilityHidden, accessibilityLabel, background, buttonBorderShape, buttonStyle, clipShape, contentShape, controlSize, disabled as disabledModifier,
-  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, opacity, padding, progressViewStyle, shapes, tint,
+  dynamicTypeSize, font, foregroundStyle, frame, lineLimit, menuIndicator, menuOrder, opacity, padding, progressViewStyle, shapes, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
@@ -10,6 +10,8 @@ import { NavProgress } from '../downloads/DownloadMarkIcon';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import { useColors } from '../theme';
 import { useBrowseBackLabel } from './links';
+import { findRowAction, rowMenuEntries } from '../native/menuEntries';
+import { NavChoices, navSymbolColor, PageMenuEntries, useGlassEdge } from './NavGroup';
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
@@ -23,24 +25,24 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
   // The host is 44 square whatever the text size. Left to grow with it, the spinner and the
   // glass around it drew 57 across at the largest size, over the buttons beside it.
   const fixedSize = dynamicTypeSize({ max: 'large' });
+  const edge = useGlassEdge('circle');
   const look = glass
-    ? [buttonStyle('glass'), buttonBorderShape('circle'), fixedSize, accessibilityLabel(label)]
-    : [buttonStyle('plain'), background(colors.surface), clipShape('circle'), fixedSize, accessibilityLabel(label)];
+    ? [buttonStyle('glass'), buttonBorderShape('circle'), fixedSize, accessibilityLabel(label), ...edge]
+    : [buttonStyle('plain'), background(colors.surface), clipShape('circle'), fixedSize, accessibilityLabel(label), ...edge];
   const content = busy
     ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), size, hitShape]} />
     // The button carries the label; left alone, the image would announce its symbol's name.
     : <Image systemName={icon as SymbolName} size={progress === undefined ? 20 : 17}
-      color={failed ? colors.danger : selected || progress !== undefined ? colors.accent : colors.text} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
+      color={navSymbolColor({ icon, failed, selected, progress }, colors)} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
   const items = menu
-    ? menu.map(action => <Button key={action.title} label={action.title} systemImage={action.icon as SymbolName}
-      role={action.destructive ? 'destructive' : undefined} onPress={action.onPress} />)
+    ? <PageMenuEntries entries={rowMenuEntries(menu)} run={title => findRowAction(menu, title)?.onPress()} />
     : choices && <NavChoices choices={choices} />;
   const button = (
     // Over the safe area on iPad, in the tab bar's row (`useFloatingNav`): the host must not move its button out of it.
     <Host ignoreSafeArea="container" style={{ width: 44, height: 44 }}>
       {/* A menu, such as an album's ⋯, is the system's own, as on a song row. */}
       {items
-        ? <Menu label={content} modifiers={[...look, menuIndicator('hidden')]}>{items}</Menu>
+        ? <Menu label={content} modifiers={[...look, menuIndicator('hidden'), menuOrder('fixed')]}>{items}</Menu>
         : <Button onPress={onPress} modifiers={look}>{content}</Button>}
     </Host>
   );
@@ -49,42 +51,12 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
 }
 
 /**
- * A menu's choices as the system draws a picker's: the chosen one checked, each subtitle under
- * its title. A toggle is how a SwiftUI menu checks an item; choosing the checked one again
- * leaves it so.
+ * Back: a chevron in a glass circle, as Apple Music's pages have it, the same on every page. It
+ * names the page it returns to for VoiceOver ("Back to Library").
  */
-function NavChoices({ choices }: Pick<Required<AlbumNavProps>, 'choices'>) {
-  return choices.map((group, index) => <Section key={index} title={group.heading}>
-    {group.options.map(choice => choice.checked === undefined
-      ? <Button key={choice.id} label={choice.title} onPress={choice.onPress} />
-      : <Toggle key={choice.id} isOn={choice.checked} onIsOnChange={choice.onPress}>
-        <Text>{choice.title}</Text>
-        {choice.subtitle ? <Text>{choice.subtitle}</Text> : null}
-      </Toggle>)}
-  </Section>);
-}
-
-/** Back, naming the page it returns to ("‹ Library") when there is one; a plain chevron otherwise. */
 export function BrowseBackButton({ onPress }: { onPress: () => void }) {
   const source = useBrowseBackLabel();
-  const colors = useColors();
-  const glass = isLiquidGlassAvailable();
-  if (!source) return <AlbumNavButton icon="chevron.left" label="Go back" onPress={onPress} />;
-  // 44 tall like the round buttons beside it, and as wide as its label up to 112. The glass pads
-  // its content by 7 on each side, so the plain button pads itself to match.
-  const fixedSize = dynamicTypeSize({ max: 'large' });
-  return (
-    <Host ignoreSafeArea="container" matchContents={{ horizontal: true }} style={{ height: 44 }}>
-      <Button onPress={onPress} modifiers={glass
-        ? [buttonStyle('glass'), buttonBorderShape('capsule'), fixedSize, accessibilityLabel(`Back to ${source}`)]
-        : [buttonStyle('plain'), background(colors.surface), clipShape('capsule'), fixedSize, accessibilityLabel(`Back to ${source}`)]}>
-        <HStack spacing={4} modifiers={[padding({ horizontal: glass ? 3 : 10 }), frame({ height: glass ? 30 : 44 }), frame({ maxWidth: glass ? 98 : 112 }), hitShape]}>
-          <Image systemName="chevron.left" size={16} color={colors.text} modifiers={[accessibilityHidden(true)]} />
-          <Text modifiers={[foregroundStyle(colors.text), font({ textStyle: 'subheadline', weight: 'semibold' }), lineLimit(1)]}>{source}</Text>
-        </HStack>
-      </Button>
-    </Host>
-  );
+  return <AlbumNavButton icon="chevron.left" label={source ? `Back to ${source}` : 'Back'} onPress={onPress} />;
 }
 
 export function AlbumPlaybackButtons({ title, actions }: AlbumPlaybackProps) {

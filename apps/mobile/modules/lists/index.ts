@@ -9,9 +9,13 @@ export type ListMenuEntry = {
   subtitle?: string;
   icon?: string;
   destructive?: boolean;
+  /** The current choice of a submenu, shown with a checkmark. */
+  checked?: boolean;
   /** A submenu, or with `inline` a section of the menu set apart by lines (SwiftUI's `Divider`). */
   children?: readonly ListMenuEntry[];
   inline?: boolean;
+  /** With `inline`: its entries in a row across the menu (UIKit's medium elements). */
+  row?: boolean;
   /** What VoiceOver reads, when the title is not enough. */
   label?: string;
 };
@@ -81,7 +85,7 @@ export type ListSong = {
   state?: 'playing' | 'paused' | 'loading';
   /** It can't play here: gray, its number or cover faded. */
   unavailable?: boolean;
-  heart?: { icon: string; label: string; selected: boolean; tone?: 'accent' | 'danger' };
+  heart?: ListHeart;
   /** "Continue from here", left of the heart: what VoiceOver reads for it. */
   continueLabel?: string;
   /** What VoiceOver reads for the row, which plays the song. */
@@ -111,6 +115,9 @@ export type CoverArt = {
   radius?: number;
   icon?: string;
   mark?: string;
+  /** A made cover (`madeCover`): `name` in white on `tone`, over `covers` in a row. */
+  name?: string;
+  tone?: string;
 };
 
 /**
@@ -150,10 +157,10 @@ export type BrowseContent = {
   title?: string;
   detail?: string;
   action?: { title: string; label: string; icon?: string };
-  /** Room above a section's title, or above a row of pills (the first of a grid with no title). */
+  /** Room above a section's title, or above a grid's first row when it has no title. */
   top?: number;
-  /** A grid's row of pills: each tile its cover at the start and its title beside it (Home's Jump back in). */
-  pill?: boolean;
+  /** A grid's row of small tiles: each its cover and one line of title, no subtitle (Home's recently played). */
+  compact?: boolean;
 };
 
 /** What a row or heading shows. Each kind reads its own fields. */
@@ -167,10 +174,15 @@ export type ListItem =
     faded?: boolean;
     cover?: ListCover;
     label: string;
+    /** A press and hold on the row opens its menu (`onMenuRequest` with `menu: 'row'`). */
     menu?: boolean;
     menuLabel?: string;
     /** VoiceOver's custom actions, each chosen as the menu entry of its id. */
     actions?: readonly { id: string; title: string }[];
+    /** The song's heart, as a song row's: `liked` while saved, drawn in the theme's `liked`. */
+    heart?: ListHeart;
+    /** A swipe to the left reveals Remove; a full swipe removes the song (`onAction` `swipe`, id `remove`). */
+    removable?: boolean;
   }
   | {
     kind: 'nowPlaying';
@@ -182,7 +194,7 @@ export type ListItem =
     status?: string;
     statusAction?: string;
     cover?: ListCover;
-    heart?: { icon: string; label: string; selected: boolean; tone?: 'accent' | 'danger' };
+    heart?: ListHeart;
     menu?: boolean;
     menuLabel?: string;
     /** The title and artist open a menu of links (`onMenuRequest` with `menu: 'links'`). */
@@ -201,6 +213,9 @@ export type ListItem =
   | { kind: 'song'; song: ListSong }
   | { kind: BrowseKind; browse: BrowseContent };
 
+/** A heart: `liked` saved (the theme's `liked`), `accent`, `danger` a change the server refused; otherwise off. */
+export type ListHeart = { icon: string; label: string; selected: boolean; tone?: 'liked' | 'accent' | 'danger' };
+
 /** The palette rows are drawn in (`useColors`), and how far a gray row's cover fades. */
 export type ListTheme = {
   text: string; muted: string; quiet: string; accent: string; onAccent: string; danger: string;
@@ -209,6 +224,8 @@ export type ListTheme = {
   stroke?: string;
   /** The playing bars beside a numbered row. */
   nowPlaying?: string;
+  /** A liked heart (`tone: 'liked'`): the app's purple, kept over a cover where `accent` is white or black. Defaults to `accent`. */
+  liked?: string;
 };
 
 export type ListAction =
@@ -234,10 +251,14 @@ export type NativeListProps = ViewProps & {
   editing?: boolean;
   /** Now Playing covers the list: the playing bars hold still. */
   covered?: boolean;
+  /** The list is on screen (default true): false while its page is faded out or Now Playing is collapsed, where it stays mounted, unseen. */
+  onScreen?: boolean;
   /** False for a short list inside a page that scrolls. */
   scrollEnabled?: boolean;
   /** As tall as its rows: the list sets its own height (a short list inside a page that scrolls). */
   fitsContent?: boolean;
+  /** Draws the rows this many text sizes above the reader's (the queue in an iPad's side pane, read from further away). */
+  textStep?: number;
   /** `ListSlot`s: React Native content the list draws where its sections say. */
   children?: ReactNode;
   onAction: (event: { nativeEvent: ListAction }) => void;

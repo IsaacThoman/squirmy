@@ -4,6 +4,7 @@ import type { ReactElement, Ref } from 'react';
 import type { SharedValue } from 'react-native-reanimated';
 import { homeSeeAll } from './homeSeeAll';
 import type { LibraryListHandle } from './LibraryList';
+import type { ListTopBar } from './topBar';
 import { serverMusicHref, type Page } from './links';
 import { albumCollection, artistCollection, homeItemCollection, playlistCollection, type Collection } from './collections';
 
@@ -20,6 +21,8 @@ export type HomeListProps = {
   bottomInset: number;
   /** Android: where the list is scrolled, for the top app bar over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
+  /** iOS: the page's top bar (`topBar.tsx`), in place of the status bar's edge. */
+  bar?: ListTopBar;
 };
 
 /** A rail's tiles' width, by what the section holds (`recently-added`'s are larger). */

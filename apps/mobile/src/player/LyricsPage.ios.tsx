@@ -1,7 +1,7 @@
 import { availableLyricAlternates, shownLyricAlternates } from '@squirmy/client-core';
 import type { LyricWord } from '@squirmy/contracts';
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { AccessibilityInfo, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { AccessibilityInfo, StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import Animated, {
   cancelAnimation, Easing, ReduceMotion, scrollTo, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useScrollOffset, useSharedValue,
   withTiming, type SharedValue,
@@ -11,7 +11,8 @@ import { useTrackLyrics } from './useTrackLyrics';
 import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
-import { useColors } from '../theme';
+import { AlbumNavButton } from '../library/AlbumButtons';
+import { useAccessibilityLook } from '../theme';
 import { selectionFeedback } from './design';
 import {
   blurReachFor, chromeDeadline, initialChrome, lineLook, lineSpacing, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, shouldAnimateLyricMove,
@@ -20,17 +21,32 @@ import {
 import LyricsEmpty from './LyricsEmpty';
 import type { LyricsProps } from './LyricsPage';
 import { usePlayerShown } from './visibility';
+import { withBreaks } from './lyricBreaks';
+import { LyricBreaks } from '../../modules/now-playing';
+
+/** The lines' margins: the leading one on the header's artwork, a narrower trailing one, so a line runs nearly the page's width. */
+const leading = 24;
+const trailing = 16;
+/** The widest a line runs, the readable width on an iPad's pane. */
+const lineMax = 530;
 
 /** How far a line change may visibly carry the lines, as a share of the page; a longer jump scrolls instead. */
 const waveReach = 0.6;
 /** Just past the lyrics panel's fade-out, so hiding the page resets browsing only once it is off screen. */
 const hideFadeMs = 250;
+/**
+ * Lines mounted at a time while the page is hidden, and how far apart. Each line is a SwiftUI
+ * host: a song's sixty-odd at once held the main thread for about 95 ms just as Now Playing
+ * settled open (or as a skip landed). A few per step, two frames apart, so each step is mounted
+ * before the next is sent; shown, the page mounts what is left at once.
+ */
+const linesPerStep = 6;
+const lineStepMs = 34;
 
 
-type AccessibilitySetting = 'reduceMotionChanged' | 'reduceTransparencyChanged' | 'screenReaderChanged';
+type AccessibilitySetting = 'reduceMotionChanged' | 'screenReaderChanged';
 const settingQuery = {
   reduceMotionChanged: () => AccessibilityInfo.isReduceMotionEnabled(),
-  reduceTransparencyChanged: () => AccessibilityInfo.isReduceTransparencyEnabled(),
   screenReaderChanged: () => AccessibilityInfo.isScreenReaderEnabled(),
 } satisfies Record<AccessibilitySetting, () => Promise<boolean>>;
 
@@ -57,27 +73,49 @@ type Wave = { shift: SharedValue<number>; clock: SharedValue<number> };
  * or scrolling back up, brings it back. Scrolling by hand clears the blur, and a few seconds
  * after the scroll rests the page goes back to the sung line. The rules are `lyricsChrome`'s.
  */
-export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle }: LyricsProps) {
-  const colors = useColors();
+export default memo(function LyricsPage({ track, selected, ref, onControlsHidden, keepControls, coverMiddle, alternates: headerShown, onAlternates }: LyricsProps) {
   const shown = usePlayerShown();
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
   const playing = useIsPlaying();
   const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
-  const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
+  const { lines: given, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
+  // Japanese, Chinese and Korean lines that need two lines are set as two of about the same length
+  // at a phrase's end (`LyricBreaks`), rather than leave a character or two alone on the second.
+  const [pageWidth, setPageWidth] = useState(0);
+  const lineWidth = Math.min(lineMax, pageWidth - leading - trailing);
+  const lines = useMemo(() => {
+    const breaker = LyricBreaks;
+    if (!breaker || lineWidth <= 0) return given;
+    return given.map(line => {
+      // Measured in the lines' type as `LyricButton` draws it, at the reader's text size.
+      const breaks = breaker.balanced(line.text, lineWidth, fontScale);
+      if (!breaks.length) return line;
+      const set = withBreaks(line.text, line.words, breaks);
+      return { ...line, text: set.text, ...set.words ? { words: set.words as typeof line.words } : {} };
+    });
+  }, [given, lineWidth, fontScale]);
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
-  const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
+  const [ownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
+  // In Now Playing's compact header, the translate button is the header's, beside the heart: the page only shows what it chose.
+  const shownAlternates = headerShown ?? ownAlternates;
+  useEffect(() => {
+    if (!onAlternates) return;
+    onAlternates(alternates.map(({ field }) => field));
+    return () => onAlternates([]);
+  }, [alternates, onAlternates]);
   // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
   // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
-  const reduceTransparency = useAccessibilitySetting('reduceTransparencyChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
+  const { contrast, reduceTransparency } = useAccessibilityLook();
   // Blur is motion and transparency both; VoiceOver's users may still read the screen, so it goes too.
   const blurs = !reduceMotion && !reduceTransparency && !screenReader;
   const timed = synced && lines.length > 0;
+  const mountedLines = useStaggeredCount(lines.length, visible);
 
   // Plain lyrics have no sung line to keep up with, so the transport stays for them, and while
   // paused, and while VoiceOver runs: its users find the controls where they left them.
@@ -130,8 +168,6 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const wave: Wave = { shift: useSharedValue(0), clock: useSharedValue(waveDuration) };
   const lineBoxes = useRef<LineBox[]>([]);
   const [viewport, setViewport] = useState(0);
-  // Where the lines' scroll view starts on the page: below the translation toggles, when there are any.
-  const [scrollTop, setScrollTop] = useState(0);
   // Every line that fits on the page is blurred, however tall the page is.
   const reach = blurReachFor(viewport);
   // Bumped when the sung line is laid out (or laid out again, as when the text size changes).
@@ -140,7 +176,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // The sung line's top sits this far down the page: enough for the line before it to show above.
   const anchor = Math.round(Math.min(40 + 26 * fontScale, viewport * 0.3 || Infinity));
   // Beside the cover, the sung line is centred on the cover's middle instead. Plain lyrics start at the top either way.
-  const middle = timed && coverMiddle !== undefined ? coverMiddle - scrollTop : undefined;
+  const middle = timed && coverMiddle !== undefined ? coverMiddle : undefined;
   // The room above the first line: as far down as a sung line's top may sit.
   const lead = Math.round(Math.max(anchor, middle ?? 0));
 
@@ -224,10 +260,13 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   };
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
+  // Tapping a line goes there and, as Apple Music does, brings the controls back and follows the
+  // line again. The line is a SwiftUI button, whose taps the page's touch handlers never see.
   const seek = useCallback((startMs: number) => {
     selectionFeedback();
     actionsRef.current.seek(startMs);
-  }, []);
+    dispatch({ type: 'tap' });
+  }, [dispatch]);
   const watched = Math.max(0, sung);
   const watchedRef = useRef(watched);
   watchedRef.current = watched;
@@ -239,27 +278,30 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     if (index === watchedRef.current && (before?.top !== box.top || before.height !== box.height)) setPlaced(count => count + 1);
   }, []);
 
-  if (!lines.length) return <View style={styles.page}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
+  // The page's width is known before lyrics arrive, so their first frame is already set at its breaks.
+  const measurePage = (event: LayoutChangeEvent) => setPageWidth(event.nativeEvent.layout.width);
+  if (!lines.length) return <View style={styles.page} onLayout={measurePage}><LyricsEmpty lyrics={lyrics} track={track} /></View>;
 
   return (
-    <View style={styles.page}
+    <View style={styles.page} onLayout={measurePage}
       // A tap anywhere on the lyrics, a line included, brings the transport back and the page to the sung line.
       onTouchStart={() => { dragged.current = false; }}
       onTouchEnd={() => { if (!dragged.current) dispatch({ type: 'tap' }); }}>
-      {alternates.length > 0 && <View style={styles.alternates}>
-        {alternates.map(({ field, label }) => <Pressable key={field} accessibilityRole="togglebutton"
-          accessibilityState={{ checked: shownAlternates[field] }}
-          onPress={() => { selectionFeedback(); setShownAlternates(current => ({ ...current, [field]: !current[field] })); }}
-          style={[styles.alternate, shownAlternates[field] && { backgroundColor: colors.overlay }]}>
-          <Text style={{ color: shownAlternates[field] ? colors.text : colors.muted, fontWeight: '600' }}>{label}</Text>
-        </Pressable>)}
+      {/* One translate button, as Apple Music has, only when there is something to show: a system
+          menu of the line's romanization and translation, each on or off. Over the lines' corner only
+          where Now Playing has no compact header to hold it (the iPad's side pane). */}
+      {alternates.length > 0 && !headerShown && <View style={styles.alternates}>
+        <AlbumNavButton icon="translate" label="Translation and romanization"
+          choices={[{ options: alternates.map(({ field, label }) => ({
+            id: field, title: label, checked: shownAlternates[field],
+            onPress: () => setShownAlternates(current => ({ ...current, [field]: !current[field] })),
+          })) }]} />
       </View>}
       <Animated.ScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="never"
         onLayout={(event) => {
-          const { y, height } = event.nativeEvent.layout;
-          setScrollTop(y);
+          const { height } = event.nativeEvent.layout;
           setViewport(height);
           scrollable.value = contentHeight.current - height;
         }}
@@ -294,21 +336,34 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
       >
         {/* The lines and the credits all ride the wave together, so one transform carries them. */}
         <Riding wave={wave}>
-          {lines.map((line, index) => {
+          {lines.slice(0, mountedLines).map((line, index) => {
             // Before the first line is sung (`sung` is -1), it waits dim at the top like the rest.
-            const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach });
+            const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach, legible: { contrast } });
             const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
               startMs={line.startMs} active={active} live={active && shown}
               opacity={look.opacity} blur={look.blur}
               onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
           })}
-          {credits && <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />}
+          {credits && mountedLines >= lines.length && <LyricCredits credits={credits} opacity={browsing ? 0.62 : 0.45} />}
         </Riding>
       </Animated.ScrollView>
     </View>
   );
 });
+
+/** How many of `total` lines to mount: all while `all`, otherwise `linesPerStep` more every `lineStepMs`. */
+function useStaggeredCount(total: number, all: boolean): number {
+  const [count, setCount] = useState(() => (all ? total : Math.min(total, linesPerStep)));
+  const target = all ? total : count;
+  if (target !== count) setCount(target);
+  useEffect(() => {
+    if (count >= total) return;
+    const timer = setTimeout(() => setCount(current => Math.min(total, current + linesPerStep)), lineStepMs);
+    return () => clearTimeout(timer);
+  }, [count, total]);
+  return Math.min(count, total);
+}
 
 type LyricRowProps = {
   index: number;
@@ -365,7 +420,7 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  alternates: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingHorizontal: 25, marginBottom: 4 },
-  alternate: { justifyContent: 'center', borderRadius: 20, minHeight: 44, paddingHorizontal: 12 },
-  content: { paddingHorizontal: 25 },
+  // Its right edge on the header's above, the ⋯'s (`artworkInset`); the first line starts below it.
+  alternates: { position: 'absolute', top: 0, right: 24, zIndex: 1 },
+  content: { paddingLeft: leading, paddingRight: trailing },
 });

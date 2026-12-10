@@ -50,8 +50,8 @@ function Surfaces({ native }: { native: Native }) {
   const playback = usePlaybackState();
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
-  // Share Home's fetcher so a refresh from an active screen can still use it.
-  const home = useHome(false).data;
+  // Jump Back In needs fresh Home data even while the app shows another tab.
+  const home = useHome(native.hasWidgets).data;
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.

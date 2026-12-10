@@ -1,9 +1,9 @@
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { tileLines } from './tileLines';
+import { iosTileLines, tileLines } from './tileLines';
 
 // The native list draws most tiles (`BrowseCells.swift`) and works out their heights without
-// measuring them (`BrowseMetrics.swift`), so its line counts must be the SwiftUI tiles' too.
+// measuring them (`BrowseMetrics.swift`), so its line counts must be iOS's SwiftUI tiles' too.
 // The mobile app has no Node types; TypeScript's own file system calls stand in for `node:fs`.
 const metricsPath = decodeURIComponent(new URL('../../modules/lists/ios/BrowseMetrics.swift', import.meta.url).pathname);
 
@@ -14,7 +14,7 @@ function nativeLines(name: 'titleLines' | 'subtitleLines') {
 }
 
 describe('tile lines', () => {
-  it('gives a title two lines and a subtitle one', () => {
+  it('gives Android a title two lines and a subtitle one', () => {
     expect(tileLines(false)).toEqual({ title: 2, subtitle: 1 });
   });
 
@@ -22,8 +22,13 @@ describe('tile lines', () => {
     expect(tileLines(true)).toEqual({ title: 3, subtitle: 2 });
   });
 
-  it('matches the native list tiles', () => {
-    expect(nativeLines('titleLines')).toEqual({ large: tileLines(true).title, regular: tileLines(false).title });
-    expect(nativeLines('subtitleLines')).toEqual({ large: tileLines(true).subtitle, regular: tileLines(false).subtitle });
+  it('gives iOS one line of each, as Apple Music’s grids, and two at accessibility sizes', () => {
+    expect(iosTileLines(false)).toEqual({ title: 1, subtitle: 1 });
+    expect(iosTileLines(true)).toEqual({ title: 2, subtitle: 2 });
+  });
+
+  it('matches the native list tiles on iOS', () => {
+    expect(nativeLines('titleLines')).toEqual({ large: iosTileLines(true).title, regular: iosTileLines(false).title });
+    expect(nativeLines('subtitleLines')).toEqual({ large: iosTileLines(true).subtitle, regular: iosTileLines(false).subtitle });
   });
 });

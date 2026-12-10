@@ -1,7 +1,10 @@
 /** A button of `showAlert`, as `Alert.alert` takes them. */
 export type AlertButtonSpec = { text?: string; style?: 'default' | 'cancel' | 'destructive'; onPress?: () => void };
-/** `cancelable`: back and a tap outside close it even without a Cancel button. `onDismiss` runs when they do. */
-export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void };
+/**
+ * `cancelable`: back and a tap outside close it even without a Cancel button. `onDismiss` runs when they do.
+ * `sheet` (iOS): a confirmation dialog rather than an alert, growing from `anchor` (a view's React tag) when given.
+ */
+export type AlertOptionsSpec = { cancelable?: boolean; onDismiss?: () => void; sheet?: boolean; anchor?: number };
 
 // The words the shared labels capitalise in Apple's title case that are plain words, not names:
 // "Liked Songs", a playlist's or a sign-in provider's name keep theirs.
@@ -49,5 +52,39 @@ export function dialogButtons(buttons: readonly AlertButtonSpec[], options?: Ale
     middle: others.slice(0, -1),
     dismissible: Boolean(cancel) || all.length === 1 || options?.cancelable === true,
     onDismiss: cancel?.onPress ?? (all.length === 1 ? all[0].onPress : options?.onDismiss),
+  };
+}
+
+// Short words Apple's title case leaves lower case inside a label ("Add to Playlist").
+const minorWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'of', 'on', 'or', 'the', 'to', 'with']);
+
+/**
+ * Apple's title case for a label written in sentence case, for iOS where the shared label is
+ * Material's: "Add to playlist" → "Add to Playlist", "Play separately on this iPhone" →
+ * "Play Separately on This iPhone". Only labels the app writes go through it, never a name.
+ */
+export function titleCase(label: string): string {
+  return label.split(' ').map((word, index, words) => {
+    const lower = word.toLowerCase();
+    if (index > 0 && index < words.length - 1 && minorWords.has(lower)) return lower;
+    // A name with its own capitals (iPhone, iPad) keeps them.
+    if (/[A-Z]/.test(word.slice(1))) return word;
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  }).join(' ');
+}
+
+/**
+ * The buttons of a confirmation dialog in the system's order: the actions as given, Cancel last
+ * (the system leaves it out when the dialog is anchored; dismissing it then runs Cancel too).
+ */
+export function confirmationLayout(buttons: readonly AlertButtonSpec[]) {
+  const cancel = buttons.findIndex(button => button.style === 'cancel');
+  const order = [...buttons.keys()].filter(index => index !== cancel);
+  if (cancel >= 0) order.push(cancel);
+  return {
+    order,
+    labels: order.map(index => buttons[index]!.text ?? 'OK'),
+    cancelIndex: cancel >= 0 ? order.length - 1 : undefined,
+    destructiveIndexes: order.flatMap((index, at) => buttons[index]!.style === 'destructive' ? [at] : []),
   };
 }

@@ -43,7 +43,7 @@ describe('songListItem', () => {
     expect(song.explicit).toBe(true);
     expect(song.mark).toEqual({ symbol: 'arrow.down.circle.fill', tone: 'accent' });
     expect(song.trailing).toEqual(['remove', 'next', 'last']);
-    expect(song.heart).toEqual({ icon: 'heart.fill', label: 'Remove Song a from library', selected: true, tone: 'accent' });
+    expect(song.heart).toEqual({ icon: 'heart.fill', label: 'Remove Song a from library', selected: true, tone: 'liked' });
     expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit');
   });
 

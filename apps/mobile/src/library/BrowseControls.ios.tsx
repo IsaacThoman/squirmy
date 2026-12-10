@@ -1,23 +1,27 @@
-import { useImperativeHandle, useMemo, useState } from 'react';
+import { memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Divider, Host, HStack, Image, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Pressable, StyleSheet, Text as RNText, useWindowDimensions, View } from 'react-native';
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
+import { artTone } from '../backdrop';
 import { useArtworkSources } from '../data/artwork';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
-import { ActionMenu, type MenuEntry } from '../native/ActionMenu';
+import { ActionMenu } from '../native/ActionMenu';
+import { findRowAction, rowMenuEntries } from '../native/menuEntries';
 import { Symbol, hitShape, plainButton } from '../native/Controls';
 import type {
-  BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
+  AccountButtonProps, BarButtonsProps, BrowseButtonProps, CollectionButtonProps, CollectionGridRowProps, FilterProps, GenreGridProps, LibraryViewMenuProps, LinkedButtonProps, RowAction,
   SearchFieldProps, TileActionProps, TitleMenuProps,
 } from './BrowseControls';
 import { collectionLabel } from './collectionLabel';
-import { libraryViewLabels, type LibraryViewOption } from './gridLayout';
-import { tileLines } from './tileLines';
+import { libraryViewTitles, type LibraryViewOption } from './gridLayout';
+import { headingTitle } from './headingTitle';
+import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
+import { NavGroup } from './NavGroup';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
 const footnote = font({ textStyle: 'footnote' });
@@ -32,8 +36,11 @@ const titleSpacing = 2;
  * tile's width) and one of subtitle.
  */
 const typicalText = 54;
-/** A genre card's tilted cover. */
-const genreCover = 85;
+/** The system's large title, in points at the default text size. */
+const largeTitleSize = 34;
+/** iOS's names for the views, with their symbols. */
+const viewLabels = libraryViewTitles;
+const viewIcons: Record<LibraryViewOption, string> = { large: 'square.grid.2x2', medium: 'square.grid.3x3', small: 'square.grid.4x3.fill', list: 'list.bullet' };
 
 /**
  * The search field, drawn natively (`SearchFieldView`): it keeps its own text as the person types
@@ -67,27 +74,81 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
   </Host>;
 }
 
+/**
+ * A tab's buttons in its top bar: plain symbols on one glass capsule, as a navigation bar groups
+ * neighbouring items (`NavGroup`).
+ */
+/**
+ * The page's bar buttons as one glass group. The page builds them afresh each render, so the group
+ * (its menus' SwiftUI entries among them) redraws only when what it shows changes; its buttons and
+ * choices run the page's latest handlers.
+ */
+export function BarButtons({ buttons }: BarButtonsProps) {
+  const latest = useRef(buttons);
+  useLayoutEffect(() => { latest.current = buttons; });
+  const shown = barButtonsShown(buttons);
+  const stable = useMemo(() => buttons.map((button, index) => ({
+    icon: button.icon, label: button.label,
+    onPress: button.onPress && (() => latest.current[index]?.onPress?.()),
+    choices: button.choices?.map((group, groupIndex) => ({
+      heading: group.heading,
+      options: group.options.map((option, optionIndex) => ({
+        ...option, onPress: () => latest.current[index]?.choices?.[groupIndex]?.options[optionIndex]?.onPress(),
+      })),
+    })),
+  // `shown` stands for everything the group draws from `buttons`.
+  })), [shown]);
+  return <StillNavGroup buttons={stable} />;
+}
+
+const StillNavGroup = memo(NavGroup);
+
+/** What a group of bar buttons draws: their symbols, labels and choices, not their handlers. */
+function barButtonsShown(buttons: BarButtonsProps['buttons']): string {
+  return JSON.stringify(buttons.map(button => [button.icon, button.label, Boolean(button.onPress),
+    button.choices?.map(group => [group.heading, group.options.map(option => [option.id, option.title, option.subtitle, option.checked])])]));
+}
+
+/**
+ * The account button: the signed-in person's initial on a plain circle, with no glass of its
+ * own, as Apple's apps show the account in their top bar.
+ */
+export function AccountButton({ name, onPress }: AccountButtonProps) {
+  const colors = useColors();
+  const letter = [...name.trim()][0]?.toLocaleUpperCase() ?? '?';
+  return <Pressable accessibilityRole="button" accessibilityLabel="Account" hitSlop={4} onPress={onPress}
+    style={({ pressed }) => [styles.account, pressed && styles.accountPressed]}>
+    <View style={[styles.monogram, { backgroundColor: colors.muted }]}>
+      <RNText maxFontSizeMultiplier={1} style={styles.monogramText}>{letter}</RNText>
+    </View>
+  </Pressable>;
+}
+
 export function LibrarySort<T extends string>({ options, value, onChange }: FilterProps<T>) {
   const colors = useColors();
-  const entries = useMemo(() => options.map(option => ({ value: option, label: option })), [options]);
+  // Title case, as the system's menus are ("Recently Played").
+  const entries = useMemo(() => options.map(option => ({ value: option, label: headingTitle(option) })), [options]);
   return <Host ignoreSafeArea="container" matchContents>
     {SortMenuView && <SortMenuView options={entries} value={value} mutedColor={colors.muted} onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
 
-/** The grid/list button, a menu of the grid's tile sizes and the list. It looks as `BrowseButton` does. */
+/**
+ * The grid/list button, a menu of the grid's tile sizes, then the list, each with its symbol and
+ * the one in use checked. It looks as `BrowseButton` does, showing the view in use.
+ */
 export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps) {
   const colors = useColors();
-  const checked = (option: LibraryViewOption) => option === value ? 'checkmark' : undefined;
+  const entry = (option: LibraryViewOption) => ({ id: option, title: viewLabels[option], icon: viewIcons[option], ...option === value ? { checked: true } : {} });
+  const entries = useMemo(() => [
+    { id: 'grids', title: '', inline: true, children: sizes.map(entry) },
+    { id: 'lists', title: '', inline: true, children: [entry('list')] },
+  ], [sizes, value]);
   return <Host ignoreSafeArea="container" matchContents>
-    <ActionMenu trigger="tap" entries={sizes.map(size => ({ id: size, title: libraryViewLabels[size], icon: checked(size) }))}
-      onSelect={id => onChange(id as LibraryViewOption)}
+    <ActionMenu trigger="tap" entries={entries} onSelect={id => onChange(id as LibraryViewOption)}
       anchor={<Image systemName={value === 'list' ? 'list.bullet' : 'square.grid.2x2'} size={19} color={colors.text}
         modifiers={[frame({ width: 44, height: 44 }), hitShape]} />}
-      modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`View, ${libraryViewLabels[value]}`)]}>
-      <Divider />
-      <Button label={libraryViewLabels.list} systemImage={checked('list')} onPress={() => onChange('list')} />
-    </ActionMenu>
+      modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`View, ${viewLabels[value]}`)]} />
   </Host>;
 }
 
@@ -96,24 +157,25 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
  * `sections`' options, and the title names the one chosen. It is as large as the other pages'
  * titles, and grows with the reader's text size as far as they do.
  */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon }: TitleMenuProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
-  const size = 37 * Math.min(fontScale, displayFontScale);
+  const size = largeTitleSize * Math.min(fontScale, displayFontScale);
   const menu = useMemo(() => sections.map(section => ({
     ...section.title ? { title: section.title } : {},
-    options: section.options.map(option => ({ value: option, label: label(option) })),
-  })), [label, sections]);
+    options: section.options.map(option => ({ value: option, label: label(option), ...icon?.(option) ? { icon: icon(option) } : {} })),
+  })), [icon, label, sections]);
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
-    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} accentColor={colors.accent}
+    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} chevronColor={colors.muted}
       onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
 
+
 /**
  * A React Native cover inside SwiftUI. With `zoom`, the linked page grows out of it. A `dim`
- * cover fades, as a gray song's does; the text beside it takes `fadedTitle` and `fadedCredit`
- * instead, which stay readable (3:1).
+ * cover fades; the title and subtitle beside it keep their colours, so what can't play now is
+ * still read at a glance (as the native list's tiles do).
  */
 function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; size: number; zoom?: boolean; dim?: boolean }) {
   const frame = { width: size, height: size, opacity: dim ? unavailableOpacity : 1 };
@@ -122,13 +184,8 @@ function HostedCover({ cover, size, zoom, dim }: { cover: React.ReactElement; si
   </RNHostView>;
 }
 
-/** A collection's actions as `ActionMenu` entries; titles name them, as they are unique in a menu. */
-function menuEntries(actions: readonly RowAction[]): MenuEntry[] {
-  return actions.map(action => ({ id: action.title, title: action.title, icon: action.icon, destructive: action.destructive }));
-}
-
 function runAction(actions: readonly RowAction[], title: string) {
-  actions.find(action => action.title === title)?.onPress();
+  findRowAction(actions, title)?.onPress();
 }
 
 export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
@@ -168,29 +225,27 @@ function CollectionTileButton(props: CollectionButtonProps | TileActionProps) {
 }
 
 /** A collection's subtitle; a pinned one's starts with a pin. */
-function Subtitle({ subtitle, pinned, dim, lines }: { subtitle: string; pinned?: boolean; dim?: boolean; lines: number }) {
+function Subtitle({ subtitle, pinned, lines }: { subtitle: string; pinned?: boolean; lines: number }) {
   const colors = useColors();
-  const text = <Text modifiers={[footnote, foregroundStyle(dim ? colors.fadedCredit : colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
-  return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.accent} />{text}</HStack> : text;
+  const text = <Text modifiers={[footnote, foregroundStyle(colors.muted), lineLimit(lines)]}>{subtitle}</Text>;
+  return pinned ? <HStack spacing={4}><Symbol name="pin.fill" size={10} color={colors.muted} />{text}</HStack> : text;
 }
 
 function TileButton({ title, subtitle, cover, size, dim, pinned, onPress, actions, disabled: off, zoom }: TileActionProps & { zoom?: boolean }) {
-  const colors = useColors();
-  const lines = tileLines(isAccessibilitySize(useWindowDimensions().fontScale));
+  const lines = iosTileLines(isAccessibilitySize(useWindowDimensions().fontScale));
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned })), disabled(Boolean(off))]} onPress={onPress}>
     <VStack alignment="leading" spacing={tileSpacing} modifiers={[frame({ width: size, alignment: 'leading' }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom={zoom} dim={dim} />
       <VStack alignment="leading" spacing={titleSpacing}>
-        {/* Cut in the middle (`tileLines`): editions of one release differ at the end of the
-            title ("… (Acoustic Version)"), which a cut at the end would hide. */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(lines.title), truncationMode('middle')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={lines.subtitle} />
+        {/* Cut at the end, as Apple's titles are, once it has wrapped as far as it may (`iosTileLines`). */}
+        <Text modifiers={[labelFont, lineLimit(lines.title), truncationMode('tail')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} lines={lines.subtitle} />
       </VStack>
     </VStack>
   </Button>;
   // A long press shows what can be done with it, as on a song row, rather than opening it.
   return actions?.length
-    ? <ActionMenu trigger="longPress" entries={menuEntries(actions)} onSelect={title => runAction(actions, title)} anchor={button} />
+    ? <ActionMenu trigger="longPress" entries={rowMenuEntries(actions)} onSelect={title => runAction(actions, title)} anchor={button} />
     : button;
 }
 
@@ -202,15 +257,14 @@ export function CollectionRow({ href, preview, ...props }: CollectionButtonProps
 
 function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelect, actions }: LinkedButtonProps<CollectionButtonProps>) {
   const colors = useColors();
-  const menu = actions?.length ? menuEntries(actions) : null;
+  const menu = actions?.length ? rowMenuEntries(actions) : null;
   const select = (title: string) => actions && runAction(actions, title);
   const button = <Button modifiers={[plainButton, accessibilityLabel(collectionLabel({ title, subtitle, pinned }))]} onPress={() => { onSelect?.(); onPress?.(); }}>
     <HStack spacing={12} modifiers={[padding({ vertical: 7 }), hitShape]}>
       <HostedCover cover={cover} size={size} zoom dim={dim} />
       <VStack alignment="leading" spacing={3}>
-        {/* Cut in the middle, as on tiles: editions differ at the end of a title. */}
-        <Text modifiers={[labelFont, ...(dim ? [foregroundStyle(colors.fadedTitle)] : []), lineLimit(2), truncationMode('middle')]}>{title}</Text>
-        <Subtitle subtitle={subtitle} pinned={pinned} dim={dim} lines={1} />
+        <Text modifiers={[labelFont, lineLimit(2), truncationMode('tail')]}>{title}</Text>
+        <Subtitle subtitle={subtitle} pinned={pinned} lines={1} />
       </VStack>
       <Spacer minLength={4} />
       {!menu && <Symbol name="chevron.right" size={12} color={colors.muted} />}
@@ -230,13 +284,15 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
 export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
   const colors = useColors();
   const source = useArtworkSources();
-  const cards = useMemo(() => items.map(({ id, title, color, width, artwork }) => {
-    const cover = artwork ? source(artwork, genreCover) : undefined;
-    return { id, title, color, width, ...cover ? { cover } : {} };
+  // The cover fills the card, so it is asked for at the card's width.
+  const cards = useMemo(() => items.map(({ id, title, width, artwork, dim }) => {
+    const cover = artwork ? source(artwork, width) : undefined;
+    // The name's band takes one colour of the art, deep enough for white text (`artTone`).
+    return { id, title, color: artTone(artwork), width, ...cover ? { cover } : {}, ...dim ? { dim } : {} };
   }), [items, source]);
   const press = useMemo(() => new Map(items.map(item => [item.id, item.onPress])), [items]);
   return <Host alignment="topLeading" ignoreSafeArea="container" matchContents={{ vertical: true }}>
-    {GenreGridView && <GenreGridView items={cards} columns={columns} surfaceColor={colors.surface} quietColor={colors.quiet} radius={radii.row} coverRadius={radii.tile}
+    {GenreGridView && <GenreGridView items={cards} columns={columns} quietColor={colors.onAccent} radius={radii.card}
       onPress={event => press.get(event.nativeEvent.id)?.()} />}
   </Host>;
 }
@@ -245,4 +301,9 @@ const styles = StyleSheet.create({
   search: { height: 46 },
   title: { flex: 1 },
   gridRow: { marginBottom: 19 },
+  // 44 points to touch, the circle 36 across, as an avatar in a navigation bar.
+  account: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  accountPressed: { opacity: 0.6 },
+  monogram: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  monogramText: { color: '#FFFFFF', fontSize: 17, fontWeight: '600' },
 });

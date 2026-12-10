@@ -47,8 +47,11 @@ export type SongListPageProps = {
   after?: ReactElement | false;
   /** Opens a rail tile's page (used by the native list on iOS). */
   onOpen?: (href: Href) => void;
-  /** The status bar's edge, over the page; it shows as the page scrolls from the first offset to the second (iOS). */
-  edge?: { element: ReactElement; reveal: readonly [number, number] };
+  /**
+   * The page's top bar, over it; it shows as the page scrolls from the first offset to the second
+   * (iOS). `title`, the bar's title, comes in over offsets of its own.
+   */
+  edge?: { element: ReactElement; reveal: readonly [number, number]; title?: { element: ReactElement; reveal: readonly [number, number] } };
   /** Space under the last of it, for the mini-player and the tab bar. */
   bottomInset: number;
   /** The rows' inset from each side of the screen, and from the trailing side where it differs. */
@@ -148,7 +151,7 @@ function LongSongList({ songs, header, footer, onEndReached, scrollOffset, botto
   // While reordering, the list doesn't claim the touch as it scrolls under a held row (React Native's
   // responder would, and that cancels the row's drag).
   return <Animated.FlatList ref={list} disableScrollViewPanResponder={editing} onContentSizeChange={onContentSizeChange} data={editing ? noRows : items.data} renderItem={renderItem}
-    keyExtractor={items.keyExtractor} ListHeaderComponent={header} ListFooterComponent={tail}
+    keyExtractor={items.keyExtractor} strictMode ListHeaderComponent={header} ListFooterComponent={tail}
     initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
     contentInsetAdjustmentBehavior="never" onScroll={onScroll} scrollEventThrottle={16}
     contentContainerStyle={{ paddingBottom: bottomInset }} showsVerticalScrollIndicator={false} />;

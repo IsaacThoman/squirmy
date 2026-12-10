@@ -60,11 +60,17 @@ async function typeMeasured(ctx: Ctx, text: string) {
   ctx.notes.keyLatencyMs = perKey;
 }
 
-/** The centre of the search field on screen (a SwiftUI text field). */
-async function searchField(ctx: Ctx) {
+/**
+ * Puts the keyboard in Search's field: a tap on the app's own field (a SwiftUI text field), or,
+ * with the system's search bar in the navigation bar (`SystemSearchBar`, which draws no view of
+ * its own to tap), its focus.
+ */
+async function focusSearch(ctx: Ctx) {
   const [field] = await ctx.find.findComponent('SearchField');
-  if (!field) throw new Error('No search field on screen');
-  return { x: field.rect.x + field.rect.width / 2, y: field.rect.y + field.rect.height / 2 };
+  if (field) return ctx.tap({ x: field.rect.x + field.rect.width / 2, y: field.rect.y + field.rect.height / 2 });
+  const input = (await ctx.find.componentProps('SystemSearchBar', { offscreen: true }).catch((): Record<string, unknown> => ({}))).inputRef as { current?: { focus(): void } | null } | undefined;
+  if (!input?.current) throw new Error('No search field on screen');
+  input.current.focus();
 }
 
 async function openPlayer(ctx: Ctx, name = 'open') {
@@ -295,12 +301,14 @@ export const scenarios: Record<string, Scenario> = {
     ctx.tab('library');
     await ctx.idle();
     await ctx.open(page('library', 'playlist', id));
-    await ctx.measure('reorder-on', () => ctx.find.press('Reorder songs'));
+    // Reorder is an entry of the page's ⋯ menu (a native menu, not on screen until opened; title case).
+    await ctx.measure('reorder-on', () => ctx.find.press(/^Reorder songs$/i, { offscreen: true }));
     const { width, height } = ctx.screen;
     await ctx.measure('drag', () => ctx.gesture({
       kind: 'drag', from: { x: width * 0.93, y: height * 0.55 }, to: { x: width * 0.93, y: height * 0.75 }, holdSeconds: 0.3, seconds: 1.2, endHoldSeconds: 0.3,
     }));
-    await ctx.measure('reorder-off', () => ctx.find.press('Finish reordering'));
+    // While reordering, the bar shows its Done (`NavDone`) alone.
+    await ctx.measure('reorder-off', () => ctx.find.call('NavDone', 'onPress'));
     await ctx.back();
   },
   'detail.playlist-small.open': ctx => detail(ctx, page('library', 'playlist', ctx.fixture('playlistSmall')), [ctx.fixture('playlistSmall')], { flings: 2 }),
@@ -348,7 +356,7 @@ export const scenarios: Record<string, Scenario> = {
   'search.type': async ctx => {
     ctx.tab('search');
     await ctx.idle();
-    await ctx.tap(await searchField(ctx));
+    await focusSearch(ctx);
     await ctx.idle();
     await typeMeasured(ctx, 'silver harbo');
   },
@@ -356,7 +364,7 @@ export const scenarios: Record<string, Scenario> = {
   'search.results.fling': async ctx => {
     ctx.tab('search');
     await ctx.idle();
-    await ctx.tap(await searchField(ctx));
+    await focusSearch(ctx);
     await ctx.gesture({ kind: 'type', text: 'love', perCharSeconds: 0.05 });
     await ctx.idle(600);
     // XCUITest types as a hardware keyboard, and about 2.5 s after the last key UIKit switches back

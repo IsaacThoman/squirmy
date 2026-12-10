@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { StyleSheet, useWindowDimensions, View } from 'react-native';
 import { ListSlot, NativeList } from '../../modules/lists';
 import { useArtworkSources } from '../data/artwork';
+import { useViewerId } from './viewerId';
 import { useCollectionMarks } from '../downloads/DownloadsProvider';
 import { collectionTile, coverArt, joinSections, railSection, titleSection } from '../native/browseList';
 import { useListId } from '../native/nativeList';
@@ -11,6 +12,8 @@ import { useCollectionActions } from './collectionActions';
 import { gutter, railTileSize, useCollectionDim } from './shared';
 import type { SongListPageProps, SongPageRail } from './SongListPage';
 import { useSongListView } from './useSongListView';
+import { useContentWidth } from './contentWidth';
+import { TopBarSlots } from './topBar';
 
 export { shortListSeparatorEnd } from './songListItems';
 export type { SongListPageProps, SongPageRail, SongPageSection } from './SongListPage';
@@ -34,10 +37,12 @@ const railBaseSize = 131;
 export function SongListPage({ sections, header, footer, rails, after, onOpen, edge, bottomInset, inset, insetTrailing, onEndReached }: SongListPageProps) {
   const listId = useListId('songs');
   const source = useArtworkSources();
+  const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const collectionDim = useCollectionDim();
   const markOf = useCollectionMarks();
-  const { width, fontScale } = useWindowDimensions();
+  const { fontScale } = useWindowDimensions();
+  const width = useContentWidth();
 
   const dimmedRails = useMemo(() => rails?.map(rail => ({
     ...rail,
@@ -51,13 +56,13 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
     for (const rail of dimmedRails) {
       parts.push(titleSection(`title:${rail.id}`, {
         title: rail.title, top: railSectionTop,
-        ...rail.onSeeAll ? { action: { title: 'See all', label: `See all ${rail.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
+        ...rail.onSeeAll ? { action: { title: 'See All', label: `See all ${rail.title.toLowerCase()}`, icon: 'chevron.right' } } : {},
       }, gutter));
-      const tiles = rail.items.map(item => collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item) }));
+      const tiles = rail.items.map(item => collectionTile(item, coverArt(item, size, radii.tile, source), { menu: true, mark: markOf(item), viewerId }));
       parts.push(railSection(`rail:${rail.id}`, tiles, size));
     }
     return joinSections(parts);
-  }, [dimmedRails, fontScale, markOf, source, width]);
+  }, [dimmedRails, fontScale, markOf, source, viewerId, width]);
 
   const targets = useMemo(() => {
     const map = new Map<string, BrowseTarget>();
@@ -92,7 +97,7 @@ export function SongListPage({ sections, header, footer, rails, after, onOpen, e
         && <Slot key={section.id} name={`heading:${section.id}`} style={styles.slot}>{section.heading}</Slot>)}
       {footer ? <Slot name="footer" style={styles.slot}>{footer}</Slot> : null}
       {after ? <Slot name="after" style={styles.slot}>{after}</Slot> : null}
-      {edge ? <Slot name="edge" overlay reveal={edge.reveal} pointerEvents="none" style={styles.slot}>{edge.element}</Slot> : null}
+      {edge ? <TopBarSlots bar={edge} /> : null}
     </NativeList>
     {view.menus}
   </View>;

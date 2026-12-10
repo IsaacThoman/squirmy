@@ -25,6 +25,13 @@ export type SheetFrameProps = { title: string; onClose: () => void; onBack?: () 
 export type SheetRowProps = {
   title: string; subtitle?: string; icon: string; color?: string;
   selected?: boolean; destructive?: boolean; busy?: boolean; onPress: () => void;
+  /** iOS: a picture in the symbol's place, such as a playlist's cover (`size` points square). Android shows the symbol. */
+  cover?: { node: ReactNode; size: number };
+  /**
+   * What the row does, said under its title on Android. iOS lists keep a row to its title, so
+   * there it is the row's VoiceOver hint instead.
+   */
+  hint?: string;
 };
 /** `address`: the subtitle is a server address, kept on one line and shortened in the middle, never wrapped (wrapped, iOS hyphenates a host name). */
 export type SheetInfoProps = { icon: string; title: string; subtitle: string; address?: boolean };
@@ -44,13 +51,24 @@ export type SheetFieldProps = {
   label: string; value: string; onChange: (value: string) => void; onSubmit: () => void; autoFocus?: boolean;
   /** The longest text the server takes; typing stops there. */
   maxLength?: number;
+  /** iOS: a link, with the URL keyboard and no capitals or corrections. */
+  url?: boolean;
 };
-export type SheetActionProps = { title: string; disabled?: boolean; onPress: () => void };
+/**
+ * `confirms`: the action completes what the sheet is for (Save, Create). iOS shows it as the ✓
+ * in the sheet's toolbar; Android keeps its filled button. `secondary`: another way out of the
+ * same step (Enter Another Code), which iOS draws as a plain row so the sheet keeps one
+ * prominent action.
+ */
+export type SheetActionProps = { title: string; disabled?: boolean; confirms?: boolean; secondary?: boolean; onPress: () => void };
 /** A heading over label and value pairs, such as a song's file and how it plays. */
 export type SheetFactsProps = { title: string; rows: readonly { label: string; value: string }[] };
 export type SheetScrollProps = { height: number; children: ReactNode };
-/** `title`: a heading over the rows, as `SheetFacts` has, for rows that are a section of the sheet. */
-export type SheetRowsProps = { title?: string; children: ReactNode };
+/**
+ * `title`: a heading over the rows, as `SheetFacts` has, for rows that are a section of the
+ * sheet. `footer` (iOS): one sentence under them, as a list section's footer.
+ */
+export type SheetRowsProps = { title?: string; footer?: string; children: ReactNode };
 export type SheetPickerRowProps<T extends string | number> = {
   label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void;
 };
@@ -117,7 +135,7 @@ function DragHandle() {
  * sheet took another's place. No close button: that is iOS's sheet; Material's bottom sheet
  * closes by its handle, its scrim and back.
  */
-export function SheetFormHeader({ title, onBack }: SheetFrameProps) {
+function SheetFormHeader({ title, onBack }: SheetFrameProps) {
   const heading = useTalkBackFocus(useIsFocused());
   return <View style={[styles.header, onBack ? styles.headerWithBack : null]}>
     {onBack ? <IconButton icon="arrow.left" accessibilityLabel="Back" onPress={onBack} /> : null}
@@ -142,7 +160,8 @@ export function SheetScroll({ height, children }: SheetScrollProps) {
   return <ScrollView style={{ maxHeight: height }} contentContainerStyle={styles.rows} keyboardShouldPersistTaps="handled">{children}</ScrollView>;
 }
 
-export function SheetRow({ title, subtitle, icon, color, selected, destructive, busy, onPress }: SheetRowProps) {
+export function SheetRow({ title, subtitle: shown, hint, icon, color, selected, destructive, busy, onPress }: SheetRowProps) {
+  const subtitle = shown ?? hint;
   const colors = useM3Colors();
   const tone = destructive ? colors.error : undefined;
   // The chosen row is marked by a quiet tint of `secondaryContainer`, its filled icon and the

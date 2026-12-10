@@ -1,38 +1,48 @@
-import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
-import { createThemedStyles } from '../theme';
+import { createThemedStyles, useColors } from '../theme';
+import { Icon } from '../ui';
 
 /**
  * A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its
  * place. With an `action` the line is a button: the action's name ends it, in the accent colour.
+ * `role`: where iOS puts it. A `fact` (the format) joins the line of facts after `info`, so the
+ * header keeps one line of details; a `count` ("8 songs · 7 min") goes under the songs, as Apple
+ * Music's does, and the header leaves it out. Android shows every line as written.
  */
-export type DetailLine = { text: string; spoken?: string; action?: { label: string; onPress: () => void } };
+export type DetailLine = { text: string; spoken?: string; action?: { label: string; onPress: () => void }; role?: 'fact' | 'count' };
 
 /**
  * `artistLinks` makes the artist line open those artists' pages: one directly, several from a choice.
  * `beside`: the block sits beside the cover, aligned to its leading edge, as an album page's
- * does, with `details` (lines such as the format and the song count) under the facts.
+ * does, with `details` (lines such as the format and the song count) under the facts. `under`:
+ * the block goes under a cover it would not fit beside (a long title), at the page's full width,
+ * still aligned to the leading edge.
  */
 export type AlbumMetadataProps = {
   /** Left out where the page draws the title itself, such as over an artist's banner. */
   title?: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
-  beside?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
+  beside?: boolean; under?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
+  /** An "E" after the title, as Apple Music marks a record with an explicit song. */
+  explicit?: boolean;
+  /** iOS: where the block is laid out, for the top bar that takes its title (`DetailPage`). */
+  onLayout?: (event: LayoutChangeEvent) => void;
 };
 
 const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
 
 /**
- * The title block of a detail page: title, artist, a line of facts, and any further lines. It
- * is React Native text rather than SwiftUI so the page lays out with its real height, even
- * mid-bounce. Every line under the title looks the same, the artist's link included: one font,
- * size and colour, as written. Its styles resolve here, inside the page's `ArtworkSurface`, so
- * on a cover's backdrop they all take the artwork palette.
+ * The title block of a detail page: the title, the artist as a link, one line of facts (the
+ * genre, the year and the format), and any further lines (a note, a download's status). It is
+ * React Native text rather than SwiftUI so the page lays out with its real height, even
+ * mid-bounce. Its styles resolve here, inside the page's `ArtworkSurface`, so on a cover's
+ * backdrop they all take the artwork palette.
  */
-export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, details }: AlbumMetadataProps) {
+export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, details, explicit, onLayout }: AlbumMetadataProps) {
   const plain = useStyles();
   const besideStyles = useBesideStyles();
-  const styles = beside ? { ...plain, ...besideStyles } : plain;
+  const styles = beside || under ? { ...plain, ...besideStyles } : plain;
   const menu = useMenuSheet();
   const openArtist = () => {
     if (artistLinks.length === 1) {
@@ -46,16 +56,27 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
       menu.open(artist ?? '', artistLinks.map(link => ({ title: link.name, icon: 'music.mic', onPress: link.open })));
     }
   };
-  return <View style={styles.metadata}>
-    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title}>{title}</Text>}
+  const colors = useColors();
+  const lines = (details ?? []).filter((line): line is DetailLine => Boolean(line) && (line as DetailLine).role !== 'count');
+  const facts = [info ? { text: info } : null, ...lines.filter(line => line.role === 'fact')].filter((line): line is DetailLine => Boolean(line));
+  const rest = lines.filter(line => line.role !== 'fact');
+  return <View style={[styles.metadata, under && styles.under]} onLayout={onLayout}>
+    {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title} lineBreakStrategyIOS="standard"
+      accessibilityLabel={explicit ? `${title}, Explicit` : undefined}>
+      {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : 28} /></>}
+    </Text>}
     {artist && (artistLinks.length
-      ? <Pressable accessibilityRole="link" onPress={openArtist} hitSlop={8} style={({ pressed }) => pressed && styles.pressed}>
-        <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{artist}</Text>
+      ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
+        onPress={openArtist} hitSlop={8} style={({ pressed }) => [styles.artistPress, pressed && styles.pressed]}>
+        {/* A chevron after the name says it opens the artist, where over a cover the link is the text's own white or black. */}
+        <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.artist, styles.link]} numberOfLines={2} lineBreakStrategyIOS="standard">
+          {artist}{'\u2009'}<Icon name="chevron.right" size={12} color={colors.muted} />
+        </Text>
       </Pressable>
-      : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{artist}</Text>)}
-    {info ? <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.line}>{info}</Text> : null}
-    {details?.map((line, index) => {
-      if (!line) return null;
+      : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist} numberOfLines={2} lineBreakStrategyIOS="standard">{artist}</Text>)}
+    {facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]} numberOfLines={2}
+      accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>{facts.map(line => line.text).join(' · ')}</Text>}
+    {rest.map((line, index) => {
       const { action } = line;
       const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken}>
         {line.text}{action && <> · <Text style={styles.action}>{action.label}</Text></>}
@@ -68,21 +89,77 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   </View>;
 }
 
+/**
+ * The explicit mark inside the title's text, so it follows the last word onto its line: a rounded
+ * square with an "E", the size of the title's capitals, in the secondary colour.
+ */
+function ExplicitMark({ size }: { size: number }) {
+  const styles = useMarkStyles();
+  const scale = Math.min(useWindowDimensions().fontScale, displayFontScale);
+  const side = Math.round(size * 0.68 * scale);
+  return <View style={[styles.mark, { width: side, height: side, borderRadius: Math.round(side / 4.5) }]}>
+    <Text allowFontScaling={false} style={[styles.markText, { fontSize: Math.round(side * 0.72), lineHeight: side }]}>E</Text>
+  </View>;
+}
+
+const useMarkStyles = createThemedStyles(colors => StyleSheet.create({
+  mark: { backgroundColor: colors.muted, alignItems: 'center', justifyContent: 'center' },
+  markText: { color: colors.background, fontWeight: '700', textAlign: 'center' },
+}));
+
+/**
+ * Whether a title is too long to sit beside a cover `size` wide on a page `width` wide: its lines
+ * there, with the artist's and the facts', would run past the cover's foot. An estimate from the
+ * number of characters (a bold title averages a little over half its size per character), so
+ * the page lays out once, without measuring first.
+ */
+export function titleFitsBeside(title: string, artist: string | undefined, { width, size, gap, fontScale }: {
+  width: number; size: number; gap: number; fontScale: number;
+}): boolean {
+  const column = width - size - gap;
+  if (column <= 0) return false;
+  const scale = Math.min(fontScale, displayFontScale);
+  const perLine = (points: number, weight: number) => Math.max(1, Math.floor(column / (points * scale * weight)));
+  const titleLines = Math.ceil(title.length / perLine(besideTitleSize, 0.56));
+  // Who is drawn in two lines at most (a long one, a custom mix's sources, is cut short there).
+  const artistLines = artist ? Math.min(2, Math.ceil(artist.length / perLine(besideArtistSize, 0.52))) : 0;
+  const height = titleLines * besideTitleLine * scale + artistLines * besideArtistLine * scale + 2 * besideLine * scale + 8;
+  return titleLines <= 4 && height <= size;
+}
+
+const besideTitleSize = 24;
+const besideTitleLine = 29;
+const besideArtistSize = 18;
+const besideArtistLine = 23;
+const besideLine = 20;
+
 // Sizes of the iOS large title and footnote styles. Centered under the cover: any page at
 // accessibility text sizes.
 const useStyles = createThemedStyles(colors => StyleSheet.create({
   metadata: { alignSelf: 'stretch', alignItems: 'center', gap: 4 },
-  title: { color: colors.text, fontSize: 34, lineHeight: 41, fontWeight: '700', letterSpacing: 0.4, textAlign: 'center' },
-  line: { color: colors.muted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
+  title: { color: colors.text, fontSize: 28, lineHeight: 34, fontWeight: '700', letterSpacing: 0.2, textAlign: 'center' },
+  artistPress: { alignSelf: 'center' },
+  artist: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '400', textAlign: 'center' },
+  // The artist opens their page: a link, in the accent colour (white or black over a cover, as Apple Music's).
+  link: { color: colors.accent },
+  line: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'center' },
+  // What the page is (its genre and year, "Playlist", "Mix") small and semibold under who, as Apple Music's album header.
+  factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 2 },
+  under: {},
   action: { color: colors.accent, fontWeight: '600' },
   pressed: { opacity: 0.6 },
 }));
 
-// Beside the cover: Apple Music's album header, a title 3 over subheadline-sized lines in the
-// page's secondary colour. The artist is a link without the accent: the lines read as one block.
+// Beside the cover: Apple Music's album header, a bold title, the artist as a link under it in
+// regular weight, then the facts small and semibold in the page's secondary colour. The block
+// sits centred against the cover, so a short one leaves no empty corner under it.
 const useBesideStyles = createThemedStyles(colors => StyleSheet.create({
   // Stretched, so a long title wraps within the column instead of running past the screen's edge.
-  metadata: { flex: 1, alignSelf: 'auto', alignItems: 'stretch', gap: 2 },
-  title: { color: colors.text, fontSize: 20, lineHeight: 25, fontWeight: '600', textAlign: 'left' },
-  line: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'left' },
+  metadata: { flex: 1, alignSelf: 'center', alignItems: 'stretch', gap: 0 },
+  under: { flex: 0, alignSelf: 'stretch', marginTop: 16 },
+  title: { color: colors.text, fontSize: besideTitleSize, lineHeight: besideTitleLine, fontWeight: '700', letterSpacing: -0.4, textAlign: 'left' },
+  artistPress: { alignSelf: 'flex-start', marginTop: 3 },
+  artist: { color: colors.text, fontSize: besideArtistSize, lineHeight: besideArtistLine, fontWeight: '400', textAlign: 'left' },
+  line: { color: colors.muted, fontSize: 15, lineHeight: besideLine, textAlign: 'left' },
+  factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 8 },
 }));

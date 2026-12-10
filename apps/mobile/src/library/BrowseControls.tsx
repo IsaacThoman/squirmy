@@ -1,3 +1,4 @@
+import type { AlbumNavProps } from './AlbumButtons';
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
@@ -40,6 +41,8 @@ export type TitleMenuSection<T extends string> = { title?: string; options: read
  */
 export type TitleMenuProps<T extends string> = {
   title: string; hint: string; sections: readonly TitleMenuSection<T>[]; value: T; onChange: (option: T) => void; label?: (option: T) => string;
+  /** iOS: an SF Symbol beside an option in the menu. */
+  icon?: (option: T) => string | undefined;
 };
 /** An entry of a row's menu. `icon` is an SF Symbol name. `destructive`: it deletes something, and is drawn in red. */
 /** `quick`: one of the few actions a menu is mostly opened for (play, shuffle, queue), drawn as a button row atop Android's sheets. */
@@ -47,6 +50,8 @@ export type RowAction = {
   title: string; icon: string; onPress: () => void; destructive?: boolean; quick?: boolean;
   /** What a collection page offers beside its menu too, as a button under its header (Android: a custom mix's Edit mix). */
   featured?: boolean;
+  /** iOS: a submenu of these in place of `onPress` (Share's link lifetimes, `useShareChoices`). */
+  children?: readonly RowAction[];
 };
 /**
  * A collection that opens `href` when pressed. On iOS the page zooms out of its cover. `dim`
@@ -103,6 +108,19 @@ export function BrowseButton({ label, icon, title, tonal, onPress }: BrowseButto
     return <Button variant={tonal ? 'tonal' : 'text'} label={title} accessibilityLabel={label} icon={icon === 'chevron.right' ? undefined : icon} onPress={onPress} />;
   }
   return <IconButton icon={icon ?? 'ellipsis'} accessibilityLabel={label} onPress={onPress} />;
+}
+
+/** iOS: a tab's buttons in its top bar, as one glass group. Android's tabs have their app bar's actions instead. */
+/** Each button runs `onPress`, or opens its `choices` as a menu (iOS: sort and view under ⋯). */
+export type BarButtonsProps = { buttons: readonly Pick<AlbumNavProps, 'icon' | 'label' | 'onPress' | 'choices'>[] };
+export function BarButtons(_props: BarButtonsProps) {
+  return null;
+}
+
+/** iOS: the account button, the signed-in person's initial. Android's account button is in its app bar. */
+export type AccountButtonProps = { name: string; onPress: () => void };
+export function AccountButton(_props: AccountButtonProps) {
+  return null;
 }
 
 /** A control that opens an anchored menu of `entries` (`DropdownMenu`). */

@@ -22,12 +22,22 @@ import { showAlert } from '../dialog';
  * is tapped: signing out lands on this page, and a keyboard that rose by itself covered it.
  */
 const focusesFirstField = Platform.OS === 'ios';
+/** The pages' titles: Apple's title case on iOS, Material's sentence case on Android. */
+const titles = Platform.OS === 'ios'
+  ? {
+    connect: 'Connect to Server', signIn: 'Sign In', register: 'Create Account', registerLink: 'Create an Account', haveAccount: 'I Already Have an Account',
+    code: 'Enter Your Code', backToSignIn: 'Back to Sign In', waiting: 'Waiting for Approval',
+  }
+  : {
+    connect: 'Connect to your server', signIn: 'Sign in', register: 'Create an account', registerLink: 'Create an account', haveAccount: 'I already have an account',
+    code: 'Enter your code', backToSignIn: 'Back to sign in', waiting: 'Waiting for approval',
+  };
 
 const addressHint = 'For example music.example.com or http://192.168.1.20:4747.';
 const savedNote = `Accounts on this ${deviceNoun()}. One that’s still signed in opens at once.`;
 
 export function ConnectScreen() {
-  const { state, accounts, connect, switchTo } = useAccount();
+  const { state, accounts, connect, switchTo, cancelAdd } = useAccount();
   const previous = state.status === 'connect' ? state.previous : null;
   const [address, setAddress] = useState(previous ? displayAddress(previous.url) : '');
   const search = useRef<AbortController | null>(null);
@@ -53,7 +63,7 @@ export function ConnectScreen() {
     lookup.reset();
   };
 
-  return <AuthPage title="Connect to your server"
+  return <AuthPage title={titles.connect} onCancel={cancelAdd ?? undefined}
     message="Squirmy plays the music on your own server. Enter its address to get started.">
     <AuthSection footer={problem?.message ?? addressHint} tone={problem ? 'error' : 'note'}>
       <AuthField kind="url" placeholder="Server address" value={address} autoFocus={!previous} onSubmit={submit}
@@ -80,7 +90,8 @@ export function ConnectScreen() {
 type Mode = 'signIn' | 'signUp';
 
 export function SignInScreen() {
-  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, signUp, addAccount } = useAccount();
+  const { state, unsaved, signIn, signInWithCode, signInWithSso, signInWithPasskey, signUp, addAccount, cancelAdd } = useAccount();
+  const onCancel = cancelAdd ?? undefined;
   const sso = useMutation({
     mutationFn: signInWithSso,
     onSuccess: () => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
@@ -173,14 +184,14 @@ export function SignInScreen() {
     const submitCode = () => {
       if (code.trim() && !attempt.isPending) attempt.mutate();
     };
-    return <AuthPage title="Enter your code" message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
+    return <AuthPage onCancel={onCancel} title={titles.code} message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
       <AuthServer server={server} onChange={changeServer} />
       <AuthSection footer={error ?? 'Lost your phone? Enter one of your recovery codes instead.'} tone={error ? 'error' : 'note'}>
         <AuthField kind="code" placeholder="Authentication code" value={code} onChange={setCode} onSubmit={submitCode} autoFocus />
       </AuthSection>
       <AuthSubmit title="Verify" busyTitle="Verifying…" busy={attempt.isPending} disabled={!code.trim()} onPress={submitCode} />
       <AuthSection>
-        <AuthLink title="Back to sign in" icon="chevron.backward" onPress={() => {
+        <AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={() => {
           attempt.reset();
           setChallenge(null);
           setCode('');
@@ -196,19 +207,19 @@ export function SignInScreen() {
     : null;
 
   const passkeyButton = server.passkeysAvailable && supportsPasskeys() && !registering
-    ? <AuthSubmit title="Sign in with Passkey" busyTitle="Signing In…" busy={passkey.isPending} disabled={attempt.isPending || sso.isPending}
+    ? <AuthSubmit title="Sign In with Passkey" busyTitle="Signing In…" busy={passkey.isPending} disabled={attempt.isPending || sso.isPending}
       onPress={() => { attempt.reset(); sso.reset(); passkey.mutate(); }} />
     : null;
 
   if (passwordsOff) {
-    return <AuthPage title="Sign in" message={error ?? notice ?? (ssoButton || passkeyButton ? `Sign in to listen to ${server.name}.` : `Sign in to ${server.name} in your browser.`)}>
+    return <AuthPage onCancel={onCancel} title={titles.signIn} message={error ?? notice ?? (ssoButton || passkeyButton ? `Sign in to listen to ${server.name}.` : `Sign in to ${server.name} in your browser.`)}>
       <AuthServer server={server} onChange={changeServer} />
       {passkeyButton}
       {ssoButton}
     </AuthPage>;
   }
 
-  return <AuthPage title={registering ? 'Create an account' : 'Sign in'}
+  return <AuthPage onCancel={onCancel} title={registering ? titles.register : titles.signIn}
     // A keychain that refused here won't keep this sign-in either, so the page says so before it is typed.
     message={notice ?? (unsaved ? unsavedSignIn : registering
       ? server.newAccounts === 'approval'
@@ -228,7 +239,7 @@ export function SignInScreen() {
     {passkeyButton}
     {ssoButton}
     {(canSignUp || registering) && <AuthSection>
-      <AuthLink title={registering ? 'I already have an account' : 'Create an account'}
+      <AuthLink title={registering ? titles.haveAccount : titles.registerLink}
         icon={registering ? 'person.crop.circle' : 'person.crop.circle.badge.plus'} onPress={() => {
           if (attempt.isPending || sso.isPending || passkey.isPending) return;
           attempt.reset();
@@ -261,7 +272,7 @@ export function PendingScreen() {
       { text: 'Sign Out', style: 'destructive', onPress: signOut },
     ]);
   };
-  return <AuthPage title="Waiting for approval" message={`An admin of ${server.name} needs to approve your account. This screen opens the app as soon as they do.`}>
+  return <AuthPage title={titles.waiting} message={`An admin of ${server.name} needs to approve your account. This screen opens the app as soon as they do.`}>
     <AuthSection footer={`Signed in as ${user.username}.`}>
       <AuthNote text={server.pendingMessage} />
     </AuthSection>

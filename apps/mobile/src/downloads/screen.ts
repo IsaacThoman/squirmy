@@ -52,7 +52,7 @@ export function useDownloadsScreen() {
 
   const confirm = (title: string, message: string, action: string, perform: () => void) => {
     tapFeedback();
-    showAlert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: action, style: 'destructive', onPress: perform }]);
+    showAlert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: action, style: 'destructive', onPress: perform }], { sheet: true });
   };
 
   const itemOf = (row: CollectionRow): DownloadItem | null => {

@@ -1,5 +1,19 @@
+diff --git a/node_modules/expo-router/build/link/zoom/usePreventZoomTransitionDismissal.ios.js b/node_modules/expo-router/build/link/zoom/usePreventZoomTransitionDismissal.ios.js
+index b5533b9..462ad6a 100644
+--- a/node_modules/expo-router/build/link/zoom/usePreventZoomTransitionDismissal.ios.js
++++ b/node_modules/expo-router/build/link/zoom/usePreventZoomTransitionDismissal.ios.js
+@@ -87,6 +87,9 @@ function usePreventZoomTransitionDismissal(options) {
+         options?.unstable_dismissalBoundsRect?.minY,
+         options?.unstable_dismissalBoundsRect?.maxY,
+         context.setDismissalBoundsRect,
++        // Squirmy: the screen's zoom enabler registers after the screen's first layout effect;
++        // without this the hook gave up on that first run and the bounds never reached it.
++        context.hasEnabler,
+         gestureEnabled,
+         navigation,
+         isFocused,
 diff --git a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
-index d4ea49f..8ca6615 100644
+index d4ea49f..5e5f8e0 100644
 --- a/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 +++ b/node_modules/expo-router/ios/LinkPreview/LinkZoomTransition.swift
 @@ -14,6 +14,16 @@ class LinkSourceInfo {
@@ -33,3 +47,15 @@ index d4ea49f..8ca6615 100644
    }
  
    func updateIdentifier(
+@@ -347,6 +360,11 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
+         // If dismissalBoundsRect is nil, don't set the callback - iOS uses default behavior
+         if let rect = self.dismissalBoundsRect {
+           options.interactiveDismissShouldBegin = { context in
++            // Squirmy: the bounds limit where a pull down may begin; a swipe sideways (back) begins anywhere.
++            if abs(context.velocity.dx) > abs(context.velocity.dy) { return true }
++            // Squirmy: a slow pull stretches the page (an artist's picture) as its scroll view
++            // bounces; only a deliberate one, a flick down, closes it.
++            if context.velocity.dy < 800 { return false }
+             let location = context.location
+             // Check each optional bound independently
+             if let minX = rect.minX, location.x < minX { return false }

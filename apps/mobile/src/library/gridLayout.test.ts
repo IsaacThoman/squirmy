@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { chooseLibraryView, gridLayout, gridSizes, gridSizesFor, libraryViewOption, savedLibraryView } from './gridLayout';
+import { chooseLibraryView, gridLayout, gridSizes, gridSizesFor, largeTextScale, libraryViewOption, savedLibraryView, wrapGridScale } from './gridLayout';
 
 /** The widths of iPhones' screens, in points. */
 const iPhones = { mini: 375, e: 390, standard: 402, air: 420, proMax: 440 };
@@ -82,5 +82,18 @@ describe('library view', () => {
   it('reads small as medium in a narrow window', () => {
     expect(libraryViewOption({ list: false, size: 'small' }, iPhones.standard)).toBe('medium');
     expect(libraryViewOption({ list: false, size: 'large' }, iPhones.standard)).toBe('large');
+  });
+});
+
+describe('wrapGridScale', () => {
+  it('keeps the standard sizes up to xLarge as they are', () => {
+    expect(wrapGridScale(1)).toBe(1);
+    expect(wrapGridScale(1.24)).toBe(1.24);
+  });
+
+  it('lays a grid out as at accessibility sizes from xxxLarge, two columns on a phone', () => {
+    expect(wrapGridScale(1.353)).toBe(largeTextScale);
+    expect(gridLayout(393, wrapGridScale(1.353), 'medium').columns).toBe(2);
+    expect(wrapGridScale(2)).toBe(2);
   });
 });

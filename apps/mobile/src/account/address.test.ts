@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appVersion, displayAddress, isExposedHttp, parseServerAddress, serverVersion, socketAddress } from './address';
+import { appVersion, displayAddress, isExposedHttp, parseServerAddress, serverHost, serverVersion, shownServerVersion, socketAddress } from './address';
 
 describe('parseServerAddress', () => {
   it('tries https before http when the scheme is missing', () => {
@@ -79,5 +79,25 @@ describe('appVersion', () => {
     expect(appVersion('1.2.0', '34')).toBe('1.2.0 (34)');
     expect(appVersion('1.2.0', null)).toBe('1.2.0');
     expect(appVersion(undefined, undefined)).toBe('');
+  });
+});
+
+describe('serverHost', () => {
+  it('keeps the host alone, without scheme or port', () => {
+    expect(serverHost('http://localhost:4012')).toBe('localhost');
+    expect(serverHost('https://music.example.com')).toBe('music.example.com');
+    expect(serverHost('http://[::1]:4747')).toBe('[::1]');
+  });
+
+  it('keeps a reverse proxy’s path', () => {
+    expect(serverHost('https://home.example.com/squirmy/')).toBe('home.example.com/squirmy');
+  });
+});
+
+describe('shownServerVersion', () => {
+  it('calls a build from source a development build, without its commit', () => {
+    expect(shownServerVersion('dev+b994f28f8')).toBe('Development build');
+    expect(shownServerVersion('dev')).toBe('Development build');
+    expect(shownServerVersion('1.4.0')).toBe('Version 1.4.0');
   });
 });

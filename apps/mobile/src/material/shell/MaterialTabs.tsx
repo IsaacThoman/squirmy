@@ -1,7 +1,7 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused } from 'expo-router';
 import { Tabs, type BottomTabBarProps } from 'expo-router/tabs';
-import { useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import Reanimated from 'react-native-reanimated';
 import { MiniPlayer } from '../../MiniPlayer';
@@ -45,6 +45,8 @@ const fadeThrough = {
   }),
 };
 
+const tabScreenOptions = { headerShown: false, ...fadeThrough };
+
 /**
  * Android's tabs: expo-router's JS tabs with Material's navigation bar and a floating mini-player
  * over the pages (see `BottomChrome`). The pages run to the bottom edge, under the chrome, and pad
@@ -54,11 +56,12 @@ export function MaterialTabs({ tabs }: { tabs: readonly MaterialTab[] }) {
   const colors = useM3Colors();
   const focused = useIsFocused();
   const playerShown = usePlayerShown();
+  const renderTabBar = useCallback((props: BottomTabBarProps) => <ChromeScheme><BottomChrome {...props} tabs={tabs} /></ChromeScheme>, [tabs]);
   return <View style={[styles.root, { backgroundColor: colors.surface }]} aria-hidden={!focused}>
     <View style={styles.root} aria-hidden={playerShown}>
       <Tabs
-        tabBar={props => <ChromeScheme><BottomChrome {...props} tabs={tabs} /></ChromeScheme>}
-        screenOptions={{ headerShown: false, ...fadeThrough }}>
+        tabBar={renderTabBar}
+        screenOptions={tabScreenOptions}>
         {tabs.map(tab => <Tabs.Screen key={tab.route} name={tab.route} options={{ title: tab.label }} />)}
       </Tabs>
     </View>

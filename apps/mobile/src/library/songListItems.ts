@@ -66,7 +66,7 @@ export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes =
     ...number !== undefined ? { number: String(number) } : state.cover ? { cover: state.cover } : {},
     ...current ? { state: loading !== 'none' ? 'loading' as const : current } : {},
     ...playable ? {} : { unavailable: true },
-    heart: { icon: heart.icon, label: heart.label, selected: heart.selected, ...heart.failed ? { tone: 'danger' as const } : heart.selected ? { tone: 'accent' as const } : {} },
+    heart: { icon: heart.icon, label: heart.label, selected: heart.selected, ...heart.failed ? { tone: 'danger' as const } : heart.selected ? { tone: 'liked' as const } : {} },
     ...state.elsewhere && playable ? { continueLabel: continueAction.title } : {},
     label,
     menuLabel: `More options for ${track.title}`,

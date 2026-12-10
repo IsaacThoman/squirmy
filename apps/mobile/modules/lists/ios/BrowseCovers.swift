@@ -137,15 +137,16 @@ final class CoverImageView: UIView {
 
 /**
  * A collection's cover, as `CollectionCover` draws it (`src/library/shared.tsx`): its artwork; a
- * playlist's first four covers as a mosaic; a built-in list's gradient with two rings and its
- * symbol; or the placeholder. A station's carries its mark in the corner. Grayed covers fade.
+ * playlist's first four covers as a mosaic; Liked Songs' flat tone (a one-colour gradient) and
+ * its symbol; or the placeholder. A station's carries its mark in the corner. Grayed covers fade.
  */
 final class CollectionCoverView: UIView {
   private let single = CoverImageView()
   private var tiles: [CoverImageView] = []
-  /** A built-in list's gradient, clipped to its corners; its rings are drawn above it rather than in it, so it clips nothing but itself. */
+  /** Made only for a made cover, so the other tiles carry none. */
+  private var made: MadeCoverView?
+  /** A built-in list's fill, clipped to its corners. */
   private let gradient = CAGradientLayer()
-  private let rings = [CALayer(), CALayer()]
   private let symbolView = UIImageView()
   private let mark = UIView()
   private let markIcon = UIImageView()
@@ -171,11 +172,6 @@ final class CollectionCoverView: UIView {
     gradient.endPoint = CGPoint(x: 0.95, y: 0.95)
     gradient.masksToBounds = true
     layer.addSublayer(gradient)
-    for ring in rings {
-      ring.borderColor = UIColor(hex: "#FFF8FF50").cgColor
-      ring.borderWidth = 1 / UIScreen.main.scale
-      layer.addSublayer(ring)
-    }
     symbolView.contentMode = .scaleAspectFit
     addSubview(symbolView)
     mark.backgroundColor = UIColor(white: 0, alpha: 0.6)
@@ -189,11 +185,45 @@ final class CollectionCoverView: UIView {
   /** The view the zoom grows out of: the artwork itself, which is what the page's header shows. */
   var zoomView: UIView { self }
 
+  /** A row without content or a tile outside its row releases every cover it was loading or showing. */
+  func clear() {
+    single.setCover(nil)
+    for tile in tiles { tile.setCover(nil) }
+    made?.clear()
+  }
+
   func configure(_ art: CoverArt, size: CGFloat, colors: ListColors, dim: Bool) {
     self.size = size
     baseAlpha = dim ? colors.fadedOpacity : 1
     updateAlpha()
     let radius = art.round == true ? size / 2 : CGFloat(art.radius ?? 8)
+    if let name = art.name {
+      // A made cover draws everything itself; the rest stands aside.
+      let made = self.made ?? MadeCoverView()
+      if self.made == nil {
+        self.made = made
+        insertSubview(made, at: 0)
+      }
+      made.isHidden = false
+      made.configure(name: name, tone: UIColor(hex: art.tone ?? "#2E2C33"), covers: art.covers ?? [], radius: radius, colors: colors)
+      single.isHidden = true
+      single.setCover(nil)
+      for tile in tiles {
+        tile.isHidden = true
+        tile.setCover(nil)
+      }
+      gradient.isHidden = true
+      symbolView.isHidden = true
+      mark.isHidden = true
+      self.art = art
+      setNeedsLayout()
+      return
+    }
+    // A reused tile lets go of the made cover's covers, as it does its own below.
+    if let made, !made.isHidden {
+      made.isHidden = true
+      made.clear()
+    }
     let covers = art.covers ?? []
     let isMosaic = covers.count >= 4
     let isGradient = !isMosaic && covers.isEmpty && art.gradient != nil
@@ -220,13 +250,14 @@ final class CollectionCoverView: UIView {
         tile.isHidden = true
         tile.setCover(nil)
       }
-      if !isGradient {
+      if isGradient {
+        single.setCover(nil)
+      } else {
         single.setIcon(art.icon ?? "music.note", size: max(14, size * 0.34), color: colors.quiet, surface: colors.surface)
         single.setCover(covers.first)
       }
     }
     gradient.isHidden = !isGradient
-    rings.forEach { $0.isHidden = !isGradient }
     symbolView.isHidden = !isGradient
     if isGradient {
       CATransaction.begin()
@@ -249,6 +280,7 @@ final class CollectionCoverView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     single.frame = bounds
+    made?.frame = bounds
     // Two covers a side, split on a whole pixel as React Native lays them out.
     let half = onPixels(bounds.width / 2)
     let edges = [0, half, bounds.width]
@@ -259,15 +291,81 @@ final class CollectionCoverView: UIView {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     gradient.frame = bounds
-    for (ring, scale) in zip(rings, [0.75, 0.57] as [CGFloat]) {
-      ring.frame = centredSquare(bounds.width * scale, in: bounds)
-      ring.cornerRadius = ring.frame.width / 2
-    }
     CATransaction.commit()
     symbolView.frame = centredSquare(max(18, bounds.width * 0.28), in: bounds)
     mark.frame = CGRect(x: 8, y: 8, width: 27, height: 27)
     mark.layer.cornerRadius = 14
     markIcon.frame = CGRect(x: 6.5, y: 6.5, width: 14, height: 14)
+  }
+}
+
+/**
+ * A made cover (`madeCover`, `src/library/madeArt.ts`, whose `madeCoverLayout` gives the
+ * proportions): the list's name in white, bold, at its top left, on one colour of its art, over
+ * a row of up to three of its covers. Drawn as `MadeCover` draws it in React Native.
+ */
+final class MadeCoverView: UIView {
+  private let label = UILabel()
+  private var tiles: [CoverImageView] = []
+  private var count = 0
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    label.textColor = .white
+    label.numberOfLines = 3
+    label.lineBreakMode = .byTruncatingTail
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.7
+    addSubview(label)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func configure(name: String, tone: UIColor, covers: [CoverSpec], radius: CGFloat, colors: ListColors) {
+    backgroundColor = tone
+    layer.cornerRadius = radius
+    label.text = name
+    count = min(3, covers.count)
+    while tiles.count < count {
+      let tile = CoverImageView()
+      addSubview(tile)
+      tiles.append(tile)
+    }
+    for (index, tile) in tiles.enumerated() {
+      tile.isHidden = index >= count
+      if index < count {
+        tile.setIcon("music.note", size: 10, color: colors.quiet, surface: tone)
+        tile.setCover(covers[index])
+      } else {
+        tile.setCover(nil)
+      }
+    }
+    setNeedsLayout()
+  }
+
+  /** Stops its covers' loads and lets go of their images, while another kind of cover shows. */
+  func clear() {
+    for tile in tiles { tile.setCover(nil) }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let size = bounds.width
+    guard size > 0 else { return }
+    let inset = size * 0.085, gap = size * 0.03
+    let tile = (size - inset * 2 - gap * 2) / 3
+    let font = UIFont.systemFont(ofSize: size * 0.135, weight: .bold)
+    if label.font.pointSize != font.pointSize { label.font = font }
+    let width = size - inset * 2
+    let fits = label.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    // The name stops short of the row of covers.
+    let room = (count > 0 ? size - inset - tile - gap : size - inset) - size * 0.08
+    label.frame = CGRect(x: inset, y: size * 0.08, width: width, height: min(fits.height, room))
+    for (index, view) in tiles.enumerated() where index < count {
+      view.radius = max(2, size * 0.025)
+      view.frame = CGRect(x: onPixels(inset + CGFloat(index) * (tile + gap)), y: onPixels(size - inset - tile), width: onPixels(tile), height: onPixels(tile))
+    }
   }
 }
 

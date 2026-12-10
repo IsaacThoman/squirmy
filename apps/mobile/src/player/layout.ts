@@ -1,15 +1,38 @@
-import { displayFontScale, secondaryFontScale } from '../fontScale';
+import { displayFontScale, isAccessibilitySize } from '../fontScale';
 
 /**
- * The height of Now Playing's title and artist at the system text size: two lines of 30 pt
- * title, as a long one wraps, and two of the 16 pt artist credit, as a featured artist makes
- * it long, each growing up to its cap. The artwork is sized to leave this free whatever lines
- * they take, so it stays put from one song to the next.
+ * From xxLarge on (font scale 1.235) Now Playing's title wraps onto a second line rather than
+ * truncate, and the artist with it; below that each is one line, as in Apple Music. At the
+ * accessibility sizes it takes three.
+ */
+export const titleWrapFontScale = 1.2;
+
+/**
+ * How far Now Playing's title and artist grow at the accessibility sizes: on past the display
+ * cap, as far as the second of them, the artwork shrinking to give them the room.
+ */
+export const accessibilityTitleScale = 2;
+
+/** How many lines Now Playing's title (and artist) take at this text size. */
+export function titleLines(fontScale: number): number {
+  return isAccessibilitySize(fontScale) ? 3 : fontScale >= titleWrapFontScale ? 2 : 1;
+}
+
+/** The most Now Playing's title and artist grow at this text size (their `maxFontSizeMultiplier`). */
+export function titleScaleCap(fontScale: number): number {
+  return isAccessibilitySize(fontScale) ? accessibilityTitleScale : displayFontScale;
+}
+
+/**
+ * The height of Now Playing's title and artist at the system text size: the title's lines in
+ * Title 3 (25 pt each) and two of the 17 pt artist line (22 pt each), which a playback status
+ * ("Skipped …" and why) takes, all growing up to their cap (`titleScaleCap`). The artwork is
+ * sized to leave this free whatever lines they take, so it stays put from one song to the next,
+ * and gets smaller at the accessibility sizes, where the words need the room.
  */
 export function metadataHeight(fontScale: number) {
-  const title = 2 * 36 * Math.min(fontScale, displayFontScale);
-  const artist = 3 + 2 * 20 * Math.min(fontScale, secondaryFontScale);
-  return Math.ceil(title + artist);
+  const scale = Math.min(fontScale, titleScaleCap(fontScale));
+  return Math.ceil(titleLines(fontScale) * 25 * scale + 2 + 2 * 22 * scale);
 }
 
 /** The screen heights Now Playing's spacing is drawn for: an iPhone SE's, and a 6.1-inch iPhone's (as Apple Music's). */
@@ -46,10 +69,28 @@ export function tabletPaneWidth(width: number, height: number, fontScale: number
   return Math.min(680, width - playerMinimum, Math.max(paneMinimum, Math.round(width * 0.46)));
 }
 
-/** The largest the iPad's artwork grows: it fills its column, as in Apple Music, up to about a 13-inch iPad's width. */
+/** The largest artwork image the iPad fetches, in points: its largest cover with room to spare. */
 export const tabletArtworkLimit = 1000;
+/**
+ * The largest the iPad's artwork gets on screen. The title and the controls are as wide as the
+ * cover, so a 13-inch iPad's portrait window doesn't get a scrubber 900 points long under it.
+ */
+export const tabletArtworkMax = 640;
 
 /** The iPad's artwork: as wide as its column allows, and short enough to leave the title room under it. */
 export function tabletArtworkSize(width: number, deckHeight: number, metadata: number): number {
-  return Math.max(1, Math.min(tabletArtworkLimit, width - 48, deckHeight - metadata));
+  return Math.max(1, Math.min(tabletArtworkMax, width - 48, deckHeight - metadata));
+}
+
+/**
+ * Whether Now Playing puts the artwork and the controls side by side, as Apple Music does in a
+ * landscape iPad window: a window clearly wider than tall, with room for two columns.
+ */
+export function tabletSideBySide(width: number, height: number): boolean {
+  return width >= 900 && width >= height * 1.2;
+}
+
+/** The artwork beside the controls: centred in the leading half, as tall as the stage allows. */
+export function sideBySideArtworkSize(width: number, stageHeight: number): number {
+  return Math.max(1, Math.min(tabletArtworkMax, Math.floor(width / 2) - 72, stageHeight - 48));
 }

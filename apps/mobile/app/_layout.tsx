@@ -102,16 +102,22 @@ function Routes() {
   const restoring = state.status === 'restoring';
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
-  const sheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  const legacySheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
+  // iOS sheets (src/SheetStack.tsx) are the system's: half height or full, glass until full.
+  const sheet = Platform.OS === 'ios' ? iosSheetOptions : legacySheet;
   // The song sheets draw a Compose bottom sheet on Android (src/library/TrackSheets.tsx), which
   // opens in its own window: above Now Playing, with its drag, scrim and predictive back.
   const trackSheet = Platform.OS === 'android' ? composeSheetHost : sheet;
-  // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a tall sheet.
-  const tall = Platform.OS === 'android' ? pageOptions : { ...sheet, sheetAllowedDetents: [0.92] };
+  // Android opens a settings-like screen as a full page under a top app bar, as its own settings do; iOS as a full-height sheet.
+  const tall = Platform.OS === 'android' ? pageOptions : iosFullSheetOptions;
 
   useEffect(() => {
     if (!restoring) SplashScreen.hide();
   }, [restoring]);
+  // iPhone and iPad: alerts, confirmations and text fields take the accent, not system blue.
+  useEffect(() => {
+    if (Platform.OS === 'ios' && !Platform.isTV) (require('../modules/menus') as typeof import('../modules/menus')).setWindowTint(colors.accent);
+  }, [colors.accent]);
 
   if (restoring) return null;
   return <>
@@ -133,13 +139,15 @@ function Routes() {
         <Stack.Screen name="track-info" options={trackSheet} />
         <Stack.Screen name="track-credits" options={trackSheet} />
         <Stack.Screen name="add-to-playlist" options={trackSheet} />
-        <Stack.Screen name="account" options={sheet} />
+        <Stack.Screen name="account" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="pair" options={sheet} />
         <Stack.Screen name="settings" options={tall} />
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
-        <Stack.Screen name="name-playlist" options={trackSheet} />
+        {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}
+        <Stack.Screen name="name-playlist" options={composeSheetHost} />
         {/* Android: a full-screen dialog, as Material's long forms are. */}
+        {/* A long form, so the page sheet; a swipe down with changes still asks first (usePreventRemove). */}
         <Stack.Screen name="custom-mix" options={tall} />
         <Stack.Screen name="delete-account" options={tall} />
         <Stack.Protected guard={__DEV__}>
@@ -173,6 +181,27 @@ const sheetOptions = {
   sheetGrabberVisible: true,
   sheetCornerRadius: 34,
 } as const;
+
+/**
+ * iOS sheets set no background or corner radius, so the system draws them: glass at half
+ * height, opaque at full. Their content is a SwiftUI navigation stack (src/SheetStack.tsx).
+ */
+const iosSheetOptions = {
+  presentation: 'formSheet' as const,
+  sheetAllowedDetents: [0.5, 1],
+  sheetGrabberVisible: true,
+  contentStyle: { backgroundColor: 'transparent' },
+};
+
+/**
+ * Account, Settings and the other long forms: the system's page sheet, full height on iPhone
+ * and centred on iPad, as Apple's account and settings sheets are. Not react-native-screens'
+ * form sheet on iPad: it leaves its content its own height, so a form's end drew past the sheet.
+ */
+const iosFullSheetOptions = {
+  presentation: 'modal' as const,
+  contentStyle: { backgroundColor: 'transparent' },
+};
 
 /**
  * A route whose screen only hosts a sheet in its own window: it shows nothing itself and leaves

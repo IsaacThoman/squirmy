@@ -16,6 +16,8 @@ import SwiftUI
 struct BrowseMenuOption: Record, Identifiable {
   @Field var value: String = ""
   @Field var label: String = ""
+  /** An SF Symbol beside the label. */
+  @Field var icon: String?
   var id: String { value }
 }
 
@@ -47,16 +49,21 @@ private extension View {
 /** `labelFont`: the subheadline, semibold. */
 private let labelFont = Font.system(.subheadline, design: .default).weight(.semibold)
 
-/** A menu's buttons, the chosen one with a checkmark (Expo UI's `Button` with a label). */
-@ViewBuilder
-private func menuButtons(_ options: [BrowseMenuOption], value: String, select: @escaping (String) -> Void) -> some View {
-  ForEach(options) { option in
-    if option.value == value {
-      SwiftUI.Button(option.label, systemImage: "checkmark") { select(option.value) }
-    } else {
-      SwiftUI.Button(option.label) { select(option.value) }
+/**
+ * A menu's choices as the system draws a choice among several: an inline picker, the chosen one
+ * checked, each with its symbol when it has one.
+ */
+private func menuChoices(_ options: [BrowseMenuOption], value: String, select: @escaping (String) -> Void) -> some View {
+  Picker(selection: Binding(get: { value }, set: { select($0) }), label: EmptyView()) {
+    ForEach(options) { option in
+      if let icon = option.icon {
+        Label(option.label, systemImage: icon).tag(option.value)
+      } else {
+        Text(option.label).tag(option.value)
+      }
     }
   }
+  .pickerStyle(.inline)
 }
 
 // MARK: Title menu
@@ -64,12 +71,13 @@ private func menuButtons(_ options: [BrowseMenuOption], value: String, select: @
 final class TitleMenuProps: ExpoSwiftUI.ViewProps {
   @Field var title: String = ""
   @Field var hint: String = ""
-  /** The title's point size: 37, grown with the reader's text size as far as page titles grow. */
-  @Field var size: Double = 37
+  /** The title's point size: the large title's 34, grown with the reader's text size as far as page titles grow. */
+  @Field var size: Double = 34
   @Field var sections: [BrowseMenuSection] = []
   @Field var value: String = ""
   @Field var textColor: Color = .primary
-  @Field var accentColor: Color = .accentColor
+  /** The chevron after the title: chrome, so the secondary text colour, never the accent. */
+  @Field var chevronColor: Color = .secondary
   var onSelect = EventDispatcher()
 }
 
@@ -87,22 +95,26 @@ struct TitleMenuView: ExpoSwiftUI.View {
       Menu {
         ForEach(Array(props.sections.enumerated()), id: \.offset) { _, section in
           if let title = section.title {
-            Section(title) { menuButtons(section.options, value: props.value, select: select) }
+            Section(title) { menuChoices(section.options, value: props.value, select: select) }
           } else {
-            menuButtons(section.options, value: props.value, select: select)
+            Section { menuChoices(section.options, value: props.value, select: select) }
           }
         }
       } label: {
         HStack(spacing: 7) {
+          // The system's large title: bold, with its own tracking.
           Text(props.title)
-            .font(.system(size: size, weight: .heavy, design: .default))
-            .kerning(-1.65)
+            .font(.system(size: size, weight: .bold, design: .default))
             .foregroundStyle(props.textColor)
             // A single word has nowhere to wrap: where the row is too narrow for it, it shrinks
             // rather than break apart. A longer name, such as a folder's, takes a second line.
             .lineLimit(props.title.contains(" ") ? 2 : 1)
             .minimumScaleFactor(0.65)
-          BrowseSymbol(name: "chevron.down", size: (size * 0.45).rounded(), color: props.accentColor)
+          Image(systemName: "chevron.down")
+            .accessibilityHidden(true)
+            .font(.system(size: (size * 0.5).rounded(), weight: .semibold, design: .default))
+            .imageScale(.small)
+            .foregroundStyle(props.chevronColor)
         }
         .frame(minHeight: 48)
         .hitShape()
@@ -198,7 +210,7 @@ struct SortMenuView: ExpoSwiftUI.View {
   var body: some View {
     let label = props.options.first { $0.value == props.value }?.label ?? props.value
     Menu {
-      menuButtons(props.options, value: props.value) { props.onSelect(["value": $0]) }
+      menuChoices(props.options, value: props.value) { props.onSelect(["value": $0]) }
     } label: {
       HStack(spacing: 6) {
         BrowseSymbol(name: "arrow.up.arrow.down", size: 14, color: props.mutedColor)
@@ -305,13 +317,15 @@ struct SearchFieldView: ExpoSwiftUI.View {
 
 // MARK: Genre grid
 
-/** A genre's card: its name on its colour, with a cover tilted in the corner. */
+/** A genre's card: one of its covers, and its name on a band of the cover's colour. */
 struct GenreCardRecord: Record, Identifiable {
   @Field var id: String = ""
   @Field var title: String = ""
   @Field var width: Double = 0
   @Field var color: Color = .gray
   @Field var cover: GenreCoverRecord?
+  /** Offline: it can't open, and fades as unavailable collections do. */
+  @Field var dim: Bool = false
 }
 
 struct GenreCoverRecord: Record {
@@ -323,11 +337,9 @@ struct GenreCoverRecord: Record {
 final class GenreGridProps: ExpoSwiftUI.ViewProps {
   @Field var items: [GenreCardRecord] = []
   @Field var columns: Int = 2
-  /** A cover's placeholder: the music note in `quietColor` on `surfaceColor`. */
-  @Field var surfaceColor: Color = .gray
+  /** A card with no cover: the music note in `quietColor` on the card's colour. */
   @Field var quietColor: Color = .secondary
-  @Field var radius: Double = 10
-  @Field var coverRadius: Double = 8
+  @Field var radius: Double = 12
   var onPress = EventDispatcher()
 }
 
@@ -353,27 +365,27 @@ struct GenreGridView: ExpoSwiftUI.View {
 
   private func card(_ item: GenreCardRecord) -> some View {
     let width = CGFloat(item.width)
+    let radius = CGFloat(props.radius)
+    // The art on top and, under it, a band of the art's own colour (`artTone`) reserved for the
+    // name, in bold white: the name never sits on the picture, so it reads on any cover, pale
+    // or busy, and nothing of the picture's own lettering runs into it. A large text size
+    // wraps the name and the band grows; the art keeps its height.
     return SwiftUI.Button(action: { props.onPress(["id": item.id]) }) {
-      // At least 106 tall, taller when the name needs it: a large text size wraps it instead of cutting it.
-      ZStack(alignment: .bottomTrailing) {
-        ZStack {
-          GenreCover(cover: item.cover, radius: CGFloat(props.coverRadius), surface: UIColor(props.surfaceColor), quiet: UIColor(props.quietColor))
-            .frame(width: 85, height: 85)
-        }
-        .rotationEffect(.degrees(19))
-        .offset(x: 8, y: 16)
+      VStack(spacing: 0) {
+        GenreCover(cover: item.cover, radius: 0, surface: UIColor(item.color), quiet: UIColor(props.quietColor))
+          .frame(width: width, height: (width * 0.42).rounded())
+          .clipped()
         Text(item.title)
-          .font(.system(.headline, design: .default))
-          .foregroundStyle(Color(red: 0xF5 / 255, green: 0xF2 / 255, blue: 1))
-          .padding(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 8))
-          .frame(maxWidth: .infinity, alignment: .topLeading)
+          .font(.system(.headline, design: .default).weight(.bold))
+          .foregroundStyle(.white)
+          .multilineTextAlignment(.leading)
           .fixedSize(horizontal: false, vertical: true)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .shadow(color: Color(.sRGB, red: 0, green: 0, blue: 0, opacity: 0x80 / 255), radius: 6, x: 0, y: 0)
+          .padding(EdgeInsets(top: 10, leading: 12, bottom: 11, trailing: 12))
+          .frame(width: width, alignment: .leading)
       }
-      .frame(minWidth: width, maxWidth: width, minHeight: 106)
       .background(item.color)
-      .clipShape(RoundedRectangle(cornerRadius: CGFloat(props.radius)))
+      .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+      .opacity(item.dim ? 0.5 : 1)
       .hitShape()
     }
     .buttonStyle(.plain)
@@ -394,8 +406,8 @@ private struct GenreCover: UIViewRepresentable {
 
   func updateUIView(_ view: CoverImageView, context: Context) {
     view.radius = radius
-    // `Cover`'s placeholder: the music note at a third of the cover, on the surface colour.
-    view.setIcon("music.note", size: max(14, 85 * 0.34), color: quiet, surface: surface)
+    // With no cover, the card is its colour with a music note on it.
+    view.setIcon("music.note", size: 34, color: quiet, surface: surface)
     view.setCover(cover.map { CoverSpec(uri: $0.uri, key: $0.key, thumbhash: $0.thumbhash) })
   }
 }

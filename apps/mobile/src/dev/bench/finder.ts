@@ -132,9 +132,14 @@ export async function centre(match: Match, index = 0): Promise<{ x: number; y: n
 /**
  * Calls the `onPress` (or another handler named in `handlers`) of the nearest component above
  * the first match on screen: what a tap does, minus the touch's way through the native view.
+ * `offscreen` takes the first match mounted anywhere instead: an entry of a closed native menu
+ * (a page's ⋯), which SwiftUI draws only once the menu opens, so it has no frame to find.
  */
-export async function press(match: Match, { index = 0, handlers = ['onPress'], args = [] }: { index?: number; handlers?: string[]; args?: unknown[] } = {}): Promise<void> {
-  const { fiber } = await find(match, index);
+export async function press(match: Match, { index = 0, handlers = ['onPress'], args = [], offscreen = false }: {
+  index?: number; handlers?: string[]; args?: unknown[]; offscreen?: boolean;
+} = {}): Promise<void> {
+  const fiber = offscreen ? candidates(match)[index] : (await find(match, index)).fiber;
+  if (!fiber) throw new Error(`Nothing mounted matches ${String(match)}${index ? ` (#${index})` : ''}`);
   for (let node: Fiber | null = fiber; node; node = node.return) {
     for (const handler of handlers) {
       const fn = props(node)[handler];
@@ -170,8 +175,19 @@ export async function findComponent(name: string): Promise<{ fiber: Fiber; rect:
   return found;
 }
 
-/** The props of the first component named `name` on screen. */
-export async function componentProps(name: string): Promise<Record<string, unknown>> {
+/**
+ * The props of the first component named `name` on screen, or with `offscreen` the first mounted
+ * one: a component that draws no view of its own (one that only sets the navigation bar) has no frame.
+ */
+export async function componentProps(name: string, { offscreen = false } = {}): Promise<Record<string, unknown>> {
+  if (offscreen) {
+    for (const root of roots()) {
+      for (const fiber of walk(root)) {
+        if (fiber.tag !== HostComponent && fiber.tag !== HostText && componentName(fiber) === name) return props(fiber);
+      }
+    }
+    throw new Error(`No ${name} mounted`);
+  }
   const [hit] = await findComponent(name);
   if (!hit) throw new Error(`No ${name} on screen`);
   return props(hit.fiber);

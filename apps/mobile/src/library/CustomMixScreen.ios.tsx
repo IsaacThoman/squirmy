@@ -1,17 +1,19 @@
 import {
-  Button, Divider, Form, Host, HStack, Menu, ProgressView, Section, Slider, Spacer, SwipeActions, Text, TextField, Toggle, VStack, ZStack, useNativeState,
+  Button, Divider, HStack, Menu, ProgressView, Section, Slider, Spacer, SwipeActions, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityLabel, accessibilityValue, disabled, font, foregroundStyle, frame, keyboardType, lineLimit, menuIndicator,
-  multilineTextAlignment, padding, scrollContentBackground, scrollDismissesKeyboard, tint,
+  accessibilityHidden, accessibilityLabel, accessibilityValue, disabled, font, foregroundStyle, frame, keyboardType, lineLimit, menuIndicator,
+  monospacedDigit, multilineTextAlignment,
 } from '@expo/ui/swift-ui/modifiers';
 import { MIX_SOURCE_KINDS, sourcePercentages, type MixTemplateId } from '@squirmy/client-core';
 import { CUSTOM_MIX_NAME_MAX_LENGTH, type MixDetail, type MixSource } from '@squirmy/contracts';
-import { useState, type ComponentProps } from 'react';
-import { KeyboardAvoidingView, StyleSheet, View } from 'react-native';
+import { usePreventRemove } from 'expo-router/react-navigation';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { showAlert } from '../dialog';
 import { useGenres } from '../data/queries';
 import { Symbol, TrackCover, hitShape, plainButton } from '../native/Controls';
-import { SheetPickerRow } from '../SheetUI';
+import { SheetLink, SheetPage, SheetStack, useSheetNavigation } from '../SheetStack';
+import { SheetAction, SheetPickerRow } from '../SheetUI';
 import { useColors } from '../theme';
 import {
   availabilityChoices, cadenceChoices, choiceLabel, closest, cooldownChoices, dayOfMonthChoices, deviceTimeZone, fromPercent, hourChoices, mixTemplates,
@@ -21,95 +23,78 @@ import {
 import { useCustomMixEditor, useSeedName, useSeedSearch, type CustomMixEditor } from './useCustomMixEditor';
 
 type SFSymbol = ComponentProps<typeof Button>['systemImage'];
-type Page = 'start' | 'edit' | 'more';
 
 /** Choices in iOS's title case: the shared labels are sentence case. */
 const titled = <T extends string | number>(options: readonly Choice<T>[]): Choice<T>[] =>
   options.map(option => ({ value: option.value, label: titleCase(option.label) }));
 
 /**
- * A custom mix's editor as an iOS form sheet, as small as Apple Music's own: a new mix first
- * picks where it starts (a list of starting points, each a symbol, its name and one line), then
- * the editor holds only what people choose (its name, the sources with their main choice and,
- * with more than one, how much of each; how many songs; when it refreshes) and a preview of what
- * it finds. Everything else is one More Options page in the Settings row style. The same editor
- * as Android's dialog (`useCustomMixEditor`).
+ * A custom mix's editor as an iOS sheet (`SheetStack`), as small as Apple Music's own: a new mix
+ * first picks where it starts (a list of starting points, each a symbol, its name and one line),
+ * then the editor, pushed, holds only what people choose (its name, the sources with their main
+ * choice and, with more than one, each one's share of the mix; how many songs; when it
+ * refreshes) and a preview of what it finds. Everything else is one More Options page pushed
+ * from it. Saving is the toolbar's ✓. The same editor as Android's dialog (`useCustomMixEditor`).
  */
 export function CustomMixForm({ mix, template, onClose, onSaved }: {
   mix?: MixDetail; template?: MixTemplateId; onClose: () => void; onSaved: (mix: MixDetail, created: boolean) => void;
 }) {
-  const [page, setPage] = useState<Page>(mix || template ? 'edit' : 'start');
+  const fromStart = !mix && !template;
   // Each pick starts the editor's fields over with its name.
   const [round, setRound] = useState(0);
-  const editor = useCustomMixEditor({ mix, template, onSaved, preview: page !== 'start' });
-  const start = (id: MixTemplateId) => {
-    editor.applyTemplate(id);
-    setRound(count => count + 1);
-    setPage('edit');
-  };
-  const save = <SaveButton label={mix ? 'Save' : 'Create'} saving={editor.saving} enabled={!editor.blocker} onPress={() => void editor.save()} />;
-  if (page === 'start') {
-    return <Host style={styles.page}>
-      <VStack spacing={0}>
-        <NavigationBar title="New Mix" leading={<Button label="Cancel" onPress={onClose} />} />
-        <StartPage onPick={start} />
-      </VStack>
-    </Host>;
-  }
-  // The editor stays mounted under More Options, so coming back finds it where it was scrolled.
-  return <KeyboardAvoidingView behavior="padding" style={styles.page}>
-    <View style={[styles.page, page === 'more' && styles.hidden]}>
-      <Host style={styles.page}>
-        <VStack spacing={0}>
-          <NavigationBar title={mix ? 'Edit Mix' : 'New Mix'} trailing={save}
-            leading={mix || template ? <Button label="Cancel" onPress={onClose} /> : <BackButton onPress={() => setPage('start')} />} />
-          <EditPage key={round} editor={editor} onMore={() => setPage('more')} />
-        </VStack>
-      </Host>
-    </View>
-    {page === 'more' && <Host style={styles.page}>
-      <VStack spacing={0}>
-        <NavigationBar title="More Options" leading={<BackButton onPress={() => setPage('edit')} />} trailing={save} />
-        <MorePage editor={editor} />
-      </VStack>
-    </Host>}
-  </KeyboardAvoidingView>;
-}
-
-/** The sheet's navigation bar: what goes back or cancels, the title centred, and Save (bold) where there is one. */
-function NavigationBar({ title, leading, trailing }: { title: string; leading: React.ReactNode; trailing?: React.ReactNode }) {
-  const colors = useColors();
-  return <ZStack modifiers={[padding({ top: 18, horizontal: 20, bottom: 8 }), tint(colors.accent)]}>
-    <Text modifiers={[font({ textStyle: 'headline' }), accessibilityAddTraits(['isHeader']), lineLimit(1)]}>{title}</Text>
-    <HStack spacing={8}>
-      {leading}
-      <Spacer minLength={8} />
-      {trailing}
-    </HStack>
-  </ZStack>;
-}
-
-function BackButton({ onPress }: { onPress: () => void }) {
-  return <Button onPress={onPress} modifiers={[accessibilityLabel('Back')]}>
-    <HStack spacing={4}>
-      <Symbol name="chevron.backward" size={17} />
-      <Text>Back</Text>
-    </HStack>
-  </Button>;
-}
-
-function SaveButton({ label, saving, enabled, onPress }: { label: string; saving: boolean; enabled: boolean; onPress: () => void }) {
-  if (saving) return <ProgressView />;
-  return <Button label={label} onPress={onPress} modifiers={[font({ textStyle: 'body', weight: 'semibold' }), disabled(!enabled)]} />;
+  const [picked, setPicked] = useState(!fromStart);
+  // Back on the starting points, the changes are left behind: picking one starts over, and closing loses nothing.
+  const [atStart, setAtStart] = useState(fromStart);
+  // Once saved, the sheet closes without asking (`allowClose`, set below).
+  const allowClose = useRef<() => void>(() => undefined);
+  const editor = useCustomMixEditor({
+    mix, template, preview: picked, titleNames: true,
+    onSaved: (made, created) => {
+      allowClose.current();
+      onSaved(made, created);
+    },
+  });
+  // A swipe down or ✕ with changes made asks first, as Apple's editors do: Discard Changes or keep
+  // editing. The system holds the sheet up while it asks (react-native-screens' preventNativeDismiss).
+  allowClose.current = usePreventRemove(editor.changed && !atStart, ({ repeat }) => {
+    showAlert('Discard Changes?', undefined, [
+      { text: 'Discard Changes', style: 'destructive', onPress: repeat },
+      { text: 'Keep Editing', style: 'cancel' },
+    ], { sheet: true });
+  });
+  const save = <SheetAction title={mix ? 'Save' : 'Create'} confirms disabled={editor.saving || Boolean(editor.blocker)} onPress={() => void editor.save()} />;
+  // Pushed from the starting points it has the system back button; opened on its own, the close button.
+  const edit = <SheetPage key={round} title={mix ? 'Edit Mix' : 'New Mix'} onClose={fromStart ? undefined : onClose}>
+    {save}
+    <EditPage editor={editor} />
+  </SheetPage>;
+  const pages = (page: string) => (page === 'edit' ? edit
+    : page === 'more' ? <SheetPage title="More Options">{save}<MorePage editor={editor} /></SheetPage> : null);
+  return <SheetStack pages={pages}>
+    {fromStart ? <SheetPage title="New Mix" onClose={onClose}>
+      <StartPage onShown={setAtStart} onPick={id => {
+        editor.applyTemplate(id);
+        setRound(count => count + 1);
+        setPicked(true);
+      }} />
+    </SheetPage> : edit}
+  </SheetStack>;
 }
 
 /** The starting points, as a plain list: a symbol, the name and one line each, From Scratch on its own at the end. */
-function StartPage({ onPick }: { onPick: (id: MixTemplateId) => void }) {
+function StartPage({ onPick, onShown }: { onPick: (id: MixTemplateId) => void; onShown: (shown: boolean) => void }) {
   const colors = useColors();
-  const row = (id: MixTemplateId, name: string, description: string) => <Button key={id} onPress={() => onPick(id)}
+  const { path, push } = useSheetNavigation();
+  const shown = path.length === 0;
+  useEffect(() => onShown(shown), [onShown, shown]);
+  const pick = (id: MixTemplateId) => {
+    onPick(id);
+    push('edit');
+  };
+  const row = (id: MixTemplateId, name: string, description: string) => <Button key={id} onPress={() => pick(id)}
     modifiers={[plainButton, accessibilityLabel(`${name}, ${description}`)]}>
     <HStack spacing={14} modifiers={[frame({ minHeight: 52 }), hitShape]}>
-      <HStack modifiers={[frame({ width: 26 })]}><Symbol name={templateIcons[id]} size={19} color={colors.accent} /></HStack>
+      <HStack modifiers={[frame({ width: 26 })]}><Symbol name={templateIcons[id]} size={19} color={colors.muted} /></HStack>
       <VStack alignment="leading" spacing={2}>
         <Text modifiers={[foregroundStyle(colors.text)]}>{name}</Text>
         <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted), lineLimit(2)]}>{description}</Text>
@@ -119,21 +104,21 @@ function StartPage({ onPick }: { onPick: (id: MixTemplateId) => void }) {
     </HStack>
   </Button>;
   const blank = mixTemplates.find(template => template.id === 'blank');
-  return <Form modifiers={[scrollContentBackground('hidden'), tint(colors.accent)]}>
+  return <>
     <Section title="Start From">
-      {mixTemplates.filter(template => template !== blank).map(template => row(template.id, template.name, template.description))}
+      {mixTemplates.filter(template => template !== blank).map(template => row(template.id, titleCase(template.name), template.description))}
     </Section>
-    {blank && <Section>{row(blank.id, blank.name, blank.description)}</Section>}
-  </Form>;
+    {blank && <Section>{row(blank.id, titleCase(blank.name), blank.description)}</Section>}
+  </>;
 }
 
 /** The choices people make: the name, the sources, how many songs and when it refreshes; then More Options and the preview. */
-function EditPage({ editor, onMore }: { editor: CustomMixEditor; onMore: () => void }) {
+function EditPage({ editor }: { editor: CustomMixEditor }) {
   const colors = useColors();
   const { draft } = editor;
   const muted = foregroundStyle(colors.muted);
   const percents = sourcePercentages(draft.sources);
-  return <Form modifiers={[scrollContentBackground('hidden'), tint(colors.accent), scrollDismissesKeyboard('interactively')]}>
+  return <>
     <Section footer={editor.failure
       ? <Text modifiers={[font({ textStyle: 'footnote', weight: 'semibold' }), foregroundStyle(colors.danger)]}>{editor.failure}</Text> : undefined}>
       <Field label="Name" value={draft.name} onChange={editor.setName} maxLength={CUSTOM_MIX_NAME_MAX_LENGTH} />
@@ -156,17 +141,11 @@ function EditPage({ editor, onMore }: { editor: CustomMixEditor; onMore: () => v
     </Section>
 
     <Section>
-      <Button onPress={onMore} modifiers={[plainButton]}>
-        <HStack modifiers={[frame({ maxWidth: Infinity, minHeight: 32 }), hitShape]}>
-          <Text modifiers={[foregroundStyle(colors.text)]}>More Options</Text>
-          <Spacer />
-          <Symbol name="chevron.right" size={13} color={colors.quiet} />
-        </HStack>
-      </Button>
+      <SheetLink page="more" title="More Options" />
     </Section>
 
     <Preview editor={editor} />
-  </Form>;
+  </>;
 }
 
 /**
@@ -183,7 +162,7 @@ function SourceRows({ source, percent, blended, editor }: { source: DraftSource;
   const value = main?.type === 'choice' ? titleCase(choiceLabel(main.options, main.value)) : '';
   const header = <Menu modifiers={[plainButton, menuIndicator('hidden'), accessibilityLabel(`${label}, ${value}`)]}
     label={<HStack spacing={12} modifiers={[frame({ maxWidth: Infinity, minHeight: 32 }), hitShape]}>
-      <HStack modifiers={[frame({ width: 24 })]}><Symbol name={sourceIcons[source.kind]} size={17} color={colors.accent} /></HStack>
+      <HStack modifiers={[frame({ width: 24 })]}><Symbol name={sourceIcons[source.kind]} size={17} color={colors.muted} /></HStack>
       <Text modifiers={[foregroundStyle(colors.text), lineLimit(1)]}>{label}</Text>
       <Spacer minLength={8} />
       <HStack spacing={5}>
@@ -210,12 +189,16 @@ function SourceRows({ source, percent, blended, editor }: { source: DraftSource;
     {source.kind === 'trending' && source.scope === 'genre' && <GenreRow label="Genre" selected={source.genre ? [source.genre] : []} single
       onChange={genres => set({ genre: genres[0] ?? null })} />}
     {source.kind === 'seeds' && <Seeds source={source} editor={editor} />}
-    {blended && <HStack spacing={10}>
-      <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted)]}>Less</Text>
+    {/* With other sources beside it, its share of the mix: the number, then the slider that sets it. */}
+    {blended && <VStack alignment="leading" spacing={4}>
+      <HStack modifiers={[accessibilityHidden(true)]}>
+        <Text>Share of Mix</Text>
+        <Spacer />
+        <Text modifiers={[foregroundStyle(colors.muted), monospacedDigit()]}>{`${percent}%`}</Text>
+      </HStack>
       <Slider value={source.weight} min={1} max={100} step={1} onValueChange={weight => editor.setWeight(source.key, weight)}
-        modifiers={[accessibilityLabel(`How much ${label}`), accessibilityValue(`${percent}%`)]} />
-      <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.muted)]}>More</Text>
-    </HStack>}
+        modifiers={[accessibilityLabel(`${label}, share of mix`), accessibilityValue(`${percent}%`)]} />
+    </VStack>}
   </>;
 }
 
@@ -316,7 +299,7 @@ function MorePage({ editor }: { editor: CustomMixEditor }) {
   const { filters } = draft;
   const set = editor.setFilters;
   const muted = foregroundStyle(colors.muted);
-  return <Form modifiers={[scrollContentBackground('hidden'), tint(colors.accent), scrollDismissesKeyboard('interactively')]}>
+  return <>
     <Section title="Songs">
       <SheetPickerRow label="Order" value={draft.order} options={titled(orderChoices)} onChange={order => editor.set({ order })} />
       <SheetPickerRow label="Songs per Artist" value={draft.maxPerArtist} options={titled(perArtistChoices)} onChange={maxPerArtist => editor.set({ maxPerArtist })} />
@@ -347,7 +330,7 @@ function MorePage({ editor }: { editor: CustomMixEditor }) {
     {draft.schedule.cadence !== 'manual' && <Section>
       <Toggle isOn={draft.schedule.paused} onIsOnChange={paused => editor.setSchedule({ paused })}><Text>Pause Refreshing</Text></Toggle>
     </Section>}
-  </Form>;
+  </>;
 }
 
 /**
@@ -416,8 +399,3 @@ function RangeRow({ label, low, high, digits = 3, percent, ends = minMax, onChan
 }
 
 const minMax = ['Min', 'Max'] as const;
-
-const styles = StyleSheet.create({
-  page: { flex: 1 },
-  hidden: { display: 'none' },
-});
