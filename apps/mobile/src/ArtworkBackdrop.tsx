@@ -1,9 +1,10 @@
 import type { Artwork } from '@squirmy/contracts';
 import { Image } from 'expo-image';
 import { memo, useMemo } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { backdropColor } from '@squirmy/client-core';
 import { backdropImage, contrastBackdropColor, pageBackdrop } from './backdrop';
+import { backdropStyleAvailable, useBackdropStyle } from './backdropStyle';
 import { fallbackTint } from './data/color';
 import { useAccessibilityLook, useAppearance } from './theme';
 
@@ -11,10 +12,11 @@ import { useAccessibilityLook, useAppearance } from './theme';
 const fadeMs = 600;
 
 /**
- * iOS pages take one hue from the cover, held per appearance (`pageBackdrop`); Android's artwork
- * viewer keeps the cover's blurred colours (`backdropImage`).
+ * iOS pages show the cover's blurred colours (`backdropImage`), or with Background Blur off take
+ * one hue from it, held per appearance (`pageBackdrop`); Vibrant draws the blurred colours
+ * brighter (`backdropStyle.ts`). Android's artwork viewer keeps the blurred colours.
  */
-const oneHue = Platform.OS === 'ios';
+const followsStyle = backdropStyleAvailable();
 
 /**
  * A cover's backdrop (`backdrop.ts`): its flat colour, the image when the cover has a
@@ -24,6 +26,9 @@ export function useBackdrop(artwork: Artwork | null | undefined) {
   const appearance = useAppearance();
   // Increase Contrast holds the backdrop further from its text (`contrastHold`).
   const { contrast } = useAccessibilityLook();
+  const style = useBackdropStyle();
+  const oneHue = followsStyle && !style.blur;
+  const vibrant = followsStyle && style.blur && style.vibrant;
   const tint = artwork?.color ?? fallbackTint;
   const thumbhash = artwork?.thumbhash;
   return useMemo(() => {
@@ -31,11 +36,11 @@ export function useBackdrop(artwork: Artwork | null | undefined) {
       const page = pageBackdrop({ color: tint, thumbhash }, appearance, contrast);
       return { color: page.color, uri: page.uri || null, top: page.top };
     }
-    const flat = backdropColor(tint, appearance);
+    const flat = backdropColor(tint, appearance, { vibrant });
     const color = contrast ? contrastBackdropColor(flat, appearance) : flat;
-    const image = thumbhash ? backdropImage(thumbhash, appearance, contrast) : null;
+    const image = thumbhash ? backdropImage(thumbhash, appearance, contrast, vibrant) : null;
     return { color, uri: image?.uri ?? null, top: image?.top ?? color };
-  }, [appearance, contrast, thumbhash, tint]);
+  }, [appearance, contrast, oneHue, thumbhash, tint, vibrant]);
 }
 
 /**
