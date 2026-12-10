@@ -69,6 +69,15 @@ export function tabletPaneWidth(width: number, height: number, fontScale: number
   return Math.min(680, width - playerMinimum, Math.max(paneMinimum, Math.round(width * 0.46)));
 }
 
+/**
+ * How many text sizes above the reader's the docked queue's rows are set: two, as the player's own
+ * type is larger beside it, but one in a pane too narrow for that (an iPad mini held upright), where
+ * two would cut most titles short.
+ */
+export function tabletPaneTextStep(paneWidth: number): number {
+  return paneWidth >= 400 ? 2 : 1;
+}
+
 /** The largest artwork image the iPad fetches, in points: its largest cover with room to spare. */
 export const tabletArtworkLimit = 1000;
 /**

@@ -200,6 +200,9 @@ function NowPlaying() {
   const artSize = sideBySide ? sideBySideArtworkSize(contentWidth, stageHeight) : tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
     Math.max(1, Math.min(contentWidth - 48, 440, Math.max(96, deckHeight - artworkRoom)));
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
+  // The title and the transport are as wide as the artwork shown over them: beside an open pane the
+  // smaller one, so their edges line up with the cover's rather than stand out past it.
+  const shownArtSize = docked && page !== 'player' ? artSizeBesidePane : artSize;
   // The side pane starts where the artwork's column does, so its lyrics can hold the sung line level with the cover.
   const coverMiddle = docked ? Math.max(0, (deckHeight - artSizeBesidePane - artworkRoom) / 2) + artSizeBesidePane / 2 : undefined;
   // On a phone the title takes half the height the artwork leaves: it sits nearer the transport,
@@ -482,7 +485,11 @@ function NowPlaying() {
   // The title's block side by side: it rides up beside the artwork, over the transport.
   const sideMetadataStyle = useAnimatedStyle(() => {
     const side = sideBySide ? 1 - paneProgress.value : 0;
-    const stacked = Math.max(0, (deckHeight - artSize - artworkRoom) / 2) + artSize + rhythm.artworkGap;
+    // Where the title is in the stacked layout, centred with the artwork on the deck. Not clamped at
+    // the deck's top: in a short landscape window (an iPad mini's) the side-by-side artwork is taller
+    // than the deck leaves, the stack overflows it on both ends, and a clamped title rode up to the
+    // artwork's top, far over the controls.
+    const stacked = (deckHeight - artSize - artworkRoom) / 2 + artSize + rhythm.artworkGap;
     return { transform: [{ translateX: contentWidth / 4 * side }, { translateY: (sideControlsTop() - stacked) * side }] };
   });
   const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
@@ -581,7 +588,7 @@ function NowPlaying() {
                       pointerEvents={artworkPage ? 'auto' : 'none'} accessibilityElementsHidden={!artworkPage}
                       importantForAccessibility={artworkPage ? 'auto' : 'no-hide-descendants'}>
                       <Animated.View style={artworkSlotStyle} />
-                      <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(360, artSize) } : { height: metadataHeight, marginTop: titleDrop }, artworkDetailsStyle]}>
+                      <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(300, shownArtSize) } : { height: metadataHeight, marginTop: titleDrop }, artworkDetailsStyle]}>
                         {/* Its own view for the side-by-side move: the slot's transform follows a swipe to skip. */}
                         <Animated.View style={[styles.metadata, tablet && styles.tabletMetadata, tablet && sideMetadataStyle]}
                           onLayout={tablet ? event => setTabletMetadataHeight(event.nativeEvent.layout.height) : undefined}>
@@ -609,7 +616,7 @@ function NowPlaying() {
                       onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                       onTouchStart={() => lyricsPage.current?.touchControls()}>
                       <Transport entryId={currentId} compact={smallScreen || (tablet && !large)} large={large}
-                        tabletWidth={tabletTransport ? Math.max(408, artSize + 48) : undefined}
+                        tabletWidth={tabletTransport ? Math.max(348, shownArtSize + 48) : undefined}
                         rhythm={rhythm} page={page} onToggle={togglePage}
                         onDevices={() => router.push('/devices')} />
                     </Animated.View>
