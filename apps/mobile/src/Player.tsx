@@ -834,7 +834,8 @@ function Overlay({ onPageBack, children }: PropsWithChildren<{
   }));
 
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, style]} aria-modal={expanded} aria-hidden={!expanded}>
+    <Animated.View collapsable={false} style={[StyleSheet.absoluteFill, style]}
+      accessibilityViewIsModal={expanded} aria-modal={expanded} aria-hidden={!expanded}>
       {PredictiveBack && <PredictiveBack enabled={backEnabled} style={styles.zero}
         onBackStart={() => {
           backFrom.set({ lead: motion.lead.get(), follow: motion.follow.get() });

@@ -70,7 +70,7 @@ export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButto
   const colors = useColors();
   return <Host ignoreSafeArea="container" matchContents>
     {BrowseButtonView && <BrowseButtonView label={label} icon={icon} title={title} glass={Boolean(glass) && isLiquidGlassAvailable()}
-      textColor={colors.text} accentColor={colors.accent} onPress={onPress} />}
+      textColor={colors.text} accentColor={colors.accent} onButtonPress={onPress} />}
   </Host>;
 }
 
@@ -293,7 +293,7 @@ export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
   const press = useMemo(() => new Map(items.map(item => [item.id, item.onPress])), [items]);
   return <Host alignment="topLeading" ignoreSafeArea="container" matchContents={{ vertical: true }}>
     {GenreGridView && <GenreGridView items={cards} columns={columns} quietColor={colors.onAccent} radius={radii.card}
-      onPress={event => press.get(event.nativeEvent.id)?.()} />}
+      onItemPress={event => press.get(event.nativeEvent.id)?.()} />}
   </Host>;
 }
 

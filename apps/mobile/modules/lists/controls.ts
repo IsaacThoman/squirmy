@@ -33,7 +33,7 @@ export type BrowseButtonViewProps = {
   glass?: boolean;
   textColor: ColorValue;
   accentColor: ColorValue;
-  onPress: () => void;
+  onButtonPress: () => void;
 };
 
 export type SortMenuViewProps = {
@@ -76,7 +76,7 @@ export type GenreGridViewProps = {
   columns: number;
   quietColor: ColorValue;
   radius: number;
-  onPress: (event: NativeEvent<{ id: string }>) => void;
+  onItemPress: (event: NativeEvent<{ id: string }>) => void;
 };
 
 const view = <P>(name: string): ComponentType<P> | null => Lists?.setSnapshot ? requireNativeView<P>('SquirmyLists', name) : null;

@@ -47,9 +47,9 @@ export type TVButtonProps = ViewProps & {
   /** The ink of the title and symbol while resting. */
   tint?: string;
   enabled?: boolean;
-  /** Opened by a click instead of `onPress`. */
+  /** Opened by a click instead of `onButtonPress`. */
   actions?: MenuAction[];
-  onPress?: () => void;
+  onButtonPress?: () => void;
   onAction?: (event: NativeSyntheticEvent<{ id: string }>) => void;
 };
 

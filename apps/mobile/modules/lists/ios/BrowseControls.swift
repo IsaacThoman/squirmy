@@ -144,7 +144,8 @@ final class BrowseButtonProps: ExpoSwiftUI.ViewProps {
   @Field var glass: Bool = false
   @Field var textColor: Color = .primary
   @Field var accentColor: Color = .accentColor
-  var onPress = EventDispatcher()
+  // Avoid `onPress`: react-native-tvos registers `topPress` as a bubbling event on every view.
+  var onButtonPress = EventDispatcher()
 }
 
 /** A plain button with a symbol, a title or both, or a round glass one (`BrowseButton`). */
@@ -156,7 +157,7 @@ struct BrowseButtonView: ExpoSwiftUI.View {
   }
 
   var body: some View {
-    let button = SwiftUI.Button(action: { props.onPress() }) {
+    let button = SwiftUI.Button(action: { props.onButtonPress() }) {
       content
     }
     Group {
@@ -400,7 +401,8 @@ final class GenreGridProps: ExpoSwiftUI.ViewProps {
   /** A card with no cover: the music note in `quietColor` on the card's colour. */
   @Field var quietColor: Color = .secondary
   @Field var radius: Double = 12
-  var onPress = EventDispatcher()
+  // Avoid `onPress`: react-native-tvos registers `topPress` as a bubbling event on every view.
+  var onItemPress = EventDispatcher()
 }
 
 /** Search's genres as cards in a grid (`GenreGrid`). */
@@ -430,7 +432,7 @@ struct GenreGridView: ExpoSwiftUI.View {
     // name, in bold white: the name never sits on the picture, so it reads on any cover, pale
     // or busy, and nothing of the picture's own lettering runs into it. A large text size
     // wraps the name and the band grows; the art keeps its height.
-    return SwiftUI.Button(action: { props.onPress(["id": item.id]) }) {
+    return SwiftUI.Button(action: { props.onItemPress(["id": item.id]) }) {
       VStack(spacing: 0) {
         GenreCover(cover: item.cover, radius: 0, surface: UIColor(item.color), quiet: UIColor(props.quietColor))
           .frame(width: width, height: (width * 0.42).rounded())

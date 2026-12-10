@@ -1,7 +1,7 @@
 import type { DeviceInfo, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  codecsFor, currentRowRestart, deviceRows, playbackRequestFor, isPlayable, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
+  codecsFor, currentRowRestart, deviceRows, playbackRequestFor, isPlayable, matchesCurrentEntry, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
   seedOf, whereItPlays,
 } from './session';
 
@@ -334,5 +334,21 @@ describe('currentRowRestart', () => {
     expect(currentRowRestart(playing, 'phone', 't1', { type: 'liked', id: null, title: null })).toBeNull();
     expect(currentRowRestart({ ...playing, session: { ...playing.session, jam: jam('member') } }, 'phone', 't1', album)).toBeNull();
     expect(currentRowRestart({ ...playing, session: { ...playing.session, jam: jam('host') } }, 'phone', 't1', album)).toBe('restart');
+  });
+});
+
+describe('matchesCurrentEntry', () => {
+  it('never matches when nothing is playing, even if the engine event omits entryId', () => {
+    expect(matchesCurrentEntry(null, undefined)).toBe(false);
+    expect(matchesCurrentEntry(null, null)).toBe(false);
+    expect(matchesCurrentEntry(null, 'e1')).toBe(false);
+  });
+
+  it('matches only the active entry id', () => {
+    const active = entry('e1', 'ready');
+    expect(matchesCurrentEntry(active, 'e1')).toBe(true);
+    expect(matchesCurrentEntry(active, 'e2')).toBe(false);
+    expect(matchesCurrentEntry(active, undefined)).toBe(false);
+    expect(matchesCurrentEntry(active, null)).toBe(false);
   });
 });
