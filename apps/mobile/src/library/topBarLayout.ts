@@ -41,10 +41,11 @@ export function bandReveal(contentTop: number, barHeight: number, under?: number
  * The scroll offsets over which the inline title fades in: as the top of the page's own title,
  * at `titleTop` at rest, reaches the bar's foot. Once the bar cuts into that title the bar names
  * the page, so a half-hidden title never sits under an empty bar (a navigation bar's large title
- * never goes under it). Never before the bar itself shows.
+ * never goes under it). Never before the bar itself shows, and never at rest: a title that starts
+ * right under the bar (a grid page's) fades in over the first of the scroll, not before it.
  */
 export function titleReveal(titleTop: number, barHeight: number, band: readonly [number, number]): [number, number] {
-  const end = Math.max(band[1], titleTop - barHeight + barFade / 2);
+  const end = Math.max(band[1], titleTop - barHeight + barFade / 2, barFade);
   return [Math.max(band[0], end - barFade), end];
 }
 

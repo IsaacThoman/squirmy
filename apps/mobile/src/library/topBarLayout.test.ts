@@ -48,6 +48,43 @@ describe('titleReveal', () => {
     expect(from - band[0]).toBeLessThanOrEqual(barFade / 2);
   });
 
+  // At rest the large title is in view, so the bar never names the page a second time.
+  const opacityAt = (offset: number, [from, to]: readonly [number, number]) => Math.min(1, Math.max(0, (offset - from) / (to - from)));
+  // A pushed page's back button is 8 under the status bar; its bar reaches 6 under the button.
+  const navTop = top + 8;
+  const pushedBar = pushedBarHeight(navTop);
+
+  it('hides the title at rest on a genre’s grid, whose large title starts just under the bar', () => {
+    // `CollectionGridPage`: the title 8 + 44 under the status bar, then its own 10.
+    const contentTop = top + 8 + 44;
+    const at = titleReveal(contentTop + 10, pushedBar, bandReveal(contentTop + 10, pushedBar));
+    expect(opacityAt(0, at)).toBe(0);
+    expect(opacityAt(-40, at)).toBe(0);
+    expect(at[0]).toBeGreaterThanOrEqual(0);
+    expect(opacityAt(at[1], at)).toBe(1);
+  });
+
+  it('hides the title at rest on Recently Added, whose content starts above the bar’s foot', () => {
+    // `LibraryScreen` pushed from Home: the header 8 + 44 under the status bar, the title 4 inside it.
+    const contentTop = top + 8 + 44;
+    expect(contentTop).toBeLessThan(pushedBar);
+    const at = titleReveal(contentTop + 4, pushedBar, bandReveal(contentTop, pushedBar));
+    expect(opacityAt(0, at)).toBe(0);
+    expect(at[1]).toBeGreaterThan(at[0]);
+    expect(opacityAt(barFade, at)).toBe(1);
+  });
+
+  it('hides the title at rest even for a title already under the bar', () => {
+    const at = titleReveal(40, pushedBar, bandReveal(40, pushedBar));
+    expect(at).toEqual([0, barFade]);
+  });
+
+  it('keeps a tab’s own large title, one row under the bar, as it was', () => {
+    const bar = rootBarHeight(top);
+    const rowTop = top + 44 + 2;
+    expect(titleReveal(rowTop + 4, bar, bandReveal(rowTop + 4, bar))).toEqual([0, barFade]);
+  });
+
   it('never shows the title before the bar', () => {
     const band = bandReveal(0, 112, 300);
     const [from, to] = titleReveal(200, 112, band);
