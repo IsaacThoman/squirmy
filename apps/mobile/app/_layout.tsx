@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useEffect, useState, type ComponentType } from 'react';
-import { Platform, PlatformColor } from 'react-native';
+import { DynamicColorIOS, Platform, PlatformColor } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { AccountProvider, createQueryClient, useAccount } from '../src/account/AccountProvider';
@@ -24,7 +24,7 @@ import { noScrollEdgeEffects } from '../src/scrollEdgeEffects';
 import { StreamingCacheProvider } from '../src/streamingCache/StreamingCacheProvider';
 import { SystemSurfaces } from '../src/surfaces/SystemSurfaces';
 import { AppBackPolicy, KeyboardBack } from '../src/systemBack';
-import { useAppearance, useColors } from '../src/theme';
+import { iosSheetColors, useAppearance, useColors } from '../src/theme';
 import { WatchCompanion } from '../src/watch/WatchCompanion';
 
 // Sheets opened by a link or a restored route still get the tabs beneath them.
@@ -103,7 +103,7 @@ function Routes() {
   const signedIn = state.status === 'signedIn';
   const sheetBackground = Platform.OS === 'ios' ? PlatformColor('secondarySystemBackgroundColor') : colors.sheet;
   const legacySheet = { ...sheetOptions, contentStyle: { backgroundColor: sheetBackground } };
-  // iOS sheets (src/SheetStack.tsx) are the system's: half height or full, glass until full.
+  // iOS sheets (src/SheetStack.tsx) are the system's: half height or full, the same opaque gray at both.
   const sheet = Platform.OS === 'ios' ? iosSheetOptions : legacySheet;
   // The song sheets draw a Compose bottom sheet on Android (src/library/TrackSheets.tsx), which
   // opens in its own window: above Now Playing, with its drag, scrim and predictive back.
@@ -183,14 +183,20 @@ const sheetOptions = {
 } as const;
 
 /**
- * iOS sheets set no background or corner radius, so the system draws them: glass at half
- * height, opaque at full. Their content is a SwiftUI navigation stack (src/SheetStack.tsx).
+ * The fill of every iOS sheet, opaque at every height (`iosSheetColors`; its rows are in
+ * src/SheetStack.tsx). tvOS keeps the system's.
+ */
+const iosSheetBackground = Platform.OS === 'ios' && !Platform.isTV ? DynamicColorIOS(iosSheetColors.background) : 'transparent';
+
+/**
+ * iOS sheets set no corner radius, so the system shapes them, and the one opaque fill at every
+ * height. Their content is a SwiftUI navigation stack (src/SheetStack.tsx).
  */
 const iosSheetOptions = {
   presentation: 'formSheet' as const,
   sheetAllowedDetents: [0.5, 1],
   sheetGrabberVisible: true,
-  contentStyle: { backgroundColor: 'transparent' },
+  contentStyle: { backgroundColor: iosSheetBackground },
 };
 
 /**
@@ -200,7 +206,7 @@ const iosSheetOptions = {
  */
 const iosFullSheetOptions = {
   presentation: 'modal' as const,
-  contentStyle: { backgroundColor: 'transparent' },
+  contentStyle: { backgroundColor: iosSheetBackground },
 };
 
 /**

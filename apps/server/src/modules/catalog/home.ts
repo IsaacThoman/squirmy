@@ -34,7 +34,7 @@ const MIN_ARTIST_PLAYS = 3
  *   last started playback from, in the Library's Recently played order, saved or not
  *   (`jumpBackIn`).
  * - `made-for-you` (items): the user's mixes (radio/mixes.ts), made each morning.
- * - `because-you-listened` (artists): "Because you listened to <artist>", artists like one the
+ * - `because-you-listened` (artists): "Similar to <artist>", artists like one the
  *   user played most this month, with music on the server (radio/because.ts).
  * - `top-artists` (artists): the artists of the user's most completed plays over 30 days,
  *   when there are at least three.
@@ -50,7 +50,7 @@ const MIN_ARTIST_PLAYS = 3
  *   and its See all is `/collection/albums`. Music fetched for playing never enters it.
  * - `wantlist`: albums on the user's wantlist, newest first. Only while the wantlist is on.
  *
- * Mixes, Because you listened to, Your top artists, Rediscover and the time-of-day profile
+ * Mixes, Similar to (an artist), Your top artists, Rediscover and the time-of-day profile
  * are made ahead of time, once a day (home-picks.ts); reading Home queues that run when it is
  * due. With the device's time zone, the rails from Made for you to Most played are ordered by
  * how well they fit this part of the day, by when the user plays their artists (`daypartFit`),
@@ -103,7 +103,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const personal: { section: HomeSection; cards: string[][] }[] = [
     { section: { kind: 'items', id: 'made-for-you', title: 'Made for you', items: orderedMixes.map(mixItem) }, cards: mixes.map((one) => one.artistIds) },
     {
-      section: { kind: 'artists', id: 'because-you-listened', title: becauseSeed ? `Because you listened to ${becauseSeed.name}` : '', artists: becauseArtists },
+      section: { kind: 'artists', id: 'because-you-listened', title: becauseSeed ? `Similar to ${becauseSeed.name}` : '', artists: becauseArtists },
       cards: becauseSeed ? [[becauseSeed.id], ...eachArtist(becauseArtists.map((artist) => artist.id))] : [],
     },
     {

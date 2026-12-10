@@ -253,7 +253,7 @@ describe('personal home', () => {
     expect(made.items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 2 · Folk', 'Mix 1 · Techno'])
     expect(made.items.map((item) => item.kind === 'mix' && item.mix.seed)).toEqual([null, null])
     expect(section(folkTime, 'because-you-listened', 'artists')).toMatchObject({
-      title: expect.stringMatching(/^Because you listened to (Folk|Techno) (One|Two)$/),
+      title: expect.stringMatching(/^Similar to (Folk|Techno) (One|Two)$/),
       artists: like.map((one) => ({ id: one.artist.id })),
     })
     // This month's: Forgotten's song played three days ago counts too.
