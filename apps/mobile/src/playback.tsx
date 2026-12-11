@@ -5,7 +5,8 @@ import {
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, SessionCommand, SleepTimer, SleepTimerRequest,
+  TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import { useQueryClient } from '@tanstack/react-query';
@@ -635,11 +636,12 @@ function createActions(
   /** Sends a queue edit and, where the server can take it back, says so in the player with Undo. */
   const undoable = (command: SessionCommand, notice: PlaybackNotice) => {
     const commandId = send(command);
-    if (!commandId || !runtime?.client.getSnapshot().canUndo) return;
+    if (!commandId || !runtime?.client.getSnapshot().canUndo) return commandId;
     const id = playbackStatus.report({ ...notice, action: { label: 'Undo', run: () => {
       playbackStatus.withdraw(id);
       send({ type: 'undo', commandId });
     } } });
+    return commandId;
   };
   // `playHere` makes this phone the output in the same command that starts the new audio.
   const startHere = (command: StartHereCommand) => {
@@ -727,7 +729,15 @@ function createActions(
       const message = from === 'history' ? 'Removed from history' : 'Removed from queue';
       undoable({ type: 'removeFromQueue', entryId }, title ? { message, detail: title } : { message });
     },
-    moveInQueue: (entryId: string, toIndex: number) => send({ type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex) }),
+    /**
+     * Moves an entry within its list, or into another of Next in queue (`manual`), Next from
+     * (`queue`) and the suggestions (`autoplayQueue`) with `toList`. `undo`: what the line with
+     * Undo on the player says, for a move the listener should be able to take back.
+     */
+    moveInQueue: (entryId: string, toIndex: number, toList?: QueueMoveList, undo?: PlaybackNotice) => {
+      const command: SessionCommand = { type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex), ...toList ? { toList } : {} };
+      return undo ? undoable(command, undo) : send(command);
+    },
     /**
      * Plays an entry of the queue next: one of Next in queue moves to its front; one of another
      * list (`joins`: the rest of the context, a suggestion) moves into Next in queue.

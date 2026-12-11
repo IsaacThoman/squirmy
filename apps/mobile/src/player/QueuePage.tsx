@@ -18,10 +18,13 @@ import { useAddedBy, useCurrentTrackId, usePlaybackActions, usePlaybackModes, us
 import { announce } from '../inlineFeedback';
 import { Cover, Icon } from '../ui';
 import {
-  movableParts, moveQueueRow, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
-  type QueuePageItem,
+  movableParts, moveQueueRow, queueDragParts, queueDropSlot, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSlotTop,
+  queueSwipeOutcome, queueSwipeThreshold, type QueueDragPart, type QueuePageItem,
 } from './queueLayout';
-import { queuePartEntries, queueRowSwipes, queueSwipes, type QueueEdits, type QueuePart } from './queueList';
+import {
+  isUpcoming, queueAcross, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
+  type QueueEdits, type QueuePart, type QueueTarget,
+} from './queueList';
 import { pendingQueueRow, queueRow, type QueueList } from './session';
 import { useQueueEdits } from './useQueueEdits';
 import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
@@ -70,8 +73,9 @@ type QueueMotion = {
     key: SharedValue<string>;
     part: SharedValue<string>;
     from: SharedValue<number>;
+    /** The part and place it is over: its own, or another part of what plays next. */
+    toPart: SharedValue<string>;
     to: SharedValue<number>;
-    total: SharedValue<number>;
     /** The finger's travel since the row lifted, and the scroll then. */
     y: SharedValue<number>;
     scrollStart: SharedValue<number>;
@@ -79,27 +83,35 @@ type QueueMotion = {
     listTop: SharedValue<number>;
     listHeight: SharedValue<number>;
     dropping: SharedValue<boolean>;
-    /** The dragged row's list as it was when it lifted (`orderBefore`). */
-    ids: SharedValue<string[]>;
+    /** Each movable list's entry ids as they were when the row lifted (`orderBefore`). */
+    ids: SharedValue<Record<string, string[]>>;
   };
   swipe: { key: SharedValue<string>; x: SharedValue<number>; armed: SharedValue<boolean> };
   gap: { part: SharedValue<string>; index: SharedValue<number>; shift: SharedValue<number>; ids: SharedValue<string[]> };
   /** Each movable list's entry ids in the order the page last drew them. */
   partIds: SharedValue<Record<string, string[]>>;
+  /** Where each part of what plays next starts and how many rows it has, as the page last drew them (`queueDropSlot`). */
+  dragParts: SharedValue<QueueDragPart[]>;
 };
 
 type QueueHandlers = {
   play: (part: QueuePart, entryId: string, track: TrackSummary) => void;
   menu: (trackId: string, albumId: string | null) => void;
   lift: (entryId: string) => void;
-  drop: (entryId: string, part: QueuePart, from: number, to: number) => void;
+  drop: (entryId: string, part: QueuePart, from: number, toPart: string, to: number) => void;
   move: (entryId: string, part: QueuePart, to: number) => void;
+  /** Move up or Move down: a place in its part, or across into the part shown above or below. */
+  step: (entryId: string, part: QueuePart, direction: 'up' | 'down') => void;
   remove: (entryId: string, title: string, part: QueuePart) => void;
   /** Add to queue: the song joins the end of Next in queue, staying where it is; one of Next in queue moves to its end. */
   enqueue: (entryId: string, part: QueuePart, track: TrackSummary | undefined) => void;
   swiping: () => void;
   /** What the listener may change of the queue (`queueEdits`). */
   edits: QueueEdits;
+  /** Rows of what plays next can be dragged: every one has a handle (`upcomingMoves`). */
+  drags: boolean;
+  /** Whether a part's rows can step up or down into the part shown next to it. */
+  across: (part: QueuePart) => { above: boolean; below: boolean };
 };
 
 const MotionContext = createContext<QueueMotion | null>(null);
@@ -110,8 +122,9 @@ const HandlersContext = createContext<QueueHandlers | null>(null);
  * Shuffle / Repeat / Autoplay toggle group is pinned at its top, then one virtualized list, as iOS
  * lays it out: Listening history and Previous from above, out of view; the page rests on Next in
  * queue, Next from (or an empty state) and Autoplay's suggestions, fading out at its bottom edge
- * over the transport rather than cut by it. A queued row reorders by a long press
- * anywhere on it or by its handle. Any row swipes end to start to leave the queue or the
+ * over the transport rather than cut by it. A row of what plays next moves by a long press
+ * anywhere on it or by its handle, within its part or into Next in queue, Next from or the
+ * suggestions. Any row swipes end to start to leave the queue or the
  * history (with Undo on the player), and start to end to add its song to the end of Next in
  * queue, staying where it is (a row of Next in queue moves to its end instead), as on iOS.
  * Scrolled up into the history, a button brings the page
@@ -148,24 +161,26 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     reduceMotion,
     scrollGesture,
     drag: {
-      key: useSharedValue(''), part: useSharedValue(''), from: useSharedValue(-1), to: useSharedValue(-1), total: useSharedValue(0),
+      key: useSharedValue(''), part: useSharedValue(''), from: useSharedValue(-1), toPart: useSharedValue(''), to: useSharedValue(-1),
       y: useSharedValue(0), scrollStart: useSharedValue(0), fingerY: useSharedValue(0), listTop: useSharedValue(0), listHeight: useSharedValue(0),
-      dropping: useSharedValue(false), ids: useSharedValue<string[]>([]),
+      dropping: useSharedValue(false), ids: useSharedValue<Record<string, string[]>>({}),
     },
     swipe: { key: useSharedValue(''), x: useSharedValue(0), armed: useSharedValue(false) },
     gap: { part: useSharedValue(''), index: useSharedValue(-1), shift: useSharedValue(0), ids: useSharedValue<string[]>([]) },
     partIds: useSharedValue<Record<string, string[]>>({}),
+    dragParts: useSharedValue<QueueDragPart[]>([]),
   };
   // One object for the page's life: its parts are shared values and refs that never change.
   const motionRef = useRef(motionState);
   motionRef.current.reduceMotion = reduceMotion;
   const m = motionRef.current;
-  const { drag, swipe, gap, maxScroll, rowHeight, partIds } = m;
+  const { drag, swipe, gap, maxScroll, rowHeight, partIds, dragParts } = m;
   useEffect(() => {
     const ids: Record<string, string[]> = {};
     for (const item of items) if (item.kind === 'row') (ids[item.part] ??= []).push(item.entry.id);
     partIds.set(ids);
-  }, [items, partIds]);
+    dragParts.set(queueDragParts(items, offsets));
+  }, [dragParts, items, offsets, partIds]);
 
   const [viewport, setViewport] = useState(0);
   const [lifted, setLifted] = useState<string | null>(null);
@@ -205,14 +220,21 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const autoScroll = useFrameCallback(() => {
     if (drag.key.value === '' || drag.dropping.value || drag.listHeight.value <= 0) return;
     const speed = queueEdgeScroll(drag.fingerY.value, drag.listTop.value, drag.listHeight.value);
-    if (!speed || (speed < 0 && drag.to.value <= 0) || (speed > 0 && drag.to.value >= drag.total.value - 1)) return;
+    // No further than the first place of what plays next, or its last.
+    const parts = dragParts.value;
+    const first = parts[0];
+    const last = parts[parts.length - 1];
+    const atTop = !first || (drag.toPart.value === first.part && drag.to.value <= 0);
+    const atEnd = !last || (drag.toPart.value === last.part && drag.to.value >= (last.part === drag.part.value ? last.count - 1 : last.count));
+    if (!speed || (speed < 0 && atTop) || (speed > 0 && atEnd)) return;
     const next = Math.max(0, Math.min(maxScroll.value, scroll.value + speed));
     if (next === scroll.value) return;
     scrollTo(listRef, 0, next, false);
     scroll.value = next;
-    const to = queueDragTarget(drag.from.value, drag.y.value + next - drag.scrollStart.value, rowHeight.value, drag.total.value);
-    if (to !== drag.to.value) {
-      drag.to.value = to;
+    const slot = queueDropSlot(parts, drag.part.value, drag.from.value, drag.y.value + next - drag.scrollStart.value, rowHeight.value);
+    if (slot.part !== drag.toPart.value || slot.index !== drag.to.value) {
+      drag.toPart.value = slot.part;
+      drag.to.value = slot.index;
       scheduleOnRN(tick);
     }
   }, false);
@@ -227,8 +249,8 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   });
 
   // What the handlers read when a gesture ends, without making them new on every render.
-  const latest = useRef({ queue, onTrackMenu, autoScroll });
-  latest.current = { queue, onTrackMenu, autoScroll };
+  const latest = useRef({ queue, modes, onTrackMenu, autoScroll });
+  latest.current = { queue, modes, onTrackMenu, autoScroll };
   const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The moves end on the UI thread at once; the lifted cell's place above its neighbours goes with
@@ -239,6 +261,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     latest.current.autoScroll.setActive(false);
     drag.key.set('');
     drag.part.set('');
+    drag.toPart.set('');
     drag.dropping.set(false);
     drag.y.set(0);
     swipe.key.set('');
@@ -289,6 +312,21 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     if (message) announce(message);
   }, [actions, store]);
 
+  // Into another part of what plays next, with Undo on the player. Whether the queue took it.
+  const moveAcross = useCallback((id: string, part: QueuePart, target: QueueTarget) => {
+    const entry = queuePartEntries(latest.current.queue, part).find(candidate => candidate.id === id);
+    if (!entry) return false;
+    const title = store.get(entry.trackId, entry.albumId)?.title;
+    const notice = queueMoveNotice(target.part, latest.current.modes.context, title);
+    if (!actions.moveInQueue(id, target.index, upcomingLists[target.part], notice)) return false;
+    announce(title ? `${notice.message}: ${title}` : notice.message);
+    return true;
+  }, [actions, store]);
+
+  const drags = upcomingMoves(queue, modes.autoplay, edits);
+  // Which parts show, as a key: a row's Move up and Move down change only when it does.
+  const shownKey = [queue.manual.length > 0, queue.queue.length > 0, modes.autoplay && queue.autoplayQueue.length > 0].join();
+
   const handlers = useMemo<QueueHandlers>(() => ({
     play: (part, entryId, track) => {
       if (part === 'history') actions.playNow(track);
@@ -300,10 +338,14 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       setLifted(entryId);
       latest.current.autoScroll.setActive(true);
     },
-    drop: (entryId, part, from, to) => {
+    drop: (entryId, part, from, toPart, to) => {
       latest.current.autoScroll.setActive(false);
       const entries = queuePartEntries(latest.current.queue, part);
-      if (to !== from && entries[from]?.id === entryId) {
+      if (entries[from]?.id !== entryId) return reset();
+      if (toPart !== part && isUpcoming(toPart)) {
+        if (moveAcross(entryId, part, { part: toPart, index: to })) settleLater();
+        else reset();
+      } else if (to !== from) {
         move(entryId, part, to);
         settleLater();
       } else {
@@ -311,6 +353,14 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       }
     },
     move,
+    step: (entryId, part, direction) => {
+      if (!isUpcoming(part)) return;
+      const { queue: current, modes: playing } = latest.current;
+      const target = queueStep(current, playing.autoplay, part, entryId, direction);
+      if (!target) return;
+      if (target.part === part) move(entryId, part, target.index);
+      else moveAcross(entryId, part, target);
+    },
     remove: (entryId, title, part) => {
       actions.removeWithUndo(entryId, title || undefined, part === 'history' || part === 'previous' ? 'history' : 'queue');
       settleLater();
@@ -328,7 +378,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     },
     swiping: settleLater,
     edits,
-  }), [actions, edits, move, reset, settleLater]);
+    drags,
+    across: part => queueAcross(latest.current.queue, latest.current.modes.autoplay, part),
+    // `shownKey`: the rows' Move up and Move down (`across`) follow the parts shown.
+  }), [actions, drags, edits, move, moveAcross, reset, settleLater, shownKey]);
 
   const scrollHome = useCallback((animated: boolean) => {
     listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });
@@ -600,13 +653,16 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const handlers = useContext(HandlersContext)!;
   const m = useContext(MotionContext)!;
   const { drag, swipe, gap, scroll, listRef, width } = m;
-  const { lift, drop, remove, enqueue, swiping: removing, edits } = handlers;
+  const { lift, drop, remove, enqueue, swiping: removing, edits, drags } = handlers;
   const song = useRowSong(item.entry);
   const [swiping, setSwiping] = useState(false);
   const { entry, part, index, total } = item;
   const id = entry.id;
   const movable = movableParts.includes(part);
-  const reorderable = movable && total > 1 && edits.move;
+  // Every row of what plays next has a handle while any can move: the only song of Next in queue
+  // can go down into Next from, and back.
+  const reorderable = movable && drags;
+  const across = handlers.across(part);
   const swipes = queueRowSwipes(entry, part, movable ? { index, total, list: lists[part as keyof typeof lists] } : undefined, {
     queueable: Boolean(song.track) && !song.unavailable, edits,
   });
@@ -625,13 +681,13 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     drag.key.value = id;
     drag.part.value = part;
     drag.from.value = index;
+    drag.toPart.value = part;
     drag.to.value = index;
-    drag.total.value = total;
     drag.y.value = 0;
     drag.scrollStart.value = scroll.value;
     drag.fingerY.value = absoluteY;
     drag.dropping.value = false;
-    drag.ids.value = m.partIds.value[part] ?? [];
+    drag.ids.value = m.partIds.value;
     const box = measure(listRef);
     drag.listTop.value = box ? box.pageY : 0;
     drag.listHeight.value = box ? box.height : 0;
@@ -642,9 +698,10 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     if (drag.key.value !== id || drag.dropping.value) return;
     drag.y.value = translationY;
     drag.fingerY.value = absoluteY;
-    const to = queueDragTarget(index, translationY + scroll.value - drag.scrollStart.value, rowHeight, total);
-    if (to !== drag.to.value) {
-      drag.to.value = to;
+    const slot = queueDropSlot(m.dragParts.value, part, index, translationY + scroll.value - drag.scrollStart.value, rowHeight);
+    if (slot.part !== drag.toPart.value || slot.index !== drag.to.value) {
+      drag.toPart.value = slot.part;
+      drag.to.value = slot.index;
       scheduleOnRN(tick);
     }
   };
@@ -652,11 +709,15 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     'worklet';
     if (drag.key.value !== id || drag.dropping.value) return;
     drag.dropping.value = true;
+    const toPart = canceled ? part : drag.toPart.value;
     const to = canceled ? index : drag.to.value;
+    drag.toPart.value = toPart;
     drag.to.value = to;
     // Into its slot, then the queue takes the move; the rows stay put until it has.
-    drag.y.value = withSpring((to - index) * rowHeight - (scroll.value - drag.scrollStart.value), motion.spatial.default, () => {
-      scheduleOnRN(drop, id, part, index, to);
+    const parts = m.dragParts.value;
+    const landing = queueSlotTop(parts, toPart, to, rowHeight) - queueSlotTop(parts, part, index, rowHeight);
+    drag.y.value = withSpring(landing - (scroll.value - drag.scrollStart.value), motion.spatial.default, () => {
+      scheduleOnRN(drop, id, part, index, toPart, to);
     });
   };
 
@@ -733,8 +794,9 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   // The row's place: lifted under the finger, making room for the dragged row, or closing a gap.
   const placeStyle = useAnimatedStyle(() => {
     const key = drag.key.value;
+    const involved = drag.part.value === part || drag.toPart.value === part;
     // Dropped, or a row removed above, and the list already draws the new order: nothing to move.
-    if ((key !== '' && drag.dropping.value && drag.part.value === part && !orderBefore(drag.ids.value, id, index))
+    if ((key !== '' && drag.dropping.value && involved && !orderBefore(drag.ids.value[part] ?? [], id, index))
       || (gap.part.value === part && !orderBefore(gap.ids.value, id, index))) {
       return { transform: [{ translateY: 0 }, { scale: 1 }], opacity: 1 };
     }
@@ -749,11 +811,19 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
       };
     }
     let shift = 0;
-    if (key !== '' && drag.part.value === part) {
+    if (key !== '' && involved) {
       const from = drag.from.value;
       const to = drag.to.value;
-      if (index > from && index <= to) shift = -rowHeight;
-      else if (index < from && index >= to) shift = rowHeight;
+      if (drag.part.value === part && drag.toPart.value === part) {
+        if (index > from && index <= to) shift = -rowHeight;
+        else if (index < from && index >= to) shift = rowHeight;
+      } else if (drag.part.value === part) {
+        // Its row is over another part: the rows under it close up.
+        if (index > from) shift = -rowHeight;
+      } else if (index >= to) {
+        // The row is over this part: the rows from its place make room.
+        shift = rowHeight;
+      }
     }
     let opacity = 1;
     if (gap.part.value === part) {
@@ -776,8 +846,8 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
 
   const onAccessibilityAction = (event: AccessibilityActionEvent) => {
     switch (event.nativeEvent.actionName) {
-      case 'moveUp': return handlers.move(id, part, index - 1);
-      case 'moveDown': return handlers.move(id, part, index + 1);
+      case 'moveUp': return handlers.step(id, part, 'up');
+      case 'moveDown': return handlers.step(id, part, 'down');
       case 'queue': return handlers.enqueue(id, part, song.track);
       case 'remove': return handlers.remove(id, title, part);
     }
@@ -794,8 +864,8 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
           onLongPress={reorderable ? undefined : () => { haptics.longPress(); handlers.menu(entry.trackId, entry.albumId); }}
           onMenu={() => handlers.menu(entry.trackId, entry.albumId)}
           accessibilityActions={[
-            ...reorderable && index > 0 ? [{ name: 'moveUp', label: 'Move up' }] : [],
-            ...reorderable && index + 1 < total ? [{ name: 'moveDown', label: 'Move down' }] : [],
+            ...reorderable && (index > 0 || across.above) ? [{ name: 'moveUp', label: 'Move up' }] : [],
+            ...reorderable && (index + 1 < total || across.below) ? [{ name: 'moveDown', label: 'Move down' }] : [],
             ...startSwipe ? [{ name: 'queue', label: startSwipe.title }] : [],
             ...endSwipe ? [{ name: 'remove', label: endSwipe.title }] : [],
           ]}

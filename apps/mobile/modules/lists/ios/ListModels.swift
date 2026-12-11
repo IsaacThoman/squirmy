@@ -39,7 +39,7 @@ struct SectionSpec: Decodable, Equatable {
   let insetTrailing: Double?
   /** How far before a row's trailing edge its separator ends (list mode). */
   let separatorTrailing: Double?
-  /** Rows can be dragged to another place in the section (not out of it). */
+  /** Rows can be dragged to another place in the section, or into another of its `moveGroup`. */
   let reorder: Bool?
   /** Rows are cut off at the bottom of this section's pinned heading rather than show through it. */
   let clip: Bool?
@@ -53,11 +53,16 @@ struct SectionSpec: Decodable, Equatable {
    * its heading and rows: a page's header, a heading of its own, a footer.
    */
   let slot: String?
+  /**
+   * Rows of sections that `reorder` and share this name move between them as well as within
+   * them (the queue's Next in queue, Next from and Autoplay). Without one, a row stays in its section.
+   */
+  var moveGroup: String? = nil
 }
 
 extension SectionSpec {
   private enum CodingKeys: String, CodingKey {
-    case id, header, items, append, inset, insetTrailing, separatorTrailing, reorder, clip, pin, kind, headerKind, slot
+    case id, header, items, append, inset, insetTrailing, separatorTrailing, reorder, clip, pin, kind, headerKind, slot, moveGroup
   }
 
   init(from decoder: Decoder) throws {
@@ -77,7 +82,8 @@ extension SectionSpec {
       pin: try container.decodeIfPresent(PinSpec.self, forKey: .pin),
       kind: try container.decodeIfPresent(String.self, forKey: .kind),
       headerKind: try container.decodeIfPresent(String.self, forKey: .headerKind),
-      slot: try container.decodeIfPresent(String.self, forKey: .slot))
+      slot: try container.decodeIfPresent(String.self, forKey: .slot),
+      moveGroup: try container.decodeIfPresent(String.self, forKey: .moveGroup))
   }
 }
 

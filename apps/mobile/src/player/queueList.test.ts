@@ -1,6 +1,9 @@
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { queueEdits, queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queuePosition, queueRowSwipes, type QueueListInput } from './queueList';
+import {
+  queueDropTarget, queueEdits, queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queueMoveNotice, queuePosition, queueRowSwipes, queueStep,
+  shownUpcomingParts, upcomingMoves, type QueueListInput,
+} from './queueList';
 
 function track(id: string, availability: TrackSummary['availability'] = 'server', artwork = true): TrackSummary {
   return {
@@ -58,9 +61,12 @@ describe('queueListSnapshot', () => {
     expect(sections.manual).toMatchObject({ pin: { below: 'toggles', limit: 'section', fades: true }, clip: true, reorder: true });
     expect(sections.upNext).toMatchObject({ pin: { below: 'toggles', limit: 'section', fades: true }, clip: true, reorder: true });
     expect(sections.autoplay).toMatchObject({ pin: { below: 'toggles', limit: 'none' }, clip: true });
-    // History rows play again rather than move; a lone suggestion has nowhere to go.
+    // History rows play again rather than move; a lone suggestion moves up into the lists above.
     expect(sections.history!.reorder).toBeUndefined();
-    expect(sections.autoplay!.reorder).toBe(false);
+    expect(sections.autoplay!.reorder).toBe(true);
+    // Rows of the three move between them.
+    for (const id of ['manual', 'upNext', 'autoplay']) expect(sections[id]).toMatchObject({ moveGroup: 'upcoming' });
+    expect(sections.history).not.toHaveProperty('moveGroup');
   });
 
   it('rests on the toggles where the player keeps the song playing beside the queue, and does not snap without a history', () => {
@@ -77,10 +83,10 @@ describe('queueListSnapshot', () => {
       kind: 'queue', title: 'Song q1', detail: 'Artist',
       cover: { uri: 'https://server/art/art-q1/300.webp', key: 'art-q1:300.webp', thumbhash: 'hash' },
       label: 'Song q1, Artist', menu: true, menuLabel: 'More options for Song q1',
-      actions: [{ id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
+      actions: [{ id: 'queue:up', title: 'Move up' }, { id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
       leading: ['last'], trailing: ['remove'],
     });
-    // The middle row moves both ways; history rows have no place to move to.
+    // The first row of Next from moves up into Next in queue; history rows have no place to move to.
     expect(items['q:q2']).toMatchObject({ actions: [{ id: 'queue:up' }, { id: 'queue:down' }, { id: 'queue:remove' }] });
     expect(items['h:h1']).not.toHaveProperty('actions');
   });
@@ -100,7 +106,7 @@ describe('queueListSnapshot', () => {
     const { items } = queueListSnapshot(input({ track: () => undefined }));
     expect(items['q:q1']).toEqual({
       kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…', menu: true, menuLabel: 'More options for this song',
-      actions: [{ id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
+      actions: [{ id: 'queue:up', title: 'Move up' }, { id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
       trailing: ['remove'],
     });
     // A history row without its song can only be taken out of the history; nothing to queue yet.
@@ -254,6 +260,94 @@ describe('queueMoveIndex', () => {
     expect(queueMoveIndex(entries, 'a', null)).toBeNull();
     expect(queueMoveIndex(entries, 'gone', 'a')).toBeNull();
     expect(queueMoveIndex(entries, 'a', 'gone')).toBeNull();
+  });
+});
+
+describe('moving between Next in queue, Next from and Autoplay', () => {
+  const sections = (overrides: Partial<QueueListInput> = {}) =>
+    Object.fromEntries(queueListSnapshot(input(overrides)).snapshot.sections.map(section => [section.id, section]));
+
+  it('gives the only song of Next in queue a handle while Next from or Autoplay has songs', () => {
+    const one = sections({ queue: { history: [], manual: [entry('m1')], queue: [entry('q1'), entry('q2')], autoplayQueue: [entry('a1')] } });
+    expect(one.manual).toMatchObject({ items: ['m:m1'], reorder: true, moveGroup: 'upcoming' });
+    expect(one.upNext).toMatchObject({ reorder: true });
+    expect(one.autoplay).toMatchObject({ reorder: true });
+    // With only Autoplay's songs after it.
+    expect(sections({ queue: { history: [], manual: [entry('m1')], queue: [], autoplayQueue: [entry('a1')] } }).manual).toMatchObject({ reorder: true });
+  });
+
+  it('gives no handles where there is nowhere to move a song', () => {
+    const alone = sections({ queue: { history: [entry('h1')], manual: [entry('m1')], queue: [], autoplayQueue: [entry('a1')] }, modes: { ...input().modes, autoplay: false } });
+    expect(alone.manual!.reorder).toBe(false);
+    // Autoplay off: its songs are hidden, and take none dragged in.
+    expect(alone.autoplay!.reorder).toBe(false);
+    expect(alone.history).not.toHaveProperty('reorder');
+  });
+
+  it('gives a member of someone else’s jam no handles', () => {
+    for (const queuePolicy of ['everyone', 'host'] as const) {
+      const member = sections({ edits: queueEdits({ role: 'member', queuePolicy }, 'me') });
+      for (const id of ['manual', 'upNext', 'autoplay']) expect(member[id]!.reorder).toBe(false);
+    }
+    expect(upcomingMoves(input().queue, true, queueEdits({ role: 'member', queuePolicy: 'everyone' }, 'me'))).toBe(false);
+    expect(upcomingMoves(input().queue, true, queueEdits({ role: 'host', queuePolicy: 'host' }, 'me'))).toBe(true);
+  });
+
+  it('lists the parts a song can move into, top to bottom', () => {
+    const queue = input().queue;
+    expect(shownUpcomingParts(queue, true)).toEqual(['manual', 'upNext', 'autoplay']);
+    expect(shownUpcomingParts(queue, false)).toEqual(['manual', 'upNext']);
+    expect(shownUpcomingParts({ ...queue, manual: [] }, true)).toEqual(['upNext', 'autoplay']);
+  });
+
+  it('places a song dropped into another part after the row it follows there', () => {
+    const queue = { history: [], manual: [entry('m1')], queue: [entry('q1'), entry('q2')], autoplayQueue: [entry('a1'), entry('a2')] };
+    // The only song of Next in queue, down into Next from (emptying Next in queue).
+    expect(queueDropTarget(queue, { part: 'manual', entryId: 'm1' }, 'upNext', 'q1')).toEqual({ part: 'upNext', index: 1 });
+    expect(queueDropTarget(queue, { part: 'manual', entryId: 'm1' }, 'upNext', null)).toEqual({ part: 'upNext', index: 0 });
+    // Up from Next from and from Autoplay into Next in queue.
+    expect(queueDropTarget(queue, { part: 'upNext', entryId: 'q2' }, 'manual', null)).toEqual({ part: 'manual', index: 0 });
+    expect(queueDropTarget(queue, { part: 'autoplay', entryId: 'a2' }, 'manual', 'm1')).toEqual({ part: 'manual', index: 1 });
+    // From Autoplay into the end of Next from.
+    expect(queueDropTarget(queue, { part: 'autoplay', entryId: 'a1' }, 'upNext', 'q2')).toEqual({ part: 'upNext', index: 2 });
+    // Within its own part, as before.
+    expect(queueDropTarget(queue, { part: 'upNext', entryId: 'q1' }, 'upNext', 'q2')).toEqual({ part: 'upNext', index: 1 });
+    expect(queueDropTarget(queue, { part: 'upNext', entryId: 'q1' }, 'upNext', null)).toBeNull();
+  });
+
+  it('drops nothing the queue no longer has, and nothing from the history', () => {
+    const queue = { history: [entry('h1')], manual: [entry('m1')], queue: [entry('q1')], autoplayQueue: [] };
+    expect(queueDropTarget(queue, { part: 'manual', entryId: 'gone' }, 'upNext', null)).toBeNull();
+    expect(queueDropTarget(queue, { part: 'manual', entryId: 'm1' }, 'upNext', 'gone')).toBeNull();
+    expect(queueDropTarget(queue, { part: 'history', entryId: 'h1' }, 'upNext', null)).toBeNull();
+  });
+
+  it('steps a song up or down, across into the part shown next to it', () => {
+    const queue = { history: [], manual: [entry('m1')], queue: [entry('q1'), entry('q2')], autoplayQueue: [entry('a1')] };
+    expect(queueStep(queue, true, 'upNext', 'q2', 'up')).toEqual({ part: 'upNext', index: 0 });
+    expect(queueStep(queue, true, 'upNext', 'q1', 'up')).toEqual({ part: 'manual', index: 1 });
+    expect(queueStep(queue, true, 'manual', 'm1', 'down')).toEqual({ part: 'upNext', index: 0 });
+    expect(queueStep(queue, true, 'upNext', 'q2', 'down')).toEqual({ part: 'autoplay', index: 0 });
+    expect(queueStep(queue, true, 'autoplay', 'a1', 'up')).toEqual({ part: 'upNext', index: 2 });
+    // Nothing above Next in queue, nothing below hidden suggestions.
+    expect(queueStep(queue, true, 'manual', 'm1', 'up')).toBeNull();
+    expect(queueStep(queue, false, 'upNext', 'q2', 'down')).toBeNull();
+    // Next in queue empty: up from Next from has nowhere to go.
+    expect(queueStep({ ...queue, manual: [] }, true, 'upNext', 'q1', 'up')).toBeNull();
+  });
+
+  it('offers VoiceOver’s Move up and Move down across the parts', () => {
+    const { items } = queueListSnapshot(input({ queue: { history: [], manual: [entry('m1')], queue: [entry('q1')], autoplayQueue: [entry('a1')] } }));
+    expect(items['m:m1']).toMatchObject({ actions: [{ id: 'queue:down' }, { id: 'queue:remove' }] });
+    expect(items['q:q1']).toMatchObject({ actions: [{ id: 'queue:up' }, { id: 'queue:down' }, { id: 'queue:remove' }] });
+    expect(items['a:a1']).toMatchObject({ actions: [{ id: 'queue:up' }, { id: 'queue:remove' }] });
+  });
+
+  it('says where a moved song went, with Undo', () => {
+    const context = { type: 'album', id: 'album', title: 'Bench Album' } as QueueListInput['modes']['context'];
+    expect(queueMoveNotice('manual', context, 'Song')).toEqual({ message: 'Moved to Next in queue', detail: 'Song' });
+    expect(queueMoveNotice('upNext', context)).toEqual({ message: 'Moved to Next from: Bench Album' });
+    expect(queueMoveNotice('autoplay', context, 'Song')).toEqual({ message: 'Moved to Autoplay', detail: 'Song' });
   });
 });
 

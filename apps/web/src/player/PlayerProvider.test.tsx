@@ -250,6 +250,32 @@ describe('song menus in the queue and Now Playing', () => {
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([second!.id, third!.id]))
   }, 20_000)
 
+  it('moves a song queued by hand into Next from, offering Undo', async () => {
+    const { services, socket } = fakeServices()
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await playAlbum()
+    await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
+    await userEvent.click(await within(next).findByRole('button', { name: `More options for ${third!.title}` }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to queue' }))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([third!.id]))
+    const before = { manual: socket.session.manual.map(entry => entry.id), queue: socket.session.queue.map(entry => entry.id) }
+
+    // The only song of Next in queue moves past its end, to the top of Next from.
+    const queued = await within(panel).findByRole('region', { name: 'Next in queue' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    fireEvent.keyDown(within(queued).getByRole('button', { name: `Play ${third!.title}` }), { key: 'ArrowDown' })
+    await waitFor(() => expect(socket.session.manual).toEqual([]))
+    expect(socket.session.queue[0]?.trackId).toBe(third!.id)
+    const player = screen.getByRole('region', { name: 'Player' })
+    expect(await within(player).findByText(`Moved “${third!.title}” to Next from: Blue Hour`)).toBeInTheDocument()
+
+    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.id)).toEqual(before.manual))
+    expect(socket.session.queue.map(entry => entry.id)).toEqual(before.queue)
+  }, 15_000)
+
   it('has the playing song’s menu in Now Playing, which closes as it goes to the artist', async () => {
     const { services } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)

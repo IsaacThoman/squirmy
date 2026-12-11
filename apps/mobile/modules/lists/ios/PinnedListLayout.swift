@@ -160,6 +160,8 @@ final class PinnedListLayout: UICollectionViewLayout {
    * from where they were, while UIKit asks by index paths that no longer name the same rows.
    */
   var capturesNextUpdate = false
+  /** Rows of the animated change that came back under another id: their id before, by their id now. */
+  var renamed: [String: String] = [:]
 
   private func framesById() -> [String: CGRect] {
     var frames: [String: CGRect] = [:]
@@ -177,7 +179,7 @@ final class PinnedListLayout: UICollectionViewLayout {
 
   override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
     guard let before, let attributes = itemAttributes(itemIndexPath) else { return super.initialLayoutAttributesForAppearingItem(at: itemIndexPath) }
-    guard let id = id(in: sections, at: itemIndexPath), let was = before.frames[id] else {
+    guard let id = id(in: sections, at: itemIndexPath), let was = before.frames[renamed[id] ?? id] else {
       // A row that arrives (an Undo) fades in where it goes, under the rows making room for it.
       attributes.alpha = 0
       attributes.zIndex = -1
@@ -229,12 +231,14 @@ final class PinnedListLayout: UICollectionViewLayout {
   override func finalizeCollectionViewUpdates() {
     super.finalizeCollectionViewUpdates()
     before = nil
+    renamed = [:]
   }
 
   /** The animated change has been laid out: later changes are laid out from scratch again. */
   func endAnimatedUpdate() {
     capturesNextUpdate = false
     before = nil
+    renamed = [:]
   }
 
   /** Where a row or heading is laid out, unpinned. */
