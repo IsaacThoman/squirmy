@@ -3,12 +3,14 @@ import { useQuery } from '@tanstack/react-query'
 import { Users } from 'lucide-react'
 import { useEffect } from 'react'
 import { Link, useParams } from 'react-router'
+import { isNotFound } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { Page } from '@/components/layout/Page'
 import { MemberStack } from '@/components/player/ListenTogether'
 import { useJoinJam } from '@/components/player/listen-together'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/feedback'
+import { LoadError } from '@/components/ui/query-state'
 import { usePageTitle } from '@/lib/document-title'
 
 /**
@@ -26,6 +28,19 @@ export function JoinJamPage() {
   usePageTitle('Listen together')
   const home = <Button asChild variant="outline"><Link to="/">Go home</Link></Button>
   if (preview.isPending) return <Page><EmptyState icon={<Users />} title="Listen together" description="Looking up this listening session…" headingLevel={1} /></Page>
+  if (preview.error && !preview.data && !isNotFound(preview.error)) {
+    return (
+      <Page>
+        <LoadError
+          variant="page"
+          title="Couldn’t load this listening session"
+          error={preview.error}
+          retrying={preview.isFetching}
+          onRetry={() => void preview.refetch()}
+        />
+      </Page>
+    )
+  }
   if (!preview.data) return <Page><EmptyState icon={<Users />} title="This listening session has ended" description="Ask whoever sent the link to start a new one." headingLevel={1} action={home} /></Page>
   const { hostName, members } = preview.data
   const others = members.length - 1

@@ -1,8 +1,10 @@
+import { queryKeys, type PlaylistDetail } from '@squirmy/contracts'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { playlists } from '@/fixtures/catalog'
+import { formatTotalDuration } from '@/lib/format'
 import { currentUser, userSettings } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -94,5 +96,108 @@ describe('star ratings', () => {
     await userEvent.click(await screen.findByRole('button', { name: `More options for ${afterDark.items[0].track.title}` }))
     expect(await screen.findByRole('menuitem', { name: 'Add to queue' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: /^Rating/ })).toBeNull()
+  })
+})
+
+describe('optimistic playlist edits and Library All invalidation', () => {
+  it('guards rapid single-track removals against stale responses and updates durationMs optimistically', async () => {
+    const { services, api } = fakeServices()
+    const own: PlaylistDetail = {
+      ...afterDark,
+      ownerId: currentUser.id,
+      durationMs: afterDark.items.reduce((sum, item) => sum + item.track.durationMs, 0),
+    }
+    const [first, second, ...rest] = own.items
+    api.userdata.playlist.mockResolvedValue(own)
+    let resolveFirst!: (detail: PlaylistDetail) => void
+    let resolveSecond!: (detail: PlaylistDetail) => void
+    const removePlaylistItem = vi.fn()
+      .mockReturnValueOnce(new Promise<PlaylistDetail>(resolve => { resolveFirst = resolve }))
+      .mockReturnValueOnce(new Promise<PlaylistDetail>(resolve => { resolveSecond = resolve }))
+    Object.assign(api.userdata, { removePlaylistItem })
+    renderWithApp(<AppRoutes />, `/playlist/${own.id}`, services)
+    expect(await screen.findByText(new RegExp(formatTotalDuration(own.durationMs)))).toBeInTheDocument()
+
+    // Rapidly remove the first two songs before either server request finishes.
+    await userEvent.click(screen.getByRole('button', { name: `More options for ${first!.track.title}` }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove from playlist' }))
+    const afterOneMs = own.durationMs - first!.track.durationMs
+    expect(await screen.findByText(new RegExp(formatTotalDuration(afterOneMs)))).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: `More options for ${second!.track.title}` }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove from playlist' }))
+    const afterTwoMs = afterOneMs - second!.track.durationMs
+    expect(await screen.findByText(new RegExp(formatTotalDuration(afterTwoMs)))).toBeInTheDocument()
+
+    // First response arrives while second removal is still pending: second song must NOT reappear.
+    resolveFirst({ ...own, items: [second!, ...rest], trackCount: own.items.length - 1, durationMs: afterOneMs })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByRole('button', { name: `More options for ${second!.track.title}` })).toBeNull()
+
+    // Second response finishes: final authoritative playlist stays without either removed song.
+    resolveSecond({ ...own, items: rest, trackCount: rest.length, durationMs: afterTwoMs })
+    await waitFor(() => expect(removePlaylistItem).toHaveBeenCalledTimes(2))
+    expect(screen.queryByRole('button', { name: `More options for ${first!.track.title}` })).toBeNull()
+    expect(screen.queryByRole('button', { name: `More options for ${second!.track.title}` })).toBeNull()
+  })
+
+  it('invalidates Library All on playlist create, update, cover change, delete and import', async () => {
+    const { services, api } = fakeServices()
+    const own: PlaylistDetail = { ...afterDark, ownerId: currentUser.id, customCover: false }
+    api.userdata.playlist.mockResolvedValue(own)
+    Object.assign(api.userdata, {
+      playlistFolders: vi.fn(async () => []),
+      updatePlaylist: vi.fn(async (_id: string, patch: Partial<PlaylistDetail>) => ({ ...own, ...patch })),
+      deletePlaylist: vi.fn(async () => ({ ok: true as const })),
+      uploadPlaylistCover: vi.fn(async () => ({ ...own, customCover: true })),
+      importPlaylist: vi.fn(async () => ({ playlist: own, matched: 1, unmatched: [] })),
+    })
+    const { queryClient } = renderWithApp(<AppRoutes />, `/playlist/${own.id}`, services)
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const hasLibraryItems = () => invalidate.mock.calls.some(([filter]) =>
+      Array.isArray(filter?.queryKey) && filter.queryKey.join('/') === queryKeys.libraryItems().join('/'))
+
+    // Update (toggle public)
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: own.isPublic ? 'Make private' : 'Make public' }))
+    await waitFor(() => expect(hasLibraryItems()).toBe(true))
+
+    // Cover upload
+    invalidate.mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Change cover…' }))
+    const coverDialog = await screen.findByRole('dialog', { name: 'Playlist cover' })
+    const coverFile = new File([new Uint8Array([1, 2, 3])], 'cover.png', { type: 'image/png' })
+    fireEvent.change(within(coverDialog).getByLabelText('Cover image'), { target: { files: [coverFile] } })
+    await userEvent.click(within(coverDialog).getByRole('button', { name: 'Upload cover' }))
+    await waitFor(() => expect(hasLibraryItems()).toBe(true))
+
+    // Create playlist
+    invalidate.mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'New playlist or mix' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Playlist' }))
+    const createDialog = await screen.findByRole('dialog', { name: 'New playlist' })
+    await userEvent.type(within(createDialog).getByLabelText('Name'), 'Fresh Mix')
+    await userEvent.click(within(createDialog).getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(hasLibraryItems()).toBe(true))
+
+    // Import playlist
+    invalidate.mockClear()
+    await userEvent.click(screen.getByRole('button', { name: 'New playlist or mix' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Import playlist…' }))
+    const importDialog = await screen.findByRole('dialog', { name: 'Import playlist' })
+    const m3u = new File(['#EXTM3U\n'], 'list.m3u', { type: 'audio/x-mpegurl' })
+    fireEvent.change(within(importDialog).getByLabelText('Playlist file'), { target: { files: [m3u] } })
+    await userEvent.click(within(importDialog).getByRole('button', { name: 'Import' }))
+    await waitFor(() => expect(hasLibraryItems()).toBe(true))
+    await userEvent.click(within(importDialog).getByRole('link', { name: 'Open playlist' }))
+
+    // Delete playlist
+    invalidate.mockClear()
+    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
+    const deleteDialog = await screen.findByRole('dialog', { name: new RegExp(`Delete “${own.name}”`) })
+    await userEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(hasLibraryItems()).toBe(true))
   })
 })

@@ -22,7 +22,7 @@ import { usePaletteCommands } from '@/components/layout/palette-commands'
 import { SearchDialog, type SearchChoice, type SearchDestination } from '@/components/layout/SearchDialog'
 import { isSettingsSection, useSettingsDialog } from '@/components/settings/settings-dialog'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
-import { albumPresentation, canFetch, canUploadMusic, isPlayable } from '@/lib/catalog'
+import { albumPresentation, canFetch, canUploadMusic, isArtistBlocked, isPlayable } from '@/lib/catalog'
 import { plural } from '@/lib/format'
 import { useRecentSearches } from '@/lib/recent-searches'
 import { useEventCallback } from '@/lib/use-event-callback'
@@ -210,7 +210,9 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
       onRetry={search.retry}
       destinations={destinations}
       canPlay={track => isPlayable(track, viewer)}
-      isDimmed={item => (item.type === 'album' ? albumPresentation(item.album, viewer) === 'dimmed' : !item.artist.inLibrary && !canFetch(viewer))}
+      isDimmed={item => (item.type === 'album'
+        ? albumPresentation(item.album, viewer) === 'dimmed'
+        : Boolean(item.artist.blocked) || isArtistBlocked(item.artist.id, viewer) || (!item.artist.inLibrary && !canFetch(viewer)))}
       onChoose={choose}
       onIntent={onIntent}
       commands={commands}

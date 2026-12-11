@@ -37,6 +37,8 @@ describe('library hygiene screens', () => {
       album: { genres: ['Jazz', 'Ambient'] },
       tracks: [{ id: '00000000-0000-4000-8000-000000000001', revision: 'one', tags: { title: 'Blue Morning', track: 1 } }],
     }))
+    // Saving invalidates the album-tags query so reopening loads fresh tags.
+    await waitFor(() => expect(api.admin.albumTags).toHaveBeenCalledTimes(2))
   })
 
   it('keeps the tag editor out of the album menu for members', async () => {

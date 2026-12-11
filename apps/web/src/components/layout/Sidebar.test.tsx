@@ -470,4 +470,16 @@ describe('Sidebar', () => {
       expect(onToggle).toHaveBeenCalledTimes(1)
     })
   })
+
+  it('clears drop feedback instead of showing Added when addToPlaylist opens the duplicate dialog', async () => {
+    const { library } = renderSidebar()
+    library.addToPlaylist.mockResolvedValue(false)
+    const { transfer } = dragTracks('amber')
+    const target = playlistLink(afterDark.name)
+    fireEvent.dragOver(target, { dataTransfer: transfer })
+    fireEvent.drop(target, { dataTransfer: transfer })
+    await waitFor(() => expect(library.addToPlaylist).toHaveBeenCalled())
+    expect(target.textContent).not.toContain('Added')
+    expect(screen.queryByText(`Added to ${afterDark.name}`)).toBeNull()
+  })
 })

@@ -36,7 +36,7 @@ export function SharePage() {
   return (
     <div className="min-h-dvh bg-background">
       <main className="mx-auto flex w-full max-w-3xl flex-col px-4 pb-16 pt-8 sm:px-6 sm:pt-12">
-        {share.data ? <SharedItem token={token} share={share.data} />
+        {share.data ? <SharedItem key={token} token={token} share={share.data} />
           : share.error ? (isNotFound(share.error)
             ? <EmptyState icon={<Link2Off />} title="This link doesn’t work" description="It may have expired or been revoked. Ask whoever sent it for a new one." headingLevel={1} />
             : <LoadError title="This page didn’t load" error={share.error} retrying={share.isFetching} onRetry={() => void share.refetch()} />)
@@ -58,49 +58,66 @@ function ShareSkeleton() {
   )
 }
 
-type Playing = { trackId: string; paused: boolean; preview: boolean }
+type Playing = { index: number; trackId: string; paused: boolean; preview: boolean }
 
 function SharedItem({ token, share }: { token: string; share: PublicShare }) {
   const api = useApi()
   const audio = useRef<HTMLAudioElement>(null)
+  const request = useRef(0)
   const [playing, setPlaying] = useState<Playing | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const canPlay = share.playback !== 'off'
-  const available = share.tracks.filter(track => track.available)
+  const firstIndex = share.tracks.findIndex(track => track.available)
 
-  const start = async (track: PublicShareTrack) => {
+  const start = async (track: PublicShareTrack, index: number) => {
     const element = audio.current
     if (!element) return
+    const seq = ++request.current
     setFailure(null)
     try {
       const song = await api.share.trackPlayback(token, track.id, { codecs: playableCodecs().join(',') })
+      if (request.current !== seq) return
       element.src = streamUrl('', song)
-      setPlaying({ trackId: track.id, paused: false, preview: song.preview })
+      setPlaying({ index, trackId: track.id, paused: false, preview: song.preview })
       await element.play()
     } catch (error) {
+      if (request.current !== seq) return
+      // A browser that aborts a superseded play() or blocks playing on its own is not an error to show.
+      if (error instanceof DOMException && error.name === 'AbortError') return
       setPlaying(null)
-      // A browser that blocks playing on its own is not an error to show: the next tap plays.
       if (error instanceof DOMException && error.name === 'NotAllowedError') return
       setFailure(`Couldn’t play “${track.title}”. ${errorMessage(error)}`)
     }
   }
-  const toggle = (track: PublicShareTrack) => {
+  const toggle = (track: PublicShareTrack, index: number) => {
     const element = audio.current
-    if (playing?.trackId !== track.id || !element) return void start(track)
-    if (element.paused) void element.play()
-    else element.pause()
+    if (playing?.index !== index || playing.trackId !== track.id || !element) return void start(track, index)
+    if (element.paused) {
+      void element.play().catch(error => {
+        if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'AbortError')) return
+        setPlaying(null)
+        setFailure(`Couldn’t play “${track.title}”. ${errorMessage(error)}`)
+      })
+    } else {
+      element.pause()
+    }
   }
   // At the end of a song the next one that plays starts, as on an album page.
   const next = () => {
-    const index = available.findIndex(track => track.id === playing?.trackId)
-    const following = index >= 0 ? available[index + 1] : undefined
-    if (following) void start(following)
-    else setPlaying(null)
+    if (!playing) return
+    for (let i = playing.index + 1; i < share.tracks.length; i++) {
+      const following = share.tracks[i]!
+      if (following.available) return void start(following, i)
+    }
+    setPlaying(null)
   }
-  useEffect(() => () => audio.current?.pause(), [])
+  useEffect(() => () => {
+    request.current += 1
+    audio.current?.pause()
+  }, [])
 
   const meta = [kindLabels[share.kind], share.year ? String(share.year) : null, `${plural(share.tracks.length, 'song')}, ${formatTotalDuration(share.durationMs)}`].filter(Boolean).join(' · ')
-  const first = available[0]
+  const first = firstIndex >= 0 ? { track: share.tracks[firstIndex]!, index: firstIndex } : null
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-col items-center gap-5 text-center sm:flex-row sm:items-end sm:text-left">
@@ -116,7 +133,11 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
                 variant="primary"
                 size="xl"
                 shape="round"
-                onClick={() => toggle(playing ? available.find(track => track.id === playing.trackId) ?? first : first)}
+                onClick={() => {
+                  const currentTrack = playing ? share.tracks[playing.index] : undefined
+                  if (playing && currentTrack?.available && currentTrack.id === playing.trackId) toggle(currentTrack, playing.index)
+                  else toggle(first.track, first.index)
+                }}
               >
                 {playing && !playing.paused ? <Pause className="fill-current" /> : <Play className="fill-current" />}
               </IconButton>
@@ -130,7 +151,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
 
       <ol aria-label={`${share.title} songs`} className="-mx-2 flex flex-col">
         {share.tracks.map((track, index) => {
-          const current = playing?.trackId === track.id
+          const current = playing?.index === index && playing.trackId === track.id
           const playable = canPlay && track.available
           return (
             <li
@@ -139,7 +160,7 @@ function SharedItem({ token, share }: { token: string; share: PublicShare }) {
             >
               <div className="flex w-8 shrink-0 justify-center">
                 {playable ? (
-                  <IconButton label={current && !playing.paused ? `Pause ${track.title}` : `Play ${track.title}`} size="sm" variant="ghost" tooltip={false} onClick={() => toggle(track)}>
+                  <IconButton label={current && !playing.paused ? `Pause ${track.title}` : `Play ${track.title}`} size="sm" variant="ghost" tooltip={false} onClick={() => toggle(track, index)}>
                     {current && !playing.paused ? <Pause className="fill-current" /> : <Play className="fill-current" />}
                   </IconButton>
                 ) : <span className="tabular text-sm text-muted-foreground">{share.kind === 'album' ? track.position ?? '' : index + 1}</span>}

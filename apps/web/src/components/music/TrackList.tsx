@@ -421,7 +421,10 @@ export function TrackRow({ track, index, selectionKey, number, movementName, add
       // Only playing is unavailable, and the title says so to screen readers; the heart and the
       // menu still work, so the row is not marked disabled (that would disable them too).
       title={unavailable ? unavailableText : undefined}
-      onDoubleClick={event => { if (!unavailable && event.currentTarget.contains(event.target as Node)) play() }}
+      onDoubleClick={event => {
+        if (unavailable || !event.currentTarget.contains(event.target as Node) || onControl(event.target, event.currentTarget)) return
+        play()
+      }}
       onPointerDown={event => {
         pointer.current = event.pointerType
         rowProps.onPointerDown?.(event)

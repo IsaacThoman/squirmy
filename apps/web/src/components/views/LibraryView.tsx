@@ -6,7 +6,7 @@ import { errorMessage } from '@/api/errors'
 import { usePrefetch } from '@/api/prefetch'
 import { searchesServer } from '@/api/queries'
 import { Page, PageHeader } from '@/components/layout/Page'
-import { AlbumCard, AlbumRow, ArtistCard, CollectionRow, LikedCard, MixCard, MixRow, Monogram, PlaylistCard, PlaylistRow, type CardMenu, type CardPin } from '@/components/music/Cards'
+import { AlbumCard, AlbumRow, ArtistAnchoredMenu, ArtistCard, CollectionRow, LikedCard, MixCard, MixRow, Monogram, PlaylistCard, PlaylistRow, type CardMenu, type CardPin } from '@/components/music/Cards'
 import { LikedCover } from '@/components/music/CollectionArt'
 import { Cover } from '@/components/music/Cover'
 import { GridSkeleton, TrackRowsSkeleton } from '@/components/music/Skeletons'
@@ -22,7 +22,7 @@ import { SearchField } from '@/components/ui/search-field'
 import { LoadError } from '@/components/ui/query-state'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { pillClass } from '@/components/ui/tabs'
-import { canFetch } from '@/lib/catalog'
+import { canFetch, isArtistBlocked } from '@/lib/catalog'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
@@ -335,10 +335,14 @@ function ItemRow({ item, pin, likedCount, onPlayAlbum, onPlayPlaylist, onPlayMix
 function ArtistRow({ artist, pin }: { artist: ArtistSummary; pin?: CardPin }) {
   const viewer = useViewer()
   const prefetch = usePrefetch({ kind: 'artist', id: artist.id })
+  const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
   // The same rule as `ArtistCard`.
-  const dimmed = !artist.inLibrary && !canFetch(viewer)
-  const art = artist.image ? <Cover artwork={artist.image} size={96} round dimmed={dimmed} className="size-11" /> : <Monogram name={artist.name} className="size-11 text-base" />
-  return <CollectionRow to={`/artist/${artist.id}`} title={artist.name} subtitle="Artist" dimmed={dimmed} prefetch={prefetch} art={art} pin={pin} />
+  const dimmed = blocked || (!artist.inLibrary && !canFetch(viewer))
+  const menu: CardMenu = {
+    render: (menuProps, append) => <ArtistAnchoredMenu artist={artist} append={append} menuProps={menuProps} />,
+  }
+  const art = artist.image ? <Cover artwork={artist.image} size={96} round dimmed={dimmed} className="size-11" /> : <Monogram name={artist.name} className={cn('size-11 text-base', dimmed && 'opacity-55')} />
+  return <CollectionRow to={`/artist/${artist.id}`} title={artist.name} subtitle={blocked ? 'Artist · Blocked' : 'Artist'} dimmed={dimmed} prefetch={prefetch} art={art} menu={menu} pin={pin} />
 }
 
 /** Nothing to list: a search or a genre that matched nothing, or a library with nothing in it yet. */

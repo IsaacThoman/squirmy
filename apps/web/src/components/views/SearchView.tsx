@@ -25,7 +25,7 @@ import { LoadError } from '@/components/ui/query-state'
 import { Select } from '@/components/ui/select'
 import { SearchField } from '@/components/ui/search-field'
 import { pillClass } from '@/components/ui/tabs'
-import { albumPresentation, canFetch, genreColor, isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
+import { albumPresentation, canFetch, genreColor, isArtistBlocked, isPlayable, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useOffline } from '@/offline/context'
@@ -289,8 +289,8 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
         songIndex={songIndex}
         stale={stale}
         onChoose={() => onChoose(item)}
-        trackMenu={item.type === 'track' ? track => trackMenuEntries(track, {
-          unavailable: !isPlayable(track, viewer),
+        trackMenu={item.type === 'track' ? (track, unavailable) => trackMenuEntries(track, {
+          unavailable,
           wanted: actions.isWanted?.(track),
           playlists: actions.playlists,
           canShare: actions.canShare,
@@ -348,7 +348,7 @@ type ResultRowProps = {
   item: SearchItem
   stale: boolean
   onChoose: () => void
-  trackMenu?: (track: TrackSummary) => MenuEntry[]
+  trackMenu?: (track: TrackSummary, unavailable: boolean) => MenuEntry[]
   resultMenu: ReturnType<typeof useResultMenus>
   onLike?: () => void
   /** A song's place among the songs found, for picking it. */
@@ -374,20 +374,20 @@ function ResultRow({ item, stale, onChoose, trackMenu, resultMenu, onLike, songI
   const { title, detail } = searchItemText(item)
   const snippet = item.type === 'track' ? item.matchDetail : undefined
   const track = item.type === 'track' ? item.track : null
-  const unavailable = track ? !isPlayable(track, viewer) : false
-  const unavailableText = track ? unavailableLabel(track, viewer) : UNAVAILABLE_LABEL
-  const dimmed = item.type === 'album' ? albumPresentation(item.album, viewer) === 'dimmed'
-    : item.type === 'artist' ? !item.artist.inLibrary && !canFetch(viewer) : unavailable
   // Only this result's part of the session, so a volume or position change renders no rows.
   const playback = useTrackPlayback(track?.id ?? '')
-  const current = playback !== null
+  const unavailable = track ? playback === 'failed' || !isPlayable(track, viewer) : false
+  const unavailableText = track ? (playback === 'failed' ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)) : UNAVAILABLE_LABEL
+  const dimmed = item.type === 'album' ? albumPresentation(item.album, viewer) === 'dimmed'
+    : item.type === 'artist' ? Boolean(item.artist.blocked) || isArtistBlocked(item.artist.id, viewer) || (!item.artist.inLibrary && !canFetch(viewer)) : unavailable
+  const current = playback !== null && playback !== 'failed'
   const playing = playback === 'playing' || playback === 'loading'
   const loading = playback === 'loading'
   const rowSelection = useContext(SelectionContext)
   const picked = usePickedTracks()
   // How many songs are picked, while this one is: its menu then says and acts on all of them.
   const pickedCount = useSyncExternalStore(rowSelection?.selection.subscribe ?? noSubscribe, () => (track && rowSelection?.selection.has(track.id) ? rowSelection.selection.size : 0))
-  const menu = () => (track ? (pickedCount > 1 && picked ? picked.menu() : trackMenu!(track)) : resultMenu(item as Exclude<SearchItem, { type: 'track' }>))
+  const menu = () => (track ? (pickedCount > 1 && picked ? picked.menu() : trackMenu!(track, unavailable)) : resultMenu(item as Exclude<SearchItem, { type: 'track' }>))
 
   const overlay = 'absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring'
   // A plain click goes through `onChoose`, which records the result as recently viewed and
@@ -507,7 +507,10 @@ function RecentlyViewed({ items, onChoose, onRemove, onClear }: RecentlyViewedPr
         {items.map(entry => {
           const key = searchItemKey(entry)
           const { title, detail } = searchItemText(entry)
-          const dimmed = entry.type === 'track' ? !isPlayable(entry.track, viewer) : entry.type === 'album' ? albumPresentation(entry.album, viewer) === 'dimmed' : false
+          const dimmed = entry.type === 'track' ? !isPlayable(entry.track, viewer)
+            : entry.type === 'album' ? albumPresentation(entry.album, viewer) === 'dimmed'
+              : entry.type === 'artist' ? Boolean(entry.artist.blocked) || isArtistBlocked(entry.artist.id, viewer) || (!entry.artist.inLibrary && !canFetch(viewer))
+                : false
           return (
             <li key={key} className={cn('group/row relative h-12', searchRowClass(false, false), focusedRow)}>
               <SearchRowBody art={<SearchItemArt item={entry} dimmed={dimmed} className="size-9" />} title={title} detail={detail} dimmed={dimmed} />
