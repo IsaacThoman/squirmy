@@ -74,6 +74,7 @@ export type SheetRowsProps = { title?: string; footer?: string; children: ReactN
 export type SheetPickerRowProps<T extends string | number> = {
   label: string; value: T; options: readonly { value: T; label: string }[]; onChange: (value: T) => void;
 };
+export type SheetLoadingProps = { label?: string };
 
 /*
  * Android's sheets in Material 3 Expressive: the drag handle, a headlineSmall title (no close
@@ -284,6 +285,14 @@ export function SheetAction({ title, disabled, onPress }: SheetActionProps) {
   return <Button label={title} size="m" fill disabled={disabled} onPress={onPress} />;
 }
 
+/** Centered loading indicator inside a sheet while its data loads. */
+export function SheetLoading({ label = 'Loading' }: SheetLoadingProps) {
+  const colors = useM3Colors();
+  return <View style={styles.loading} accessibilityLabel={label}>
+    <ActivityIndicator color={colors.primary} />
+  </View>;
+}
+
 const styles = StyleSheet.create({
   sheet: { paddingHorizontal: gutter },
   handleSlot: { alignItems: 'center', paddingTop: 16, paddingBottom: 8 },
@@ -306,4 +315,5 @@ const styles = StyleSheet.create({
   factValue: { flexShrink: 1, textAlign: 'right' },
   slider: { gap: 4, paddingHorizontal: 8 },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  loading: { alignItems: 'center', paddingVertical: 24 },
 });
