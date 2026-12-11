@@ -441,6 +441,15 @@ describe('listen together', () => {
     await inStep(guest)
     await eventually(() => expect(b.client.getSnapshot().queue.queue[0]?.id).toBe(removed.id))
 
+    // Cross-list moveInQueue is host-only too, and the host's cross-list move and undo mirror to members.
+    expect(await rawCommand(b, { type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })).toEqual({ ok: false, error: 'jam_host_only' })
+    expect(b.client.dispatch({ type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })).toBeNull()
+    const moved = a.client.dispatch({ type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })!
+    await eventually(() => expect(b.client.getSnapshot().queue.manual.map((entry) => entry.id)).toEqual([removed.id]))
+    a.client.dispatch({ type: 'undo', commandId: moved })
+    await eventually(() => expect(b.client.getSnapshot().queue.manual).toEqual([]))
+    await eventually(() => expect(b.client.getSnapshot().queue.queue[0]?.id).toBe(removed.id))
+
     // A member's additions are not on the host's stack: the host removes them instead.
     const track = album.tracks[2]!
     const added = b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })!

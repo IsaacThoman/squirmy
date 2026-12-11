@@ -131,7 +131,18 @@ describe('album editions and versions', () => {
   beforeAll(async () => {
     await startJobs({ work: false })
     app = await buildApp()
-    user = await signIn({ settings: { libraryIncludesServerMusic: true } })
+    user = await signIn({
+      settings: {
+        libraryIncludesServerMusic: true,
+        // These tests exercise edition/version picks and codec negotiation assuming hi-res lossless > lossless > lossy.
+        audioFormats: [
+          { tier: 'hi_res_lossless', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: true },
+          { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'dolby_atmos', acquireOnDemand: false },
+        ],
+      },
+    })
     rootId = (await createLibraryRoot()).id
   })
   afterAll(async () => {

@@ -25,7 +25,7 @@ import { changes as syncChanges } from '../sync/changes.js'
 import { currentSeq } from '../sync/log.js'
 import { syncLibrary } from '../sync/rows.js'
 import { onPlayStart, sessionsModule } from './index.js'
-import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, recordExternalPlay, replaceQueue } from './service.js'
+import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed, recordExternalPlay, replaceQueue } from './service.js'
 
 const onDemand = vi.hoisted(() => new Set<string>())
 vi.mock('../acquisition/coverage.js', () => ({
@@ -1596,6 +1596,101 @@ describe('sessions', () => {
     expect((await getSnapshot(user.id)).queue.queue).toEqual([{ id: 'merged.1', trackId: juicebox, albumId: real.albumId, durationMs: 180_000, state: 'preparing' }])
   })
 
+  it('marks a preparing entry ready when the outcome carries the pre-merge stub id after the session refreshed to the surviving id', async () => {
+    const stub = await createAlbum({ tracks: [{ title: 'You Broke Me First', durationMs: 170_000 }] })
+    const real = await createAlbum({ tracks: [{ title: 'You Broke Me First', durationMs: 169_800 }] })
+    const stubId = stub.tracks[0]!.recordingId
+    const realId = real.tracks[0]!.recordingId
+    for (const id of [stubId, realId]) onDemand.add(id)
+    const a = await device('device-a-merged-outcome')
+    await a.send({ type: 'playTracks', tracks: [{ trackId: stubId, albumId: stub.albumId, durationMs: 1 }], seed: 1 }, 'stub-play')
+    expect(await a.state(1)).toMatchObject({ current: { id: 'stub-play.0', trackId: stubId, state: 'preparing' } })
+    await eventually(() => vi.mocked(requestRecording).mock.calls.length, (count) => expect(count).toBe(1))
+
+    // Merge the stub into the canonical recording, then trigger a session refresh (e.g. via
+    // another recording's outcome or track refresh) so the session already holds `realId`.
+    await mergeRecording(stubId, realId)
+    await db.update(albums).set({ mergedIntoId: real.albumId }).where(eq(albums.id, stub.albumId))
+    await markRecordingReady(newId())
+    await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state.current).toMatchObject({
+      id: 'stub-play.0', trackId: realId, albumId: real.albumId, state: 'preparing',
+    }))
+
+    // Acquisition jobs still carry the original `stubId` in `recording_ids` and announce ready
+    // under `stubId`. The session must still resolve it to `realId` and become ready immediately.
+    const root = await createLibraryRoot()
+    await db.insert(mediaFiles).values({
+      id: newId(), rootId: root.id, relPath: 'you-broke-me-first.m4a', size: 1, mtime: new Date(),
+      container: 'mp4', codec: 'aac', bitrate: 320_000, durationMs: 169_800, recordingId: realId, albumId: real.albumId,
+    })
+    await markRecordingReady(stubId)
+    await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state).toMatchObject({
+      stalled: false,
+      current: { id: 'stub-play.0', trackId: realId, albumId: real.albumId, state: 'ready' },
+    }))
+  })
+
+  it('handles a tier failure announced under a pre-merge stub id after the session refreshed to the surviving id', async () => {
+    const stub = await createAlbum({ tracks: [{ title: 'Tier Stub', durationMs: 170_000 }] })
+    const real = await createAlbum({ tracks: [{ title: 'Tier Stub', durationMs: 170_000 }] })
+    const stubId = stub.tracks[0]!.recordingId
+    const realId = real.tracks[0]!.recordingId
+    for (const id of [stubId, realId]) onDemand.add(id)
+    const a = await device('device-a-merged-tier')
+    await a.send({ type: 'playTracks', tracks: [{ trackId: stubId, albumId: stub.albumId, durationMs: 1 }], seed: 1 }, 'tier-stub')
+    expect(await a.state(1)).toMatchObject({ current: { id: 'tier-stub.0', trackId: stubId, state: 'preparing' } })
+    await eventually(() => vi.mocked(requestRecording).mock.calls.length, (count) => expect(count).toBe(1))
+
+    await mergeRecording(stubId, realId)
+    await markRecordingReady(newId())
+    await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state.current).toMatchObject({
+      id: 'tier-stub.0', trackId: realId, state: 'preparing',
+    }))
+
+    // An owned stereo copy exists on `realId`: failing a higher tier under `stubId` must
+    // resolve to `realId` and mark the owned copy ready instead of stalling in `preparing`.
+    const root = await createLibraryRoot()
+    await db.insert(mediaFiles).values({
+      id: newId(), rootId: root.id, relPath: 'tier-stub.m4a', size: 1, mtime: new Date(),
+      container: 'mp4', codec: 'aac', bitrate: 320_000, durationMs: 170_000, recordingId: realId, albumId: real.albumId,
+    })
+    await markRecordingTierFailed(stubId, 'dolby_atmos', { failure: 'unavailable' })
+    await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.state).toMatchObject({
+      stalled: false,
+      current: { id: 'tier-stub.0', trackId: realId, state: 'ready' },
+    }))
+  })
+
+  it('still requests an upcoming entry whose stub id merged before its queued ask ran', async () => {
+    const stub = await createAlbum({ tracks: [{ title: 'First Stub', durationMs: 120_000 }, { title: 'Second Stub', durationMs: 130_000 }] })
+    const real = await createAlbum({ tracks: [{ title: 'Second Real', durationMs: 130_500 }] })
+    const [firstStub, secondStub] = stub.tracks.map((track) => track.recordingId) as [string, string]
+    const secondReal = real.tracks[0]!.recordingId
+    for (const id of [firstStub, secondStub, secondReal]) onDemand.add(id)
+
+    // While the first queued ask is running, merge the second entry's stub and refresh the session
+    // so the second entry's trackId changes to `secondReal` before its ask executes.
+    vi.mocked(requestRecording).mockImplementationOnce(async () => {
+      await mergeRecording(secondStub, secondReal)
+      await markRecordingReady(newId())
+      await eventually(() => getSnapshot(user.id), (snapshot) => expect(snapshot.queue.queue[0]).toMatchObject({
+        trackId: secondReal, state: 'preparing',
+      }))
+    })
+
+    const a = await device('device-a-queued-merge')
+    await a.send({
+      type: 'playTracks',
+      tracks: [firstStub, secondStub].map((trackId) => ({ trackId, albumId: stub.albumId, durationMs: 1 })),
+      seed: 1,
+    }, 'queued-merge')
+    expect(await a.state(1)).toMatchObject({ current: { id: 'queued-merge.0', trackId: firstStub, state: 'preparing' } })
+    await eventually(
+      () => vi.mocked(requestRecording).mock.calls.map(([request]) => request.recordingId),
+      (ids) => expect(ids).toEqual([firstStub, secondReal]),
+    )
+  })
+
   it('looks the current entry and the next ones up again as playback moves on', async () => {
     const queued = await createAlbum({ owned: true, tracks: [{ title: 'One', durationMs: 100_000 }, { title: 'Two', durationMs: 200_000 }] })
     const matched = await createAlbum({ owned: true, tracks: [{ title: 'Two', durationMs: 201_500 }] })
@@ -1987,10 +2082,12 @@ describe('sessions', () => {
     await a.send({ type: 'next' }, 'hist-next-2')
     await b.state(3)
 
-    // Ensure the DB listening history row exists before removal.
+    // Ensure both async DB listening history rows have settled before snapshotting.
     await eventually(
       () => db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id)),
-      (rows) => expect(rows.map((row) => row.recordingId)).toContain(album.tracks[0]!.recordingId),
+      (rows) => expect(rows.map((row) => row.recordingId)).toEqual(
+        expect.arrayContaining([album.tracks[0]!.recordingId, album.tracks[1]!.recordingId]),
+      ),
     )
     const playsBefore = await db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id))
 
@@ -2017,5 +2114,45 @@ describe('sessions', () => {
     expect(restored.queue.history.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
     expect(restored.queue.playedInCycle.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
     expect(a.queues().at(-1)?.queue).toEqual(restored.queue)
+  })
+
+  it('syncs cross-list moveInQueue and its undo across devices via queueOps', async () => {
+    const a = await device('device-a-cross-move')
+    const b = await device('device-b-cross-move')
+
+    await a.send(playAlbum(), 'xm-play')
+    await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'xm-enq')
+    await b.state(2)
+
+    const initial = await getSnapshot(user.id)
+    expect(initial.queue.manual.map((entry) => entry.id)).toEqual(['xm-enq.0'])
+    expect(initial.queue.queue.map((entry) => entry.id)).toEqual(['xm-play.1', 'xm-play.2'])
+
+    // Move the only entry in manual down into queue.
+    expect(await a.send({ type: 'moveInQueue', entryId: 'xm-enq.0', toIndex: 1, toList: 'queue' }, 'xm-down')).toEqual({ ok: true, version: 3 })
+    await b.state(3)
+    const afterDown = await getSnapshot(user.id)
+    expect(afterDown.queue.manual).toEqual([])
+    expect(afterDown.queue.queue.map((entry) => entry.id)).toEqual(['xm-play.1', 'xm-enq.0', 'xm-play.2'])
+    expect(b.queues().at(-1)?.queue).toEqual(afterDown.queue)
+
+    // Move a queue entry up into the now-empty manual list from device b.
+    expect(await b.send({ type: 'moveInQueue', entryId: 'xm-play.2', toIndex: 0, toList: 'manual' }, 'xm-up')).toEqual({ ok: true, version: 4 })
+    await a.state(4)
+    const afterUp = await getSnapshot(user.id)
+    expect(afterUp.queue.manual.map((entry) => entry.id)).toEqual(['xm-play.2'])
+    expect(afterUp.queue.queue.map((entry) => entry.id)).toEqual(['xm-play.1', 'xm-enq.0'])
+    expect(a.queues().at(-1)?.queue).toEqual(afterUp.queue)
+
+    // Undo both cross-list moves from the opposite devices.
+    expect(await a.send({ type: 'undo', commandId: 'xm-up' })).toEqual({ ok: true, version: 5 })
+    await b.state(5)
+    expect((await getSnapshot(user.id)).queue).toEqual(afterDown.queue)
+    expect(b.queues().at(-1)?.queue).toEqual(afterDown.queue)
+
+    expect(await b.send({ type: 'undo', commandId: 'xm-down' })).toEqual({ ok: true, version: 6 })
+    await a.state(6)
+    expect((await getSnapshot(user.id)).queue).toEqual(initial.queue)
+    expect(a.queues().at(-1)?.queue).toEqual(initial.queue)
   })
 })

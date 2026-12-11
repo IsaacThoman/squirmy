@@ -16,10 +16,11 @@ import { CollectionCover, matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
 import { usePlaybackState } from './playback';
+import { showRoutePickerAt } from './player/destination';
 import { whereItPlays } from './player/session';
 import { useAudioRoute } from './player/useAudioRoute';
 import { useVolumeSlider } from './player/volume';
-import NowPlaying, { OutputSwitcher, SystemVolumeSlider } from '../modules/now-playing';
+import NowPlaying, { OutputSwitcher, SystemVolumeSlider, type WindowRect } from '../modules/now-playing';
 import {
   SheetAction, SheetFacts, SheetField, SheetFrame, SheetInfo, SheetNote, SheetRows, SheetRow, SheetScroll, SheetSlider, SheetSystemVolume, TrackSummary,
 } from './SheetUI';
@@ -155,6 +156,8 @@ export function DeviceSheet() {
  */
 export function RouteRow({ bare = false }: { bare?: boolean }) {
   const route = useAudioRoute();
+  // Where the row is, so the picker's popover (iPad) points at it.
+  const frame = useRef<WindowRect | null>(null);
   if (OutputSwitcher?.isAvailable()) {
     return <SheetRows>
       <SheetRow title={label('Bluetooth and other outputs')} icon="airplay.audio" hint={`Choose where this ${deviceNoun()}’s sound plays`}
@@ -162,9 +165,11 @@ export function RouteRow({ bare = false }: { bare?: boolean }) {
     </SheetRows>;
   }
   if (!NowPlaying) return null;
+  const picker = NowPlaying;
   const row = <SheetRow title="AirPlay and Bluetooth" icon="airplay.audio" subtitle={route ? `Playing through ${route.name}` : undefined}
     hint={`Choose where this ${deviceNoun()}’s sound plays`}
-    onPress={() => { void Haptics.selectionAsync(); void NowPlaying?.showRoutePicker(); }} />;
+    onFrame={rect => { frame.current = rect; }}
+    onPress={() => { void Haptics.selectionAsync(); showRoutePickerAt(picker, frame.current); }} />;
   // `bare`: a row of the section listing the devices (iOS), not a section of its own.
   return bare ? row : <SheetRows>{row}</SheetRows>;
 }

@@ -1,5 +1,5 @@
 import { CYCLE_LIMIT, HISTORY_LIMIT, queuedCount, reduceSession, type Session } from '@squirmy/client-core'
-import { QUEUE_LIMIT, type QueueEntry, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
+import { QUEUE_LIMIT, type QueueEntry, type QueueMoveList, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
 
 /**
  * What undoing one queue edit needs, kept from the sessions before and after it (see "Undo"
@@ -13,13 +13,13 @@ export type UndoStep = { commandId: string; at: number } & (
    */
   | { type: 'removeFromQueue'; entry: QueueEntry; placements: { list: RemovableList; after: string | null }[]; orderAfter: string | null | undefined }
   | { type: 'enqueue'; ids: string[] }
-  | { type: 'moveInQueue'; list: EditedList; entryId: string; after: string | null }
+  | { type: 'moveInQueue'; list: EditedList; entryId: string; after: string | null; orderAfter?: string | null }
   /** The entries `manual` held. */
   | { type: 'clearQueue'; entries: QueueEntry[] }
 )
 
 /** The lists a move edit can change. */
-type EditedList = 'manual' | 'queue' | 'autoplayQueue'
+type EditedList = QueueMoveList
 const EDITED_LISTS = ['manual', 'queue', 'autoplayQueue'] as const satisfies readonly EditedList[]
 /** Every list `removeFromQueue` can take an entry out of. */
 type RemovableList = EditedList | 'history' | 'playedInCycle'
@@ -50,7 +50,18 @@ export function undoStepFor(command: SessionCommand, commandId: string, before: 
     case 'moveInQueue': {
       for (const list of EDITED_LISTS) {
         const index = before[list].findIndex(entry => entry.id === command.entryId)
-        if (index >= 0) return { type: 'moveInQueue', commandId, at, list, entryId: command.entryId, after: before[list][index - 1]?.id ?? null }
+        if (index < 0) continue
+        const order = list === 'queue' ? before.playOrder.indexOf(command.entryId) : -1
+        const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
+        return {
+          type: 'moveInQueue',
+          commandId,
+          at,
+          list,
+          entryId: command.entryId,
+          after: before[list][index - 1]?.id ?? null,
+          ...(orderAfter !== undefined ? { orderAfter } : {}),
+        }
       }
       return null
     }
@@ -107,15 +118,35 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
       return { ...session, manual }
     }
     case 'moveInQueue': {
-      const list = session[step.list]
-      const from = list.findIndex(entry => entry.id === step.entryId)
-      if (from < 0) return 'nothing_to_undo'
-      const anchor = step.after === null ? -1 : list.findIndex(entry => entry.id === step.after)
-      // Its index once it has moved: right after the anchor, which shifts down when the entry came before it.
-      const toIndex = anchor < 0 ? 0 : anchor < from ? anchor + 1 : anchor
-      if (toIndex === from) return 'nothing_to_undo'
-      const next = reduceSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex }, now, commandId })
-      return next === session ? 'nothing_to_undo' : next
+      let currentList: EditedList | undefined
+      let from = -1
+      for (const list of EDITED_LISTS) {
+        const index = session[list].findIndex(entry => entry.id === step.entryId)
+        if (index >= 0) {
+          currentList = list
+          from = index
+          break
+        }
+      }
+      if (!currentList) return 'nothing_to_undo'
+      const target = session[step.list]
+      const anchor = step.after === null ? -1 : target.findIndex(entry => entry.id === step.after)
+      if (currentList === step.list) {
+        // Its index once it has moved: right after the anchor, which shifts down when the entry came before it.
+        const toIndex = anchor < 0 ? 0 : anchor < from ? anchor + 1 : anchor
+        if (toIndex === from) return 'nothing_to_undo'
+        const next = reduceSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
+        return next === session ? 'nothing_to_undo' : next
+      }
+      if (currentList === 'autoplayQueue' && queuedCount(session) >= QUEUE_LIMIT) return 'queue_full'
+      if (step.list === 'autoplayQueue' && session.autoplayQueue.length >= QUEUE_LIMIT) return 'queue_full'
+      const toIndex = anchor < 0 ? 0 : anchor + 1
+      const next = reduceSession(session, { command: { type: 'moveInQueue', entryId: step.entryId, toIndex, toList: step.list }, now, commandId })
+      if (next === session) return 'nothing_to_undo'
+      if (step.list === 'queue' && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entryId)) {
+        return { ...next, playOrder: insertAfter(session.playOrder, step.orderAfter, step.entryId, id => id) }
+      }
+      return next
     }
     case 'clearQueue': {
       const entries = step.entries.filter(entry => !holds(session, entry.id))

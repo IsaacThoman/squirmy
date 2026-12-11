@@ -216,12 +216,12 @@ describe('SettingsDialog', () => {
       expect(screen.getByRole('combobox', { name: 'Target loudness' })).toHaveTextContent('Standard (−18 LUFS)')
       const formats = within(screen.getByRole('list', { name: 'Audio format' }))
       expect(formats.getAllByRole('listitem').map(item => item.querySelector('.font-medium.leading-tight')?.textContent)).toEqual([
-        'Hi-Res Lossless', 'Lossless', 'Lossy', 'Dolby Atmos',
+        'Lossy', 'Dolby Atmos', 'Lossless', 'Hi-Res Lossless',
       ])
-      expect(formats.getByRole('switch', { name: 'Acquire Hi-Res Lossless on demand' })).toBeChecked()
-      expect(formats.getByRole('switch', { name: 'Acquire Lossless on demand' })).toBeChecked()
       expect(formats.getByRole('switch', { name: 'Acquire Lossy on demand' })).toBeChecked()
-      expect(formats.getByRole('switch', { name: 'Acquire Dolby Atmos on demand' })).not.toBeChecked()
+      expect(formats.getByRole('switch', { name: 'Acquire Dolby Atmos on demand' })).toBeChecked()
+      expect(formats.getByRole('switch', { name: 'Acquire Lossless on demand' })).not.toBeChecked()
+      expect(formats.getByRole('switch', { name: 'Acquire Hi-Res Lossless on demand' })).not.toBeChecked()
       expect(screen.getByRole('combobox', { name: 'Streaming quality' })).toHaveTextContent('Original')
       expect(screen.getByRole('combobox', { name: 'Cellular quality' })).toHaveTextContent('High')
     })
@@ -243,26 +243,26 @@ describe('SettingsDialog', () => {
     it('reorders audio formats and toggles per-format on-demand acquisition', async () => {
       const { onSettingsChange } = renderSettings()
       const list = within(screen.getByRole('list', { name: 'Audio format' }))
-      expect(list.getByRole('button', { name: 'Move Hi-Res Lossless up' })).toBeDisabled()
-      expect(list.getByRole('button', { name: 'Move Dolby Atmos down' })).toBeDisabled()
+      expect(list.getByRole('button', { name: 'Move Lossy up' })).toBeDisabled()
+      expect(list.getByRole('button', { name: 'Move Hi-Res Lossless down' })).toBeDisabled()
 
       await userEvent.click(list.getByRole('button', { name: 'Move Dolby Atmos up' }))
       expect(onSettingsChange).toHaveBeenLastCalledWith({
         audioFormats: [
-          { tier: 'hi_res_lossless', acquireOnDemand: true },
-          { tier: 'lossless', acquireOnDemand: true },
-          { tier: 'dolby_atmos', acquireOnDemand: false },
+          { tier: 'dolby_atmos', acquireOnDemand: true },
           { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: false },
+          { tier: 'hi_res_lossless', acquireOnDemand: false },
         ],
       })
 
-      await userEvent.click(list.getByRole('switch', { name: 'Acquire Dolby Atmos on demand' }))
+      await userEvent.click(list.getByRole('switch', { name: 'Acquire Lossless on demand' }))
       expect(onSettingsChange).toHaveBeenLastCalledWith({
         audioFormats: [
-          { tier: 'hi_res_lossless', acquireOnDemand: true },
-          { tier: 'lossless', acquireOnDemand: true },
           { tier: 'lossy', acquireOnDemand: true },
           { tier: 'dolby_atmos', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: true },
+          { tier: 'hi_res_lossless', acquireOnDemand: false },
         ],
       })
     })

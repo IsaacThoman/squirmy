@@ -16,11 +16,18 @@ export type ScrollEdgeProps = {
    * Only the fades take it (Reduce Transparency, a pinned header's edge); the status bar's blur is the same on every page.
    */
   color?: string;
+  /**
+   * The foot of a row of plain text pinned over the edge (a tab's title beside the iPad's tabs). The
+   * page's colour stays under it down to there, as a scroll edge's hard style does, then fades out
+   * by `solid + fade`, so what scrolls under the title never reads through it.
+   */
+  textRow?: number;
 };
 
 /** A soft top edge for content scrolling under the status bar. Without the blur, a fade of the page colour. */
-export function ScrollEdge({ solid, fade, color }: ScrollEdgeProps) {
-  return <View pointerEvents="none" style={[styles.edge, { height: solid + fade }]}><EdgeFade solid={solid} fade={fade} color={color} /></View>;
+export function ScrollEdge({ solid, fade, color, textRow }: ScrollEdgeProps) {
+  const covered = Math.max(solid, textRow ?? 0);
+  return <View pointerEvents="none" style={[styles.edge, { height: covered + fade }]}><EdgeFade solid={covered} fade={fade} color={color} /></View>;
 }
 
 const styles = StyleSheet.create({ edge: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 } });

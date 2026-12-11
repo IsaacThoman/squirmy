@@ -118,7 +118,7 @@ type SymbolName = ComponentProps<typeof Image>['systemName'];
  * Where the sound plays. Holding opens Playback Device. When a tap opens the system route
  * picker, VoiceOver offers Playback Devices as a separate action.
  */
-export function DeviceButton({ icon, name, highlighted, opensRoutePicker = false, onPress, onLongPress }: DeviceButtonProps) {
+export function DeviceButton({ icon, name, highlighted, opensRoutePicker = false, onPress, onLongPress, anchorRef }: DeviceButtonProps) {
   const colors = useColors();
   const color = highlighted ? colors.accent : colors.muted;
   const label = `Playback device: ${name}`;
@@ -132,11 +132,13 @@ export function DeviceButton({ icon, name, highlighted, opensRoutePicker = false
       minimumScaleFactor(0.8)]}>{name}</Text>}
   </VStack>;
   if (!onLongPress) {
-    return <Host style={styles.device}>
-      <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(label)]}>{content}</Button>
-    </Host>;
+    return <View ref={anchorRef} style={styles.device}>
+      <Host style={StyleSheet.absoluteFill}>
+        <Button onPress={onPress} modifiers={[plainButton, accessibilityLabel(label)]}>{content}</Button>
+      </Host>
+    </View>;
   }
-  return <View style={styles.device} accessible accessibilityRole="button" accessibilityLabel={label}
+  return <View ref={anchorRef} style={styles.device} accessible accessibilityRole="button" accessibilityLabel={label}
     {...playbackDestinationAccessibility(opensRoutePicker, onPress, onLongPress)}>
     <Host style={StyleSheet.absoluteFill}>{content}</Host>
   </View>;

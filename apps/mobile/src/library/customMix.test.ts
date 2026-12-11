@@ -1,9 +1,11 @@
 import { CUSTOM_MIX_MAX_SOURCES, CustomMixConfig, MixSchedule, type MixDetail } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  addSeed, addSource, canAddSource, draftFromMix, draftFromTemplate, fromPercent, mixInfo, mixMeta, ordinal, parseWhole, percentText, previewLabel,
-  recipeProblem, removeSeed, removeSource, saveProblem, setSourceWeight, sourceOptions, titleCase, toConfig, toggleWeekday, toRequest, updatedLabel,
-  updateFilters, updateSchedule, updateSource, weekdaysLabel, type MixDraft,
+  addSeed, addSource, adjustBlendDivider, applyDiscoveryBalance, blueprintMadeCover, canAddSource, discoveryBalanceOf, draftFromMix, draftFromSeeds,
+  draftFromTemplate, excludeGenreFromDraft, fromPercent, isSeedSimpleSources, mixInfo, mixMeta, mixTemplates, ordinal, parseWhole, percentText,
+  previewArtistCount, previewLabel, previewMadeCover, recipeProblem, removeSeed, removeSource, saveProblem, setSourceWeight, sourceOptions,
+  studioDockSummaries, titleCase, toConfig, toggleDecade, toggleVibe, toggleWeekday, toRequest, updatedLabel, updateFilters, updateSchedule,
+  updateSource, weekdaysLabel, type MixDraft,
 } from './customMix';
 import { mixCollection } from './collections';
 import { collectionActions } from './collectionMenu';
@@ -274,5 +276,48 @@ describe('a mix’s menus', () => {
     expect(play).toHaveBeenCalledWith(tile, true);
     expect(collectionActions(tile, { offline: true, viewer: null }, run).map(action => action.title)).toEqual(['Open']);
     expect(collectionActions(tile, { offline: false, viewer: null }, { ...run, mix: undefined }).map(action => action.title)).toEqual(['Open']);
+  });
+});
+
+describe('seed-first live studio helpers', () => {
+  it('builds a seed-first draft, switches discovery balance, adjusts blend dividers, toggles vibes and summarizes dock tiles', () => {
+    const seeded = draftFromSeeds([
+      { kind: 'artists', id: '00000000-0000-4000-8000-000000000001', name: 'Beach House' },
+      { kind: 'artists', id: '00000000-0000-4000-8000-000000000002', name: 'Alvvays' },
+    ], ['Dream Pop'], 'America/New_York');
+    expect(seeded.name).toBe('Beach House, Alvvays & More');
+    expect(isSeedSimpleSources(seeded.sources)).toBe(true);
+    expect(discoveryBalanceOf(seeded.sources)).toBe('balanced');
+
+    const lib = applyDiscoveryBalance(seeded, 'library');
+    expect(discoveryBalanceOf(lib.sources)).toBe('library');
+    expect(lib.sources[0]?.key).toBe(seeded.sources[0]?.key);
+
+    const shifted = adjustBlendDivider(lib, 0, 15);
+    expect(shifted.sources.map(s => s.weight)).toEqual([75, 25]);
+
+    const calm = toggleVibe(shifted, 'lowEnergy');
+    expect(calm.filters.energyMax).toBe(0.5);
+    const decade = toggleDecade(calm, '90s');
+    expect(decade.filters.yearFrom).toBe(1990);
+    expect(decade.filters.yearTo).toBe(1999);
+
+    const excluded = excludeGenreFromDraft(decade, 'Metal');
+    expect(excluded.filters.excludeGenres).toEqual(['Metal']);
+
+    const dock = studioDockSummaries(excluded, { titleCased: true });
+    expect(dock.map(tile => tile.id)).toEqual(['schedule', 'order', 'sound', 'filters']);
+    expect(dock.find(tile => tile.id === 'sound')?.active).toBe(true);
+    expect(dock.find(tile => tile.id === 'filters')?.active).toBe(true);
+
+    const cover = previewMadeCover('Dream Pop Radio', []);
+    expect(cover.name).toBe('Dream Pop Radio');
+    expect(cover.covers).toEqual([]);
+
+    const bp = blueprintMadeCover(mixTemplates[0]!, [], 0, { titleCased: true });
+    expect(bp.name).toBe('New to You');
+    expect(bp.tone).toMatch(/^#/);
+
+    expect(previewArtistCount([])).toBe(0);
   });
 });

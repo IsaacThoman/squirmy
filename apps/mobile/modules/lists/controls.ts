@@ -18,6 +18,8 @@ export type TitleMenuViewProps = {
   title: string;
   hint: string;
   size: number;
+  /** Beside the iPad's tabs: one line whatever the title. */
+  singleLine?: boolean;
   sections: readonly BrowseMenuSection[];
   value: string;
   textColor: ColorValue;

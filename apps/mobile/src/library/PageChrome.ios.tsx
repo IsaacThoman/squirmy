@@ -6,7 +6,7 @@ import { useCallback, useMemo, useRef, useState, type ComponentType, type ReactE
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type HostInstance, type ViewProps } from 'react-native';
 import Animated, { Extrapolation, interpolate, interpolateColor, useAnimatedRef, useAnimatedScrollHandler, useAnimatedStyle, useScrollOffset, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { usePreventZoomTransitionDismissal, type Href } from 'expo-router';
+import type { Href } from 'expo-router';
 import { useArtworkImage } from '../data/artwork';
 import { usePlaybackActions } from '../playback';
 import { ArtworkBackdrop, useBackdrop } from '../ArtworkBackdrop';
@@ -291,23 +291,6 @@ function DetailPageContent({
   </View>;
 }
 
-/**
- * On an artist's page, a pull down that starts on the picture stretches it and never closes the
- * page: the zoom closes the page only from a pull below the banner (a swipe from the edge still
- * goes back). Rendered beside the page, not inside it: the hook follows the screen's focus and
- * the zoom's setup, and only this re-renders when they change. A page pushed without the zoom
- * knows the banner by its `testID` (the screens patch). Android: nothing.
- */
-export function ArtistPullStretches() {
-  const { height } = useWindowDimensions();
-  const width = useContentWidth();
-  usePreventZoomTransitionDismissal({ unstable_dismissalBoundsRect: { minY: heroBannerHeight(width, height) } });
-  return null;
-}
-
-/** What the screens patch looks for under a pull down that should stretch the banner, not close the page. */
-const pullStretches = 'squirmy-pull-stretches';
-
 /** The banner's picture fades out over its lower part, onto the page's blurred colours. */
 const bannerFade = { colors: ['#000', '#000', 'rgba(0,0,0,0.55)', 'rgba(0,0,0,0)'], locations: [0, 0.52, 0.8, 1] } as const;
 /** A wide window's banner, a strip, keeps more of the picture clear before it fades. */
@@ -333,7 +316,7 @@ function HeroBanner({ artwork, dim, title, width, height, top, scrim, scrollOffs
     const pull = Math.max(0, -scrollOffset.value);
     return { transform: [{ translateY: -pull / 2 }, { scale: (height + pull) / height }] };
   });
-  return <View testID={pullStretches} collapsable={false} style={{ width, height }}>
+  return <View style={{ width, height }}>
     {/* Under the name, which stays the page's header for VoiceOver. */}
     <Pressable ref={pictureRef} onPress={onPress} disabled={!onPress} accessible={Boolean(onPress)}
       accessibilityRole="imagebutton" accessibilityLabel={`Picture of ${title}`} accessibilityHint="Shows the picture larger" style={StyleSheet.absoluteFill} />

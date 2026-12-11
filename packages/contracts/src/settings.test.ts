@@ -60,32 +60,60 @@ describe('settings patches', () => {
   })
 
   it('defaults, normalizes, and strictly validates prioritized audioFormats with dolbyAtmos compatibility', () => {
-    expect(UserSettings.parse({}).audioFormats).toEqual(DEFAULT_AUDIO_FORMATS)
-    expect(isDefaultStereoFormats(DEFAULT_AUDIO_FORMATS)).toBe(true)
+    const defaults = UserSettings.parse({})
+    expect(defaults.audioFormats).toEqual(DEFAULT_AUDIO_FORMATS)
+    expect(defaults.audioFormats).toEqual([
+      { tier: 'lossy', acquireOnDemand: true },
+      { tier: 'dolby_atmos', acquireOnDemand: true },
+      { tier: 'lossless', acquireOnDemand: false },
+      { tier: 'hi_res_lossless', acquireOnDemand: false },
+    ])
+    expect(defaults.dolbyAtmos).toBe('auto')
+    expect(dolbyAtmosFromFormats(DEFAULT_AUDIO_FORMATS)).toBe('auto')
+    expect(isDefaultStereoFormats(DEFAULT_AUDIO_FORMATS)).toBe(false)
 
-    // Legacy row with dolbyAtmos: 'auto' and no explicit audioFormats ranks Atmos first without on-demand fetch.
+    // Best-stereo-first acquisition order (all stereo on-demand, Atmos off) matches isDefaultStereoFormats.
+    const bestStereo = [
+      { tier: 'hi_res_lossless' as const, acquireOnDemand: true },
+      { tier: 'lossless' as const, acquireOnDemand: true },
+      { tier: 'lossy' as const, acquireOnDemand: true },
+      { tier: 'dolby_atmos' as const, acquireOnDemand: false },
+    ]
+    expect(isDefaultStereoFormats(bestStereo)).toBe(true)
+    expect(dolbyAtmosFromFormats(bestStereo)).toBe('off')
+
+    // Legacy row with dolbyAtmos: 'auto' and no explicit audioFormats ranks Atmos first.
     const legacyAuto = parseUserSettings({ dolbyAtmos: 'auto' })
     expect(legacyAuto.dolbyAtmos).toBe('auto')
     expect(legacyAuto.audioFormats).toEqual([
-      { tier: 'dolby_atmos', acquireOnDemand: false },
-      { tier: 'hi_res_lossless', acquireOnDemand: true },
-      { tier: 'lossless', acquireOnDemand: true },
+      { tier: 'dolby_atmos', acquireOnDemand: true },
       { tier: 'lossy', acquireOnDemand: true },
+      { tier: 'lossless', acquireOnDemand: false },
+      { tier: 'hi_res_lossless', acquireOnDemand: false },
     ])
-    expect(isDefaultStereoFormats(legacyAuto.audioFormats)).toBe(true)
+
+    // Legacy row with dolbyAtmos: 'off' and no explicit audioFormats ranks Atmos last.
+    const legacyOff = parseUserSettings({ dolbyAtmos: 'off' })
+    expect(legacyOff.dolbyAtmos).toBe('off')
+    expect(legacyOff.audioFormats).toEqual([
+      { tier: 'lossy', acquireOnDemand: true },
+      { tier: 'lossless', acquireOnDemand: false },
+      { tier: 'hi_res_lossless', acquireOnDemand: false },
+      { tier: 'dolby_atmos', acquireOnDemand: true },
+    ])
 
     // Forgiving normalization on read: deduplicates and fills missing tiers.
     expect(UserSettings.parse({
       audioFormats: [
-        { tier: 'lossy', acquireOnDemand: true },
-        { tier: 'lossy', acquireOnDemand: false },
+        { tier: 'lossless', acquireOnDemand: true },
+        { tier: 'lossless', acquireOnDemand: false },
         { tier: 'not_a_tier', acquireOnDemand: true },
       ],
     }).audioFormats).toEqual([
-      { tier: 'lossy', acquireOnDemand: true },
-      { tier: 'hi_res_lossless', acquireOnDemand: true },
       { tier: 'lossless', acquireOnDemand: true },
-      { tier: 'dolby_atmos', acquireOnDemand: false },
+      { tier: 'lossy', acquireOnDemand: true },
+      { tier: 'dolby_atmos', acquireOnDemand: true },
+      { tier: 'hi_res_lossless', acquireOnDemand: false },
     ])
     expect(normalizeAudioFormats('garbage')).toEqual(DEFAULT_AUDIO_FORMATS)
 
@@ -100,7 +128,6 @@ describe('settings patches', () => {
     expect(UpdateUserSettings.safeParse({ audioFormats: custom.slice(0, 3) }).success).toBe(false)
     expect(UpdateUserSettings.safeParse({ audioFormats: [...custom.slice(0, 3), custom[0]!] }).success).toBe(false)
     expect(dolbyAtmosFromFormats(custom)).toBe('auto')
-    expect(dolbyAtmosFromFormats(DEFAULT_AUDIO_FORMATS)).toBe('off')
     expect(isDefaultStereoFormats(custom)).toBe(false)
 
     // Applying legacy dolbyAtmos mode moves dolby_atmos while keeping acquireOnDemand flags intact.

@@ -106,6 +106,85 @@ final class CellReuseTests: XCTestCase {
     XCTAssertFalse((cell.accessibilityElements ?? []).isEmpty)
   }
 
+  /**
+   * The queue's song playing sets its title and artist where Now Playing's compact header (React
+   * Native) does, so neither moves when the player hands the song over: each line as tall as React
+   * Native measures it (the font's line height, up to a whole pixel), 1 pt apart
+   * (`compactTrackArtist`'s `marginTop`), the pair centred on the 54 pt artwork on whole pixels.
+   */
+  func testNowPlayingLinesSitWhereTheCompactHeaderSetsThem() throws {
+    // The default size on a 3x screen, as measured from the compact header: the title 14⅓ pt down, the artist 35⅔.
+    let standard = ListMetrics.nowText(category: .large, status: false, scale: 3)
+    XCTAssertEqual(standard.titleY, 43.0 / 3, accuracy: 0.001)
+    XCTAssertEqual(standard.detailY, 107.0 / 3, accuracy: 0.001)
+    XCTAssertEqual(standard.rowHeight, 54)
+
+    let categories: [UIContentSizeCategory] = [
+      .extraSmall, .large, .extraLarge, .extraExtraExtraLarge, .accessibilityMedium, .accessibilityExtraExtraExtraLarge,
+    ]
+    for scale: CGFloat in [2, 3] {
+      for category in categories {
+        for status in [false, true] {
+          let fontScale = ListMetrics.fontScale(category)
+          let title = UIFont.systemFont(ofSize: 17 * min(fontScale, 1.3), weight: .semibold).lineHeight
+          let detail = UIFont.systemFont(ofSize: 15 * min(fontScale, 1.6), weight: status ? .semibold : .regular).lineHeight
+          let titleBox = ceil(title * scale) / scale
+          let detailBox = ceil(detail * scale) / scale
+          let text = titleBox + 1 + detailBox
+          let row = max(54, text)
+          let top = 7 + ((row - text) / 2 * scale).rounded(.toNearestOrAwayFromZero) / scale
+          let layout = ListMetrics.nowText(category: category, status: status, scale: scale)
+          let at = "\(category.rawValue) @\(scale)x status: \(status)"
+          XCTAssertEqual(layout.titleY, top, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.titleHeight, titleBox, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.detailY - (layout.titleY + layout.titleHeight), 1, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.detailHeight, detailBox, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.rowHeight, row, accuracy: 0.0001, at)
+          for y in [layout.titleY, layout.detailY] {
+            XCTAssertEqual((y * scale).rounded(), y * scale, accuracy: 0.0001, "\(at) off the pixel grid")
+          }
+          let item = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject:
+            status ? ["kind": "nowPlaying", "status": "Removed"] : ["kind": "nowPlaying"]))
+          XCTAssertEqual(ListMetrics.nowHeight(item, category: category, scale: scale), 7 + row + 9, accuracy: 0.0001, at)
+        }
+      }
+    }
+  }
+
+  func testNowPlayingCellLaysItsLinesAndButtonsOutAsTheCompactHeader() throws {
+    guard #available(iOS 17, *) else { throw XCTSkip("Display scale overrides need iOS 17") }
+    let item = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject: [
+      "kind": "nowPlaying", "title": "Track", "detail": "Artist", "label": "Track, Artist", "menu": true, "menuLabel": "Song options",
+      "heart": ["icon": "heart", "label": "Like", "selected": false],
+    ]))
+    let height = ListMetrics.nowHeight(item, category: .large, scale: 3)
+    let cell = NowPlayingCell(frame: CGRect(x: 0, y: 0, width: 390, height: height))
+    cell.traitOverrides.displayScale = 3
+    cell.configure(id: "now", content: item, colors: colors, category: .large)
+    cell.layoutIfNeeded()
+    let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
+    XCTAssertEqual(labels.map(\.text), ["Track", "Artist"])
+    let expected = ListMetrics.nowText(category: .large, status: false, scale: 3)
+    XCTAssertEqual(labels[0].frame.minY, expected.titleY, accuracy: 0.0001)
+    XCTAssertEqual(labels[1].frame.minY, expected.detailY, accuracy: 0.0001)
+    XCTAssertEqual(labels[1].frame.minY - labels[0].frame.maxY, 1, accuracy: 0.0001)
+    // Both lines start beside the artwork, 24 + 54 + 12 pt in, as `compactMetadata`'s margin.
+    XCTAssertEqual(labels.map(\.frame.minX), [90, 90])
+    // The heart and ⋯, 44 pt square and 5 pt apart, centred on the artwork, 24 pt from the edge.
+    let buttons = cell.contentView.subviews.compactMap { $0 as? SymbolButton }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+    XCTAssertEqual(buttons.map(\.frame), [CGRect(x: 273, y: 12, width: 44, height: 44), CGRect(x: 322, y: 12, width: 44, height: 44)])
+    // Each symbol centred on whole pixels with halves rounded right and down, as SwiftUI's 44 pt frame centres the compact header's.
+    for button in buttons {
+      button.traitOverrides.displayScale = 3
+      button.layoutIfNeeded()
+      let image = try XCTUnwrap(button.imageView)
+      let size = try XCTUnwrap(image.image?.size)
+      XCTAssertEqual(image.frame.minX, ((44 - size.width) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.minY, ((44 - size.height) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.size, size)
+    }
+  }
+
   func testReusedQueueRowCancelsRemoveSpring() throws {
     let window = UIWindow(frame: frame)
     window.isHidden = false

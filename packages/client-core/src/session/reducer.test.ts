@@ -879,6 +879,138 @@ describe('reduceSession', () => {
       expect(trackNumbers(session.autoplayQueue)).toEqual([52, 50, 51])
     })
 
+    it('moveInQueue moves entries across manual, queue, and autoplayQueue', () => {
+      // Queue -> manual when manual is empty (0 items) and when manual has 1 item.
+      let session = run(playing(4), { type: 'setAutoplayQueue', tracks: seeds(50, 51) })
+      const firstFromQueue = session.queue[0]!
+      session = run(session, { type: 'moveInQueue', entryId: firstFromQueue.id, toIndex: 0, toList: 'manual' })
+      expect(trackNumbers(session.manual)).toEqual([2])
+      expect(trackNumbers(session.queue)).toEqual([3, 4])
+      expect(session.manual[0]).toBe(firstFromQueue)
+
+      // Manual -> queue when manual has only 1 item (empties manual).
+      session = run(session, { type: 'moveInQueue', entryId: firstFromQueue.id, toIndex: 1, toList: 'queue' })
+      expect(session.manual).toEqual([])
+      expect(trackNumbers(session.queue)).toEqual([3, 2, 4])
+
+      // Queue -> manual at clamped end index, then another into manual with 1 item.
+      session = run(session, { type: 'moveInQueue', entryId: session.queue[2]!.id, toIndex: 99, toList: 'manual' })
+      expect(trackNumbers(session.manual)).toEqual([4])
+      session = run(session, { type: 'moveInQueue', entryId: session.queue[0]!.id, toIndex: 1, toList: 'manual' })
+      expect(trackNumbers(session.manual)).toEqual([4, 3])
+      expect(trackNumbers(session.queue)).toEqual([2])
+
+      // AutoplayQueue -> manual and autoplayQueue -> queue.
+      const auto0 = session.autoplayQueue[0]!
+      const auto1 = session.autoplayQueue[1]!
+      session = run(session, { type: 'moveInQueue', entryId: auto0.id, toIndex: 1, toList: 'manual' })
+      expect(trackNumbers(session.manual)).toEqual([4, 50, 3])
+      expect(trackNumbers(session.autoplayQueue)).toEqual([51])
+      expect(session.manual[1]).toBe(auto0)
+
+      session = run(session, { type: 'moveInQueue', entryId: auto1.id, toIndex: 0, toList: 'queue' })
+      expect(trackNumbers(session.queue)).toEqual([51, 2])
+      expect(session.autoplayQueue).toEqual([])
+      expect(session.queue[0]).toBe(auto1)
+
+      // Manual -> autoplayQueue and queue -> autoplayQueue.
+      const manualEntry = session.manual[0]!
+      session = run(session, { type: 'moveInQueue', entryId: manualEntry.id, toIndex: 0, toList: 'autoplayQueue' })
+      expect(trackNumbers(session.manual)).toEqual([50, 3])
+      expect(trackNumbers(session.autoplayQueue)).toEqual([4])
+
+      const queueEntry = session.queue[1]!
+      session = run(session, { type: 'moveInQueue', entryId: queueEntry.id, toIndex: 99, toList: 'autoplayQueue' })
+      expect(trackNumbers(session.queue)).toEqual([51])
+      expect(trackNumbers(session.autoplayQueue)).toEqual([4, 2])
+
+      // Explicit same toList behaves identically to omitting toList.
+      const same = run(session, { type: 'moveInQueue', entryId: session.manual[1]!.id, toIndex: 0, toList: 'manual' })
+      expect(trackNumbers(same.manual)).toEqual([3, 50])
+      expect(same.queue).toBe(session.queue)
+      expect(same.autoplayQueue).toBe(session.autoplayQueue)
+      expect(run(same, { type: 'moveInQueue', entryId: same.manual[0]!.id, toIndex: 0, toList: 'manual' })).toBe(same)
+
+      // Unknown entry or current/history entry is a no-op.
+      expect(run(session, { type: 'moveInQueue', entryId: 'missing', toIndex: 0, toList: 'manual' })).toBe(session)
+      expect(run(session, { type: 'moveInQueue', entryId: session.current!.id, toIndex: 0, toList: 'manual' })).toBe(session)
+    })
+
+    it('moveInQueue across lists keeps playOrder intact across shuffle off and on', () => {
+      let session = run(playing(6), { type: 'setShuffle', value: true, seed: 9 })
+      session = run(session, { type: 'enqueue', tracks: seeds(20), placement: 'last' })
+      session = run(session, { type: 'setAutoplayQueue', tracks: seeds(50, 51) })
+
+      // Moving out of queue into manual removes the entry from playOrder without disturbing remaining order.
+      const pulled = session.queue[1]!
+      const orderWithoutPulled = session.playOrder.filter(id => id !== pulled.id)
+      session = run(session, { type: 'moveInQueue', entryId: pulled.id, toIndex: 0, toList: 'manual' })
+      expect(session.playOrder).toEqual(orderWithoutPulled)
+      expect(session.playOrder).not.toContain(pulled.id)
+      // Turning shuffle off restores the remaining context in original order and keeps manual untouched.
+      const unshuffledAfterPull = run(session, { type: 'setShuffle', value: false, seed: 0 })
+      expect(trackNumbers(unshuffledAfterPull.manual)).toEqual([Number(pulled.trackId.slice(-12)), 20])
+      expect(trackNumbers(unshuffledAfterPull.queue)).toEqual(
+        [2, 3, 4, 5, 6].filter(n => n !== Number(pulled.trackId.slice(-12))),
+      )
+
+      // Moving out of queue into autoplayQueue also removes the entry from playOrder.
+      const pushed = session.queue[0]!
+      const orderWithoutPushed = session.playOrder.filter(id => id !== pushed.id)
+      session = run(session, { type: 'moveInQueue', entryId: pushed.id, toIndex: 0, toList: 'autoplayQueue' })
+      expect(session.playOrder).toEqual(orderWithoutPushed)
+      expect(session.playOrder).not.toContain(pushed.id)
+
+      // Moving from manual into queue updates playOrder cleanly with no duplicates, so shuffle off keeps its spot.
+      const manualTrack = session.manual[1]!
+      session = run(session, { type: 'moveInQueue', entryId: manualTrack.id, toIndex: 1, toList: 'queue' })
+      expect(new Set(session.playOrder).size).toBe(session.playOrder.length)
+      expect(session.playOrder).toContain(manualTrack.id)
+      expect(session.playOrder).toEqual([session.current!.id, ...session.queue.map(entry => entry.id)])
+
+      // Moving from autoplayQueue into queue also updates playOrder cleanly.
+      const suggested = session.autoplayQueue[1]!
+      session = run(session, { type: 'moveInQueue', entryId: suggested.id, toIndex: 0, toList: 'queue' })
+      expect(new Set(session.playOrder).size).toBe(session.playOrder.length)
+      expect(session.playOrder).toEqual([session.current!.id, ...session.queue.map(entry => entry.id)])
+
+      const expectedOrder = session.queue
+      const unshuffled = run(session, { type: 'setShuffle', value: false, seed: 0 })
+      expect(unshuffled.playOrder).toEqual([])
+      expect(unshuffled.queue).toEqual(expectedOrder)
+      // Re-enabling shuffle then turning it off again keeps all entries in queue intact.
+      const reshuffled = run(unshuffled, { type: 'setShuffle', value: true, seed: 4 })
+      expect(new Set(reshuffled.playOrder).size).toBe(reshuffled.playOrder.length)
+      const unshuffledAgain = run(reshuffled, { type: 'setShuffle', value: false, seed: 0 })
+      expect(unshuffledAgain.queue).toEqual(expectedOrder)
+    })
+
+    it('moveInQueue respects QUEUE_LIMIT across autoplayQueue while allowing manual <-> queue moves at the limit', () => {
+      const many = (count: number) => Array.from({ length: count }, (_, index) => seed(index + 1))
+      let session = run(playing(1), { type: 'playTracks', tracks: many(COMMAND_TRACK_LIMIT), seed: 1 })
+      session = run(session, { type: 'enqueue', tracks: many(QUEUE_LIMIT - COMMAND_TRACK_LIMIT), placement: 'last' })
+      session = run(session, { type: 'enqueue', tracks: seeds(99_000), placement: 'last' })
+      session = run(session, { type: 'setAutoplayQueue', tracks: seeds(99_001) })
+      expect(session.manual.length + session.queue.length).toBe(QUEUE_LIMIT)
+
+      // Moving between manual and queue keeps total unchanged, so it succeeds even at QUEUE_LIMIT.
+      const movedDown = run(session, { type: 'moveInQueue', entryId: session.manual[0]!.id, toIndex: 0, toList: 'queue' })
+      expect(movedDown.manual.length + movedDown.queue.length).toBe(QUEUE_LIMIT)
+      expect(movedDown.queue[0]!.id).toBe(session.manual[0]!.id)
+      const movedUp = run(movedDown, { type: 'moveInQueue', entryId: movedDown.queue[0]!.id, toIndex: 0, toList: 'manual' })
+      expect(movedUp.manual.length + movedUp.queue.length).toBe(QUEUE_LIMIT)
+      expect(movedUp.manual[0]!.id).toBe(session.manual[0]!.id)
+
+      // Moving from autoplayQueue into manual or queue is refused at QUEUE_LIMIT.
+      expect(run(session, { type: 'moveInQueue', entryId: session.autoplayQueue[0]!.id, toIndex: 0, toList: 'manual' })).toBe(session)
+      expect(run(session, { type: 'moveInQueue', entryId: session.autoplayQueue[0]!.id, toIndex: 0, toList: 'queue' })).toBe(session)
+
+      // Moving into a full autoplayQueue is refused too.
+      const fullAutoplay = run(playing(3), { type: 'setAutoplayQueue', tracks: many(QUEUE_LIMIT) })
+      expect(fullAutoplay.autoplayQueue).toHaveLength(QUEUE_LIMIT)
+      expect(run(fullAutoplay, { type: 'moveInQueue', entryId: fullAutoplay.queue[0]!.id, toIndex: 0, toList: 'autoplayQueue' })).toBe(fullAutoplay)
+    })
+
     it('enqueue changes nothing once the queue would grow past QUEUE_LIMIT, counting both lists', () => {
       const many = (count: number) => Array.from({ length: count }, (_, index) => seed(index + 1))
       let session = run(playing(1), { type: 'playTracks', tracks: many(COMMAND_TRACK_LIMIT), seed: 1 })
@@ -1167,7 +1299,12 @@ describe('reduceSession under random commands', () => {
       () => ({ type: 'enqueue', tracks: someSeeds(), placement: pick(['next', 'last'] as const) }),
       () => ({ type: 'playQueueEntry', entryId: anEntry() }),
       () => ({ type: 'removeFromQueue', entryId: anEntry() }),
-      () => ({ type: 'moveInQueue', entryId: anEntry(), toIndex: int(10) }),
+      () => ({
+        type: 'moveInQueue',
+        entryId: anEntry(),
+        toIndex: int(10),
+        ...(random() < 0.6 ? { toList: pick(['manual', 'queue', 'autoplayQueue'] as const) } : {}),
+      }),
       () => ({ type: 'clearQueue' }),
       () => ({ type: 'clearHistory' }),
       () => ({ type: 'transfer', deviceId: device(), ...(random() < 0.5 ? { play: random() < 0.5 } : {}) }),
@@ -1190,13 +1327,14 @@ describe('reduceSession under random commands', () => {
     const { state, queue } = splitSession(session)
     if (!SessionState.safeParse(state).success) problems.push('state does not match SessionState')
     if (!SessionQueue.safeParse(queue).success) problems.push('queue does not match SessionQueue')
-    const ids = [session.current, ...session.queue, ...session.autoplayQueue, ...session.history].filter(Boolean).map(entry => entry!.id)
+    const ids = [session.current, ...session.manual, ...session.queue, ...session.autoplayQueue, ...session.history].filter(Boolean).map(entry => entry!.id)
     if (new Set(ids).size !== ids.length) problems.push('duplicate entry ids')
     const queueIds = session.queue.map(entry => entry.id)
     if (session.shuffle) {
       const order = new Set(session.playOrder)
       if (order.size !== session.playOrder.length) problems.push('playOrder repeats an id')
       if (!queueIds.every(id => order.has(id))) problems.push('playOrder misses a queued entry')
+      if (session.manual.some(entry => order.has(entry.id))) problems.push('playOrder includes a manual entry')
     } else if (session.playOrder.length) {
       problems.push('playOrder set without shuffle')
     }

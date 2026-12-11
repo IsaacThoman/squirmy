@@ -50,14 +50,14 @@ export function SheetScroll({ children }: SheetScrollProps) {
   return <Section>{children}</Section>;
 }
 
-export function SheetRow({ title, subtitle, hint, icon, cover, selected, destructive, busy, onPress }: SheetRowProps) {
+export function SheetRow({ title, subtitle, hint, icon, cover, selected, destructive, busy, onPress, onFrame }: SheetRowProps) {
   const colors = useColors();
   return <Button onPress={onPress} modifiers={[
     plainButton, accessibilityLabel(subtitle ? `${title}, ${subtitle}` : title),
     ...(hint ? [accessibilityHint(hint)] : []),
     ...(selected ? [accessibilityAddTraits(['isSelected'])] : []),
   ]}>
-    <SheetRowLabel title={title} subtitle={subtitle} icon={cover ? undefined : icon} destructive={destructive}
+    <SheetRowLabel title={title} subtitle={subtitle} icon={cover ? undefined : icon} destructive={destructive} onFrame={onFrame}
       cover={cover && <RNHostView matchContents><View style={{ width: cover.size, height: cover.size }}>{cover.node}</View></RNHostView>}
       trailing={busy ? <ProgressView /> : selected ? <Symbol name="checkmark" size={16} color={colors.accent} /> : null} />
   </Button>;

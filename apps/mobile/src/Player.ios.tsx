@@ -2,7 +2,7 @@ import { BlurView } from 'expo-blur';
 import { Image } from 'expo-image';
 import { usePathname, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
-import { BackHandler, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { BackHandler, Platform, Pressable, StatusBar, StyleSheet, Text, useWindowDimensions, View, type HostInstance } from 'react-native';
 import { GestureDetector, useCompetingGestures, usePanGesture } from 'react-native-gesture-handler';
 import Animated, {
   Easing, Extrapolation, interpolate, interpolateColor, useAnimatedProps, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useReducedMotion,
@@ -44,7 +44,7 @@ import QueuePage, { queueShowsNowPlaying } from './player/QueuePage';
 import TransportSlider from './player/TransportSlider';
 import { CollapseButton, DeviceButton, LyricsAlternatesButton, PlayerButton, TrackLinksMenu, TrackMenuButton } from './player/Controls';
 import { holdFeedback, selectionFeedback } from './player/design';
-import { playbackRoutePicker } from './player/destination';
+import { playbackRoutePicker, showRoutePickerFrom } from './player/destination';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
   metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
@@ -922,6 +922,7 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
   const playback = usePlaybackOutput();
   const { output, volume, remote, detached } = playback;
   const routePicker = playbackRoutePicker(playback, NowPlayingModule);
+  const deviceButton = useRef<HostInstance>(null);
   // Apple Music's route button: AirPlay's symbol while this phone plays on its own speaker, the
   // output's own (AirPods, a car, another of the user's devices) and its name once it plays elsewhere.
   const route = useAudioRoute();
@@ -979,10 +980,10 @@ function Transport({ entryId, compact, large, tabletWidth, rhythm, page, onToggl
         </View>
         <View style={styles.output}>
           <DeviceButton highlighted={remote || detached || routed} icon={outputIcon} name={outputName}
-            opensRoutePicker={routePicker !== null}
+            opensRoutePicker={routePicker !== null} anchorRef={deviceButton}
             onPress={() => {
               selectionFeedback();
-              if (routePicker) void routePicker.showRoutePicker(); else onDevices();
+              if (routePicker) showRoutePickerFrom(routePicker, deviceButton.current); else onDevices();
             }}
             onLongPress={() => { holdFeedback(); onDevices(); }} />
         </View>

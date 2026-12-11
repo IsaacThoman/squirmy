@@ -222,6 +222,17 @@ export function useColors(): Palette {
   return (useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency))[usePaletteKey()];
 }
 
+/**
+ * The cover-backdrop palette for the current appearance (`darkArtwork` or `lightArtwork`), for
+ * controls inside translucent Liquid Glass (such as the mini-player pill) that float over cover
+ * backdrops and artwork tiles where a liked heart takes the cover `liked` token.
+ */
+export function useArtworkColors(): Palette {
+  const { contrast: high, reduceTransparency } = useAccessibilityLook();
+  const appearance = useAppearance();
+  return (useContext(PaletteOverride) ?? palettesFor(high, reduceTransparency))[`${appearance}Artwork`];
+}
+
 export function createThemedStyles<T>(create: (colors: Palette) => T) {
   const make = (from: Palettes): Record<PaletteKey, T> => ({
     light: create(from.light), dark: create(from.dark), lightArtwork: create(from.lightArtwork), darkArtwork: create(from.darkArtwork),
