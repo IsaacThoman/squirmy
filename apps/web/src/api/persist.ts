@@ -143,6 +143,7 @@ export async function restoreBeforeRender(client: QueryClient, warm: () => void)
 }
 
 let stopped = false
+const cancellers = new Set<() => void>()
 
 async function deleteRecord(userId: string | undefined): Promise<void> {
   if (typeof indexedDB === 'undefined') return
@@ -152,10 +153,16 @@ async function deleteRecord(userId: string | undefined): Promise<void> {
   }).catch(() => undefined)
 }
 
-/** Deletes the signed-in user's record and stops writing until the page reloads. Call before signing out. */
+/** Deletes the signed-in user's record and pauses writing until the page reloads or the session is cleared. Call before signing out. */
 export function forgetPersistedCache(userId: string | undefined): Promise<void> {
   stopped = true
+  for (const cancel of cancellers) cancel()
   return deleteRecord(userId)
+}
+
+/** Re-enables IndexedDB persistence after an in-page sign-out that did not reload the page. */
+export function resumePersisting(): void {
+  stopped = false
 }
 
 async function save(client: QueryClient): Promise<void> {
@@ -200,19 +207,29 @@ export function startPersisting(client: QueryClient): () => void {
     clearTimeout(timer)
     pending = false
   }
+  cancellers.add(cancel)
   const unsubscribe = client.getQueryCache().subscribe(event => {
-    if (stopped || event.type === 'added') return
+    if (event.type === 'added') return
     if (event.type === 'updated' && event.action.type !== 'success') return
     const key = event.query.queryKey
     if (key.length === 1 && key[0] === queryKeys.me()[0]) {
       const user = client.getQueryData<User | null>(queryKeys.me())
       if (event.query.state.status === 'success' && user === null) {
         cancel()
+        if (stopped) {
+          // Signing out in-page (offline sign-out, account deletion) ends the sign-out pause so the next sign-in persists again.
+          stopped = false
+          lastUserId = undefined
+          return
+        }
         void deleteRecord(lastUserId)
         lastUserId = undefined
         return
       }
+      if (stopped) return
       if (user) lastUserId = user.id
+    } else if (stopped) {
+      return
     }
     if (!isPersisted(key) && key[0] !== queryKeys.me()[0]) return
     pending = true
@@ -223,6 +240,7 @@ export function startPersisting(client: QueryClient): () => void {
   document.addEventListener('visibilitychange', hidden)
   addEventListener('pagehide', hidden)
   return () => {
+    cancellers.delete(cancel)
     unsubscribe()
     cancel()
     document.removeEventListener('visibilitychange', hidden)

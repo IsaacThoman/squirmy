@@ -118,4 +118,196 @@ final class ByteCacheTests: XCTestCase {
     XCTAssertEqual(set.end(of: 12), 30)
     XCTAssertNil(set.end(of: 30))
   }
+
+  func testWriteFailureDoesNotMarkBytesCachedOrComplete() throws {
+    let payload = Data((0..<4096).map { UInt8($0 & 0xff) })
+    let loader = FakeLoader(data: payload)
+    loader.chunk = 1024
+    let finished = expectation(description: "cache finishes with error")
+    var outcomes: [Result<Int64, EngineError>] = []
+    let outcomeLock = NSLock()
+
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/enospc.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("enospc.flac"),
+      nearWindow: 16 * 1024,
+      writer: { fd, buf, count, offset in
+        if offset >= 1024 {
+          errno = ENOSPC
+          return -1
+        }
+        return pwrite(fd, buf, count, offset)
+      },
+      onFinish: { result in
+        outcomeLock.lock()
+        outcomes.append(result)
+        outcomeLock.unlock()
+        finished.fulfill()
+      }
+    )
+
+    wait(for: [finished], timeout: 5)
+    XCTAssertEqual(outcomes.count, 1)
+    if case .success = outcomes.first {
+      XCTFail("expected failure on write error, got success")
+    }
+    XCTAssertFalse(bytes.isComplete)
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertEqual(bytes.received, [0..<1024])
+    XCTAssertEqual(bytes.available(from: 0), 1024)
+
+    var firstChunk = [UInt8](repeating: 0, count: 1024)
+    let readCount = try firstChunk.withUnsafeMutableBytes { try bytes.read(at: 0, count: 1024, into: $0.baseAddress!) }
+    XCTAssertEqual(readCount, 1024)
+    XCTAssertEqual(Data(firstChunk), payload.prefix(1024))
+
+    var missing = [UInt8](repeating: 0, count: 16)
+    XCTAssertThrowsError(try missing.withUnsafeMutableBytes { try bytes.read(at: 1024, count: 16, into: $0.baseAddress!) })
+  }
+
+  func testPartialWriteFailureRecordsOnlyWrittenBytes() throws {
+    let payload = Data((0..<4096).map { UInt8(($0 * 7) & 0xff) })
+    let loader = FakeLoader(data: payload)
+    loader.chunk = 1024
+    loader.ranges = false
+    loader.sendsLength = false
+    let finished = expectation(description: "cache finishes with partial write error")
+    var outcome: Result<Int64, EngineError>?
+
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/partial.aac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("partial.aac"),
+      nearWindow: 16 * 1024,
+      writer: { fd, buf, count, offset in
+        let limit: off_t = 1500
+        if offset >= limit {
+          errno = EIO
+          return -1
+        }
+        let allowed = min(count, Int(limit - offset))
+        return pwrite(fd, buf, allowed, offset)
+      },
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+
+    wait(for: [finished], timeout: 5)
+    guard case .failure = outcome else { return XCTFail("expected failure, got \(String(describing: outcome))") }
+    XCTAssertFalse(bytes.isComplete)
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertEqual(bytes.received, [0..<1500])
+
+    var written = [UInt8](repeating: 0, count: 1500)
+    let n = try written.withUnsafeMutableBytes { try bytes.read(at: 0, count: 1500, into: $0.baseAddress!) }
+    XCTAssertEqual(n, 1500)
+    XCTAssertEqual(Data(written), payload.prefix(1500))
+
+    var tail = [UInt8](repeating: 0, count: 64)
+    XCTAssertThrowsError(try tail.withUnsafeMutableBytes { try bytes.read(at: 1500, count: 64, into: $0.baseAddress!) })
+  }
+
+  func testWriteReturningZeroFailsWithoutCachingBytes() throws {
+    let payload = Data(repeating: 0xAB, count: 2048)
+    let loader = FakeLoader(data: payload)
+    loader.chunk = 1024
+    let finished = expectation(description: "zero-byte write fails")
+    var outcome: Result<Int64, EngineError>?
+
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/zero.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("zero.flac"),
+      nearWindow: 16 * 1024,
+      writer: { _, _, _, _ in 0 },
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+
+    wait(for: [finished], timeout: 5)
+    guard case .failure = outcome else { return XCTFail("expected failure, got \(String(describing: outcome))") }
+    XCTAssertFalse(bytes.isComplete)
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertEqual(bytes.received, [])
+    var buffer = [UInt8](repeating: 0, count: 16)
+    XCTAssertThrowsError(try buffer.withUnsafeMutableBytes { try bytes.read(at: 0, count: 16, into: $0.baseAddress!) })
+  }
+
+  func testWriteRetriesOnEINTRAndCompletes() throws {
+    let payload = Data((0..<8192).map { UInt8(($0 * 13) & 0xff) })
+    let loader = FakeLoader(data: payload)
+    loader.chunk = 1024
+    let finished = expectation(description: "EINTR write retries and completes")
+    var outcome: Result<Int64, EngineError>?
+    var calls = 0
+
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/eintr.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("eintr.flac"),
+      nearWindow: 16 * 1024,
+      writer: { fd, buf, count, offset in
+        calls += 1
+        if calls % 3 == 1 {
+          errno = EINTR
+          return -1
+        }
+        // Also exercise partial writes that must loop to completion.
+        return pwrite(fd, buf, max(1, count / 2), offset)
+      },
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+
+    wait(for: [finished], timeout: 5)
+    guard case .success(let total) = outcome else { return XCTFail("expected success, got \(String(describing: outcome))") }
+    XCTAssertEqual(total, Int64(payload.count))
+    XCTAssertTrue(bytes.isComplete)
+    XCTAssertFalse(bytes.hasFailed)
+    XCTAssertEqual(bytes.received, [0..<Int64(payload.count)])
+    XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("eintr.flac")), payload)
+  }
+
+  func testHoleWriteFailureFailsCacheWithoutCompleting() throws {
+    let payload = Data((0..<128 * 1024).map { UInt8($0 & 0xff) })
+    let loader = FakeLoader(data: payload)
+    loader.chunk = 4096
+    loader.delay = 0.02
+    let finished = expectation(description: "hole write failure finishes cache")
+    var outcome: Result<Int64, EngineError>?
+
+    let bytes = try ByteCache(
+      url: URL(string: "https://music.example/stream/hole-enospc.flac")!,
+      loader: loader,
+      file: directory.appendingPathComponent("hole-enospc.flac"),
+      nearWindow: 16 * 1024,
+      writer: { fd, buf, count, offset in
+        if offset >= 64 * 1024 {
+          errno = ENOSPC
+          return -1
+        }
+        return pwrite(fd, buf, count, offset)
+      },
+      onFinish: { result in
+        outcome = result
+        finished.fulfill()
+      }
+    )
+
+    // Force a Range request past nearWindow at 96 KiB.
+    var tail = [UInt8](repeating: 0, count: 64)
+    XCTAssertThrowsError(try tail.withUnsafeMutableBytes { try bytes.read(at: 96 * 1024, count: 64, into: $0.baseAddress!) })
+    wait(for: [finished], timeout: 5)
+    guard case .failure = outcome else { return XCTFail("expected failure, got \(String(describing: outcome))") }
+    XCTAssertFalse(bytes.isComplete)
+    XCTAssertTrue(bytes.hasFailed)
+    XCTAssertFalse(bytes.received.contains { $0.upperBound > 64 * 1024 })
+  }
 }

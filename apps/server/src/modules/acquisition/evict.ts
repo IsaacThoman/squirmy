@@ -64,8 +64,8 @@ function report(error: unknown) {
 }
 
 const present = sql`${mediaFiles.missingSince} is null`
-/** A probed non-lossless file; unprobed rows default `lossless` to false so they are excluded. */
-const lossyFile = and(eq(mediaFiles.lossless, false), gt(mediaFiles.probeStage, 0))!
+/** A probed lossy file; unprobed rows default `lossless` to false and Dolby Atmos is its own tier. */
+const lossyFile = () => and(eq(mediaFiles.lossless, false), gt(mediaFiles.probeStage, 0), tierMatchesFile('media_files', 'lossy'))!
 const fileLinks = { recordingId: sql`${mediaFiles.recordingId}`, albumId: sql`${mediaFiles.albumId}` }
 
 let usageCache: { bytes: number; at: number } | undefined
@@ -90,10 +90,10 @@ export async function cacheUsage(): Promise<AcquisitionUsage> {
     bytes: sql<string>`coalesce(sum(${mediaFiles.size}), 0)`,
     pinnedFiles: sql<number>`(count(*) filter (where ${pinned}))::int`,
     pinned: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${pinned}), 0)`,
-    lossyFiles: sql<number>`(count(*) filter (where ${lossyFile}))::int`,
-    lossyBytes: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${lossyFile}), 0)`,
-    lossyPinnedFiles: sql<number>`(count(*) filter (where ${lossyFile} and ${pinned}))::int`,
-    lossyPinnedBytes: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${lossyFile} and ${pinned}), 0)`,
+    lossyFiles: sql<number>`(count(*) filter (where ${lossyFile()}))::int`,
+    lossyBytes: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${lossyFile()}), 0)`,
+    lossyPinnedFiles: sql<number>`(count(*) filter (where ${lossyFile()} and ${pinned}))::int`,
+    lossyPinnedBytes: sql<string>`coalesce(sum(${mediaFiles.size}) filter (where ${lossyFile()} and ${pinned}), 0)`,
   }).from(mediaFiles).where(and(eq(mediaFiles.cached, true), present))
   return {
     cachedFiles: row?.files ?? 0,
@@ -205,7 +205,7 @@ export async function clearCache(options: ClearAcquisitionCacheRequest): Promise
     ])
     const batch = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
       eq(mediaFiles.cached, true), present, settled, deletable,
-      lossyOnly ? lossyFile : undefined,
+      lossyOnly ? lossyFile() : undefined,
       options.includePinned ? undefined : sql`not ${pinnedFile(fileLinks, queued, pinPolicy)}`,
       playing.length > 0 ? sql`(${mediaFiles.recordingId} is null or ${mediaFiles.recordingId} <> all(${uuidArray(playing)}))` : undefined,
       skipped.size > 0 ? sql`${mediaFiles.id} <> all(${uuidArray([...skipped])})` : undefined,
@@ -261,7 +261,7 @@ export async function deleteCachedFile(
   const removed = await deleteLibraryFile(fileId, {
     where: and(
       eq(mediaFiles.cached, true),
-      check.lossyOnly ? lossyFile : undefined,
+      check.lossyOnly ? lossyFile() : undefined,
       check.recordingId === undefined ? undefined : and(
         eq(mediaFiles.matchLocked, false),
         check.recordingId === null ? isNull(mediaFiles.recordingId) : eq(mediaFiles.recordingId, check.recordingId),

@@ -275,8 +275,8 @@ describe('the Library\'s All', () => {
         await db.execute(sql`update users set settings = coalesce(settings, '{}'::jsonb) || jsonb_build_object('libraryIncludesServerMusic', ${includeServerMusic}::boolean) where id = ${user.id}`)
         const orders = await libraryItemOrders(user.id)
         expect(orders.order.recent).toContain(custom.id)
-        expect(orders.order.played).not.toContain(custom.id)
-        expect(orders.playedAt).not.toHaveProperty(custom.id)
+        expect(orders.order.played).toContain(custom.id)
+        expect(orders.playedAt).toHaveProperty(custom.id)
         for (const sort of LibraryItemsSort.options) {
           const listed = await walkIds(sort)
           expect([...orders.pins, ...orders.order[sort]], `${sort} (server=${includeServerMusic})`).toEqual(listed)
@@ -284,12 +284,12 @@ describe('the Library\'s All', () => {
       }
       await db.insert(libraryPins).values({ userId: user.id, entityType: 'mix', entityId: custom.id })
       const pinned = await libraryItemOrders(user.id)
-      expect(pinned.pins).not.toContain(custom.id)
+      expect(pinned.pins).toContain(custom.id)
       for (const sort of LibraryItemsSort.options) {
         expect([...pinned.pins, ...pinned.order[sort]], sort).toEqual(await walkIds(sort))
       }
       await pinLibraryItem(user.id, 'playlist', roadTrip)
-      expect(await db.$count(libraryPins, eq(libraryPins.entityId, custom.id))).toBe(0)
+      expect(await db.$count(libraryPins, eq(libraryPins.entityId, custom.id))).toBe(1)
     } finally {
       await db.execute(sql`update users set settings = coalesce(settings, '{}'::jsonb) || '{"libraryIncludesServerMusic": true}'::jsonb where id = ${user.id}`)
       await db.delete(libraryPins).where(eq(libraryPins.userId, user.id))

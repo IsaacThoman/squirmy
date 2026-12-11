@@ -152,20 +152,23 @@ function Surfaces({ native }: { native: Native }) {
   }, [context, native, signedIn]);
 
   // The downloads Live Activity, from the manager's counts.
-  const activity = useRef<DownloadActivity>(null);
+  // Starts `undefined` so cold launch still sends `null` once to dismiss any activity left behind.
+  const activity = useRef<DownloadActivity | undefined>(undefined);
   useEffect(() => {
+    if (!native.hasWidgets || state.status === 'restoring') return;
     const send = (next: DownloadActivity) => {
-      if (JSON.stringify(next?.state ?? null) === JSON.stringify(activity.current?.state ?? null)) return;
+      const previous = activity.current;
+      if (previous !== undefined && JSON.stringify(next?.state ?? null) === JSON.stringify(previous?.state ?? null)) return;
       activity.current = next;
       native.setDownloadActivity(next?.state ?? null).catch(() => undefined);
     };
-    if (!downloads || !native.hasWidgets) return send(null);
-    const update = () => send(nextDownloadActivity(activity.current, downloads.summary().collections.map(row => ({
+    if (!downloads) return send(null);
+    const update = () => send(nextDownloadActivity(activity.current ?? null, downloads.summary().collections.map(row => ({
       id: row.id, title: row.title, download: downloads.collection(row.id),
     }))));
     update();
     return downloads.subscribe(update);
-  }, [downloads, native]);
+  }, [downloads, native, state.status]);
 
   // Links from the widgets and the Live Activity, followed once the app is signed in and its
   // screens are up: a tile's page in the Home tab, Downloads, or Now Playing.

@@ -58,6 +58,7 @@ final class ByteCache: ByteSource {
   /// through the open descriptor.
   let file: URL
   private let descriptor: Int32
+  private let writer: (Int32, UnsafeRawPointer, Int, off_t) -> Int
   private let onFinish: (Result<Int64, EngineError>) -> Void
   private let condition = NSCondition()
   private let log: (String) -> Void
@@ -69,6 +70,7 @@ final class ByteCache: ByteSource {
   private var acceptsRanges = false
   private var frontier: Int64 = 0
   private var complete = false
+  private var finished = false
   private var failure: Error?
   private var cancelled = false
   private var sequential: ByteLoadTask?
@@ -79,12 +81,15 @@ final class ByteCache: ByteSource {
   /// Starts downloading `url` into `file`, which is replaced. `onFinish` is called once, from
   /// the network's queue, when the download has the whole stream (with its length) or has
   /// failed for good; never after `cancel`.
-  init(url: URL, loader: ByteLoader, file: URL, nearWindow: Int64 = 256 * 1024, log: @escaping (String) -> Void = { _ in },
+  init(url: URL, loader: ByteLoader, file: URL, nearWindow: Int64 = 256 * 1024,
+       writer: @escaping (Int32, UnsafeRawPointer, Int, off_t) -> Int = { pwrite($0, $1, $2, $3) },
+       log: @escaping (String) -> Void = { _ in },
        onFinish: @escaping (Result<Int64, EngineError>) -> Void = { _ in }) throws {
     self.url = url
     self.nearWindow = nearWindow
     self.loader = loader
     self.file = file
+    self.writer = writer
     self.log = log
     self.onFinish = onFinish
     try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -181,6 +186,7 @@ final class ByteCache: ByteSource {
   func cancel() {
     condition.lock()
     cancelled = true
+    finished = true
     let tasks = [sequential].compactMap { $0 } + holes.map(\.task)
     sequential = nil
     holes.removeAll()
@@ -216,22 +222,52 @@ final class ByteCache: ByteSource {
     var done = 0
     while done < count {
       let n = pread(descriptor, buffer + done, count - done, off_t(range.lowerBound) + off_t(done))
-      if n <= 0 { throw EngineError(message: "Couldn’t read the stream’s cache file (errno \(errno))") }
-      done += n
+      if n > 0 {
+        done += n
+      } else if n < 0 && errno == EINTR {
+        continue
+      } else {
+        throw EngineError(message: "Couldn’t read the stream’s cache file (errno \(errno))")
+      }
     }
     return done
   }
 
-  private func write(_ data: Data, at offset: Int64) {
-    data.withUnsafeBytes { raw in
+  private func write(_ data: Data, at offset: Int64) -> (written: Int, error: EngineError?) {
+    guard !data.isEmpty else { return (0, nil) }
+    let result: (written: Int, error: EngineError?) = data.withUnsafeBytes { raw in
+      guard let base = raw.baseAddress else { return (0, nil) }
       var done = 0
       while done < raw.count {
-        let n = pwrite(descriptor, raw.baseAddress! + done, raw.count - done, off_t(offset) + off_t(done))
-        if n <= 0 { return }
-        done += n
+        let n = writer(descriptor, base + done, raw.count - done, off_t(offset) + off_t(done))
+        if n > 0 {
+          done += n
+        } else if n < 0 {
+          let err = errno
+          if err == EINTR { continue }
+          return (done, EngineError(message: "Couldn’t write the stream’s cache file (errno \(err))"))
+        } else {
+          return (done, EngineError(message: "Couldn’t write the stream’s cache file (wrote 0 bytes)"))
+        }
       }
+      return (done, nil)
     }
-    have.insert(offset..<offset + Int64(data.count))
+    if result.written > 0 {
+      have.insert(offset..<offset + Int64(result.written))
+    }
+    return result
+  }
+
+  private func failUnlocked(_ error: EngineError) -> (error: EngineError, tasks: [ByteLoadTask], notify: Bool) {
+    if failure == nil { failure = error }
+    let tasks = [sequential].compactMap { $0 } + holes.map(\.task)
+    sequential = nil
+    sequentialSerial += 1
+    holes.removeAll()
+    let notify = !finished && !cancelled
+    finished = true
+    log("cache write failed: \(error.message)")
+    return (error, tasks, notify)
   }
 
   private static func isRetryableStatus(_ status: Int) -> Bool {
@@ -270,18 +306,29 @@ final class ByteCache: ByteSource {
       },
       data: { [weak self] data in
         guard let self else { return }
+        var failed: (error: EngineError, tasks: [ByteLoadTask], notify: Bool)?
         self.condition.lock()
-        defer { self.condition.unlock() }
-        guard serial == self.sequentialSerial, !self.cancelled else { return }
-        self.write(data, at: position)
-        position += Int64(data.count)
-        self.frontier = position
-        self.retries = 0
-        self.condition.broadcast()
+        if serial == self.sequentialSerial, !self.cancelled {
+          let result = self.write(data, at: position)
+          position += Int64(result.written)
+          self.frontier = position
+          if let error = result.error {
+            failed = self.failUnlocked(error)
+          } else {
+            self.retries = 0
+          }
+          self.condition.broadcast()
+        }
+        self.condition.unlock()
+        if let failed {
+          failed.tasks.forEach { $0.cancel() }
+          if failed.notify { self.onFinish(.failure(failed.error)) }
+        }
       },
       complete: { [weak self] error in
         guard let self else { return }
         var outcome: Result<Int64, EngineError>?
+        var extraTasks: [ByteLoadTask] = []
         self.condition.lock()
         if serial == self.sequentialSerial, !self.cancelled {
           self.sequential = nil
@@ -301,12 +348,18 @@ final class ByteCache: ByteSource {
           } else {
             self.complete = true
             if self.total == nil { self.total = position }
+            extraTasks = self.holes.map(\.task)
+            self.holes.removeAll()
             self.log("downloaded \(position) bytes")
             outcome = .success(self.total!)
+          }
+          if outcome != nil {
+            if self.finished { outcome = nil } else { self.finished = true }
           }
           self.condition.broadcast()
         }
         self.condition.unlock()
+        extraTasks.forEach { $0.cancel() }
         // Outside the lock: whoever hears it may read the cache's state.
         if let outcome { self.onFinish(outcome) }
       }))
@@ -364,12 +417,21 @@ final class ByteCache: ByteSource {
       },
       data: { [weak self] data in
         guard let self, !ignoredRange else { return }
+        var failed: (error: EngineError, tasks: [ByteLoadTask], notify: Bool)?
         self.condition.lock()
-        defer { self.condition.unlock() }
-        guard !self.cancelled else { return }
-        self.write(data, at: position)
-        position += Int64(data.count)
-        self.condition.broadcast()
+        if !self.cancelled, !self.complete, self.failure == nil {
+          let result = self.write(data, at: position)
+          position += Int64(result.written)
+          if let error = result.error {
+            failed = self.failUnlocked(error)
+          }
+          self.condition.broadcast()
+        }
+        self.condition.unlock()
+        if let failed {
+          failed.tasks.forEach { $0.cancel() }
+          if failed.notify { self.onFinish(.failure(failed.error)) }
+        }
       },
       complete: { [weak self] error in
         guard let self else { return }

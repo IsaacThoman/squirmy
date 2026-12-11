@@ -1,4 +1,4 @@
-import { LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, LibraryItemPage, type LibraryItem, type LibraryItemsSort } from '@squirmy/contracts'
+import { CustomMixConfig, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, LibraryItemPage, MixDetail, type LibraryItem, type LibraryItemsSort } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -180,5 +180,35 @@ describe('pins of the Library', () => {
     expect((await walk('', 50))[0]).toBe('📌 Night Drive')
     await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/mix/${mixId}`, headers: user.headers })
     expect(await walk('', 50)).not.toContain('📌 Night Drive')
+  })
+
+  it('lists newly created custom mixes in default played order and keeps them pinned across subsequent pins', async () => {
+    await db.delete(libraryPins).where(eq(libraryPins.userId, user.id))
+    const created = body(await app.inject({
+      method: 'POST',
+      url: '/api/v1/mixes',
+      headers: user.headers,
+      payload: {
+        name: 'Custom Rotation',
+        config: CustomMixConfig.parse({ sources: [{ kind: 'library', weight: 100 }] }),
+        schedule: { cadence: 'manual' },
+      },
+    }), MixDetail, 201)
+    names.set(created.id, 'Custom Rotation')
+
+    // Newly created custom mix has a collection_plays row without any likes row and must show up in default sort=played.
+    const defaultPage = await page('?limit=50')
+    expect(defaultPage.items.map(label)).toContain('Custom Rotation')
+    const listedMix = defaultPage.items.find((item) => item.kind === 'mix' && item.mix.id === created.id)
+    expect(listedMix?.playedAt).toBeTruthy()
+
+    // Pinning the custom mix shows it pinned and survives pinning another item.
+    expect((await pin('mix', created.id)).statusCode).toBe(200)
+    expect((await walk('', 50))[0]).toBe('📌 Custom Rotation')
+
+    expect((await pin('playlist', roadTrip)).statusCode).toBe(200)
+    expect((await walk('', 50)).slice(0, 2)).toEqual(['📌 Road Trip', '📌 Custom Rotation'])
+    const storedPins = await db.select().from(libraryPins).where(eq(libraryPins.userId, user.id))
+    expect(storedPins.map((row) => row.entityId)).toContain(created.id)
   })
 })

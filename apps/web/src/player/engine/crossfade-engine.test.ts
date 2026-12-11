@@ -275,4 +275,98 @@ describe('CrossfadeEngine', () => {
     expect(first().preloaded?.entryId).toBe('b')
     expect(second().getStatus().state).toBe('idle')
   })
+
+  it('updates active media timing on gapless track advance so the next crossfade is not cut short', () => {
+    const timing = (overrides: object) => ({ bpm: null, beatOffsetMs: null, audibleStartMs: null, audibleEndMs: null, introEndMs: null, outroStartMs: null, ...overrides })
+    engine.setCrossfade(12)
+    engine.setSmartTransitions(true)
+    // Track a is short (ends at 60 s); track b continues the same album and is much longer (180 s, outro at 172 s, silent at 177 s).
+    first().durationMs = 60_000
+    engine.load({
+      ...request('a', { media: { transcoded: false, durationMs: 60_000, timing: timing({ audibleEndMs: 58_000, outroStartMs: 54_000 }) } }),
+      startMs: 50_000,
+      autoplay: true,
+    })
+    engine.preload(request('b', {
+      continuesAlbum: true,
+      media: { transcoded: false, durationMs: DURATION, timing: timing({ audibleEndMs: DURATION - 3000, outroStartMs: DURATION - 8000 }) },
+    }))
+    expect(first().preloaded?.entryId).toBe('b')
+
+    // Track a advances gaplessly to track b on the active engine; SessionClient then preloads track c (different album).
+    first().durationMs = DURATION
+    first().finish()
+    expect(events.some(event => event.type === 'ended' && event.entryId === 'a')).toBe(true)
+    engine.preload(request('c', { media: { transcoded: false, durationMs: DURATION, timing: timing({ audibleStartMs: 1000, introEndMs: 3000 }) } }))
+    expect(second().loaded).toMatchObject({ entryId: 'c' })
+    expect(second().getStatus().state).toBe('paused')
+
+    // Advancing past track a's old audibleEndMs (58 s) must NOT cut track b short.
+    vi.advanceTimersByTime(65_000)
+    expect(engine.getStatus().entryId).toBe('b')
+    expect(second().getStatus().state).toBe('paused')
+
+    // Track b should crossfade into track c using track b's own 5 s outro ending at 177 s (172 s - 150 ms lead).
+    vi.advanceTimersByTime(106_700)
+    expect(second().getStatus().state).toBe('paused')
+    vi.advanceTimersByTime(200)
+    expect(second().getStatus().state).toBe('playing')
+    expect(engine.getStatus().entryId).toBe('c')
+    const [out] = fadeOf(0).filter(([kind]) => kind === 'curve')
+    expect(out![3]).toBeCloseTo(5, 1)
+  })
+
+  it('mutes standby fade gain to 0 before calling play() so no full-volume burst leaks', () => {
+    engine.setCrossfade(4)
+    playing(DURATION - 10_000)
+    const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+    let gainAtPlay: number | null = null
+    const originalPlay = second().play.bind(second())
+    vi.spyOn(second(), 'play').mockImplementation(() => {
+      gainAtPlay = incomingStage.gain.value
+      originalPlay()
+    })
+
+    vi.advanceTimersByTime(5_900)
+    expect(gainAtPlay).toBe(0)
+    expect(second().getStatus().state).toBe('playing')
+  })
+
+  it('restores standby fade gain to 1 if load() takes over standby directly while starting', () => {
+    engine.setCrossfade(4)
+    playing(DURATION - 10_000)
+    const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+    // Hold the incoming engine's play() before it emits 'playing' (simulating async audio element startup).
+    vi.spyOn(second(), 'play').mockImplementation(() => {})
+    vi.advanceTimersByTime(5_900)
+    expect(incomingStage.gain.value).toBe(0)
+
+    // User skips directly to the standby entry before 'playing' arrives.
+    vi.restoreAllMocks()
+    engine.load({ ...request('b'), startMs: 0, autoplay: true })
+    expect(incomingStage.gain.value).toBe(1)
+    expect(engine.getStatus()).toMatchObject({ entryId: 'b', state: 'playing' })
+  })
+
+  it('restores standby fade gain to 1 when standby fails or is dropped while starting', () => {
+    engine.setCrossfade(4)
+    playing(DURATION - 10_000)
+    const incomingStage = second().stage!.input as ReturnType<FakeContext['createGain']>
+    vi.spyOn(second(), 'play').mockImplementation(() => {})
+    vi.advanceTimersByTime(5_900)
+    expect(incomingStage.gain.value).toBe(0)
+
+    // Failing while starting restores gain to 1 and falls back to gapless on the active engine.
+    second().fail('decode failed')
+    expect(incomingStage.gain.value).toBe(1)
+    expect(first().preloaded?.entryId).toBe('b')
+
+    // Dropping standby while starting (e.g. turning crossfade off) also restores gain to 1.
+    engine.preload(request('c'))
+    vi.spyOn(second(), 'play').mockImplementation(() => {})
+    vi.advanceTimersByTime(100)
+    expect(incomingStage.gain.value).toBe(0)
+    engine.setCrossfade(0)
+    expect(incomingStage.gain.value).toBe(1)
+  })
 })

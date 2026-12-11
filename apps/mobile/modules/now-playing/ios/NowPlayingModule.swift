@@ -41,6 +41,7 @@ public class NowPlayingModule: Module {
   private var artworkUrl: URL?
   private var artwork: MPMediaItemArtwork?
   private var artworkTask: URLSessionDataTask?
+  private var artworkRequestId = 0
   private var lastClockElapsed: Double?
   private var lastClockRate: Double?
   private var lastClockAt: CFAbsoluteTime = 0
@@ -131,10 +132,13 @@ public class NowPlayingModule: Module {
       info[MPMediaItemPropertyArtwork] = item.artworkUrl == self.artworkUrl ? self.artwork : nil
       MPNowPlayingInfoCenter.default().nowPlayingInfo = info
       if let url = item.artworkUrl {
-        if url != self.artworkUrl { self.loadArtwork(url) }
+        if url != self.artworkUrl || (self.artwork == nil && self.artworkTask == nil) {
+          self.loadArtwork(url)
+        }
       } else {
         self.artworkTask?.cancel()
         self.artworkTask = nil
+        self.artworkRequestId += 1
         self.artworkUrl = nil
         self.artwork = nil
       }
@@ -167,6 +171,7 @@ public class NowPlayingModule: Module {
          (info[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int) == count {
         return
       }
+      self.projectElapsed(into: &info)
       info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
       info[MPNowPlayingInfoPropertyPlaybackQueueCount] = count
       center.nowPlayingInfo = info
@@ -355,6 +360,7 @@ public class NowPlayingModule: Module {
     applyFavorite()
     artworkTask?.cancel()
     artworkTask = nil
+    artworkRequestId += 1
     artworkUrl = nil
     artwork = nil
     lastClockRate = nil
@@ -437,21 +443,43 @@ public class NowPlayingModule: Module {
     targets.append((command, target))
   }
 
+  /// Projects the last known elapsed time forward to `now` before writing `nowPlayingInfo` back,
+  /// so iOS does not re-anchor the Lock Screen, Control Center or CarPlay scrubber to a stale value.
+  private func projectElapsed(into info: inout [String: Any], at now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
+    guard let lastElapsed = lastClockElapsed, let lastRate = lastClockRate else { return }
+    var projected = max(0, lastElapsed + lastRate * max(0, now - lastClockAt))
+    if let duration = info[MPMediaItemPropertyPlaybackDuration] as? Double, duration.isFinite, duration > 0 {
+      projected = min(duration, projected)
+    }
+    info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = projected
+    info[MPNowPlayingInfoPropertyPlaybackRate] = lastRate
+    lastClockElapsed = projected
+    lastClockAt = now
+  }
+
   private func loadArtwork(_ url: URL) {
     artworkTask?.cancel()
+    artworkRequestId += 1
+    let requestId = artworkRequestId
     artworkUrl = url
     artwork = nil
     let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-      guard let data, let image = UIImage(data: data) else {
-        return
-      }
+      let image = data.flatMap { UIImage(data: $0) }
       DispatchQueue.main.async {
-        guard let self, self.artworkUrl == url else {
+        guard let self, self.artworkRequestId == requestId, self.artworkUrl == url else {
+          return
+        }
+        self.artworkTask = nil
+        guard let image else {
+          self.artworkUrl = nil
           return
         }
         let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         self.artwork = artwork
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
+          return
+        }
+        self.projectElapsed(into: &info)
         info[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
       }

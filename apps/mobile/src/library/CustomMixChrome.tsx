@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { displayFontScale } from '../fontScale';
-import { IconButton, LoadingIndicator, Text, gutter, useM3Colors } from '../material';
+import { Button, IconButton, LoadingIndicator, Text, gutter, useM3Colors } from '../material';
 
 /**
  * The custom mix editor's Material header on Android, the top app bar of a full-screen dialog:
@@ -23,13 +23,21 @@ export function CustomMixHeader({ title, onClose, action, icon = 'xmark', iconLa
 }
 
 /** The dialog while the mix being edited loads, or why it could not. */
-export function CustomMixPlaceholder({ title, error, onClose }: { title: string; error?: string; onClose: () => void }) {
+export function CustomMixPlaceholder({ title, error, onClose, onRetry }: {
+  title: string; error?: string; onClose: () => void; onRetry?: () => void;
+}) {
   const colors = useM3Colors();
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
     <CustomMixHeader title={title} onClose={onClose} />
     <View style={styles.body}>
       {error
-        ? <Text variant="bodyMedium" color={colors.error} accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>
+        ? <>
+          <Text variant="bodyMedium" color={colors.error} accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>
+          <View style={styles.actions}>
+            {onRetry ? <Button label="Try again" onPress={onRetry} /> : null}
+            <Button variant={onRetry ? 'text' : 'filled'} label="Close" onPress={onClose} />
+          </View>
+        </>
         : <LoadingIndicator />}
     </View>
   </View>;
@@ -39,6 +47,7 @@ const styles = StyleSheet.create({
   page: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingLeft: 4, paddingRight: gutter, zIndex: 1 },
   title: { flex: 1 },
-  body: { flex: 1, alignItems: 'center', paddingTop: 48, paddingHorizontal: gutter * 1.5 },
+  body: { flex: 1, alignItems: 'center', gap: 16, paddingTop: 48, paddingHorizontal: gutter * 1.5 },
   error: { textAlign: 'center' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
 });
