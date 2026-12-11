@@ -94,6 +94,20 @@ final class SymbolButton: UIButton {
   override var isHighlighted: Bool {
     didSet { imageView?.alpha = isHighlighted ? 0.55 : 1 }
   }
+
+  /**
+   * The symbol centred on whole pixels, a half rounded right and down, as SwiftUI's frame places
+   * it. UIButton rounded it the other way: the heart a pixel left of the one Now Playing's compact
+   * header draws, and the ⋯ a pixel higher, so both moved when the header handed the song over.
+   */
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let imageView, let size = imageView.image?.size else { return }
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    imageView.frame = CGRect(x: ListMetrics.roundToPixel((bounds.width - size.width) / 2, scale: scale),
+                             y: ListMetrics.roundToPixel((bounds.height - size.height) / 2, scale: scale),
+                             width: size.width, height: size.height)
+  }
 }
 
 /**
@@ -567,28 +581,27 @@ final class NowPlayingCell: UICollectionViewCell {
     let top = ListMetrics.nowTop
     let rowHeight = bounds.height - top - ListMetrics.nowBottom
     artwork.frame = CGRect(x: inset, y: top, width: size, height: size)
-    // Trailing buttons, 5 pt apart, each 44 pt square, centred on the lines.
+    // Trailing buttons, 5 pt apart, each 44 pt square, centred on the lines on whole pixels, as Yoga centres them.
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
     var trailing = bounds.width - inset
-    let centre = top + rowHeight / 2
+    let buttonY = top + ListMetrics.roundToPixel((rowHeight - 44) / 2, scale: scale)
     for button in [menuButton, heartButton] where !button.isHidden {
       trailing -= 44
-      button.frame = CGRect(x: trailing, y: centre - 22, width: 44, height: 44)
+      button.frame = CGRect(x: trailing, y: buttonY, width: 44, height: 44)
       trailing -= 5
     }
     if !statusButton.isHidden {
       let width = max(44, ceil(statusButton.intrinsicContentSize.width) + 16)
       trailing -= width
-      statusButton.frame = CGRect(x: trailing, y: centre - 22, width: width, height: 44)
+      statusButton.frame = CGRect(x: trailing, y: buttonY, width: width, height: 44)
       trailing -= 5
     }
     let textX = inset + size + 12
     let textWidth = max(0, trailing - textX)
-    let titleHeight = ListMetrics.lineHeight(titleLabel.font)
-    let detailHeight = ListMetrics.lineHeight(detailLabel.font)
-    let total = titleHeight + 2 + detailHeight
-    let textY = (centre - total / 2).rounded()
-    titleLabel.frame = CGRect(x: textX, y: textY, width: textWidth, height: titleHeight)
-    detailLabel.frame = CGRect(x: textX, y: textY + titleHeight + 2, width: textWidth, height: detailHeight)
+    // As Now Playing's compact header sets them, so nothing moves when it hands the song over.
+    let text = ListMetrics.nowText(category: category, status: content?.status != nil, scale: scale)
+    titleLabel.frame = CGRect(x: textX, y: text.titleY, width: textWidth, height: text.titleHeight)
+    detailLabel.frame = CGRect(x: textX, y: text.detailY, width: textWidth, height: text.detailHeight)
     linksButton.frame = CGRect(x: textX, y: top, width: textWidth, height: rowHeight)
   }
 
