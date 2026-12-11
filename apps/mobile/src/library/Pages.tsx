@@ -57,7 +57,7 @@ import { usePlayAll } from './usePlayAll';
 import { SkeletonRows, skeletonRowHeight } from './SkeletonRows';
 import { firstScreenRows } from './firstScreen';
 import { useTransitionSettled } from './useSettled';
-import { AlbumFooter, AlbumTracksBox, ArtistPullStretches, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection } from './PageChrome';
+import { AlbumFooter, AlbumTracksBox, BlockedArtistBanner, CollectionGridPage, DetailPage, DiscHeading, ExpandableText, LookingUp, NextPageFooter, PageEmptyState, PageFallback, PageSection, PlaceholderRows, ReadMoreLink, SimilarSongs, TrackSection } from './PageChrome';
 import { showAlert } from '../dialog';
 import type { WatchTarget } from '../watch/model';
 import { useWatchActions } from '../watch/useWatchActions';
@@ -586,14 +586,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   </DetailPage>;
 }
 
-export function ArtistScreen(props: PageProps) {
-  return <>
-    <ArtistPullStretches />
-    <ArtistPage {...props} />
-  </>;
-}
-
-function ArtistPage({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
+export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
   const artist = useArtist(id);
   const [scrolled, setScrolled] = useState(false);
   const settled = useTransitionSettled(scrolled);
