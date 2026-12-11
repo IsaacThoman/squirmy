@@ -1,6 +1,6 @@
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queuePosition, type QueueListInput } from './queueList';
+import { queueEdits, queueItemEntry, queueItemId, queueListSnapshot, queueMoveIndex, queuePosition, queueRowSwipes, type QueueListInput } from './queueList';
 
 function track(id: string, availability: TrackSummary['availability'] = 'server', artwork = true): TrackSummary {
   return {
@@ -76,22 +76,22 @@ describe('queueListSnapshot', () => {
     expect(items['q:q1']).toEqual({
       kind: 'queue', title: 'Song q1', detail: 'Artist',
       cover: { uri: 'https://server/art/art-q1/300.webp', key: 'art-q1:300.webp', thumbhash: 'hash' },
-      label: 'Song q1, Artist', menu: true, menuLabel: 'More options for Song q1', removable: true,
+      label: 'Song q1, Artist', menu: true, menuLabel: 'More options for Song q1',
       actions: [{ id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
+      leading: ['last'], trailing: ['remove'],
     });
     // The middle row moves both ways; history rows have no place to move to.
     expect(items['q:q2']).toMatchObject({ actions: [{ id: 'queue:up' }, { id: 'queue:down' }, { id: 'queue:remove' }] });
     expect(items['h:h1']).not.toHaveProperty('actions');
   });
 
-  it('gives each row its song\'s heart, filled once liked, and lets queued rows be swiped away but not the history', () => {
+  it('gives each row its song\'s heart, filled once liked', () => {
     const heart = (song: TrackSummary) => ({ icon: song.id === 'q2' ? 'heart.fill' as const : 'heart' as const, label: song.title, selected: song.id === 'q2',
       ...song.id === 'q2' ? { tone: 'liked' as const } : {} });
     const { items } = queueListSnapshot(input({ heart }));
-    expect(items['q:q2']).toMatchObject({ heart: { icon: 'heart.fill', selected: true, tone: 'liked' }, removable: true });
+    expect(items['q:q2']).toMatchObject({ heart: { icon: 'heart.fill', selected: true, tone: 'liked' } });
     expect(items['q:q1']).toMatchObject({ heart: { icon: 'heart', selected: false } });
     expect(items['h:h1']).toMatchObject({ heart: { icon: 'heart' } });
-    expect(items['h:h1']).not.toHaveProperty('removable');
     // A row still loading has no song to like.
     expect(queueListSnapshot(input({ heart, track: () => undefined })).items['q:q1']).not.toHaveProperty('heart');
   });
@@ -99,11 +99,12 @@ describe('queueListSnapshot', () => {
   it('says a row is loading until its song arrives, and still lets a queued one be moved or removed', () => {
     const { items } = queueListSnapshot(input({ track: () => undefined }));
     expect(items['q:q1']).toEqual({
-      kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…', menu: true, menuLabel: 'More options for this song', removable: true,
+      kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…', menu: true, menuLabel: 'More options for this song',
       actions: [{ id: 'queue:down', title: 'Move down' }, { id: 'queue:remove', title: 'Remove from queue' }],
+      trailing: ['remove'],
     });
-    // A history row without its song has nothing to offer.
-    expect(items['h:h1']).toEqual({ kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…' });
+    // A history row without its song can only be taken out of the history; nothing to queue yet.
+    expect(items['h:h1']).toEqual({ kind: 'queue', title: 'Loading…', titleTone: 'pending', label: 'Loading…', trailing: ['removeHistory'] });
     // Offline, it says why it is empty.
     expect(queueListSnapshot(input({ track: () => undefined, offline: true })).items['h:h1'])
       .toMatchObject({ title: 'Song not loaded', detail: 'Needs a connection', label: 'Song not loaded, Needs a connection' });
@@ -253,5 +254,72 @@ describe('queueMoveIndex', () => {
     expect(queueMoveIndex(entries, 'a', null)).toBeNull();
     expect(queueMoveIndex(entries, 'gone', 'a')).toBeNull();
     expect(queueMoveIndex(entries, 'a', 'gone')).toBeNull();
+  });
+});
+
+describe('queue row swipes', () => {
+  it('adds any row\'s song to the end of Next in queue from the leading edge, and removes it from the trailing edge', () => {
+    const { snapshot, items } = queueListSnapshot(input({ queue: {
+      history: [entry('h1'), entry('h2')], playedInCycle: [entry('p1'), entry('p2')],
+      manual: [entry('m1'), entry('m2')], queue: [entry('q1')], autoplayQueue: [entry('a1')],
+    } }));
+    // History, Previous from, Next from and Autoplay: Add to queue, which leaves the row where it is.
+    for (const id of ['h:h1', 'p:p1', 'q:q1', 'a:a1']) expect(items[id]).toMatchObject({ leading: ['last'] });
+    expect(items['h:h1']).toMatchObject({ trailing: ['removeHistory'] });
+    expect(items['p:p1']).toMatchObject({ trailing: ['removeHistory'] });
+    expect(items['q:q1']).toMatchObject({ trailing: ['remove'] });
+    expect(items['a:a1']).toMatchObject({ trailing: ['remove'] });
+    // A row of Next in queue moves to its end instead of being queued twice, unless it is there already.
+    expect(items['m:m1']).toMatchObject({ leading: ['end'], trailing: ['remove'] });
+    expect(items['m:m2']).not.toHaveProperty('leading');
+    // Both edges run their action on a full swipe, drawn as the song lists' swipes are.
+    expect(snapshot.fullSwipe).toEqual(['leading', 'trailing']);
+    expect(snapshot.swipes).toMatchObject({
+      last: { title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward' },
+      end: { title: 'Move to end' },
+      remove: { title: 'Remove from queue', destructive: true },
+      removeHistory: { title: 'Remove from history', destructive: true },
+    });
+  });
+
+  it('queues only a song that plays', () => {
+    const { items } = queueListSnapshot(input({
+      canPlay: candidate => candidate.id !== 'q2',
+      queue: { history: [entry('h1', { state: 'failed' })], manual: [], queue: [entry('q1'), entry('q2')], autoplayQueue: [] },
+    }));
+    expect(items['h:h1']).not.toHaveProperty('leading');
+    expect(items['q:q2']).not.toHaveProperty('leading');
+    expect(items['q:q2']).toMatchObject({ trailing: ['remove'] });
+    expect(queueListSnapshot(input({ track: () => undefined })).items['a:a1']).not.toHaveProperty('leading');
+  });
+
+  it('offers a member of someone else\'s jam only what the host lets them change', () => {
+    const member = (queuePolicy: 'everyone' | 'host') => queueEdits({ role: 'member', queuePolicy }, 'me');
+    const { items } = queueListSnapshot(input({
+      edits: member('everyone'),
+      queue: { history: [entry('h1')], manual: [entry('m1', { addedBy: 'me' }), entry('m2', { addedBy: 'host' })], queue: [entry('q1')], autoplayQueue: [entry('a1')] },
+    }));
+    // Songs can be added; only what they added can be taken out; nothing moves.
+    expect(items['q:q1']).toMatchObject({ leading: ['last'] });
+    expect(items['q:q1']).not.toHaveProperty('trailing');
+    expect(items['h:h1']).not.toHaveProperty('trailing');
+    expect(items['m:m1']).toMatchObject({ trailing: ['remove'], actions: [{ id: 'queue:remove' }] });
+    expect(items['m:m1']).not.toHaveProperty('leading');
+    expect(items['m:m2']).not.toHaveProperty('trailing');
+    expect(items['m:m2']).not.toHaveProperty('actions');
+    // With only the host adding songs, a member changes nothing.
+    const host = queueListSnapshot(input({ edits: member('host') })).items;
+    for (const id of ['h:h1', 'm:m1', 'q:q1', 'a:a1']) {
+      expect(host[id]).not.toHaveProperty('leading');
+      expect(host[id]).not.toHaveProperty('trailing');
+    }
+  });
+
+  it('lets the host of a jam, or anyone outside one, change all of it', () => {
+    for (const edits of [queueEdits(undefined, 'me'), queueEdits({ role: 'host', queuePolicy: 'host' }, 'me')]) {
+      expect(queueRowSwipes({ addedBy: 'guest' }, 'manual', { index: 0, total: 2, list: 'manual' }, { queueable: true, edits }))
+        .toEqual({ leading: ['end'], trailing: ['remove'] });
+      expect(queueRowSwipes({}, 'history', undefined, { queueable: true, edits })).toEqual({ leading: ['last'], trailing: ['removeHistory'] });
+    }
   });
 });

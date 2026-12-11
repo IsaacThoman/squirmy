@@ -30,10 +30,11 @@ import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
-import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
+import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart, type QueueSwipe } from './queueList';
 import type { QueueProps } from './QueuePage';
-import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
+import { queuedEntryActions, queuePlacement, queuePlacementEntries, runQueuedEntry, type QueuePosition } from './session';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
+import { useQueueEdits } from './useQueueEdits';
 import { useStatusLines } from './usePlaybackStatus';
 import { usePlayerShown } from './visibility';
 import type { HeartButton } from '../library/heart';
@@ -71,6 +72,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const queue = useSessionQueue();
   const actions = usePlaybackActions();
   const jam = useJam();
+  const edits = useQueueEdits();
   const { state: auth } = useAccount();
   const userId = auth.status === 'signedIn' ? auth.user.id : null;
   const shown = usePlayerShown();
@@ -117,8 +119,9 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       addedBy: entry => jam ? addedByName({ jam }, entry, userId) : null,
       cover: artwork => artworkSource(artwork, rowCover),
       heart: track => listHeart(likes.get(`track:${track.id}`) ?? track.liked ?? false, track.title, likeFailures.get(`track:${track.id}`)),
+      edits,
     });
-  }, [artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
+  }, [artworkSource, availability, edits, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.
@@ -209,9 +212,27 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       }
       case 'swipe': {
         const entry = queueItemEntry(event.item);
-        if (event.id !== 'remove' || !entry || entry.part === 'history' || entry.part === 'previous') return;
         const row = latest.current.items[event.item];
-        return actions.removeWithUndo(entry.entryId, row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined);
+        // Only what the row offers: the snapshot may have changed since it was swiped.
+        if (!entry || row?.kind !== 'queue' || ![...row.leading ?? [], ...row.trailing ?? []].includes(event.id)) return;
+        const title = row.titleTone !== 'pending' ? row.title : undefined;
+        switch (event.id as QueueSwipe) {
+          case 'remove': return actions.removeWithUndo(entry.entryId, title);
+          case 'removeHistory': return actions.removeWithUndo(entry.entryId, title, 'history');
+          case 'end': {
+            const end = latest.current.queue.manual.length - 1;
+            selectionFeedback();
+            return end >= 0 ? actions.moveInQueue(entry.entryId, end) : undefined;
+          }
+          case 'last': {
+            // The song joins the end of Next in queue; the row it was swiped on stays where it is.
+            const track = rowTrack(event.item);
+            if (!track) return;
+            selectionFeedback();
+            return actions.enqueue([track], 'last');
+          }
+        }
+        return;
       }
       case 'status': return latest.current.status?.action?.run();
     }
@@ -405,20 +426,8 @@ function useQueueHandlers(manualLength: number) {
   manualCount.current = manualLength;
   return useMemo(() => ({
     run,
-    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, { list }: QueuePosition) => {
-      switch (queuedEntryCommand(action.id)) {
-        case 'playEntry': return actions.playQueueEntry(entry.id);
-        case 'promote': return actions.promote(entry, track, joinsQueue(list));
-        case 'moveToEnd':
-          if (!joinsQueue(list)) {
-            const end = manualCount.current - 1;
-            return end >= 0 ? actions.moveInQueue(entry.id, end) : undefined;
-          }
-          // A song of the context or a suggestion joins the end of Next in queue and leaves its own list, as Play next takes it to the front.
-          actions.enqueue([track], 'last');
-          return actions.removeFromQueue(entry.id);
-        default: return run(track, action);
-      }
+    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, position: QueuePosition) => {
+      if (!runQueuedEntry(actions, entry, track, action.id, position, manualCount.current)) run(track, action);
     },
   }), [actions, run]);
 }

@@ -188,8 +188,13 @@ struct ItemContent: Decodable, Equatable {
   var menuLabel: String?
   /** VoiceOver's custom actions; each is chosen as a menu entry of that id. */
   var actions: [AccessibilityActionSpec]?
-  /** A queue row a swipe to the left takes out of the queue (`QueueRowCell.removeAction`). */
-  var removable: Bool?
+  /**
+   * A queue row's swipe actions, by id (`ListSnapshot.swipes`): what a swipe from the leading edge
+   * (to the right) and from the trailing edge (to the left) reveals, nearest the edge first.
+   * `QueueRowCell` offers the first of each edge.
+   */
+  var leading: [String]?
+  var trailing: [String]?
 
   // nowPlaying
   /** In place of `detail`: what playback has to say, in the accent colour. */

@@ -92,6 +92,10 @@ final class PinnedListLayout: UICollectionViewLayout {
     let bounds = collectionView.bounds
     guard bounds.width > 0, needsFullLayout || bounds.width != width else { return }
     needsFullLayout = false
+    if capturesNextUpdate {
+      capturesNextUpdate = false
+      before = Before(sections: sections, frames: framesById())
+    }
     width = bounds.width
     sections = source.layoutSections()
     itemFrames = []
@@ -139,6 +143,98 @@ final class PinnedListLayout: UICollectionViewLayout {
 
   override var collectionViewContentSize: CGSize {
     CGSize(width: width, height: contentHeight)
+  }
+
+  // MARK: Animated changes
+
+  /** The rows and headings as they were laid out before an animated change, by id, and the sections then. */
+  private struct Before {
+    let sections: [LayoutSection]
+    let frames: [String: CGRect]
+  }
+
+  private var before: Before?
+  /**
+   * The next full layout is an animated change (`ListView` sets it before applying one): the
+   * frames from before are kept, so a row that leaves fades where it was and the others move
+   * from where they were, while UIKit asks by index paths that no longer name the same rows.
+   */
+  var capturesNextUpdate = false
+
+  private func framesById() -> [String: CGRect] {
+    var frames: [String: CGRect] = [:]
+    for (index, section) in sections.enumerated() {
+      if let header = section.spec.header, let frame = headerFrames[index] { frames[header] = frame }
+      for (item, id) in section.items.enumerated() where item < itemFrames[index].count { frames[id] = itemFrames[index][item] }
+    }
+    return frames
+  }
+
+  private func id(in sections: [LayoutSection], at indexPath: IndexPath) -> String? {
+    guard indexPath.section < sections.count, indexPath.item < sections[indexPath.section].items.count else { return nil }
+    return sections[indexPath.section].items[indexPath.item]
+  }
+
+  override func initialLayoutAttributesForAppearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+    guard let before, let attributes = itemAttributes(itemIndexPath) else { return super.initialLayoutAttributesForAppearingItem(at: itemIndexPath) }
+    guard let id = id(in: sections, at: itemIndexPath), let was = before.frames[id] else {
+      // A row that arrives (an Undo) fades in where it goes, under the rows making room for it.
+      attributes.alpha = 0
+      attributes.zIndex = -1
+      return attributes
+    }
+    attributes.frame = was
+    return attributes
+  }
+
+  override func finalLayoutAttributesForDisappearingItem(at itemIndexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+    guard let before, let id = id(in: before.sections, at: itemIndexPath), let was = before.frames[id] else {
+      return super.finalLayoutAttributesForDisappearingItem(at: itemIndexPath)
+    }
+    // A row that leaves fades where it was, under the rows closing the gap.
+    let attributes = ListLayoutAttributes(forCellWith: itemIndexPath)
+    attributes.frame = was
+    attributes.alpha = 0
+    attributes.zIndex = -1
+    return attributes
+  }
+
+  override func initialLayoutAttributesForAppearingSupplementaryElement(ofKind elementKind: String, at elementIndexPath: IndexPath)
+    -> UICollectionViewLayoutAttributes? {
+    guard let before, elementKind == Self.headerKind, let attributes = headerAttributes(elementIndexPath.section),
+          let header = sections[elementIndexPath.section].spec.header else {
+      return super.initialLayoutAttributesForAppearingSupplementaryElement(ofKind: elementKind, at: elementIndexPath)
+    }
+    if let was = before.frames[header], let now = headerFrames[elementIndexPath.section] {
+      // A heading laid out where it was moves from there; one pinned stays pinned.
+      if !attributes.pinned { attributes.frame = attributes.frame.offsetBy(dx: 0, dy: was.minY - now.minY) }
+    } else {
+      attributes.alpha = 0
+    }
+    return attributes
+  }
+
+  override func finalLayoutAttributesForDisappearingSupplementaryElement(ofKind elementKind: String, at elementIndexPath: IndexPath)
+    -> UICollectionViewLayoutAttributes? {
+    guard let before, elementKind == Self.headerKind, elementIndexPath.section < before.sections.count,
+          let header = before.sections[elementIndexPath.section].spec.header, let was = before.frames[header] else {
+      return super.finalLayoutAttributesForDisappearingSupplementaryElement(ofKind: elementKind, at: elementIndexPath)
+    }
+    let attributes = ListLayoutAttributes(forSupplementaryViewOfKind: elementKind, with: elementIndexPath)
+    attributes.frame = was
+    attributes.alpha = 0
+    return attributes
+  }
+
+  override func finalizeCollectionViewUpdates() {
+    super.finalizeCollectionViewUpdates()
+    before = nil
+  }
+
+  /** The animated change has been laid out: later changes are laid out from scratch again. */
+  func endAnimatedUpdate() {
+    capturesNextUpdate = false
+    before = nil
   }
 
   /** Where a row or heading is laid out, unpinned. */

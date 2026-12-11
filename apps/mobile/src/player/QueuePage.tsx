@@ -21,8 +21,9 @@ import {
   movableParts, moveQueueRow, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, queueSwipeThreshold,
   type QueuePageItem,
 } from './queueLayout';
-import { queuePartEntries, type QueuePart } from './queueList';
-import { joinsQueue, pendingQueueRow, queueRow, type QueueList } from './session';
+import { queuePartEntries, queueRowSwipes, queueSwipes, type QueueEdits, type QueuePart } from './queueList';
+import { pendingQueueRow, queueRow, type QueueList } from './session';
+import { useQueueEdits } from './useQueueEdits';
 import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
 export type QueueProps = {
@@ -93,9 +94,12 @@ type QueueHandlers = {
   lift: (entryId: string) => void;
   drop: (entryId: string, part: QueuePart, from: number, to: number) => void;
   move: (entryId: string, part: QueuePart, to: number) => void;
-  remove: (entryId: string, title: string) => void;
-  promote: (entryId: string, part: QueuePart) => void;
+  remove: (entryId: string, title: string, part: QueuePart) => void;
+  /** Add to queue: the song joins the end of Next in queue, staying where it is; one of Next in queue moves to its end. */
+  enqueue: (entryId: string, part: QueuePart, track: TrackSummary | undefined) => void;
   swiping: () => void;
+  /** What the listener may change of the queue (`queueEdits`). */
+  edits: QueueEdits;
 };
 
 const MotionContext = createContext<QueueMotion | null>(null);
@@ -107,8 +111,10 @@ const HandlersContext = createContext<QueueHandlers | null>(null);
  * lays it out: Listening history and Previous from above, out of view; the page rests on Next in
  * queue, Next from (or an empty state) and Autoplay's suggestions, fading out at its bottom edge
  * over the transport rather than cut by it. A queued row reorders by a long press
- * anywhere on it or by its handle, swipes end to start to leave the queue (with Undo on the
- * player) and start to end to play next. Scrolled up into the history, a button brings the page
+ * anywhere on it or by its handle. Any row swipes end to start to leave the queue or the
+ * history (with Undo on the player), and start to end to add its song to the end of Next in
+ * queue, staying where it is (a row of Next in queue moves to its end instead), as on iOS.
+ * Scrolled up into the history, a button brings the page
  * back. Every item has a fixed height (`queueItemHeights`), so the list's geometry is exact.
  */
 export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) {
@@ -117,6 +123,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const modes = usePlaybackModes();
   const currentTrackId = useCurrentTrackId();
   const actions = usePlaybackActions();
+  const edits = useQueueEdits();
   const store = useTrackStore();
   const { fontScale } = useWindowDimensions();
   const heights = useMemo(() => queueItemHeights(fontScale), [fontScale]);
@@ -304,19 +311,24 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       }
     },
     move,
-    remove: (entryId, title) => {
-      actions.removeWithUndo(entryId, title || undefined);
+    remove: (entryId, title, part) => {
+      actions.removeWithUndo(entryId, title || undefined, part === 'history' || part === 'previous' ? 'history' : 'queue');
       settleLater();
     },
-    promote: (entryId, part) => {
-      if (part === 'history' || part === 'previous') return;
-      const entry = queuePartEntries(latest.current.queue, part).find(item => item.id === entryId);
-      if (!entry) return;
+    enqueue: (entryId, part, track) => {
+      if (part === 'manual') {
+        const end = latest.current.queue.manual.length - 1;
+        if (end < 0 || !latest.current.queue.manual.some(entry => entry.id === entryId)) return;
+        haptics.confirm();
+        return move(entryId, part, end);
+      }
+      if (!track) return;
       haptics.confirm();
-      actions.promote(entry, store.get(entry.trackId, entry.albumId), joinsQueue(lists[part]));
+      actions.enqueue([track], 'last');
     },
     swiping: settleLater,
-  }), [actions, move, reset, settleLater, store]);
+    edits,
+  }), [actions, edits, move, reset, settleLater]);
 
   const scrollHome = useCallback((animated: boolean) => {
     listRef.current?.scrollToOffset({ offset: homeValue.get(), animated });
@@ -573,36 +585,35 @@ function useRowSong(entry: QueueEntry) {
 }
 
 const QueueRow = memo(function QueueRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
-  return movableParts.includes(item.part) ? <MovableRow item={item} rowHeight={rowHeight} /> : <StaticRow item={item} rowHeight={rowHeight} />;
+  return <MovableRow item={item} rowHeight={rowHeight} />;
 }, (a, b) => a.rowHeight === b.rowHeight && a.item.entry === b.item.entry && a.item.part === b.item.part
   && a.item.index === b.item.index && a.item.total === b.item.total);
 
-/** A row of the history or of Previous from: plays its song, or opens its menu on a long press. */
-function StaticRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
-  const handlers = useContext(HandlersContext)!;
-  const song = useRowSong(item.entry);
-  const { entry, part } = item;
-  return <RowBody song={song} rowHeight={rowHeight}
-    onPress={() => { if (song.track && !song.unavailable) handlers.play(part, entry.id, song.track); }}
-    onLongPress={() => { haptics.longPress(); handlers.menu(entry.trackId, entry.albumId); }}
-    onMenu={() => handlers.menu(entry.trackId, entry.albumId)} />;
-}
-
 /**
- * A row of what plays next. Its gestures (a long-press drag, the handle's drag and the swipe)
- * read and write the page's one set of shared values; its styles follow them on the UI thread.
+ * A row of the queue. A row of what plays next reorders by a long-press drag or its handle; a
+ * row of the history or of Previous from plays its song, or opens its menu on a long press. Any
+ * row swipes (`queueRowSwipes`). Its gestures read and write the page's one set of shared
+ * values; its styles follow them on the UI thread.
  */
 function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
   const colors = useM3Colors();
   const handlers = useContext(HandlersContext)!;
   const m = useContext(MotionContext)!;
   const { drag, swipe, gap, scroll, listRef, width } = m;
-  const { lift, drop, remove, promote, swiping: removing } = handlers;
+  const { lift, drop, remove, enqueue, swiping: removing, edits } = handlers;
   const song = useRowSong(item.entry);
   const [swiping, setSwiping] = useState(false);
   const { entry, part, index, total } = item;
   const id = entry.id;
-  const reorderable = total > 1;
+  const movable = movableParts.includes(part);
+  const reorderable = movable && total > 1 && edits.move;
+  const swipes = queueRowSwipes(entry, part, movable ? { index, total, list: lists[part as keyof typeof lists] } : undefined, {
+    queueable: Boolean(song.track) && !song.unavailable, edits,
+  });
+  const startSwipe = swipes.leading[0] ? queueSwipes[swipes.leading[0]] : null;
+  const endSwipe = swipes.trailing[0] ? queueSwipes[swipes.trailing[0]] : null;
+  const canStart = startSwipe !== null;
+  const canEnd = endSwipe !== null;
   const title = song.track?.title ?? '';
   const lifted = colors.surfaceContainerHigh;
   const reduceMotion = m.reduceMotion;
@@ -666,6 +677,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     onDeactivate: event => end(event.canceled),
   });
   const swipePan = usePanGesture({
+    enabled: canStart || canEnd,
     activeOffsetX: [-16, 16],
     failOffsetY: [-12, 12],
     onActivate: () => {
@@ -677,8 +689,10 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     },
     onUpdate: event => {
       if (swipe.key.value !== id) return;
-      swipe.x.value = event.translationX;
-      const armed = Math.abs(event.translationX) >= queueSwipeThreshold(width.value);
+      // Towards an edge with no action the row only gives a little.
+      const x = event.translationX;
+      swipe.x.value = x > 0 && !canStart ? Math.min(12, x / 4) : x < 0 && !canEnd ? Math.max(-12, x / 4) : x;
+      const armed = Math.abs(swipe.x.value) >= queueSwipeThreshold(width.value);
       if (armed !== swipe.armed.value) {
         swipe.armed.value = armed;
         scheduleOnRN(tick);
@@ -686,7 +700,7 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     },
     onDeactivate: event => {
       if (swipe.key.value !== id) return;
-      const outcome = event.canceled ? 'none' : queueSwipeOutcome(swipe.x.value, event.velocityX, width.value);
+      const outcome = event.canceled ? 'none' : queueSwipeOutcome(swipe.x.value, event.velocityX, width.value, { start: canStart, end: canEnd });
       if (outcome === 'remove') {
         scheduleOnRN(confirmed);
         scheduleOnRN(removing);
@@ -698,12 +712,12 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
           gap.index.value = index;
           gap.shift.value = 0;
           gap.shift.value = withSpring(-rowHeight, { ...motion.spatial.default, overshootClamping: true }, () => {
-            scheduleOnRN(remove, id, title);
+            scheduleOnRN(remove, id, title, part);
           });
         });
         return;
       }
-      if (outcome === 'promote') scheduleOnRN(promote, id, part);
+      if (outcome === 'queue') scheduleOnRN(enqueue, id, part, song.track);
       swipe.x.value = withSpring(0, { ...motion.spatial.default, velocity: event.velocityX }, finished => {
         if (swipe.key.value === id) {
           // Swiped again before it was back.
@@ -764,24 +778,26 @@ function MovableRow({ item, rowHeight }: { item: RowItem; rowHeight: number }) {
     switch (event.nativeEvent.actionName) {
       case 'moveUp': return handlers.move(id, part, index - 1);
       case 'moveDown': return handlers.move(id, part, index + 1);
-      case 'playNext': return handlers.promote(id, part);
-      case 'remove': return handlers.remove(id, title);
+      case 'queue': return handlers.enqueue(id, part, song.track);
+      case 'remove': return handlers.remove(id, title, part);
     }
   };
 
   return <Animated.View style={placeStyle}>
     <Animated.View pointerEvents="none" style={[styles.liftedSurface, { backgroundColor: lifted }, surfaceStyle]} />
-    {swiping ? <SwipeBackdrop id={id} /> : null}
+    {swiping ? <SwipeBackdrop id={id} start={startSwipe?.icon} end={endSwipe?.icon} /> : null}
     <GestureDetector gesture={rowGesture} touchAction="pan-y">
       <Animated.View style={slideStyle}>
         <RowBody song={song} rowHeight={rowHeight}
           onPress={() => { if (song.track && !song.unavailable) handlers.play(part, id, song.track); }}
+          // The history's rows don't move: a long press opens their menu.
+          onLongPress={reorderable ? undefined : () => { haptics.longPress(); handlers.menu(entry.trackId, entry.albumId); }}
           onMenu={() => handlers.menu(entry.trackId, entry.albumId)}
           accessibilityActions={[
-            ...index > 0 ? [{ name: 'moveUp', label: 'Move up' }] : [],
-            ...index + 1 < total ? [{ name: 'moveDown', label: 'Move down' }] : [],
-            { name: 'playNext', label: 'Play next' },
-            { name: 'remove', label: 'Remove from queue' },
+            ...reorderable && index > 0 ? [{ name: 'moveUp', label: 'Move up' }] : [],
+            ...reorderable && index + 1 < total ? [{ name: 'moveDown', label: 'Move down' }] : [],
+            ...startSwipe ? [{ name: 'queue', label: startSwipe.title }] : [],
+            ...endSwipe ? [{ name: 'remove', label: endSwipe.title }] : [],
           ]}
           onAccessibilityAction={onAccessibilityAction}
           handle={reorderable ? <GestureDetector gesture={handlePan}>
@@ -803,20 +819,20 @@ function orderBefore(ids: readonly string[], id: string, index: number): boolean
   return ids.indexOf(id) === index;
 }
 
-/** Behind a swiped row: Play next (tertiary) from its start, Remove (error) from its end, as far as it has moved. */
-function SwipeBackdrop({ id }: { id: string }) {
+/** Behind a swiped row: Add to queue (tertiary) from its start, Remove (error) from its end, as far as it has moved. */
+function SwipeBackdrop({ id, start, end }: { id: string; start: string | undefined; end: string | undefined }) {
   const colors = useM3Colors();
   const { swipe } = useContext(MotionContext)!;
   const startStyle = useAnimatedStyle(() => ({ width: swipe.key.value === id ? Math.max(0, swipe.x.value) : 0 }));
   const endStyle = useAnimatedStyle(() => ({ width: swipe.key.value === id ? Math.max(0, -swipe.x.value) : 0 }));
   const iconStyle = useAnimatedStyle(() => ({ transform: [{ scale: withSpring(swipe.armed.value ? 1.2 : 1, motion.spatial.fast) }] }));
   return <View style={StyleSheet.absoluteFill} pointerEvents="none" importantForAccessibility="no-hide-descendants">
-    <Animated.View style={[styles.backdrop, styles.backdropStart, { backgroundColor: colors.tertiaryContainer }, startStyle]}>
-      <Animated.View style={iconStyle}><Icon name="text.insert" size={24} color={colors.onTertiaryContainer} /></Animated.View>
-    </Animated.View>
-    <Animated.View style={[styles.backdrop, styles.backdropEnd, { backgroundColor: colors.errorContainer }, endStyle]}>
-      <Animated.View style={iconStyle}><Icon name="trash" size={24} color={colors.onErrorContainer} /></Animated.View>
-    </Animated.View>
+    {start ? <Animated.View style={[styles.backdrop, styles.backdropStart, { backgroundColor: colors.tertiaryContainer }, startStyle]}>
+      <Animated.View style={iconStyle}><Icon name={start} size={24} color={colors.onTertiaryContainer} /></Animated.View>
+    </Animated.View> : null}
+    {end ? <Animated.View style={[styles.backdrop, styles.backdropEnd, { backgroundColor: colors.errorContainer }, endStyle]}>
+      <Animated.View style={iconStyle}><Icon name={end} size={24} color={colors.onErrorContainer} /></Animated.View>
+    </Animated.View> : null}
   </View>;
 }
 

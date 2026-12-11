@@ -99,10 +99,12 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
     haptics.confirm();
     run(track, action);
   };
-  // A gray song can still be removed from its playlist; only one that plays can be queued.
-  const start: Swipe | null = playable ? { action: songSwipes.next, tone: 'queue', run: () => queue(quickActions.next) } : null;
+  // As on iOS: Add to queue from the start, Play next (or Remove from playlist) from the end. A gray
+  // song can still be removed from its playlist; only one that plays can be queued, and the song
+  // playing is next already.
+  const start: Swipe | null = playable ? { action: songSwipes.last, tone: 'queue', run: () => queue(quickActions.last) } : null;
   const end: Swipe | null = item.playlist ? { action: songSwipes.remove, tone: 'remove', run: () => handlers.remove(item.playlist!.itemId) }
-    : playable ? { action: songSwipes.last, tone: 'queue', run: () => queue(quickActions.last) } : null;
+    : playable && !current ? { action: songSwipes.next, tone: 'queue', run: () => queue(quickActions.next) } : null;
   const swipes = !noSwipes && !trailing && (start || end) ? { start, end } : null;
   // Titles and credits of a gray song take colours that stay readable (3:1); its cover fades.
   // As on iOS, the song paused keeps still bars but loses the playing colour, so it reads as
@@ -114,7 +116,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
   const label = `${playable ? `${pressVerb(elsewhere ? null : playing)} ` : ''}${track.title} by ${track.artistCredit}${item.addedByName ? `, added by ${item.addedByName}` : ''}${
     track.explicit ? ', Explicit' : ''}${spoken ? `, ${spoken}` : ''}${playable ? '' : `, ${reason}`}`;
   const a11yActions = [
-    ...start ? [{ name: 'next', label: songSwipes.next.title }] : [],
+    ...start ? [{ name: 'start', label: start.action.title }] : [],
     ...end ? [{ name: 'end', label: end.action.title }] : [],
     ...elsewhere && playable ? [{ name: 'continue', label: continueAction.title }] : [],
     { name: 'menu', label: 'More options' },
@@ -141,7 +143,7 @@ export const SongRow = memo(function SongRow({ item, handlers, run, noSwipes, tr
     accessibilityRole="button" accessibilityLabel={label} accessibilityActions={a11yActions}
     onAccessibilityAction={event => {
       const name = event.nativeEvent.actionName;
-      if (name === 'next') start?.run();
+      if (name === 'start') start?.run();
       else if (name === 'end') end?.run();
       else if (name === 'continue') handlers.continueFrom(index);
       else if (name === 'menu') onMenu();

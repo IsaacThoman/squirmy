@@ -1,7 +1,7 @@
 import type { DeviceInfo, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  codecsFor, currentRowRestart, deviceRows, playbackRequestFor, isPlayable, matchesCurrentEntry, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
+  codecsFor, currentRowRestart, deviceRows, playbackRequestFor, isPlayable, matchesCurrentEntry, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, runQueuedEntry, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
   seedOf, whereItPlays,
 } from './session';
 
@@ -273,6 +273,27 @@ describe('queued rows', () => {
 
   it('moves the entry for Play now, Play next and Add to queue, rather than queueing the song again', () => {
     expect(['play', 'next', 'last', 'like', 'radio'].map(queuedEntryCommand)).toEqual(['playEntry', 'promote', 'moveToEnd', null, null]);
+  });
+
+  it('adds a suggestion or a song of the context to the end of Next in queue and leaves it where it was', () => {
+    const calls: string[] = [];
+    const actions = {
+      playQueueEntry: (id: string) => calls.push(`play ${id}`),
+      promote: (entry: { id: string }, _track: unknown, joins: boolean) => calls.push(`promote ${entry.id} ${joins}`),
+      moveInQueue: (id: string, to: number) => calls.push(`move ${id} ${to}`),
+      enqueue: (tracks: readonly TrackSummary[], placement: string) => calls.push(`enqueue ${tracks.map(song => song.id).join()} ${placement}`),
+    };
+    const entry = { id: 'e1', trackId: 's1', albumId: null, durationMs: 1, state: 'ready' } as const;
+    for (const list of ['autoplay', 'context'] as const) expect(runQueuedEntry(actions, entry, track('s1'), 'last', { list }, 3)).toBe(true);
+    expect(calls).toEqual(['enqueue s1 last', 'enqueue s1 last']);
+    calls.length = 0;
+    // In Next in queue it moves to the end; Play next still moves a suggestion into Next in queue.
+    runQueuedEntry(actions, entry, track('s1'), 'last', { list: 'manual' }, 3);
+    runQueuedEntry(actions, entry, track('s1'), 'next', { list: 'autoplay' }, 3);
+    runQueuedEntry(actions, entry, track('s1'), 'play', { list: 'autoplay' }, 3);
+    expect(calls).toEqual(['move e1 2', 'promote e1 true', 'play e1']);
+    // Anything else runs as it does anywhere.
+    expect(runQueuedEntry(actions, entry, track('s1'), 'like', { list: 'autoplay' }, 3)).toBe(false);
   });
 
   it('offers Move to end for an entry of Next in queue, and no move that would leave it in place', () => {

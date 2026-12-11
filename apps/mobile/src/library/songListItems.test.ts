@@ -16,13 +16,13 @@ const idle: SongRowState = { liked: false, playable: true, current: null, loadin
 const cover = { uri: 'https://server/art.jpg', key: 'art:1' };
 
 describe('songListItem', () => {
-  it('draws an album’s row: its number, no credit by the album’s artist, the spoken length, swipes both ways', () => {
+  it('draws an album’s row: its number, no credit by the album’s artist, the spoken length, Add to queue leading and Play next trailing', () => {
     const [row] = songRows({ tracks: [track('a')], numbered: true, album: { id: 'album', artistCredit: 'Artist' } });
     const { song } = songListItem(row!, idle);
     expect(song).toEqual({
       title: 'Song a', number: '3', label: 'Play Song a by Artist, 3 minutes 7 seconds', editLabel: 'Song a by Artist',
       heart: { icon: 'heart', label: 'Save Song a to library', selected: false }, menuLabel: 'More options for Song a',
-      leading: ['next'], trailing: ['next', 'last'],
+      leading: ['last'], trailing: ['next'],
     });
   });
 
@@ -42,7 +42,8 @@ describe('songListItem', () => {
     expect(song.detail).toBe('Artist · Added by Sam');
     expect(song.explicit).toBe(true);
     expect(song.mark).toEqual({ symbol: 'arrow.down.circle.fill', tone: 'accent' });
-    expect(song.trailing).toEqual(['remove', 'next', 'last']);
+    expect(song.leading).toEqual(['last']);
+    expect(song.trailing).toEqual(['remove', 'next']);
     expect(song.heart).toEqual({ icon: 'heart.fill', label: 'Remove Song a from library', selected: true, tone: 'liked' });
     expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit');
   });
@@ -52,8 +53,9 @@ describe('songListItem', () => {
     const playing = songListItem(row!, { ...idle, current: 'playing' }).song;
     expect(playing.state).toBe('playing');
     expect(playing).not.toHaveProperty('separator');
-    expect(playing.leading).toBeUndefined();
-    expect(playing.trailing).toEqual(['last']);
+    // It can still be queued again, from the leading edge; it is next already, so no Play next.
+    expect(playing.leading).toEqual(['last']);
+    expect(playing.trailing).toEqual([]);
     expect(playing.label.startsWith('Restart Song a')).toBe(true);
     expect(songListItem(row!, { ...idle, current: 'paused' }).song.label.startsWith('Restart Song a')).toBe(true);
     const loading = songListItem(row!, { ...idle, current: 'playing', loading: 'slow' }).song;
