@@ -552,15 +552,26 @@ describe('userdata', () => {
       expect(legacyAuto.dolbyAtmos).toBe('auto')
       expect(legacyAuto.audioFormats[0]).toEqual({ tier: 'dolby_atmos', acquireOnDemand: true })
 
-      // A legacy database row with dolbyAtmos: 'auto' and no audioFormats synthesizes Atmos first without on-demand fetch.
+      // A legacy database row with dolbyAtmos: 'auto' and no audioFormats synthesizes Atmos first.
       await db.update(users).set({ settings: { dolbyAtmos: 'auto' } }).where(eq(users.id, person.id))
       const fromLegacyRow = body(await call(person, { url: '/me/settings' }), UserSettings)
       expect(fromLegacyRow.dolbyAtmos).toBe('auto')
       expect(fromLegacyRow.audioFormats).toEqual([
-        { tier: 'dolby_atmos', acquireOnDemand: false },
-        { tier: 'hi_res_lossless', acquireOnDemand: true },
-        { tier: 'lossless', acquireOnDemand: true },
+        { tier: 'dolby_atmos', acquireOnDemand: true },
         { tier: 'lossy', acquireOnDemand: true },
+        { tier: 'lossless', acquireOnDemand: false },
+        { tier: 'hi_res_lossless', acquireOnDemand: false },
+      ])
+
+      // A legacy database row with dolbyAtmos: 'off' and no audioFormats synthesizes Atmos last.
+      await db.update(users).set({ settings: { dolbyAtmos: 'off' } }).where(eq(users.id, person.id))
+      const fromLegacyOffRow = body(await call(person, { url: '/me/settings' }), UserSettings)
+      expect(fromLegacyOffRow.dolbyAtmos).toBe('off')
+      expect(fromLegacyOffRow.audioFormats).toEqual([
+        { tier: 'lossy', acquireOnDemand: true },
+        { tier: 'lossless', acquireOnDemand: false },
+        { tier: 'hi_res_lossless', acquireOnDemand: false },
+        { tier: 'dolby_atmos', acquireOnDemand: true },
       ])
 
       // Invalid audioFormats payloads are rejected with 400.

@@ -116,7 +116,7 @@ describe('profile decisions', () => {
 describe('file selection', () => {
   useTestDatabase()
 
-  it('prefers the album, then lossless, then bitrate, and skips missing files', async () => {
+  it('prefers the album, then the format priority order, then bitrate, and skips missing files', async () => {
     const root = await createLibraryRoot()
     const first = await createAlbum({ owned: true, rootId: root.id, tracks: [{ title: 'Song' }] })
     const second = await createAlbum({ tracks: [{ title: 'Song' }] })
@@ -130,10 +130,28 @@ describe('file selection', () => {
     const lossy128 = await addFile('b/128.mp3', { bitrate: 128_000, albumId: first.albumId })
     const flacId = first.tracks[0]!.fileId!
 
-    expect((await selectFile(recordingId, { quality: 'original' }))!.file.id).toBe(flacId)
+    // Default format order puts lossy first, preferring higher bitrate when no album is specified.
+    expect((await selectFile(recordingId, { quality: 'original' }))!.file.id).toBe(lossyOnSecond)
     expect((await selectFile(recordingId, { quality: 'original', albumId: second.albumId }))!.file.id).toBe(lossyOnSecond)
+    expect((await selectFile(recordingId, { quality: 'original', albumId: first.albumId }))!.file.id).toBe(lossy128)
+    // A user who ranks lossless first gets the FLAC ahead of either MP3.
+    const [losslessUser] = await db.insert(users).values({
+      id: newId(),
+      username: 'lossless-first-user',
+      usernameKey: 'lossless-first-user',
+      passwordHash: 'x',
+      settings: {
+        audioFormats: [
+          { tier: 'hi_res_lossless', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: true },
+          { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'dolby_atmos', acquireOnDemand: false },
+        ],
+      },
+    }).returning()
+    expect((await selectFile(recordingId, { quality: 'original', userId: losslessUser!.id }))!.file.id).toBe(flacId)
     await db.update(mediaFiles).set({ missingSince: new Date() }).where(eq(mediaFiles.id, flacId))
-    const fallback = await selectFile(recordingId, { quality: 'high', albumId: first.albumId })
+    const fallback = await selectFile(recordingId, { quality: 'high', albumId: first.albumId, userId: losslessUser!.id })
     expect(fallback!.file.id).toBe(lossy128)
     expect(fallback!.profile).toBe('original')
     expect(await selectFile(newId(), { quality: 'original' })).toBeNull()
@@ -158,7 +176,7 @@ describe('file selection', () => {
     expect(descriptor.albumId).toBe(compilation.albumId)
   })
 
-  it('prefers stereo over multichannel and Dolby Atmos by default, and keeps the requested album ahead of automatic Atmos', async () => {
+  it('ranks Dolby Atmos ahead of lossless on E-AC-3 devices by default, skips it when unsupported or off, and keeps the requested album first', async () => {
     const root = await createLibraryRoot()
     const stereo = await createAlbum({ owned: true, rootId: root.id, tracks: [{ title: 'Nightfall' }] })
     const other = await createAlbum({ tracks: [{ title: 'Nightfall' }] })
@@ -173,9 +191,15 @@ describe('file selection', () => {
       },
     ])
     const options = { quality: 'original', codecs: 'eac3,flac' } as const
-    // By default (no user or dolbyAtmos: 'off'), stereo beats both Dolby Atmos and higher-res 5.1 FLAC.
-    expect(await selectFile(recordingId, options)).toMatchObject({ file: { id: fileId }, profile: 'original' })
+    // By default (dolby_atmos ahead of lossless), Atmos wins on E-AC-3 devices unless the requested album holds stereo.
+    expect(await selectFile(recordingId, options)).toMatchObject({ file: { id: atmosId }, profile: 'original' })
     expect(await selectFile(recordingId, { ...options, albumId: stereo.albumId })).toMatchObject({ file: { id: fileId } })
+    // On a stereo-only device (no eac3), stereo FLAC beats both Dolby Atmos and higher-res 5.1 FLAC.
+    expect(await selectFile(recordingId, { quality: 'original', codecs: 'flac' })).toMatchObject({ file: { id: fileId }, profile: 'original' })
+
+    // When a user turns Dolby Atmos off, stereo beats both Dolby Atmos and higher-res 5.1 FLAC.
+    const [offUser] = await db.insert(users).values({ id: newId(), username: 'atmos-off-user', usernameKey: 'atmos-off-user', passwordHash: 'x', settings: { dolbyAtmos: 'off' } }).returning()
+    expect(await selectFile(recordingId, { ...options, userId: offUser!.id })).toMatchObject({ file: { id: fileId }, profile: 'original' })
 
     // When a user explicitly enables automatic Dolby Atmos, Atmos wins unless the requested album holds stereo.
     const [user] = await db.insert(users).values({ id: newId(), username: 'atmos-user', usernameKey: 'atmos-user', passwordHash: 'x', settings: { dolbyAtmos: 'auto' } }).returning()
