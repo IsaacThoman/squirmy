@@ -94,14 +94,25 @@ export async function shareTracks(share: ShareRow): Promise<(TrackRef & { disc: 
     const items = await playlistTrackRefs(share.playlistId!)
     return items.map((item) => ({ id: item.recordingId, albumId: item.albumId, disc: null, position: null }))
   }
-  return [{ id: share.recordingId!, albumId: share.albumId, disc: null, position: null }]
+  const [recordingId, albumId] = await Promise.all([
+    resolveOne('recordings', share.recordingId!),
+    share.albumId ? resolveOne('albums', share.albumId) : null,
+  ])
+  return [{ id: recordingId ?? share.recordingId!, albumId: albumId ?? share.albumId, disc: null, position: null }]
 }
 
 /** The ref of a track (by its current id) when the shared item holds it now. */
 export async function shareTrack(share: ShareRow, trackId: string): Promise<TrackRef | null> {
-  const refs = await shareTracks(share)
+  const [refs, resolvedTrackId] = await Promise.all([
+    shareTracks(share),
+    resolveOne('recordings', trackId),
+  ])
+  const targetId = resolvedTrackId ?? trackId
   const current = await resolveMerged('recordings', refs.map((ref) => ref.id))
-  return refs.find((ref) => (current.get(ref.id) ?? ref.id) === trackId) ?? null
+  const found = refs.find((ref) => (current.get(ref.id) ?? ref.id) === targetId)
+  if (!found) return null
+  const albumId = found.albumId ? (await resolveOne('albums', found.albumId)) ?? found.albumId : null
+  return { id: targetId, albumId }
 }
 
 const tooMany = () => conflict(`You can have at most ${SHARE_LIMIT} share links. Revoke some first.`, 'too_many_shares')
@@ -184,21 +195,27 @@ export async function listShares(viewerId: string, query: PageQuery, options: { 
 /** The rows as `ShareLink`s, in order, with the title, artist and cover of what each points at. */
 async function describe(viewerId: string, rows: ShareRow[], withCreator: boolean): Promise<ShareLink[]> {
   const of = (kind: ShareKind) => rows.filter((row) => row.kind === kind)
-  const [albumList, playlistList, trackList, creators] = await Promise.all([
-    albumSummaries(of('album').map((row) => row.albumId!)),
+  const albumRows = of('album')
+  const trackRows = of('track')
+  const [albumRedirects, recordingRedirects, albumList, playlistList, trackList, creators] = await Promise.all([
+    resolveMerged('albums', albumRows.map((row) => row.albumId!)),
+    resolveMerged('recordings', trackRows.map((row) => row.recordingId!)),
+    albumSummaries(albumRows.map((row) => row.albumId!)),
     playlistSummaries(of('playlist').map((row) => row.playlistId!)),
-    alignedTrackSummaries(viewerId, of('track').map((row) => ({ id: row.recordingId!, albumId: row.albumId }))),
+    alignedTrackSummaries(viewerId, trackRows.map((row) => ({ id: row.recordingId!, albumId: row.albumId }))),
     withCreator && rows.length
       ? db.select({ id: users.id, username: users.username }).from(users).where(sql`${users.id} = any(${uuidArray([...new Set(rows.map((row) => row.userId))])})`)
       : [],
   ])
   const albumsById = new Map(albumList.map((album) => [album.id, album]))
   const playlistsById = new Map(playlistList.map((playlist) => [playlist.id, playlist]))
-  const tracksByShare = new Map(of('track').map((row, index) => [row.id, trackList[index] ?? null]))
+  const tracksByShare = new Map(trackRows.map((row, index) => [row.id, trackList[index] ?? null]))
   const usersById = new Map(creators.map((user) => [user.id, user]))
   return rows.map((row) => {
+    const resolvedAlbumId = row.albumId ? (albumRedirects.get(row.albumId) ?? row.albumId) : null
+    const resolvedRecordingId = row.recordingId ? (recordingRedirects.get(row.recordingId) ?? row.recordingId) : null
     const shown = row.kind === 'album'
-      ? albumsById.get(row.albumId!) ?? null
+      ? albumsById.get(resolvedAlbumId!) ?? null
       : row.kind === 'playlist' ? playlistsById.get(row.playlistId!) ?? null : tracksByShare.get(row.id) ?? null
     const title = !shown ? 'Unavailable' : 'name' in shown ? shown.name : shown.title
     const subtitle = shown && 'artistCredit' in shown ? shown.artistCredit : null
@@ -209,7 +226,7 @@ async function describe(viewerId: string, rows: ShareRow[], withCreator: boolean
     return {
       id: row.id,
       kind: row.kind,
-      targetId: (row.kind === 'album' ? row.albumId : row.kind === 'playlist' ? row.playlistId : row.recordingId)!,
+      targetId: (row.kind === 'album' ? resolvedAlbumId : row.kind === 'playlist' ? row.playlistId : resolvedRecordingId)!,
       title,
       subtitle,
       artwork,

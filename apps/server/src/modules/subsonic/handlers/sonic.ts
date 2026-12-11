@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
+import { recordingNotBlocked } from '../../catalog/blocked.js'
 import { explicitAllowed, recordingExplicit } from '../../catalog/explicit.js'
 import { uuidArray } from '../../catalog/sql.js'
 import { centroid, distance, neighbourhood, sonicIndex, sonicNeighbours, vectorOf, type SonicIndex } from '../../sonic/index.js'
@@ -16,6 +17,7 @@ async function excludedFromLibrary(userId: string, candidates: readonly string[]
     select r.id from recordings r
     where r.id = any(${uuidArray(candidates)}) and r.merged_into_id is null
       and ${libraryRecording('r.id', userId)}
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
       ${allowed ? sql`` : sql`and not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}`}`)
   const visible = new Set(rows.map((row) => row.id))
   return candidates.filter((id) => !visible.has(id))

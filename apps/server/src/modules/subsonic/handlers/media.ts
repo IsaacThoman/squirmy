@@ -8,13 +8,15 @@ import { AppError } from '../../../lib/errors.js'
 import { matchKey } from '../../../lib/text.js'
 import { readOriginal } from '../../artwork/recover.js'
 import { rendition } from '../../artwork/renditions.js'
-import { assertFileAllowed, explicitAllowed } from '../../catalog/explicit.js'
+import { albumByBlockedArtist, recordingBlockedFor, recordingNotBlocked } from '../../catalog/blocked.js'
+import { trackExplicit } from '../../catalog/credits.js'
+import { assertFileAllowed, explicitAllowed, recordingExplicit } from '../../catalog/explicit.js'
 import { storedTrackLyrics } from '../../catalog/pages.js'
 import { openStream, selectFile } from '../../streaming/index.js'
 import { streamSignal } from '../../streaming/files.js'
 import { profiles } from '../../streaming/profiles.js'
 import { expectId } from '../ids.js'
-import { notFound, sent, type Context, type Handler, type Payload } from '../protocol.js'
+import { notAuthorized, notFound, sent, type Context, type Handler, type Payload } from '../protocol.js'
 import { xmlText } from '../serialize.js'
 import { hasPresentFile, servableArt } from '../sql.js'
 import { exactLength, liveEncode, liveMime, planStream } from '../transcode.js'
@@ -87,28 +89,50 @@ async function download(context: Context): Promise<typeof sent> {
  */
 async function artworkAsset(value: string, user: SubsonicUser): Promise<string | null> {
   const parsed = expectId(value, 'cover', 'album', 'artist', 'track', 'playlist')
+  const allowsExplicit = await explicitAllowed(user.id)
   let query
   switch (parsed.kind) {
     case 'cover':
       return parsed.id
-    case 'album':
-      query = sql`select ${servableArt('artwork_asset_id')} as id from albums where id = ${await resolve('album', parsed.id)}`
-      break
-    case 'artist':
-      query = sql`select ${servableArt('image_asset_id')} as id from artists where id = ${await resolve('artist', parsed.id)}`
-      break
-    case 'track':
+    case 'album': {
+      const id = await resolve('album', parsed.id)
       query = sql`
-        select picture.id from media_files f left join albums a on a.id = f.album_id
+        select ${servableArt('a.artwork_asset_id')} as id from albums a
+        where a.id = ${id}
+          and not ${albumByBlockedArtist(sql`a.id`, sql`a.primary_artist_id`, user.id)}`
+      break
+    }
+    case 'artist': {
+      const id = await resolve('artist', parsed.id)
+      query = sql`
+        select ${servableArt('ar.image_asset_id')} as id from artists ar
+        where ar.id = ${id}
+          and not exists (select 1 from blocked_artists ba where ba.user_id = ${user.id} and ba.artist_id = ar.id)`
+      break
+    }
+    case 'track': {
+      const id = await resolve('track', parsed.id)
+      if (await recordingBlockedFor(user.id, id)) return null
+      query = sql`
+        select picture.id from media_files f
+        join recordings r on r.id = f.recording_id
+        left join albums a on a.id = f.album_id
         cross join lateral (select coalesce(${servableArt('a.artwork_asset_id')}, ${servableArt('f.embedded_art_asset_id')}) as id) picture
-        where f.recording_id = ${await resolve('track', parsed.id)} and f.missing_since is null
+        where f.recording_id = ${id} and f.missing_since is null
+          ${allowsExplicit ? sql`` : sql`and coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`a.id`)}, false) is not true`}
         order by picture.id is null, f.lossless desc, f.added_at desc limit 1`
       break
+    }
     case 'playlist':
       query = sql`
         select coalesce(${servableArt('p.artwork_asset_id')}, (
-          select ${servableArt('a.artwork_asset_id')} from playlist_items i join albums a on a.id = i.album_id
-          where i.playlist_id = p.id and ${servableArt('a.artwork_asset_id')} is not null order by i.position, i.id limit 1
+          select ${servableArt('a.artwork_asset_id')} from playlist_items i
+          join recordings r on r.id = i.recording_id
+          join albums a on a.id = i.album_id
+          where i.playlist_id = p.id and ${servableArt('a.artwork_asset_id')} is not null
+            and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+            ${allowsExplicit ? sql`` : sql`and not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}`}
+          order by i.position, i.id limit 1
         )) as id
         from playlists p where p.id = ${parsed.id} and ${playlistVisibleTo(user.id)}`
       break
@@ -122,7 +146,9 @@ async function artworkAsset(value: string, user: SubsonicUser): Promise<string |
 async function catalogTrack(user: SubsonicUser, id: string) {
   if (!await onDemandPolicy(user)) return null
   const [track] = await trackSummaries(user.id, [{ id }])
-  if (!track || track.availability === 'none' || (track.explicit && !await explicitAllowed(user.id))) return null
+  if (!track || track.availability === 'none') return null
+  if (await recordingBlockedFor(user.id, track.id)) return null
+  if (track.explicit && !await explicitAllowed(user.id)) return null
   return track
 }
 
@@ -202,6 +228,7 @@ function enhancedLyrics(synced: string, display: Payload): Payload[] {
 
 async function getLyricsBySongId({ params, user }: Context): Promise<Payload> {
   const recordingId = await resolve('track', expectId(params.required('id'), 'track').id)
+  if (await recordingBlockedFor(user.id, recordingId)) throw notAuthorized()
   const enhanced = params.bool('enhanced') === true
   const selection = await selectFile(recordingId, { quality: 'original', userId: user.id })
   if (selection) await assertFileAllowed(user.id, selection.file)
@@ -230,15 +257,18 @@ async function getLyricsBySongId({ params, user }: Context): Promise<Payload> {
 }
 
 /** Classic getLyrics: plain lyrics of an owned song found by artist and title. */
-async function getLyrics({ params }: Context): Promise<Payload> {
+async function getLyrics({ params, user }: Context): Promise<Payload> {
   const artist = params.string('artist')
   const title = params.string('title')
   if (!title) return { lyrics: { artist, title } }
+  const allowed = await explicitAllowed(user.id)
   const [row] = await db.execute<{ plain: string | null; synced: string | null; artist: string; title: string }>(sql`
     select l.plain, l.synced, r.artist_credit as artist, r.title from recordings r join lyrics l on l.recording_id = r.id
     where r.title_key = ${matchKey(title)} and r.merged_into_id is null and (l.plain is not null or l.synced is not null)
       ${artist ? sql`and split_part(r.match_key, '|', 1) = ${matchKey(artist)}` : sql``}
       and ${hasPresentFile('recording_id', 'r.id')}
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+      ${allowed ? sql`` : sql`and not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}`}
     limit 1`)
   if (!row) return { lyrics: { artist, title } }
   const value = stripWordStamps(row.plain ?? parseLrc(row.synced!).lines.map((line) => line.value).join('\n'))

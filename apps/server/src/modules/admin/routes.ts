@@ -161,7 +161,8 @@ export async function adminRoutes(app: FastifyInstance) {
     // Sockets carry the role and session they connected with; make them reconnect.
     if (body.role !== undefined || body.disabled || body.password !== undefined) await disconnectSockets(id)
     await invalidate('admins', [queryKeys.adminUsers()])
-    await invalidate({ user: id }, body.explicitRestricted !== undefined ? explicitRoots : [queryKeys.me()])
+    const catalogChanged = body.explicitRestricted !== undefined || body.canAcquire !== undefined || body.role !== undefined
+    await invalidate({ user: id }, catalogChanged ? [...explicitRoots, queryKeys.wants()] : [queryKeys.me()])
     return toUser(updated)
   })
 
@@ -253,9 +254,12 @@ export async function adminRoutes(app: FastifyInstance) {
     await queueSonicSweep(before, settings)
     await invalidate('admins', [queryKeys.admin()])
     // Sign-in screens, waiting screens and web file-download menus read these from the setup status.
-    const statusFields = ['ssoEnabled', 'ssoName', 'passwordLoginDisabled', 'newAccounts', 'pendingMessage', 'fileDownloads'] as const
+    const statusFields = ['serverName', 'ssoEnabled', 'ssoName', 'passwordLoginDisabled', 'newAccounts', 'pendingMessage', 'fileDownloads'] as const
     if (statusFields.some((key) => before[key] !== settings[key])) {
       await invalidate('all', [queryKeys.setupStatus()])
+    }
+    if (before.lrclibEnabled !== settings.lrclibEnabled) {
+      await invalidate('all', [['track'], ['album'], queryKeys.home(), queryKeys.library(), queryKeys.likes(), queryKeys.playlists(), queryKeys.search(), ['lyrics']])
     }
     // Clients read the switch from the setup status, and Home and the wantlist answer
     // differently with it off, so open apps show or hide the wantlist without a reload.

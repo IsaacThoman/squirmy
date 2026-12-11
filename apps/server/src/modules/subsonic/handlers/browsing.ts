@@ -10,6 +10,8 @@ import { matchKey } from '../../../lib/text.js'
 import { ensureAlbumDetail, ensureArtistDetail } from '../../enrichment/detail.js'
 import { queueAlbumResolve } from '../../acquisition/coverage.js'
 import { onDemandPolicy } from '../on-demand.js'
+import { recordingNotBlocked } from '../../catalog/blocked.js'
+import { explicitAllowed, recordingExplicit } from '../../catalog/explicit.js'
 import { albumTrackList, discography } from '../../catalog/pages.js'
 import { shownVersion } from '../../catalog/versions.js'
 import { resolveOne, type MergeableTable } from '../../catalog/redirects.js'
@@ -286,17 +288,22 @@ export async function similarSongs({ user, params }: Context): Promise<Payload[]
   // Like a song or an album means other songs; like an artist may include its own.
   const exclude = parsed.kind === 'artist' ? [] : seeds
   const suggested = count > 0 ? await suggestAutoplay({ userId: user.id, seeds, exclude, limit: count }) : []
+  const unblocked = suggested.filter((seed) => !seed.blocked)
   // Radio suggests what this user can play, which can be music to fetch or cached files.
-  const kept = suggested.length === 0 ? new Set<string>() : new Set((await db.execute<{ id: string }>(sql`
-    select r.id from recordings r where r.id = any(${uuidArray(suggested.map((seed) => seed.trackId))})
-      and ${libraryRecording('r.id', user.id)}`)).map((row) => row.id))
-  const inLibrary = suggested.filter((seed) => kept.has(seed.trackId))
+  const kept = unblocked.length === 0 ? new Set<string>() : new Set((await db.execute<{ id: string }>(sql`
+    select r.id from recordings r where r.id = any(${uuidArray(unblocked.map((seed) => seed.trackId))})
+      and ${libraryRecording('r.id', user.id)}
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}`)).map((row) => row.id))
+  const inLibrary = unblocked.filter((seed) => kept.has(seed.trackId))
   if (inLibrary.length > 0) return songs(user.id, inLibrary.map((seed) => ({ id: seed.trackId, albumId: seed.albumId })))
   if (!artist) return []
+  const allowed = await explicitAllowed(user.id)
   const rows = await db.execute<{ id: string }>(sql`
     select r.id from recordings r
     where r.id in (select ra.recording_id from recording_artists ra where ra.artist_id = ${artist})
       and r.id <> all(${`{${exclude.join(',')}}`}::uuid[]) and ${libraryRecording('r.id', user.id)}
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+      ${allowed ? sql`` : sql`and not ${recordingExplicit(sql`r.id`, sql`r.explicit`)}`}
     order by random() limit ${count}`)
   return songs(user.id, rows.map((row) => ({ id: row.id })))
 }

@@ -11,7 +11,7 @@ import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { mediaFiles, shares, users } from '../../database/schema.js'
+import { albums, mediaFiles, recordings, shares, users } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { hashToken } from '../../lib/crypto.js'
 import { newId } from '../../lib/ids.js'
@@ -368,5 +368,31 @@ describe('share links', () => {
     expect(left.has(old.id)).toBe(false)
     expect(left.has(recent.id)).toBe(true)
     await expect(stat(preview)).rejects.toThrow()
+  })
+
+  it('resolves merged album and recording ids when listing shares and resolving playback', async () => {
+    const staleAlbum = await createAlbum({ title: 'Stale Album' })
+    const staleTrack = staleAlbum.tracks[0]!.recordingId
+    const albumLink = await create({ kind: 'album', id: staleAlbum.albumId })
+    const trackLink = await create({ kind: 'track', id: staleTrack, albumId: staleAlbum.albumId })
+    // Simulate rows that still hold pre-merge ids (e.g. from before merge repointing existed).
+    await db.update(albums).set({ mergedIntoId: album.albumId }).where(eq(albums.id, staleAlbum.albumId))
+    await db.update(recordings).set({ mergedIntoId: album.tracks[0]!.recordingId }).where(eq(recordings.id, staleTrack))
+
+    const list = body(await call({ url: '/api/v1/me/shares?limit=50', headers: member.headers }), ShareLinkPage)
+    expect(list.items.find((item) => item.id === albumLink.id)).toMatchObject({
+      targetId: album.albumId,
+      title: 'Blue Hour',
+    })
+    expect(list.items.find((item) => item.id === trackLink.id)).toMatchObject({
+      targetId: album.tracks[0]!.recordingId,
+      title: 'Night Swimming',
+    })
+
+    // Playback by stale or canonical track id resolves merged ids cleanly.
+    const byStale = await playback(tokenOf(trackLink), staleTrack)
+    expect((await anon(byStale.url)).statusCode).toBe(200)
+    const byCurrent = await playback(tokenOf(albumLink), album.tracks[0]!.recordingId)
+    expect((await anon(byCurrent.url)).statusCode).toBe(200)
   })
 })

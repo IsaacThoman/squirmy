@@ -229,9 +229,14 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
 // ---------------------------------------------------------------------------
 
 /** The unfinished job covering a recording, if any. */
-async function activeJobFor(recordingId: string, targetTier: AudioTier | null): Promise<JobRow | null> {
+async function activeJobFor(recordingId: string, targetTier: AudioTier | null, excludeJobId?: string): Promise<JobRow | null> {
   const [row] = await db.select().from(acquisitionJobs)
-    .where(and(isNull(acquisitionJobs.completedAt), jobMatchesTier(targetTier), sql`${acquisitionJobs.recordingIds} @> array[${recordingId}]::uuid[]`))
+    .where(and(
+      isNull(acquisitionJobs.completedAt),
+      jobMatchesTier(targetTier),
+      excludeJobId ? sql`${acquisitionJobs.id} <> ${excludeJobId}` : undefined,
+      sql`${acquisitionJobs.recordingIds} @> array[${recordingId}]::uuid[]`,
+    ))
     .orderBy(acquisitionJobs.id).limit(1)
   return row ?? null
 }
@@ -363,7 +368,7 @@ export async function requestTrack(
   origin: AcquisitionOrigin = 'library',
   upcoming?: readonly RecordingTarget[],
   targetTier: AudioTier | null = null,
-  options: { stereoOnly?: boolean } = {},
+  options: { stereoOnly?: boolean; excludeJobId?: string } = {},
 ): Promise<JobRow> {
   const target = await resolveOne('recordings', recordingId)
   if (!target) throw notFound('No such track', 'track_not_found')
@@ -371,7 +376,7 @@ export async function requestTrack(
     throw conflict('The server already has this track', 'already_available')
   }
   const requester = await checkRequest(userId)
-  const existing = await activeJobFor(target, targetTier)
+  const existing = await activeJobFor(target, targetTier, options.excludeJobId)
   if (existing) return promote(existing, origin)
   await checkJobLimit(requester)
   const providers = (await candidates(requester.providers, [target], targetTier))
@@ -430,7 +435,7 @@ export async function requestAlbum(
   albumId: string,
   origin: AcquisitionOrigin = 'library',
   targetTier: AudioTier | null = null,
-  options: { excludeJobId?: string } = {},
+  options: { excludeJobId?: string; wholeOnly?: boolean } = {},
 ): Promise<JobRow[]> {
   const target = await resolveOne('albums', albumId)
   const found = target ? await albumWithTracks(target, targetTier) : null
@@ -455,6 +460,7 @@ export async function requestAlbum(
   await checkJobLimit(requester)
   const whole = providers.find((provider) => provider.capabilities.kinds.includes('album'))
   if (whole) return [await createJob({ userId, providerId: whole.id, recordingId: null, albumId: found.album.id, recordingIds: missing, origin, tier: targetTier })]
+  if (options.wholeOnly) throw notFound('No provider can supply this album right now', 'not_available')
   const jobs: JobRow[] = []
   for (const recordingId of missing) {
     try {
@@ -596,7 +602,11 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
     }
     if ('reason' in choice) {
       if (job.recordingId === null) {
-        await fetchTracksInstead(job, choice.reason)
+        if (job.origin === 'library' || job.origin === 'download') {
+          await fetchTracksInstead(job, choice.reason)
+        } else {
+          await finishJob(jobId, { status: 'failed', error: choice.reason, outage: choice.outage, cause: choice.cause })
+        }
       } else {
         // When a playback/prefetch per-recording tier resolve had no matching offer, try an
         // album-level job if an album-capable provider supports that tier (some providers only
@@ -612,7 +622,7 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
             const albumCapable = (await candidates(providers, job.recordingIds, targetTier))
               .some((candidate) => candidate.capabilities.kinds.includes('album'))
             if (albumCapable) {
-              await requestAlbum(job.requestedBy, job.albumId, job.origin, targetTier, { excludeJobId: job.id }).catch(() => {})
+              await requestAlbum(job.requestedBy, job.albumId, job.origin, targetTier, { excludeJobId: job.id, wholeOnly: true }).catch(() => {})
             }
           }
         }
@@ -652,7 +662,7 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
       return
     }
     const error = `The provider declined: ${response.error ?? 'no reason given'}`
-    if (job.recordingId === null) await fetchTracksInstead(job, error)
+    if (job.recordingId === null && (job.origin === 'library' || job.origin === 'download')) await fetchTracksInstead(job, error)
     else await finishJob(jobId, { status: 'rejected', error, missed: job.recordingIds })
     return
   }
@@ -768,7 +778,7 @@ export async function providerFailed(job: JobRow, error: string, answer: { reaso
     await busyAfterAccepting(job, error)
     return
   }
-  if (job.recordingId === null && !job.importId) {
+  if (job.recordingId === null && !job.importId && (job.origin === 'library' || job.origin === 'download')) {
     if (requestedTier(job)) await noteProviderError(job.providerId, error)
     else await noteProviderFailure(job.providerId, error, job.recordingIds)
     await fetchTracksInstead(job, error)
@@ -778,32 +788,34 @@ export async function providerFailed(job: JobRow, error: string, answer: { reaso
 }
 
 /**
- * An album no provider will fetch whole: the job ends without misses and each of its
- * tracks the server still lacks is asked for on its own, as playing them would. Tracks no
- * provider can supply are skipped; they get their misses from their own resolve.
+ * An album no provider will fetch whole: each of its tracks the server still lacks is asked
+ * for on its own before the parent album job finishes, so `stillWorking` sees the replacement
+ * per-track jobs and never fails waiting sessions or tiers prematurely. Tracks no provider
+ * can supply are skipped; they get their misses from their own resolve.
  */
 async function fetchTracksInstead(job: JobRow, reason: string) {
   if (!job.requestedBy) {
     await finishJob(job.id, { status: 'failed', error: reason, missed: job.recordingIds })
     return
   }
-  const ended = await finishJob(job.id, { status: 'failed', error: `${reason}; fetching its tracks one at a time` })
-  if (!ended) return
-  const targetTier = requestedTier(job)
-  const owned = await ownedRecordings(job.recordingIds, targetTier)
+  const current = await loadJob(job.id)
+  if (!current || current.completedAt !== null) return
+  const targetTier = requestedTier(current)
+  const owned = await ownedRecordings(current.recordingIds, targetTier)
   const recentlyFailed = targetTier
     ? new Set((await db.execute<{ id: string }>(sql`
       select distinct recording_id as id from acquisition_jobs
-      where recording_id = any(${uuidArray(job.recordingIds)}) and ${jobTier('acquisition_jobs')} = ${targetTier}
+      where recording_id = any(${uuidArray(current.recordingIds)}) and ${jobTier('acquisition_jobs')} = ${targetTier}
         and status in ('failed', 'rejected') and completed_at > ${new Date(Date.now() - 10 * 60_000).toISOString()}`)).map((row) => row.id))
     : new Set<string>()
-  for (const recordingId of job.recordingIds.filter((id) => !owned.has(id) && !recentlyFailed.has(id))) {
+  for (const recordingId of current.recordingIds.filter((id) => !owned.has(id) && !recentlyFailed.has(id))) {
     try {
-      await requestTrack(job.requestedBy, recordingId, job.albumId, job.origin, undefined, targetTier)
+      await requestTrack(current.requestedBy!, recordingId, current.albumId, current.origin, undefined, targetTier, { excludeJobId: current.id })
     } catch (error) {
       if (!(error instanceof AppError)) throw error
     }
   }
+  await finishJob(current.id, { status: 'failed', error: `${reason}; fetching its tracks one at a time` })
 }
 
 // ---------------------------------------------------------------------------

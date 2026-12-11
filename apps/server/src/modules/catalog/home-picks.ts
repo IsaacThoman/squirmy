@@ -18,6 +18,7 @@ import { homePicks } from '../../database/schema.js'
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { becauseYouListened, homeMixId, makeMixes, saveMixes } from '../radio/index.js'
+import { recordingNotBlocked } from './blocked.js'
 import { placeholderArtist, playArtist, tastePlay } from './sql.js'
 
 export type HomePicksJob = { userId: string }
@@ -55,9 +56,11 @@ export async function rediscoverTracks(userId: string): Promise<{ id: string; al
 export const rediscoverQuery = (userId: string) => sql`
     select p.recording_id as id, (array_agg(p.album_id order by p.started_at desc))[1] as "albumId"
     from plays p
+    join recordings r on r.id = p.recording_id
     where p.user_id = ${userId} and ${tastePlay('p')}
       and p.started_at >= now() - make_interval(months => ${REDISCOVER_FROM_MONTHS})
       and p.started_at < now() - make_interval(months => ${REDISCOVER_TO_MONTHS})
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
     group by p.recording_id
     having count(*) >= ${REDISCOVER_MIN_PLAYS} and not exists (
       select 1 from plays recent
@@ -71,6 +74,7 @@ export const topArtistsQuery = (userId: string) => sql`
   select a.id from plays p join recordings r on r.id = p.recording_id join artists a on a.id = ${playArtist('r')}
   where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${TOP_ARTIST_DAYS})
     and a.merged_into_id is null and not ${placeholderArtist('a')}
+    and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = a.id)
   group by a.id order by count(*) desc, max(p.started_at) desc, a.id limit ${TOP_ARTISTS}`
 
 /** The user's completed plays of the last 90 days by artist and UTC hour. */

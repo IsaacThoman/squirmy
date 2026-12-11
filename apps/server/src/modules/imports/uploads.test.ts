@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { AlbumPage, DeleteUploadsResponse, UploadAlbumPage, UploadFileList } from '@squirmy/contracts'
+import { AlbumPage, DeleteUploadsResponse, UploadAlbumPage, UploadFileList, queryKeys } from '@squirmy/contracts'
 import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -13,6 +13,7 @@ import { body, errorCode, signIn } from '../../test/api.js'
 import { createFile } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
+import { listenRealtime } from '../../test/realtime.js'
 import { saveUploadedAlbums } from './uploads.js'
 
 type User = Awaited<ReturnType<typeof signIn>>
@@ -143,5 +144,18 @@ describe('uploads', () => {
     expect(errorCode(await remove(ana, `/me/uploads/files/${kept.files[0]!.id}`), 409)).toBe('upload_not_deletable')
     expect(body(await remove(ana, `/me/uploads/albums/${kept.albumId}`), DeleteUploadsResponse)).toEqual({ deletedFiles: 0, deletedBytes: 0, keptFiles: 3 })
     expect(await exists(path.join(root.path, kept.files[0]!.relPath))).toBe(true)
+  })
+
+  it('invalidates likes when saveUploadedAlbums saves an upload for its uploader', async () => {
+    const events = await listenRealtime()
+    try {
+      await uploaded('Liked By Upload', 'upload', ana.id)
+      await expect.poll(
+        () => events.keys.some((seen) => JSON.stringify(seen) === JSON.stringify(queryKeys.likes())),
+        { timeout: 3000, interval: 20 },
+      ).toBe(true)
+    } finally {
+      await events.stop()
+    }
   })
 })

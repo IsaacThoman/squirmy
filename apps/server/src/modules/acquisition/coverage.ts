@@ -125,7 +125,7 @@ export async function requestRecording(request: {
       }
       if (error.code === 'not_available' && albumId) {
         try {
-          const jobs = await requestAlbum(request.userId, albumId, origin, tier)
+          const jobs = await requestAlbum(request.userId, albumId, origin, tier, { wholeOnly: true })
           if (jobs.some((job) => job.completedAt === null)) return
           if ((await ownedRecordings([request.recordingId], tier)).size > 0) {
             await announceOutcome({ ready: [request.recordingId] })

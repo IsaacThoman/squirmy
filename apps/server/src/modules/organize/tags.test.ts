@@ -1,17 +1,21 @@
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { queryKeys } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import { parseFile } from 'music-metadata'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, artists, mediaFiles, recordings, releaseLoudness, releases } from '../../database/schema.js'
+import { albums, artists, libraryRoots, mediaFiles, recordings, releaseLoudness, releases } from '../../database/schema.js'
+import { startJobs, stopJobs } from '../../jobs/index.js'
 import { audioHash } from '../../lib/ffmpeg.js'
 import { makeTone, type ToneFormat } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
-import { createArtist } from '../../test/factories.js'
+import { createAlbum, createArtist } from '../../test/factories.js'
+import { listenRealtime } from '../../test/realtime.js'
 import { applyBatch } from './apply.js'
 import { getBatch } from './batches.js'
+import { editAlbumTags, loadTagEditor } from './editor.js'
 import { planOrganize } from './plan.js'
 import { revertBatch } from './revert.js'
 import { catalogTagValues, TAG_WRITABLE, writeTagEdit, writeTags, type TagValues } from './tags.js'
@@ -193,6 +197,48 @@ describe('organize: tags', () => {
       await applyBatch(batchId)
       expect((await getBatch(batchId)).counts).toMatchObject({ applied: 1, tagsWritten: 1 })
       expect((await parseFile(path.join(root.path, 'Here/Done (2000)/01 A.mp3'))).common).toMatchObject({ title: 'A', album: 'Done', year: 2000 })
+    })
+
+    it('resolves merged album ids in the tag editor and invalidates tracks, playlists, likes, and search', async () => {
+      const root = await makeRoot()
+      const realRoot = await realpath(root.path)
+      await db.update(libraryRoots).set({ path: realRoot }).where(eq(libraryRoots.id, root.id))
+      const artist = await createArtist({ name: 'Editor Artist' })
+      const winner = await addAlbum(root, { artist, title: 'Winner LP', year: 2021, tracks: [{ title: 'Original' }] }, ['Editor/01 Original.flac'], { audio: true })
+      const filePath = path.join(realRoot, 'Editor/01 Original.flac')
+      const fileStat = await stat(filePath)
+      const fileHash = await audioHash(filePath)
+      await db.update(mediaFiles).set({
+        size: fileStat.size,
+        mtime: new Date(Math.floor(fileStat.mtimeMs)),
+        audioHash: fileHash,
+      }).where(eq(mediaFiles.id, winner.fileIds[0]!))
+      const loser = await createAlbum({ artist, title: 'Loser LP', tracks: [{ title: 'Loser' }] })
+      await db.update(albums).set({ mergedIntoId: winner.albumId }).where(eq(albums.id, loser.albumId))
+
+      const editor = await loadTagEditor(loser.albumId)
+      expect(editor.tracks).toHaveLength(1)
+      const [track] = editor.tracks
+      const events = await listenRealtime()
+      await startJobs({ work: false })
+      try {
+        const result = await editAlbumTags(loser.albumId, {
+          album: { genres: ['Ambient'] },
+          tracks: [{ id: track!.id, revision: track!.revision, tags: { title: 'Edited Title' } }],
+        })
+        expect(result.errors).toEqual([])
+        expect(result.written).toEqual([track!.id])
+        const hasKey = (key: readonly unknown[]) => events.keys.some((seen) => JSON.stringify(seen) === JSON.stringify(key))
+        await expect.poll(() =>
+          hasKey(queryKeys.album(winner.albumId))
+          && hasKey(['track'])
+          && hasKey(queryKeys.playlists())
+          && hasKey(queryKeys.likes())
+          && hasKey(queryKeys.search()), { timeout: 3000, interval: 20 }).toBe(true)
+      } finally {
+        await stopJobs()
+        await events.stop()
+      }
     })
   })
 })

@@ -6,6 +6,9 @@
  */
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../../database/client.js'
+import { recordingNotBlocked } from '../../catalog/blocked.js'
+import { trackExplicit } from '../../catalog/credits.js'
+import { explicitAllowed } from '../../catalog/explicit.js'
 import { completedPlay, listened, sortKeys } from '../../catalog/sql.js'
 import { albumAsChild, albums } from '../albums.js'
 import { artistID3, artistRows, indexArtist } from '../artists.js'
@@ -84,17 +87,22 @@ async function getRandomSongs({ user, params }: Context): Promise<Payload> {
   const toYear = params.int('toYear')
   const rootId = await rootParam(params)
   const filtered = genre !== undefined || fromYear !== undefined || toYear !== undefined
-  // One random pass over the library files (a top-N sort, not a full one). A track with
-  // several files can come up twice, so a few more are drawn and repeats dropped.
-  const picked = await db.execute<{ id: string; albumId: string | null }>(sql`
-    select f.recording_id as id, f.album_id as "albumId" from media_files f
-    ${filtered ? sql`join albums a on a.id = f.album_id` : sql``}
-    where f.recording_id is not null and ${libraryFile('f', user.id, rootId)}
-      ${genre ? sql`and ${albumHasGenre('a', genre)}` : sql``}
-      ${fromYear !== undefined ? sql`and a.year >= ${fromYear}` : sql``}
-      ${toYear !== undefined ? sql`and a.year <= ${toYear}` : sql``}
-    order by random() limit ${Math.ceil(size * 1.2) + 5}`)
-  const rows = [...new Map(picked.map((row) => [row.id, row])).values()].slice(0, size)
+  const allowed = await explicitAllowed(user.id)
+  const rows = await db.execute<{ id: string; albumId: string | null }>(sql`
+    select s.id, s."albumId" from (
+      select distinct on (f.recording_id) f.recording_id as id, f.album_id as "albumId"
+      from media_files f
+      join recordings r on r.id = f.recording_id
+      ${filtered ? sql`join albums a on a.id = f.album_id` : sql``}
+      where f.recording_id is not null and ${libraryFile('f', user.id, rootId)}
+        and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+        ${allowed ? sql`` : sql`and coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)}, false) is not true`}
+        ${genre ? sql`and ${albumHasGenre('a', genre)}` : sql``}
+        ${fromYear !== undefined ? sql`and a.year >= ${fromYear}` : sql``}
+        ${toYear !== undefined ? sql`and a.year <= ${toYear}` : sql``}
+      order by f.recording_id, f.id
+    ) s
+    order by random() limit ${size}`)
   return { randomSongs: { song: await songs(user.id, rows) } }
 }
 
@@ -103,12 +111,23 @@ async function getSongsByGenre({ user, params }: Context): Promise<Payload> {
   const count = params.int('count', 10, { min: 0, max: 500 })
   const offset = params.int('offset', 0, { min: 0 })
   const rootId = await rootParam(params)
+  const allowed = await explicitAllowed(user.id)
   const rows = await db.execute<{ id: string; albumId: string }>(sql`
-    select f.recording_id as id, a.id as "albumId" from media_files f
-    join albums a on a.id = f.album_id
-    left join release_tracks rt on rt.id = f.release_track_id
-    where f.recording_id is not null and ${libraryFile('f', user.id, rootId)} and ${albumHasGenre('a', genre)}
-    order by ${sortKeys.title('a')}, a.id, rt.disc nulls last, rt.position nulls last, f.recording_id, f.id
+    select s.id, s."albumId" from (
+      select distinct on (f.recording_id)
+        f.recording_id as id, a.id as "albumId",
+        ${sortKeys.title('a')} as album_sort,
+        rt.disc, rt.position, f.id as file_id
+      from media_files f
+      join recordings r on r.id = f.recording_id
+      join albums a on a.id = f.album_id
+      left join release_tracks rt on rt.id = f.release_track_id
+      where f.recording_id is not null and ${libraryFile('f', user.id, rootId)} and ${albumHasGenre('a', genre)}
+        and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, user.id)}
+        ${allowed ? sql`` : sql`and coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`a.id`)}, false) is not true`}
+      order by f.recording_id, ${sortKeys.title('a')}, a.id, rt.disc nulls last, rt.position nulls last, f.id
+    ) s
+    order by s.album_sort, s."albumId", s.disc nulls last, s.position nulls last, s.id, s.file_id
     offset ${offset} limit ${count}`)
   return { songsByGenre: { song: await songs(user.id, rows) } }
 }

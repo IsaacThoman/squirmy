@@ -3,6 +3,7 @@ import { queryKeys } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { collectionFile } from '../catalog/availability.js'
+import { albumByBlockedArtist } from '../catalog/blocked.js'
 import { albumIsMember } from '../catalog/library.js'
 import { uuidArray } from '../catalog/sql.js'
 import { musicbrainz } from '../metadata/index.js'
@@ -70,6 +71,7 @@ export async function newReleaseAlbumIds(userId: string, limit: number): Promise
       and ${notPlaceholder('main')}
       and a.title !~* ${COVER_ACT} and main.name !~* ${COVER_ACT}
       and not ${albumIsMember('a.id', userId)}
+      and not ${albumByBlockedArtist(sql`a.id`, sql`a.primary_artist_id`, userId)}
       -- Probe per recent candidate instead of materializing every artist in the user's library.
       and exists (
         select 1 from album_artists aa

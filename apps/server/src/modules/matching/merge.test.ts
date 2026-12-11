@@ -2,9 +2,10 @@ import { and, eq } from 'drizzle-orm'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
 import {
-  albumArtists, albums, artists, assets, externalIds, likes, lyrics, mediaFiles, playlistItems, playlists, plays, ratings,
-  recordingArtists, recordings, releases, releaseTracks, wants,
+  acquisitionMisses, acquisitionOffers, acquisitionProviders, albumArtists, albums, artists, assets, collectionPlays, externalIds, libraryPins, likes, lyrics, mediaFiles, playlistItems, playlists, plays, ratings,
+  recordingArtists, recordings, releases, releaseTracks, shares, similarMixes, wants,
 } from '../../database/schema.js'
+import { encrypt, hashToken } from '../../lib/crypto.js'
 import { newId, newPublicId } from '../../lib/ids.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
@@ -199,5 +200,86 @@ describe('merges', () => {
       throw new Error('abort')
     })).rejects.toThrow('abort')
     expect((await db.select().from(artists).where(eq(artists.id, local.id)))[0]!.mergedIntoId).toBeNull()
+  })
+
+  it('repoints shares, album editions, acquisition misses/offers, and similar mixes on merge', async () => {
+    const providerId = newId()
+    await db.insert(acquisitionProviders).values({
+      id: providerId, name: 'Merge Provider', baseUrl: 'http://provider.invalid',
+      secretEncrypted: encrypt('acquisition-provider-secret', 'secret'), coverage: 'must_resolve',
+    })
+
+    // 1. Recording merge: shares, acquisition_misses (conflict), acquisition_offers (conflict), similar_mixes (collision + likes/pins/plays)
+    const fromAlb = await createAlbum({ title: 'From Alb', tracks: [{ title: 'Song' }] })
+    const intoAlb = await createAlbum({ title: 'Into Alb', tracks: [{ title: 'Song' }] })
+    const fromRec = fromAlb.tracks[0]!.recordingId
+    const intoRec = intoAlb.tracks[0]!.recordingId
+
+    const trackShareId = newId()
+    await db.insert(shares).values({ id: trackShareId, tokenHash: hashToken(newId()), userId: first.id, kind: 'track', recordingId: fromRec, albumId: fromAlb.albumId })
+    await db.insert(acquisitionMisses).values([
+      { providerId, entityType: 'recording', entityId: fromRec, reason: 'newer miss', providerEpoch: 2, createdAt: newer },
+      { providerId, entityType: 'recording', entityId: intoRec, reason: 'older miss', providerEpoch: 1, createdAt: older },
+    ])
+    await db.insert(acquisitionOffers).values([
+      { providerId, recordingId: fromRec, offers: [{ offerId: 'new-offer' }], resolvedAt: newer },
+      { providerId, recordingId: intoRec, offers: [{ offerId: 'old-offer' }], resolvedAt: older },
+    ])
+    const fromTrackMix = newId()
+    const intoTrackMix = newId()
+    const nonCollidingTrackMix = newId()
+    await db.insert(similarMixes).values([
+      { id: fromTrackMix, userId: first.id, seedType: 'track', seedId: fromRec, artistIds: [], tracks: [], openedAt: newer },
+      { id: intoTrackMix, userId: first.id, seedType: 'track', seedId: intoRec, artistIds: [], tracks: [], openedAt: older },
+      { id: nonCollidingTrackMix, userId: second.id, seedType: 'track', seedId: fromRec, artistIds: [], tracks: [], openedAt: older },
+    ])
+    await db.insert(likes).values({ userId: first.id, entityType: 'mix', entityId: fromTrackMix, createdAt: older })
+    await db.insert(libraryPins).values({ userId: first.id, entityType: 'mix', entityId: fromTrackMix, pinnedAt: older })
+    await db.insert(collectionPlays).values({ userId: first.id, entityType: 'mix', entityId: fromTrackMix, playedAt: newer })
+
+    await mergeRecording(fromRec, intoRec)
+    expect(await db.select().from(shares).where(eq(shares.id, trackShareId))).toMatchObject([{ recordingId: intoRec }])
+    expect(await db.select().from(acquisitionMisses).where(and(eq(acquisitionMisses.providerId, providerId), eq(acquisitionMisses.entityType, 'recording')))).toMatchObject([
+      { entityId: intoRec, reason: 'newer miss', providerEpoch: 2 },
+    ])
+    expect(await db.select().from(acquisitionOffers).where(eq(acquisitionOffers.providerId, providerId))).toMatchObject([
+      { recordingId: intoRec, offers: [{ offerId: 'new-offer' }] },
+    ])
+    const trackMixes = await db.select().from(similarMixes).where(eq(similarMixes.seedType, 'track'))
+    expect(trackMixes.map((row) => ({ id: row.id, userId: row.userId, seedId: row.seedId })).sort((a, b) => a.userId.localeCompare(b.userId))).toEqual([
+      { id: intoTrackMix, userId: first.id, seedId: intoRec },
+      { id: nonCollidingTrackMix, userId: second.id, seedId: intoRec },
+    ].sort((a, b) => a.userId.localeCompare(b.userId)))
+    expect(await db.select().from(likes).where(and(eq(likes.userId, first.id), eq(likes.entityType, 'mix')))).toMatchObject([{ entityId: intoTrackMix }])
+    expect(await db.select().from(libraryPins).where(and(eq(libraryPins.userId, first.id), eq(libraryPins.entityType, 'mix')))).toMatchObject([{ entityId: intoTrackMix }])
+    expect(await db.select().from(collectionPlays).where(and(eq(collectionPlays.userId, first.id), eq(collectionPlays.entityType, 'mix')))).toMatchObject([{ entityId: intoTrackMix }])
+
+    // 2. Album merge: shares, edition_of_id (including self-loop clearing), acquisition_misses, similar_mixes
+    const edition = await createAlbum({ title: 'Deluxe Edition' })
+    await db.update(albums).set({ editionOfId: fromAlb.albumId }).where(eq(albums.id, edition.albumId))
+    await db.update(albums).set({ editionOfId: fromAlb.albumId }).where(eq(albums.id, intoAlb.albumId))
+    const albumShareId = newId()
+    await db.insert(shares).values({ id: albumShareId, tokenHash: hashToken(newId()), userId: first.id, kind: 'album', albumId: fromAlb.albumId })
+    await db.insert(acquisitionMisses).values({ providerId, entityType: 'album', entityId: fromAlb.albumId, reason: 'album miss', providerEpoch: 1 })
+    const albumMixId = newId()
+    await db.insert(similarMixes).values({ id: albumMixId, userId: first.id, seedType: 'album', seedId: fromAlb.albumId, artistIds: [], tracks: [] })
+
+    await mergeAlbum(fromAlb.albumId, intoAlb.albumId)
+    expect(await db.select().from(shares).where(eq(shares.id, albumShareId))).toMatchObject([{ albumId: intoAlb.albumId }])
+    expect(await db.select().from(shares).where(eq(shares.id, trackShareId))).toMatchObject([{ albumId: intoAlb.albumId }])
+    expect((await db.select({ editionOfId: albums.editionOfId }).from(albums).where(eq(albums.id, edition.albumId)))[0]!.editionOfId).toBe(intoAlb.albumId)
+    expect((await db.select({ editionOfId: albums.editionOfId }).from(albums).where(eq(albums.id, intoAlb.albumId)))[0]!.editionOfId).toBeNull()
+    expect(await db.select().from(acquisitionMisses).where(and(eq(acquisitionMisses.providerId, providerId), eq(acquisitionMisses.entityType, 'album')))).toMatchObject([
+      { entityId: intoAlb.albumId },
+    ])
+    expect(await db.select().from(similarMixes).where(eq(similarMixes.id, albumMixId))).toMatchObject([{ seedId: intoAlb.albumId }])
+
+    // 3. Artist merge: similar_mixes
+    const fromArtist = await createArtist({ name: 'Old Act' })
+    const intoArtist = await createArtist({ name: 'New Act' })
+    const artistMixId = newId()
+    await db.insert(similarMixes).values({ id: artistMixId, userId: first.id, seedType: 'artist', seedId: fromArtist.id, artistIds: [], tracks: [] })
+    await mergeArtist(fromArtist.id, intoArtist.id)
+    expect(await db.select().from(similarMixes).where(eq(similarMixes.id, artistMixId))).toMatchObject([{ seedId: intoArtist.id }])
   })
 })

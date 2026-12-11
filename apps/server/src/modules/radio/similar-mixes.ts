@@ -305,9 +305,18 @@ export async function openedSimilarMix(userId: string, id: string): Promise<Simi
   if (dayOf(row.generatedAt) >= day) return row
   const current = await resolveOne(tableOf(row.seedType), row.seedId)
   if (!current) return row
-  const key = { type: row.seedType, id: row.seedId }
+  if (current !== row.seedId) {
+    await db.execute(sql`
+      update similar_mixes set seed_id = ${current}
+      where id = ${row.id}
+        and not exists (
+          select 1 from similar_mixes existing
+          where existing.user_id = ${userId} and existing.seed_type = ${row.seedType} and existing.seed_id = ${current}
+        )`)
+  }
+  const key = { type: row.seedType, id: current }
   try {
-    return await remake(userId, key, await seedOf(userId, { type: row.seedType, id: current }), day)
+    return await remake(userId, key, await seedOf(userId, key), day)
   } catch (error) {
     if (error instanceof AppError && error.status === 409) return row
     throw error

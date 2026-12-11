@@ -13,7 +13,7 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, artists, assets, lyrics, mediaFiles, transcodes } from '../../database/schema.js'
+import { albums, artists, assets, blockedArtists, blockedTracks, lyrics, mediaFiles, recordings, transcodes } from '../../database/schema.js'
 import { startJobs } from '../../jobs/index.js'
 import { sign } from '../../lib/crypto.js'
 import { runFfprobe } from '../../lib/ffmpeg.js'
@@ -481,5 +481,49 @@ describe('subsonic media', () => {
     const { song } = await client.call('getSong', { id: flac.id })
     expect(song).toMatchObject({ suffix: 'flac', contentType: 'audio/flac', size: flac.bytes.length, duration: 6, path: 'Mira Vale/Blue Hour/01 Night.flac' })
     expect((await stat(path.join(root, song.path))).size).toBe(flac.bytes.length)
+  })
+
+  it('enforces explicit and block checks in getLyrics, getLyricsBySongId, and getCoverArt', async () => {
+    const restricted = await createUser({ username: 'strict-media', explicitRestricted: true, settings: { libraryIncludesServerMusic: true } })
+    const strictClient = subsonicClient(app, { username: 'strict-media', secret: (await createAppPassword(restricted.id, 'test')).secret! })
+    const rootId = (await db.select({ rootId: mediaFiles.rootId }).from(mediaFiles).limit(1))[0]!.rootId
+    const explicitAlbum = await createAlbum({ title: 'Explicit LP', owned: true, rootId, tracks: [{ title: 'Explicit Tune', explicit: true }, { title: 'Clean Tune', explicit: false }] })
+    const explicitRec = explicitAlbum.tracks[0]!.recordingId
+    const cleanRec = explicitAlbum.tracks[1]!.recordingId
+    await db.update(albums).set({ artworkAssetId: coverId }).where(eq(albums.id, explicitAlbum.albumId))
+    await db.update(artists).set({ imageAssetId: coverId }).where(eq(artists.id, explicitAlbum.artist.id))
+    await db.insert(lyrics).values([
+      { recordingId: explicitRec, plain: 'Explicit words', source: 'lrclib' },
+      { recordingId: cleanRec, plain: 'Clean words', source: 'lrclib' },
+    ])
+
+    // Explicit track: getLyrics omits value, getLyricsBySongId refuses with 50, getCoverArt hides cover (70).
+    expect((await strictClient.call('getLyrics', { artist: explicitAlbum.artist.name, title: 'Explicit Tune' })).lyrics).toEqual({
+      artist: explicitAlbum.artist.name, title: 'Explicit Tune',
+    })
+    expect(await strictClient.error('getLyricsBySongId', { id: `tr-${explicitRec}` })).toBe(50)
+    expect(await strictClient.error('getCoverArt', { id: `tr-${explicitRec}` })).toBe(70)
+    // Clean track on same album still returns lyrics and cover art.
+    expect((await strictClient.call('getLyrics', { artist: explicitAlbum.artist.name, title: 'Clean Tune' })).lyrics.value).toBe('Clean words')
+    expect((await strictClient.raw('getCoverArt', { id: `tr-${cleanRec}`, size: 96 })).headers['content-type']).toBe('image/jpeg')
+
+    // Blocking the clean track hides its lyrics, structured lyrics, and track cover art.
+    await db.insert(blockedTracks).values({ userId: restricted.id, recordingId: cleanRec })
+    expect((await strictClient.call('getLyrics', { artist: explicitAlbum.artist.name, title: 'Clean Tune' })).lyrics).toEqual({
+      artist: explicitAlbum.artist.name, title: 'Clean Tune',
+    })
+    expect(await strictClient.error('getLyricsBySongId', { id: `tr-${cleanRec}` })).toBe(50)
+    expect(await strictClient.error('getCoverArt', { id: `tr-${cleanRec}` })).toBe(70)
+
+    // Blocking the artist hides album and artist cover art too.
+    await db.insert(blockedArtists).values({ userId: restricted.id, artistId: explicitAlbum.artist.id })
+    expect(await strictClient.error('getCoverArt', { id: `al-${explicitAlbum.albumId}` })).toBe(70)
+    expect(await strictClient.error('getCoverArt', { id: `ar-${explicitAlbum.artist.id}` })).toBe(70)
+
+    // Playlist fallback cover skips blocked/explicit items instead of leaking them.
+    const pl = await createPlaylist(restricted.id, { name: 'Blocked Cover PL' })
+    await addPlaylistItems(restricted.id, pl.id, [{ trackId: cleanRec, albumId: explicitAlbum.albumId }])
+    expect(await strictClient.error('getCoverArt', { id: `pl-${pl.id}` })).toBe(70)
+    void recordings
   })
 })

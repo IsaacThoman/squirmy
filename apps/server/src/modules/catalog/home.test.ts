@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists } from '../../database/schema.js'
+import { albums, blockedArtists, blockedTracks, collectionPlays, homePicks, likes, plays, playlistCollaborators, playlistItems, playlists } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -270,5 +270,74 @@ describe('personal home', () => {
     expect(ids(technoTime).indexOf('made-for-you')).toBeLessThan(ids(technoTime).indexOf('most-played'))
     // Without a time zone the mixes keep their slots' order.
     expect(section(await homeOf(user), 'made-for-you', 'items').items.map((item) => item.kind === 'mix' && item.mix.name)).toEqual(['Mix 1 · Techno', 'Mix 2 · Folk'])
+  })
+
+  it('excludes blocked artists and tracks from Home rails, cached picks, and new releases', async () => {
+    const user = await signIn()
+    const seedArtist = await createArtist({ name: 'Seed Act' })
+    const blockedSim = await createArtist({ name: 'Blocked Sim' })
+    const keptSim1 = await createArtist({ name: 'Kept Sim 1' })
+    const keptSim2 = await createArtist({ name: 'Kept Sim 2' })
+    const keptSim3 = await createArtist({ name: 'Kept Sim 3' })
+    const blockedTop = await createArtist({ name: 'Blocked Top' })
+
+    const seedAlbum = await createAlbum({ artist: seedArtist, title: 'Seed LP', owned: true, tracks: [{ title: 'Seed Song' }] })
+    const blockedTopAlbum = await createAlbum({ artist: blockedTop, title: 'Top LP', owned: true, tracks: [{ title: 'Top Song' }, { title: 'Blocked Track' }] })
+    const simAlbums = await Promise.all([blockedSim, keptSim1, keptSim2, keptSim3].map((artist) =>
+      createAlbum({ artist, title: `${artist.name} LP`, owned: true, tracks: [{ title: `${artist.name} Song` }] })))
+
+    // Create a recent new release by the blocked artist (saved artist in user's likes).
+    const recentDate = new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10)
+    const blockedRelease = await createAlbum({ artist: blockedTop, title: 'Fresh Blocked LP', owned: false, tracks: [{ title: 'Fresh Track' }] })
+    await db.update(albums).set({ releaseDate: recentDate }).where(eq(albums.id, blockedRelease.albumId))
+    await db.insert(likes).values({ userId: user.id, entityType: 'artist', entityId: blockedTop.id })
+
+    // Create a kept new release by seedArtist.
+    const keptRelease = await createAlbum({ artist: seedArtist, title: 'Fresh Kept LP', owned: false, tracks: [{ title: 'Fresh Kept' }] })
+    await db.update(albums).set({ releaseDate: recentDate }).where(eq(albums.id, keptRelease.albumId))
+    await db.insert(likes).values({ userId: user.id, entityType: 'artist', entityId: seedArtist.id })
+
+    // Plays for most-played and rediscover.
+    const rediscoverKept = await createAlbum({ artist: keptSim1, title: 'Old Kept', owned: true, tracks: [{ title: 'Kept Old' }] })
+    const rediscoverBlockedTrack = await createAlbum({ artist: keptSim2, title: 'Old Blocked Track', owned: true, tracks: [{ title: 'Blocked Old' }] })
+    for (let n = 0; n < 4; n++) {
+      await play({ userId: user.id, recordingId: rediscoverKept.tracks[0]!.recordingId, albumId: rediscoverKept.albumId, at: (240 + n) * DAY })
+      await play({ userId: user.id, recordingId: rediscoverBlockedTrack.tracks[0]!.recordingId, albumId: rediscoverBlockedTrack.albumId, at: (240 + n) * DAY })
+      await play({ userId: user.id, recordingId: blockedTopAlbum.tracks[0]!.recordingId, albumId: blockedTopAlbum.albumId, at: (2 + n) * HOUR })
+      await play({ userId: user.id, recordingId: seedAlbum.tracks[0]!.recordingId, albumId: seedAlbum.albumId, at: (10 + n) * HOUR })
+    }
+    // Pre-populate cached homePicks BEFORE blocking so we also verify read-time filtering.
+    await db.insert(homePicks).values({
+      userId: user.id,
+      generatedAt: new Date(),
+      becauseArtistId: seedArtist.id,
+      becauseArtistIds: [blockedSim.id, keptSim1.id, keptSim2.id, keptSim3.id],
+      topArtistIds: [blockedTop.id, seedArtist.id, keptSim1.id, keptSim2.id],
+      rediscover: [
+        { id: rediscoverBlockedTrack.tracks[0]!.recordingId, albumId: rediscoverBlockedTrack.albumId },
+        { id: rediscoverKept.tracks[0]!.recordingId, albumId: rediscoverKept.albumId },
+      ],
+      hourly: {},
+    })
+
+    // Block blockedTop, blockedSim, and rediscoverBlockedTrack's song.
+    await db.insert(blockedArtists).values([
+      { userId: user.id, artistId: blockedTop.id },
+      { userId: user.id, artistId: blockedSim.id },
+    ])
+    await db.insert(blockedTracks).values({ userId: user.id, recordingId: rediscoverBlockedTrack.tracks[0]!.recordingId })
+    void simAlbums
+
+    const sections = await homeOf(user)
+    expect(section(sections, 'because-you-listened', 'artists').artists.map((a) => a.id)).toEqual([keptSim1.id, keptSim2.id, keptSim3.id])
+    expect(section(sections, 'top-artists', 'artists').artists.map((a) => a.id)).toEqual([seedArtist.id, keptSim1.id, keptSim2.id])
+    expect(section(sections, 'rediscover', 'tracks').tracks.map((t) => t.id)).toEqual([rediscoverKept.tracks[0]!.recordingId])
+    expect(section(sections, 'most-played', 'tracks').tracks.map((t) => t.id)).toEqual([seedAlbum.tracks[0]!.recordingId])
+    expect(section(sections, 'new-releases', 'albums').albums.map((a) => a.id)).toEqual([keptRelease.albumId])
+
+    // Blocking the `because` seed artist itself hides the entire `because-you-listened` section.
+    await db.insert(blockedArtists).values({ userId: user.id, artistId: seedArtist.id })
+    const afterSeedBlocked = await homeOf(user)
+    expect(ids(afterSeedBlocked)).not.toContain('because-you-listened')
   })
 })
