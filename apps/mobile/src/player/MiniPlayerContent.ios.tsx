@@ -75,7 +75,9 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   return <View ref={containerRef} collapsable={false} pointerEvents={preview ? 'none' : 'auto'}
     accessibilityElementsHidden={preview} style={styles.container}>
     <Animated.View style={[styles.container, visibility]}>
-      <Host ignoreSafeArea="container" style={styles.container}>
+      {/* Ignore both container and keyboard safe areas: the tab accessory keeps its fixed height
+          while the keyboard is open, so keyboard avoidance would push its content into its top edge. */}
+      <Host ignoreSafeArea="all" style={styles.container}>
         <HStack spacing={0} modifiers={[padding({ leading: compact ? 10 : 12, trailing: compact ? 4 : 6 }), frame({ maxHeight: Infinity })]}>
           {/* React Native rather than SwiftUI, so the titles can slide on the UI thread with a swipe
               and VoiceOver can offer the swipe's Next and Previous track as actions. */}
