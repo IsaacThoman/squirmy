@@ -134,13 +134,17 @@ export class CrossfadeEngine implements BrowserEngine {
       this.preloaded = null
       this.media = request.media ?? standby.request.media
       previous.engine.stop()
+      this.setFadeGain(this.active, 1)
       const { engine } = this.active
       engine.setGain(request.gain)
       this.emit({ type: 'status', status: { entryId: request.entryId, state: 'loading', positionMs: request.startMs } })
       // It waits past its silence, for a fade; loaded, it starts where it is asked to.
       if (request.startMs !== standby.startMs) engine.seek(request.startMs)
       if (request.autoplay) engine.play()
-      else this.emit({ type: 'status', status: engine.getStatus() })
+      else {
+        if (standby.starting) engine.pause()
+        this.emit({ type: 'status', status: engine.getStatus() })
+      }
       return this.sync()
     }
     this.media = request.media
@@ -288,11 +292,19 @@ export class CrossfadeEngine implements BrowserEngine {
   private dropStandby(): void {
     if (!this.standby) return
     this.standby = null
-    if (!this.fade) this.other(this.active).engine.stop()
+    if (!this.fade) {
+      const other = this.other(this.active)
+      other.engine.stop()
+      this.setFadeGain(other, 1)
+    }
   }
 
   private onEvent(slot: Slot, event: EngineEvent): void {
     if (slot === this.active) {
+      if (event.type === 'ended' && this.preloaded && this.active.engine.getStatus().entryId === this.preloaded.entryId) {
+        this.media = this.preloaded.media
+        this.preloaded = null
+      }
       this.emit(event)
       return this.sync()
     }
@@ -310,7 +322,9 @@ export class CrossfadeEngine implements BrowserEngine {
   private standbyFailed(): void {
     const request = this.standby!.request
     this.standby = null
-    this.other(this.active).engine.stop()
+    const other = this.other(this.active)
+    other.engine.stop()
+    this.setFadeGain(other, 1)
     this.active.engine.preload(request)
     this.sync()
   }
@@ -334,7 +348,10 @@ export class CrossfadeEngine implements BrowserEngine {
     }
     if (untilFade > START_LEAD_MS) return
     standby.starting = true
-    this.other(this.active).engine.play()
+    const incoming = this.other(this.active)
+    // Mute the incoming slot before playback starts so no full-volume burst leaks before the fade curve begins.
+    this.setFadeGain(incoming, 0)
+    incoming.engine.play()
   }
 
   /** The fade into `incoming` (`crossfadePlan`), once the loaded entry's length is known. */
@@ -379,13 +396,16 @@ export class CrossfadeEngine implements BrowserEngine {
     clearTimeout(fade.timer)
     this.fade = null
     fade.outgoing.engine.stop()
-    const gain = fade.outgoing.fade?.gain
-    if (gain && this.context) {
-      gain.cancelScheduledValues(this.context.currentTime)
-      gain.setValueAtTime(1, this.context.currentTime)
-    }
+    this.setFadeGain(fade.outgoing, 1)
     // A preload that came during the fade waited for this engine.
     if (this.preloaded && !this.standby) this.route()
+  }
+
+  private setFadeGain(slot: Slot, value: number): void {
+    const gain = slot.fade?.gain
+    if (!gain || !this.context) return
+    gain.cancelScheduledValues(this.context.currentTime)
+    gain.setValueAtTime(value, this.context.currentTime)
   }
 
   /** Ends a fade at once (a user's pause, seek, load or stop), without a click. */

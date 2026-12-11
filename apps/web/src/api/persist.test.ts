@@ -168,4 +168,49 @@ describe('the persisted cache', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(storage.data.size).toBe(0)
   })
+
+  it('re-enables IndexedDB persistence after an in-page sign-out or account deletion', async () => {
+    const { forgetPersistedCache, startPersisting } = await load()
+    const { setSignedInUser } = await import('@/auth/session')
+    const client = new QueryClient()
+    signedIn(client)
+    startPersisting(client)
+    client.setQueryData(queryKeys.home(), home)
+    hide()
+    await vi.waitFor(() => expect(storage.data.has(recordKey(user.id))).toBe(true))
+
+    // Simulate offline logout / account deletion (no page reload): forget cache, then clear session.
+    await forgetPersistedCache(user.id)
+    setSignedInUser(client, null, 'unreachable')
+    expect(storage.data.size).toBe(0)
+
+    // Signing in as another account in the same tab persists its cache again.
+    const nextUser = users[1]!
+    setSignedInUser(client, nextUser)
+    client.setQueryData(queryKeys.home(), home)
+    hide()
+    await vi.waitFor(() => expect(storage.data.get(pointerKey)).toBe(nextUser.id))
+    expect(storage.data.has(recordKey(nextUser.id))).toBe(true)
+
+    // And the newly persisted cache restores cleanly on a later load.
+    vi.resetModules()
+    const reloaded = new QueryClient()
+    expect(await (await load()).restoreQueryCache(reloaded)).toBe(true)
+    expect(reloaded.getQueryData(queryKeys.me())).toEqual(nextUser)
+    expect(reloaded.getQueryData(queryKeys.home())).toEqual(home)
+  })
+
+  it('re-enables persistence via resumePersisting even without an intermediate subscriber event', async () => {
+    const { forgetPersistedCache, resumePersisting, startPersisting } = await load()
+    const client = new QueryClient()
+    signedIn(client)
+    await forgetPersistedCache(user.id)
+    client.setQueryData(queryKeys.me(), null)
+    resumePersisting()
+    startPersisting(client)
+    signedIn(client, users[1]!)
+    client.setQueryData(queryKeys.home(), home)
+    hide()
+    await vi.waitFor(() => expect(storage.data.get(pointerKey)).toBe(users[1]!.id))
+  })
 })

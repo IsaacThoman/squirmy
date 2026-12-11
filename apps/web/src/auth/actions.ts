@@ -1,7 +1,7 @@
 import { ApiError } from '@squirmy/client-core'
 import { queryKeys, type DeleteAccountRequest, type User } from '@squirmy/contracts'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { forgetPersistedCache } from '@/api/persist'
+import { forgetPersistedCache, resumePersisting } from '@/api/persist'
 import { useApi } from '@/api/services'
 import { loadFailure } from '@/components/ui/load-failure'
 import type { DeleteAccountProps } from '@/components/settings/DeleteAccountDialog'
@@ -31,6 +31,7 @@ export function useLogout(): () => void {
       setSigningOut(false)
       setSignOutPending(true)
       setSignedInUser(queryClient, null, 'unreachable')
+      resumePersisting()
     },
     onError: () => setSigningOut(false),
   })
@@ -61,6 +62,7 @@ export function useAccountDeletion(open: boolean): Pick<DeleteAccountProps, 'del
       }
       await forgetPersistedCache(userId)
       setSignedInUser(queryClient, null, 'deleted')
+      resumePersisting()
       setSigningOut(false)
     },
   }
