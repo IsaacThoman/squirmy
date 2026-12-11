@@ -15,6 +15,8 @@ import { useBrowseBackLabel } from './links';
 export type NavChoice = { id: string; title: string; subtitle?: string; icon?: string; checked?: boolean; onPress: () => void };
 
 export type AlbumNavProps = {
+  /** Stable key across label/icon transitions (such as heart save/remove), so the SwiftUI button updates in place. */
+  id?: string;
   icon: string;
   label: string;
   onPress?: () => void;

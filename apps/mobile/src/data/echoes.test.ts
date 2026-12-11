@@ -11,10 +11,14 @@ describe('Echoes', () => {
 
   it('counts two changes to the same item as two echoes', () => {
     const echoes = new Echoes();
+    expect(echoes.hasPending(['track', 'a'])).toBe(false);
     echoes.expect(['track', 'a']);
     echoes.expect(['track', 'a']);
+    expect(echoes.hasPending(['track', 'a'])).toBe(true);
     expect(echoes.isOwn([['track', 'a']])).toBe(true);
+    expect(echoes.hasPending(['track', 'a'])).toBe(true);
     expect(echoes.isOwn([['track', 'a']])).toBe(true);
+    expect(echoes.hasPending(['track', 'a'])).toBe(false);
     expect(echoes.isOwn([['track', 'a']])).toBe(false);
   });
 

@@ -2,13 +2,18 @@
 import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MiniPlayerContent } from './MiniPlayerContent.ios';
 
 type HostProps = { ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
+type RecordedButton = { symbol: string; label: string; color?: string; selected?: boolean };
 
 const recordedHosts: HostProps[] = [];
 const recordedHStacks: { modifiers: Modifier[] }[] = [];
+const recordedButtons: RecordedButton[] = [];
+const mocks = vi.hoisted(() => ({
+  scheme: 'dark' as 'dark' | 'light',
+  heart: { icon: 'heart.fill' as const, label: 'Remove Trying on Shoes from library', selected: true, failed: false },
+}));
 
 vi.mock('@expo/ui/swift-ui', () => ({
   Host: (props: HostProps) => {
@@ -27,8 +32,15 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
 }));
 vi.mock('expo-symbols', () => ({ SymbolView: () => null }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: {
+    isDarkerSystemColorsEnabled: () => Promise.resolve(false),
+    isReduceTransparencyEnabled: () => Promise.resolve(false),
+    addEventListener: () => ({ remove: () => undefined }),
+  },
+  Platform: { OS: 'ios', isTV: false },
   Pressable: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StyleSheet: { create: <T,>(styles: T) => styles },
+  useColorScheme: () => mocks.scheme,
   useWindowDimensions: () => ({ width: 1180, height: 820, scale: 2, fontScale: 1 }),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
@@ -37,7 +49,12 @@ vi.mock('react-native-reanimated', () => ({
   useAnimatedStyle: () => ({}),
 }));
 vi.mock('../../modules/now-playing', () => ({ default: {} }));
-vi.mock('../native/Controls', () => ({ IconButton: () => null }));
+vi.mock('../native/Controls', () => ({
+  IconButton: (props: RecordedButton) => {
+    recordedButtons.push({ symbol: props.symbol, label: props.label, color: props.color, selected: props.selected });
+    return null;
+  },
+}));
 vi.mock('../playback', () => ({
   useLoading: () => 'none',
   useCurrentEntryId: () => 'entry-1',
@@ -51,20 +68,15 @@ vi.mock('../playback', () => ({
   usePlaybackActions: () => ({ playPause: vi.fn() }),
   usePlaybackOutput: () => ({ kind: 'local' }),
 }));
-vi.mock('../library/heart', () => ({ heartColor: () => '#FFFFFF' }));
 vi.mock('./design', () => ({ holdFeedback: vi.fn(), selectionFeedback: vi.fn() }));
 vi.mock('./destination', () => ({
   playbackDestination: () => ({ icon: 'airplayaudio', label: 'Playing on This iPad', away: false }),
   playbackDestinationAccessibility: () => ({}),
   playbackRoutePicker: () => null,
+  showRoutePickerFrom: vi.fn(),
 }));
 vi.mock('./useAudioRoute', () => ({ useAudioRoute: () => null }));
-vi.mock('./useCurrentTrackHeart', () => ({
-  useCurrentTrackHeart: () => ({
-    heart: { icon: 'heart', label: 'Save to library', selected: false, failed: false },
-    toggle: vi.fn(),
-  }),
-}));
+vi.mock('./useCurrentTrackHeart', () => ({ useCurrentTrackHeart: () => ({ heart: mocks.heart, toggle: vi.fn() }) }));
 vi.mock('./loading', () => ({ playPauseLabel: () => 'Pause', STILL_LOADING_LABEL: 'Still loading…' }));
 vi.mock('../ui', () => ({ Cover: () => null }));
 vi.mock('./transition', () => ({
@@ -77,10 +89,9 @@ vi.mock('./SwipeTitles', () => ({
   SwipeTitles: () => null,
   useSkipNeighbours: () => ({ previous: null, next: null }),
 }));
-vi.mock('../theme', () => ({
-  radii: { rowCover: 5 },
-  useColors: () => ({ text: '#FFFFFF', muted: '#A9A2B4', accent: '#8B74F2', liked: '#8B74F2' }),
-}));
+
+const { palettesFor } = await import('../theme');
+const { MiniPlayerContent } = await import('./MiniPlayerContent.ios');
 
 describe('MiniPlayerContent (iOS)', () => {
   afterEach(cleanup);
@@ -88,6 +99,9 @@ describe('MiniPlayerContent (iOS)', () => {
   beforeEach(() => {
     recordedHosts.length = 0;
     recordedHStacks.length = 0;
+    recordedButtons.length = 0;
+    mocks.scheme = 'dark';
+    mocks.heart = { icon: 'heart.fill', label: 'Remove Trying on Shoes from library', selected: true, failed: false };
   });
 
   it('ignores both container and keyboard safe areas so the software keyboard does not shift content inside the tab accessory', () => {
@@ -101,5 +115,31 @@ describe('MiniPlayerContent (iOS)', () => {
     render(<MiniPlayerContent native compact />);
     expect(recordedHosts).toHaveLength(1);
     expect(recordedHosts[0]?.ignoreSafeArea).toBe('all');
+  });
+
+  it('uses the cover/glass liked token in dark mode to match Now Playing, the queue and collection pages', () => {
+    render(<MiniPlayerContent native />);
+    const heart = recordedButtons.find(button => button.symbol === 'heart.fill');
+    expect(heart?.color).toBe(palettesFor(false, false).darkArtwork.liked);
+    expect(heart?.color).toBe('#CBC1FF');
+  });
+
+  it('uses the cover/glass liked token in light mode to match collection pages and NavGroup', () => {
+    mocks.scheme = 'light';
+    render(<MiniPlayerContent native />);
+    const heart = recordedButtons.find(button => button.symbol === 'heart.fill');
+    expect(heart?.color).toBe(palettesFor(false, false).lightArtwork.liked);
+    expect(heart?.color).toBe('#523C94');
+  });
+
+  it('uses the plain text color when unliked and danger color on failure', () => {
+    mocks.heart = { icon: 'heart' as never, label: 'Save Trying on Shoes to library', selected: false, failed: false };
+    render(<MiniPlayerContent native />);
+    expect(recordedButtons.find(button => button.symbol === 'heart')?.color).toBe(palettesFor(false, false).dark.text);
+
+    recordedButtons.length = 0;
+    mocks.heart = { icon: 'exclamationmark.circle' as never, label: 'Failed', selected: false, failed: true };
+    render(<MiniPlayerContent native />);
+    expect(recordedButtons.find(button => button.symbol === 'exclamationmark.circle')?.color).toBe(palettesFor(false, false).dark.danger);
   });
 });

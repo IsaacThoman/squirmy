@@ -80,8 +80,10 @@ const likedTracksKey = [...queryKeys.likes(), 'track'];
  * or the server's collection for a user who includes it), so `inLibrary` waits for the server's patch then
  * (`heartFields`). A refusal passes the `fields` that put the item back as it was.
  */
-function patchLike(queryClient: QueryClient, type: LikeEntityType, id: string, liked: boolean, fields = heartFields(type, liked)) {
-  applyChanges(queryClient, planChanges([{ kind: 'patch', entity: type, id, fields }]), { own: true });
+function patchLike(queryClient: QueryClient, tracks: TrackStore, type: LikeEntityType, id: string, liked: boolean, fields = heartFields(type, liked)) {
+  const plan = planChanges([{ kind: 'patch', entity: type, id, fields }]);
+  applyChanges(queryClient, plan, { own: true });
+  tracks.patch(plan.patches);
   if (type !== 'track') return;
   const queries = queryClient.getQueryCache().getAll();
   const list = queryClient.getQueryState(likedTracksKey);
@@ -172,17 +174,18 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     clearTimeout(retry.current.timer);
     void queue.flush().then(({ applied, refused }) => {
       if (activeQueue.current !== queue) return;
-      // The server has these now, and every cached copy was patched: what is remembered
-      // here gives way, so a later change from another device shows (Q47's cause).
+      // The server has these now, and every cached copy (query cache, library store and track store)
+      // is patched before dropping the local override, so readers never snap back while the socket
+      // echo is still batched or in flight.
       for (const like of applied) {
         if (queue.pending.some(item => item.type === like.type && item.id === like.id)) continue;
+        patchLike(queryClient, tracks, like.type, like.id, like.liked);
         remember(`${like.type}:${like.id}`, undefined);
-        patchLike(queryClient, like.type, like.id, like.liked);
       }
       const rollBack = (like: QueuedLike) => {
         if (queue.pending.some(item => item.type === like.type && item.id === like.id)) return;
+        patchLike(queryClient, tracks, like.type, like.id, !like.liked, heartRollback(like.type, like.liked, like.inLibrary));
         remember(`${like.type}:${like.id}`, undefined);
-        patchLike(queryClient, like.type, like.id, !like.liked, heartRollback(like.type, like.liked, like.inLibrary));
         // The heart shows it, and a tap on it sends the same change again.
         failLike(`${like.type}:${like.id}`, like.liked);
         announce(heartFailure(like.liked, like.title));
@@ -204,7 +207,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
         retry.current.timer = setTimeout(flush, delay);
       }
     });
-  }, [failLike, queryClient, queue, remember]);
+  }, [failLike, queryClient, queue, remember, tracks]);
   useEffect(() => {
     if (!offline) flush();
   }, [flush, offline]);
@@ -218,10 +221,10 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     const inLibrary = cachedInLibrary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
     dropLikeFailure(`${type}:${id}`);
     remember(`${type}:${id}`, liked);
-    patchLike(queryClient, type, id, liked);
+    patchLike(queryClient, tracks, type, id, liked);
     queue.add(inLibrary === undefined ? like : { ...like, inLibrary });
     flush();
-  }, [dropLikeFailure, flush, queryClient, queue, remember]);
+  }, [dropLikeFailure, flush, queryClient, queue, remember, tracks]);
   const setLiked = useCallback((type: LikeEntityType, id: string, liked: boolean, title?: string) =>
     change({ type, id, liked, ...title !== undefined && { title } }), [change]);
 
