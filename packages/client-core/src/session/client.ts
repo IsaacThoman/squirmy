@@ -154,6 +154,11 @@ export type SessionPlayer = {
    */
   systemVolume?: boolean
   /**
+   * Whether this playback device can natively decode Dolby Atmos (E-AC-3). Sent in `session:hello`
+   * when specified so the server knows whether to fetch Atmos on demand for this device.
+   */
+  atmosCapable?: boolean
+  /**
    * `resolvePlayback` failed for the current entry. `willRetry` is true for a failure that
    * may pass (no connection, a server error), which is retried every few seconds while the
    * session reports a stall; false when the server refused the track (a 4xx), which the
@@ -826,8 +831,13 @@ export class SessionClient {
     this.setConnection('connecting')
     const sentAt = this.now()
     const playing = this.playingHere()
-    const hello = {
-      device: this.device, canPlay: Boolean(this.player), detached: this.detached, ...(this.player ? { prepareHandoff: true } : {}), ...(playing ? { playing } : {}),
+    const hello: SessionHello = {
+      device: this.device,
+      canPlay: Boolean(this.player),
+      detached: this.detached,
+      ...(this.player ? { prepareHandoff: true } : {}),
+      ...(this.player?.atmosCapable !== undefined ? { atmosCapable: this.player.atmosCapable } : {}),
+      ...(playing ? { playing } : {}),
     }
     this.transport.request('session:hello', hello, REQUEST_TIMEOUT_MS, (_error, reply) => {
       if (attempt !== this.attempt) return

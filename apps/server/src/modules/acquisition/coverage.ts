@@ -129,11 +129,10 @@ export async function requestRecording(request: {
         }
       }
       if ((await stillWorking([request.recordingId], tier)).size > 0) return
-      // The requested tier couldn't be started: play any copy already on disk, or fall back to stereo.
-      if ((await ownedRecordings([request.recordingId])).size > 0) {
-        await announceOutcome({ ready: [request.recordingId] })
-        return
-      }
+      // Tell waiting sessions that this tier could not be started so they can walk the
+      // remaining tiers in the user's format priority order (or mark an owned copy ready).
+      await announceOutcome({ failed: [request.recordingId], cause: await refusalCause(error.code), tier })
+      return
     }
   }
   try {

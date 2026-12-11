@@ -1,9 +1,9 @@
-import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type MixDetail } from '@squirmy/contracts'
+import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type AudioFormatRule, type MixDetail } from '@squirmy/contracts'
 import { albumFormat, albumNeedsPreparing, songCountLabel } from '@squirmy/client-core'
 import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { TRACK_LIST_FOLLOW_MS } from '@/api/queries'
+import { TRACK_LIST_FOLLOW_MS, useUserSettings } from '@/api/queries'
 import { useCurrentUser } from '@/auth/session'
 import { FixMatch } from '@/components/admin/FixMatch'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
@@ -15,7 +15,7 @@ import { Rail, RailItem } from '@/components/music/Rail'
 import { SimilarSongs } from '@/components/music/SimilarSongs'
 import { TrackRowsSkeleton } from '@/components/music/Skeletons'
 import { TrackList } from '@/components/music/TrackList'
-import { VersionsMenu } from '@/components/music/VersionsMenu'
+import { useAlbumFormatMenuEntries } from '@/components/music/VersionsMenu'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
@@ -24,6 +24,7 @@ import { useDownloadMenu } from '@/offline/use-download-menu'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { albumNote, albumPresentation, albumTypeLabel, artistBlocked, awaitsTrackList, isPlayable, relatedAlbums } from '@/lib/catalog'
 import { formatReleaseDate } from '@/lib/format'
+import { useEngine } from '@/player/engine/engine-context'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
@@ -63,13 +64,18 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
   const viewer = useViewer()
   const user = useCurrentUser()
   const controls = usePlayerControls()
+  const engine = useEngine()
+  const settings = useUserSettings().data
+  const [menuOpen, setMenuOpen] = useState(false)
   const [editingTags, setEditingTags] = useState(false)
   const [fixing, setFixing] = useState(false)
   const tracks = album.discs.flatMap(disc => disc.tracks)
   const target = { kind: 'album', summary: album } as const
   const download = useDownloadMenu(target, () => tracks, tracks.some(track => track.availability === 'server' && isPlayable(track, viewer)))
+  const formatMenuEntries = useAlbumFormatMenuEntries(album, menuOpen)
+  const atmosCapable = (engine?.playbackQuery().codecs?.split(',').map(codec => codec.trim().toLowerCase()) ?? []).includes('eac3')
   const context = { type: 'album' as const, id: album.id, title: album.title }
-  const prepare = albumNeedsPreparing(album, viewer)
+  const prepare = albumNeedsPreparing(album, viewer, { audioFormats: settings?.audioFormats, atmosCapable })
   const actions = useTrackActions(tracks, context, prepare ? { onPlay: index => controls.playTracks(tracks, index, context, { prepare: true }) } : undefined)
   const wanted = library.isWanted(album.id, album.wanted)
   const playable = tracks.filter(track => isPlayable(track, viewer))
@@ -109,7 +115,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
         byline={<><ArtistLinks credit={album} /><DownloadedBadge target={target} /></>}
         // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
         meta={[album.type !== 'album' && albumTypeLabel(album.type), album.genres[0], album.year ? String(album.year) : null]}
-        details={<AlbumDetails album={album} songs={tracks.length} note={note} />}
+        details={<AlbumDetails album={album} songs={tracks.length} note={note} audioFormats={settings?.audioFormats} atmosCapable={atmosCapable} />}
         actions={(
           <PlayActions
             id={album.id}
@@ -119,6 +125,8 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
             onWant={library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? want : undefined}
           >
             <DropdownMenu
+              open={menuOpen}
+              onOpenChange={setMenuOpen}
               align="start"
               entries={[
                 ...albumMenuEntries({
@@ -140,12 +148,12 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                   onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
                   onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
                 }),
+                ...formatMenuEntries,
                 ...download,
                 ...(user.role === 'admin' && owned ? [{ kind: 'separator' }, { label: 'Fix match…', icon: <Wand2 />, onSelect: () => setFixing(true) }, { label: 'Edit tags…', icon: <Tags />, onSelect: () => setEditingTags(true) }] satisfies MenuEntry[] : []),
               ]}
               trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
             />
-            <VersionsMenu album={album} />
           </PlayActions>
         )}
       />
@@ -205,8 +213,8 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
  * like the facts above it (the pill is Now Playing's), why it does not all play, and how many songs
  * it has and how long they last, in small capitals.
  */
-function AlbumDetails({ album, songs, note }: { album: AlbumDetail; songs: number; note: string | null }) {
-  const format = albumFormat(album)
+function AlbumDetails({ album, songs, note, audioFormats, atmosCapable }: { album: AlbumDetail; songs: number; note: string | null; audioFormats?: readonly AudioFormatRule[]; atmosCapable?: boolean }) {
+  const format = albumFormat(album, { audioFormats, atmosCapable })
   return (
     <>
       {/* Read as its spoken name ("AAC, 320 kilobits per second"), not the abbreviations. */}

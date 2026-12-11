@@ -1,11 +1,11 @@
 import { ApiError, createInitialSession, diffQueue, queueChanged, queueLengths, reduceSession, splitSession, type AnySessionCommand, type ApiClient, type Session } from '@squirmy/client-core'
 import type { SquirmySocket } from '@squirmy/client-core/socket'
 import {
-  DEFAULT_ORGANIZE_TEMPLATE, ORGANIZE_TEMPLATE_TOKENS,
+  applyDolbyAtmosMode, DEFAULT_ORGANIZE_TEMPLATE, dolbyAtmosFromFormats, ORGANIZE_TEMPLATE_TOKENS,
   type AcquireResponse, type AcquisitionPolicy, type AlbumAcquirableFormats, type AlbumPage, type AlbumSummary, type CommandEnvelope, type ConnectInfo, type DeviceInfo, type HostBackupEntry, type HostBackupList, type HostConfig, type HostLogList, type HostPickFolderResponse, type HostRelayRegisterResponse, type HostStatus, type HostUpdateCheckResult, type Import, type LibraryItemPage, type LibraryRoot, type LibraryStats, type OrganizeTemplateInfo, type PairingDeviceKind, type PlaylistSummary,
   type DuplicatePage, type HealthPage, type HistoryImport, type HistoryImports, type HistoryImportSource, type QualityPage, type RemoveDuplicate, type TagEdit, type TagEditResult, type TagEditor,
   type CreateCustomMixRequest, type CustomMixConfig, type CustomMixRunList, type MixDetail, type MixPage, type MixPreview, type MixSnapshotRequest, type MixSummary, type UpdateCustomMixRequest,
-  type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UpdateHostConfigRequest, type UploadAlbum, type UploadFile, type User, type WantItem,
+  type ScrobblingStatus, type SearchResponse, type SearchResultKind, type SearchResults, type SessionHello, type SetupStatus, type TrackSummariesRequest, type TrackVersions, type UpdateHostConfigRequest, type UpdateUserSettings, type UploadAlbum, type UploadFile, type User, type WantItem,
 } from '@squirmy/contracts'
 import { vi } from 'vitest'
 import type { Services } from '@/api/services'
@@ -499,7 +499,11 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
     },
     userdata: {
       settings: vi.fn(async () => userSettings),
-      updateSettings: vi.fn(async (patch: object) => ({ ...userSettings, ...patch })),
+      updateSettings: vi.fn(async (patch: UpdateUserSettings) => {
+        const audioFormats = patch.audioFormats ?? (patch.dolbyAtmos ? applyDolbyAtmosMode(userSettings.audioFormats, patch.dolbyAtmos) : userSettings.audioFormats)
+        const dolbyAtmos = patch.audioFormats ? dolbyAtmosFromFormats(patch.audioFormats) : (patch.dolbyAtmos ?? userSettings.dolbyAtmos)
+        return { ...userSettings, ...patch, audioFormats, dolbyAtmos }
+      }),
       likes: vi.fn(async (type: string = 'track') => list(type === 'mix' ? [] : likedTracks)),
       like: vi.fn(async () => ok),
       unlike: vi.fn(async (): Promise<{ ok: true; savedAt: string | null }> => ({ ok: true, savedAt: null })),

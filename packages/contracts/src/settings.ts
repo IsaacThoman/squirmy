@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { DEFAULT_PENDING_MESSAGE, NewAccounts } from './auth.js'
+import { AudioTier } from './catalog.js'
 import { Id } from './common.js'
 import { FileDownloads, NormalizationMode, NormalizationTarget, StreamQuality } from './playback.js'
 import { SharePlayback } from './share.js'
@@ -8,11 +9,106 @@ import { SharePlayback } from './share.js'
 export const DolbyAtmosMode = z.enum(['auto', 'off'])
 export type DolbyAtmosMode = z.infer<typeof DolbyAtmosMode>
 
+/** One entry in the user's prioritized audio format list. */
+export const AudioFormatRule = z.object({
+  tier: AudioTier,
+  acquireOnDemand: z.boolean(),
+})
+export type AudioFormatRule = z.infer<typeof AudioFormatRule>
+
+/**
+ * Default audio format priority: best stereo first (matching the default best-stereo
+ * acquisition policy), Dolby Atmos last and not acquired on demand unless enabled.
+ */
+export const DEFAULT_AUDIO_FORMATS: readonly AudioFormatRule[] = [
+  { tier: 'hi_res_lossless', acquireOnDemand: true },
+  { tier: 'lossless', acquireOnDemand: true },
+  { tier: 'lossy', acquireOnDemand: true },
+  { tier: 'dolby_atmos', acquireOnDemand: false },
+]
+
+/** Fresh copy of the default audio format priority, optionally ranking Dolby Atmos first. */
+export function defaultAudioFormats(preferAtmos = false): AudioFormatRule[] {
+  const base = DEFAULT_AUDIO_FORMATS.map((rule) => ({ ...rule }))
+  if (!preferAtmos) return base
+  const atmos = base.find((rule) => rule.tier === 'dolby_atmos')!
+  return [atmos, ...base.filter((rule) => rule.tier !== 'dolby_atmos')]
+}
+
+/**
+ * Normalizes a stored or partial format priority list so every `AudioTier` appears
+ * exactly once, keeping valid user order and appending any missing tiers from the defaults.
+ */
+export function normalizeAudioFormats(raw: unknown, fallbackPreferAtmos = false): AudioFormatRule[] {
+  const defaults = defaultAudioFormats(fallbackPreferAtmos)
+  if (!Array.isArray(raw)) return defaults
+  const seen = new Set<AudioTier>()
+  const result: AudioFormatRule[] = []
+  for (const item of raw) {
+    const parsed = AudioFormatRule.safeParse(item)
+    if (!parsed.success || seen.has(parsed.data.tier)) continue
+    seen.add(parsed.data.tier)
+    result.push(parsed.data)
+  }
+  if (result.length === 0) return defaults
+  for (const fallback of defaults) {
+    if (!seen.has(fallback.tier)) result.push({ ...fallback })
+  }
+  return result
+}
+
+/** Derives the legacy `dolbyAtmos` mode from an ordered `audioFormats` list. */
+export function dolbyAtmosFromFormats(formats: readonly AudioFormatRule[]): DolbyAtmosMode {
+  const index = formats.findIndex((rule) => rule.tier === 'dolby_atmos')
+  return index >= 0 && index < formats.length - 1 ? 'auto' : 'off'
+}
+
+/** Moves `dolby_atmos` to the front (`auto`) or back (`off`) of an ordered `audioFormats` list. */
+export function applyDolbyAtmosMode(formats: readonly AudioFormatRule[], mode: DolbyAtmosMode): AudioFormatRule[] {
+  const normalized = normalizeAudioFormats(formats)
+  const atmos = normalized.find((rule) => rule.tier === 'dolby_atmos')!
+  const stereo = normalized.filter((rule) => rule.tier !== 'dolby_atmos')
+  return mode === 'auto' ? [{ ...atmos }, ...stereo] : [...stereo, { ...atmos }]
+}
+
+/**
+ * True when `formats` uses the default stereo acquisition order (`hi_res_lossless`, `lossless`,
+ * `lossy` all on-demand) and does not acquire `dolby_atmos` on demand.
+ */
+export function isDefaultStereoFormats(formats: readonly AudioFormatRule[]): boolean {
+  const normalized = normalizeAudioFormats(formats)
+  const atmos = normalized.find((rule) => rule.tier === 'dolby_atmos')
+  if (atmos?.acquireOnDemand) return false
+  const stereo = normalized.filter((rule) => rule.tier !== 'dolby_atmos')
+  return stereo.length === 3
+    && stereo[0]!.tier === 'hi_res_lossless' && stereo[0]!.acquireOnDemand
+    && stereo[1]!.tier === 'lossless' && stereo[1]!.acquireOnDemand
+    && stereo[2]!.tier === 'lossy' && stereo[2]!.acquireOnDemand
+}
+
+const ALL_AUDIO_TIERS = AudioTier.options
+
+/** Strict validation for `PATCH /api/v1/me/settings`: every `AudioTier` appears exactly once. */
+export const AudioFormatPreferences = z.array(AudioFormatRule)
+  .length(ALL_AUDIO_TIERS.length, `Must include all ${ALL_AUDIO_TIERS.length} audio formats`)
+  .refine(
+    (rules) => new Set(rules.map((rule) => rule.tier)).size === ALL_AUDIO_TIERS.length,
+    'Each audio format must appear exactly once',
+  )
+export type AudioFormatPreferences = z.infer<typeof AudioFormatPreferences>
+
+/** Forgiving read schema for stored `UserSettings.audioFormats`: normalizes and dedupes safely. */
+const StoredAudioFormats = z.preprocess(
+  (value) => (value === undefined ? undefined : normalizeAudioFormats(value)),
+  z.array(AudioFormatRule),
+)
+
 /** Per-user preferences, stored on the user row. */
 export const UserSettings = z.object({
   normalization: NormalizationMode.default('auto'),
   normalizationTarget: NormalizationTarget.default(-18),
   dolbyAtmos: DolbyAtmosMode.default('off'),
+  audioFormats: StoredAudioFormats.default(() => defaultAudioFormats()),
   qualityWifi: StreamQuality.default('original'),
   qualityCellular: StreamQuality.default('high'),
   adaptiveQuality: z.boolean().default(true),
@@ -47,11 +143,33 @@ export const UserSettings = z.object({
   allowExplicit: z.boolean().default(true),
 })
 export type UserSettings = z.infer<typeof UserSettings>
+
+/**
+ * Parses stored user settings, synthesizing `audioFormats` from legacy `dolbyAtmos: 'auto'`
+ * rows that have no explicit `audioFormats`, and keeping `dolbyAtmos` aligned with `audioFormats`.
+ */
+export function parseUserSettings(raw: unknown): UserSettings {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const record = raw as Record<string, unknown>
+    const hasStoredFormats = Array.isArray(record.audioFormats)
+      && record.audioFormats.some((item) => AudioFormatRule.safeParse(item).success)
+    if (!hasStoredFormats && record.dolbyAtmos === 'auto') {
+      return UserSettings.parse({ ...record, audioFormats: defaultAudioFormats(true), dolbyAtmos: 'auto' })
+    }
+    if (hasStoredFormats) {
+      const normalized = normalizeAudioFormats(record.audioFormats)
+      return UserSettings.parse({ ...record, audioFormats: normalized, dolbyAtmos: dolbyAtmosFromFormats(normalized) })
+    }
+  }
+  return UserSettings.parse(raw)
+}
+
 /** `PATCH /api/v1/me/settings`. Keys left out keep their value; there are no defaults here. */
 export const UpdateUserSettings = z.object({
   normalization: NormalizationMode,
   normalizationTarget: NormalizationTarget,
   dolbyAtmos: DolbyAtmosMode,
+  audioFormats: AudioFormatPreferences,
   qualityWifi: StreamQuality,
   qualityCellular: StreamQuality,
   adaptiveQuality: z.boolean(),

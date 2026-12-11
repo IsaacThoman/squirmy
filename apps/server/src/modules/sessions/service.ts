@@ -4,7 +4,7 @@ import {
 } from '@squirmy/client-core'
 import {
   COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, JAM_DRIFT_MS, QUEUE_LIMIT, SessionAttach, SessionDetach, SessionHandoff, SessionHandoffCancel, SignalReport,
-  type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, JAM_MEMBER_LIMIT, type JamAck, type JamInfo, JamRequest, type JamPreview, type JamPerson, type QueueEntry,
+  type AudioTier, type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, JAM_MEMBER_LIMIT, type JamAck, type JamInfo, JamRequest, type JamPreview, type JamPerson, type QueueEntry,
   type QueueSeed, type SessionCommand, type SessionHello, type SessionHelloAck, type SessionMoveAck, type SessionQueue, type SessionSnapshot,
   type SessionSyncAck, type SignalPath,
 } from '@squirmy/contracts'
@@ -132,6 +132,17 @@ function load(userId: string): Promise<SessionRecord> {
   return loadRecord(userId, recheck)
 }
 
+/** Whether the session's active (or target) playback device can decode Dolby Atmos natively. */
+function sessionAtmosCapable(record: SessionRecord, targetDeviceId?: string): boolean {
+  const deviceId = targetDeviceId ?? record.deviceId ?? record.session.activeDeviceId
+  if (!deviceId) return true
+  return connectedDevice(record.userId, deviceId)?.atmosCapable !== false
+}
+
+function cloneAttemptedTiers(source: ReadonlyMap<string, ReadonlySet<AudioTier>>): Map<string, Set<AudioTier>> {
+  return new Map([...source].map(([recordingId, tiers]) => [recordingId, new Set(tiers)]))
+}
+
 /**
  * Brings a session read from the database up to date: entries that were preparing may
  * be ready or unavailable by now, and its active device may not come back.
@@ -150,14 +161,17 @@ async function recheck(record: SessionRecord): Promise<void> {
     preparingEntries.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
     tracks,
     fetchable,
+    { atmosCapable: sessionAtmosCapable(record), attemptedTiers: record.attemptedTiers },
   )
   mergeFormatHints(record, preparingEntries, hints)
   for (const trackId of preparing) {
     const availability = tracks.get(trackId)?.availability ?? 'none'
-    const stillNeedsFormat = preparingEntries.some(entry => entry.trackId === trackId && needingFormat.has(`${entry.trackId}:${entry.albumId ?? ''}`))
+    const matching = preparingEntries.filter(entry => entry.trackId === trackId)
+    const stillNeedsFormat = matching.some(entry => needingFormat.has(`${entry.trackId}:${entry.albumId ?? ''}`))
+    const unacquirable = availability === 'on_demand' && matching.every(entry => hints.get(`${entry.trackId}:${entry.albumId ?? ''}`)?.unacquirable)
     if (availability === 'server' && !stillNeedsFormat) markReady(record, trackId)
     // `none` now: a provider missed it, or none is left that could fetch it.
-    else if (availability === 'none') applyFailure(record, trackId, { failure: 'unavailable' })
+    else if (availability === 'none' || unacquirable) applyFailure(record, trackId, { failure: 'unavailable' })
   }
   const active = record.session.activeDeviceId
   if (active && !connectedDevice(record.userId, active)) startGrace(record, active)
@@ -461,6 +475,7 @@ function applyServer(record: SessionRecord, command: AnySessionCommand, now = se
  * not advance when that device returns) rather than ticking while no device can start it.
  */
 function markReady(record: SessionRecord, trackId: string, now = settings.now()): void {
+  record.attemptedTiers.delete(trackId)
   const previous = record.session
   let next = reduceSession(previous, { command: { type: 'setEntryState', trackId, state: 'ready' }, now, commandId: newId() })
   const becameReady = next.current !== null && previous.current?.id === next.current.id
@@ -498,8 +513,16 @@ async function refreshEntries(record: SessionRecord, entries: readonly QueueEntr
   const { tracks, albums } = await entryUpdates(entries)
   if (!tracks.length && !albums.length) return
   for (const { trackId, id } of tracks) {
+    if (id === trackId) continue
+    const attempted = record.attemptedTiers.get(trackId)
+    if (attempted) {
+      record.attemptedTiers.delete(trackId)
+      const existing = record.attemptedTiers.get(id) ?? new Set<AudioTier>()
+      for (const tier of attempted) existing.add(tier)
+      record.attemptedTiers.set(id, existing)
+    }
     const origin = record.requested.get(trackId)
-    if (id === trackId || !origin) continue
+    if (!origin) continue
     record.requested.delete(trackId)
     if (record.requested.get(id) !== 'play') record.requested.set(id, origin)
   }
@@ -575,6 +598,20 @@ function requestUpcoming(record: SessionRecord): void {
       item.origin === 'prefetch' && item.entry.id !== entry.id ? [{ recordingId: item.entry.trackId, albumId: item.entry.albumId }] : [],
     ) : []
     const hint = record.formatHints.get(`${recordingId}:${entry.albumId ?? ''}`)
+    if (hint?.unacquirable) {
+      asks.push(async () => {
+        const wanted = !stopping && recordOf(record.key) === record && toPrepare(record.session).some(({ entry }) => entry.trackId === recordingId)
+        if (!wanted) {
+          if (record.requested.get(recordingId) === origin) record.requested.delete(recordingId)
+          return
+        }
+        await serial(userId, () => {
+          const latest = recordOf(record.key)
+          if (latest?.requested.delete(recordingId)) applyFailure(latest, recordingId, { failure: 'unavailable' })
+        }).catch(report)
+      })
+      continue
+    }
     const request = {
       userId,
       recordingId,
@@ -592,11 +629,13 @@ function requestUpcoming(record: SessionRecord): void {
       }
       await requestRecording(request).catch((error: unknown) => {
         report(error)
-        // A request that threw was never made, so no outcome will come: fail the entries
-        // rather than leave them preparing. A job that did start still marks them ready.
-        return serial(userId, () => {
+        // A request that threw was never made, so no outcome will come: fall back or fail
+        // rather than leave the entries preparing. A job that did start still marks them ready.
+        return serial(userId, async () => {
           const latest = recordOf(record.key)
-          if (latest?.requested.delete(recordingId)) applyFailure(latest, recordingId, { failure: 'error' })
+          if (!latest?.requested.delete(recordingId)) return
+          if (hint?.tier) await handleTierFailure(latest, recordingId, hint.tier, { failure: 'error' })
+          else applyFailure(latest, recordingId, { failure: 'error' })
         })
       }).catch(report)
     })
@@ -874,7 +913,7 @@ async function placeReturning(userId: string, deviceId: string, believed: boolea
 export function greet(userId: string, socketId: string, hello: SessionHello, reply: (ack: SessionHelloAck) => void): Promise<void> {
   const { device, canPlay } = hello
   const returning = !connectedDevice(userId, device.id)
-  joinDevice(userId, socketId, device, canPlay, settings.now(), hello.prepareHandoff)
+  joinDevice(userId, socketId, device, canPlay, settings.now(), hello.prepareHandoff, hello.atmosCapable)
   cancelGrace(userId, device.id)
   return serial(userId, async () => {
     await rememberDevice(db, userId, device)
@@ -964,6 +1003,7 @@ export function detach(userId: string, deviceId: string | null, socketId: string
       commandIds: new Set(shared.commandIds),
       requested: new Map(shared.requested),
       formatHints: new Map(shared.formatHints),
+      attemptedTiers: cloneAttemptedTiers(shared.attemptedTiers),
       failedInARow: shared.failedInARow,
       skippedTracks: new Set(shared.skippedTracks),
       deferred: new Map(shared.deferred),
@@ -1061,6 +1101,7 @@ export function attach(userId: string, deviceId: string | null, socketId: string
       shared.failedInARow = own.failedInARow
       shared.skippedTracks = new Set(own.skippedTracks)
       shared.deferred = new Map(own.deferred)
+      shared.attemptedTiers = cloneAttemptedTiers(own.attemptedTiers)
       shared.autoplayAskedFor = own.autoplayAskedFor
       // The shared queue is replaced: its edits are no longer there to undo.
       shared.undo = []
@@ -1155,6 +1196,7 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     if (command.type === 'playTracks') {
       record.failedInARow = 0
       record.skippedTracks.clear()
+      record.attemptedTiers.clear()
     }
     // The queue the edits kept for undo were made to is gone.
     if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) record.undo = []
@@ -1177,6 +1219,7 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
       && next.current?.state === 'preparing'
     ) {
       record.requested.delete(next.current.trackId)
+      record.attemptedTiers.delete(next.current.trackId)
     }
     const change = commit(record, next)
     // The issuing client holds its optimistic order until a fresh read can see this play.
@@ -1306,7 +1349,10 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
     case 'setVolume':
       return await isKnownDevice(userId, command.deviceId) ? command : 'unknown_device'
     case 'playTracks': {
-      const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: true })
+      const sender = connectedDevice(userId, deviceId)
+      const active = session.activeDeviceId
+      const target = (command.playHere && sender?.canPlay) || ((!active || !connectedDevice(userId, active)) && sender?.canPlay) ? deviceId : active ?? undefined
+      const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: true, atmosCapable: sessionAtmosCapable(record, target) })
       const { indexes } = trusted
       const seeds = addedBy(session, trusted.seeds, userId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
@@ -1322,14 +1368,14 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
     }
     case 'continueFrom': {
       // The row's track must survive as the current one: the list around it may lose some.
-      const { seeds, indexes, formatHints } = await trustSeeds(userId, command.tracks, { keepBlocked: true })
+      const { seeds, indexes, formatHints } = await trustSeeds(userId, command.tracks, { keepBlocked: true, atmosCapable: sessionAtmosCapable(record) })
       const index = indexes.indexOf(command.index)
       if (index < 0) return 'nothing_playable'
       mergeFormatHints(record, seeds, formatHints)
       return { ...command, tracks: addedBy(session, seeds, userId), index }
     }
     case 'enqueue': {
-      const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1 })
+      const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1, atmosCapable: sessionAtmosCapable(record) })
       const seeds = addedBy(session, trusted.seeds, userId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       // Checked here as well as in the reducer, which would only ignore it, so the client can say why.
@@ -1570,7 +1616,7 @@ async function jamCommand(host: SessionRecord, memberId: string, command: Sessio
       if (jam.queuePolicy !== 'everyone') return 'jam_host_only'
       // What the member may play, and of that what the host's session may hold: it fetches what is missing on the host's behalf.
       const mine = (await trustSeeds(memberId, command.tracks)).seeds
-      const hostTrusted = mine.length ? await trustSeeds(host.userId, mine) : null
+      const hostTrusted = mine.length ? await trustSeeds(host.userId, mine, { atmosCapable: sessionAtmosCapable(host) }) : null
       const seeds = hostTrusted ? addedBy(session, hostTrusted.seeds, memberId) : []
       if (!seeds.length) return 'nothing_playable'
       if (queuedCount(session) + seeds.length > QUEUE_LIMIT) return 'queue_full'
@@ -1811,7 +1857,7 @@ export function replaceQueue(userId: string, request: { trackIds: readonly strin
     const from = Math.max(0, request.currentId ? request.trackIds.indexOf(request.currentId) : 0)
     const trackIds = request.trackIds.slice(from, from + COMMAND_TRACK_LIMIT)
     const requested = trackIds.map(trackId => ({ trackId, durationMs: 0 }))
-    const trusted = requested.length ? await trustSeeds(userId, requested) : { seeds: [], indexes: [], formatHints: new Map<string, FormatHint>() }
+    const trusted = requested.length ? await trustSeeds(userId, requested, { atmosCapable: sessionAtmosCapable(record) }) : { seeds: [], indexes: [], formatHints: new Map<string, FormatHint>() }
     const { seeds, indexes } = trusted
     mergeFormatHints(record, seeds, trusted.formatHints)
     const start = Math.max(0, indexes.findIndex(index => trackIds[index] === request.currentId))
@@ -1888,6 +1934,69 @@ export function markRecordingReady(recordingId: string): Promise<void> {
  */
 export function markRecordingFailed(recordingId: string, failure: FetchFailure = { failure: 'error' }): Promise<void> {
   return setRecordingState(recordingId, failure)
+}
+
+/**
+ * Handles a failed fetch for a specific `AudioTier` on `recordingId`: records the failed
+ * tier so it is not retried in a loop, then walks the remaining tiers in the user's
+ * `audioFormats` priority order (falling back to the next acquirable tier or marking an
+ * owned copy ready) before failing the entry. Provider outages pause/defer immediately.
+ */
+export async function markRecordingTierFailed(recordingId: string, tier: AudioTier, failure: FetchFailure = { failure: 'unavailable' }): Promise<void> {
+  await Promise.all([...loadedRecords()].filter(record => !following(record))
+    .filter(record => record.requested.has(recordingId) || holds(record, recordingId) || awaitsOther(record, recordingId))
+    .map(({ userId, key }) => serial(userId, async () => {
+      const asked = recordOf(key)
+      if (asked && !holds(asked, recordingId)) await refreshEntries(asked, entriesOf(asked.session).filter(entry => asked.requested.has(entry.trackId)))
+      const record = recordOf(key)
+      if (!record) return
+      record.requested.delete(recordingId)
+      if (!holds(record, recordingId)) return
+      await handleTierFailure(record, recordingId, tier, failure)
+    })))
+}
+
+async function handleTierFailure(record: SessionRecord, recordingId: string, tier: AudioTier, failure: FetchFailure): Promise<void> {
+  if (following(record)) return
+  const attempted = record.attemptedTiers.get(recordingId) ?? new Set<AudioTier>()
+  attempted.add(tier)
+  record.attemptedTiers.set(recordingId, attempted)
+  if (failure.failure === 'outage') {
+    applyFailure(record, recordingId, failure)
+    return
+  }
+  const matching = entriesOf(record.session).filter(entry => entry.trackId === recordingId && entry.state === 'preparing' && !entry.blocked)
+  if (matching.length === 0) return
+  const tracks = await lookupTracks([recordingId])
+  const track = tracks.get(recordingId)
+  if (!track || track.availability === 'none') {
+    applyFailure(record, recordingId, failure)
+    return
+  }
+  const fetchable = await isRequester(record.userId)
+  const { needing, hints } = await entriesNeedingFormat(
+    record.userId,
+    matching.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
+    tracks,
+    fetchable,
+    { atmosCapable: sessionAtmosCapable(record), attemptedTiers: record.attemptedTiers },
+  )
+  mergeFormatHints(record, matching, hints)
+  const needsAnotherAttempt = matching.some(entry => {
+    const key = `${entry.trackId}:${entry.albumId ?? ''}`
+    if (needing.has(key)) return true
+    return track.availability === 'on_demand' && !hints.get(key)?.unacquirable
+  })
+  if (needsAnotherAttempt) {
+    requestUpcoming(record)
+    return
+  }
+  if (track.availability === 'server') {
+    record.skippedTracks.clear()
+    markReady(record, recordingId)
+    return
+  }
+  applyFailure(record, recordingId, failure)
 }
 
 async function setRecordingState(recordingId: string, failure: FetchFailure | null): Promise<void> {
@@ -1977,11 +2086,13 @@ export async function syncVersionPick(userId: string, type: 'album' | 'track', e
           && (type === 'album' ? entry.albumId === entityId : entry.trackId === entityId))
       if (!matching.length) continue
       const tracks = await lookupTracks([...new Set(matching.map(entry => entry.trackId))])
+      for (const entry of matching) record.attemptedTiers.delete(entry.trackId)
       const { needing, hints } = await entriesNeedingFormat(
         userId,
         matching.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
         tracks,
         fetchable,
+        { atmosCapable: sessionAtmosCapable(record) },
       )
       mergeFormatHints(record, matching, hints)
       const seen = new Set<string>()
@@ -1992,6 +2103,59 @@ export async function syncVersionPick(userId: string, type: 'album' | 'track', e
         const track = tracks.get(entry.trackId)
         if (!track) continue
         const wantsPreparing = track.availability === 'on_demand' || needing.has(`${entry.trackId}:${entry.albumId ?? ''}`)
+        if (wantsPreparing && entry.state === 'ready') {
+          record.requested.delete(entry.trackId)
+          applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'preparing' })
+        } else if (wantsPreparing && entry.state === 'preparing') {
+          record.requested.delete(entry.trackId)
+          reask = true
+        } else if (!wantsPreparing && entry.state === 'preparing' && track.availability === 'server') {
+          record.requested.delete(entry.trackId)
+          markReady(record, entry.trackId)
+        }
+      }
+      if (reask) requestUpcoming(record)
+    }
+  })
+}
+
+/**
+ * Re-evaluates upcoming and preparing entries on loaded sessions of `userId` after their
+ * global `audioFormats` or `dolbyAtmos` setting changes (without interrupting a currently
+ * playing `ready` song mid-stream).
+ */
+export async function syncAudioFormats(userId: string): Promise<void> {
+  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  if (!keys.length) return
+  const fetchable = await isRequester(userId)
+  await serial(userId, async () => {
+    for (const key of keys) {
+      const record = recordOf(key)
+      if (!record || following(record)) continue
+      record.attemptedTiers.clear()
+      const { current, manual, queue, autoplayQueue } = record.session
+      const entries = [...(current?.state === 'preparing' ? [current] : []), ...manual, ...queue, ...autoplayQueue]
+        .filter(entry => !entry.blocked && entry.state !== 'failed')
+      if (!entries.length) continue
+      const tracks = await lookupTracks([...new Set(entries.map(entry => entry.trackId))])
+      const { needing, hints } = await entriesNeedingFormat(
+        userId,
+        entries.map(entry => ({ trackId: entry.trackId, albumId: entry.albumId })),
+        tracks,
+        fetchable,
+        { atmosCapable: sessionAtmosCapable(record) },
+      )
+      mergeFormatHints(record, entries, hints)
+      const seen = new Set<string>()
+      let reask = false
+      for (const entry of entries) {
+        if (seen.has(entry.trackId)) continue
+        seen.add(entry.trackId)
+        const track = tracks.get(entry.trackId)
+        if (!track) continue
+        const key = `${entry.trackId}:${entry.albumId ?? ''}`
+        const unacquirable = track.availability === 'on_demand' && Boolean(hints.get(key)?.unacquirable)
+        const wantsPreparing = (track.availability === 'on_demand' && !unacquirable) || needing.has(key)
         if (wantsPreparing && entry.state === 'ready') {
           record.requested.delete(entry.trackId)
           applyServer(record, { type: 'setEntryState', trackId: entry.trackId, state: 'preparing' })

@@ -524,5 +524,48 @@ describe('userdata', () => {
       // The status reports each service's switch, and other devices show it.
       expect(invalidated).toHaveBeenCalledWith({ user: person.id }, [queryKeys.settings(), queryKeys.scrobbling()])
     })
+
+    it('stores prioritized audioFormats, syncs legacy dolbyAtmos both ways, and reads legacy rows cleanly', async () => {
+      const person = await signIn()
+      const custom = [
+        { tier: 'dolby_atmos' as const, acquireOnDemand: true },
+        { tier: 'lossy' as const, acquireOnDemand: true },
+        { tier: 'lossless' as const, acquireOnDemand: true },
+        { tier: 'hi_res_lossless' as const, acquireOnDemand: false },
+      ]
+      const updated = body(await call(person, { method: 'PATCH', url: '/me/settings', payload: { audioFormats: custom } }), UserSettings)
+      expect(updated.audioFormats).toEqual(custom)
+      expect(updated.dolbyAtmos).toBe('auto')
+
+      // Legacy PATCH dolbyAtmos: 'off' moves dolby_atmos behind stereo while preserving acquireOnDemand flags.
+      const legacyOff = body(await call(person, { method: 'PATCH', url: '/me/settings', payload: { dolbyAtmos: 'off' } }), UserSettings)
+      expect(legacyOff.dolbyAtmos).toBe('off')
+      expect(legacyOff.audioFormats).toEqual([
+        { tier: 'lossy', acquireOnDemand: true },
+        { tier: 'lossless', acquireOnDemand: true },
+        { tier: 'hi_res_lossless', acquireOnDemand: false },
+        { tier: 'dolby_atmos', acquireOnDemand: true },
+      ])
+
+      // Legacy PATCH dolbyAtmos: 'auto' moves dolby_atmos back ahead of stereo.
+      const legacyAuto = body(await call(person, { method: 'PATCH', url: '/me/settings', payload: { dolbyAtmos: 'auto' } }), UserSettings)
+      expect(legacyAuto.dolbyAtmos).toBe('auto')
+      expect(legacyAuto.audioFormats[0]).toEqual({ tier: 'dolby_atmos', acquireOnDemand: true })
+
+      // A legacy database row with dolbyAtmos: 'auto' and no audioFormats synthesizes Atmos first without on-demand fetch.
+      await db.update(users).set({ settings: { dolbyAtmos: 'auto' } }).where(eq(users.id, person.id))
+      const fromLegacyRow = body(await call(person, { url: '/me/settings' }), UserSettings)
+      expect(fromLegacyRow.dolbyAtmos).toBe('auto')
+      expect(fromLegacyRow.audioFormats).toEqual([
+        { tier: 'dolby_atmos', acquireOnDemand: false },
+        { tier: 'hi_res_lossless', acquireOnDemand: true },
+        { tier: 'lossless', acquireOnDemand: true },
+        { tier: 'lossy', acquireOnDemand: true },
+      ])
+
+      // Invalid audioFormats payloads are rejected with 400.
+      expect(errorCode(await call(person, { method: 'PATCH', url: '/me/settings', payload: { audioFormats: custom.slice(0, 3) } }), 400)).toBe('invalid_request')
+      expect(errorCode(await call(person, { method: 'PATCH', url: '/me/settings', payload: { audioFormats: [...custom.slice(0, 3), custom[0]] } }), 400)).toBe('invalid_request')
+    })
   })
 })

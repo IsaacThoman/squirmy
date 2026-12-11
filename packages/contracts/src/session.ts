@@ -753,6 +753,8 @@ export const SessionHello = z.object({
   canPlay: z.boolean(),
   /** This socket can prepare a handoff without becoming the active output. */
   prepareHandoff: z.boolean().optional(),
+  /** Whether this device can natively decode Dolby Atmos (E-AC-3). Omitted by older clients. */
+  atmosCapable: z.boolean().optional(),
   /** Whether this device was in its own session when the client last heard from the server. */
   detached: z.boolean(),
   /**

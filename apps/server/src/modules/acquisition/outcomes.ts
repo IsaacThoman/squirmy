@@ -18,7 +18,7 @@ import { sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db, getSql, type Executor, type Transaction } from '../../database/client.js'
 import { uuidArray } from '../catalog/sql.js'
-import { markRecordingFailed, markRecordingReady, markRecordingRestored } from '../sessions/index.js'
+import { markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed } from '../sessions/index.js'
 import { ownedRecordings } from './catalog.js'
 import { OUTAGE_REASON } from './health.js'
 import { jobTier } from './tiers.js'
@@ -28,8 +28,10 @@ import { activeProviders } from './providers.js'
 /**
  * `cause`: why the `failed` recordings failed (see `EntryFailure`); `error` when left out.
  * `outage` is how workers before `cause` said `cause: 'outage'`.
+ * `tier`: when set, the `failed` recordings failed only for that requested `AudioTier`,
+ * so sessions can fall back down the user's format priority list before failing the entry.
  */
-export type Outcome = { ready: string[]; failed: string[]; cause?: EntryFailure; outage?: boolean; restored?: string[] }
+export type Outcome = { ready: string[]; failed: string[]; cause?: EntryFailure; outage?: boolean; restored?: string[]; tier?: AudioTier }
 
 const channel = 'squirmy_acquisition'
 const maxPayloadBytes = 7900
@@ -128,6 +130,7 @@ export async function announceOutcome(outcome: Partial<Outcome>, tx?: Transactio
       ready: slice.filter((item) => item.ready).map((item) => item.id),
       failed: slice.filter((item) => !item.ready).map((item) => item.id),
       ...(outcome.cause ? { cause: outcome.cause } : {}),
+      ...(outcome.tier ? { tier: outcome.tier } : {}),
     })
     if (Buffer.byteLength(payload) > maxPayloadBytes) throw new Error('Acquisition outcome too large')
     await notify(payload)
@@ -139,13 +142,18 @@ export async function announceOutcome(outcome: Partial<Outcome>, tx?: Transactio
 }
 
 /** Applies an outcome to the loaded sessions. Must run in the API process. */
-export async function applyOutcome({ ready, failed, cause, outage, restored = [] }: Outcome) {
+export async function applyOutcome({ ready, failed, cause, outage, restored = [], tier }: Outcome) {
   for (const id of ready) waiters.get(id)?.forEach((wake) => wake('ready'))
-  for (const id of failed) waiters.get(id)?.forEach((wake) => wake(cause === 'unavailable' ? 'unavailable' : 'error'))
+  if (!tier) for (const id of failed) waiters.get(id)?.forEach((wake) => wake(cause === 'unavailable' ? 'unavailable' : 'error'))
   for (const id of restored) await markRecordingRestored(id)
   for (const id of ready) await markRecordingReady(id)
   const failure = cause ?? (outage ? 'outage' : 'error')
-  for (const id of failed) await markRecordingFailed(id, failure === 'outage' ? { failure, reason: OUTAGE_REASON } : { failure })
+  const details = failure === 'outage' ? { failure, reason: OUTAGE_REASON } : { failure }
+  if (tier) {
+    for (const id of failed) await markRecordingTierFailed(id, tier, details)
+  } else {
+    for (const id of failed) await markRecordingFailed(id, details)
+  }
 }
 
 /**

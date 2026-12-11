@@ -335,39 +335,18 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
 
 /**
  * When a playback/prefetch fetch for a specific tier ends without delivering some recordings:
- * - Any recording that already has another file on disk becomes ready (plays the existing copy).
- * - Any recording with no file at all falls back to a default stereo fetch, or fails if nothing
- *   can supply it so waiting sessions never hang in `preparing`.
+ * wait if another job is still working on that same tier (e.g. an album-level Atmos fallback),
+ * otherwise notify sessions of the tier-specific failure so they walk the user's remaining
+ * `audioFormats` priority rules (falling back to the next acquirable tier or an owned copy
+ * before failing the entry).
  */
 async function settleTierFallback(row: JobRow, recordingIds: readonly string[], cause: EntryFailure) {
   const targetTier = requestedTier(row)
-  const stillFetchingTier = targetTier ? await stillWorking(recordingIds, targetTier, row.id) : new Set<string>()
+  if (!targetTier) return
+  const stillFetchingTier = await stillWorking(recordingIds, targetTier, row.id)
   const unresolved = recordingIds.filter((id) => !stillFetchingTier.has(id))
   if (unresolved.length === 0) return
-  const existing = await ownedRecordings(unresolved, null)
-  const ready = unresolved.filter((id) => existing.has(id))
-  if (ready.length > 0) await announceOutcome({ ready })
-  const missing = unresolved.filter((id) => !existing.has(id))
-  if (missing.length === 0) return
-  const working = await stillWorking(missing, null, row.id)
-  for (const id of missing) {
-    if (working.has(id)) continue
-    if (!row.requestedBy) {
-      await announceOutcome({ failed: [id], cause })
-      continue
-    }
-    try {
-      await requestTrack(row.requestedBy, id, row.albumId, row.origin, undefined, null)
-    } catch (error) {
-      if (!(error instanceof AppError)) {
-        report(error)
-        await announceOutcome({ failed: [id], cause: 'error' })
-        continue
-      }
-      if (error.code === 'already_available') await announceOutcome({ ready: [id] })
-      else if ((await stillWorking([id], null)).size === 0) await announceOutcome({ failed: [id], cause })
-    }
-  }
+  await announceOutcome({ failed: unresolved, cause, tier: targetTier })
 }
 
 /**

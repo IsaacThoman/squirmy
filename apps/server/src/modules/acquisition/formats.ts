@@ -9,7 +9,7 @@ import { albumWithTracks, ownedTiersByRecording, providerAlbumQuery } from './ca
 import { ProviderCallError, resolveItems } from './client.js'
 import { activeProviders, providerSupportsTier, type ActiveProvider } from './providers.js'
 import { cachedOffers, FRESH_OFFER_MS, RESOLVE_BATCH, resolveRecordings, usableOffers } from './resolve.js'
-import { FORMAT_TIER_ORDER, isMultichannelOffer, jobTier, offerCodec, offerQuality, offerTier } from './tiers.js'
+import { FORMAT_TIER_ORDER, isMultichannelOffer, jobTier, offerCodec, offerMatchesTier, offerQuality, offerTier } from './tiers.js'
 
 async function inFlightTiers(albumId: string, ids: readonly string[]): Promise<Set<AudioTier>> {
   const rows = await db.execute<{ tier: AudioTier }>(sql`
@@ -81,28 +81,47 @@ const TIER_FAILURE_COOLDOWN_MS = 10 * 60_000
 
 /**
  * Of the given `(recordingId, tier)` pairs, the ones that can be attempted on demand: an
- * active provider supports that tier and no job for that recording and tier failed recently
- * (ignoring failures from before `pickedAt`, so explicitly picking a format always tries it).
+ * active provider supports that tier, no job for that recording and tier failed recently
+ * (ignoring failures from before `pickedAt`, so explicitly picking a format always tries it),
+ * and for non-picked stereo tiers, cached fresh offers have not already ruled out every
+ * supporting provider.
  */
 export async function acquirableRecordingTiers(pairs: readonly { recordingId: string; tier: AudioTier; pickedAt?: Date }[]): Promise<Set<string>> {
   if (pairs.length === 0) return new Set()
   const providers = await activeProviders()
   if (providers.length === 0) return new Set()
-  const supported = pairs.filter(({ tier }) => providers.some((provider) => providerSupportsTier(provider, tier)))
+  const supportingByTier = new Map<AudioTier, ActiveProvider[]>()
+  for (const tier of FORMAT_TIER_ORDER) {
+    supportingByTier.set(tier, providers.filter((provider) => providerSupportsTier(provider, tier)))
+  }
+  const supported = pairs.filter(({ tier }) => (supportingByTier.get(tier)?.length ?? 0) > 0)
   if (supported.length === 0) return new Set()
   const ids = [...new Set(supported.map((pair) => pair.recordingId))]
   const since = new Date(Date.now() - TIER_FAILURE_COOLDOWN_MS)
-  const failed = await db.execute<{ id: string; tier: AudioTier; completedAt: Date }>(sql`
-    select unnest(j.recording_ids) as id, ${jobTier('j')} as tier, max(j.completed_at) as "completedAt"
-    from acquisition_jobs j
-    where j.status in ('failed', 'rejected') and j.completed_at > ${since.toISOString()}
-      and ${jobTier('j')} is not null and j.recording_ids && ${uuidArray(ids)}
-    group by 1, 2`)
+  const checkOffers = supported.some(({ tier, pickedAt }) => tier !== 'dolby_atmos' && !pickedAt)
+  const [failed, cached] = await Promise.all([
+    db.execute<{ id: string; tier: AudioTier; completedAt: Date }>(sql`
+      select unnest(j.recording_ids) as id, ${jobTier('j')} as tier, max(j.completed_at) as "completedAt"
+      from acquisition_jobs j
+      where j.status in ('failed', 'rejected') and j.completed_at > ${since.toISOString()}
+        and ${jobTier('j')} is not null and j.recording_ids && ${uuidArray(ids)}
+      group by 1, 2`),
+    checkOffers ? cachedOffers(providers.map((provider) => provider.id), ids, FRESH_OFFER_MS) : Promise.resolve([]),
+  ])
   const latestFailure = new Map(failed.map((row) => [`${row.id}:${row.tier}`, new Date(row.completedAt).getTime()]))
+  const offersByProviderRecording = new Map(cached.map((row) => [`${row.providerId}:${row.recordingId}`, usableOffers(row.offers)]))
   return new Set(supported.flatMap(({ recordingId, tier, pickedAt }) => {
     const key = `${recordingId}:${tier}`
     const failedAt = latestFailure.get(key)
     const cutoff = pickedAt ? Math.max(since.getTime(), pickedAt.getTime()) : since.getTime()
-    return failedAt !== undefined && failedAt > cutoff ? [] : [key]
+    if (failedAt !== undefined && failedAt > cutoff) return []
+    if (tier !== 'dolby_atmos' && !pickedAt) {
+      const supporting = supportingByTier.get(tier) ?? []
+      const allCached = supporting.every((provider) => offersByProviderRecording.has(`${provider.id}:${recordingId}`))
+      if (allCached && !supporting.some((provider) => offersByProviderRecording.get(`${provider.id}:${recordingId}`)!.some((offer) => offerMatchesTier(offer, tier)))) {
+        return []
+      }
+    }
+    return [key]
   }))
 }
