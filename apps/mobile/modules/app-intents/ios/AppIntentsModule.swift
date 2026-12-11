@@ -17,6 +17,11 @@ public class AppIntentsModule: Module {
       SurfacePaths.appGroup != nil
     }
 
+    /// The build includes SiriKit's `INPlayMediaIntent` capability for Lock Screen media suggestions.
+    Constant("hasMediaSuggestions") {
+      MediaSuggestionsController.isAvailable
+    }
+
     /// JavaScript is ready for requests (`true`) or no longer is.
     Function("setListening") { (listening: Bool) in
       DispatchQueue.main.async {
@@ -46,6 +51,18 @@ public class AppIntentsModule: Module {
 
     AsyncFunction("donate") { (item: [String: Any]) in
       DispatchQueue.main.async { SquirmyIntentsHost.donate(item) }
+    }
+
+    AsyncFunction("setMediaSuggestions") { (items: [[String: Any]], promise: Promise) in
+      MediaSuggestionsController.shared.setSuggestions(items) { promise.resolve() }
+    }
+
+    AsyncFunction("donateMediaSuggestion") { (item: [String: Any], promise: Promise) in
+      MediaSuggestionsController.shared.donate(item) { promise.resolve() }
+    }
+
+    AsyncFunction("clearMediaSuggestions") { (promise: Promise) in
+      MediaSuggestionsController.shared.clear { promise.resolve() }
     }
 
     /// The downloads' progress, or null when none are running.

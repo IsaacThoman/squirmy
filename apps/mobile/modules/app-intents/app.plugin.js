@@ -1,24 +1,37 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { IOSConfig, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
+const { IOSConfig, withAppDelegate, withEntitlementsPlist, withInfoPlist, withXcodeProject } = require('expo/config-plugins');
 
 /**
  * Squirmy outside the app on iOS: App Intents for Siri, Shortcuts, Spotlight and the widgets'
  * buttons, compiled into the app target (the App Intents metadata processor reads only the
- * app's own Swift, not a pod's static library), and a WidgetKit extension with the Home Screen
- * and Lock Screen widgets and the Live Activity. Both read what the app writes in one App Group
- * container, `group.<bundle id>`.
+ * app's own Swift, not a pod's static library), SiriKit media intents for Lock Screen and Control
+ * Center suggestions, and a WidgetKit extension with the Home Screen and Lock Screen widgets and
+ * the Live Activity. Both read what the app writes in one App Group container, `group.<bundle id>`.
  *
  * `widgets: false` builds the app without the extension and the App Group, for a team whose
  * provisioning profiles do not have the App Group yet; Siri and Shortcuts still work.
+ * `siri: false` leaves out the SiriKit entitlement and `INPlayMediaIntent` handler for profiles
+ * without the Siri capability.
  */
 
 const appGroupKey = 'SquirmyAppGroup';
 const schemeKey = 'SquirmyURLScheme';
 const groupEntitlement = 'com.apple.security.application-groups';
+const siriEntitlement = 'com.apple.developer.siri';
+const playMedia = 'INPlayMediaIntent';
+const musicCategory = 'INMediaCategoryMusic';
+const siriUsage = 'Play music from your Squirmy library with Siri.';
 const extensionName = 'SquirmyWidgets';
 const sceneOriginal = 'class SceneDelegate: ExpoAppSceneDelegate {';
 const sceneReplacement = 'class SceneDelegate: SquirmySceneDelegate {';
+const appDelegateMarker = 'class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {';
+const mediaHandlerMethod = `${appDelegateMarker}
+  func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+    guard intent is INPlayMediaIntent else { return nil }
+    return SquirmyMediaIntentHandler()
+  }
+`;
 
 /** Swift each target compiles, from this module's folders. */
 const sources = {
@@ -31,12 +44,14 @@ const swiftIn = folder => fs.readdirSync(path.join(__dirname, folder)).filter(na
 
 const appGroupOf = config => `group.${config.ios.bundleIdentifier}`;
 
-module.exports = (config, { widgets = true } = {}) => {
+module.exports = (config, { widgets = true, siri = true } = {}) => {
   config = withEntitlementsPlist(config, mod => {
     const groups = (mod.modResults[groupEntitlement] ?? []).filter(group => group !== appGroupOf(mod));
     if (widgets) groups.push(appGroupOf(mod));
     if (groups.length) mod.modResults[groupEntitlement] = groups;
     else delete mod.modResults[groupEntitlement];
+    if (siri) mod.modResults[siriEntitlement] = true;
+    else delete mod.modResults[siriEntitlement];
     return mod;
   });
 
@@ -49,6 +64,40 @@ module.exports = (config, { widgets = true } = {}) => {
     } else {
       delete plist[appGroupKey];
       delete plist.NSSupportsLiveActivities;
+    }
+    if (siri) {
+      plist.NSSiriUsageDescription ??= siriUsage;
+      plist.INIntentsSupported = [...new Set([...(plist.INIntentsSupported ?? []), playMedia])];
+      plist.INSupportedMediaCategories = [...new Set([...(plist.INSupportedMediaCategories ?? []), musicCategory])];
+    } else {
+      const remove = (key, value) => {
+        const remaining = plist[key]?.filter(entry => entry !== value);
+        if (remaining?.length) plist[key] = remaining;
+        else delete plist[key];
+      };
+      if (plist.NSSiriUsageDescription === siriUsage) delete plist.NSSiriUsageDescription;
+      remove('INIntentsSupported', playMedia);
+      remove('INSupportedMediaCategories', musicCategory);
+    }
+    return mod;
+  });
+
+  config = withAppDelegate(config, mod => {
+    const appDelegate = mod.modResults;
+    if (siri) {
+      if (appDelegate.language !== 'swift' || !appDelegate.contents.includes(appDelegateMarker)) {
+        throw new Error('Squirmy’s media suggestions could not find Expo’s generated app delegate.');
+      }
+      if (!appDelegate.contents.includes('handlerFor intent: INIntent')) {
+        if (!/^import Intents$/m.test(appDelegate.contents)) {
+          appDelegate.contents = `import Intents\n${appDelegate.contents}`;
+        }
+        appDelegate.contents = appDelegate.contents.replace(appDelegateMarker, mediaHandlerMethod);
+      }
+    } else if (appDelegate.contents.includes(mediaHandlerMethod)) {
+      appDelegate.contents = appDelegate.contents
+        .replace(/^import Intents\n/, '')
+        .replace(mediaHandlerMethod, appDelegateMarker);
     }
     return mod;
   });

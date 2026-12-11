@@ -31,6 +31,9 @@ import { queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../p
 import { SheetPickerRow } from '../SheetUI';
 import { SheetLink, SheetPage, SheetRowLabel } from '../SheetStack';
 import { StorageSection } from '../streamingCache/StorageSection';
+import {
+  mediaSuggestionsAvailable, mediaSuggestionsLabel, mediaSuggestionsNote, setMediaSuggestions, useMediaSuggestions,
+} from '../surfaces/mediaSuggestions';
 import { setTabBarMinimizes, tabBarMinimizeAvailable, tabBarMinimizeLabel, tabBarMinimizeNote, useTabBarMinimizes } from '../tabBarMinimize';
 import { useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
@@ -70,6 +73,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const [crossfade] = useCrossfadeSetting();
   const queueHeaders = useQueueHeaderMode();
   const tabBarMinimizes = useTabBarMinimizes();
+  const mediaSuggestions = useMediaSuggestions();
   const backdropStyle = useBackdropStyle();
   const watch = useWatchSnapshot();
   const toggle = [tint(colors.accent)];
@@ -156,6 +160,11 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
     {tabBarMinimizeAvailable() && <Section title="Tab Bar" footer={<Footer>{tabBarMinimizeNote}</Footer>}>
       <Toggle isOn={tabBarMinimizes} onIsOnChange={setTabBarMinimizes} modifiers={toggle}>
         <Text>{tabBarMinimizeLabel}</Text>
+      </Toggle>
+    </Section>}
+    {mediaSuggestionsAvailable() && <Section title="Lock Screen" footer={<Footer>{mediaSuggestionsNote}</Footer>}>
+      <Toggle isOn={mediaSuggestions} onIsOnChange={setMediaSuggestions} modifiers={toggle}>
+        <Text>{mediaSuggestionsLabel}</Text>
       </Toggle>
     </Section>}
     <Section>

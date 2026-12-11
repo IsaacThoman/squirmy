@@ -4,7 +4,7 @@
  */
 import { artworkUrl } from '@squirmy/client-core';
 import type { Artwork, HomeResponse, QueueEntry, TrackSummary } from '@squirmy/contracts';
-import type { SurfaceItem, SurfaceNowPlaying, SurfaceSnapshot } from '../../modules/app-intents';
+import type { MediaSuggestionItem, SurfaceItem, SurfaceNowPlaying, SurfaceSnapshot } from '../../modules/app-intents';
 import { homeItemCollection } from '../library/collections';
 
 /** Covers are fetched at this size and made smaller on the phone. */
@@ -87,6 +87,48 @@ export function recentItems(home: HomeResponse | undefined): RecentItem[] {
       link: String(collection.href), art: collection.artwork ?? collection.artworks?.[0],
     }];
   }).slice(0, recentLimit);
+}
+
+/**
+ * Items for SiriKit's Lock Screen and Control Center media suggestions: Jump back in first, then
+ * Made for you mixes (deduplicated, up to `recentLimit`), each with its cached or server cover.
+ */
+export function suggestedMediaItems(input: {
+  home: HomeResponse | undefined;
+  serverUrl: string;
+  keptArtwork: (artworkId: string) => string | null;
+}): MediaSuggestionItem[] {
+  const seen = new Set<string>();
+  const link = (page: string, id: string) => `${page}/${id}`;
+  const sections = ['jump-back-in', 'made-for-you']
+    .map(id => input.home?.sections.find(candidate => candidate.kind === 'items' && candidate.id === id))
+    .filter((section): section is Extract<HomeResponse['sections'][number], { kind: 'items' }> => section?.kind === 'items');
+  const results: MediaSuggestionItem[] = [];
+  for (const section of sections) {
+    for (const item of section.items) {
+      const collection = homeItemCollection(item, link);
+      if (!collection || collection.kind === 'recent') continue;
+      const id = collection.kind === 'liked' ? collection.key : `${collection.kind}:${collection.key}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const art = collection.artwork ?? collection.artworks?.[0];
+      const source = art ? (input.keptArtwork(art.id) ?? artworkUrl(input.serverUrl, art, artworkSize)) : null;
+      results.push({
+        id,
+        kind: collection.kind,
+        title: collection.title,
+        ...(collection.subtitle ? { subtitle: collection.subtitle } : {}),
+        ...(art ? { artwork: `${art.id}.jpg` } : {}),
+        ...(source ? { artworkUrl: source } : {}),
+      });
+      if (results.length >= recentLimit) return results;
+    }
+  }
+  return results;
+}
+
+export function suggestedMediaKey(items: readonly MediaSuggestionItem[]): string {
+  return JSON.stringify(items);
 }
 
 /**

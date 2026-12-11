@@ -27,7 +27,6 @@ module.exports = (config, { enabled = false } = {}) => {
       entitlements[siriEntitlement] = true;
     } else {
       delete entitlements[carEntitlement];
-      delete entitlements[siriEntitlement];
     }
     return mod;
   });
@@ -56,20 +55,12 @@ module.exports = (config, { enabled = false } = {}) => {
       plist.INIntentsSupported = [...new Set([...(plist.INIntentsSupported ?? []), playMedia])];
       plist.INSupportedMediaCategories = [...new Set([...(plist.INSupportedMediaCategories ?? []), music])];
     } else if (scenes[carRole]) {
-      // A developer can re-run prebuild with a different entitlement setting.
-      const removeCarPlay = (key, value) => {
-        const remaining = plist[key]?.filter((entry) => entry !== value);
-        if (remaining?.length) plist[key] = remaining;
-        else delete plist[key];
-      };
+      // A developer can re-run prebuild with a different entitlement setting; Siri keys are owned by app-intents.
       delete scenes[carRole];
       for (const phone of scenes[phoneRole] ?? []) {
         if (phone.UISceneDelegateClassName === phoneDelegate) phone.UISceneDelegateClassName = expoPhoneDelegate;
       }
       manifest.UIApplicationSupportsMultipleScenes = false;
-      if (plist.NSSiriUsageDescription === siriUsage) delete plist.NSSiriUsageDescription;
-      removeCarPlay('INIntentsSupported', playMedia);
-      removeCarPlay('INSupportedMediaCategories', music);
     }
     return mod;
   });
@@ -87,9 +78,11 @@ module.exports = (config, { enabled = false } = {}) => {
       if (appDelegate.language !== 'swift' || !appDelegate.contents.includes(delegateMarker)) {
         throw new Error('Squirmy CarPlay could not find Expo’s generated app delegate.');
       }
-      if (!appDelegate.contents.includes(carPlayDelegate)) {
-        appDelegate.contents = 'import Intents\n' +
-          appDelegate.contents.replace(delegateMarker, carPlayDelegate);
+      if (!appDelegate.contents.includes('handlerFor intent: INIntent')) {
+        if (!/^import Intents$/m.test(appDelegate.contents)) {
+          appDelegate.contents = `import Intents\n${appDelegate.contents}`;
+        }
+        appDelegate.contents = appDelegate.contents.replace(delegateMarker, carPlayDelegate);
       }
     } else if (appDelegate.contents.includes(carPlayDelegate)) {
       appDelegate.contents = appDelegate.contents
