@@ -75,4 +75,26 @@ describe('the fetched folder', () => {
     const after = await db.select().from(mediaFiles).where(eq(mediaFiles.id, delivered!.id))
     expect(after[0]).toMatchObject({ relPath: 'Kept/Heard Once/01 Sampled.flac', source: 'scan', cached: false, missingSince: null })
   })
+
+  it('keeps the original row on its own root when a copy appears while the original root is unavailable', async () => {
+    const original = await insertRoot({ name: 'Original', path: await folder(), mode: 'read_only', watch: false })
+    const copy = await insertRoot({ name: 'Copy', path: await folder(), mode: 'read_only', watch: false })
+    await album(original.path, 'Music')
+    await scanRoot({ rootId: original.id })
+    const [file] = await filesOf(original.id)
+    await probeFile({ fileId: file!.id })
+    await analyzeFile({ fileId: file!.id })
+
+    const unplugged = await folder()
+    await rename(path.join(original.path, 'Music'), path.join(unplugged, 'Music'))
+    // The same album exists on another disk. Its audio hash must not move the old row.
+    await album(copy.path, 'Music')
+    await scanRoot({ rootId: copy.id })
+    const [duplicate] = await filesOf(copy.id)
+    await probeFile({ fileId: duplicate!.id })
+    await analyzeFile({ fileId: duplicate!.id })
+    const [after] = await filesOf(original.id)
+    expect(after).toMatchObject({ id: file!.id, missingSince: null, audioHash: expect.any(String) })
+    expect(await filesOf(copy.id)).toMatchObject([{ id: duplicate!.id, audioHash: after!.audioHash }])
+  })
 })

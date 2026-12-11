@@ -22,6 +22,7 @@ import { libraryRoots, mediaFiles } from '../../database/schema.js'
 import { fileKind } from '../imports/paths.js'
 import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
+import { openLibraryRoot } from './root-availability.js'
 
 export type DeletedFile = typeof mediaFiles.$inferSelect
 
@@ -41,9 +42,9 @@ function report(error: unknown) {
 }
 
 /**
- * Deletes one present file in a managed root from disk and the database. Null when the file
- * is gone, not present, outside a managed root, or fails `where`. Throws when the file
- * cannot be deleted from disk; its row is kept.
+ * Deletes one present file in a managed root from disk and the database. Returns null
+ * for an ineligible row or an unavailable root. On other disk errors it keeps the row
+ * and throws.
  */
 export async function deleteLibraryFile(fileId: string, options: DeleteOptions = {}): Promise<DeletedFile | null> {
   const removed = await db.transaction(async (tx) => {
@@ -55,9 +56,12 @@ export async function deleteLibraryFile(fileId: string, options: DeleteOptions =
       .for('update', { of: mediaFiles })
     if (!row) return null
     await options.beforeUnlink?.(tx, row.file)
-    await unlink(path.join(row.rootPath, row.file.relPath)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-    })
+    try {
+      await unlink(path.join(row.rootPath, row.file.relPath))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if (!await openLibraryRoot(row.rootPath, true)) return null
+    }
     await tx.delete(mediaFiles).where(eq(mediaFiles.id, fileId))
     await options.beforeOrphans?.(tx, row.file)
     await removeOrphans(tx, { albumIds: [row.file.albumId], releaseIds: [row.file.releaseId], recordingIds: [row.file.recordingId] })

@@ -37,6 +37,8 @@ Each folder's **⋯** menu has **Scan now**, **Edit…** (name, managed, watchin
 
 A scan walks the folder and compares every file's path, size and modification time with what the library knows: new files are read, changed ones are read again, vanished ones are marked missing.
 
+If a library folder is inaccessible or contains no scannable audio while the catalog still expects files there, Squirmy skips the scan and keeps its file records. The admin roots API reports `available: false` until the folder is accessible and its audio returns.
+
 Scans happen:
 
 - when a folder is added, and on **Scan now**;

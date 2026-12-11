@@ -64,7 +64,7 @@ Server     server_settings, http_cache and rate_limits (metadata clients),
 - **Availability on every track and album:** `none`, `on_demand` or `server` for tracks; `none`, `on_demand`, `partial` or `full` for albums. Clients overlay "on device" themselves.
 - **Local-only rows.** Unidentified music gets catalog rows with no MusicBrainz ID, built from file tags.
 - **Merges.** When a local-only album is matched later, or MusicBrainz merges two IDs, one transaction re-points files and user data and leaves a redirect.
-- **Missing files get a grace period.** An unmounted drive marks files missing rather than emptying the library.
+- **Missing files get a grace period.** An unavailable drive keeps its file records until the library folder returns.
 
 ## Metadata sources
 

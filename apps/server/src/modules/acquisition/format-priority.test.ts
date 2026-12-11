@@ -136,6 +136,8 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
     configureAcquisition({ pollMs: 50 })
 
     rootDir = await realpath(await mkdtemp(path.join(tmpdir(), 'squirmy-priority-')))
+    // The owned-track factory supplies database rows. Give their root some audio on disk too.
+    await makeTone(rootDir, { path: 'local.flac' })
     rootId = (await insertRoot({ name: 'Priority', path: rootDir, mode: 'managed', watch: false })).id
     await updateAcquisitionPolicy({ deliveryBaseUrl: baseUrl, targetRootId: rootId })
     provider = startProvider()
