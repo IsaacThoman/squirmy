@@ -104,7 +104,9 @@ function CarPlaySession({ native, car }: { native: Native; car: CarPlayState }) 
   const albumId = current?.albumId ?? track?.album?.id;
   const artist = track?.artists[0];
   const nowPlaying = {
-    shuffle: session.shuffle, repeat: session.repeat, liked: favorite.active, hasTrack: playingHere && favorite.available,
+    shuffle: session.shuffle, repeat: session.repeat,
+    liked: favorite.available ? favorite.active : null,
+    hasTrack: playingHere && Boolean(current),
     upNext: Boolean(current || upcoming.length), album: Boolean(albumId || artist),
   };
 

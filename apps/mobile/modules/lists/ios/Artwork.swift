@@ -121,7 +121,7 @@ final class ArtworkView: UIView {
   }
 
   func setCover(_ next: CoverSpec?) {
-    guard next != cover else { return }
+    guard next != cover || (next == nil && iconView.isHidden) else { return }
     operation?.cancel()
     operation = nil
     cover = next

@@ -508,9 +508,13 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     playlist: editsItems ? {
       id, itemIds, editing,
       onMove: (itemId, toIndex) => {
-        const from = itemIds.indexOf(itemId);
-        const target = itemIds[toIndex];
+        const ids = currentIds.current;
+        const from = ids.indexOf(itemId);
+        const target = ids[toIndex];
         if (from < 0 || !target || target === itemId) return;
+        const next = ids.filter(entry => entry !== itemId);
+        next.splice(toIndex, 0, itemId);
+        currentIds.current = next;
         edits.move(id, itemId, toIndex, { itemId: target, side: from < toIndex ? 'after' : 'before' });
       },
       onRemove: itemId => edits.removeItem(id, itemId),
@@ -879,9 +883,15 @@ export function GenreScreen({ id, onBack, link, bottomInset = 155 }: PageProps) 
   const cover = useGenreCovers(Platform.OS === 'android' ? [id] : noGenres)[0];
   // iOS: as many tiles stand in as the genre has albums, from Search's list of genres.
   const expected = useGenres(onIos).data?.find(genre => genre.name === id)?.albumCount;
+  const recommendedLoading = recommended.isPending && recommended.fetchStatus !== 'paused';
+  const showSkeleton = onIos && !picks.length && (albums.isPending || (!albums.items.length && recommendedLoading));
   return <CollectionGridPage title={id} sections={sections} onBack={onBack} bottomInset={bottomInset} genre={Platform.OS === 'android' ? cover?.artwork ?? null : undefined} expected={expected}
-    onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} loading={onIos && albums.isPending}
+    onEndReached={albums.loadMore} loadingMore={albums.isFetchingNextPage} loading={showSkeleton}
     footer={!albums.data ? <QueryState query={albums} what={id} />
-      : !albums.items.length && !picks.length && <PageEmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />} />;
+      : !albums.items.length && !picks.length
+        ? recommendedLoading
+          ? <QueryState query={recommended} what={id} />
+          : <PageEmptyState icon="square.stack" title="No albums yet" description={`Albums tagged ${id} show up here.`} />
+        : null} />;
 }
 

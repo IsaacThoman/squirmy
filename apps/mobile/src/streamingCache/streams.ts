@@ -11,6 +11,7 @@ export function engineStreams(): EngineStreams | null {
   return {
     prefetch: (key, url) => native.prefetch(key, url),
     cancelPrefetch: key => native.cancelPrefetch(key),
+    clearCache: prefix => native.clearCache?.(prefix ?? null),
     subscribe: (listener: (report: StreamReport) => void) => {
       const complete = native.addListener('cacheComplete', ({ cacheKey, uri, bytes }) => listener({ key: cacheKey, uri, bytes }));
       const dropped = native.addListener('cacheDropped', ({ cacheKey, message }) => listener({ key: cacheKey, uri: null, message }));

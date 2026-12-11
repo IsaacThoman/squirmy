@@ -98,6 +98,8 @@ export type SquirmyAudio = {
   prefetch(cacheKey: string, url: string): void;
   /** Stops a prefetch; its download goes on while an item reads it. */
   cancelPrefetch(cacheKey: string): void;
+  /** Removes cached streams on Android (matching `prefix`, or all when omitted/null). */
+  clearCache?(prefix?: string | null): void;
   addListener(event: 'status', listener: (status: NativeStatus) => void): EventSubscription;
   addListener(event: 'ended' | 'interrupted' | 'resumed', listener: (event: { entryId: string }) => void): EventSubscription;
   addListener(event: 'error', listener: (event: { entryId: string; message: string }) => void): EventSubscription;

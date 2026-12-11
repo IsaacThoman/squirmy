@@ -1080,4 +1080,37 @@ describe('DownloadManager lyrics', () => {
     expect(track1.mock.calls.length).toBeGreaterThanOrEqual(2);
     stops.forEach(stop => stop());
   });
+
+  it('resumes a download if Wi-Fi returns while its pause is still settling', async () => {
+    const { manager, files, network, settle } = await setup();
+    manager.setOptions({ wifiOnly: true });
+    addSongs(manager, [track(1)]);
+    await settle();
+    const transfer = files.transfers[0]!;
+    expect(transfer.runs).toBe(1);
+    expect(manager.track(id(1))?.state).toBe('downloading');
+
+    // Hold the async pause so Wi-Fi can flicker back before `transfer.run()` resolves with null.
+    let finishPause!: () => void;
+    const realPause = transfer.pause.bind(transfer);
+    transfer.pause = () => new Promise<void>(resolve => {
+      finishPause = () => {
+        void realPause();
+        resolve();
+      };
+    });
+
+    network.set('cellular');
+    // Wi-Fi comes back before the transfer finishes pausing.
+    network.set('wifi');
+    finishPause();
+    await settle();
+
+    // `finish()` calls `pump()` after marking paused, so the transfer resumes instead of stranding in `queued`.
+    expect(transfer.runs).toBe(2);
+    expect(manager.track(id(1))?.state).toBe('downloading');
+    transfer.complete();
+    await settle();
+    expect(manager.track(id(1))?.state).toBe('done');
+  });
 });

@@ -93,10 +93,11 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
     {save}
     <StudioPage editor={editor} />
   </SheetPage>;
+  const failure = <FailureSection failure={editor.failure} />;
   const pages = (page: string) => page === 'edit' ? studio
-    : page === 'sound' ? <SheetPage title="Sound & Filters">{save}<SoundPage editor={editor} /></SheetPage>
-      : page === 'schedule' ? <SheetPage title="Refresh & Order">{save}<SchedulePage editor={editor} /></SheetPage>
-        : page === 'preview' ? <SheetPage title="Preview Mix">{save}<PreviewPage editor={editor} /></SheetPage>
+    : page === 'sound' ? <SheetPage title="Sound & Filters">{save}{failure}<SoundPage editor={editor} /></SheetPage>
+      : page === 'schedule' ? <SheetPage title="Refresh & Order">{save}{failure}<SchedulePage editor={editor} /></SheetPage>
+        : page === 'preview' ? <SheetPage title="Preview Mix">{save}{failure}<PreviewPage editor={editor} /></SheetPage>
           : null;
   return <SheetStack pages={pages}>
     {fromStart ? <SheetPage title="New Mix" onClose={onClose}>
@@ -594,6 +595,15 @@ function TrackRow({ track }: { track: TrackSummary }) {
 // ---------------------------------------------------------------------------
 // Pushed pages
 // ---------------------------------------------------------------------------
+
+/** A save failure on a pushed options page (the studio shows it under the hero). */
+function FailureSection({ failure }: { failure: string | null }) {
+  const colors = useColors();
+  if (!failure) return null;
+  return <Section>
+    <Text modifiers={[font({ textStyle: 'footnote', weight: 'semibold' }), foregroundStyle(colors.danger)]}>{failure}</Text>
+  </Section>;
+}
 
 /** How it sounds (energy, tempo, danceability), when it's from, which genres, and which songs. */
 function SoundPage({ editor }: { editor: CustomMixEditor }) {

@@ -64,6 +64,8 @@ export type EngineStreams = {
   prefetch(key: string, url: string): void;
   /** Stops a prefetch; the download goes on while the engine plays it. */
   cancelPrefetch(key: string): void;
+  /** Drops native playback cache entries (matching `prefix`, or all when omitted). */
+  clearCache?(prefix?: string): void;
   /** Each keyed stream once, as it ends. Returns a function that stops listening. */
   subscribe(listener: (report: StreamReport) => void): () => void;
 };
@@ -100,9 +102,10 @@ const keyOf = (row: Pick<CacheRow, 'trackId' | 'quality'>) => `${row.trackId}:${
 /** Streams waiting for the engine's word are forgotten past this many, oldest first: most are of songs skipped or never loaded. */
 const maxStreams = 64;
 
-/** The stream's key for the engine: the same file in the same profile is the same bytes, whatever URL signs it. */
-export function streamKeyOf(descriptor: Pick<PlaybackDescriptor, 'fileId' | 'profile'>): string {
-  return `${descriptor.fileId}:${descriptor.profile}`;
+/** The stream's key for the engine: scoped to `account` when set so accounts never share cached streams. */
+export function streamKeyOf(descriptor: Pick<PlaybackDescriptor, 'fileId' | 'profile'>, account?: string): string {
+  const base = `${descriptor.fileId}:${descriptor.profile}`;
+  return account ? `${account}:${base}` : base;
 }
 
 /**
@@ -162,6 +165,8 @@ export class StreamingCache {
   private stopStreams: (() => void) | undefined;
 
   constructor(private readonly ports: {
+    /** Account key used to scope native engine stream cache keys per account. */
+    account?: string;
     index: CacheIndex;
     files: CacheFiles;
     network: DownloadNetwork;
@@ -241,6 +246,7 @@ export class StreamingCache {
   /** Removes what another account keeps here, when it is removed from the device. */
   forgetAccount(account: string): void {
     if (this.afterLoad(() => this.forgetAccount(account))) return;
+    this.ports.streams?.clearCache?.(`${account}:`);
     const gone = this.foreign.filter(row => row.account === account);
     if (!gone.length) return;
     this.dropForeign(gone);
@@ -403,6 +409,7 @@ export class StreamingCache {
     for (const job of this.keeping) job.cancelled = true;
     this.held = true;
     this.drop([...this.rows.values()]);
+    this.ports.streams?.clearCache?.(this.ports.account ? `${this.ports.account}:` : undefined);
     this.pump();
   }
 
@@ -604,7 +611,7 @@ export class StreamingCache {
 
   /** Remembers that the stream is wanted, so its file is kept when the engine hands it over. */
   private expect(stream: Stream): string {
-    const key = streamKeyOf(stream.descriptor);
+    const key = streamKeyOf(stream.descriptor, this.ports.account);
     this.streams.delete(key);
     this.streams.set(key, stream);
     if (this.streams.size > maxStreams) this.streams.delete(this.streams.keys().next().value!);

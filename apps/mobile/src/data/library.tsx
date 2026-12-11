@@ -24,6 +24,15 @@ import { useLibraryStore } from '../library-store/hooks';
 
 type LikeKey = `${LikeEntityType}:${string}`;
 
+type PlaylistEditQueueEntry = {
+  /** Number of move/remove edits still pending for this playlist. */
+  pending: number;
+  /** The last server-confirmed playlist snapshot before the remaining pending edits. */
+  snapshot: PlaylistDetail | undefined;
+  /** Serialized promise chain for this playlist; resolves whether every move in the chain succeeded. */
+  chain: Promise<boolean>;
+};
+
 /**
  * What stays the same while the library changes: the stores and the commands. A song row
  * reads its own heart from `likes`, so a heart, a refusal or a realtime message re-renders
@@ -46,6 +55,8 @@ type LibraryValue = {
   setWanted: (type: WantEntityType, id: string, wanted: boolean, title: string) => void;
   /** Shows `message` on the playlist's page and announces it; null takes it away, as the next edit does. */
   failPlaylist: (id: string, message: string | null) => void;
+  /** Per-playlist queue serializing item move/remove mutations so rapid drags cannot race. */
+  playlistEdits: Map<string, PlaylistEditQueueEntry>;
   /** Blocks or unblocks an artist for this user. Shows at once, goes back if the server refuses. */
   setArtistBlocked: (id: string, blocked: boolean, name?: string) => Promise<void>;
   /**
@@ -117,6 +128,10 @@ export function LibraryProvider({ children }: PropsWithChildren) {
     apiRef.current = api;
   }, [api]);
   const tracks = useMemo(() => new TrackStore(body => apiRef.current?.catalog.trackSummaries(body) ?? noSummaries()), [account]);
+  const playlistEdits = useMemo(() => {
+    void account;
+    return new Map<string, PlaylistEditQueueEntry>();
+  }, [account]);
   const queue = useMemo(() => api && account ? new LikeQueue(likeStorage(account), ({ type, id, liked }) => {
     // The server patches this phone too (it already shows the change, so that echo is not
     // refetched) and invalidates the lists that gain or lose the item: the library's, Liked
@@ -348,8 +363,8 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   }, [api, queryClient, tracks]);
 
   const value = useMemo<LibraryValue>(() => ({
-    tracks, likes, setLiked, setWanted, failPlaylist, setArtistBlocked, setTrackBlocked,
-  }), [failPlaylist, likes, setArtistBlocked, setLiked, setTrackBlocked, setWanted, tracks]);
+    tracks, likes, setLiked, setWanted, failPlaylist, playlistEdits, setArtistBlocked, setTrackBlocked,
+  }), [failPlaylist, likes, playlistEdits, setArtistBlocked, setLiked, setTrackBlocked, setWanted, tracks]);
   const wantState = useMemo<Wants>(() => ({
     isWanted: (id, fromServer = false) => wantChanges.get(id) ?? (fromServer || wantedIds.has(id)),
     failures: wantFailures,
@@ -451,7 +466,7 @@ export type AddResult = { skipped: boolean };
 export function usePlaylistActions() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
-  const { failPlaylist, tracks: trackStore } = useLibrary();
+  const { failPlaylist, playlistEdits, tracks: trackStore } = useLibrary();
   const settle = (playlist: PlaylistDetail | PlaylistSummary) => {
     if ('items' in playlist) queryClient.setQueryData(queryKeys.playlist(playlist.id), playlist);
     void queryClient.invalidateQueries({ queryKey: [...queryKeys.playlists(), 'list'] });
@@ -459,16 +474,6 @@ export function usePlaylistActions() {
   };
   const cached = (id: string) => queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
   const run = <T,>(work: (api: Api) => Promise<T>) => api ? work(api) : Promise.reject(new Error('Signed out'));
-  // Each playlist's moves still on their way, resolving whether all were made: reordering's ✕ waits for them.
-  // Once they are all answered the entry goes: a refusal has put its move back by then.
-  const moving = useRef(new Map<string, Promise<boolean>>());
-  const track = (id: string, pending: Promise<boolean>) => {
-    moving.current.set(id, pending);
-    void pending.then(() => {
-      if (moving.current.get(id) === pending) moving.current.delete(id);
-    });
-    return pending;
-  };
 
   const create = useMutation({
     mutationFn: (name: string) => run(api => api.userdata.createPlaylist({ name })),
@@ -501,30 +506,70 @@ export function usePlaylistActions() {
     })),
     onSuccess: settle,
   });
-  /** Moves and removals show at once; the server's answer replaces the guess, and a refusal puts it back. */
-  const edit = useMutation({
-    mutationFn: (change: { id: string; itemId: string; toIndex?: number; anchor?: MovePlaylistItemRequest['anchor'] }) => run(api => change.toIndex === undefined
-      ? api.userdata.removePlaylistItem(change.id, change.itemId)
-      : api.userdata.movePlaylistItem(change.id, { itemId: change.itemId, toIndex: change.toIndex, anchor: change.anchor })),
-    onMutate: async ({ id, itemId, toIndex }) => {
-      failPlaylist(id, null);
-      await queryClient.cancelQueries({ queryKey: queryKeys.playlist(id) });
-      const previous = queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
-      if (previous) {
-        const items = previous.items.filter(item => item.itemId !== itemId);
-        const moved = previous.items.find(item => item.itemId === itemId);
-        if (toIndex !== undefined && moved) items.splice(toIndex, 0, moved);
-        queryClient.setQueryData(queryKeys.playlist(id), { ...previous, items, trackCount: items.length });
+  /**
+   * Moves and removals show at once and serialize per playlist so rapid consecutive drags never
+   * overtake each other on the wire; stale responses skip overwriting the cache while another
+   * mutation for the same playlist is still pending, and a refusal puts it back.
+   */
+  const enqueueEdit = (change: { id: string; itemId: string; toIndex?: number; anchor?: MovePlaylistItemRequest['anchor'] }): Promise<PlaylistDetail> => {
+    const { id, itemId, toIndex, anchor } = change;
+    failPlaylist(id, null);
+    let entry = playlistEdits.get(id);
+    if (!entry) {
+      entry = { pending: 0, snapshot: undefined, chain: Promise.resolve(true) };
+      playlistEdits.set(id, entry);
+    }
+    if (entry.pending === 0) entry.snapshot = queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
+    entry.pending += 1;
+    const previous = queryClient.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
+    if (previous) {
+      const items = previous.items.filter(item => item.itemId !== itemId);
+      const moved = previous.items.find(item => item.itemId === itemId);
+      if (toIndex !== undefined && moved) items.splice(toIndex, 0, moved);
+      queryClient.setQueryData(queryKeys.playlist(id), { ...previous, items, trackCount: items.length });
+    }
+    void queryClient.cancelQueries({ queryKey: queryKeys.playlist(id) });
+
+    const currentEntry = entry;
+    let resolveEdit!: (playlist: PlaylistDetail) => void;
+    let rejectEdit!: (error: unknown) => void;
+    const result = new Promise<PlaylistDetail>((resolve, reject) => {
+      resolveEdit = resolve;
+      rejectEdit = reject;
+    });
+    const nextChain = currentEntry.chain.then(async earlier => {
+      try {
+        const playlist = await run(api => toIndex === undefined
+          ? api.userdata.removePlaylistItem(id, itemId)
+          : api.userdata.movePlaylistItem(id, { itemId, toIndex, anchor }));
+        currentEntry.pending -= 1;
+        if (currentEntry.pending === 0) {
+          currentEntry.snapshot = undefined;
+          settle(playlist);
+        } else {
+          // Keep the latest server-confirmed order for rollback if a later queued edit fails.
+          currentEntry.snapshot = playlist;
+        }
+        resolveEdit(playlist);
+        return earlier;
+      } catch (error) {
+        currentEntry.pending -= 1;
+        if (currentEntry.pending === 0) {
+          if (currentEntry.snapshot) queryClient.setQueryData(queryKeys.playlist(id), currentEntry.snapshot);
+          currentEntry.snapshot = undefined;
+          void queryClient.invalidateQueries({ queryKey: queryKeys.playlist(id) });
+        }
+        failPlaylist(id, playlistEditFailure(toIndex === undefined ? 'remove' : 'move'));
+        rejectEdit(error);
+        return false;
       }
-      return { previous };
-    },
-    onError: (_error, { id, toIndex }, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKeys.playlist(id), context.previous);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.playlist(id) });
-      failPlaylist(id, playlistEditFailure(toIndex === undefined ? 'remove' : 'move'));
-    },
-    onSuccess: settle,
-  });
+    });
+    currentEntry.chain = nextChain;
+    void nextChain.then(() => {
+      if (currentEntry.chain === nextChain && currentEntry.pending === 0) playlistEdits.delete(id);
+    });
+    return result;
+  };
 
   return {
     create: (name: string) => create.mutateAsync(name),
@@ -563,9 +608,7 @@ export function usePlaylistActions() {
       return { skipped: !options.anyway && before !== undefined && answer.items.length < before + tracks.length };
     },
     move: (id: string, itemId: string, toIndex: number, anchor?: MovePlaylistItemRequest['anchor']) => {
-      const before = moving.current.get(id);
-      const sent = edit.mutateAsync({ id, itemId, toIndex, anchor }).then(() => true, () => false);
-      track(id, before ? Promise.all([before, sent]).then(([earlier, now]) => earlier && now) : sent);
+      void enqueueEdit({ id, itemId, toIndex, anchor }).catch(() => undefined);
     },
     /**
      * Puts the playlist back in `original`'s order (iOS reordering's ✕) with the fewest moves, once
@@ -575,15 +618,17 @@ export function usePlaylistActions() {
      * says so (reordering started again).
      */
     restoreOrder: async (id: string, original: readonly string[], stop?: () => boolean) => {
-      const dragged = await moving.current.get(id);
+      const dragged = await playlistEdits.get(id)?.chain;
       if (dragged === false || stop?.()) return;
       const current = cached(id)?.items.map(item => item.itemId);
       if (!current) return;
-      // A later ✕ waits for these too.
-      await track(id, moveInTurn(restoreMoves(original, current), move => edit.mutateAsync({ id, ...move }), stop));
+      // Each restore move also queues through `enqueueEdit`, so a later ✕ waits for these too.
+      await moveInTurn(restoreMoves(original, current), move => enqueueEdit({ id, ...move }), stop);
     },
     /** Removes the item at once, with no Undo: the song can be added again from its menu. */
-    removeItem: (id: string, itemId: string) => edit.mutate({ id, itemId }),
+    removeItem: (id: string, itemId: string) => {
+      void enqueueEdit({ id, itemId }).catch(() => undefined);
+    },
   };
 }
 

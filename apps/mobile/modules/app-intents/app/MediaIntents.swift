@@ -84,6 +84,10 @@ enum MusicMemory {
     known[MusicEntity.liked.id] = MusicEntity.liked
     return known
   }
+
+  static func clear() {
+    UserDefaults.standard.removeObject(forKey: key)
+  }
 }
 
 @available(iOS 17.0, *)
@@ -239,6 +243,13 @@ final class SquirmyAppIntentsHost: NSObject, SquirmyIntentsHosting {
     MusicMemory.remember([entity])
     // Siri suggests what was played, at the times it usually is, on the Lock Screen and in Search.
     Task { _ = try? await IntentDonationManager.shared.donate(intent: PlayMusicIntent(item: entity)) }
+  }
+
+  static func clearMusicMemory() {
+    guard #available(iOS 17.0, *) else { return }
+    MusicMemory.clear()
+    Task { _ = try? await IntentDonationManager.shared.deleteDonations(matching: .intentType(PlayMusicIntent.self)) }
+    SquirmyShortcuts.updateAppShortcutParameters()
   }
 
   static func refreshShortcuts() {

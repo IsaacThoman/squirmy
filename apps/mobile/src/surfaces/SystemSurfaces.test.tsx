@@ -22,6 +22,13 @@ const fake = vi.hoisted(() => ({
   catalog: { home: vi.fn() },
   mediaSuggestions: false,
   mediaSuggestionListeners: new Set<() => void>(),
+  initialUrl: null as string | null,
+  urlListener: null as ((event: { url: string }) => void) | null,
+  navKey: null as string | null,
+  present: vi.fn(),
+  settle: vi.fn(),
+  close: vi.fn(),
+  motion: { active: { value: 0 } },
   native: {
     hasWidgets: true,
     hasMediaSuggestions: false,
@@ -48,9 +55,20 @@ vi.mock('./mediaSuggestions', () => ({
     );
   },
 }));
-vi.mock('expo-linking', () => ({ getInitialURL: async () => null, addEventListener: () => ({ remove: () => undefined }) }));
-vi.mock('expo-router', () => ({ useRootNavigationState: () => null }));
-vi.mock('react-native-worklets', () => ({}));
+vi.mock('expo-linking', () => ({
+  getInitialURL: async () => fake.initialUrl,
+  addEventListener: (_event: string, listener: (event: { url: string }) => void) => {
+    fake.urlListener = listener;
+    return { remove: () => { if (fake.urlListener === listener) fake.urlListener = null; } };
+  },
+}));
+vi.mock('expo-router', () => ({
+  router: { push: vi.fn() },
+  useRootNavigationState: () => (fake.navKey ? { key: fake.navKey } : null),
+}));
+vi.mock('react-native-worklets', () => ({
+  scheduleOnUI: (fn: () => void) => fn(),
+}));
 vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: fake.accountStatus } }),
   useServerUrl: () => 'https://music.example.com',
@@ -100,7 +118,11 @@ vi.mock('../playback', () => ({
     );
   },
 }));
-vi.mock('../player/transition', () => ({ usePlayerTransition: () => ({}) }));
+vi.mock('../player/transition', () => ({
+  present: (...args: unknown[]) => fake.present(...args),
+  settle: (...args: unknown[]) => fake.settle(...args),
+  usePlayerTransition: () => ({ motion: fake.motion, close: fake.close }),
+}));
 vi.mock('../streamingCache/context', () => ({ useStreamingCache: () => null }));
 
 beforeEach(() => {
@@ -108,6 +130,13 @@ beforeEach(() => {
   vi.useFakeTimers();
   fake.accountStatus = 'signedIn';
   fake.downloads = null;
+  fake.initialUrl = null;
+  fake.urlListener = null;
+  fake.navKey = null;
+  fake.motion = { active: { value: 0 } };
+  fake.present.mockReset();
+  fake.settle.mockReset();
+  fake.close.mockReset();
   fake.catalog.home.mockReset();
   fake.mediaSuggestions = false;
   fake.native.hasMediaSuggestions = false;
@@ -340,6 +369,60 @@ it('only feeds SiriKit media suggestions and donations while opted in, and clear
       toggleSuggestions(false);
     });
     expect(fake.native.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps a cold-start squirmy://now-playing deep link until playback.current arrives, then opens Now Playing', async () => {
+  fake.initialUrl = 'squirmy://now-playing';
+  fake.navKey = 'root';
+  fake.accountStatus = 'signedIn';
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    // Session hasn't hydrated `current` yet: Now Playing doesn't open yet, and link is NOT dropped.
+    expect(fake.present).not.toHaveBeenCalled();
+
+    // Session restores `current` 1s later: pending link fires and opens Now Playing.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+      fakePlayback.snapshot = {
+        ...fakePlayback.snapshot,
+        session: { ...fakePlayback.snapshot.session, current: { id: 'e1', trackId: 't1', albumId: null } as unknown as null },
+      };
+      for (const listener of fakePlayback.listeners) listener();
+    });
+    expect(fake.present).toHaveBeenCalledOnce();
+    expect(fake.settle).toHaveBeenCalledWith(fake.motion, true);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('expires a pending squirmy://now-playing deep link if the session stays empty', async () => {
+  fake.initialUrl = 'squirmy://now-playing';
+  fake.navKey = 'root';
+  fake.accountStatus = 'signedIn';
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    // Wait past the expiry window with an empty session.
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+
+    // Much later the user starts a song manually: must NOT unexpectedly pop open Now Playing.
+    await act(async () => {
+      fakePlayback.snapshot = {
+        ...fakePlayback.snapshot,
+        session: { ...fakePlayback.snapshot.session, current: { id: 'e2', trackId: 't2', albumId: null } as unknown as null },
+      };
+      for (const listener of fakePlayback.listeners) listener();
+    });
+    expect(fake.present).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
   }

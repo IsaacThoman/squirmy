@@ -71,7 +71,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     };
     const network = downloadNetwork();
     const next = new StreamingCache({
-      index: cacheIndex(account), files: cacheFiles(), network, source,
+      account, index: cacheIndex(account), files: cacheFiles(), network, source,
       streams: engineStreams() ?? undefined,
       settings: {
         limitBytes: storedLimit(),

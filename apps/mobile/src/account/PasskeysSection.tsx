@@ -58,7 +58,9 @@ export function PasskeysSection() {
     ? change.error instanceof ApiError ? change.error.message : 'Couldn’t save the passkey change. Try again.'
     : null;
 
-  if (security.isError) {
+  const failed = security.isError || (security.isPending && security.fetchStatus === 'paused');
+
+  if (failed) {
     return <SettingsSection title="Passkeys" error={`Couldn’t load passkeys. ${loadFailure(security.error).description}`}>
       <ActionItem headline="Try again" icon="arrow.clockwise" onPress={() => void security.refetch()} />
     </SettingsSection>;

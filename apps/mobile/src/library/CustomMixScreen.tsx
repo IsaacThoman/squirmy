@@ -1,9 +1,10 @@
 import type { MixTemplateId } from '@squirmy/client-core';
 import type { MixDetail } from '@squirmy/contracts';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import { BackHandler, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, LoadingIndicator, Text, gutter, shape, useKeyboardInset, useM3Colors } from '../material';
+import { SystemBack } from '../systemBack';
 import { Icon } from '../ui';
 import { CustomMixHeader } from './CustomMixChrome';
 import {
@@ -36,15 +37,6 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
   const deeper = steps.length > 1;
   const push = (next: StudioStep) => setSteps(current => [...current, next]);
   const pop = () => setSteps(current => (current.length > 1 ? current.slice(0, -1) : current));
-  // Back pops one step, as the bar's arrow does; at the root it closes the dialog (the route's own back).
-  useEffect(() => {
-    if (!deeper) return;
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-      setSteps(current => current.slice(0, -1));
-      return true;
-    });
-    return () => listener.remove();
-  }, [deeper]);
   useEffect(() => {
     scroll.current?.scrollTo({ y: 0, animated: false });
   }, [step]);
@@ -58,6 +50,8 @@ export function CustomMixForm({ mix, template, onClose, onSaved }: {
     : <Button variant="text" label={label} accessibilityHint={editor.blocker ?? undefined} disabled={Boolean(editor.blocker)}
       onPress={() => void editor.save()} style={styles.barAction} />;
   return <View style={[styles.page, { backgroundColor: colors.surface, paddingBottom: keyboard }]}>
+    {/* Back pops one step, as the bar's arrow does; at the root it closes the dialog (the route's own back). */}
+    <SystemBack enabled={deeper} onBack={pop} />
     <CustomMixHeader title={stepTitle(step, Boolean(mix))} icon={deeper ? 'arrow.left' : 'xmark'} iconLabel={deeper ? 'Back' : 'Close'}
       onClose={deeper ? pop : onClose} action={action} />
     {editor.failure ? <View style={[styles.problem, { backgroundColor: colors.errorContainer }]} accessibilityLiveRegion="polite">

@@ -29,6 +29,8 @@ const commandWaitMs = 6000;
 const playbackWaitMs = 12_000;
 /** Widgets are written once the session has been still this long. */
 const writeDelayMs = 400;
+/** How long a cold-start `now-playing` deep link waits for the session to restore a current track. */
+const nowPlayingLinkWaitMs = 5000;
 
 /**
  * Squirmy outside the app, on iOS: answers Siri, Shortcuts and the widgets' buttons, writes
@@ -76,8 +78,8 @@ function Surfaces({ native }: { native: Native }) {
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
-  const live = useRef({ state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current });
-  live.current = { state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current };
+  const live = useRef({ state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current, playing: playback.playing });
+  live.current = { state, api, serverUrl, offline, viewer, canPlay, tracks, runtime, actions, current: playback.current, playing: playback.playing };
   const [waiters] = useState(() => new Waiters());
   useEffect(() => waiters.notify());
 
@@ -213,15 +215,27 @@ function Surfaces({ native }: { native: Native }) {
   // Links from the widgets and the Live Activity, followed once the app is signed in and its
   // screens are up: a tile's page in the Home tab, Downloads, or Now Playing.
   const navigationReady = Boolean(useRootNavigationState()?.key);
-  const pendingLink = useRef<WidgetLink | null>(null);
+  const pendingLink = useRef<{ link: WidgetLink; expiresAt?: number } | null>(null);
+  const linkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const followLink = useRef(() => undefined as void);
   followLink.current = () => {
-    const link = pendingLink.current;
-    if (!link || !navigationReady || state.status === 'restoring') return;
-    pendingLink.current = null;
-    if (state.status !== 'signedIn') return;
+    const pending = pendingLink.current;
+    if (!pending || !navigationReady || state.status === 'restoring') return;
+    if (state.status !== 'signedIn') {
+      clearTimeout(linkTimer.current);
+      pendingLink.current = null;
+      return;
+    }
+    const { link } = pending;
     if (link.kind === 'nowPlaying') {
+      if (pending.expiresAt !== undefined && Date.now() >= pending.expiresAt) {
+        clearTimeout(linkTimer.current);
+        pendingLink.current = null;
+        return;
+      }
       if (!live.current.current) return;
+      clearTimeout(linkTimer.current);
+      pendingLink.current = null;
       scheduleOnUI(() => {
         'worklet';
         if (!motion.active.value) present(motion, null);
@@ -229,21 +243,34 @@ function Surfaces({ native }: { native: Native }) {
       });
       return;
     }
+    clearTimeout(linkTimer.current);
+    pendingLink.current = null;
     // Now Playing would cover the page.
     close();
     router.push(link.kind === 'downloads' ? '/downloads' : pageHref('home', link.page, link.id));
   };
-  useEffect(() => followLink.current(), [navigationReady, state.status]);
+  useEffect(() => followLink.current(), [navigationReady, state.status, current]);
   useEffect(() => {
     const take = (url: string | null) => {
       const link = url ? widgetLink(url) : null;
       if (!link) return;
-      pendingLink.current = link;
+      clearTimeout(linkTimer.current);
+      if (link.kind === 'nowPlaying') {
+        pendingLink.current = { link, expiresAt: Date.now() + nowPlayingLinkWaitMs };
+        linkTimer.current = setTimeout(() => {
+          if (pendingLink.current?.link === link) pendingLink.current = null;
+        }, nowPlayingLinkWaitMs);
+      } else {
+        pendingLink.current = { link };
+      }
       followLink.current();
     };
     void Linking.getInitialURL().then(take);
     const subscription = Linking.addEventListener('url', ({ url }) => take(url));
-    return () => subscription.remove();
+    return () => {
+      clearTimeout(linkTimer.current);
+      subscription.remove();
+    };
   }, []);
 
   return null;
@@ -255,13 +282,14 @@ type Live = {
   offline: boolean;
   viewer: IntentDeps['viewer'];
   canPlay: IntentDeps['canPlay'];
+  playing: boolean;
   tracks: ReturnType<typeof useTrackStore>;
   actions: PlaybackActions;
 };
 
-function intentDeps({ api, serverUrl, offline, viewer, canPlay, tracks, actions }: Live): IntentDeps {
+function intentDeps({ api, serverUrl, offline, viewer, canPlay, playing, tracks, actions }: Live): IntentDeps {
   return {
-    api, serverUrl, offline, viewer, canPlay,
+    api, serverUrl, offline, viewer, canPlay, playing,
     prime: list => tracks.prime(list),
     actions,
   };

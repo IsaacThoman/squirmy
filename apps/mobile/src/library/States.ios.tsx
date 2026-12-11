@@ -1,9 +1,10 @@
 import { Button, ContentUnavailableView, Host, ProgressView, VStack } from '@expo/ui/swift-ui';
-import { buttonStyle, controlSize, disabled, tint } from '@expo/ui/swift-ui/modifiers';
+import { accessibilityLabel, buttonStyle, controlSize, disabled, tint } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, Text, View, type ActivityIndicatorProps } from 'react-native';
 import { loadFailureMessage } from '../data/errors';
+import { useProminentTint } from '../SheetStack';
 import { createThemedStyles, useColors } from '../theme';
 import { Icon } from '../ui';
 import { BrowseButton } from './BrowseControls';
@@ -38,12 +39,21 @@ function UnavailableState({ icon, title, description, action, actions = action ?
   icon: string; title: string; description: string; action?: EmptyAction; actions?: readonly EmptyAction[];
 }) {
   const colors = useColors();
+  const prominentTint = useProminentTint();
   const prominent = buttonStyle(isLiquidGlassAvailable() ? 'glassProminent' : 'borderedProminent');
   const buttons = actions.length > 0 && <VStack spacing={10}>
-    {actions.map((item, index) => <Button key={item.title} label={item.title} onPress={item.onPress}
-      modifiers={[index === 0 ? prominent : buttonStyle('borderless'), controlSize('large'), tint(colors.accent), disabled(Boolean(item.busy))]}>
-      {item.busy ? <ProgressView /> : undefined}
-    </Button>)}
+    {actions.map((item, index) => {
+      const modifiers = [
+        index === 0 ? prominent : buttonStyle('borderless'),
+        controlSize('large'),
+        tint(index === 0 ? prominentTint : colors.accent),
+        disabled(Boolean(item.busy)),
+        ...(item.busy ? [accessibilityLabel(`${item.title}…`)] : []),
+      ];
+      return item.busy
+        ? <Button key={item.title} onPress={item.onPress} modifiers={modifiers}><ProgressView /></Button>
+        : <Button key={item.title} label={item.title} onPress={item.onPress} modifiers={modifiers} />;
+    })}
   </VStack>;
   return <Host matchContents={{ vertical: true }} style={unavailable.host}>
     <ContentUnavailableView title={stateTitle(title)} systemImage={icon as SymbolName} description={description} actions={buttons || undefined} />

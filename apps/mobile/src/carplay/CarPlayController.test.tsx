@@ -115,4 +115,34 @@ describe('CarPlayController', () => {
       act(() => root.unmount());
     }
   });
+
+  it('keeps hasTrack true and passes liked: null when favorite is unavailable for a playing track', async () => {
+    fake.car = { connected: true, active: true, generation: 3, maxItems: 100, maxSections: 10 };
+    fake.usePlaybackState.mockReturnValue({
+      actions: {}, connection: 'online',
+      current: { id: 'e1', trackId: 't1', albumId: 'a1' } as unknown as null,
+      hostControls: false,
+      queue: { manual: [], queue: [], autoplayQueue: [], history: [], playedInCycle: [] },
+      session: { activeDeviceId: 'd1', shuffle: true, repeat: 'all', autoplay: false } as unknown as {
+        activeDeviceId: null; shuffle: boolean; repeat: string; autoplay: boolean;
+      },
+      // Track metadata not hydrated yet -> favoriteState(undefined, likes) has available: false.
+      track: undefined,
+      thisDeviceId: 'd1',
+    });
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<CarPlayController />));
+      expect(fake.native.setNowPlaying).toHaveBeenCalledWith({
+        shuffle: true,
+        repeat: 'all',
+        liked: null,
+        hasTrack: true,
+        upNext: true,
+        album: true,
+      });
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

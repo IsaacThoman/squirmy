@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { User } from '@squirmy/contracts';
+import { accountKey, type AccountChoice } from './accounts';
+import { AccountProvider, useAccount } from './AccountProvider';
+import type { Server } from './server';
+
+const serverA: Server = {
+  url: 'https://a.example.com', name: 'Server A', version: '1.0.0', newAccounts: 'off',
+  pendingMessage: '', wantlistEnabled: false, sharingEnabled: false, passkeysAvailable: false,
+};
+const serverB: Server = { ...serverA, url: 'https://b.example.com', name: 'Server B' };
+const userA: User = {
+  id: 'u-a', username: 'alice', displayName: 'Alice', role: 'member',
+  canUpload: false, canAcquire: false, createdAt: '2026-01-01T00:00:00Z',
+  disabled: false, explicitRestricted: false, allowsExplicit: true, blockedArtistIds: [],
+};
+const userB: User = { ...userA, id: 'u-b', username: 'bob', displayName: 'Bob' };
+const keyA = accountKey(serverA.url, userA.id);
+const keyB = accountKey(serverB.url, userB.id);
+
+const mocks = vi.hoisted(() => ({
+  clearMusicMemory: vi.fn(async () => undefined),
+  clearCache: vi.fn(),
+  logout: vi.fn(async () => undefined),
+  deleteAccount: vi.fn(async () => undefined),
+  accounts: [] as AccountChoice[],
+  tokens: new Map<string, string | null>(),
+  initial: null as { server: Server; token: string | null; user: typeof userA | null } | null,
+}));
+
+vi.mock('react-native', () => ({
+  AppState: { addEventListener: () => ({ remove() {} }) },
+  Keyboard: { dismiss: vi.fn() },
+  Platform: { OS: 'ios' },
+}));
+vi.mock('expo-constants', () => ({ default: {} }));
+vi.mock('../../modules/passkeys', () => ({ getPasskey: vi.fn() }));
+vi.mock('../../modules/app-intents', () => ({ default: { clearMusicMemory: mocks.clearMusicMemory } }));
+vi.mock('../../modules/audio-engine', () => ({ default: { clearCache: mocks.clearCache } }));
+vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
+vi.mock('../data/handoff', () => ({ clearHandoffs: vi.fn() }));
+vi.mock('../data/prefetchQueue', () => ({ clearPrefetchQueue: vi.fn() }));
+vi.mock('../data/accountStorage', () => ({ removeAccountItems: vi.fn() }));
+vi.mock('../library-store/database', () => ({ removeLibrary: vi.fn() }));
+vi.mock('../data/cache', () => ({
+  cacheMaxAgeMs: 60_000,
+  detailMemoryMs: 60_000,
+  stopRestoring: vi.fn(),
+  restoreCache: vi.fn(async () => undefined),
+  restorePages: vi.fn(async () => undefined),
+  removeCache: vi.fn(),
+  saveCache: () => ({ flush: vi.fn(), stop: vi.fn() }),
+}));
+vi.mock('@squirmy/client-core', async original => ({
+  ...await original<typeof import('@squirmy/client-core')>(),
+  createApiClient: () => ({
+    auth: {
+      logout: mocks.logout,
+      deleteAccount: mocks.deleteAccount,
+      me: vi.fn(async () => userA),
+      setupStatus: vi.fn(async () => ({})),
+    },
+  }),
+}));
+vi.mock('@tanstack/react-query', async original => {
+  const query = await original<typeof import('@tanstack/react-query')>();
+  const client = new query.QueryClient();
+  return { ...query, useQuery: () => ({}), useQueryClient: () => client };
+});
+vi.mock('./storage', () => ({
+  createAccountStore: () => ({
+    subscribe: () => () => undefined,
+    getSnapshot: () => mocks.accounts,
+    follow: vi.fn(),
+    load: async () => mocks.initial!,
+    account: (key: string) => mocks.accounts.find(a => a.key === key),
+    token: (key: string) => mocks.tokens.get(key) ?? null,
+    signOut: (key: string) => { mocks.tokens.set(key, null); },
+    remove: (key: string) => { mocks.accounts = mocks.accounts.filter(a => a.key !== key); },
+  }),
+  keychain: { refused: false, onRefused: () => () => undefined },
+  clientDevice: async () => ({ id: 'd1', name: 'iPhone', kind: 'ios' }),
+  rememberUsername: vi.fn(),
+}));
+
+beforeEach(() => {
+  vi.stubGlobal('__DEV__', false);
+  mocks.clearMusicMemory.mockClear();
+  mocks.clearCache.mockClear();
+  mocks.logout.mockClear();
+  mocks.deleteAccount.mockClear();
+  mocks.accounts = [
+    { id: 'acc-a', key: keyA, server: serverA, user: userA, usedAt: 2, current: true, signedIn: true },
+    { id: 'acc-b', key: keyB, server: serverB, user: userB, usedAt: 1, current: false, signedIn: true },
+  ];
+  mocks.tokens = new Map([[keyA, 'token-a'], [keyB, 'token-b']]);
+  mocks.initial = { server: serverA, token: 'token-a', user: userA };
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('AccountProvider', () => {
+  it('preserves addingFrom and cancelAdd when tapping Change server during Add Account', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      expect(view.result.current.cancelAdd).toBeNull();
+
+      // Start Add Account from signed-in account A.
+      act(() => view.result.current.addAccount());
+      expect(view.result.current.state.status).toBe('connect');
+      expect(view.result.current.cancelAdd).not.toBeNull();
+
+      // Connect to Server B -> lands on SignInScreen (`current` is now null).
+      act(() => view.result.current.connect(serverB));
+      expect(view.result.current.state.status).toBe('signIn');
+      expect(view.result.current.cancelAdd).not.toBeNull();
+
+      // Tap "Change" server on SignInScreen (calls `addAccount()` while `current === null`):
+      // must keep `addingFrom` intact so Cancel still returns to account A!
+      act(() => view.result.current.addAccount());
+      expect(view.result.current.state.status).toBe('connect');
+      expect(view.result.current.cancelAdd).not.toBeNull();
+
+      await act(async () => { view.result.current.cancelAdd?.(); });
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      if (view.result.current.state.status === 'signedIn') {
+        expect(view.result.current.state.user.id).toBe(userA.id);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('clears Siri MusicMemory on sign-out, account switch, deletion and removal, and clears native cache on account removal', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      expect(mocks.clearMusicMemory).not.toHaveBeenCalled();
+
+      // Switch to account B clears Siri memory.
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
+
+      // Forgetting account A clears Siri memory and account A's native playback cache.
+      act(() => view.result.current.forget(keyA));
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(2);
+      expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
+
+      // Signing out of account B clears Siri memory again.
+      act(() => view.result.current.signOut());
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('clears native playback cache and Siri MusicMemory when deleting the active account', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      await act(async () => { await view.result.current.deleteAccount({ currentPassword: 'secret' }); });
+      expect(mocks.clearCache).toHaveBeenCalledWith(`${keyA}:`);
+      expect(mocks.clearMusicMemory).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+});

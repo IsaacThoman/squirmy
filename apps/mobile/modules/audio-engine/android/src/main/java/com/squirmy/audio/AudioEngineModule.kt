@@ -128,6 +128,7 @@ class AudioEngineModule : Module() {
     Function("probeCodecs") { codecs }
     Function("prefetch") { key: String, url: String -> onMain { engine().prefetch(key, url) } }
     Function("cancelPrefetch") { key: String -> onMain { engine().cancelPrefetch(key) } }
+    Function("clearCache") { prefix: String? -> onMain { engine().clearCache(prefix) } }
 
     Function("startMediaResumeTask") { onMain {
       val context = appContext.reactContext as ReactContext
