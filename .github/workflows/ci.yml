@@ -260,6 +260,9 @@ jobs:
       SQUIRMY_IOS_WIDGETS: ${{ vars.SQUIRMY_IOS_WIDGETS == '1' && '1' || '0' }}
       # The audio entitlement needs Apple's approval and an updated iPhone profile.
       SQUIRMY_IOS_CARPLAY: ${{ vars.SQUIRMY_IOS_CARPLAY == '1' && '1' || '0' }}
+      # Lock Screen media suggestions need the Siri capability on the iPhone App ID, so releases
+      # leave it out until SQUIRMY_IOS_SIRI or SQUIRMY_IOS_CARPLAY is set to 1.
+      SQUIRMY_IOS_SIRI: ${{ (vars.SQUIRMY_IOS_SIRI == '1' || vars.SQUIRMY_IOS_CARPLAY == '1') && '1' || '0' }}
       # The Apple Watch app needs its own App ID (docs/architecture.md, "TestFlight"), so releases
       # leave it out until the repository variable SQUIRMY_IOS_WATCH is set to 1.
       SQUIRMY_IOS_WATCH: ${{ vars.SQUIRMY_IOS_WATCH == '1' && '1' || '0' }}

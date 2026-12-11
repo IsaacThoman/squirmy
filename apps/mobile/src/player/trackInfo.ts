@@ -1,11 +1,15 @@
 import { signalSections, versionQuality, versionTitle, type TrackInfoSection } from '@squirmy/client-core';
-import type { SignalPath, TrackSonic, TrackVersions } from '@squirmy/contracts';
+import type { QueueEntry, SignalPath, TrackSonic, TrackVersions } from '@squirmy/contracts';
 import type { DeviceRow } from './session';
 
 type Where = {
   signal: SignalPath | null;
   /** The device the session plays on, as the devices sheet names it; null with none. */
   output: Pick<DeviceRow, 'name' | 'isThisDevice'> | null;
+  /** Whether playback is currently running; paused unloaded entries do not claim to be loading. */
+  playing?: boolean;
+  /** The current queue entry's state (`ready`, `preparing`, `failed`). */
+  entryState?: QueueEntry['state'] | null;
 };
 
 /**
@@ -34,9 +38,9 @@ export function analysisLine(sonic: Pick<TrackSonic, 'bpm' | 'key'> | undefined)
 }
 
 /** Why Track info has nothing to say of the audio, when it has not; null when it has. */
-export function trackInfoNote({ signal, output }: Where): string | null {
+export function trackInfoNote({ signal, output, playing = true, entryState }: Where): string | null {
   if (signal) return null;
-  if (!output) return 'Playback details appear once the song plays.';
+  if (!output || !playing || entryState === 'failed') return 'Playback details appear once the song plays.';
   if (output.isThisDevice) return 'Loading the song…';
   return `${output.name} hasn’t said how it plays this song. It may need an update.`;
 }

@@ -190,14 +190,20 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         // A retry leaves out songs that went in on a try whose answer never came back.
         await api.userdata.addPlaylistItems(playlist.id, { tracks: playlistTracks(tracks), skipDuplicates: retry || undefined })
       } catch (error) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.playlists() })
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+        ])
         throw failedStep(error, `Made “${playlist.name}”, but couldn’t add ${tracks.length === 1 ? `“${tracks[0].title}”` : songs(tracks)}. Try again.`)
       }
       return playlist
     },
     // With songs, the new playlist in the sidebar says it is made; an empty one opens to be filled.
     onSuccess: async (playlist, { tracks }) => {
-      await queryClient.invalidateQueries({ queryKey: queryKeys.playlists() })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+      ])
       if (!tracks.length) void navigate(`/playlist/${playlist.id}`)
     },
   })

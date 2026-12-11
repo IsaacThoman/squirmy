@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { resetConfig } from '../../config.js'
 import { closeDb, db } from '../../database/client.js'
-import { acquisitionMisses, acquisitionOffers, acquisitionProviders, albums } from '../../database/schema.js'
+import { acquisitionMisses, acquisitionOffers, acquisitionProviders, albums, recordings } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { listenRealtime } from '../../test/realtime.js'
@@ -14,7 +14,7 @@ import { albumAvailability, trackAvailability } from '../catalog/availability.js
 import { acquisitionModule } from './index.js'
 import { onDemandRecordings } from './coverage.js'
 import { createProvider, invalidateProviders, testProvider, updateProvider } from './providers.js'
-import { configureResolve, flushResolves, MISS_TTL_MS, recordMisses, resetResolveQueue } from './resolve.js'
+import { configureResolve, flushResolves, MISS_TTL_MS, recordMisses, resetResolveQueue, runResolveJob } from './resolve.js'
 
 describe('on-demand coverage', () => {
   useTestDatabase()
@@ -179,5 +179,25 @@ describe('on-demand coverage', () => {
       mock = createMockProvider({ secret: 'coverage-secret' })
       url = await mock.listen(Number(new URL(url).port))
     }
+  })
+
+  it('resolves merged recording and album ids inside background resolve jobs', async () => {
+    const prov = await provider('must_resolve')
+    const stale = await createAlbum({ title: 'Stale Album', tracks: [{ title: 'Stale Song' }] })
+    const canonical = await createAlbum({ title: 'Canonical Album', tracks: [{ title: 'Canonical Song' }] })
+    await db.update(albums).set({ mergedIntoId: canonical.albumId }).where(eq(albums.id, stale.albumId))
+    await db.update(recordings).set({ mergedIntoId: canonical.tracks[0]!.recordingId }).where(eq(recordings.id, stale.tracks[0]!.recordingId))
+
+    await runResolveJob({
+      providerId: prov.id,
+      recordingIds: [stale.tracks[0]!.recordingId],
+      albums: { [stale.tracks[0]!.recordingId]: stale.albumId },
+    })
+
+    const offers = await db.select().from(acquisitionOffers).where(eq(acquisitionOffers.providerId, prov.id))
+    expect(offers.map((row) => row.recordingId)).toEqual([canonical.tracks[0]!.recordingId])
+    expect(mock.resolved).toEqual([
+      expect.objectContaining({ kind: 'recording', recording: expect.objectContaining({ title: 'Canonical Song', album: expect.objectContaining({ title: 'Canonical Album' }) }) }),
+    ])
   })
 })

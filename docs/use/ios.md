@@ -180,6 +180,8 @@ The widgets follow Light and Dark Mode and the tinted Home Screen. While another
 
 An artist plays their top songs; a song plays on its own and Autoplay goes on from it. **Shuffle my library** loads your library's songs for up to four seconds and shuffles what it has, so a very large library starts from part of it. Siri suggests what you play often, on the Lock Screen and in Search, at the times you usually play it. Siri says when it can't do something: you are signed out, the server can't be reached, or nothing in what you asked for can play.
 
+**Lock Screen media suggestions.** Turn on **Settings → Lock Screen → Media Suggestions** (off by default) to share what you play, **Jump back in** and **Made for you** with iOS through SiriKit so Squirmy can appear in the Lock Screen and Control Center "Not Playing" suggestions when headphones connect. iOS chooses when to show suggestions and which apps fill the four slots. Turning the switch off or signing out clears Squirmy's suggestions.
+
 **Shortcuts and Spotlight.** The Shortcuts app lists Squirmy's actions: **Play Music** (pick anything from your server, with an optional **Shuffle**), **Play Liked Songs**, **Shuffle Library**, **Play or Pause**, **Pause**, **Resume**, **Next Song** and **Previous Song**. Search for Squirmy in Spotlight to run them from there.
 
 **Live Activity.** While an album, playlist or Liked Songs downloads (three songs or more), the Lock Screen and the Dynamic Island show how far it has come, and **Downloaded** for a few seconds at the end. Tap it to open **Downloads**. iOS can suspend Squirmy in the background, where it can't update the count: the activity then says **Downloading · open Squirmy for progress**, and the downloads carry on.
@@ -188,7 +190,7 @@ If you build the app yourself, see [Building with widgets](#building-with-widget
 
 ### Building with widgets
 
-The widgets and the Live Activity are an app extension (`<bundle id>.widgets`) that shares an App Group, `group.<bundle id>`, with the app. With automatic signing, Xcode registers both on your team. If it can't, register the App Group in the Apple Developer portal, turn on **App Groups** with it for both identifiers, and build again. Siri and Shortcuts need no extra capability. To build without the extension and its App Group, prebuild with `SQUIRMY_IOS_WIDGETS=0`; Siri and Shortcuts still work.
+The widgets and the Live Activity are an app extension (`<bundle id>.widgets`) that shares an App Group, `group.<bundle id>`, with the app. With automatic signing, Xcode registers both on your team. If it can't, register the App Group in the Apple Developer portal, turn on **App Groups** with it for both identifiers, and build again. App Intents (Siri phrases and Shortcuts) need no extra capability; Lock Screen media suggestions need the **Siri** capability on the phone's app ID (prebuild with `SQUIRMY_IOS_SIRI=0` to leave it out). To build without the extension and its App Group, prebuild with `SQUIRMY_IOS_WIDGETS=0`; Siri and Shortcuts still work.
 
 ## Known limits
 

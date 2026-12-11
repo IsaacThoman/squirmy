@@ -124,7 +124,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 - [x] Explicit content controls: a per-user switch an admin can enforce, explicit songs gray and kept out of queues, mixes, autoplay, search, Home and Subsonic, and known clean versions in their place (server, web, iOS and Apple TV)
 - [x] Artist blocking: per-user artist blocks that gray out and skip songs everywhere (including queues, mixes, autoplay and downloads), exclude blocked artists from mix artwork, and show a blocked banner with Unblock on artist profiles (server, web, iOS and Apple TV)
 - [x] Song blocking: **Block song** in every song's menu grays out and skips that one song everywhere, as an artist block does (server, web, iOS and Apple TV)
-- [x] iOS outside the app: Now Playing and Jump back in widgets on the Home and Lock Screen, Siri, Shortcuts and Spotlight through App Intents, Siri suggestions from what you play, and a downloads Live Activity ([ios.md](./use/ios.md#widgets-siri-and-shortcuts))
+- [x] iOS outside the app: Now Playing and Jump back in widgets on the Home and Lock Screen, Siri, Shortcuts and Spotlight through App Intents, opt-in SiriKit Lock Screen and Control Center media suggestions, and a downloads Live Activity ([ios.md](./use/ios.md#widgets-siri-and-shortcuts))
 - [ ] A Live Activity while another device plays, which needs the server to push updates
 - [x] Public share links to albums, playlists and songs: expiring and revocable, a public page with previews or whole songs as the admin allows, managed in Settings and Admin → Sharing (server, web, and Share on iOS)
 

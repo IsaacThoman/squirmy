@@ -8,6 +8,8 @@ import Foundation
 @objc public protocol SquirmyIntentsHosting {
   /// Tells Siri that `item` (`{ id, kind, title, subtitle? }`) was just played, so it can suggest it again.
   static func donate(_ item: [String: Any])
+  /// Clears remembered music entities and donated Siri intents when an account leaves or changes.
+  static func clearMusicMemory()
   /// Reads the suggested items again for the App Shortcuts' phrases.
   static func refreshShortcuts()
 }
@@ -19,6 +21,10 @@ enum SquirmyIntentsHost {
 
   static func donate(_ item: [String: Any]) {
     host?.donate(item)
+  }
+
+  static func clearMusicMemory() {
+    host?.clearMusicMemory()
   }
 
   static func refreshShortcuts() {

@@ -14,6 +14,7 @@ import { newId } from '../../lib/ids.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum } from '../../test/factories.js'
+import { listenRealtime } from '../../test/realtime.js'
 import { configureProviderTimeouts } from './client.js'
 
 type Handler = (request: IncomingMessage, response: ServerResponse) => void
@@ -170,6 +171,35 @@ describe('acquisition providers (admin)', () => {
     const member = await signIn()
     for (const [method, url] of [['GET', 'providers'], ['POST', 'providers'], ['GET', 'policy'], ['PATCH', 'policy'], ['GET', 'jobs'], ['POST', 'cache/clear']] as const) {
       expect(errorCode(await app.inject({ method, url: `/api/v1/admin/acquisition/${url}`, headers: member.headers, payload: {} }), 403)).toBe('forbidden')
+    }
+  })
+
+  it('broadcasts realtime invalidations across provider create, update, coverage change, and delete', async () => {
+    const events = await listenRealtime()
+    const waitForKey = async (key: unknown[]) => {
+      await expect.poll(() => events.keys.some((seen) => JSON.stringify(seen) === JSON.stringify(key)), { timeout: 3000, interval: 20 }).toBe(true)
+    }
+    try {
+      const created = body(await create({ name: 'Realtime Mock', baseUrl: mockUrl, secret: 'mock-secret-123' }), AcquisitionProvider, 201)
+      await waitForKey(['home'])
+      await waitForKey(['album'])
+
+      events.keys.length = 0
+      body(await app.inject({ method: 'PATCH', url: `/api/v1/admin/acquisition/providers/${created.id}`, headers: admin.headers, payload: { enabled: false } }), AcquisitionProvider)
+      await waitForKey(['library'])
+      await waitForKey(['track'])
+
+      events.keys.length = 0
+      body(await app.inject({ method: 'PATCH', url: `/api/v1/admin/acquisition/providers/${created.id}`, headers: admin.headers, payload: { enabled: true, coverage: 'must_resolve' } }), AcquisitionProvider)
+      await waitForKey(['home'])
+      await waitForKey(['mixes'])
+
+      events.keys.length = 0
+      expect((await app.inject({ method: 'DELETE', url: `/api/v1/admin/acquisition/providers/${created.id}`, headers: admin.headers })).statusCode).toBe(200)
+      await waitForKey(['album'])
+      await waitForKey(['search'])
+    } finally {
+      await events.stop()
     }
   })
 })

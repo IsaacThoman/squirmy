@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { EventEmitter } from 'node:events';
 import { ApiError } from '@squirmy/client-core';
-import { queryKeys, type EntityChange } from '@squirmy/contracts';
+import { queryKeys, type EntityChange, type PlaylistDetail } from '@squirmy/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { track } from '../library-store/testRows';
 import { HttpReach } from './reachability';
-import { LibraryProvider, useLibraryActions, useLikeFailure, useLiked, useTrack, useTrackStore } from './library';
+import { LibraryProvider, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
 import { RealtimeProvider } from './realtime';
 
 const mocks = vi.hoisted(() => ({
@@ -274,6 +274,152 @@ describe('LibraryProvider heart updates', () => {
       expect(ctx.client.getQueryData<{ liked: boolean }>(queryKeys.track(ctx.song.id))?.liked).toBe(false);
       expect(ctx.observedLikes.at(-1)).toBe(false);
       expect(ctx.failure()).toBe(true);
+    } finally {
+      ctx.close();
+    }
+  });
+});
+
+describe('usePlaylistActions move serialization', () => {
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  function playlistWith(id: string, itemIds: readonly string[]): PlaylistDetail {
+    return {
+      id,
+      name: 'Test Playlist',
+      description: null,
+      ownerId: 'u1',
+      ownerName: 'User',
+      isPublic: false,
+      collaborative: false,
+      role: 'owner',
+      trackCount: itemIds.length,
+      durationMs: itemIds.length * 1000,
+      artworks: [],
+      updatedAt: '2026-01-01T00:00:00Z',
+      createdAt: '2026-01-01T00:00:00Z',
+      items: itemIds.map((itemId, index) => ({
+        itemId,
+        position: index,
+        addedAt: '2026-01-01T00:00:00Z',
+        addedBy: null,
+        track: track(itemId, 'album-1'),
+      })),
+    } as unknown as PlaylistDetail;
+  }
+
+  async function setupPlaylist(initialOrder: readonly string[]) {
+    const reach = new HttpReach();
+    const socket = new Socket();
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const playlistId = 'pl-1';
+    client.setQueryData(queryKeys.playlist(playlistId), playlistWith(playlistId, initialOrder));
+
+    const moveCalls: { id: string; body: unknown; deferred: Deferred }[] = [];
+    const api = {
+      catalog: { trackSummaries: vi.fn(async () => ({ tracks: [], requestedIds: [] })), track: vi.fn() },
+      userdata: {
+        like: vi.fn(),
+        unlike: vi.fn(),
+        wants: vi.fn(async () => ({ items: [], nextCursor: null })),
+        movePlaylistItem: vi.fn((id: string, body: unknown) => {
+          const d = deferred();
+          moveCalls.push({ id, body, deferred: d });
+          return d.promise;
+        }),
+      },
+    };
+    mocks.account.mockReturnValue({ state: { status: 'signedIn', server: { url: 'http://localhost' }, token: 't1' }, reach });
+    mocks.signedInApi.mockReturnValue(api);
+    mocks.io.mockReturnValue(socket);
+
+    let actions!: ReturnType<typeof usePlaylistActions>;
+    function Probe() {
+      actions = usePlaylistActions();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <RealtimeProvider>
+            <LibraryProvider>
+              <Probe />
+            </LibraryProvider>
+          </RealtimeProvider>
+        </QueryClientProvider>,
+      );
+    });
+    const cachedOrder = () => client.getQueryData<PlaylistDetail>(queryKeys.playlist(playlistId))?.items.map(i => i.itemId);
+    return { playlistId, client, moveCalls, actions: () => actions, cachedOrder, close: () => act(() => root.unmount()) };
+  }
+
+  it('serializes rapid consecutive moves for the same playlist and skips stale responses while a newer move is pending', async () => {
+    const ctx = await setupPlaylist(['a', 'b', 'c', 'd']);
+    try {
+      // Rapidly fire two consecutive moves before the first settles.
+      await act(async () => {
+        ctx.actions().move(ctx.playlistId, 'a', 2, { itemId: 'c', side: 'after' });
+        ctx.actions().move(ctx.playlistId, 'd', 1, { itemId: 'c', side: 'before' });
+        await Promise.resolve();
+      });
+
+      // Optimistic cache reflects both moves immediately, and ONLY the first HTTP request is in flight.
+      expect(ctx.cachedOrder()).toEqual(['b', 'd', 'c', 'a']);
+      expect(ctx.moveCalls).toHaveLength(1);
+      expect(ctx.moveCalls[0]!.body).toEqual({ itemId: 'a', toIndex: 2, anchor: { itemId: 'c', side: 'after' } });
+
+      // First request resolves with intermediate order ['b', 'c', 'a', 'd']: must NOT overwrite ['b', 'd', 'c', 'a']!
+      await act(async () => {
+        ctx.moveCalls[0]!.deferred.resolve(playlistWith(ctx.playlistId, ['b', 'c', 'a', 'd']));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(ctx.cachedOrder()).toEqual(['b', 'd', 'c', 'a']);
+      // Second request now starts in sequence.
+      expect(ctx.moveCalls).toHaveLength(2);
+      expect(ctx.moveCalls[1]!.body).toEqual({ itemId: 'd', toIndex: 1, anchor: { itemId: 'c', side: 'before' } });
+
+      // Second request resolves with authoritative final order: now written to cache.
+      await act(async () => {
+        ctx.moveCalls[1]!.deferred.resolve(playlistWith(ctx.playlistId, ['b', 'd', 'c', 'a']));
+        await Promise.resolve();
+      });
+      expect(ctx.cachedOrder()).toEqual(['b', 'd', 'c', 'a']);
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it('rolls back to the last server-confirmed order when a second queued move fails', async () => {
+    const ctx = await setupPlaylist(['a', 'b', 'c']);
+    try {
+      await act(async () => {
+        ctx.actions().move(ctx.playlistId, 'a', 2, { itemId: 'c', side: 'after' });
+        ctx.actions().move(ctx.playlistId, 'b', 2, { itemId: 'a', side: 'after' });
+        await Promise.resolve();
+      });
+      expect(ctx.cachedOrder()).toEqual(['c', 'a', 'b']);
+
+      // Move 1 succeeds on the server -> committed snapshot becomes ['b', 'c', 'a'].
+      await act(async () => {
+        ctx.moveCalls[0]!.deferred.resolve(playlistWith(ctx.playlistId, ['b', 'c', 'a']));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Move 2 fails -> rolls back to Move 1's committed state ['b', 'c', 'a'], not the pre-Move-1 order.
+      await act(async () => {
+        ctx.moveCalls[1]!.deferred.reject(new ApiError(500, 'internal', 'boom'));
+        await Promise.resolve();
+      });
+      expect(ctx.cachedOrder()).toEqual(['b', 'c', 'a']);
     } finally {
       ctx.close();
     }

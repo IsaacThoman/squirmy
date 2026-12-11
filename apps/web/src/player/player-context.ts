@@ -116,6 +116,8 @@ export type PlayerControls = {
   /** Rechecks unresolved rows when the queue becomes visible. */
   retryQueueSummaries: () => void
   removeEntry: (entryId: string) => void
+  /** Removes several entries together with one combined Undo action on the status line. */
+  removeEntries: (entryIds: string[]) => void
   /**
    * Within the entry's own list, or into another of Next in queue (`manual`), Next from (`queue`)
    * and Autoplay (`autoplayQueue`) with `toList`, with Undo on the status line. `toIndex` counts

@@ -10,8 +10,8 @@ let lastUsed: Selection | null = null
 
 /** Keys the focused element uses itself: typing, menus, dialogs. A selection leaves them alone. */
 const ownsKeys = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="menu"], [role="menuitem"], [role="listbox"], [role="combobox"], [role="dialog"]:not([data-player-keys]), [role="alertdialog"]'
-/** Presses there do not end a selection: its bar, the menus and dialogs that act on it, and what is dragged onto. */
-const keepsSelection = '[data-selection-bar], [data-radix-popper-content-wrapper], [role="menu"], [role="dialog"], [role="alertdialog"], [data-drop-target]'
+/** Presses there do not end a selection: its bar, and the menus and dialogs that act on it. */
+const keepsSelection = '[data-selection-bar], [data-radix-popper-content-wrapper], [role="menu"], [role="dialog"], [role="alertdialog"]'
 
 /** ⌘ on a Mac, Ctrl elsewhere: the key that adds a row to the selection and picks all. */
 export const commandKey = (event: { metaKey: boolean; ctrlKey: boolean }) => (isApple ? event.metaKey : event.ctrlKey)
@@ -94,11 +94,20 @@ export function useListSelection(keys: readonly string[], list: RefObject<HTMLEl
       if (!selection.size) return
       const target = event.target instanceof Element ? event.target : null
       if (!target || list.current?.contains(target) || target.closest(keepsSelection)) return
+      const dropTarget = target.closest('[data-drop-target]')
+      // An outer drop target (the queue panel) contains its own lists: clicking outside a list inside it clears its selection.
+      if (dropTarget && !(list.current && dropTarget.contains(list.current))) return
       selection.clear()
     }
+    const unsubscribe = selection.subscribe(() => {
+      if (!selection.size) return
+      if (lastUsed && lastUsed !== selection) lastUsed.clear()
+      lastUsed = selection
+    })
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('pointerdown', onPointerDown)
     return () => {
+      unsubscribe()
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown)
       if (lastUsed === selection) lastUsed = null

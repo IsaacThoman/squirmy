@@ -29,7 +29,7 @@ export async function blockArtist(userId: string, id: string): Promise<string> {
     await tx.insert(blockedArtists).values({ userId, artistId }).onConflictDoNothing()
   })
   await syncBlocks(userId)
-  await invalidate({ user: userId }, [queryKeys.me(), queryKeys.blockedArtists(), queryKeys.artist(artistId), queryKeys.home()])
+  await invalidate({ user: userId }, [queryKeys.me(), queryKeys.blockedArtists(), queryKeys.artist(artistId), queryKeys.home(), queryKeys.customMixes(), ['library', 'genres']])
   return artistId
 }
 
@@ -42,7 +42,7 @@ export async function unblockArtist(userId: string, id: string): Promise<void> {
   const ids = [...new Set([id, resolved ?? id])]
   await db.delete(blockedArtists).where(and(eq(blockedArtists.userId, userId), inArray(blockedArtists.artistId, ids)))
   await syncBlocks(userId)
-  await invalidate({ user: userId }, [queryKeys.me(), queryKeys.blockedArtists(), queryKeys.artist(resolved ?? id), queryKeys.home()])
+  await invalidate({ user: userId }, [queryKeys.me(), queryKeys.blockedArtists(), queryKeys.artist(resolved ?? id), queryKeys.home(), queryKeys.customMixes(), ['library', 'genres']])
 }
 
 /**
@@ -82,7 +82,7 @@ export async function unblockTrack(userId: string, id: string): Promise<void> {
 async function announceTrackBlock(userId: string, recordingId: string, blocked: boolean): Promise<void> {
   await syncBlocks(userId)
   await publishChanges({ user: userId }, [{ kind: 'patch', entity: 'track', id: recordingId, fields: { blocked } }])
-  await invalidate({ user: userId }, [queryKeys.home()])
+  await invalidate({ user: userId }, [queryKeys.home(), queryKeys.customMixes()])
 }
 
 const blockedOrdering: Ordering = {

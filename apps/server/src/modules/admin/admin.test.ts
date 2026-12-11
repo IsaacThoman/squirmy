@@ -200,6 +200,38 @@ describe('admin', () => {
     expect(await status()).toBe('off')
   })
 
+  it('invalidates catalog roots on user canAcquire/role changes, tracks/albums on lrclibEnabled, and setupStatus on serverName', async () => {
+    const created = await call({ method: 'POST', url: '/api/v1/admin/users', headers: admin, payload: { username: 'fetcher', password: 'fetcher password' } })
+    const userId = created.json().id as string
+
+    invalidated.mockClear()
+    await call({ method: 'PATCH', url: `/api/v1/admin/users/${userId}`, headers: admin, payload: { canAcquire: true } })
+    expect(invalidated).toHaveBeenCalledWith(
+      { user: userId },
+      expect.arrayContaining([queryKeys.home(), queryKeys.library(), ['album'], queryKeys.customMixes(), queryKeys.me()]),
+    )
+
+    invalidated.mockClear()
+    await call({ method: 'PATCH', url: `/api/v1/admin/users/${userId}`, headers: admin, payload: { role: 'admin' } })
+    expect(invalidated).toHaveBeenCalledWith(
+      { user: userId },
+      expect.arrayContaining([queryKeys.home(), queryKeys.library(), ['album'], queryKeys.customMixes(), queryKeys.me()]),
+    )
+
+    invalidated.mockClear()
+    await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { serverName: 'Renamed Server' } })
+    expect(invalidated).toHaveBeenCalledWith('all', [queryKeys.setupStatus()])
+
+    const currentLrclib = (await call({ url: '/api/v1/admin/settings', headers: admin })).json().lrclibEnabled as boolean
+    invalidated.mockClear()
+    await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { lrclibEnabled: !currentLrclib } })
+    expect(invalidated).toHaveBeenCalledWith(
+      'all',
+      expect.arrayContaining([['track'], ['album'], queryKeys.home(), queryKeys.library()]),
+    )
+    await call({ method: 'PATCH', url: '/api/v1/admin/settings', headers: admin, payload: { lrclibEnabled: currentLrclib, serverName: 'Home' } })
+  })
+
   it('reports queue stats', async () => {
     await enqueue('admin.test', { value: 1 })
     const response = await call({ url: '/api/v1/admin/jobs', headers: admin })

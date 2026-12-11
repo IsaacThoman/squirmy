@@ -59,6 +59,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
   private var fade: Fade? = null
   private var missedFade = false
   private val recovery = DecoderRecovery()
+  private var recoveringEntryId: String? = null
   private var previousRemoved = false
   private var deliveredEnd = false
   private var serviceRequested = false
@@ -142,10 +143,20 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
           val entry = current ?: return
           if (recovery.shouldRetry(entry.item.entryId, error.errorCode, SystemClock.elapsedRealtime())) {
             // The decoder is made again and the song goes on from where it stopped, playing if it was.
+            recoveringEntryId = entry.item.entryId
             emit("log", mapOf("message" to "Playback failed (${error.errorCodeName}); trying again at ${player.currentPosition} ms"))
-            main.post { if (current === entry && player.playerError != null) player.prepare() }
+            main.post {
+              val pending = recoveringEntryId == entry.item.entryId
+              if (pending) recoveringEntryId = null
+              if (current === entry && player.playerError != null) {
+                player.prepare()
+              } else if (pending) {
+                updateStatus()
+              }
+            }
             return
           }
+          recoveringEntryId = null
           emit("error", mapOf("entryId" to entry.item.entryId, "message" to error.errorCodeName))
         }
 
@@ -189,6 +200,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     heldMetadata = null
     previousRemoved = false
     missedFade = false
+    recoveringEntryId = null
     wasReady = false
     deliveredEnd = false
     focusInterrupted = false
@@ -221,7 +233,10 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     resuming = false
     if (current == null && !held) return
     ensureService()
-    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+    if (player.playbackState == Player.STATE_IDLE) {
+      recoveringEntryId = null
+      player.prepare()
+    }
     if (player.playbackState == Player.STATE_ENDED) seek(0)
     player.play()
   }
@@ -283,6 +298,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     cancelOverlap()
     current = null
     next = null
+    recoveringEntryId = null
     gains.clear()
     focusInterrupted = false
     player.stop()
@@ -317,8 +333,10 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   fun status(): Map<String, Any?> {
     val id = current?.item?.entryId
+    val recovering = id != null && recoveringEntryId == id
     val state = when {
       id == null -> "idle"
+      recovering -> if (wasReady) "buffering" else "loading"
       player.playerError != null -> "error"
       player.playbackState == Player.STATE_ENDED -> "ended"
       player.playbackState == Player.STATE_IDLE -> "loading"
@@ -391,6 +409,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
 
   fun prefetch(key: String, url: String) = cache.prefetch(key, url)
   fun cancelPrefetch(key: String) = cache.cancel(key)
+  fun clearCache(prefix: String? = null) = cache.clear(prefix)
 
   private fun source(item: AudioItem): PlaybackSource {
     val id = (++tag).toString()
@@ -428,6 +447,7 @@ internal class AndroidAudioEngine private constructor(private val context: Conte
     val ended = current
     current = promoted
     next = null
+    recoveringEntryId = null
     wasReady = player.playbackState == Player.STATE_READY
     deliveredEnd = false
     missedFade = false

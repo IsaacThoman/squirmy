@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/dialog'
 import { FormError } from '@/components/ui/input'
 import { IconButton } from '@/components/ui/icon-button'
-import { explicitBlocked } from '@/lib/catalog'
+import { explicitBlocked, isTrackBlocked } from '@/lib/catalog'
 import { formatBytes, plural } from '@/lib/format'
 import { useViewer } from '@/player/on-demand-context'
 import { PlayerControlsContext } from '@/player/player-context'
@@ -78,7 +78,7 @@ export function DownloadsPanel({ onPlay }: { onPlay?: () => void }) {
                     <p className="truncate text-sm font-medium" title={title}>{title}</p>
                     <p className="text-xs text-muted-foreground">{kind} · {songs.length === keys.length ? plural(songs.length, 'song') : `${songs.length} of ${keys.length} songs downloaded`}</p>
                   </div>
-                  <IconButton label={`Play ${title}`} size="sm" disabled={!songs.some(song => !explicitBlocked(song, user))} onClick={() => play(songs, { type: target.kind, id: target.summary.id, title })}><Play /></IconButton>
+                  <IconButton label={`Play ${title}`} size="sm" disabled={!songs.some(song => !explicitBlocked(song, user) && !isTrackBlocked(song, user))} onClick={() => play(songs, { type: target.kind, id: target.summary.id, title })}><Play /></IconButton>
                   <IconButton label={`Remove download for ${title}`} size="sm" disabled={!!progress || !!busy} onClick={() => void remove(key, () => downloads.store.remove(key))}><Trash2 /></IconButton>
                 </li>
               )
@@ -97,7 +97,7 @@ export function DownloadsPanel({ onPlay }: { onPlay?: () => void }) {
                   <p className="truncate text-sm font-medium" title={track.title}>{track.title}</p>
                   <p className="truncate text-xs text-muted-foreground">{track.artistCredit}</p>
                 </div>
-                <IconButton label={`Play ${track.title}`} size="sm" disabled={explicitBlocked(track, user)} onClick={() => play([track])}><Play /></IconButton>
+                <IconButton label={`Play ${track.title}`} size="sm" disabled={explicitBlocked(track, user) || isTrackBlocked(track, user)} onClick={() => play([track])}><Play /></IconButton>
                 <IconButton label={`Remove download for ${track.title}`} size="sm" disabled={!!progress || !!busy} onClick={() => void remove(key, () => downloads.store.removeTrack(track))}><Trash2 /></IconButton>
               </li>
             ))}

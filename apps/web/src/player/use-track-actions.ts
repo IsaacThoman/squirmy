@@ -72,7 +72,7 @@ export function useTrackActions(tracks: TrackSummary[], context?: PlaybackContex
   const act = useEventCallback((action: BatchAction, indexes: number[]): void | Promise<unknown> => {
     const picked = indexes.flatMap(index => (tracks[index] ? [tracks[index]] : []))
     if (!picked.length) return
-    if (action === 'play') return controls.playTracks(picked, 0, context)
+    if (action === 'play') return controls.playTracks(picked, 0, context, { collection: picked.length > 1 })
     if (action === 'play-next' || action === 'enqueue') return controls.enqueue(picked, action === 'play-next' ? 'next' : 'last')
     if (action === 'save' || action === 'unsave') {
       const saved = action === 'save'

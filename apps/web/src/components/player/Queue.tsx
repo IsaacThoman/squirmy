@@ -975,7 +975,7 @@ function useQueueSelectionEntries(count: number) {
     const toTop = () => picked.forEach((item, offset) => controls.moveEntry(item.entry.id, offset))
     const toEnd = () => picked.forEach(item => controls.moveEntry(item.entry.id, count - 1))
     const save = () => Promise.all(tracks.filter(track => track.liked === allSaved).map(track => library.setSaved({ type: 'track', id: track.id, title: track.title }, !allSaved)))
-    const remove = () => removable.forEach(item => controls.removeEntry(item.entry.id))
+    const remove = () => controls.removeEntries(removable.map(item => item.entry.id))
     const add = (playlistId: string | null) => {
       const playlist = library.playlists.find(candidate => candidate.id === playlistId)
       if (!playlist) return library.newPlaylist(tracks)

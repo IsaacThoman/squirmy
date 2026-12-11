@@ -5,9 +5,10 @@
  * it is tested without React Native; `SystemSurfaces` gives it the app's clients.
  */
 import { albumPresentation, artworkUrl, mergeSearch, searchPollMs, type SearchItem, type Viewer } from '@squirmy/client-core';
-import type { Artwork, PlaybackContext, TrackSummary } from '@squirmy/contracts';
-import type { IntentItem } from '../../modules/app-intents';
+import type { Artwork, HomeResponse, PlaybackContext, TrackSummary } from '@squirmy/contracts';
+import type { IntentItem, MediaSuggestionItem } from '../../modules/app-intents';
 import type { Api } from '../account/AccountProvider';
+import { homeItemCollection } from '../library/collections';
 import { loadRest, maxPlayed } from '../library/loadAll';
 
 export type IntentDeps = {
@@ -15,6 +16,8 @@ export type IntentDeps = {
   serverUrl: string;
   viewer: Viewer | null;
   offline: boolean;
+  /** Whether playback is currently active, so `togglePlayback` waits for audio when resuming. */
+  playing?: boolean;
   canPlay: (track: TrackSummary) => boolean;
   prime: (tracks: readonly TrackSummary[]) => void;
   actions: {
@@ -24,6 +27,8 @@ export type IntentDeps = {
     next: () => void;
     previous: () => void;
     playTracks: (tracks: readonly TrackSummary[], options: { start?: number; shuffle?: boolean; context?: PlaybackContext }) => void;
+    playHere?: (tracks: readonly TrackSummary[], options: { start?: number; shuffle?: boolean; context?: PlaybackContext }) => void;
+    resumeHere?: () => void;
   };
   /** Shuffling the library stops loading pages after this long, and shuffles what it has. */
   libraryBudgetMs?: number;
@@ -64,12 +69,18 @@ export async function runIntent(action: string, payload: Record<string, unknown>
     return { wait: 'command', result: {} };
   };
   switch (action) {
-    case 'togglePlayback': return command(deps.actions.playPause);
+    case 'togglePlayback': {
+      const resuming = deps.playing === false;
+      deps.actions.playPause();
+      return { wait: resuming ? 'playback' : 'command', result: {} };
+    }
     case 'pause': return command(deps.actions.pause);
     case 'resume': return { ...command(deps.actions.play), wait: 'playback' };
+    case 'resumeHere': return { ...command(deps.actions.resumeHere ?? deps.actions.play), wait: 'playback' };
     case 'next': return command(deps.actions.next);
     case 'previous': return command(deps.actions.previous);
     case 'play': return play(itemOf(payload.item), payload.shuffle === true, deps);
+    case 'playSuggestion': return play(itemOf(payload.item), payload.shuffle === true, deps, true);
     case 'shuffleLibrary': return shuffleLibrary(deps);
     case 'search': return { wait: 'none', result: { items: await search(String(payload.query ?? ''), deps) } };
     case 'lookup': return { wait: 'none', result: { items: await lookup(Array.isArray(payload.ids) ? payload.ids.map(String) : [], deps) } };
@@ -93,12 +104,13 @@ function idOf(id: string): string {
   return id.slice(id.indexOf(':') + 1);
 }
 
-async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: boolean, deps: IntentDeps): Promise<IntentOutcome> {
+async function play(item: Pick<IntentItem, 'id' | 'kind' | 'title'>, shuffle: boolean, deps: IntentDeps, here = false): Promise<IntentOutcome> {
   const api = online(deps);
   const start = (tracks: readonly TrackSummary[], context: PlaybackContext, title = item.title) => {
     if (!tracks.some(deps.canPlay)) throw new IntentRefusal(intentText.unplayable(title));
     deps.prime(tracks);
-    deps.actions.playTracks(tracks, { shuffle, context });
+    const playFn = here ? (deps.actions.playHere ?? deps.actions.playTracks) : deps.actions.playTracks;
+    playFn(tracks, { shuffle, context });
     return { wait: 'playback' as const, result: {} };
   };
   const id = idOf(item.id);
@@ -229,17 +241,59 @@ async function lookup(ids: readonly string[], deps: IntentDeps): Promise<IntentI
   return found.filter((item): item is IntentItem => item !== null);
 }
 
+export type DonationContext = {
+  track?: TrackSummary;
+  home?: HomeResponse;
+  serverUrl?: string;
+  keptArtwork?: (artworkId: string) => string | null;
+};
+
 /** What the session played from, as a Siri donation: only what an intent can play again. */
-export function donationFor(context: PlaybackContext | null | undefined): IntentItem | null {
+export function donationFor(context: PlaybackContext | null | undefined, extra?: DonationContext): MediaSuggestionItem | null {
   if (!context?.title) return null;
+  let base: MediaSuggestionItem | null;
   switch (context.type) {
     case 'album':
     case 'playlist':
     case 'artist':
     case 'mix':
-      return context.id ? { id: `${context.type}:${context.id}`, kind: context.type, title: context.title } : null;
-    case 'liked': return { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
-    default: return null;
+      base = context.id ? { id: `${context.type}:${context.id}`, kind: context.type, title: context.title } : null;
+      break;
+    case 'liked':
+      base = { id: 'liked', kind: 'liked', title: 'Liked Songs', subtitle: 'Playlist' };
+      break;
+    default:
+      return null;
   }
+  if (!base || !extra) return base;
+  const match = findHomeCollection(extra.home, base.id);
+  const subtitle = base.subtitle
+    ?? match?.subtitle
+    ?? (base.kind === 'album' && extra.track?.artistCredit ? extra.track.artistCredit : undefined);
+  const art = match?.artwork ?? match?.artworks?.[0] ?? extra.track?.album?.artwork;
+  const source = art
+    ? (extra.keptArtwork?.(art.id) ?? (extra.serverUrl ? artworkUrl(extra.serverUrl, art, artworkSize) : null))
+    : null;
+  return {
+    ...base,
+    ...(subtitle ? { subtitle } : {}),
+    ...(art ? { artwork: `${art.id}.jpg` } : {}),
+    ...(source ? { artworkUrl: source } : {}),
+  };
+}
+
+function findHomeCollection(home: HomeResponse | undefined, id: string) {
+  if (!home) return null;
+  const link = (page: string, itemId: string) => `${page}/${itemId}`;
+  for (const section of home.sections) {
+    if (section.kind !== 'items') continue;
+    for (const item of section.items) {
+      const collection = homeItemCollection(item, link);
+      if (!collection || collection.kind === 'recent') continue;
+      const itemId = collection.kind === 'liked' ? collection.key : `${collection.kind}:${collection.key}`;
+      if (itemId === id) return collection;
+    }
+  }
+  return null;
 }
 

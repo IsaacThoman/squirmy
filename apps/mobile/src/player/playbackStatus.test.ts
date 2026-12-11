@@ -142,4 +142,34 @@ describe('PlaybackStatusStore', () => {
     expect(spokenStatus({ message: 'Couldn’t play “A”', detail: 'Skipped.' })).toBe('Couldn’t play “A”. Skipped.');
     expect(spokenStatus({ message: 'Skipped 3 songs — not available' })).toBe('Skipped 3 songs — not available');
   });
+
+  it('clears a per-entry lasting error when the current entry changes while paused', () => {
+    const store = new PlaybackStatusStore();
+    store.report({ message: 'Couldn’t play “A”', detail: 'File missing' }, { lasting: true, entryId: 'e1' });
+    store.sync({ currentEntryId: 'e1', playing: false, inJam: false });
+    expect(message(store)).toBe('Couldn’t play “A”');
+    store.sync({ currentEntryId: 'e2', playing: false, inJam: false });
+    expect(store.current()).toBeNull();
+  });
+
+  it('keeps a Listen Together sit-out notice across playing ticks and clears it when the song or jam ends', () => {
+    const store = new PlaybackStatusStore();
+    store.report(
+      { message: '“Curse” isn’t playing for you', detail: 'Explicit content is off for you. You’ll hear the next song with everyone.' },
+      { lasting: true, entryId: 'e1', sitOut: true },
+    );
+    vi.advanceTimersByTime(eventShownMs * 10);
+    store.sync({ currentEntryId: 'e1', playing: true, inJam: true });
+    store.resume();
+    expect(message(store)).toBe('“Curse” isn’t playing for you');
+
+    // Moving to the next song clears the sit-out notice.
+    store.sync({ currentEntryId: 'e2', playing: true, inJam: true });
+    expect(store.current()).toBeNull();
+
+    // Ending the jam clears the sit-out notice even if the session pauses on the same entry.
+    store.report({ message: '“Curse” isn’t playing for you' }, { lasting: true, entryId: 'e1', sitOut: true });
+    store.sync({ currentEntryId: 'e1', playing: false, inJam: false });
+    expect(store.current()).toBeNull();
+  });
 });

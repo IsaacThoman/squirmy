@@ -73,6 +73,15 @@ describe('TrackRow', () => {
     expect(row).not.toHaveAttribute('aria-disabled')
   })
 
+  it('does not start playback when double-clicking controls inside a row', () => {
+    const song = track('soft-signal')
+    const { onPlay, row } = renderRow('soft-signal', { track: song })
+    fireEvent.doubleClick(within(row).getByRole('button', { name: `Save ${song.title} to library` }))
+    fireEvent.doubleClick(within(row).getByRole('button', { name: `More options for ${song.title}` }))
+    fireEvent.doubleClick(within(row).getByRole('link', { name: song.artistCredit }))
+    expect(onPlay).not.toHaveBeenCalled()
+  })
+
   it('shows the credit as it reads, each artist in it a link', () => {
     const base = track('soft-signal')
     const guest = { id: '00000000-0000-4000-8100-0000000000aa', name: 'Lune Park' }

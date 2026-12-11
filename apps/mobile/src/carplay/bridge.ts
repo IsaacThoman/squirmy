@@ -18,7 +18,7 @@ type CarPlayModule = {
   showNowPlaying(): Promise<boolean>;
   finishSelection(requestId: string): Promise<void>;
   setNowPlaying(state: {
-    shuffle: boolean; repeat: 'off' | 'all' | 'one'; liked: boolean;
+    shuffle: boolean; repeat: 'off' | 'all' | 'one'; liked: boolean | null;
     hasTrack: boolean; upNext: boolean; album: boolean;
   }): Promise<void>;
   showAlert(title: string, detail?: string): Promise<boolean>;

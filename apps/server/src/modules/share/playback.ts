@@ -15,7 +15,7 @@ import { decrypt, encrypt } from '../../lib/crypto.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { explicitAllowed, fileExplicit } from '../catalog/explicit.js'
-import { resolveMerged } from '../catalog/redirects.js'
+import { resolveMerged, resolveOne } from '../catalog/redirects.js'
 import { mimeFor, profiles, selectFile } from '../streaming/index.js'
 import { shareForId, shareNotFound, shareTrack, shareTracks, type ShareRow } from './links.js'
 import { PREVIEW_MIME } from './preview.js'
@@ -69,7 +69,7 @@ export async function shareTrackPlayback(share: ShareRow, trackId: string, codec
   const ref = await shareTrack(share, trackId)
   if (!ref) throw notFound('This song is not on the shared page', 'not_available')
   // The creator's version picks: the page plays the copies they would hear.
-  const selection = await selectFile(trackId, { albumId: ref.albumId ?? undefined, codecs, quality: 'high', userId: share.userId })
+  const selection = await selectFile(ref.id, { albumId: ref.albumId ?? undefined, codecs, quality: 'high', userId: share.userId })
   if (!selection) throw songUnavailable()
   const { file } = selection
   await assertSharerAllows(share, file)
@@ -108,7 +108,11 @@ export async function authorizeShareStream(sealed: string) {
   if (!file?.recordingId || file.missingSince) throw songUnavailable()
   await assertSharerAllows(share, file)
   const refs = await shareTracks(share)
-  const current = await resolveMerged('recordings', refs.map((ref) => ref.id))
-  if (!refs.some((ref) => (current.get(ref.id) ?? ref.id) === file.recordingId)) throw songUnavailable()
+  const [current, fileRecording] = await Promise.all([
+    resolveMerged('recordings', refs.map((ref) => ref.id)),
+    resolveOne('recordings', file.recordingId),
+  ])
+  const targetRecordingId = fileRecording ?? file.recordingId
+  if (!refs.some((ref) => (current.get(ref.id) ?? ref.id) === targetRecordingId)) throw songUnavailable()
   return { share, file, profile: key.profile }
 }

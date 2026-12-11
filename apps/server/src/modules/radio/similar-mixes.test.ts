@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, blockedArtists, likes, recordings, similarMixes } from '../../database/schema.js'
+import { albums, artists, blockedArtists, blockedTracks, likes, recordings, similarMixes } from '../../database/schema.js'
 import { drainJobs, enqueue, jobs, startJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -228,5 +228,60 @@ describe('similar songs', () => {
     await enqueue('radio.similar-mixes-prune', {})
     await drainJobs()
     expect((await db.select().from(similarMixes).where(eq(similarMixes.userId, user.id))).map((one) => one.id).sort()).toEqual([savedOld.id, recent.id].sort())
+  })
+
+  it('resolves merged track, album and artist ids in mix summaries and re-keys stale similar_mixes rows on refresh', async () => {
+    const user = await signIn()
+    const loserArtist = await createArtist({ name: 'Loser Artist' })
+    const winnerArtist = await createArtist({ name: 'Winner Artist' })
+    const loserAlbum = await createAlbum({ artist: loserArtist, title: 'Loser LP', owned: true, tracks: [{ title: 'Loser Track' }] })
+    const winnerAlbum = await createAlbum({ artist: winnerArtist, title: 'Winner LP', owned: true, tracks: [{ title: 'Winner Track' }] })
+    const keptArtist = await createArtist({ name: 'Kept Artist' })
+    const keptAlbum = await createAlbum({ artist: keptArtist, title: 'Kept LP', owned: true, tracks: [{ title: 'Kept Track' }] })
+    const winnerArt = (await createAsset()).id
+    const keptArt = (await createAsset()).id
+    await db.update(albums).set({ artworkAssetId: winnerArt }).where(eq(albums.id, winnerAlbum.albumId))
+    await db.update(albums).set({ artworkAssetId: keptArt }).where(eq(albums.id, keptAlbum.albumId))
+
+    // Simulate a stored similar_mixes row referencing pre-merge ids.
+    const mixId = newId()
+    await db.insert(similarMixes).values({
+      id: mixId,
+      userId: user.id,
+      seedType: 'track',
+      seedId: loserAlbum.tracks[0]!.recordingId,
+      artistIds: [loserArtist.id, keptArtist.id],
+      tracks: [
+        { id: loserAlbum.tracks[0]!.recordingId, albumId: loserAlbum.albumId, durationMs: 2000 },
+        { id: keptAlbum.tracks[0]!.recordingId, albumId: keptAlbum.albumId, durationMs: 2000 },
+      ],
+      generatedAt: new Date(Date.now() - 2 * 86_400_000),
+    })
+
+    // Redirect loser rows to winners without rewriting the stored mix JSON.
+    await db.update(artists).set({ mergedIntoId: winnerArtist.id }).where(eq(artists.id, loserArtist.id))
+    await db.update(albums).set({ mergedIntoId: winnerAlbum.albumId }).where(eq(albums.id, loserAlbum.albumId))
+    await db.update(recordings).set({ mergedIntoId: winnerAlbum.tracks[0]!.recordingId }).where(eq(recordings.id, loserAlbum.tracks[0]!.recordingId))
+
+    // Before blocking: summaries resolve winner cover, winner artist name, and canonical seedId.
+    const [beforeBlock] = await mixSummaries(user.id, [mixId])
+    expect(beforeBlock!.artworks.map((a) => a.id)).toEqual([winnerArt, keptArt])
+    expect(beforeBlock!.description).toContain('Winner Artist')
+    expect(beforeBlock!.seed).toEqual({ type: 'track', id: winnerAlbum.tracks[0]!.recordingId })
+
+    // After blocking the winner artist and winner track: summaries exclude them even though JSON holds old loser ids!
+    await db.insert(blockedArtists).values({ userId: user.id, artistId: winnerArtist.id })
+    await db.insert(blockedTracks).values({ userId: user.id, recordingId: winnerAlbum.tracks[0]!.recordingId })
+    const [afterBlock] = await mixSummaries(user.id, [mixId])
+    expect(afterBlock!.artworks.map((a) => a.id)).toEqual([keptArt])
+    expect(afterBlock!.description).toBe('Kept Artist')
+
+    // Unblock and open the stale mix by id -> remake keys on the canonical seedId (not the old loser id).
+    await db.delete(blockedArtists).where(eq(blockedArtists.userId, user.id))
+    await db.delete(blockedTracks).where(eq(blockedTracks.userId, user.id))
+    const reopened = body(await app.inject({ url: `/api/v1/mixes/${mixId}`, headers: user.headers }), MixDetail)
+    expect(reopened.seed).toEqual({ type: 'track', id: winnerAlbum.tracks[0]!.recordingId })
+    const [stored] = await db.select().from(similarMixes).where(eq(similarMixes.id, mixId))
+    expect(stored!.seedId).toBe(winnerAlbum.tracks[0]!.recordingId)
   })
 })

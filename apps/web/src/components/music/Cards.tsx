@@ -131,7 +131,7 @@ function AlbumAnchoredMenu({ album, onPlay, append, menuProps }: { album: AlbumS
   )
 }
 
-function ArtistAnchoredMenu({ artist, append, menuProps }: { artist: ArtistSummary; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
+export function ArtistAnchoredMenu({ artist, append, menuProps }: { artist: ArtistSummary; append: MenuEntry[]; menuProps: AnchoredMenuState }) {
   const menus = useResultMenus()
   return <AnchoredMenu {...menuProps} entries={appendMenuEntries(menus({ type: 'artist', artist }), append)} />
 }
@@ -298,6 +298,9 @@ function PlaylistKind({ playlist }: { playlist: PlaylistSummary }) {
 }
 
 export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: PlaylistSummary; onPlay?: () => void; className?: string; pin?: CardPin }) {
+  const menu: CardMenu = {
+    render: (menuProps, append) => <PlaylistAnchoredMenu playlist={playlist} onPlay={onPlay} append={append} menuProps={menuProps} />,
+  }
   return (
     <CollectionRow
       to={`/playlist/${playlist.id}`}
@@ -307,6 +310,7 @@ export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: Pl
       subtitle={<PlaylistKind playlist={playlist} />}
       art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} size={96} className={className} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
+      menu={menu}
       pin={pin}
     />
   )
@@ -453,6 +457,7 @@ export function AlbumRow({ album, onPlay, className, pin }: { album: AlbumSummar
       onPlay={dimmed ? undefined : onPlay}
       menu={menu}
       pin={pin}
+      drag={{ kind: 'album', id: album.id, title: album.title }}
       art={<Cover artwork={album.artwork} size={96} dimmed={dimmed} className={className} />}
     />
   )

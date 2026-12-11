@@ -53,7 +53,7 @@ export function deviceRows(
     route?: Pick<AudioRoute, 'icon' | 'name'> | null;
   }, now = Date.now(),
 ): DeviceRow[] {
-  const listed = listedDevices(devices, thisDevice.id);
+  const listed = listedDevices(devices, thisDevice.id).filter(device => !device.detached);
   const others = listed.filter(device => device.id !== thisDevice.id && device.canPlay);
   const known = activeDeviceId === null || activeDeviceId === thisDevice.id || others.some(device => device.id === activeDeviceId);
   const waiting = !known && away?.id === activeDeviceId ? away : null;
@@ -231,6 +231,20 @@ export function findEntry(session: Entries, entryId: string): QueueEntry | undef
 }
 
 /**
+ * Whether `next` would advance to another playable entry rather than pause at the end of the
+ * queue (or repeat the current failing entry). Checked before skipping on playback failure.
+ */
+export function hasNextPlayable(
+  session: Pick<SessionState, 'repeat' | 'autoplay'> & Pick<SessionQueue, 'manual' | 'queue' | 'autoplayQueue' | 'playedInCycle'>,
+): boolean {
+  const playable = (entry: QueueEntry) => entry.state !== 'failed' && !entry.blocked;
+  if (session.manual.some(playable) || session.queue.some(playable)) return true;
+  if (session.repeat === 'all' && session.playedInCycle.some(playable)) return true;
+  if (session.autoplay && session.autoplayQueue.some(playable)) return true;
+  return false;
+}
+
+/**
  * Where playback goes offline when the current entry can't be streamed: the first
  * downloaded, ready entry that `next` would reach (Next in queue, the rest of the context,
  * then autoplay suggestions when autoplay is on). Null when there is none.
@@ -314,13 +328,22 @@ export function runQueuedEntry(
 /**
  * A queued row's menu: an entry of Next in queue offers Move to end in place of Add to queue,
  * and leaves out a move that would keep it where it is (Play next on the first row, Move to end
- * on the last). The other lists' rows keep the usual titles: they join Next in queue.
+ * on the last). The other lists' rows keep the usual titles: they join Next in queue. When
+ * `edits` restricts jam members, host-only actions are omitted.
  */
 export function queuedEntryActions<T extends { id: string; title: string }>(
-  actions: readonly T[], { index, total, list }: QueuePosition,
+  actions: readonly T[],
+  { index, total, list }: QueuePosition,
+  edits?: { control: boolean; enqueue: boolean; move: boolean },
 ): T[] {
-  if (joinsQueue(list)) return [...actions];
-  return actions.flatMap(action => {
+  const filtered = edits ? actions.filter(action => {
+    if (action.id === 'play' || action.id === 'resume') return edits.control;
+    if (action.id === 'next') return edits.move;
+    if (action.id === 'last') return joinsQueue(list) ? edits.enqueue : edits.move;
+    return true;
+  }) : actions;
+  if (joinsQueue(list)) return [...filtered];
+  return filtered.flatMap(action => {
     if (action.id === 'next') return index > 0 ? [action] : [];
     if (action.id === 'last') return index + 1 < total ? [{ ...action, title: 'Move to end' }] : [];
     return [action];

@@ -15,7 +15,7 @@ type Responder = {
 };
 
 const harness = {
-  back: [] as (() => boolean)[],
+  back: [] as (() => void)[],
   responders: [] as Responder[],
   editor: null as ReturnType<typeof fakeEditor> | null,
   artists: [] as { id: string; name: string; artwork: null }[],
@@ -47,15 +47,19 @@ vi.mock('react-native', () => {
         return { panHandlers: {} };
       },
     },
-    BackHandler: {
-      addEventListener: (_event: string, handler: () => boolean) => {
-        harness.back.push(handler);
-        return { remove: () => { harness.back = harness.back.filter(item => item !== handler); } };
-      },
-    },
   };
 });
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('../systemBack', () => ({
+  SystemBack: ({ enabled, onBack }: { enabled: boolean; onBack: () => void }) => {
+    useEffect(() => {
+      if (!enabled) return;
+      harness.back.push(onBack);
+      return () => { harness.back = harness.back.filter(item => item !== onBack); };
+    }, [enabled, onBack]);
+    return null;
+  },
+}));
 
 vi.mock('../material', () => {
   type Press = { onPress?: () => void };

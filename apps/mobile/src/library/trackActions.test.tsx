@@ -10,6 +10,8 @@ import { track } from '../library-store/testRows';
 const mocks = vi.hoisted(() => ({
   rate: vi.fn(),
   report: vi.fn(),
+  enqueue: vi.fn(),
+  reportQueued: vi.fn(),
   store: null as TrackStore | null,
 }));
 
@@ -45,15 +47,18 @@ vi.mock('../downloads/DownloadsProvider', () => ({
 }));
 vi.mock('../playback', () => ({
   useCurrentTrackState: () => null,
-  usePlaybackActions: () => ({}),
+  usePlaybackActions: () => ({ enqueue: mocks.enqueue }),
+}));
+vi.mock('../player/useQueueEdits', () => ({
+  useQueueEdits: () => ({ control: true, enqueue: true, move: true, remove: () => true }),
 }));
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }));
 vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
-vi.mock('./queued', () => ({ reportQueued: vi.fn() }));
+vi.mock('./queued', () => ({ reportQueued: mocks.reportQueued }));
 vi.mock('./shareLink', () => ({ shareLink: vi.fn() }));
 vi.mock('../player/transition', () => ({ usePlayerTransition: () => ({ close: vi.fn() }) }));
 
-import { useSetRating } from './trackActions';
+import { useSetRating, useTrackActionRunner } from './trackActions';
 
 describe('useSetRating', () => {
   beforeEach(() => {
@@ -104,6 +109,42 @@ describe('useSetRating', () => {
 
       second.resolve();
       await act(async () => { await Promise.resolve(); });
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});
+
+describe('useTrackActionRunner enqueue notices', () => {
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.clearAllMocks();
+    mocks.store = new TrackStore(async () => ({ tracks: [], requestedIds: [] }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports queued only when enqueue actually dispatched a command', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const song = track('1', null, { title: 'Song One' });
+    let runner!: ReturnType<typeof useTrackActionRunner>;
+    function Probe() {
+      runner = useTrackActionRunner();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>));
+
+      mocks.enqueue.mockReturnValueOnce(null);
+      act(() => { runner.perform(song, { id: 'next', title: 'Play next', icon: 'text.insert' }); });
+      expect(mocks.reportQueued).not.toHaveBeenCalled();
+
+      mocks.enqueue.mockReturnValueOnce('cmd-1');
+      act(() => { runner.perform(song, { id: 'last', title: 'Add to queue', icon: 'text.append' }); });
+      expect(mocks.reportQueued).toHaveBeenCalledWith('Song One', 'last');
     } finally {
       act(() => root.unmount());
     }

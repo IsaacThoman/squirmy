@@ -1,4 +1,6 @@
 import { getPasskey } from '../../modules/passkeys';
+import AppIntents from '../../modules/app-intents';
+import NativeAudio from '../../modules/audio-engine';
 import { ApiError, createApiClient } from '@squirmy/client-core';
 import { queryKeys, TwoFactorChallenge, type DeleteAccountRequest } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -199,6 +201,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     clearPrefetchQueue();
     queryClient.clear();
     pagesRead.current = null;
+    void AppIntents?.clearMusicMemory?.().catch(() => undefined);
   }, [queryClient]);
 
   // Keyed on the URL, not the server object: a rename or update must not replace the client,
@@ -251,6 +254,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
       try {
         const next = store.token(key);
         if (current) release();
+        else void AppIntents?.clearMusicMemory?.().catch(() => undefined);
         // Every screen and the player close first, so nothing asks either server meanwhile.
         dispatch({ type: 'switching' });
         if (next) await restoreCache(queryClient, key);
@@ -335,13 +339,16 @@ export function AccountProvider({ children }: PropsWithChildren) {
         release();
         store.remove(current);
         removeCache(current);
+        NativeAudio?.clearCache?.(`${current}:`);
         removeLibrary(current);
         removeAccountItems(current);
         dispatch({ type: 'deleted' });
       },
       addAccount: () => {
-        setAddingFrom(current);
-        if (current) release();
+        if (current) {
+          setAddingFrom(current);
+          release();
+        }
         dispatch({ type: 'switchServer' });
       },
       cancelAdd: returnTo ? () => void switchTo(returnTo) : null,
@@ -353,8 +360,10 @@ export function AccountProvider({ children }: PropsWithChildren) {
         if (saved) void apiFor(account.server.url, saved, requestTimeoutMs).auth.logout().catch(() => undefined);
         store.remove(key);
         removeCache(key);
+        NativeAudio?.clearCache?.(`${key}:`);
         removeLibrary(key);
         removeAccountItems(key);
+        void AppIntents?.clearMusicMemory?.().catch(() => undefined);
       },
     };
   }, [accounts, api, current, queryClient, reach, release, returnTo, server, setAddingFrom, state, store, token, unsaved]);

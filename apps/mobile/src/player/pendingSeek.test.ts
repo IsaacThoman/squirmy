@@ -5,12 +5,13 @@ import { PendingSeek } from './pendingSeek';
 
 const entry = (id: string, state: QueueEntry['state']): QueueEntry => ({ id, trackId: `t.${id}`, albumId: null, durationMs: 200_000, state });
 
-function client(current: QueueEntry | null, positionMs = 0) {
-  let session = { ...createInitialSession(), current, playing: true, positionMs };
+function client(current: QueueEntry | null, positionMs = 0, jam?: SessionClientSnapshot['session']['jam']) {
+  let session = { ...createInitialSession(), current, playing: true, positionMs, ...(jam ? { jam } : {}) };
   const sent: SessionCommand[] = [];
   return {
     sent,
     set: (next: QueueEntry | null) => { session = { ...session, current: next }; },
+    setJam: (next: SessionClientSnapshot['session']['jam']) => { session = { ...session, jam: next }; },
     getSnapshot: () => ({ session }) as Pick<SessionClientSnapshot, 'session'>,
     getPositionMs: () => session.positionMs,
     dispatch: (command: SessionCommand) => {
@@ -91,5 +92,34 @@ describe('PendingSeek', () => {
     seeks.seek(5_000);
     seeks.update();
     expect(fake.sent).toEqual([{ type: 'seek', positionMs: 5_000 }]);
+  });
+
+  it('ignores seeks and drops pending seeks while following someone else’s jam', () => {
+    const jam = { id: 'abcdefghijklmnopqrstuv', hostUserId: 'host', members: [], queuePolicy: 'everyone' as const, startedAt: 1, role: 'member' as const };
+    const memberReady = client(entry('a', 'ready'), 10_000, jam);
+    const readySeeks = new PendingSeek(memberReady);
+    readySeeks.seek(60_000);
+    expect(memberReady.sent).toEqual([]);
+    expect(readySeeks.position()).toBe(10_000);
+
+    const memberPreparing = client(entry('a', 'preparing'), 0, jam);
+    const preparingSeeks = new PendingSeek(memberPreparing);
+    preparingSeeks.seek(60_000);
+    expect(preparingSeeks.position()).toBe(0);
+    memberPreparing.set(entry('a', 'ready'));
+    preparingSeeks.update();
+    expect(memberPreparing.sent).toEqual([]);
+
+    // Joining a jam while a seek is pending drops the pending seek.
+    const joined = client(entry('a', 'preparing'), 0);
+    const joinedSeeks = new PendingSeek(joined);
+    joinedSeeks.seek(45_000);
+    expect(joinedSeeks.position()).toBe(45_000);
+    joined.setJam(jam);
+    joinedSeeks.update();
+    expect(joinedSeeks.position()).toBe(0);
+    joined.set(entry('a', 'ready'));
+    joinedSeeks.update();
+    expect(joined.sent).toEqual([]);
   });
 });

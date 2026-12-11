@@ -7,7 +7,6 @@ import { SaveHeart } from '@/components/music/LibrarySave'
 import { IconButton } from '@/components/ui/icon-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { errorMessage } from '@/api/errors'
-import { songsLabel } from '@/components/music/track-menu'
 import { draggedMusic } from '@/lib/drag'
 import { cn } from '@/lib/utils'
 import { useDroppedMusic } from '@/player/use-dropped-music'
@@ -111,11 +110,7 @@ function usePlayNextDrop(player: PlayerChromeProps['player']) {
       if (!music || !rights.add) return
       event.preventDefault()
       songsOf(music).then(
-        tracks => {
-          player.controls.enqueue(tracks, 'next')
-          if (!rights.transport) return
-          player.controls.tell({ message: 'Playing next', detail: music.kind === 'collection' ? music.collection.title : songsLabel(tracks.length), tone: 'info' })
-        },
+        tracks => player.controls.enqueue(tracks, 'next'),
         (error: unknown) => player.controls.tell({ message: 'Couldn’t add to the queue', detail: errorMessage(error), tone: 'error' }),
       )
     },

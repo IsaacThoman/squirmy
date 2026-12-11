@@ -25,7 +25,8 @@ const page = <T>(items: T[], nextCursor: string | null = null) => ({ items, next
 
 function setup(api: Record<string, Record<string, unknown>> = {}, parts: Partial<IntentDeps> = {}) {
   const actions = {
-    playPause: vi.fn(), play: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(), playTracks: vi.fn(),
+    playPause: vi.fn(), play: vi.fn(), pause: vi.fn(), next: vi.fn(), previous: vi.fn(),
+    playTracks: vi.fn(), playHere: vi.fn(), resumeHere: vi.fn(),
   };
   const deps: IntentDeps = {
     api: api as unknown as Api,
@@ -54,6 +55,18 @@ describe('the playback controls', () => {
     // Resuming waits for the music: iOS lets the app start it only while the intent runs.
     await expect(runIntent('resume', {}, deps)).resolves.toMatchObject({ wait: 'playback' });
     expect(actions.play).toHaveBeenCalledOnce();
+    await expect(runIntent('resumeHere', {}, deps)).resolves.toMatchObject({ wait: 'playback' });
+    expect(actions.resumeHere).toHaveBeenCalledOnce();
+  });
+
+  it('waits for playback when togglePlayback resumes from paused, and command when pausing', async () => {
+    const paused = setup({}, { playing: false });
+    await expect(runIntent('togglePlayback', {}, paused.deps)).resolves.toEqual({ wait: 'playback', result: {} });
+    expect(paused.actions.playPause).toHaveBeenCalledOnce();
+
+    const playing = setup({}, { playing: true });
+    await expect(runIntent('togglePlayback', {}, playing.deps)).resolves.toEqual({ wait: 'command', result: {} });
+    expect(playing.actions.playPause).toHaveBeenCalledOnce();
   });
 
   it('turns down what it does not know', async () => {
@@ -89,6 +102,14 @@ describe('playing something', () => {
     const { deps, actions } = setup({ catalog: { artist: vi.fn(async () => artist) } });
     await runIntent('play', { item: { id: 'artist:r1', kind: 'artist', title: 'Lumen Drift' } }, deps);
     expect(actions.playTracks).toHaveBeenCalledWith([track('t1')], { shuffle: false, context: { type: 'artist', id: 'r1', title: 'Lumen Drift' } });
+  });
+
+  it('plays an album on this phone when started from a Lock Screen media suggestion', async () => {
+    const detail = { ...album('a1'), discs: [{ number: 1, title: null, tracks: [track('t1')] }] } as unknown as AlbumDetail;
+    const { deps, actions } = setup({ catalog: { album: vi.fn(async () => detail) } });
+    await expect(runIntent('playSuggestion', { item: { id: 'album:a1', kind: 'album', title: 'Album a1' } }, deps)).resolves.toMatchObject({ wait: 'playback' });
+    expect(actions.playHere).toHaveBeenCalledWith([track('t1')], { shuffle: false, context: { type: 'album', id: 'a1', title: 'Album a1' } });
+    expect(actions.playTracks).not.toHaveBeenCalled();
   });
 
   it('needs the server', async () => {
@@ -150,5 +171,22 @@ describe('donations to Siri', () => {
     expect(donationFor({ type: 'search', id: null, title: 'halo' })).toBeNull();
     expect(donationFor({ type: 'mix', id: 'm1', title: null })).toBeNull();
     expect(donationFor(null)).toBeNull();
+  });
+
+  it('enriches donations with artist subtitle and cover artwork when available', () => {
+    const art = { id: '00000000-0000-4000-8000-000000000001', color: '#7862b4', thumbhash: null };
+    const playing: TrackSummary = { ...track('t1'), album: { id: 'a1', title: 'Harbor', artwork: art } as TrackSummary['album'] };
+    expect(donationFor({ type: 'album', id: 'a1', title: 'Harbor' }, {
+      track: playing,
+      serverUrl: 'https://music.example.com',
+      keptArtwork: id => id === art.id ? 'file:///downloads/a1.jpg' : null,
+    })).toEqual({
+      id: 'album:a1',
+      kind: 'album',
+      title: 'Harbor',
+      subtitle: 'Mira Vale',
+      artwork: `${art.id}.jpg`,
+      artworkUrl: 'file:///downloads/a1.jpg',
+    });
   });
 });

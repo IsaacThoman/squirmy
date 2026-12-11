@@ -54,7 +54,10 @@ export function ImportPlaylistDialog({ onClose }: { onClose: () => void }) {
     mutationFn: (file: File) => api.userdata.importPlaylist({ data: file, name: file.name }),
     onSuccess: answer => {
       setResult(answer)
-      void cache.invalidateQueries({ queryKey: queryKeys.playlists() })
+      void Promise.all([
+        cache.invalidateQueries({ queryKey: queryKeys.playlists() }),
+        cache.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+      ])
     },
   })
   return <Dialog open onOpenChange={open => { if (!open && !importFile.isPending) onClose() }}>
@@ -145,7 +148,10 @@ export function PlaylistCoverDialog({ playlist, onClose }: { playlist: PlaylistD
       : api.userdata.resetPlaylistCover(playlist.id),
     onSuccess: async summary => {
       cache.setQueryData<PlaylistDetail>(queryKeys.playlist(playlist.id), detail => detail && { ...detail, ...summary })
-      await cache.invalidateQueries({ queryKey: queryKeys.playlists() })
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: queryKeys.playlists() }),
+        cache.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+      ])
       onClose()
     },
   })
@@ -184,7 +190,10 @@ export function DedupePlaylistDialog({ id, onClose }: { id: string; onClose: () 
     mutationFn: () => api.userdata.dedupePlaylist(id, editions),
     onSuccess: answer => {
       cache.setQueryData(queryKeys.playlist(id), answer.playlist)
-      void cache.invalidateQueries({ queryKey: queryKeys.playlists() })
+      void Promise.all([
+        cache.invalidateQueries({ queryKey: queryKeys.playlists() }),
+        cache.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+      ])
     },
   })
   return <Dialog open onOpenChange={open => { if (!open && !remove.isPending) onClose() }}>

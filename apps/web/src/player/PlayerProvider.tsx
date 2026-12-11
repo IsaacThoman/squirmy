@@ -483,7 +483,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // The session adds only before or after Next in queue; a place between is the moves that follow.
         const where = at === 0 ? 'next' : at === undefined ? placement : 'last'
         const first = unblocked[0]!
-        const message = unblocked.length > 1 ? `Added ${unblocked.length} songs to the queue` : where === 'next' ? `“${first.title}” plays next` : `Added “${first.title}” to the queue`
+        const message = unblocked.length > 1
+          ? (where === 'next' ? `Playing next · ${unblocked.length} songs` : `Added ${unblocked.length} songs to the queue`)
+          : where === 'next' ? `“${first.title}” plays next` : `Added “${first.title}” to the queue`
         let added: QueueEntry[] = []
         let moves = 0
         // One Undo takes the whole drop back. Undoing the enqueue removes its entries by id
@@ -537,6 +539,32 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const { queue: lists } = latest()
         const title = titleOf([...lists.manual, ...lists.queue, ...lists.autoplayQueue].find(entry => entry.id === entryId))
         undoable({ type: 'removeFromQueue', entryId }, title ? `Removed “${title}”` : 'Removed from the queue')
+      },
+      removeEntries: entryIds => {
+        if (!entryIds.length) return
+        if (entryIds.length === 1) return self.removeEntry(entryIds[0]!)
+        const { queue: lists } = latest()
+        const present = new Set([...lists.manual, ...lists.queue, ...lists.autoplayQueue].map(entry => entry.id))
+        const existing = entryIds.filter(id => present.has(id))
+        if (!existing.length) return
+        if (existing.length === 1) return self.removeEntry(existing[0]!)
+        const commandIds: string[] = []
+        for (const entryId of existing) {
+          const commandId = dispatch({ type: 'removeFromQueue', entryId })
+          if (commandId) commandIds.push(commandId)
+        }
+        if (!commandIds.length) return
+        const message = `Removed ${commandIds.length} songs`
+        if (!latest().canUndo || commandIds.length > UNDO_LIMIT) {
+          status.show({ message, tone: 'info', key: ACTION_STATUS }, STATUS_EVENT_MS)
+          return
+        }
+        const run = () => {
+          status.clear(UNDO_STATUS)
+          // Undo in reverse order so each entry reinserts after the predecessor that was present when it left.
+          for (const commandId of [...commandIds].reverse()) dispatch({ type: 'undo', commandId })
+        }
+        status.show({ message, tone: 'info', key: UNDO_STATUS, action: { label: 'Undo', run } }, STATUS_UNDO_MS)
       },
       moveEntry: (entryId, toIndex, toList) => {
         const { queue: lists, session } = latest()
@@ -753,8 +781,8 @@ function useFreshSummaries(client: SessionClient, store: TrackStore, socket: Squ
 function useEngineErrors(engine: BrowserEngine, client: SessionClient, store: TrackStore, status: StatusLine, picked: Picked) {
   useEffect(() => engine.subscribe(event => {
     if (event.type !== 'error' || event.message === AUDIO_BLOCKED_MESSAGE) return
-    const { session, isActiveDevice, connection } = client.getSnapshot()
-    if (!isActiveDevice || connection !== 'online' || session.current?.id !== event.entryId) return
+    const { session, isActiveDevice } = client.getSnapshot()
+    if (!isActiveDevice || session.current?.id !== event.entryId) return
     failCurrent(client, status, picked, session.current.id, store.get(session.current.trackId, session.current.albumId)?.title, event.message)
   }), [engine, client, store, status, picked])
 }

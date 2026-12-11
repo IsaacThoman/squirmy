@@ -10,6 +10,7 @@ import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { invalidate } from '../../realtime/index.js'
 import { readOriginal, remoteImage, storeImage } from '../artwork/index.js'
+import { resolveOne } from '../catalog/redirects.js'
 import { lockCatalog } from '../library/cleanup.js'
 import { albumFolder } from '../library/grouping.js'
 import { collectionFile, revision, unchangedFile, type FileRow } from '../library/hygiene-files.js'
@@ -46,9 +47,11 @@ function editorTags(tags: FileTags): TagEditor['tracks'][number]['tags'] {
 }
 
 export async function loadTagEditor(albumId: string): Promise<TagEditor> {
-  const [album] = await db.select({ cover: albums.artworkAssetId }).from(albums).where(eq(albums.id, albumId))
+  const resolved = await resolveOne('albums', albumId)
+  if (!resolved) throw notFound('No such album')
+  const [album] = await db.select({ cover: albums.artworkAssetId }).from(albums).where(eq(albums.id, resolved))
   if (!album) throw notFound('No such album')
-  const files = await editorRows(albumId)
+  const files = await editorRows(resolved)
   const ids = [...new Set([album.cover, ...files.map(row => row.file.embeddedArtAssetId)].filter((id): id is string => !!id))]
   const covers = ids.length ? await db.select({ id: assets.id, width: assets.width, height: assets.height }).from(assets)
     .where(inArray(assets.id, ids)) : []
@@ -62,12 +65,14 @@ export async function loadTagEditor(albumId: string): Promise<TagEditor> {
 }
 
 export async function findTagEditorCovers(albumId: string): Promise<TagEditor['covers']> {
-  const [album] = await db.select({ group: albums.mbid }).from(albums).where(eq(albums.id, albumId))
+  const resolved = await resolveOne('albums', albumId)
+  if (!resolved) throw notFound('No such album')
+  const [album] = await db.select({ group: albums.mbid }).from(albums).where(eq(albums.id, resolved))
   if (!album) throw notFound('No such album')
   const editions = await db.selectDistinct({ mbid: releases.mbid }).from(mediaFiles)
     .innerJoin(releases, eq(mediaFiles.releaseId, releases.id))
-    .where(and(eq(mediaFiles.albumId, albumId), collectionFile)).limit(5)
-  const deezerId = await externalIdOf('deezer', 'album', albumId)
+    .where(and(eq(mediaFiles.albumId, resolved), collectionFile)).limit(5)
+  const deezerId = await externalIdOf('deezer', 'album', resolved)
   const found = await Promise.allSettled([
     ...(album.group ? [coverart.getReleaseGroupCover(album.group)] : []),
     ...editions.flatMap(({ mbid }) => mbid ? [coverart.getReleaseCover(mbid)] : []),
@@ -120,8 +125,10 @@ function reason(error: unknown) {
 }
 
 export async function editAlbumTags(albumId: string, edit: TagEdit): Promise<TagEditResult> {
+  const resolved = await resolveOne('albums', albumId)
+  if (!resolved) throw notFound('No such album')
   const submitted = new Map(edit.tracks.map(track => [track.id, track]))
-  const planned = (await editorRows(albumId)).filter(row => submitted.has(row.file.id))
+  const planned = (await editorRows(resolved)).filter(row => submitted.has(row.file.id))
   const priorRoots = new Map(planned.map(row => [row.file.id, row.root.id]))
   if (planned.length !== submitted.size) throw conflict('Album files have changed. Reopen the editor.', 'album_changed')
   const bytes = edit.cover ? await coverBytes(edit.cover.image) : undefined
@@ -136,7 +143,7 @@ export async function editAlbumTags(albumId: string, edit: TagEdit): Promise<Tag
     }
     await db.transaction(async tx => {
       await lockCatalog(tx)
-      const rows = (await editorRows(albumId, tx).for('update', { of: [mediaFiles, libraryRoots] }))
+      const rows = (await editorRows(resolved, tx).for('update', { of: [mediaFiles, libraryRoots] }))
         .filter(row => submitted.has(row.file.id))
       if (rows.length !== submitted.size) throw conflict('Album files have changed. Reopen the editor.', 'album_changed')
       const paths = new Map(rows.map(row => [row.file.id, path.join(row.root.path, row.file.relPath)]))
@@ -170,14 +177,14 @@ export async function editAlbumTags(albumId: string, edit: TagEdit): Promise<Tag
       }
       for (const [folder, row] of folders) {
         try {
-          const id = await writeFolderCover(tx, albumId, row, bytes!)
+          const id = await writeFolderCover(tx, resolved, row, bytes!)
           coverId ??= id
           if (!result.written.includes(row.file.id)) result.written.push(row.file.id)
         } catch (error) {
           result.errors.push({ path: folder, reason: reason(error) })
         }
       }
-      if (coverId) await tx.update(albums).set({ artworkAssetId: coverId, artworkLocked: true, updatedAt: new Date() }).where(eq(albums.id, albumId))
+      if (coverId) await tx.update(albums).set({ artworkAssetId: coverId, artworkLocked: true, updatedAt: new Date() }).where(eq(albums.id, resolved))
       for (const id of result.written) {
         const change = submitted.get(id)!
         const error = await probeTagEdit({ fileId: id }, tx, Object.keys(edit.album).length > 0 || Object.keys(change.tags).length > 0)
@@ -188,6 +195,11 @@ export async function editAlbumTags(albumId: string, edit: TagEdit): Promise<Tag
   } finally {
     for (const lock of locks.reverse()) await lock.release()
   }
-  if (result.written.length) await invalidate('all', [queryKeys.album(albumId), queryKeys.library(), queryKeys.home()])
+  if (result.written.length) {
+    await invalidate('all', [
+      queryKeys.album(resolved), queryKeys.library(), queryKeys.home(),
+      ['track'], queryKeys.playlists(), queryKeys.likes(), queryKeys.search(),
+    ])
+  }
   return result
 }

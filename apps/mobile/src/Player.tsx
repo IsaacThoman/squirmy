@@ -173,6 +173,7 @@ function NowPlaying() {
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
   const actions = usePlaybackActions();
+  const hostControls = useHostControls();
   const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, 440);
@@ -258,12 +259,17 @@ function NowPlaying() {
   const artworkDismiss = usePanGesture(dismissPan);
   const transportDismiss = usePanGesture(dismissPan);
   const skipTrack = (direction: number) => {
+    if (hostControls) {
+      haptics.reject();
+      return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+    }
     haptics.gestureEnd();
     if (direction < 0) actions.next();
     else actions.previousTrack();
   };
   // Swiping the artwork sideways changes the song, as on the mini-player: the cover follows the finger a little.
   const skipSwipe = usePanGesture({
+    enabled: !hostControls,
     activeOffsetX: [-14, 14],
     failOffsetY: [-12, 12],
     onUpdate: (event) => {
@@ -699,8 +705,8 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, on
   const lines = <Animated.View ref={linesRef} collapsable={false} style={linesStyle} onLayout={measureLines}>
     <Text variant={compact ? 'titleMediumEmphasized' : titleRole} style={compact ? undefined : titleWeight} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
     {status
-      ? <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={1} color={colors.primary} maxFontSizeMultiplier={secondaryFontScale}>
-        {status.message}
+      ? <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={compact ? 1 : 2} color={colors.primary} maxFontSizeMultiplier={secondaryFontScale}>
+        {status.message}{!compact && status.detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{`\n${status.detail}`}</Text> : null}
       </Text>
       : <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={1} color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{subtitle}</Text>}
   </Animated.View>;
@@ -1073,6 +1079,7 @@ function Scrubber({ inline }: { inline: boolean }) {
   const colors = useM3Colors();
   const duration = useCurrentDurationMs();
   const current = useCurrentEntryId();
+  const hostControls = useHostControls();
   const actions = usePlaybackActions();
   const shownPlayer = usePlayerShown();
   const live = usePositionClock(duration, shownPlayer);
@@ -1102,9 +1109,19 @@ function Scrubber({ inline }: { inline: boolean }) {
     </Text>}
     <View style={inline ? styles.inlineBar : undefined}>
       <WavyScrubber clock={clock} running={shownPlayer} playing={live.rate > 0 && pinned === null}
+        disabled={hostControls}
+        onDisabled={() => {
+          haptics.reject();
+          playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+        }}
         label={playbackPositionLabel(shown, duration)} accessibilityStep={10_000}
         onChange={value => {
           if (!current) return;
+          if (hostControls) {
+            haptics.reject();
+            playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+            return;
+          }
           setLanding(value);
           actions.seek(value);
         }}

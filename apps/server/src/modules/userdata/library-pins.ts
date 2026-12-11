@@ -13,6 +13,7 @@ import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { userMixExists } from '../radio/index.js'
 import { resolveEntity } from './entities.js'
+import { playlistVisibleTo } from './playlist-access.js'
 
 /** The stored id of what `kind` and `id` name: albums and artists follow merges. 404 for what does not exist or the user may not see. */
 async function pinnedId(userId: string, kind: LibraryPinKind, id: string): Promise<string> {
@@ -24,7 +25,7 @@ async function pinnedId(userId: string, kind: LibraryPinKind, id: string): Promi
       return id
     case 'playlist': {
       const [row] = await db.execute<{ id: string }>(sql`
-        select id from playlists where id = ${id} and (owner_id = ${userId} or is_public)`)
+        select id from playlists where id = ${id} and ${playlistVisibleTo(userId, 'playlists')}`)
       if (!row) throw notFound('No such playlist', 'playlist_not_found')
       return row.id
     }

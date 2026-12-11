@@ -507,6 +507,7 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
       actions: actionsFor(item),
     }))} />, [actionsFor, gap, size, styles]);
   // The tiles scroll on under the status bar and the floating back button, as on the other pages.
+  const showSkeleton = loading && entries.length === 0;
   return <View style={styles.page}>
     <Animated.FlatList ref={list} data={entries} renderItem={renderEntry} keyExtractor={gridEntryKey}
       initialNumToRender={listBatch} maxToRenderPerBatch={listBatch} windowSize={listWindow}
@@ -518,9 +519,9 @@ export function CollectionGridPage({ title, detail, sections, header, footer, lo
         {detail && <Text style={styles.gridDetail} numberOfLines={1}>{detail}</Text>}
         <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.genreTitle, detail ? styles.gridTitleUnderDetail : null]}>{title}</Text>
         {header}
-        {loading && <SkeletonGrid columns={columns} size={size} expected={expected} />}
+        {showSkeleton && <SkeletonGrid columns={columns} size={size} expected={expected} />}
       </>}
-      ListFooterComponent={!loading && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
+      ListFooterComponent={!showSkeleton && (footer || loadingMore) ? <>{footer}{loadingMore && <ActivityIndicator style={styles.more} />}</> : undefined} />
     <ScrollEdge solid={top} fade={scrollEdgeFade} scrollOffset={scrollOffset} contentGap={contentGap} />
     <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <View pointerEvents="box-none" style={styles.navStart}><BrowseBackButton onPress={onBack} /><OfflineBadge /></View>

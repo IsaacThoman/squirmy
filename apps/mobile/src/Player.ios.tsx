@@ -166,6 +166,7 @@ function NowPlaying() {
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
   const actions = usePlaybackActions();
+  const hostControls = useHostControls();
   const slowLoading = useSlowLoading();
   const artwork = track?.album?.artwork;
   const artworkImage = useArtworkImage(artwork, tablet ? tabletArtworkLimit : 440);
@@ -273,10 +274,12 @@ function NowPlaying() {
   const transportDismiss = usePanGesture(dismissPan);
   const skipTrack = (direction: number) => {
     selectionFeedback();
+    if (hostControls) return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
     if (direction < 0) actions.next();
     else actions.previousTrack();
   };
   const skipSwipe = usePanGesture({
+    enabled: !hostControls,
     activeOffsetX: [-14, 14],
     failOffsetY: [-12, 12],
     onUpdate: (event) => {
@@ -825,6 +828,7 @@ function Scrubber({ large }: { large: boolean }) {
   const { fontScale } = useWindowDimensions();
   const duration = useCurrentDurationMs();
   const current = useCurrentEntryId();
+  const hostControls = useHostControls();
   const actions = usePlaybackActions();
   // Collapsed, Now Playing stays mounted but unseen; its clock waits until it opens again.
   const shownPlayer = usePlayerShown();
@@ -867,10 +871,20 @@ function Scrubber({ large }: { large: boolean }) {
         label="Playback position"
         clock={clock}
         running={shownPlayer}
+        disabled={hostControls}
+        onDisabled={() => {
+          selectionFeedback();
+          playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+        }}
         accessibilityStep={10_000}
         valueText={elapsed}
         onChange={value => {
           if (!current) return;
+          if (hostControls) {
+            selectionFeedback();
+            playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+            return;
+          }
           setLanding(value);
           actions.seek(value);
         }}

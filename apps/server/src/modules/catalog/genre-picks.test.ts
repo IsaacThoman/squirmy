@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, artists, blockedArtists, likes } from '../../database/schema.js'
+import { albumArtists, albums, artists, blockedArtists, likes } from '../../database/schema.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, signIn } from '../../test/api.js'
 import { createAsset, createPlay } from '../../test/catalog.js'
@@ -117,5 +117,18 @@ describe('genre recommendations', () => {
     expect((await picks(user, 'trip hop')).map(album => album.title)).toEqual(['Not Yet', 'Hall Recordings (Live)'])
     expect(await picks(user, 'polka')).toEqual([])
     expect((await app.inject({ url: '/api/v1/genres/recommended?genre=', headers: user.headers })).statusCode).toBe(400)
+  })
+
+  it('excludes blocked primary artists even when album_artists rows are absent', async () => {
+    similar.artists = []
+    const user = await signIn()
+    const blocked = await createArtist({ name: 'Blocked Primary Only' })
+    const allowed = await createArtist({ name: 'Allowed Genre Act' })
+    const blockedAlbum = await shelf({ artist: blocked, title: 'Blocked Primary LP', genres: ['synthwave'] })
+    await shelf({ artist: allowed, title: 'Allowed Synth LP', genres: ['synthwave'] })
+    // Remove album_artists rows so only albums.primary_artist_id links to the blocked artist.
+    await db.delete(albumArtists).where(eq(albumArtists.albumId, blockedAlbum.albumId))
+    await db.insert(blockedArtists).values({ userId: user.id, artistId: blocked.id })
+    expect((await picks(user, 'synthwave')).map((album) => album.title)).toEqual(['Allowed Synth LP'])
   })
 })

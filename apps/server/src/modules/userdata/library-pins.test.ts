@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, libraryPins, likes, mediaFiles, mixes, playlists } from '../../database/schema.js'
+import { albums, libraryPins, likes, mediaFiles, mixes, playlistCollaborators, playlists } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -210,5 +210,23 @@ describe('pins of the Library', () => {
     expect((await walk('', 50)).slice(0, 2)).toEqual(['📌 Road Trip', '📌 Custom Rotation'])
     const storedPins = await db.select().from(libraryPins).where(eq(libraryPins.userId, user.id))
     expect(storedPins.map((row) => row.entityId)).toContain(created.id)
+  })
+
+  it('allows collaborators on a private playlist to pin and unpin it', async () => {
+    const owner = await signIn({ username: 'collab-owner' })
+    const collaborator = await signIn({ username: 'collab-editor' })
+    const outsider = await signIn({ username: 'collab-outsider' })
+    const privateId = newId()
+    await db.insert(playlists).values({ id: privateId, ownerId: owner.id, name: 'Private Collab', isPublic: false })
+    await db.insert(playlistCollaborators).values({ playlistId: privateId, userId: collaborator.id, canEdit: true })
+
+    expect(errorCode(await pin('playlist', privateId, 'PUT', outsider.headers), 404)).toBe('playlist_not_found')
+    expect((await pin('playlist', privateId, 'PUT', collaborator.headers)).statusCode).toBe(200)
+    const items = body(await app.inject({ url: '/api/v1/library/items?limit=50', headers: collaborator.headers }), LibraryItemPage).items
+    expect(items[0]).toMatchObject({ kind: 'playlist', pinned: true, playlist: { id: privateId } })
+
+    expect((await pin('playlist', privateId, 'DELETE', collaborator.headers)).statusCode).toBe(200)
+    const afterUnpin = body(await app.inject({ url: '/api/v1/library/items?limit=50', headers: collaborator.headers }), LibraryItemPage).items
+    expect(afterUnpin.find((item) => item.kind === 'playlist' && item.playlist.id === privateId)?.pinned).toBe(false)
   })
 })

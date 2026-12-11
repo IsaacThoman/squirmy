@@ -39,7 +39,10 @@ export class OfflinePlayback {
     }
     // As blocked when it was downloaded; the session's own `blocked` mark keeps a song blocked since from reaching here.
     if (item?.track.blocked) throw new ApiError(403, 'track_blocked', 'You blocked this song.')
-    if (item && (!item.track.explicit || this.allowsExplicit)) {
+    if (item && item.track.explicit && !this.allowsExplicit) {
+      throw new ApiError(403, 'explicit_blocked', 'Explicit content is turned off.')
+    }
+    if (item) {
       const blob = await this.store?.audio(item).catch(() => undefined)
       if (epoch !== this.epoch) throw new Error('Playback was stopped')
       if (blob) {

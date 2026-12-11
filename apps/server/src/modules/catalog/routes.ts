@@ -24,8 +24,8 @@ const PickParams = z.object({ type: VersionPickType, id: Id })
 // key roots drops it. Track and album summaries carry availability, artwork and likes.
 const everything: CacheTag[] = ['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants']
 const lists: CacheTag[] = ['library', 'album', 'artist', 'track', 'search', 'likes']
-// Recommended albums leave out the library's, and change with it; not with each play, as Home does.
-const recommended: CacheTag[] = ['library', 'likes']
+// Recommended albums leave out the library's and blocked artists', and change with them; not with each play, as Home does.
+const recommended: CacheTag[] = ['library', 'likes', 'blocked-artists']
 // All also lists the playlists.
 const items: CacheTag[] = [...lists, 'playlists']
 const albumPage: CacheTag[] = ['album', 'artist', 'track', 'library', 'search', 'likes', 'wants']

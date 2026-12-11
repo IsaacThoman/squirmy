@@ -29,6 +29,7 @@ import type { AlbumSummary, GenreRecommendations } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { isRequester, similarArtists } from '../radio/index.js'
+import { albumByBlockedArtist } from './blocked.js'
 import { today } from './home-picks.js'
 import { albumIsMember, hasGenre, libraryAlbumIds } from './library.js'
 import { placeholderArtist, playArtist, tastePlay, uuidArray } from './sql.js'
@@ -142,10 +143,7 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
         end
         and not ${albumIsMember('al.id', userId)}
         and al.match_key not in (select k.match_key from known k where k.match_key is not null)
-        and not exists (
-          select 1 from album_artists aa join blocked_artists ba on ba.artist_id = aa.artist_id
-          where aa.album_id = al.id and ba.user_id = ${userId}
-        )
+        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
       -- One row of copies of an album: the one with a file here, else the most complete.
       order by al.match_key,
         exists (select 1 from media_files f where f.album_id = al.id and f.missing_since is null) desc,

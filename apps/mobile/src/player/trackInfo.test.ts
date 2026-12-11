@@ -22,6 +22,15 @@ describe('track info', () => {
     expect(trackInfoNote({ signal: null, output: tv })).toBe('Living Room hasn’t said how it plays this song. It may need an update.');
     expect(trackInfoNote({ signal: null, output: { name: 'This iPhone', isThisDevice: true } })).toBe('Loading the song…');
     expect(trackInfoNote({ signal: null, output: null })).toBe('Playback details appear once the song plays.');
+    // Paused/unloaded or failed entries never claim to be loading or blame a remote device.
+    expect(trackInfoNote({ signal: null, output: { name: 'This iPhone', isThisDevice: true }, playing: false, entryState: 'ready' }))
+      .toBe('Playback details appear once the song plays.');
+    expect(trackInfoNote({ signal: null, output: tv, playing: false, entryState: 'ready' }))
+      .toBe('Playback details appear once the song plays.');
+    expect(trackInfoNote({ signal: null, output: { name: 'This iPhone', isThisDevice: true }, playing: true, entryState: 'failed' }))
+      .toBe('Playback details appear once the song plays.');
+    expect(trackInfoNote({ signal: null, output: tv, playing: true, entryState: 'failed' }))
+      .toBe('Playback details appear once the song plays.');
   });
 });
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type HostProps = { ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
-type RecordedButton = { symbol: string; label: string; color?: string; selected?: boolean };
+type RecordedButton = { symbol: string; label: string; color?: string; selected?: boolean; onPress?: () => void };
 
 const recordedHosts: HostProps[] = [];
 const recordedHStacks: { modifiers: Modifier[] }[] = [];
@@ -13,6 +13,9 @@ const recordedButtons: RecordedButton[] = [];
 const mocks = vi.hoisted(() => ({
   scheme: 'dark' as 'dark' | 'light',
   heart: { icon: 'heart.fill' as const, label: 'Remove Trying on Shoes from library', selected: true, failed: false },
+  hostControls: false,
+  playPause: vi.fn(),
+  report: vi.fn(),
 }));
 
 vi.mock('@expo/ui/swift-ui', () => ({
@@ -51,11 +54,12 @@ vi.mock('react-native-reanimated', () => ({
 vi.mock('../../modules/now-playing', () => ({ default: {} }));
 vi.mock('../native/Controls', () => ({
   IconButton: (props: RecordedButton) => {
-    recordedButtons.push({ symbol: props.symbol, label: props.label, color: props.color, selected: props.selected });
+    recordedButtons.push({ symbol: props.symbol, label: props.label, color: props.color, selected: props.selected, onPress: props.onPress });
     return null;
   },
 }));
 vi.mock('../playback', () => ({
+  useHostControls: () => mocks.hostControls,
   useLoading: () => 'none',
   useCurrentEntryId: () => 'entry-1',
   useCurrentTrack: () => ({
@@ -65,7 +69,7 @@ vi.mock('../playback', () => ({
     album: { artwork: null },
   }),
   useIsPlaying: () => true,
-  usePlaybackActions: () => ({ playPause: vi.fn() }),
+  usePlaybackActions: () => ({ playPause: mocks.playPause }),
   usePlaybackOutput: () => ({ kind: 'local' }),
 }));
 vi.mock('./design', () => ({ holdFeedback: vi.fn(), selectionFeedback: vi.fn() }));
@@ -83,7 +87,10 @@ vi.mock('./transition', () => ({
   miniCoverSize: () => 40,
   usePlayerTransition: () => ({ motion: { active: { value: false }, bubble: { value: null } } }),
 }));
-vi.mock('./usePlaybackStatus', () => ({ useStatusLines: () => ({ line: null }) }));
+vi.mock('./usePlaybackStatus', () => ({
+  playbackStatus: { report: mocks.report },
+  useStatusLines: () => ({ line: null }),
+}));
 vi.mock('./SwipeTitles', () => ({
   skipActions: () => ({}),
   SwipeTitles: () => null,
@@ -102,6 +109,9 @@ describe('MiniPlayerContent (iOS)', () => {
     recordedButtons.length = 0;
     mocks.scheme = 'dark';
     mocks.heart = { icon: 'heart.fill', label: 'Remove Trying on Shoes from library', selected: true, failed: false };
+    mocks.hostControls = false;
+    mocks.playPause.mockReset();
+    mocks.report.mockReset();
   });
 
   it('ignores both container and keyboard safe areas so the software keyboard does not shift content inside the tab accessory', () => {
@@ -141,5 +151,14 @@ describe('MiniPlayerContent (iOS)', () => {
     mocks.heart = { icon: 'exclamationmark.circle' as never, label: 'Failed', selected: false, failed: true };
     render(<MiniPlayerContent native />);
     expect(recordedButtons.find(button => button.symbol === 'exclamationmark.circle')?.color).toBe(palettesFor(false, false).dark.danger);
+  });
+
+  it('reports host-only notice instead of toggling play/pause while following a Listen Together session', () => {
+    mocks.hostControls = true;
+    render(<MiniPlayerContent native />);
+    const playButton = recordedButtons.find(button => button.symbol === 'pause.fill');
+    playButton?.onPress?.();
+    expect(mocks.playPause).not.toHaveBeenCalled();
+    expect(mocks.report).toHaveBeenCalledWith({ message: 'Only the host controls playback.' });
   });
 });

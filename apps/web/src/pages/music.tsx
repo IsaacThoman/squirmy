@@ -301,7 +301,10 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
     mutationFn: (patch: Parameters<typeof api.userdata.updatePlaylist>[1]) => api.userdata.updatePlaylist(playlist.id, patch),
     onSuccess: summary => {
       queryClient.setQueryData<PlaylistDetail>(key, detail => detail && { ...detail, ...summary })
-      return queryClient.invalidateQueries({ queryKey: queryKeys.playlists(), exact: true })
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.playlists(), exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+      ])
     },
   })
   const deleted = useRef(false)
@@ -312,7 +315,10 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
     onSuccess: () => {
       deleted.current = true
       void navigate('/library?filter=playlists', { replace: true })
-      return queryClient.invalidateQueries({ queryKey: queryKeys.playlists(), exact: true })
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.playlists(), exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+      ])
     },
   })
   // Dropped from the cache once the page has gone: removed while it shows, the page would ask for it again.
@@ -335,10 +341,23 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
     onSuccess: save,
     onError: () => refused('Couldn’t move the song. Try again.'),
   })
+  const pendingDrops = useRef(0)
+  const dropSeq = useRef(0)
   const drop = useMutation({
-    mutationFn: ({ itemId }: { itemId: string; title: string }) => api.userdata.removePlaylistItem(playlist.id, itemId),
-    onSuccess: save,
-    onError: (_error, { title }) => refused(`Couldn’t remove “${title}”. Try again.`),
+    mutationFn: ({ itemId }: { itemId: string; title: string; seq: number }) => api.userdata.removePlaylistItem(playlist.id, itemId),
+    onMutate: () => {
+      pendingDrops.current += 1
+    },
+    onSuccess: (detail, { seq }) => {
+      pendingDrops.current = Math.max(0, pendingDrops.current - 1)
+      if (pendingDrops.current > 0) return
+      if (seq === dropSeq.current) save(detail)
+      else void refetch()
+    },
+    onError: (_error, { title }) => {
+      pendingDrops.current = Math.max(0, pendingDrops.current - 1)
+      return refused(`Couldn’t remove “${title}”. Try again.`)
+    },
   })
 
   const owned = playlist.ownerId === user.id
@@ -374,20 +393,50 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
           })
         }}
         onRemove={index => {
-          const { itemId, track } = playlist.items[index]
-          change(detail => ({ ...detail, items: detail.items.filter(item => item.itemId !== itemId) }))
-          drop.mutate({ itemId, title: track.title })
+          const entry = playlist.items[index]
+          if (!entry) return
+          const { itemId, track } = entry
+          change(detail => {
+            const items = detail.items.filter(item => item.itemId !== itemId)
+            if (items.length === detail.items.length) return detail
+            return {
+              ...detail,
+              items,
+              trackCount: Math.max(0, detail.trackCount - (detail.items.length - items.length)),
+              durationMs: Math.max(0, detail.durationMs - track.durationMs),
+            }
+          })
+          drop.mutate({ itemId, title: track.title, seq: ++dropSeq.current })
         }}
         onRemoveMany={async indexes => {
           const items = indexes.flatMap(index => (playlist.items[index] ? [playlist.items[index]] : []))
+          if (!items.length) return
           const gone = new Set(items.map(item => item.itemId))
-          change(detail => ({ ...detail, items: detail.items.filter(item => !gone.has(item.itemId)) }))
+          change(detail => {
+            const kept = detail.items.filter(item => !gone.has(item.itemId))
+            const removed = detail.items.filter(item => gone.has(item.itemId))
+            if (!removed.length) return detail
+            const removedDuration = removed.reduce((sum, item) => sum + item.track.durationMs, 0)
+            return {
+              ...detail,
+              items: kept,
+              trackCount: Math.max(0, detail.trackCount - removed.length),
+              durationMs: Math.max(0, detail.durationMs - removedDuration),
+            }
+          })
+          pendingDrops.current += 1
+          const seq = ++dropSeq.current
           // One at a time: each answer is the playlist after its removal, so the last is the playlist after all of them.
           let latest: PlaylistDetail | undefined
           try {
             for (const item of items) latest = await api.userdata.removePlaylistItem(playlist.id, item.itemId)
-            if (latest) save(latest)
+            pendingDrops.current = Math.max(0, pendingDrops.current - 1)
+            if (pendingDrops.current === 0) {
+              if (latest && seq === dropSeq.current) save(latest)
+              else if (latest) void refetch()
+            }
           } catch {
+            pendingDrops.current = Math.max(0, pendingDrops.current - 1)
             await refused(items.length === 1 ? `Couldn’t remove “${items[0].track.title}”. Try again.` : 'Couldn’t remove all the songs. Try again.')
           }
         }}
@@ -437,13 +486,17 @@ export function LikedPage() {
 
 export function WantlistPage() {
   const enabled = useWantlistEnabled()
-  const wants = useWants(enabled).data?.items
+  const wants = useWants(enabled)
   if (!enabled) return <Navigate to="/" replace />
   return (
-    <WantlistView
-      albums={wants?.flatMap(item => (item.type === 'album' ? [item.album] : []))}
-      tracks={wants?.flatMap(item => (item.type === 'track' ? [item.track] : []))}
-    />
+    <Loaded query={wants} skeleton={<WantlistView albums={undefined} tracks={undefined} />}>
+      {page => (
+        <WantlistView
+          albums={page.items.flatMap(item => (item.type === 'album' ? [item.album] : []))}
+          tracks={page.items.flatMap(item => (item.type === 'track' ? [item.track] : []))}
+        />
+      )}
+    </Loaded>
   )
 }
 
@@ -492,7 +545,11 @@ export function SearchPage() {
     }
     // Until the filter's own first page arrives, the mixed list's rows of that kind stand in. The
     // mixed list has no lyric snippets (its lyric matches are songs), so Lyrics waits for its page.
-    const standIn = pages.items === null && all.results && !all.stale ? searchItemsOfKind(all.results, filter) : null
+    const standIn = pages.items === null && all.results && !all.stale
+      ? (filter === 'lyrics' || filter === 'credits'
+          ? searchItemsOfKind(all.results, filter)
+          : all.results.items.filter(item => item.type === filter))
+      : null
     return {
       items: pages.items ?? standIn, stale: pages.items !== null && pages.stale, pending: pages.loadingMore || pages.catalogPending || (standIn !== null && pages.loading),
       failed: pages.failed, catalogFailed: pages.catalogFailed, retry: pages.retry, retrying: pages.loading,

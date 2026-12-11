@@ -65,12 +65,19 @@ export type QueueSwipe = keyof typeof queueSwipes;
  * adds songs only while everyone may, takes out only what they added, and moves nothing (the
  * server refuses the rest, `jamCommand`). Anyone else changes all of it.
  */
-export type QueueEdits = { enqueue: boolean; move: boolean; remove: (entry: Pick<QueueEntry, 'addedBy'>, part: QueuePart) => boolean };
+export type QueueEdits = {
+  /** Whether the listener controls playback, mode toggles, clearing history/queue, and playing rows. */
+  control: boolean;
+  enqueue: boolean;
+  move: boolean;
+  remove: (entry: Pick<QueueEntry, 'addedBy'>, part: QueuePart) => boolean;
+};
 
 export function queueEdits(jam: Pick<JamInfo, 'role' | 'queuePolicy'> | null | undefined, userId: string | null | undefined): QueueEdits {
-  if (jam?.role !== 'member') return { enqueue: true, move: true, remove: () => true };
+  if (jam?.role !== 'member') return { control: true, enqueue: true, move: true, remove: () => true };
   const everyone = jam.queuePolicy === 'everyone';
   return {
+    control: false,
     enqueue: everyone,
     move: false,
     remove: (entry, part) => everyone && part === 'manual' && Boolean(userId) && entry.addedBy === userId,
@@ -222,10 +229,12 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[id] = queueItem(input, entry, part, input.track(entry, part, index), position, queueAcross(queue, modes.autoplay, part));
     return id;
   });
-  const reorder = upcomingMoves(queue, modes.autoplay, input.edits ?? queueEdits(null, null));
+  const edits = input.edits ?? queueEdits(null, null);
+  const reorder = upcomingMoves(queue, modes.autoplay, edits);
+  const belowToggles = edits.control ? { below: queueIds.toggles } : {};
 
   if (behind.history.length) {
-    items[queueIds.history] = { kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear' } };
+    items[queueIds.history] = { kind: 'heading', title: 'History', ...edits.control ? { action: { id: 'clear', label: 'Clear' } } : {} };
     sections.push({
       id: 'history', kind: 'queue', header: queueIds.history, headerKind: 'heading', items: ids('history', behind.history),
       inset: queueInset, clip: true, pin: { limit: 'section' },
@@ -242,24 +251,27 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[queueIds.now] = nowPlaying;
     sections.push({ id: 'now', kind: 'nowPlaying', items: [queueIds.now], inset: 0 });
   }
-  items[queueIds.toggles] = {
-    kind: 'toggles',
-    toggles: [
-      { id: 'shuffle', symbol: 'shuffle', label: 'Shuffle', active: modes.shuffle },
-      { id: 'repeat', symbol: modes.repeat === 'one' ? 'repeat.1' : 'repeat', label: `Repeat ${modes.repeat}`, active: modes.repeat !== 'off' },
-      { id: 'autoplay', symbol: 'infinity', label: 'Autoplay', active: modes.autoplay },
-    ],
-  };
-  sections.push({ id: 'controls', kind: 'queue', header: queueIds.toggles, headerKind: 'toggles', items: [], inset: queueInset, pin: { limit: 'none' } });
+  if (edits.control) {
+    items[queueIds.toggles] = {
+      kind: 'toggles',
+      toggles: [
+        { id: 'shuffle', symbol: 'shuffle', label: 'Shuffle', active: modes.shuffle },
+        { id: 'repeat', symbol: modes.repeat === 'one' ? 'repeat.1' : 'repeat', label: `Repeat ${modes.repeat}`, active: modes.repeat !== 'off' },
+        { id: 'autoplay', symbol: 'infinity', label: 'Autoplay', active: modes.autoplay },
+      ],
+    };
+    sections.push({ id: 'controls', kind: 'queue', header: queueIds.toggles, headerKind: 'toggles', items: [], inset: queueInset, pin: { limit: 'none' } });
+  }
 
   if (queue.manual.length) {
     // As on the web, the songs queued by hand clear at once, with Undo on the player.
     items[queueIds.manual] = {
-      kind: 'heading', title: MANUAL_QUEUE_TITLE, detail: songCount(queue.manual.length), action: { id: 'clear', label: 'Clear', spoken: 'Clear queue' },
+      kind: 'heading', title: MANUAL_QUEUE_TITLE, detail: songCount(queue.manual.length),
+      ...edits.control ? { action: { id: 'clear', label: 'Clear', spoken: 'Clear queue' } } : {},
     };
     sections.push({
       id: 'manual', kind: 'queue', header: queueIds.manual, headerKind: 'heading', items: ids('manual', queue.manual),
-      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
+      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { ...belowToggles, limit: 'section', fades: true },
     });
   }
 
@@ -268,7 +280,7 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), detail: songCount(queue.queue.length) };
     sections.push({
       id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
-      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
+      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { ...belowToggles, limit: 'section', fades: true },
     });
   }
 
@@ -280,12 +292,14 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
   sections.push({
     id: 'autoplay', kind: 'queue', header: queueIds.autoplay, headerKind: 'heading', items: ids('autoplay', suggestions),
     // Its rows take a song dragged in only while they show.
-    inset: queueInset, reorder: reorder && suggestions.length > 0, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'none' },
+    inset: queueInset, reorder: reorder && suggestions.length > 0, moveGroup: upcomingMoveGroup, clip: true, pin: { ...belowToggles, limit: 'none' },
   });
 
+  const firstUpNext = queue.manual.length ? queueIds.manual : queue.queue.length ? queueIds.upNext : queueIds.autoplay;
   return {
     snapshot: {
-      sections, home: nowPlaying ? queueIds.now : queueIds.toggles, snapsToHome: behind.history.length > 0 || behind.previous.length > 0, bottomPadding: 8,
+      sections, home: nowPlaying ? queueIds.now : edits.control ? queueIds.toggles : firstUpNext,
+      snapsToHome: behind.history.length > 0 || behind.previous.length > 0, bottomPadding: 8,
       swipes: queueSwipes, fullSwipe: ['leading', 'trailing'],
     },
     items,
@@ -322,7 +336,7 @@ function queueItem(
     ...failed ? { detailTone: 'faded' as const, faded: true } : {},
     ...cover ? { cover } : {},
     label: [pending?.title ?? title, detail].filter(Boolean).join(', '),
-    ...track || position ? { menu: true, menuLabel: `More options for ${title || 'this song'}` } : {},
+    ...track || placements.length ? { menu: true, menuLabel: `More options for ${title || 'this song'}` } : {},
     ...track && input.heart ? { heart: input.heart(track) } : {},
     ...placements.length ? { actions: placements.map(({ id, title: name }) => ({ id, title: name })) } : {},
     ...swipes.leading.length ? { leading: swipes.leading } : {},

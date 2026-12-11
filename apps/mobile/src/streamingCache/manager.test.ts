@@ -193,6 +193,7 @@ class FakeSource implements CacheSource {
 class FakeStreams implements EngineStreams {
   readonly prefetches: { key: string; url: string }[] = [];
   readonly cancelled: string[] = [];
+  readonly cleared: (string | undefined)[] = [];
   private listener: ((report: StreamReport) => void) | null = null;
   constructor(private readonly files: FakeFiles) {}
   prefetch = (key: string, url: string) => {
@@ -200,6 +201,9 @@ class FakeStreams implements EngineStreams {
   };
   cancelPrefetch = (key: string) => {
     this.cancelled.push(key);
+  };
+  clearCache = (prefix?: string) => {
+    this.cleared.push(prefix);
   };
   subscribe = (listener: (report: StreamReport) => void) => {
     this.listener = listener;
@@ -1015,5 +1019,29 @@ describe('StreamingCache with the native engine', () => {
     await settle();
     expect(index.row(3)).toBeUndefined();
     expect(files.audio()).toEqual([]);
+  });
+
+  it('scopes native stream keys by account and clears the native cache on clear() and forgetAccount()', async () => {
+    const desc = descriptorFor(id(1), 'original');
+    expect(streamKeyOf(desc, 'https://a|u1')).not.toBe(streamKeyOf(desc, 'https://b|u2'));
+    expect(streamKeyOf(desc, 'https://a|u1')).toBe(`https://a|u1:${desc.fileId}:${desc.profile}`);
+
+    const files = new FakeFiles();
+    const index = new MemoryIndex('https://a|u1');
+    const streams = new FakeStreams(files);
+    const cache = new StreamingCache({
+      account: 'https://a|u1',
+      index, files, network: new FakeNetwork(), source: new FakeSource(), downloaded: () => false, settleMs: 0, streams,
+      settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high' },
+    });
+    await cache.start();
+    expect(cache.streamKey(entry(1), 'original', desc)).toBe(`https://a|u1:${desc.fileId}:${desc.profile}`);
+
+    cache.clear();
+    expect(streams.cleared).toEqual(['https://a|u1:']);
+
+    cache.forgetAccount('https://b|u2');
+    expect(streams.cleared).toEqual(['https://a|u1:', 'https://b|u2:']);
+    cache.dispose();
   });
 });

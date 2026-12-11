@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
-  Id, ProviderCapabilities,
+  Id, ProviderCapabilities, queryKeys,
   type AcquisitionProvider, type AudioTier, type ClearProviderMissesResponse, type CreateAcquisitionProviderRequest, type ProviderCoverage, type UpdateAcquisitionProviderRequest,
 } from '@squirmy/contracts'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
@@ -11,6 +11,7 @@ import { decrypt, encrypt } from '../../lib/crypto.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { dropCachedReads } from '../../lib/read-cache.js'
+import { invalidate } from '../../realtime/index.js'
 import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
 import { fetchCapabilities, ProviderCallError, type ProviderEndpoint } from './client.js'
 import { forgetMisses, unavailableCounts } from './misses.js'
@@ -122,11 +123,31 @@ export async function activeProviders(): Promise<ActiveProvider[]> {
   return value
 }
 
+const providerInvalidationKeys = [
+  queryKeys.home(),
+  queryKeys.library(),
+  ['album'],
+  ['artist'],
+  ['track'],
+  queryKeys.search(),
+  queryKeys.likes(),
+  queryKeys.playlists(),
+  queryKeys.wants(),
+  queryKeys.customMixes(),
+  queryKeys.admin(),
+] as const
+
 /** Forgets the cached provider list. Called after every change; tests call it too. */
 export function invalidateProviders() {
   cache = undefined
   // Which tracks are on demand follows the providers, and every cached page shows it.
   dropCachedReads('all', [['acquisition-providers']])
+}
+
+/** Forgets the local provider cache and tells all clients and processes availability may have changed. */
+async function broadcastProvidersChanged() {
+  invalidateProviders()
+  await invalidate('all', providerInvalidationKeys)
 }
 
 async function loadRow(providerId: string): Promise<ProviderRow> {
@@ -181,8 +202,11 @@ export async function updateProvider(providerId: string, patch: UpdateAcquisitio
     updatedAt: new Date(),
   }).where(eq(acquisitionProviders.id, providerId)).returning()
   if (reconfigured) await missesForgotten(providerId, await forgetMisses(db, providerId, { resetHealth: true }))
-  invalidateProviders()
-  if (patch.baseUrl !== undefined || patch.secret !== undefined) return testProvider(providerId)
+  if (patch.baseUrl !== undefined || patch.secret !== undefined) {
+    invalidateProviders()
+    return testProvider(providerId)
+  }
+  await broadcastProvidersChanged()
   return shown(reconfigured ? await loadRow(providerId) : row!)
 }
 
@@ -204,7 +228,7 @@ async function missesForgotten(providerId: string, recordingIds: readonly string
 export async function clearProviderMisses(providerId: string): Promise<ClearProviderMissesResponse> {
   await loadRow(providerId)
   const cleared = await forgetMisses(db, providerId)
-  invalidateProviders()
+  await broadcastProvidersChanged()
   await missesForgotten(providerId, cleared)
   return { cleared: cleared.length, provider: await shown(await loadRow(providerId)) }
 }
@@ -213,7 +237,7 @@ export async function clearProviderMisses(providerId: string): Promise<ClearProv
 export async function deleteProvider(providerId: string): Promise<void> {
   await loadRow(providerId)
   await db.delete(acquisitionProviders).where(eq(acquisitionProviders.id, providerId))
-  invalidateProviders()
+  await broadcastProvidersChanged()
 }
 
 /**
@@ -222,17 +246,23 @@ export async function deleteProvider(providerId: string): Promise<void> {
  * first answer since servers began recording it), the provider's misses stop counting and
  * its failing streak ends: they describe the provider it was.
  */
-async function storeCapabilities(providerId: string, capabilities: ProviderCapabilities, extra: Partial<ProviderRow> = {}): Promise<ProviderRow> {
+async function storeCapabilities(
+  providerId: string,
+  capabilities: ProviderCapabilities,
+  extra: Partial<ProviderRow> = {},
+  { broadcast = false } = {},
+): Promise<ProviderRow> {
   const identity = providerIdentity(capabilities)
-  const forgotten = await db.transaction(async (tx) => {
+  const { changed, forgotten } = await db.transaction(async (tx) => {
     // The lock keeps two checks of the same new version from both moving the epoch on.
     const [before] = await tx.select({ identity: acquisitionProviders.identity }).from(acquisitionProviders).where(eq(acquisitionProviders.id, providerId)).for('update')
     const changed = before !== undefined && before.identity !== identity
     await tx.update(acquisitionProviders).set({ capabilities, coverage: capabilities.coverage, identity, ...extra, updatedAt: new Date() })
       .where(eq(acquisitionProviders.id, providerId))
-    return changed ? forgetMisses(tx, providerId, { resetHealth: true }) : null
+    return { changed, forgotten: changed ? await forgetMisses(tx, providerId, { resetHealth: true }) : null }
   })
-  invalidateProviders()
+  if (changed || broadcast) await broadcastProvidersChanged()
+  else invalidateProviders()
   if (forgotten) await missesForgotten(providerId, forgotten)
   return loadRow(providerId)
 }
@@ -247,12 +277,12 @@ export async function testProvider(providerId: string): Promise<AcquisitionProvi
   const row = await providerEndpoint(providerId)
   try {
     const capabilities = await fetchCapabilities(row)
-    return shown(await storeCapabilities(providerId, capabilities, { lastOkAt: new Date(), lastError: null }))
+    return shown(await storeCapabilities(providerId, capabilities, { lastOkAt: new Date(), lastError: null }, { broadcast: true }))
   } catch (error) {
     if (!(error instanceof ProviderCallError)) throw error
     const [updated] = await db.update(acquisitionProviders).set({ lastError: error.message, updatedAt: new Date() })
       .where(eq(acquisitionProviders.id, providerId)).returning()
-    invalidateProviders()
+    await broadcastProvidersChanged()
     return shown(updated!)
   }
 }

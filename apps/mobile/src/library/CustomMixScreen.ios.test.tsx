@@ -387,4 +387,14 @@ describe('Pushed pages', () => {
     fireEvent.click(within(page).getByRole('button', { name: 'Refresh Sample' }));
     expect(harness.editor.refreshPreview).toHaveBeenCalled();
   });
+
+  it('shows save failures on pushed secondary pages (Sound, Schedule, Preview)', () => {
+    harness.editor = { ...makeEditor(seedDraft()), failure: 'Couldn’t save this mix.' };
+    harness.pages = ['sound', 'schedule', 'preview'];
+    render(<CustomMixForm template="blank" onClose={vi.fn()} onSaved={vi.fn()} />);
+    for (const region of ['Sound & Filters', 'Refresh & Order', 'Preview Mix']) {
+      const page = screen.getByRole('region', { name: region });
+      expect(within(page).getByText('Couldn’t save this mix.')).toBeTruthy();
+    }
+  });
 });
