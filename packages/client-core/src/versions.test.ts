@@ -106,6 +106,21 @@ describe('albumFormat', () => {
     expect(label({ ownedVersions: [version('1', 'lossy')], versionId: null })).toBe('MP3')
     expect(label({ ownedVersions: [], versionId: null })).toBeNull()
   })
+
+  it('respects custom audioFormats priority and device Atmos capability', () => {
+    const lossless = version('1', 'lossless', 10)
+    const lossy = version('1', 'lossy', 10, 320_000)
+    const atmos = version('1', 'dolby_atmos', 10, 768_000)
+    const atmosThenLossy = [
+      { tier: 'dolby_atmos' as const, acquireOnDemand: true },
+      { tier: 'lossy' as const, acquireOnDemand: true },
+      { tier: 'lossless' as const, acquireOnDemand: true },
+      { tier: 'hi_res_lossless' as const, acquireOnDemand: false },
+    ]
+    expect(albumFormat({ ownedVersions: [lossless, lossy, atmos], versionId: null }, { audioFormats: atmosThenLossy })?.label).toBe('Dolby Atmos')
+    expect(albumFormat({ ownedVersions: [lossless, lossy, atmos], versionId: null }, { audioFormats: atmosThenLossy, atmosCapable: false })?.label).toBe('MP3 320kbps')
+    expect(albumFormat({ ownedVersions: [lossless, lossy], versionId: null }, { audioFormats: atmosThenLossy })?.label).toBe('MP3 320kbps')
+  })
 })
 
 describe('albumFormatChoices', () => {
@@ -184,5 +199,22 @@ describe('albumNeedsPreparing', () => {
     expect(albumNeedsPreparing({ ownedVersions: [fullAtmos], versionId: null, canAcquireFormats: true }, requester)).toBe(true)
     expect(albumNeedsPreparing({ ownedVersions: [fullAtmos], versionId: null, canAcquireFormats: true }, requester, { preferAtmos: true })).toBe(false)
     expect(albumNeedsPreparing({ ownedVersions: [aac, fullAtmos], versionId: null, canAcquireFormats: true }, requester)).toBe(false)
+  })
+
+  it('asks the server to prepare when a higher-priority audioFormats rule acquires on demand', () => {
+    const atmosFirst = [
+      { tier: 'dolby_atmos' as const, acquireOnDemand: true },
+      { tier: 'lossy' as const, acquireOnDemand: true },
+      { tier: 'lossless' as const, acquireOnDemand: true },
+      { tier: 'hi_res_lossless' as const, acquireOnDemand: false },
+    ]
+    // Album holds AAC only: Atmos-capable device waits for server to try Atmos; non-Atmos skips Atmos and plays AAC.
+    expect(albumNeedsPreparing({ ownedVersions: [aac], versionId: null, canAcquireFormats: true }, requester, { audioFormats: atmosFirst, atmosCapable: true })).toBe(true)
+    expect(albumNeedsPreparing({ ownedVersions: [aac], versionId: null, canAcquireFormats: true }, requester, { audioFormats: atmosFirst, atmosCapable: false })).toBe(false)
+    // Album already holds complete Atmos: no preparing needed.
+    expect(albumNeedsPreparing({ ownedVersions: [aac, fullAtmos], versionId: null, canAcquireFormats: true }, requester, { audioFormats: atmosFirst, atmosCapable: true })).toBe(false)
+    // Custom format choice subtitle reflects custom ordering.
+    const groups = albumFormatChoices({ ownedVersions: [aac], versionId: null }, undefined, { audioFormats: atmosFirst })
+    expect(groups[0]?.choices[0]?.subtitle).toBe('Your format order')
   })
 })

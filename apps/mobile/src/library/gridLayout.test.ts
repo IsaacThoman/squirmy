@@ -55,6 +55,19 @@ describe('grid layout', () => {
       }
     }
   });
+
+  it('ends the last column on the gutter, the gaps taking up what whole-point tiles leave', () => {
+    for (let width = 320; width <= 1600; width += 7) {
+      for (const { columns, tileSize, gap } of layouts(width)) {
+        expect(gap).toBeGreaterThanOrEqual(12);
+        expect(gap).toBeLessThanOrEqual(13);
+        expect(columns * tileSize + (columns - 1) * gap + 44).toBeCloseTo(width, 6);
+      }
+    }
+    // Large tiles in a 13-inch iPad's landscape window: 256 points, 4 left over over 4 gaps.
+    expect(gridLayout(1376, 1, 'large')).toEqual({ columns: 5, tileSize: 256, gap: 13 });
+    expect(gridLayout(402, 1, 'large')).toEqual({ columns: 2, tileSize: 173, gap: 12 });
+  });
 });
 
 describe('library view', () => {

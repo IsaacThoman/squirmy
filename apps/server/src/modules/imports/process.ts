@@ -17,7 +17,7 @@ import { emitWebhook } from '../integrations/webhooks.js'
  * current step again and carries on.
  */
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, realpath, rename, rm, rmdir } from 'node:fs/promises'
+import { lstat, mkdir, rename, rm, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { INCOMING_FOLDER, queryKeys, type ImportStep } from '@squirmy/contracts'
@@ -31,6 +31,7 @@ import { getServerSettings } from '../../lib/settings.js'
 import { invalidate } from '../../realtime/index.js'
 import { settleDelivery } from '../acquisition/delivery.js'
 import { lockCatalog, removeOrphans } from '../library/cleanup.js'
+import { hasPresentFiles, openLibraryRoot } from '../library/root-availability.js'
 import { matchJobKey } from '../matching/index.js'
 import { applyBatch } from '../organize/apply.js'
 import { errorCode, moveFile, realFileOps, type FileOps } from '../organize/files.js'
@@ -160,9 +161,9 @@ async function announceUploads(row: ImportRow) {
 async function targetRoot(row: ImportRow): Promise<Root> {
   const [root] = row.targetRootId ? await db.select().from(libraryRoots).where(eq(libraryRoots.id, row.targetRootId)) : []
   if (!root || root.mode !== 'managed' || !root.enabled) throw new ImportFailure('The library root this import was going to is no longer an enabled managed root')
-  const realPath = await realpath(root.path).catch(() => null)
-  if (!realPath) throw new Error(`The library root ${root.path} is not available`)
-  return { ...root, realPath }
+  const directory = await openLibraryRoot(root.path, await hasPresentFiles(root.id))
+  if (!directory) throw new Error(`The library root ${root.path} is not available`)
+  return { ...root, realPath: directory.path }
 }
 
 async function saveWork(importId: string, work: ImportWork) {
@@ -549,6 +550,7 @@ async function applyWhenFree(batchId: string, options: typeof defaults) {
 export function failureMessage(error: unknown): string {
   const code = errorCode(error)
   if (code === 'ENOSPC') return 'The disk is full'
+  if (code === 'EROFS') return 'The destination is on a read-only filesystem'
   if (code === 'EACCES' || code === 'EPERM') return 'The server does not have permission to write there'
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
 }

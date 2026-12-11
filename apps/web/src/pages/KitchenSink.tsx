@@ -134,11 +134,11 @@ function uploadSnapshot(state: UploadState): UploadSnapshot | null {
 const roots: LibraryRoot[] = [
   {
     id: 'root-music', name: 'Music', path: '/srv/music', mode: 'read_only', enabled: true, watch: true, template: null, scanning: false, fileCount: 4812, cachedFileCount: 0,
-    lastScanStartedAt: minutesAgo(190), lastScanFinishedAt: minutesAgo(184), lastScanStats: null,
+    available: true, lastScanStartedAt: minutesAgo(190), lastScanFinishedAt: minutesAgo(184), lastScanStats: null,
   },
   {
     id: 'root-uploads', name: 'Uploads', path: '/srv/media/library/uploads', mode: 'managed', enabled: true, watch: true, template: null, scanning: true, fileCount: 212, cachedFileCount: 0,
-    lastScanStartedAt: minutesAgo(1), lastScanFinishedAt: null, lastScanStats: null,
+    available: true, lastScanStartedAt: minutesAgo(1), lastScanFinishedAt: null, lastScanStats: null,
   },
 ]
 

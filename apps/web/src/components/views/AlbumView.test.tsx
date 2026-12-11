@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catalog'
 import { users } from '@/fixtures/server'
+import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { TRACK_LIST_WAIT_MS } from './AlbumView'
@@ -42,8 +43,10 @@ const atmos: AcquirableFormat = {
   ...aac, tier: 'dolby_atmos', quality: { tier: 'dolby_atmos', codec: 'eac3', sampleRate: 48_000, bitDepth: null, bitrate: null },
 }
 const openFormats = async () => {
-  await userEvent.click(await screen.findByRole('button', { name: 'Audio format for Blue Hour' }))
-  return within(await screen.findByRole('menu'))
+  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Audio format' }))
+  const menus = await screen.findAllByRole('menu')
+  return within(menus.at(-1)!)
 }
 
 describe('album page', () => {
@@ -172,6 +175,8 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
       expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      expect(screen.queryByRole('menuitem', { name: 'Audio format' })).toBeNull()
       expect(api.acquisition.albumFormats).not.toHaveBeenCalled()
     })
   })
@@ -183,22 +188,25 @@ describe('album page', () => {
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
       await screen.findByRole('list', { name: 'Blue Hour tracks' })
       expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+      expect(screen.queryByRole('menuitem', { name: 'Audio format' })).toBeNull()
     })
 
-    it('lists the editions the server holds, and plays the one picked from the next song on', async () => {
+    it('lists the editions the server holds inside the overflow menu, and plays the one picked from the next song on', async () => {
       const { services, api } = fakeServices()
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], versionId: null })
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-      const control = await screen.findByRole('button', { name: 'Audio format for Blue Hour' })
-      expect(control).toHaveTextContent('FLAC')
-      await userEvent.click(control)
-      const automatic = await screen.findByRole('menuitemradio', { name: /Automatic/ })
+      await screen.findByRole('list', { name: 'Blue Hour tracks' })
+      // The format picker lives inside the ⋯ overflow menu, not as a top-level action bar button.
+      expect(screen.queryByRole('button', { name: 'Audio format for Blue Hour' })).toBeNull()
+      const menu = await openFormats()
+      const automatic = await menu.findByRole('menuitemradio', { name: /Automatic/ })
       expect(automatic).toHaveAttribute('aria-checked', 'true')
-      expect(screen.getByText('2025 · 12" Vinyl · Night Shift · NS 001 · GB')).toBeInTheDocument()
-      const vinyl = screen.getByRole('menuitemradio', { name: /Hi-Res Lossless/ })
+      expect(menu.getByText('2025 · 12" Vinyl · Night Shift · NS 001 · GB')).toBeInTheDocument()
+      const vinyl = menu.getByRole('menuitemradio', { name: /Hi-Res Lossless/ })
       expect(vinyl).toHaveTextContent('FLAC · 24-bit/96 kHz')
-      expect(screen.getByText('2026 remaster · 2026 Digital Media · Night Shift · GB')).toBeInTheDocument()
-      const digital = screen.getByRole('menuitemradio', { name: /MP3/ })
+      expect(menu.getByText('2026 remaster · 2026 Digital Media · Night Shift · GB')).toBeInTheDocument()
+      const digital = menu.getByRole('menuitemradio', { name: /MP3/ })
       expect(digital).toHaveTextContent('320 kbps · 4 of 5 on server')
       expect(digital).toHaveAttribute('aria-checked', 'false')
 
@@ -206,9 +214,9 @@ describe('album page', () => {
       await userEvent.click(digital)
       expect(api.catalog.pickVersion).toHaveBeenCalledWith('album', blueHour.id, { versionId: remaster.id })
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
-      await userEvent.click(screen.getByRole('button', { name: 'Audio format for Blue Hour' }))
-      expect(await screen.findByRole('menuitemradio', { name: /MP3/ })).toHaveAttribute('aria-checked', 'true')
-      await userEvent.click(screen.getByRole('menuitemradio', { name: /Automatic/ }))
+      const reopened = await openFormats()
+      expect(await reopened.findByRole('menuitemradio', { name: /MP3/ })).toHaveAttribute('aria-checked', 'true')
+      await userEvent.click(reopened.getByRole('menuitemradio', { name: /Automatic/ }))
       expect(api.catalog.clearVersion).toHaveBeenCalledWith('album', blueHour.id)
     })
 
@@ -217,8 +225,8 @@ describe('album page', () => {
       api.catalog.album.mockResolvedValue({ ...blueHour, ownedVersions: [lp, remaster], versionId: null })
       api.catalog.pickVersion.mockRejectedValueOnce(new ApiError(404, 'version_not_found', 'The server holds no such version'))
       renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-      await userEvent.click(await screen.findByRole('button', { name: 'Audio format for Blue Hour' }))
-      const entry = await screen.findByRole('menuitemradio', { name: /MP3/ })
+      const menu = await openFormats()
+      const entry = await menu.findByRole('menuitemradio', { name: /MP3/ })
       await userEvent.click(entry)
       await waitFor(() => expect(entry).toHaveTextContent('The server holds no such version'))
     })
@@ -234,15 +242,22 @@ describe('album page', () => {
       expect(await albumMenuItem('Play')).not.toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('plays a song that is not on the server yet after the spinner any song shows while it loads', async () => {
-      const { services, socket } = fakeServices()
-      renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
-      const edit = lowTide.discs[0].tracks[1]
-      await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
-      await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
-      const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
-      expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-      expect(document.body.textContent).not.toMatch(/preparing/i)
+    it('plays a song that is not on the server yet and waits three seconds before showing the loading spinner', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const { services, socket } = fakeServices()
+        renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
+        const edit = lowTide.discs[0].tracks[1]
+        await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
+        await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
+        const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
+        expect(within(row).queryByRole('status', { name: 'Loading' })).toBeNull()
+        act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS) })
+        expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+        expect(document.body.textContent).not.toMatch(/preparing/i)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('saves the album with the heart at once, and takes it out again', async () => {

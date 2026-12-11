@@ -1,5 +1,6 @@
-import type {
-  AccountSecurity, AppPassword, AuthSession, DeviceInfo, HistoryImport, JobQueueStats, PublicShare, ServerSettings, ShareLink, User, UserSettings,
+import {
+  defaultAudioFormats,
+  type AccountSecurity, type AppPassword, type AuthSession, type DeviceInfo, type HistoryImport, type JobQueueStats, type PublicShare, type ServerSettings, type ShareLink, type User, type UserSettings,
 } from '@squirmy/contracts'
 
 const at = (iso: string) => `2026-11-${iso}:00.000Z`
@@ -64,6 +65,7 @@ export const userSettings: UserSettings = {
   normalization: 'auto',
   normalizationTarget: -18,
   dolbyAtmos: 'off',
+  audioFormats: defaultAudioFormats(),
   qualityWifi: 'original',
   qualityCellular: 'high',
   adaptiveQuality: true,

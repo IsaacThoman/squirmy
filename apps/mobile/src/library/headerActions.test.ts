@@ -89,6 +89,29 @@ describe('planNavGroup', () => {
     expect(planNavGroup([download, editing, owned, share])).toEqual({ group: [], done: editing });
   });
 
+  it('moves an album\'s Audio Format into ⋯ as a submenu that says the choice in force, the bar keeping heart, download and ⋯', () => {
+    const pick = vi.fn();
+    const versions: AlbumNavProps = {
+      icon: 'square.stack', role: 'versions', label: 'Audio format for A, Automatic',
+      choices: [{ heading: 'Plays by default', options: [{ id: 'automatic', title: 'Automatic', checked: true, onPress: pick }] }],
+    };
+    const play: RowAction = { title: 'Play', icon: 'play.fill', onPress: () => undefined };
+    const albumMenu: AlbumNavProps = { ...menu, menu: [play] };
+    const { group } = planNavGroup([heart, download, versions, albumMenu]);
+    expect(group.map(button => button.icon)).toEqual(['heart', 'arrow.down.circle', 'ellipsis']);
+    expect(group[2]!.busy).toBeUndefined();
+    const format = group[2]!.menu!.at(-1)!;
+    expect(format).toMatchObject({ title: 'Audio format', icon: 'square.stack', choices: versions.choices });
+    expect(format.children).toBeUndefined();
+  });
+
+  it('spins ⋯ while a format pick is on its way, and keeps the entry after a refused one', () => {
+    const versions: AlbumNavProps = { icon: 'exclamationmark.circle', role: 'versions', label: 'Couldn’t change', choices: [{ options: [] }] };
+    expect(planNavGroup([{ ...versions, busy: true }, owned]).group[0]).toMatchObject({ icon: 'ellipsis', busy: true });
+    const failed = planNavGroup([{ ...versions, failed: true }, owned]).group[0]!;
+    expect(failed.menu!.find(action => action.title === 'Audio format')).toMatchObject({ icon: 'square.stack', choices: versions.choices });
+  });
+
   it('makes a ⋯ when there is none, and leaves a busy one empty', () => {
     expect(planNavGroup([download, share]).group[1]).toMatchObject({ icon: 'ellipsis', menu: [{ title: 'Share' }] });
     const busy: AlbumNavProps = { icon: 'ellipsis', label: 'Deleting A', busy: true, onPress: () => undefined };

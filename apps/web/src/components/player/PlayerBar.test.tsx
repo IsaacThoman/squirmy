@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import { devices, thisDeviceId } from '@/fixtures/server'
 import type { Player, PlayerControls, PlayerState } from '@/player/player-context'
-import { STILL_LOADING_MS } from '@/player/use-still-loading'
+import { LOADING_SPINNER_DELAY_MS, STILL_LOADING_MS } from '@/player/use-still-loading'
 import { renderWithApp } from '@/test/render'
 import { MiniPlayer, PlayerBar } from './PlayerBar'
 import { VolumeControl } from './Transport'
@@ -159,12 +159,17 @@ describe('the player\'s status line', () => {
 })
 
 describe('PlayerBar while the music is on its way', () => {
-  it('spins the play button as for buffering and keeps the artist under the title', () => {
+  it('waits three seconds before spinning the play button and keeps the artist under the title', () => {
     renderWithApp(bar(player('preparing')))
     const region = screen.getByRole('region', { name: 'Player' })
-    expect(within(within(region).getByRole('button', { name: 'Pause' })).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
     expect(within(region).getByRole('link', { name: song.artistCredit })).toBeInTheDocument()
     expect(region.textContent).not.toMatch(/preparing|loading/i)
+    act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS - 1) })
+    expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
+    act(() => { vi.advanceTimersByTime(1) })
+    expect(within(within(region).getByRole('button', { name: 'Pause' })).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    expect(within(region).getByRole('link', { name: song.artistCredit })).toBeInTheDocument()
   })
 
   it('says “Still loading…” after eight seconds, and nothing before', () => {
@@ -192,11 +197,13 @@ describe('PlayerBar while the music is on its way', () => {
     expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
   })
 
-  it('spins too while a song the server has is still loading or buffering, and says so after eight seconds', () => {
+  it('spins after three seconds while a song the server has is still loading or buffering, and says so after eight seconds', () => {
     renderWithApp(bar(player('ready', 'entry-stream', song, { waiting: true })))
     const region = screen.getByRole('region', { name: 'Player' })
+    expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
+    act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS) })
     expect(within(within(region).getByRole('button', { name: 'Pause' })).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-    act(() => { vi.advanceTimersByTime(STILL_LOADING_MS + 100) })
+    act(() => { vi.advanceTimersByTime(STILL_LOADING_MS - LOADING_SPINNER_DELAY_MS + 100) })
     expect(within(region).getByText('Still loading…')).toBeInTheDocument()
   })
 
@@ -204,7 +211,10 @@ describe('PlayerBar while the music is on its way', () => {
     renderWithApp(<MiniPlayer player={player('preparing', 'entry-phone')} onOpenNowPlaying={() => {}} />)
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(region).getByText(song.artistCredit)).toBeInTheDocument()
-    act(() => { vi.advanceTimersByTime(STILL_LOADING_MS + 100) })
+    expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
+    act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS) })
+    expect(within(within(region).getByRole('button', { name: 'Pause' })).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+    act(() => { vi.advanceTimersByTime(STILL_LOADING_MS - LOADING_SPINNER_DELAY_MS + 100) })
     expect(within(region).getByText('Still loading…')).toBeInTheDocument()
   })
 })

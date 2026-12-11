@@ -26,6 +26,7 @@ import {
   listPlaylistFolders, playlistPeople, setPlaylistCollaborator, setPlaylistCover,
   addPlaylistItems, createPlaylist, deletePlaylist, getPlaylist, listPlaylists, movePlaylistItem, removePlaylistItem, updatePlaylist,
 } from './playlists.js'
+import { syncAudioFormats } from '../sessions/index.js'
 import { getUserSettings, updateUserSettings } from './settings.js'
 import { listWants, unwantEntity, wantEntity } from './wants.js'
 
@@ -248,6 +249,13 @@ export async function userdataRoutes(app: FastifyInstance) {
   })
 
   app.get('/me/settings', async (request): Promise<UserSettings> => getUserSettings(requireUser(request).id))
-  app.patch('/me/settings', async (request): Promise<UserSettings> =>
-    updateUserSettings(requireUser(request).id, UpdateUserSettings.parse(request.body)))
+  app.patch('/me/settings', async (request): Promise<UserSettings> => {
+    const userId = requireUser(request).id
+    const patch = UpdateUserSettings.parse(request.body)
+    const updated = await updateUserSettings(userId, patch)
+    if (patch.audioFormats !== undefined || patch.dolbyAtmos !== undefined) {
+      await syncAudioFormats(userId)
+    }
+    return updated
+  })
 }

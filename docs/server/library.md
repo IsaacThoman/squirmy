@@ -37,6 +37,8 @@ Each folder's **⋯** menu has **Scan now**, **Edit…** (name, managed, watchin
 
 A scan walks the folder and compares every file's path, size and modification time with what the library knows: new files are read, changed ones are read again, vanished ones are marked missing.
 
+If a library folder is inaccessible or contains no scannable audio while the catalog still expects files there, Squirmy skips the scan and keeps its file records. The admin roots API reports `available: false` until the folder is accessible and its audio returns.
+
 Scans happen:
 
 - when a folder is added, and on **Scan now**;
@@ -70,7 +72,7 @@ Squirmy also recognizes a file by a hash of its audio stream, computed without d
 
 You may have more than one copy of an album: the LP you ripped and the 2011 remaster, or the same edition as FLAC and as MP3. Squirmy keeps them as one album and remembers which edition each folder was matched to. Matching a second edition, or matching a folder again, never changes which edition the album is shown as: the first edition matched stays, as long as files of it are on the server.
 
-Open the format picker on the album page. On the web, its button shows the current format (such as **FLAC**) or **Format**. A version is an edition in one quality: **Hi-Res Lossless** (lossless above 48 kHz or 16-bit), **Lossless**, **Dolby Atmos** (multichannel E-AC-3), or lossy (MP3, AAC and the like). Each version shows its year and media (or MusicBrainz's note, such as "2011 remaster"), label, catalogue number, country, how many of its songs you have, and the quality of its files. Copies whose folder was not matched to a MusicBrainz edition (built from tags, or fetched by a provider) count as the album's own edition and say **Unidentified edition**.
+Open the format picker on the album page (**Audio format** in the album's **⋯** menu on the web, iPhone, iPad and Android). A version is an edition in one quality: **Hi-Res Lossless** (lossless above 48 kHz or 16-bit), **Lossless**, **Dolby Atmos** (multichannel E-AC-3), or lossy (MP3, AAC and the like). Each version shows its year and media (or MusicBrainz's note, such as "2011 remaster"), label, catalogue number, country, how many of its songs you have, and the quality of its files. Copies whose folder was not matched to a MusicBrainz edition (built from tags, or fetched by a provider) count as the album's own edition and say **Unidentified edition**.
 
 With fetch permission and an active provider, the same picker includes on-demand formats. Choose one to play the album in that format. Squirmy fetches missing songs as you play them. Admins can enable [**Also fetch Dolby Atmos**](./acquisition.md#policy) to fetch an additional copy when stereo and Dolby Atmos are both offered.
 

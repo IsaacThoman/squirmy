@@ -15,15 +15,15 @@ import { usePlaybackActions } from '../playback';
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
-import { useContentWidth } from './contentWidth';
+import { SpreadSongs, useContentWidth } from './contentWidth';
 import { homeRailHeading, recentlyAddedSection, serverPageTitle } from './homeHeading';
 import { recentGrid } from './recentGrid';
 import { homeRailItems, homeSeeAllPress, type HomeListProps } from './homeRails';
 import { homeSongLimit } from './homeSeeAll';
 import { useNativeSongRows } from './nativeSongRows';
-import { readableTrailing, wideRailTile } from './regularLayout';
+import { songColumns, wideRailTile } from './regularLayout';
 import { gutter, railTileSize, songListInset, tapFeedback, useCollectionDim } from './shared';
-import type { SongListProps } from './SongList';
+import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, songSwipes } from './songListItems';
 
 export type { HomeListProps } from './homeRails';
@@ -42,6 +42,9 @@ const railTile = 146;
  * all where it leads somewhere), then a rail of tiles, a native collection view of its own that
  * scrolls sideways, or its first songs as song rows. Nothing in it is a React view but the page's
  * title and buttons (`header`, a `ListSlot`), so neither scrolling Home nor a rail runs React.
+ * In a wide window a section's songs go into columns side by side across the window, as an
+ * artist's top songs do (`SongList` under `SpreadSongs`, in a slot of their own), rather than
+ * leave the window's far side empty.
  */
 export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
   const listId = useListId('home');
@@ -70,7 +73,9 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
     };
     return [{ id: section.id, songs }];
   }), [actions, onTrackMenu, sections]);
-  const rows = useNativeSongRows(songSections);
+  const spread = useMemo(() => songSections.filter(({ songs }) => songColumns(width, songs.tracks.length, fontScale) > 1), [fontScale, songSections, width]);
+  const spreadIds = useMemo(() => new Set(spread.map(({ id }) => id)), [spread]);
+  const rows = useNativeSongRows(useMemo(() => songSections.filter(({ id }) => !spreadIds.has(id)), [songSections, spreadIds]));
 
   /** Each rail's collections, dimmed for the viewer; offline, what plays first. */
   const rails = useMemo(() => new Map(sections.filter(section => section.kind !== 'tracks').map(section => {
@@ -98,21 +103,20 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       // "Similar to <artist>" in the one font, the artist as written (`homeRailHeading`), and the
       // server's new music as the page it opens is named (`serverPageTitle`).
       const title = section.id === recentlyAddedSection ? serverPageTitle : headingTitle(homeRailHeading(section).title);
-      // A list of songs' title ends where its rows do, so See All stays over them in a wide window.
-      const titleEnd = section.kind === 'tracks' ? readableTrailing(width, songListInset, songListInset) + gutter - songListInset : gutter;
       parts.push(titleSection(`title:${section.id}`, {
         title, top: sectionTop,
         ...seeAll ? { action: { title: 'See All', label: `See all, ${title}`, icon: 'chevron.right' } } : {},
-      }, gutter, titleEnd));
-      const songs = rows.ids.get(section.id);
+      }, gutter));
       if (section.kind === 'tracks') {
-        // As a short list's (`SongList`): its separators stop short of the row's end. In a wide
-        // window the rows stop at a readable width rather than cross it.
+        if (spreadIds.has(section.id)) {
+          parts.push({ sections: [{ id: `section:${section.id}`, kind: 'tiles', items: [], slot: songsSlot(section.id) }], items: {} });
+          continue;
+        }
+        // As a short list's (`SongList`): its separators stop short of the row's end.
+        const songs = rows.ids.get(section.id);
         if (songs?.length) {
-          const trailing = readableTrailing(width, songListInset, songListInset);
           parts.push({ sections: [{
             id: `section:${section.id}`, kind: 'song', items: songs, inset: songListInset, separatorTrailing: shortListSeparatorEnd,
-            ...trailing !== songListInset ? { insetTrailing: trailing } : {},
           }], items: {} });
         }
         continue;
@@ -128,7 +132,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
       snapshot: { sections: built.sections, bottomPadding: bottomInset, swipes: songSwipes, fullSwipe: ['leading'] } satisfies ListSnapshot,
       data: { ...built.items, ...rows.items },
     };
-  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, viewerId, width]);
+  }, [bottomInset, fontScale, link, markOf, onOpen, rails, rows.ids, rows.items, sections, source, spreadIds, viewerId, width]);
   useListData(listId, snapshot, data);
 
   // What a key names: a collection on a rail.
@@ -161,10 +165,14 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
   const onVisibleRange = useCallback<NativeListProps['onVisibleRange']>(({ nativeEvent: { ranges } }) => onSongVisibleRange(ranges), [onSongVisibleRange]);
 
   if (!NativeList || !ListSlot) return null;
+  const Slot = ListSlot;
   return <View style={styles.page}>
     <NativeList style={styles.page} listId={listId} layoutMode="list" theme={theme} headerMode="clip" homeRequest={0}
       onAction={onAction} onMenuRequest={onMenuRequest} onVisibleRange={onVisibleRange} onMove={noop} onRest={noop}>
       <ListSlot name="header" style={styles.slot}><View style={{ paddingTop: top + contentGap }}>{header}</View></ListSlot>
+      {spread.map(({ id, songs }) => <Slot key={id} name={songsSlot(id)} style={styles.slot}>
+        <View style={styles.spread}><SpreadSongs.Provider value><SongList {...songs} /></SpreadSongs.Provider></View>
+      </Slot>)}
       <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
         <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentGap} /></View>
       </ListSlot>
@@ -174,8 +182,12 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
 }
 
 const noop = () => undefined;
+/** The slot of a section's songs spread into columns. */
+const songsSlot = (id: string) => `songs:${id}`;
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
   slot: { position: 'absolute', top: 0, left: 0, right: 0 },
+  // The rows stand in as the native song rows do (`songListInset`).
+  spread: { paddingHorizontal: songListInset },
 });

@@ -1,19 +1,26 @@
 import {
-  Button, HStack, ProgressView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState,
+  Button, HStack, List, ProgressView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityLabel, accessibilityValue, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
+  accessibilityAddTraits, accessibilityElement, accessibilityLabel, accessibilityValue, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
   listRowBackground, listRowInsets, monospacedDigit, submitLabel, textInputAutocapitalization, tint,
 } from '@expo/ui/swift-ui/modifiers';
+import { audioTierLabel, canFetch } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useState } from 'react';
 import { useWindowDimensions } from 'react-native';
 import {
   backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
+import {
+  acquireOnDemandNote, applyListMove, atmosCapable, audioFormatDetail, audioFormatOrderNote, audioFormatRules, audioFormatSpoken, audioFormatSummary,
+  setAcquireOnDemand,
+} from '../audioFormats';
+import { useViewer } from '../downloads/DownloadsProvider';
 import { isAccessibilitySize } from '../fontScale';
 import { plainButton, Symbol } from '../native/Controls';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
+import { supportedCodecs } from '../player/engine';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
 import {
   automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
@@ -32,7 +39,7 @@ import { useWatchSnapshot } from '../watch/store';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
-  adaptiveQualityNote, dolbyAtmosOptions, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
+  adaptiveQualityNote, explicitRestrictedNote, lastFmAdminNote, normalizationNote, normalizationOptions, normalizationTarget,
   openListenBrainzSettings, qualityOptions, scrobbleDetail, scrobbleFooter, targetNote, targetOptions, useSettingsScreen,
 } from './settings';
 
@@ -71,6 +78,8 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
     {settings ? <>
       {/* Each footer sits under the one setting it explains, so a setting with one is last in its section or alone. */}
       <Section title="Playback">
+        {/* The account's order of formats, first one named, each fetched on demand or not: on its own page. */}
+        <SheetLink page="settings/audio-format" title="Audio Format" value={audioFormatSummary(audioFormatRules(settings))} />
         <SheetLink page="settings/normalization" title="Volume Normalization"
           value={normalizationOptions.find(option => option.value === settings.normalization)?.label} />
         {/* The device's own, so they change at once and need no account settings. */}
@@ -80,10 +89,6 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
           value={crossfadeOptions.find(option => option.value === crossfade)?.label} />}
         {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
         <SheetPickerRow label="Queue Headers" value={queueHeaders} options={queueHeaderOptions} onChange={setQueueHeaderMode} />
-      </Section>
-      <Section footer={<Footer>{`When set to Automatic, albums play in Dolby Atmos where this ${device} supports it.`}</Footer>}>
-        <SheetPickerRow label="Dolby Atmos" value={settings.dolbyAtmos ?? 'off'} options={dolbyAtmosOptions}
-          onChange={dolbyAtmos => update({ dolbyAtmos })} />
       </Section>
       <Section title="Streaming Quality" footer={<Footer>Original plays each file as it is; High and Data Saver use less data.</Footer>}>
         <SheetPickerRow label="Wi-Fi" value={settings.qualityWifi} options={qualityOptions} onChange={qualityWifi => update({ qualityWifi })} />
@@ -219,6 +224,45 @@ export function EqualizerPage() {
     <Choices options={equalizerOptions} value={equalizer.preset} footer={equalizerNote}
       onChange={preset => setEqualizer({ ...equalizer, preset })} />
     {equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
+  </SheetPage>;
+}
+
+/**
+ * Audio Format, pushed from Settings: the four formats in the order Squirmy prefers them, moved
+ * by their reorder handles (the page stays in edit mode, as Settings' ordered lists do), then a
+ * switch for each saying whether it is fetched on demand when an album lacks it, for someone who
+ * may fetch music. Each change is saved at once.
+ */
+export function AudioFormatPage({ onClose }: { onClose?: () => void }) {
+  const colors = useColors();
+  const { settings, update, errors } = useSettingsScreen();
+  const viewer = useViewer();
+  const rules = audioFormatRules(settings);
+  const capable = atmosCapable(supportedCodecs());
+  const save = (audioFormats: ReturnType<typeof audioFormatRules>) => update({ audioFormats });
+  return <SheetPage title="Audio Format" onClose={onClose} reorders>
+    {settings ? <>
+      <Section title="Order" footer={<Footer>{audioFormatOrderNote(device)}</Footer>}>
+        <List.ForEach data={rules} keyExtractor={rule => rule.tier} recycling={false}
+          onMove={(sources, destination) => save(applyListMove(rules, sources, destination))}>
+          {({ item, index }) => {
+            const detail = audioFormatDetail(item.tier, capable, device);
+            return <VStack alignment="leading" spacing={2} modifiers={[frame({ minHeight: 44, alignment: 'leading' }),
+              accessibilityElement('ignore'), accessibilityLabel(audioFormatSpoken(item, index, rules.length, detail))]}>
+              <Text>{audioTierLabel(item.tier)}</Text>
+              <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted)]}>{detail}</Text>
+            </VStack>;
+          }}
+        </List.ForEach>
+      </Section>
+      {canFetch(viewer) && <Section title="Acquire on Demand" footer={<Footer>{acquireOnDemandNote}</Footer>}>
+        {rules.map(rule => <Toggle key={rule.tier} isOn={rule.acquireOnDemand} modifiers={[tint(colors.accent)]}
+          onIsOnChange={on => save(setAcquireOnDemand(rules, rule.tier, on))}>
+          <Text>{audioTierLabel(rule.tier)}</Text>
+        </Toggle>)}
+      </Section>}
+      {errors.playback && <Section><ServiceError message={errors.playback} /></Section>}
+    </> : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
   </SheetPage>;
 }
 

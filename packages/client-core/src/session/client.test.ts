@@ -656,6 +656,30 @@ describe('SessionClient sync', () => {
     await settle()
     expect(names).toEqual(['Phone', 'Kitchen', 'Kitchen'])
   })
+
+  it('reports atmosCapable in session:hello when configured on the player', async () => {
+    const server = new FakeServer()
+    const hellos: (boolean | undefined)[] = []
+    const receive = server.receive.bind(server)
+    server.receive = (from, event, payload, reply) => {
+      if (event === 'session:hello') hellos.push((payload as AckPayload<'session:hello'>).atmosCapable)
+      receive(from, event, payload, reply)
+    }
+    const basePlayer = { engine: new FakeEngine(), resolvePlayback: vi.fn(), baseUrl: '' }
+    const transports = [new FakeTransport(server), new FakeTransport(server), new FakeTransport(server)]
+    const clients = [
+      new SessionClient({ transport: transports[0]!, device: { id: 'web-no-atmos', name: 'Web', kind: 'web' }, player: { ...basePlayer, atmosCapable: false } }),
+      new SessionClient({ transport: transports[1]!, device: { id: 'ios-atmos', name: 'Phone', kind: 'ios' }, player: { ...basePlayer, atmosCapable: true } }),
+      new SessionClient({ transport: transports[2]!, device: { id: 'legacy', name: 'Legacy', kind: 'ios' }, player: basePlayer }),
+    ]
+    for (let index = 0; index < clients.length; index += 1) {
+      clients[index]!.start()
+      transports[index]!.connect()
+      transports[index]!.flush()
+    }
+    expect(hellos).toEqual([false, true, undefined])
+    for (const client of clients) client.dispose()
+  })
 })
 
 describe('SessionClient queue diffs', () => {

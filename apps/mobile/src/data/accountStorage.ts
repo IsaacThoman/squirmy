@@ -10,9 +10,9 @@ type ItemName = 'likes' | 'session' | 'sessionQueue' | 'downloadCap' | 'cacheLim
   | 'backdropStyle'
   | 'tvNowPlayingView'
   | 'tvIdleReturn'
-  | 'dolbyAtmosCache'
-  | 'dolbyAtmosDownloads';
-const accountNames: readonly ItemName[] = ['likes', 'session', 'sessionQueue', 'dolbyAtmosCache', 'dolbyAtmosDownloads'];
+  | 'audioFormatsCache'
+  | 'audioFormatsDownloads';
+const accountNames: readonly ItemName[] = ['likes', 'session', 'sessionQueue', 'audioFormatsCache', 'audioFormatsDownloads'];
 
 /** JSON kept for one account, or for the device as `account`. Reads that fail return null; writes that fail are dropped. */
 export function accountItem<T>(name: ItemName, account: string) {

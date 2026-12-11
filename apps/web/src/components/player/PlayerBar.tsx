@@ -12,7 +12,7 @@ import { draggedMusic } from '@/lib/drag'
 import { cn } from '@/lib/utils'
 import { useDroppedMusic } from '@/player/use-dropped-music'
 import { hostControls, playingElsewhere, useJamRights, usePosition, type Player } from '@/player/player-context'
-import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
+import { STILL_LOADING_LABEL, useLoadingSpinner, useStillLoading } from '@/player/use-still-loading'
 import { DevicesPopover } from './Devices'
 import { JamButton } from './ListenTogether'
 import { PlayerStatusLine } from './PlayerStatus'
@@ -288,6 +288,7 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
   const { state, controls } = player
   const item = state.current
   const elsewhere = playingElsewhere(state)
+  const loading = useLoadingSpinner(item?.entry, state.waiting)
   const late = useStillLoading(item?.entry, state.waiting)
   const onWheel = useNowPlayingWheel('up', onOpenNowPlaying)
   const devices = (
@@ -326,7 +327,7 @@ export function MiniPlayer({ player, onOpenNowPlaying }: Pick<PlayerChromeProps,
         </button>
         {devices}
         {/* A 40px disc whose touch target is 44px (the icon button's own). */}
-        <PlayPauseButton playing={state.playing} loading={state.waiting} onClick={controls.togglePlay} disabled={hostControls(state)} className="mx-1 size-10 [&_svg]:size-5" />
+        <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} disabled={hostControls(state)} className="mx-1 size-10 [&_svg]:size-5" />
       </div>
       {/* Outside the button, which names only the song. */}
       <PlayerStatusLine status={state.status} className="-mt-2 pb-1.5 pl-16 pr-3" />

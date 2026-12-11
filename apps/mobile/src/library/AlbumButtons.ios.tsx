@@ -10,7 +10,7 @@ import { NavProgress } from '../downloads/DownloadMarkIcon';
 import type { AlbumNavProps, AlbumPlaybackProps } from './AlbumButtons';
 import { useColors } from '../theme';
 import { useBrowseBackLabel } from './links';
-import { findRowAction, rowMenuEntries } from '../native/menuEntries';
+import { rowMenuEntries, runRowEntry } from '../native/menuEntries';
 import { NavChoices, navSymbolColor, PageMenuEntries, useGlassEdge } from './NavGroup';
 
 type SymbolName = ComponentProps<typeof Image>['systemName'];
@@ -35,7 +35,7 @@ export function AlbumNavButton({ icon, label, onPress, menu, choices, selected, 
     : <Image systemName={icon as SymbolName} size={progress === undefined ? 20 : 17}
       color={navSymbolColor({ icon, failed, selected, progress }, colors)} modifiers={[size, hitShape, accessibilityHidden(true)]} />;
   const items = menu
-    ? <PageMenuEntries entries={rowMenuEntries(menu)} run={title => findRowAction(menu, title)?.onPress()} />
+    ? <PageMenuEntries entries={rowMenuEntries(menu)} run={id => runRowEntry(menu, id)} />
     : choices && <NavChoices choices={choices} />;
   const button = (
     // Over the safe area on iPad, in the tab bar's row (`useFloatingNav`): the host must not move its button out of it.

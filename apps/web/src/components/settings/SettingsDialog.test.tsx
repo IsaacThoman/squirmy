@@ -214,7 +214,14 @@ describe('SettingsDialog', () => {
       renderSettings()
       expect(screen.getByRole('combobox', { name: 'Volume normalization' })).toHaveTextContent('Automatic')
       expect(screen.getByRole('combobox', { name: 'Target loudness' })).toHaveTextContent('Standard (−18 LUFS)')
-      expect(screen.getByRole('combobox', { name: 'Dolby Atmos' })).toHaveTextContent('Off')
+      const formats = within(screen.getByRole('list', { name: 'Audio format' }))
+      expect(formats.getAllByRole('listitem').map(item => item.querySelector('.font-medium.leading-tight')?.textContent)).toEqual([
+        'Hi-Res Lossless', 'Lossless', 'Lossy', 'Dolby Atmos',
+      ])
+      expect(formats.getByRole('switch', { name: 'Acquire Hi-Res Lossless on demand' })).toBeChecked()
+      expect(formats.getByRole('switch', { name: 'Acquire Lossless on demand' })).toBeChecked()
+      expect(formats.getByRole('switch', { name: 'Acquire Lossy on demand' })).toBeChecked()
+      expect(formats.getByRole('switch', { name: 'Acquire Dolby Atmos on demand' })).not.toBeChecked()
       expect(screen.getByRole('combobox', { name: 'Streaming quality' })).toHaveTextContent('Original')
       expect(screen.getByRole('combobox', { name: 'Cellular quality' })).toHaveTextContent('High')
     })
@@ -222,7 +229,6 @@ describe('SettingsDialog', () => {
     it.each([
       ['Volume normalization', ['Automatic', 'Per song', 'Per album', 'Off'], 'Per album', { normalization: 'album' }],
       ['Target loudness', ['Loud (−14 LUFS)', 'Medium (−16 LUFS)', 'Standard (−18 LUFS)', 'Quiet (−23 LUFS)'], 'Loud (−14 LUFS)', { normalizationTarget: -14 }],
-      ['Dolby Atmos', ['Off', 'Automatic'], 'Automatic', { dolbyAtmos: 'auto' }],
       ['Streaming quality', ['Original', 'High', 'Data saver'], 'Data saver', { qualityWifi: 'data_saver' }],
       ['Cellular quality', ['Original', 'High', 'Data saver'], 'Original', { qualityCellular: 'original' }],
     ] as const)('sends a new choice of %s', async (name, choices, choice, patch) => {
@@ -234,10 +240,48 @@ describe('SettingsDialog', () => {
       expect(onSettingsChange).toHaveBeenCalledWith(patch)
     })
 
+    it('reorders audio formats and toggles per-format on-demand acquisition', async () => {
+      const { onSettingsChange } = renderSettings()
+      const list = within(screen.getByRole('list', { name: 'Audio format' }))
+      expect(list.getByRole('button', { name: 'Move Hi-Res Lossless up' })).toBeDisabled()
+      expect(list.getByRole('button', { name: 'Move Dolby Atmos down' })).toBeDisabled()
+
+      await userEvent.click(list.getByRole('button', { name: 'Move Dolby Atmos up' }))
+      expect(onSettingsChange).toHaveBeenLastCalledWith({
+        audioFormats: [
+          { tier: 'hi_res_lossless', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: true },
+          { tier: 'dolby_atmos', acquireOnDemand: false },
+          { tier: 'lossy', acquireOnDemand: true },
+        ],
+      })
+
+      await userEvent.click(list.getByRole('switch', { name: 'Acquire Dolby Atmos on demand' }))
+      expect(onSettingsChange).toHaveBeenLastCalledWith({
+        audioFormats: [
+          { tier: 'hi_res_lossless', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: true },
+          { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'dolby_atmos', acquireOnDemand: true },
+        ],
+      })
+    })
+
     it('shows the settings as they are saved', () => {
-      renderSettings({ settings: { ...userSettings, normalization: 'off', dolbyAtmos: 'off', qualityWifi: 'high', qualityCellular: 'data_saver' } })
+      const customFormats = [
+        { tier: 'dolby_atmos' as const, acquireOnDemand: true },
+        { tier: 'lossy' as const, acquireOnDemand: true },
+        { tier: 'lossless' as const, acquireOnDemand: false },
+        { tier: 'hi_res_lossless' as const, acquireOnDemand: false },
+      ]
+      renderSettings({ settings: { ...userSettings, normalization: 'off', audioFormats: customFormats, qualityWifi: 'high', qualityCellular: 'data_saver' } })
       expect(screen.getByRole('combobox', { name: 'Volume normalization' })).toHaveTextContent('Off')
-      expect(screen.getByRole('combobox', { name: 'Dolby Atmos' })).toHaveTextContent('Off')
+      const list = within(screen.getByRole('list', { name: 'Audio format' }))
+      expect(list.getAllByRole('listitem').map(item => item.querySelector('.font-medium.leading-tight')?.textContent)).toEqual([
+        'Dolby Atmos', 'Lossy', 'Lossless', 'Hi-Res Lossless',
+      ])
+      expect(list.getByRole('switch', { name: 'Acquire Dolby Atmos on demand' })).toBeChecked()
+      expect(list.getByRole('switch', { name: 'Acquire Lossless on demand' })).not.toBeChecked()
       // With normalization off there is nothing to aim at.
       expect(screen.queryByRole('combobox', { name: 'Target loudness' })).not.toBeInTheDocument()
       expect(screen.getByRole('combobox', { name: 'Streaming quality' })).toHaveTextContent('High')

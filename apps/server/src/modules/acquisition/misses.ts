@@ -1,6 +1,6 @@
 /**
- * Misses: what a provider could not supply (an empty resolve, a refusal, a failed or
- * mismatched delivery). A miss grays a recording out for that provider for a day.
+ * Misses: what a provider could not supply (an empty resolve, a refusal, a provider
+ * failure or a verified mismatch). A miss grays a recording out for that provider for a day.
  *
  * A miss says something about the provider as it was when it answered, not about the track
  * for ever. A provider with a bug can miss hundreds of tracks it would supply once fixed,

@@ -32,7 +32,8 @@ export type SearchFieldProps = {
 };
 
 /** `tonal` (Android): a labelled tonal button, for a page's main way to make something (New playlist). */
-export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; tonal?: boolean; onPress: () => void };
+/** `muted`: a titled button in the muted colour, as a section title's See All is (iOS). */
+export type BrowseButtonProps = { label: string; icon?: string; title?: string; glass?: boolean; tonal?: boolean; muted?: boolean; onPress: () => void };
 export type FilterProps<T extends string> = { options: readonly T[]; value: T; onChange: (option: T) => void };
 /** `sizes`: the grid sizes the window offers (`gridSizesFor`). */
 export type LibraryViewMenuProps = { sizes: readonly GridSize[]; value: LibraryViewOption; onChange: (option: LibraryViewOption) => void };
@@ -56,6 +57,16 @@ export type RowAction = {
   featured?: boolean;
   /** iOS: a submenu of these in place of `onPress` (Share's link lifetimes, `useShareChoices`). */
   children?: readonly RowAction[];
+  /**
+   * iOS: a submenu of these choices in place of `onPress`, the one in force checked, each group
+   * under its heading (an album's Audio Format).
+   */
+  choices?: readonly RowChoiceGroup[];
+};
+/** A group of an action's choices (`RowAction.choices`), as a nav button's (`AlbumNavProps.choices`). */
+export type RowChoiceGroup = {
+  heading?: string;
+  options: readonly { id: string; title: string; subtitle?: string; checked?: boolean; onPress: () => void }[];
 };
 /**
  * A collection that opens `href` when pressed. On iOS the page zooms out of its cover. `dim`
@@ -81,7 +92,8 @@ export type GenreCardProps = {
   dim?: boolean;
 };
 /** One row of a grid of collections; a long grid is a virtualized list of these. */
-export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[] };
+/** `gap`: between the tiles (`gridLayout`), which fills the row on iOS; Android keeps its own. */
+export type CollectionGridRowProps = { items: readonly (CollectionButtonProps & { id: string })[]; gap?: number };
 /** `columns`: two, or one when large text needs the width. */
 export type GenreGridProps = { items: readonly (GenreCardProps & { id: string })[]; columns?: number };
 

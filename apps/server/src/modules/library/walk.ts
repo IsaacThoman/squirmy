@@ -90,28 +90,23 @@ async function* walkDirectory(relDir: string, options: WalkOptions): AsyncGenera
   }
   items.sort((a, b) => Buffer.compare(a.sortKey, b.sortKey))
 
-  // Stat a folder's files concurrently, then yield them in order.
-  const files = items.filter((item) => !item.directory)
-  const stats = new Map<string, { size: number; mtime: Date } | null>()
-  for (let index = 0; index < files.length; index += 32) {
-    await Promise.all(files.slice(index, index + 32).map(async (item) => {
+  // Yield each batch in order so a caller looking for one audio file can stop early.
+  for (let index = 0; index < items.length; index += 32) {
+    const batch = items.slice(index, index + 32)
+    const files = await Promise.all(batch.map(async (item) => {
+      if (item.directory) return null
       const relPath = join(relDir, item.name)
       const info = await stat(path.join(options.root, relPath)).catch((error: unknown) => {
         options.onError(relPath, error)
         return null
       })
-      stats.set(item.name, info?.isFile() ? { size: info.size, mtime: wholeMilliseconds(info.mtimeMs) } : null)
+      return info?.isFile() ? { relPath, size: info.size, mtime: wholeMilliseconds(info.mtimeMs) } : null
     }))
-  }
-
-  for (const item of items) {
-    const relPath = join(relDir, item.name)
-    if (item.directory) {
-      yield* walkDirectory(relPath, options)
-      continue
+    for (const [position, item] of batch.entries()) {
+      const file = files[position]
+      if (item.directory) yield* walkDirectory(join(relDir, item.name), options)
+      else if (file) yield file
     }
-    const info = stats.get(item.name)
-    if (info) yield { relPath, ...info }
   }
 }
 

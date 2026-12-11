@@ -232,6 +232,28 @@ describe('import processing', () => {
     expect(await runStep(id, fast)).toMatchObject({ step: 'moving', stats: { filesExtracted: 2 } })
   })
 
+  it('keeps staged audio out of an empty mount point for a populated root', async () => {
+    const root = await managedRoot()
+    const original = await makeTone(root.path, { path: 'Music/original.flac', durationSec: 1 })
+    await scanRoot({ rootId: root.id })
+    await drainJobs()
+    const id = await receive([{ from: original, to: 'import.flac' }])
+    await commitImport(id)
+    expect(await runStep(id, fast)).toMatchObject({ step: 'moving' })
+    const unplugged = `${root.path}-unplugged`
+    await rename(root.path, unplugged)
+    try {
+      await mkdir(root.path)
+      await expect(runStep(id, fast)).rejects.toThrow(/library root .* is not available/)
+      expect(await readdir(root.path)).toEqual([])
+      expect(await tree(stagingDir(id))).toEqual(['import.flac'])
+    } finally {
+      await rm(root.path, { recursive: true, force: true })
+      await rename(unplugged, root.path)
+    }
+    expect(await runStep(id, fast)).toMatchObject({ step: 'identifying' })
+  })
+
   it('removes audio the library already has, and repeats within one import', async () => {
     const root = await managedRoot()
     const before = await db.select({ count: sql<number>`count(*)::int` }).from(mediaFiles)

@@ -1,4 +1,6 @@
-import { queryKeys, UserSettings, type UpdateUserSettings } from '@squirmy/contracts'
+import {
+  applyDolbyAtmosMode, dolbyAtmosFromFormats, parseUserSettings, queryKeys, type UpdateUserSettings, type UserSettings,
+} from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
@@ -19,7 +21,7 @@ export const explicitRoots = [...libraryRoots, ['me']] as const
 export async function getUserSettings(userId: string): Promise<UserSettings> {
   const [row] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
   if (!row) throw notFound('No such user')
-  return UserSettings.parse(row.settings)
+  return parseUserSettings(row.settings)
 }
 
 /**
@@ -27,14 +29,24 @@ export async function getUserSettings(userId: string): Promise<UserSettings> {
  * leaves out, including ones this version does not know (and per-user secrets), are kept.
  */
 export async function updateUserSettings(userId: string, patch: UpdateUserSettings): Promise<UserSettings> {
-  if (patch.allowExplicit === true) {
-    const [user] = await db.select({ restricted: users.explicitRestricted }).from(users).where(eq(users.id, userId))
+  let storedPatch: UpdateUserSettings = patch
+  if (patch.allowExplicit === true || (patch.dolbyAtmos !== undefined && patch.audioFormats === undefined)) {
+    const [user] = await db.select({ restricted: users.explicitRestricted, settings: users.settings }).from(users).where(eq(users.id, userId))
     if (!user) throw notFound('No such user')
     // The admin's restriction is the point: the user may not lift it from their own settings.
-    if (user.restricted) throw forbidden('An admin has turned explicit content off for this account', 'explicit_restricted')
+    if (patch.allowExplicit === true && user.restricted) {
+      throw forbidden('An admin has turned explicit content off for this account', 'explicit_restricted')
+    }
+    if (patch.dolbyAtmos !== undefined && patch.audioFormats === undefined) {
+      const current = parseUserSettings(user.settings)
+      storedPatch = { ...patch, audioFormats: applyDolbyAtmosMode(current.audioFormats, patch.dolbyAtmos) }
+    }
+  }
+  if (storedPatch.audioFormats !== undefined) {
+    storedPatch = { ...storedPatch, dolbyAtmos: dolbyAtmosFromFormats(storedPatch.audioFormats) }
   }
   const [row] = await db.update(users)
-    .set({ settings: sql`${users.settings} || ${JSON.stringify(patch)}::jsonb`, updatedAt: new Date() })
+    .set({ settings: sql`${users.settings} || ${JSON.stringify(storedPatch)}::jsonb`, updatedAt: new Date() })
     .where(eq(users.id, userId))
     .returning({ settings: users.settings })
   if (!row) throw notFound('No such user')
@@ -48,5 +60,5 @@ export async function updateUserSettings(userId: string, patch: UpdateUserSettin
     ...patch.libraryIncludesServerMusic !== undefined ? libraryRoots : [],
     ...patch.allowExplicit !== undefined ? explicitRoots : [],
   ])
-  return UserSettings.parse(row.settings)
+  return parseUserSettings(row.settings)
 }

@@ -1,4 +1,7 @@
-import type { AcquirableFormat, AlbumDetail, AlbumVersion, AudioTier, TrackVersion, VersionPickRequest, VersionQuality } from '@squirmy/contracts'
+import {
+  dolbyAtmosFromFormats, isDefaultStereoFormats, normalizeAudioFormats,
+  type AcquirableFormat, type AlbumDetail, type AlbumVersion, type AudioFormatRule, type AudioTier, type TrackVersion, type VersionPickRequest, type VersionQuality,
+} from '@squirmy/contracts'
 import { canFetch, type Viewer } from './availability.js'
 import { plural } from './format.js'
 import { audioFormat, audioQualityLabel, codecLabel, formatBitrate, formatSampleRate, type AudioFormat } from './signal.js'
@@ -29,15 +32,45 @@ export function versionReleaseId(versionId: string): string {
   return sep < 0 ? versionId : versionId.slice(0, sep)
 }
 
+export type FormatPreferenceOptions = {
+  /** Legacy Dolby Atmos preference, honored when `audioFormats` is omitted. */
+  preferAtmos?: boolean
+  /** The user's prioritized audio format list. */
+  audioFormats?: readonly AudioFormatRule[]
+  /** Whether the playback device can natively decode Dolby Atmos (E-AC-3). Defaults to true. */
+  atmosCapable?: boolean
+}
+
+function rankMap(options: FormatPreferenceOptions): { ranks: Record<AudioTier, number>; preferStereoPool: boolean } {
+  if (options.audioFormats) {
+    const normalized = normalizeAudioFormats(options.audioFormats)
+    const atmosCapable = options.atmosCapable !== false
+    const atmosAhead = atmosCapable && dolbyAtmosFromFormats(normalized) === 'auto'
+    const ordered = atmosCapable
+      ? normalized.map(rule => rule.tier)
+      : [...normalized.filter(rule => rule.tier !== 'dolby_atmos').map(rule => rule.tier), 'dolby_atmos' as const]
+    const ranks = {} as Record<AudioTier, number>
+    ordered.forEach((tier, index) => { ranks[tier] = ordered.length - index })
+    return { ranks, preferStereoPool: !atmosAhead }
+  }
+  if (options.preferAtmos && options.atmosCapable !== false) {
+    return { ranks: { dolby_atmos: 4, hi_res_lossless: 3, lossless: 2, lossy: 1 }, preferStereoPool: false }
+  }
+  return { ranks: tierRank, preferStereoPool: true }
+}
+
 /**
  * The format line of an album's header ("FLAC", "AAC 320kbps", "Dolby Atmos"): the format of
  * the version that plays. A picked version says its own (falling back to the picked tier's
- * name when files have not arrived on the server yet). Automatic plays stereo by default, so
- * it says the best stereo version that has every song, or the best stereo held at all, falling
- * back to Dolby Atmos only when nothing stereo is held. Null when the server holds no files
- * and nothing is picked.
+ * name when files have not arrived on the server yet). Automatic follows the user's format
+ * priority (stereo by default, or `options.audioFormats` / `options.preferAtmos` when given),
+ * preferring a complete version over a partial one. Null when the server holds no files and
+ * nothing is picked.
  */
-export function albumFormat(album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>): AudioFormat | null {
+export function albumFormat(
+  album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>,
+  options: FormatPreferenceOptions = {},
+): AudioFormat | null {
   const versions = album.ownedVersions
   if (album.versionId) {
     const picked = versions.find(version => version.id === album.versionId)
@@ -56,16 +89,17 @@ export function albumFormat(album: Pick<AlbumDetail, 'ownedVersions' | 'versionI
     }
   }
   const held = versions.filter(version => version.ownedTrackCount > 0)
-  const stereo = held.filter(version => version.quality.tier !== 'dolby_atmos')
+  const { ranks, preferStereoPool } = rankMap(options)
+  const stereo = preferStereoPool ? held.filter(version => version.quality.tier !== 'dolby_atmos') : held
   const pool = stereo.length > 0 ? stereo : held
   const complete = pool.filter(version => version.trackCount > 0 && version.ownedTrackCount >= version.trackCount)
   const candidates = complete.length > 0 ? complete : pool
-  const best = candidates.reduce<AlbumVersion | null>((best, version) => !best || better(version.quality, best.quality) ? version : best, null)
+  const best = candidates.reduce<AlbumVersion | null>((best, version) => !best || better(version.quality, best.quality, ranks) ? version : best, null)
   return best ? audioFormat({ codec: best.quality.codec, lossless: best.quality.tier === 'lossless' || best.quality.tier === 'hi_res_lossless', bitrate: best.quality.bitrate, tier: best.quality.tier }) : null
 }
 
-const better = (a: VersionQuality, b: VersionQuality) =>
-  tierRank[a.tier] !== tierRank[b.tier] ? tierRank[a.tier] > tierRank[b.tier] : (a.bitrate ?? 0) > (b.bitrate ?? 0)
+const better = (a: VersionQuality, b: VersionQuality, ranks: Record<AudioTier, number>) =>
+  ranks[a.tier] !== ranks[b.tier] ? ranks[a.tier] > ranks[b.tier] : (a.bitrate ?? 0) > (b.bitrate ?? 0)
 
 /** Whether the album holds two versions or more on the server. */
 export function hasVersions(album: Pick<AlbumDetail, 'ownedVersions'>): boolean {
@@ -232,10 +266,23 @@ function ownedStatus(version: Pick<AlbumVersion, 'trackCount' | 'ownedTrackCount
  * - When the server holds multiple distinct editions (e.g. a 1973 vinyl rip and a 2011 remaster),
  *   groups choices by edition so the user can tell pressings apart while keeping format names first.
  */
+function automaticDetail(options: FormatPreferenceOptions): string {
+  if (options.audioFormats) {
+    const normalized = normalizeAudioFormats(options.audioFormats)
+    const tiers = normalized.map(rule => rule.tier)
+    const isDefaultOrder = tiers[0] === 'hi_res_lossless' && tiers[1] === 'lossless' && tiers[2] === 'lossy' && tiers[3] === 'dolby_atmos'
+    if (isDefaultOrder) return 'Best stereo'
+    const isAtmosFirstDefault = tiers[0] === 'dolby_atmos' && tiers[1] === 'hi_res_lossless' && tiers[2] === 'lossless' && tiers[3] === 'lossy'
+    if (isAtmosFirstDefault) return 'Best available'
+    return 'Your format order'
+  }
+  return options.preferAtmos ? 'Best available' : 'Best stereo'
+}
+
 export function albumFormatChoices(
   album: Pick<AlbumDetail, 'ownedVersions' | 'versionId'>,
   acquirable?: readonly AcquirableFormat[],
-  options: { preferAtmos?: boolean } = {},
+  options: FormatPreferenceOptions = {},
 ): AlbumFormatGroup[] {
   const owned = album.ownedVersions
   const pickedId = album.versionId
@@ -244,7 +291,7 @@ export function albumFormatChoices(
   const hasRemote = (acquirable ?? []).some(format => format.missingTrackCount > 0)
   const groups: AlbumFormatGroup[] = []
 
-  const autoDetail = options.preferAtmos ? 'Best available' : 'Best stereo'
+  const autoDetail = automaticDetail(options)
   groups.push({
     id: 'automatic',
     heading: null,
@@ -426,13 +473,31 @@ export function albumFormatChoices(
 export function albumNeedsPreparing(
   album: Pick<AlbumDetail, 'ownedVersions' | 'versionId' | 'canAcquireFormats'> | undefined,
   viewer?: Viewer | null,
-  options?: { preferAtmos?: boolean },
+  options?: FormatPreferenceOptions,
 ): boolean {
   if (!album?.canAcquireFormats || !canFetch(viewer)) return false
   const owned = album.ownedVersions ?? []
   if (album.versionId) {
     const picked = owned.find(version => version.id === album.versionId)
     return !picked || picked.trackCount === 0 || picked.ownedTrackCount < picked.trackCount
+  }
+  if (options?.audioFormats) {
+    if (owned.length === 0) return false
+    const normalized = normalizeAudioFormats(options.audioFormats)
+    const atmosCapable = options.atmosCapable !== false
+    if (isDefaultStereoFormats(normalized)) {
+      if (atmosCapable && dolbyAtmosFromFormats(normalized) === 'auto') return false
+      return owned.every(version => version.quality.tier === 'dolby_atmos')
+    }
+    const effective = atmosCapable ? normalized : normalized.filter(rule => rule.tier !== 'dolby_atmos')
+    for (const rule of effective) {
+      const complete = owned.some(version =>
+        version.quality.tier === rule.tier && version.ownedTrackCount > 0
+        && (version.trackCount === 0 || version.ownedTrackCount >= version.trackCount))
+      if (complete) return false
+      if (rule.acquireOnDemand) return true
+    }
+    return false
   }
   if (options?.preferAtmos) return false
   return owned.length > 0 && owned.every(version => version.quality.tier === 'dolby_atmos')

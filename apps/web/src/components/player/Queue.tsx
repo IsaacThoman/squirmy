@@ -25,6 +25,7 @@ import { errorMessage } from '@/api/errors'
 import { useLibrary } from '@/player/library-context'
 import { useDroppedMusic } from '@/player/use-dropped-music'
 import { JamContext, useJamRights, usePlayerControls, type JamRights, type Player, type QueueItem } from '@/player/player-context'
+import { useLoadingSpinner } from '@/player/use-still-loading'
 import { MemberAvatar } from './ListenTogether'
 import { useSongMenuEntries } from './use-song-menu'
 import { touchTarget } from './Transport'
@@ -98,6 +99,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
 export const QueueContent = memo(function QueueContent({ player, modes = true, shown = true, onClose, onNavigate, className }: QueueContentProps) {
   const { state, controls } = player
   const { retryQueueSummaries } = controls
+  const loading = useLoadingSpinner(state.current?.entry, state.waiting)
   useEffect(() => { if (shown) retryQueueSummaries() }, [shown, retryQueueSummaries])
   // In someone's jam the host shuffles, repeats, clears and picks what plays (`useJamRights`).
   const rights = useJamRights()
@@ -180,7 +182,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
             <div ref={home}>
               {state.current && (
                 <section aria-label="Now playing">
-                  <QueueRow item={state.current} current playing={state.playing} waiting={state.waiting} outage={state.outage} onNavigate={onNavigate} />
+                  <QueueRow item={state.current} current playing={state.playing} loading={loading} outage={state.outage} onNavigate={onNavigate} />
                 </section>
               )}
             </div>
@@ -360,8 +362,8 @@ type QueueRowProps = {
   outage?: SessionOutage | null
   current?: boolean
   playing?: boolean
-  /** Playing and not heard yet (`PlayerState.waiting`): the current row spins. */
-  waiting?: boolean
+  /** Waiting long enough to show a spinner (`useLoadingSpinner`): the current row spins. */
+  loading?: boolean
   faded?: boolean
   onPlay?: () => void
   /** The entry's place in Next in queue, for its menu's moves. */
@@ -402,7 +404,7 @@ function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavi
  * while its music is on its way, shows the spinner. One that could not be had is gray, says
  * "Not available" and does not play.
  */
-function QueueRow({ item, current, playing = false, waiting = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
+function QueueRow({ item, current, playing = false, loading = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
   const library = useLibrary()
   const jam = useContext(JamContext)
@@ -416,7 +418,7 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
   const failed = readsUnavailable(entry, outage) || blocked || explicitBlocked(track, viewer)
   // The session marks an entry blocked a moment before the song's own flag arrives: it is the song's block then.
   const failedText = blocked ? blockedLabel(track, viewer) ?? TRACK_BLOCKED_LABEL : readsUnavailable(entry, outage) ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
-  const loading = current && (waiting || entry.state === 'preparing')
+  const showSpinner = Boolean(current && loading)
   // Picking a song to play is the host's, in someone's jam.
   const onPlay = failed || !rights.transport ? undefined : play
   const body = (
@@ -426,7 +428,7 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
         <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={failed} className="size-9 rounded-cover-sm" />
         {current && (
           <div className="absolute inset-0 flex items-center justify-center rounded-cover-sm bg-black/50">
-            {loading ? <Spinner label="Loading" className="size-4 text-white" /> : <Equalizer playing={playing} className="h-3 text-white" />}
+            {showSpinner ? <Spinner label="Loading" className="size-4 text-white" /> : <Equalizer playing={playing} className="h-3 text-white" />}
           </div>
         )}
       </div>

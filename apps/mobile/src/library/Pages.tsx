@@ -20,6 +20,8 @@ import { useShareChoices, useShareItem, type ShareLinkTarget } from './shareLink
 import { useAnyPlayable, useAvailabilityFlags, useDownloadActions, useDownloadedAlbum, useDownloadedLikes, useDownloadedPlaylist } from '../downloads/DownloadsProvider';
 import { albumCollectionId, likedId as likedDownloadId, playlistCollectionId } from '../downloads/model';
 import { usePlaybackActions } from '../playback';
+import { atmosCapable } from '../audioFormats';
+import { supportedCodecs } from '../player/engine';
 import { type AlbumNavProps, type AlbumPlaybackProps } from './AlbumButtons';
 import { useDownloadControl } from './DownloadControl';
 import { playAllFailure, wantFailureLabel, wantFailure as wantFailureMessage } from './failures';
@@ -139,7 +141,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     if (versionsShown.length > 0) {
       list.push({
         id: 'versions',
-        title: 'Other versions',
+        // iOS sets section titles in title case, as its More by and Similar Songs are.
+        title: Platform.OS === 'ios' ? 'Other Versions' : 'Other versions',
         items: versionsShown.map(other => albumCollection(other, link, releaseSubtitle(other))),
       });
     }
@@ -158,7 +161,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const watchActions = useWatchActions(data && playable && !album.isPlaceholderData ? { kind: 'album', id: data.id, title: data.title } : null);
   if (!data) return <PageFallback query={album} what="this album" onBack={onBack} />;
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
-  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
+  // Automatic follows the account's format order, without Dolby Atmos where this device can't decode it.
+  const formatOrder = { audioFormats: settings.data?.audioFormats, atmosCapable: atmosCapable(supportedCodecs()) };
+  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, formatOrder);
   const play = (shuffle?: boolean, start?: number) => {
     tapFeedback();
     actions.playTracks(tracks, { start, shuffle, context, prepare });
@@ -209,8 +214,9 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     // iOS: how long the link works is a submenu of Share, then the share sheet.
     shareChoices: shareChoices({ kind: 'album', id: data.id, title: data.title, by: data.artistCredit, artwork: data.artwork }),
   }).concat(watchActions);
-  // Which format plays by default, for every song of the album. Picking one updates the album
-  // page and plays (and fetches on demand) tracks in that format.
+  // Which format plays by default, for every song of the album: Audio Format in the ⋯ (a submenu
+  // on iOS, a sheet of choices on Android). Picking one updates the album page and plays (and
+  // fetches on demand) tracks in that format.
   const versionFailed = versionFailures.failures.has('version');
   const chooseVersion = (pick: VersionPickRequest | null) => {
     tapFeedback();
@@ -227,11 +233,11 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         formats: formats.data?.items,
         formatsError: formats.isError,
         onRetryFormats: () => { void formats.refetch(); },
-        preferAtmos: settings.data?.dolbyAtmos === 'auto',
+        ...formatOrder,
       })
     : false;
 
-  const format = album.isPlaceholderData ? null : albumFormat(data);
+  const format = album.isPlaceholderData ? null : albumFormat(data, formatOrder);
   const note = albumNote(data, viewer);
   const footerMeta = albumFooter(data);
   // iOS says the count and length under the songs, as a record's back does (`role: 'count'` keeps it out of the header).
@@ -257,6 +263,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       !album.isPlaceholderData && { ...heartButton(liked, data.title, likeFailure),
         onPress: () => { tapFeedback(); setLiked('album', data.id, !liked, data.title); } },
       control.nav,
+      // Audio Format goes into the ⋯ on every platform (`role: 'versions'`, `headerActions.ts`).
       versions,
       { icon: 'ellipsis', label: `More options for ${data.title}`, menu },
     ]}

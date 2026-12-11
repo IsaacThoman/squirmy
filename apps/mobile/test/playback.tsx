@@ -88,6 +88,7 @@ vi.mock('../src/player/engine', () => ({
   startEngine: async () => true, connectAudioSession: unsubscribe,
   createPlayerEngine: () => ({ getStatus: () => ({ state: 'idle' }), subscribe: unsubscribe, holdAudioSession: nothing, isTryingToPlay: () => false }),
   connectNowPlaying: () => ({ hold: nothing, disconnect: nothing }),
+  supportedCodecs: () => new Set(['flac', 'aac', 'mp3']),
 }));
 vi.mock('../src/player/engine/launchCheck', () => ({ runLaunchCheck: () => {} }));
 vi.mock('../src/player/engine/output', () => ({ followOutputSettings: unsubscribe }));

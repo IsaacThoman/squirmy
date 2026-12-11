@@ -90,6 +90,7 @@ function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, 
  */
 function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined, queryClient: QueryClient) {
   const abr = new AdaptiveBitrate(settings?.qualityWifi ?? 'original', settings?.adaptiveQuality ?? true)
+  const atmosCapable = (engine.playbackQuery().codecs?.split(',').map(codec => codec.trim().toLowerCase()) ?? []).includes('eac3')
   const client: SessionClient = new SessionClient({
     transport: createSocketTransport(socket),
     device,
@@ -114,6 +115,7 @@ function createSession(api: ApiClient, socket: SquirmySocket, device: ClientDevi
       baseUrl: '',
       canBoost: engine.canBoost,
       limiter: engine.limiter,
+      atmosCapable,
       resolvePlayback: entry => offline.resolve(entry, () =>
         api.streaming.playback(entry.trackId, { albumId: entry.albumId ?? undefined, quality: abr.quality, ...engine.playbackQuery() })),
       // A failure that may pass is retried by the client. A track the server refused to stream
@@ -275,6 +277,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const qualityWifi = settings?.qualityWifi ?? 'original'
   const adaptiveQuality = settings?.adaptiveQuality ?? true
   useEffect(() => setQuality(qualityWifi, adaptiveQuality), [setQuality, qualityWifi, adaptiveQuality])
+  const audioFormatsKey = settings?.audioFormats ? settings.audioFormats.map(rule => `${rule.tier}:${rule.acquireOnDemand ? 1 : 0}`).join(',') : ''
+  const previousAudioFormatsKey = useRef(audioFormatsKey)
+  useEffect(() => {
+    if (previousAudioFormatsKey.current && audioFormatsKey && previousAudioFormatsKey.current !== audioFormatsKey) {
+      client.forgetPlayback()
+    }
+    if (audioFormatsKey) previousAudioFormatsKey.current = audioFormatsKey
+  }, [client, audioFormatsKey])
   useEffect(() => {
     window.addEventListener('online', resetQuality)
     return () => window.removeEventListener('online', resetQuality)

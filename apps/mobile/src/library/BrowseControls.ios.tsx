@@ -65,11 +65,11 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef,
   </Host>;
 }
 
-export function BrowseButton({ label, icon, title, glass, onPress }: BrowseButtonProps) {
+export function BrowseButton({ label, icon, title, glass, muted, onPress }: BrowseButtonProps) {
   const colors = useColors();
   return <Host ignoreSafeArea="container" matchContents>
     {BrowseButtonView && <BrowseButtonView label={label} icon={icon} title={title} glass={Boolean(glass) && isLiquidGlassAvailable()}
-      textColor={colors.text} accentColor={colors.accent} onButtonPress={onPress} />}
+      textColor={colors.text} accentColor={muted ? colors.muted : colors.accent} onButtonPress={onPress} />}
   </Host>;
 }
 
@@ -199,7 +199,7 @@ export function CollectionTile(props: CollectionButtonProps | TileActionProps) {
  * One host for the row's tiles, side by side and top-aligned as separate tiles were: a host is
  * a hosting controller of its own, which made a tile's host most of what it cost to show.
  */
-export function CollectionGridRow({ items }: CollectionGridRowProps) {
+export function CollectionGridRow({ items, gap = gridGap }: CollectionGridRowProps) {
   const { fontScale } = useWindowDimensions();
   // The height of most rows, until SwiftUI has measured this one and its height replaces this.
   // Before that, React Native lays the row's views out in a column, a cover above each other
@@ -209,7 +209,7 @@ export function CollectionGridRow({ items }: CollectionGridRowProps) {
   // it then finds it did not need.
   const estimate = (items[0]?.size ?? 0) + tileSpacing + titleSpacing + typicalText * fontScale;
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={[styles.gridRow, { height: estimate }]}>
-    <HStack alignment="top" spacing={gridGap} modifiers={[frame({ maxWidth: Infinity, alignment: 'topLeading' })]}>
+    <HStack alignment="top" spacing={gap} modifiers={[frame({ maxWidth: Infinity, alignment: 'topLeading' })]}>
       {items.map(({ id, ...item }) => <CollectionTileButton key={id} {...item} />)}
     </HStack>
   </Host>;
@@ -301,7 +301,8 @@ const styles = StyleSheet.create({
   title: { flex: 1 },
   gridRow: { marginBottom: 19 },
   // 44 points to touch, the circle 36 across, as an avatar in a navigation bar.
-  account: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  // The circle, not its tap area, meets the page's margin, as the other bar buttons' glass does.
+  account: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: -4 },
   accountPressed: { opacity: 0.6 },
   monogram: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   monogramText: { color: '#FFFFFF', fontSize: 17, fontWeight: '600' },

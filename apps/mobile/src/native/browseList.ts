@@ -101,19 +101,21 @@ export function plainTile(tile: TileSpec): TileSpec {
 const artistCaption = 'Artist';
 
 type Built = { sections: ListSection[]; items: Record<string, ListItem> };
+/** A grid's columns and tile width, its inset, and the gap between its tiles where it isn't the usual 12 points (`gridLayout`). */
+type GridOptions = { columns: number; size: number; inset: number; compact?: boolean; top?: number; gap?: number };
 
 /**
  * A grid of tiles, a row of the grid per list row. Rows are named by where they are in the grid,
  * not by what they hold: sorting, filtering or another category moves tiles between rows, and
  * each row on screen then shows its new tiles rather than being made again.
  */
-export function gridSection(id: string, tiles: readonly TileSpec[], { columns, size, inset, compact, top }: { columns: number; size: number; inset: number; compact?: boolean; top?: number }): Built {
+export function gridSection(id: string, tiles: readonly TileSpec[], { columns, size, inset, compact, top, gap }: GridOptions): Built {
   const items: Record<string, ListItem> = {};
   const ids: string[] = [];
   for (let start = 0; start < tiles.length; start += columns) {
     const row = `${id}:${start / columns}`;
     ids.push(row);
-    items[row] = { kind: 'tiles', browse: { tiles: tiles.slice(start, start + columns), size, ...compact ? { compact } : {}, ...top && start === 0 ? { top } : {} } };
+    items[row] = { kind: 'tiles', browse: { tiles: tiles.slice(start, start + columns), size, ...compact ? { compact } : {}, ...top && start === 0 ? { top } : {}, ...gap !== undefined ? { gap } : {} } };
   }
   return { sections: [{ id, kind: 'tiles', items: ids, inset }], items };
 }
@@ -189,7 +191,7 @@ export class BrowseItemCache {
     mark: ListMark | undefined; viewerId: string | null | undefined; menu: boolean; plain: boolean; tile: TileSpec;
   }>();
   private readonly rows = new Map<string, {
-    tiles: readonly TileSpec[]; size: number; compact?: boolean; top?: number; item: ListItem;
+    tiles: readonly TileSpec[]; size: number; compact?: boolean; top?: number; gap?: number; item: ListItem;
   }>();
   private readonly seenTiles = new Set<string>();
   private readonly seenRows = new Set<string>();
@@ -225,10 +227,10 @@ export class BrowseItemCache {
     return tile;
   }
 
-  gridSection(id: string, tiles: readonly TileSpec[], options: { columns: number; size: number; inset: number; compact?: boolean; top?: number }): Built {
+  gridSection(id: string, tiles: readonly TileSpec[], options: GridOptions): Built {
     const items: Record<string, ListItem> = {};
     const ids: string[] = [];
-    const { columns, size, inset, compact, top } = options;
+    const { columns, size, inset, compact, top, gap } = options;
     for (let start = 0; start < tiles.length; start += columns) {
       const row = `${id}:${start / columns}`;
       ids.push(row);
@@ -236,12 +238,12 @@ export class BrowseItemCache {
       const rowTop = top && start === 0 ? top : undefined;
       const slice = tiles.slice(start, start + columns);
       const known = this.rows.get(row);
-      if (known && known.size === size && known.compact === compact && known.top === rowTop
+      if (known && known.size === size && known.compact === compact && known.top === rowTop && known.gap === gap
         && known.tiles.length === slice.length && known.tiles.every((t, i) => t === slice[i])) {
         items[row] = known.item;
       } else {
-        const built: ListItem = { kind: 'tiles', browse: { tiles: slice, size, ...compact ? { compact } : {}, ...rowTop ? { top: rowTop } : {} } };
-        this.rows.set(row, { tiles: slice, size, compact, top: rowTop, item: built });
+        const built: ListItem = { kind: 'tiles', browse: { tiles: slice, size, ...compact ? { compact } : {}, ...rowTop ? { top: rowTop } : {}, ...gap !== undefined ? { gap } : {} } };
+        this.rows.set(row, { tiles: slice, size, compact, top: rowTop, gap, item: built });
         items[row] = built;
       }
     }

@@ -1,4 +1,4 @@
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { FastifyInstance, InjectOptions } from 'fastify'
@@ -72,13 +72,28 @@ describe('library roots API', () => {
     await drainJobs()
 
     const [root] = (await call({ url: '/api/v1/admin/library/roots', headers: admin })).json().items
-    expect(root).toMatchObject({ id: created.json().id, scanning: false, fileCount: 2, lastScanStats: { filesSeen: 2, filesAdded: 2, filesChanged: 0, filesMissing: 0, errors: 0 } })
+    expect(root).toMatchObject({ id: created.json().id, scanning: false, available: true, fileCount: 2, lastScanStats: { filesSeen: 2, filesAdded: 2, filesChanged: 0, filesMissing: 0, errors: 0 } })
     expect(root.lastScanFinishedAt).not.toBeNull()
 
     const stats = (await call({ url: '/api/v1/admin/library/stats', headers: admin })).json()
     expect(stats).toMatchObject({ artists: 1, albums: 1, tracks: 2, files: 2, pending: 2, matched: 0, missing: 0 })
     expect(stats.bytes).toBeGreaterThan(0)
     expect(stats.durationMs).toBeGreaterThan(1500)
+  })
+
+  it('reports a missing or empty populated root as unavailable until the files return', async () => {
+    const list = async () => (await call({ url: '/api/v1/admin/library/roots', headers: admin })).json().items[0]
+    const moved = path.join(base, 'disconnected')
+    await rename(music, moved)
+    try {
+      expect(await list()).toMatchObject({ available: false, fileCount: 2 })
+      await mkdir(music)
+      expect(await list()).toMatchObject({ available: false, fileCount: 2 })
+    } finally {
+      await rm(music, { recursive: true, force: true })
+      await rename(moved, music)
+    }
+    expect(await list()).toMatchObject({ available: true, fileCount: 2 })
   })
 
   it('sets a path template, checked by organize, and clears it with null', async () => {
@@ -93,7 +108,7 @@ describe('library roots API', () => {
       details: [{ path: ['template'], message: 'The file name must end with .{ext}' }],
     })
     const root = (await create({ name: 'Tidy', path: path.join(base, 'tidy'), mode: 'managed', template: '{artist}/{title}.{ext}' })).json()
-    expect(root).toMatchObject({ mode: 'managed', template: '{artist}/{title}.{ext}' })
+    expect(root).toMatchObject({ mode: 'managed', template: '{artist}/{title}.{ext}', available: true, fileCount: 0 })
 
     const url = `/api/v1/admin/library/roots/${root.id}`
     const unknown = await call({ method: 'PATCH', url, headers: admin, payload: { template: '{album}/{song}.{ext}' } })

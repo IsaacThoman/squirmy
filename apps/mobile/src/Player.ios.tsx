@@ -47,7 +47,7 @@ import { holdFeedback, selectionFeedback } from './player/design';
 import { playbackRoutePicker } from './player/destination';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
-  metadataHeight as metadataHeightFor, rhythm as rhythmFor, sideBySideArtworkSize, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth, tabletSideBySide,
+  metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
   titleLines, titleScaleCap, type Rhythm,
 } from './player/layout';
 import { titleAndCredit } from './player/titleCredit';
@@ -191,13 +191,10 @@ function NowPlaying() {
   const smallScreen = height < 750;
   const deckHeight = availableHeight || height - (tablet ? 245 : 360);
   const artworkRoom = metadataHeight + rhythm.artworkGap;
-  // In a landscape window the song playing shows as Apple Music's does there: the artwork in the
-  // leading half, the title and the controls centred in the trailing half. Lyrics and the queue
-  // take that half instead, the controls going back under the artwork beside them.
-  const sideBySide = docked && tabletSideBySide(contentWidth, height);
-  // The artwork and the controls' column together, from under the grabber to the foot.
-  const stageHeight = deckHeight + (transportHeight || 240);
-  const artSize = sideBySide ? sideBySideArtworkSize(contentWidth, stageHeight) : tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
+  // On iPad, held either way, the artwork is the centrepiece: as large as the window leaves it, centred,
+  // with the title and the controls centred under it. Lyrics and the queue open beside it, the artwork
+  // and the controls drawing in to the leading column.
+  const artSize = tablet ? tabletArtworkSize(contentWidth, deckHeight, artworkRoom) :
     Math.max(1, Math.min(contentWidth - 48, 440, Math.max(96, deckHeight - artworkRoom)));
   const artSizeBesidePane = docked ? tabletArtworkSize(contentWidth - paneWidth, deckHeight, artworkRoom) : artSize;
   // The title and the transport are as wide as the artwork shown over them: beside an open pane the
@@ -348,10 +345,8 @@ function NowPlaying() {
     'worklet';
     const fraction = docked ? pane : 0;
     const size = artSize + (artSizeBesidePane - artSize) * fraction;
-    // Side by side, the artwork is centred in the leading half and on the stage's height.
-    const side = sideBySide ? 1 - fraction : 0;
-    const artX = (contentWidth - paneWidth * fraction - size) / 2 * (1 - side) + (contentWidth / 2 - size) / 2 * side;
-    const artY = tablet ? Math.max(0, (deckHeight - size - artworkRoom) / 2) * (1 - side) + Math.max(0, (stageHeight - size) / 2) * side : 0;
+    const artX = (contentWidth - paneWidth * fraction - size) / 2;
+    const artY = tablet ? Math.max(0, (deckHeight - size - artworkRoom) / 2) : 0;
     const placed = size + (compactArtworkSize - size) * d;
     // Paused, the artwork draws back about its centre on the artwork page; the compact one keeps its size.
     const shrink = 1 - (1 - pause) * (1 - d);
@@ -467,32 +462,13 @@ function NowPlaying() {
     bottom: controlsHidden ? withDelay(transportFade.duration, withTiming(-(transportHeight + bottom), lyricsReach)) : 0,
   }));
   const transportStyle = useAnimatedStyle(() => ({ opacity: withTiming(controlsHidden ? 0 : 1, transportFade) }));
-  // Side by side: where the title's top goes, the title and the transport centred as one block on the stage.
-  const sideControlsTop = () => {
-    'worklet';
-    return Math.max(0, (stageHeight - artworkRoom - (transportHeight || 240)) / 2);
-  };
   // On iPad the artwork, the title and the transport stay together, centred as one block: the transport
   // rises by half the room the artwork leaves, as the artwork and title sit that far down from the top.
   // In the compact Queue and Lyrics views the content uses that room, so the transport stays below it.
   const transportLiftStyle = useAnimatedStyle(() => {
     const size = artSize + (artSizeBesidePane - artSize) * (docked ? paneProgress.value : 0);
     const lift = tablet ? Math.max(0, deckHeight - size - artworkRoom) / 2 : 0;
-    // Side by side, it goes under the title, centred with it in the trailing half. The style always
-    // writes both moves: one left out would stay on the native view when the window turns.
-    const side = sideBySide ? 1 - paneProgress.value : 0;
-    const under = sideControlsTop() + artworkRoom - deckHeight;
-    return { transform: [{ translateX: contentWidth / 4 * side }, { translateY: (-lift * (1 - side) + under * side) * (1 - detail.value) }] };
-  });
-  // The title's block side by side: it rides up beside the artwork, over the transport.
-  const sideMetadataStyle = useAnimatedStyle(() => {
-    const side = sideBySide ? 1 - paneProgress.value : 0;
-    // Where the title is in the stacked layout, centred with the artwork on the deck. Not clamped at
-    // the deck's top: in a short landscape window (an iPad mini's) the side-by-side artwork is taller
-    // than the deck leaves, the stack overflows it on both ends, and a clamped title rode up to the
-    // artwork's top, far over the controls.
-    const stacked = (deckHeight - artSize - artworkRoom) / 2 + artSize + rhythm.artworkGap;
-    return { transform: [{ translateX: contentWidth / 4 * side }, { translateY: (sideControlsTop() - stacked) * side }] };
+    return { transform: [{ translateY: -lift * (1 - detail.value) }] };
   });
   const queueStyle = useAnimatedStyle(() => ({ opacity: withTiming(page === 'queue' ? 1 : 0, panelMotion) }));
 
@@ -591,8 +567,7 @@ function NowPlaying() {
                       importantForAccessibility={artworkPage ? 'auto' : 'no-hide-descendants'}>
                       <Animated.View style={artworkSlotStyle} />
                       <Animated.View style={[styles.metadataSlot, tablet ? { maxWidth: Math.max(300, shownArtSize) } : { height: metadataHeight, marginTop: titleDrop }, artworkDetailsStyle]}>
-                        {/* Its own view for the side-by-side move: the slot's transform follows a swipe to skip. */}
-                        <Animated.View style={[styles.metadata, tablet && styles.tabletMetadata, tablet && sideMetadataStyle]}
+                        <Animated.View style={[styles.metadata, tablet && styles.tabletMetadata]}
                           onLayout={tablet ? event => setTabletMetadataHeight(event.nativeEvent.layout.height) : undefined}>
                           {trackDetails(false)}
                         </Animated.View>

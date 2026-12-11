@@ -28,6 +28,8 @@ export const LibraryRoot = z.object({
    */
   template: z.string().nullable(),
   scanning: z.boolean(),
+  /** The folder is readable and has audio if the catalog has present files for it. */
+  available: z.boolean(),
   /** Present files in the folder, the provider cache under its `_Fetched/` included. */
   fileCount: z.number().int(),
   /**

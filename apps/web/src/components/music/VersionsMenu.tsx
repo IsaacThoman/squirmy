@@ -1,28 +1,26 @@
-import { albumFormat, albumFormatChoices, canChooseAlbumFormat, canFetch, type AlbumFormatChoice } from '@squirmy/client-core'
+import { albumFormatChoices, canChooseAlbumFormat, canFetch, type AlbumFormatChoice } from '@squirmy/client-core'
 import { queryKeys, type AlbumDetail } from '@squirmy/contracts'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AudioLines, ChevronDown, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { AudioLines, RefreshCw } from 'lucide-react'
+import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
-import { Button } from '@/components/ui/button'
-import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
+import type { MenuEntry } from '@/components/ui/menu'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
 
 /**
- * The unified Format control of an album page: lets the user pick Automatic (best stereo by
- * default) or any format held on the server or available on demand from acquisition providers.
- * Picking a format sets it as the album's default on every device so playback plays (and
- * fetches on demand) tracks in that format.
+ * Menu entry for choosing an album's audio format inside the album's `⋯` overflow menu.
+ * Checks acquisition providers lazily once the menu opens.
  */
-export function VersionsMenu({ album }: {
-  album: Pick<AlbumDetail, 'id' | 'title' | 'ownedVersions' | 'versionId' | 'canAcquireFormats'>
-}) {
+export function useAlbumFormatMenuEntries(
+  album: Pick<AlbumDetail, 'id' | 'title' | 'ownedVersions' | 'versionId' | 'canAcquireFormats'>,
+  menuOpen: boolean,
+): MenuEntry[] {
   const api = useApi()
   const queryClient = useQueryClient()
   const controls = usePlayerControls()
   const viewer = useViewer()
-  const [open, setOpen] = useState(false)
+  const settings = useUserSettings().data
 
   const canChoose = canChooseAlbumFormat(album, viewer)
   const canAcquire = Boolean(album.canAcquireFormats && canFetch(viewer))
@@ -30,16 +28,15 @@ export function VersionsMenu({ album }: {
   const formats = useQuery({
     queryKey: queryKeys.albumFormats(album.id),
     queryFn: () => api.acquisition.albumFormats(album.id),
-    enabled: open && canAcquire,
+    enabled: menuOpen && canAcquire,
     networkMode: 'always',
     staleTime: 30_000,
     retry: false,
   })
 
-  if (!canChoose) return null
+  if (!canChoose) return []
 
-  const groups = albumFormatChoices(album, formats.data?.items)
-  const format = albumFormat(album)
+  const groups = albumFormatChoices(album, formats.data?.items, { audioFormats: settings?.audioFormats })
 
   // The menu stays open, busy, until the server has the pick and the page has the songs it lists.
   const choose = async (choice: AlbumFormatChoice) => {
@@ -54,14 +51,14 @@ export function VersionsMenu({ album }: {
     ])
   }
 
-  const entries: MenuEntry[] = []
+  const items: MenuEntry[] = []
   groups.forEach((group, groupIndex) => {
-    if (groupIndex > 0) entries.push({ kind: 'separator' })
+    if (groupIndex > 0) items.push({ kind: 'separator' })
     if (group.heading) {
-      entries.push({ kind: 'label', label: group.subheading ? `${group.heading} · ${group.subheading}` : group.heading })
+      items.push({ kind: 'label', label: group.subheading ? `${group.heading} · ${group.subheading}` : group.heading })
     }
     for (const choice of group.choices) {
-      entries.push({
+      items.push({
         label: choice.title,
         detail: choice.subtitle ? [choice.subtitle] : undefined,
         checked: choice.checked,
@@ -71,9 +68,9 @@ export function VersionsMenu({ album }: {
   })
 
   if (canAcquire && (formats.isPending || (formats.isError && formats.isFetching))) {
-    entries.push({ kind: 'separator' }, { kind: 'label', label: 'Checking available formats…' })
+    items.push({ kind: 'separator' }, { kind: 'label', label: 'Checking available formats…' })
   } else if (canAcquire && formats.isError) {
-    entries.push(
+    items.push(
       { kind: 'separator' },
       {
         label: 'Couldn’t check other formats — Retry',
@@ -84,20 +81,5 @@ export function VersionsMenu({ album }: {
     )
   }
 
-  return (
-    <DropdownMenu
-      open={open}
-      onOpenChange={setOpen}
-      align="start"
-      contentClassName="w-72"
-      entries={entries}
-      trigger={(
-        <Button variant="ghost" size="lg" className="px-3 text-muted-foreground hover:text-foreground" aria-label={`Audio format for ${album.title}`}>
-          <AudioLines className="size-4" />
-          {format ? format.label : 'Format'}
-          <ChevronDown className="opacity-60" />
-        </Button>
-      )}
-    />
-  )
+  return [{ kind: 'submenu', label: 'Audio format', icon: <AudioLines />, items }]
 }
