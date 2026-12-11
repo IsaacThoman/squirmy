@@ -74,7 +74,7 @@ function PopOutContent({ target }: { target: Window }) {
       <Progress durationMs={item?.entry.durationMs ?? 0} />
       <div className="flex items-center justify-center gap-2">
         <IconButton label="Previous" tooltip={false} shape="round" disabled={!transport} onClick={controls.previous} className="text-foreground"><SkipBack fill="currentColor" /></IconButton>
-        <PlayPauseButton playing={state.playing} loading={state.waiting} disabled={!transport} onClick={controls.togglePlay} />
+        <PlayPauseButton playing={state.playing} loading={state.loading} disabled={!transport} onClick={controls.togglePlay} />
         <IconButton label="Next" tooltip={false} shape="round" disabled={!transport} onClick={controls.next} className="text-foreground"><SkipForward fill="currentColor" /></IconButton>
       </div>
     </div>

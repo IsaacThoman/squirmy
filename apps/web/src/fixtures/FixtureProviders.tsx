@@ -5,6 +5,7 @@ import { OnDemandContext, type OnDemand } from '@/player/on-demand-context'
 import { NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type Player, type PlayerControls, type PlayerState, type QueueItem, type StatusMessage } from '@/player/player-context'
 import { ArtUrlContext } from '@/lib/artwork'
 import { STILL_LOADING_MS } from '@/player/use-still-loading'
+import { useLoadingSpinner } from '@/player/use-loading-spinner'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS } from '@/player/status'
 import { fixtureArtUrl, lyricsFor, playlistSummaries, track } from './catalog'
 import { devices, thisDeviceId } from './server'
@@ -109,7 +110,9 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
   }, [tell])
 
   // No audio here: what waits is what the fake server is still fetching.
-  const player = useMemo<Player>(() => ({ state: { ...state, waiting: state.waiting || (state.playing && state.current?.entry.state === 'preparing') }, controls }), [state, controls])
+  const waiting = state.waiting || (state.playing && state.current?.entry.state === 'preparing')
+  const loading = useLoadingSpinner(state.current?.entry.id, waiting)
+  const player = useMemo<Player>(() => ({ state: { ...state, waiting, loading }, controls }), [state, waiting, loading, controls])
   const nowPlaying = useNowPlayingStore(player.state)
 
   return (
@@ -313,6 +316,7 @@ function init(initial?: Partial<PlayerState>): Clock {
       current,
       playing: true,
       waiting: false,
+      loading: false,
       blocked: false,
       volume: 0.72,
       volumes: { [thisDeviceId]: 0.72, phone: 0.5 },

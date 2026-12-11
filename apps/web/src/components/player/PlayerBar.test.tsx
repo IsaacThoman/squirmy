@@ -15,7 +15,7 @@ const song = track('night-swimming-demo')
 function player(state: 'preparing' | 'ready', entryId = 'entry-1', current = song, overrides: Partial<PlayerState> = {}): Player {
   const value: PlayerState = {
     current: { track: current, entry: { id: entryId, trackId: current.id, albumId: current.album?.id ?? null, durationMs: current.durationMs, state } },
-    playing: true, waiting: state === 'preparing', blocked: false, volume: 1, volumes: {}, shuffle: false, repeat: 'off', autoplay: false, context: null,
+    playing: true, waiting: state === 'preparing', loading: false, blocked: false, volume: 1, volumes: {}, shuffle: false, repeat: 'off', autoplay: false, context: null,
     manual: [], queue: [], history: [], previous: [], autoplayQueue: [], devices, thisDeviceId, activeDeviceId: thisDeviceId, away: null, lyrics: null, detached: false, canDetach: false,
     ...overrides,
   }
@@ -160,7 +160,7 @@ describe('the player\'s status line', () => {
 
 describe('PlayerBar while the music is on its way', () => {
   it('spins the play button as for buffering and keeps the artist under the title', () => {
-    renderWithApp(bar(player('preparing')))
+    renderWithApp(bar(player('preparing', 'entry-1', song, { loading: true })))
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(within(region).getByRole('button', { name: 'Pause' })).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
     expect(within(region).getByRole('link', { name: song.artistCredit })).toBeInTheDocument()
@@ -193,7 +193,7 @@ describe('PlayerBar while the music is on its way', () => {
   })
 
   it('spins too while a song the server has is still loading or buffering, and says so after eight seconds', () => {
-    renderWithApp(bar(player('ready', 'entry-stream', song, { waiting: true })))
+    renderWithApp(bar(player('ready', 'entry-stream', song, { waiting: true, loading: true })))
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(within(region).getByRole('button', { name: 'Pause' })).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
     act(() => { vi.advanceTimersByTime(STILL_LOADING_MS + 100) })

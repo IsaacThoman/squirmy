@@ -32,7 +32,7 @@ export function TransportButtons({ player, large, disabled, modeClassName }: Tra
       <IconButton label="Previous" size={large ? 'xl' : 'sm'} shape="round" disabled={disabled} onClick={controls.previous} className={cn('text-foreground', !large && touchTarget)}>
         <SkipBack fill="currentColor" />
       </IconButton>
-      <PlayPauseButton playing={state.playing} loading={state.waiting} onClick={controls.togglePlay} large={large} disabled={disabled} className={large ? 'mx-2' : cn('mx-1', touchTarget)} />
+      <PlayPauseButton playing={state.playing} loading={state.loading} onClick={controls.togglePlay} large={large} disabled={disabled} className={large ? 'mx-2' : cn('mx-1', touchTarget)} />
       <IconButton label="Next" size={large ? 'xl' : 'sm'} shape="round" disabled={disabled} onClick={controls.next} className={cn('text-foreground', !large && touchTarget)}>
         <SkipForward fill="currentColor" />
       </IconButton>

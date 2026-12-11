@@ -20,7 +20,7 @@ import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './da
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
-import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
+import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine, type AppEngine } from './player/engine';
 import NativeAudio from '../modules/audio-engine';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
@@ -32,7 +32,7 @@ import {
   currentRowRestart, deviceRows, findEntry, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
   qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
-import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
+import { waitsForAudio, watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
 import { backgroundHoldState, canCarPlayPlay } from './player/backgroundHold';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
@@ -52,7 +52,7 @@ import { showAlert } from './dialog';
 export type { QueueEntry };
 
 type Runtime = {
-  client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
+  client: SessionClient; device: ClientDevice; engine: AppEngine; loading: LoadingWatch; seeks: PendingSeek;
   updateStreamQuality: () => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
   boosts: boolean;
@@ -511,7 +511,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, device, loading, seeks, updateStreamQuality,
+        client, device, engine, loading, seeks, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -943,7 +943,7 @@ function settled(runtime: Runtime, wait: 'command' | 'playback', timeoutMs: numb
     if (connection !== 'online' || runtime.client.save().pending.some(pending => pending.ackVersion === null)) return false;
     // Nothing to start (the server paused it), or another device plays it.
     if (wait === 'command' || !session.playing || !isActiveDevice) return true;
-    return !session.stalled && runtime.loading.getSnapshot().phase === 'none';
+    return !session.stalled && !waitsForAudio(session, { isActiveDevice, engine: runtime.engine.getStatus() });
   };
   return new Promise(resolve => {
     const stops: (() => void)[] = [];
@@ -953,7 +953,7 @@ function settled(runtime: Runtime, wait: 'command' | 'playback', timeoutMs: numb
     };
     const check = () => { if (done()) finish(true); };
     const timer = setTimeout(() => finish(false), timeoutMs);
-    stops.push(() => clearTimeout(timer), runtime.client.subscribe(check), runtime.loading.subscribe(check));
+    stops.push(() => clearTimeout(timer), runtime.client.subscribe(check), runtime.engine.subscribe(check));
     check();
   });
 }
@@ -964,8 +964,8 @@ const noLoading = () => notLoading;
 
 /**
  * Whether the current entry waits for audio while it should play, fetched or buffering
- * alike: `loading` shows the buffering spinner, `slow` (after 8 seconds) also the subtitle
- * "Still loading…". Re-renders only when that changes.
+ * alike: `loading` shows the buffering spinner after 3 seconds. `slow` also shows the subtitle
+ * "Still loading…" after 8 seconds. Re-renders only when the phase changes.
  */
 export function useLoading(): LoadingPhase {
   const runtime = useContext(RuntimeContext);

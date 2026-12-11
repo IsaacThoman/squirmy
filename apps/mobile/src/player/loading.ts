@@ -6,8 +6,8 @@ import type { SessionState } from '@squirmy/contracts';
  * 4 to 9 seconds, so most never get there.
  */
 export const slowLoadingMs = 8000;
-/** A wait shorter than this (a track starting from a buffer) shows no spinner, so nothing flickers. */
-export const loadingDelayMs = 300;
+/** How long the current track must wait for audio before the spinner appears. */
+export const loadingDelayMs = 3000;
 
 /**
  * - `none`: nothing is waited for, or not for long enough to show.

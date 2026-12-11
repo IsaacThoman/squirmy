@@ -68,7 +68,7 @@ function sameQueueProps(prev: QueueContentProps, next: QueueContentProps): boole
     a === b || (
       a.current === b.current
       && a.playing === b.playing
-      && a.waiting === b.waiting
+      && a.loading === b.loading
       && a.outage === b.outage
       && a.shuffle === b.shuffle
       && a.repeat === b.repeat
@@ -180,7 +180,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
             <div ref={home}>
               {state.current && (
                 <section aria-label="Now playing">
-                  <QueueRow item={state.current} current playing={state.playing} waiting={state.waiting} outage={state.outage} onNavigate={onNavigate} />
+                  <QueueRow item={state.current} current playing={state.playing} loading={state.loading} outage={state.outage} onNavigate={onNavigate} />
                 </section>
               )}
             </div>
@@ -360,8 +360,8 @@ type QueueRowProps = {
   outage?: SessionOutage | null
   current?: boolean
   playing?: boolean
-  /** Playing and not heard yet (`PlayerState.waiting`): the current row spins. */
-  waiting?: boolean
+  /** The current row has waited long enough to show a spinner. */
+  loading?: boolean
   faded?: boolean
   onPlay?: () => void
   /** The entry's place in Next in queue, for its menu's moves. */
@@ -398,11 +398,11 @@ function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavi
 }
 
 /**
- * A song in the queue. Songs still being fetched look like any other: only the current one,
- * while its music is on its way, shows the spinner. One that could not be had is gray, says
+ * A song in the queue. The current song shows a spinner after three seconds of waiting for audio.
+ * One that could not be had is gray, says
  * "Not available" and does not play.
  */
-function QueueRow({ item, current, playing = false, waiting = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
+function QueueRow({ item, current, playing = false, loading = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
   const library = useLibrary()
   const jam = useContext(JamContext)
@@ -416,7 +416,6 @@ function QueueRow({ item, current, playing = false, waiting = false, outage = nu
   const failed = readsUnavailable(entry, outage) || blocked || explicitBlocked(track, viewer)
   // The session marks an entry blocked a moment before the song's own flag arrives: it is the song's block then.
   const failedText = blocked ? blockedLabel(track, viewer) ?? TRACK_BLOCKED_LABEL : readsUnavailable(entry, outage) ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
-  const loading = current && (waiting || entry.state === 'preparing')
   // Picking a song to play is the host's, in someone's jam.
   const onPlay = failed || !rights.transport ? undefined : play
   const body = (

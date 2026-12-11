@@ -31,6 +31,7 @@ import {
 } from './player-context'
 import { useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
+import { useLoadingSpinner } from './use-loading-spinner'
 
 /** The most tracks one `playTracks` or `enqueue` may carry. */
 const MAX_SEEDS = 5000
@@ -575,12 +576,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const retryLyrics = useEventCallback(() => void lyrics.refetch())
   const playing = session.playing && audible !== 'blocked'
   const waiting = audible === 'waiting'
+  const loading = useLoadingSpinner(current?.id, waiting)
   const blocked = audible === 'blocked'
   const volume = session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
     playing,
     waiting,
+    loading,
     blocked,
     volume,
     volumes: session.volumes,
@@ -614,7 +617,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     canJam: snapshot.canJam,
     jamInvite,
   }), [
-    currentItem, playing, waiting, blocked, volume, session.volumes, session.shuffle, session.repeat,
+    currentItem, playing, waiting, loading, blocked, volume, session.volumes, session.shuffle, session.repeat,
     session.autoplay, session.context, manual, nextQueue, history, previous, autoplayQueue, devices,
     thisDeviceId, session.activeDeviceId, snapshot.away, shownLyrics.lyrics, shownLyrics.status,
     retryLyrics, snapshot.detached, snapshot.canDetach, statusLine, snapshot.outage, snapshot.signal,

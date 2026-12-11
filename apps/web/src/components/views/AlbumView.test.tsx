@@ -234,15 +234,29 @@ describe('album page', () => {
       expect(await albumMenuItem('Play')).not.toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('plays a song that is not on the server yet after the spinner any song shows while it loads', async () => {
+    it('delays the buffering spinner on the album row, player, and current queue row', async () => {
       const { services, socket } = fakeServices()
       renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
       const edit = lowTide.discs[0].tracks[1]
-      await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
-      await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
+      const play = await screen.findByRole('button', { name: `Play ${edit.title}` })
+      await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+      const queue = await screen.findByRole('complementary', { name: 'Queue' })
+      const player = screen.getByRole('region', { name: 'Player' })
       const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
-      expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-      expect(document.body.textContent).not.toMatch(/preparing/i)
+      vi.useFakeTimers()
+      try {
+        await act(async () => { fireEvent.click(play) })
+        expect(socket.session.current).toMatchObject({ trackId: edit.id, state: 'preparing' })
+        const spinner = (surface: HTMLElement) => within(surface).queryByRole('status', { name: 'Loading' })
+        for (const surface of [row, player, queue]) expect(spinner(surface)).toBeNull()
+        await act(() => vi.advanceTimersByTimeAsync(2999))
+        for (const surface of [row, player, queue]) expect(spinner(surface)).toBeNull()
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        for (const surface of [row, player, queue]) expect(spinner(surface)).toBeInTheDocument()
+        expect(document.body.textContent).not.toMatch(/preparing/i)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('saves the album with the heart at once, and takes it out again', async () => {

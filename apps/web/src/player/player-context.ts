@@ -14,9 +14,11 @@ export type PlayerState = {
   playing: boolean
   /**
    * Playing, and nothing can be heard yet: the song is being fetched, its stream is loading or
-   * buffering, or the device that plays has stalled. It looks like buffering, a spinner.
+   * buffering, or the device that plays has stalled.
    */
   waiting: boolean
+  /** The current entry has waited long enough to show a spinner. */
+  loading: boolean
   /** This tab should play and the browser held its audio back; play (a click) starts it. */
   blocked: boolean
   /** The volume of the device that plays: this one, or the one it controls. */
@@ -293,8 +295,8 @@ export const PositionContext = createContext(new PositionClock(() => 0))
 export const PlaybackVisibilityContext = createContext(true)
 
 /**
- * The session's current track as a song row shows it. `loading`: its music is on its way (a
- * fetch looks like buffering). `failed`: its music could not be had, so that row is unavailable
+ * The session's current track as a song row shows it. `loading`: it has waited long enough to
+ * show a spinner. `failed`: its music could not be had, so that row is unavailable
  * rather than current, before the track's own availability reaches the list. `context`: where
  * the session plays from, so the row of that track in another list knows it is elsewhere.
  */
@@ -337,11 +339,11 @@ export class NowPlayingStore {
 }
 
 /** What the rows show of `state`. */
-export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>): NowPlaying | null {
+export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'loading' | 'outage' | 'context'>): NowPlaying | null {
   return state.current && {
     trackId: state.current.track.id,
     playing: state.playing,
-    loading: state.waiting,
+    loading: state.loading,
     failed: readsUnavailable(state.current.entry, state.outage),
     context: state.context && { type: state.context.type, id: state.context.id },
   }
@@ -351,7 +353,7 @@ export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'w
  * A `NowPlayingStore` that follows `state`. It is told after the provider's render commits, so
  * the rows that change render in the same frame, after it.
  */
-export function useNowPlayingStore(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>): NowPlayingStore {
+export function useNowPlayingStore(state: Parameters<typeof nowPlayingOf>[0]): NowPlayingStore {
   const [store] = useState(() => new NowPlayingStore(nowPlayingOf(state)))
   const value = nowPlayingOf(state)
   useLayoutEffect(() => store.set(value))
