@@ -6,6 +6,7 @@ vi.mock('react-native', () => ({
   Platform: { OS: 'ios', isTV: false },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  Keyboard: { dismiss: vi.fn() },
   StyleSheet: { create: <T,>(styles: T) => styles },
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1, scale: 3 }),
   View: ({ children, accessibilityLabel, ref }: import('react-native').ViewProps & { ref?: import('react').Ref<HTMLDivElement> }) =>

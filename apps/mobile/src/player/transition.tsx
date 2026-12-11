@@ -3,7 +3,8 @@ import {
   cancelAnimation, Easing, interpolate, ReduceMotion, useAnimatedReaction, useSharedValue, withSpring, withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
-import { scheduleOnUI } from 'react-native-worklets';
+import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
+import { dismissKeyboard } from '../keyboard';
 
 export type PlayerPage = 'player' | 'lyrics' | 'queue';
 
@@ -107,6 +108,15 @@ export function present(motion: Motion, bubble: Bubble | null) {
   motion.active.value = true;
 }
 
+/**
+ * True while Now Playing is opening, open, or being dragged on screen; false while collapsed or
+ * settling closed. Transitioning from false to true dismisses any open software keyboard.
+ */
+export function playerPresenting(motion: { active: { value: boolean }; expanding: { value: boolean }; dragging: { value: boolean } }): boolean {
+  'worklet';
+  return motion.active.value && (motion.expanding.value || motion.dragging.value);
+}
+
 const TransitionContext = createContext<{
   motion: Motion;
   registerBubble: (variant: BubbleVariant) => void;
@@ -141,6 +151,13 @@ export function PlayerTransitionProvider({ children }: PropsWithChildren) {
       lead.value = 0;
       follow.value = 0;
       active.value = false;
+    },
+  );
+
+  useAnimatedReaction(
+    () => playerPresenting(motion),
+    (presenting, wasPresenting) => {
+      if (presenting && !wasPresenting) scheduleOnRN(dismissKeyboard);
     },
   );
 
