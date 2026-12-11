@@ -738,10 +738,13 @@ export function useRatingsEnabled(): boolean {
 }
 
 /** Saves settings, showing the change at once and rolling it back if the server refuses. */
+const settingsMutationKey = ['settings', 'update'] as const;
+
 export function useUpdateSettings() {
   const api = useSignedInApi();
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: settingsMutationKey,
     mutationFn: (change: UpdateUserSettings) => api!.userdata.updateSettings(change),
     onMutate: async change => {
       await queryClient.cancelQueries({ queryKey: queryKeys.settings() });
@@ -753,7 +756,9 @@ export function useUpdateSettings() {
       if (context?.previous) queryClient.setQueryData(queryKeys.settings(), context.previous);
     },
     onSuccess: (settings, change) => {
-      queryClient.setQueryData(queryKeys.settings(), settings);
+      // Changes made in quick succession (formats moved one place, then another) each show at
+      // once; an answer to an earlier one would put the list back until the last answer came.
+      if (queryClient.isMutating({ mutationKey: settingsMutationKey }) <= 1) queryClient.setQueryData(queryKeys.settings(), settings);
       const keys: (readonly unknown[])[] = [
         // Whether the server's music is in the library changes every list and page that says
         // what is in it. The server tells this phone too; the Library need not wait for that.

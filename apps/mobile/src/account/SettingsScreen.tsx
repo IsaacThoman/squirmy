@@ -14,6 +14,7 @@ import {
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
+import { audioFormatRules, audioFormatSummary } from '../audioFormats';
 import { StorageSection } from '../streamingCache/StorageSection';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
@@ -45,8 +46,8 @@ const deleteAccountNote = 'Deletes your likes, playlists, listening history and 
 /**
  * Settings on Android: a full-screen page of grouped sections, as Android's own settings are.
  * A value opens a radio dialog that explains it, a boolean is a switch, the custom equalizer is
- * a column of sliders. Dolby Atmos and Queue Headers are iOS settings (Atmos plays through
- * Apple's renderer, the queue headers try iOS 26's scroll edge), so they are not offered here.
+ * a column of sliders, and Audio format (the account's order of formats) a page of its own.
+ * Queue Headers is an iOS setting (it tries iOS 26's scroll edge), so it is not offered here.
  */
 export function SettingsScreen() {
   const router = useRouter();
@@ -65,6 +66,9 @@ export function SettingsScreen() {
   return <SettingsPage title="Settings" onBack={() => closeSheet(router)}>
     {settings ? <>
       <SettingsSection title="Playback" error={screen.errors.playback}>
+        {/* The account's order of formats, first one named, each fetched on demand or not: on its own page. */}
+        <ListItem headline="Audio format" supporting={audioFormatSummary(audioFormatRules(settings))}
+          accessibilityLabel={`Audio format, ${audioFormatSummary(audioFormatRules(settings))}`} onPress={() => router.push('/audio-format')} />
         <ChoiceItem headline="Volume normalization" value={settings.normalization} options={normalizationOptions}
           note={normalizationNote(boosts)} onChange={normalization => update({ normalization })} />
         {/* Only normalization has a target: with it off, songs play as they are. */}

@@ -193,8 +193,31 @@ export function runTrackEntry(actions: readonly TrackAction[], id: string, onRun
   if (action) onRun(action);
 }
 
-/** A collection's action (`RowAction`), as far as its menu is concerned; `children` make it a submenu (Share's link choices). */
-type RowEntry = { title: string; icon?: string; destructive?: boolean; children?: readonly RowEntry[] };
+/**
+ * A collection's action (`RowAction`), as far as its menu is concerned; `children` make it a
+ * submenu (Share's link choices), and so do `choices`, a submenu of groups whose one in force is
+ * checked (an album's Audio Format).
+ */
+type RowEntry = {
+  title: string; icon?: string; destructive?: boolean; children?: readonly RowEntry[];
+  choices?: readonly { heading?: string; options: readonly { id: string; title: string; subtitle?: string; checked?: boolean }[] }[];
+};
+
+/**
+ * What separates a choice's action from its own id in a choice entry's id (`choiceEntryId`): a
+ * character no title has, so a choice never takes another entry's id.
+ */
+const choiceSeparator = '\u001f';
+
+/** The id of `choice` in the submenu of the action titled `action` (`RowEntry.choices`). */
+export function choiceEntryId(action: string, choice: string): string {
+  return `${action}${choiceSeparator}${choice}`;
+}
+
+/** Whether a menu entry is one of an action's choices, drawn checked or not (`choiceEntryId`). */
+export function isChoiceEntry(id: string): boolean {
+  return id.includes(choiceSeparator);
+}
 
 /** Where a collection's action goes, by its symbol: the actions share one vocabulary of symbols. */
 const rowGroups: Record<string, MenuGroup> = {
@@ -204,8 +227,8 @@ const rowGroups: Record<string, MenuGroup> = {
   'arrow.down.circle': 'library', 'pin': 'library', 'pin.slash': 'library', 'applewatch': 'library', 'applewatch.slash': 'library',
   'exclamationmark.circle': 'library',
   'square.and.arrow.up': 'share',
-  'music.note.list': 'goTo', 'music.mic': 'goTo', 'square.stack': 'goTo', 'waveform': 'goTo', 'person.2': 'goTo', 'info.circle': 'goTo',
-  'pencil': 'edit', 'arrow.up.arrow.down': 'edit', 'slider.horizontal.3': 'edit', 'arrow.clockwise': 'edit', 'clock.arrow.circlepath': 'edit',
+  'music.note.list': 'goTo', 'music.mic': 'goTo', 'waveform': 'goTo', 'person.2': 'goTo', 'info.circle': 'goTo',
+  'pencil': 'edit', 'arrow.up.arrow.down': 'edit', 'square.stack': 'edit', 'slider.horizontal.3': 'edit', 'arrow.clockwise': 'edit', 'clock.arrow.circlepath': 'edit',
   'nosign': 'destructive', 'trash': 'destructive', 'minus.circle': 'destructive',
 };
 
@@ -231,12 +254,38 @@ function rowEntry(action: RowEntry): MenuEntry {
     ...action.icon ? { icon: rowSymbols[action.icon] ?? action.icon } : {},
     ...action.destructive || action.title.startsWith('Block ') ? { destructive: true } : {},
     ...action.children ? { children: action.children.map(rowEntry) } : {},
+    ...action.choices ? { children: choiceSections(action.title, action.choices) } : {},
   };
+}
+
+/** An action's choices as its submenu: a section for each group, under its heading, each choice checked or not. */
+function choiceSections(action: string, groups: NonNullable<RowEntry['choices']>): MenuEntry[] {
+  return groups.map((group, index) => ({
+    id: choiceEntryId(action, `section:${index}`), title: group.heading ?? '', inline: true,
+    children: group.options.map(option => ({
+      id: choiceEntryId(action, option.id), title: menuTitle(option.title),
+      ...option.subtitle ? { subtitle: option.subtitle } : {},
+      ...option.checked ? { checked: true } : {},
+    })),
+  }));
 }
 
 /** The action of a `rowMenuEntries` entry, named by its title, in a submenu too. */
 export function findRowAction<T extends { title: string; children?: readonly T[] }>(actions: readonly T[], id: string): T | undefined {
   return findEntry(actions, id, action => action.title);
+}
+
+type RunnableRow = { title: string; onPress: () => void; children?: readonly RunnableRow[]; choices?: readonly { options: readonly { id: string; onPress: () => void }[] }[] };
+
+/** Runs the `rowMenuEntries` entry of `id`: an action, or one of an action's choices (`choiceEntryId`). */
+export function runRowEntry(actions: readonly RunnableRow[], id: string): void {
+  if (!isChoiceEntry(id)) {
+    findRowAction(actions, id)?.onPress();
+    return;
+  }
+  const at = id.indexOf(choiceSeparator);
+  const choice = id.slice(at + choiceSeparator.length);
+  findRowAction(actions, id.slice(0, at))?.choices?.flatMap(group => group.options).find(option => option.id === choice)?.onPress();
 }
 
 /**
@@ -246,7 +295,7 @@ export function findRowAction<T extends { title: string; children?: readonly T[]
  */
 const titleWords = new Set([
   'next', 'queue', 'playlist', 'library', 'wantlist', 'songs', 'song', 'artist', 'album', 'mix', 'top', 'download', 'info',
-  'here', 'runs', 'rating', 'similar', 'track', 'again', 'versions', 'stars', 'star', 'format', 'songs',
+  'here', 'runs', 'rating', 'similar', 'track', 'again', 'versions', 'stars', 'star', 'format', 'songs', 'checking', 'formats',
 ]);
 const smallWords = new Set(['to', 'from', 'by', 'of', 'in', 'on', 'for', 'a', 'an', 'the', 'and', 'or', 'at']);
 

@@ -10,7 +10,7 @@ import { radii, useColors } from './theme';
 type AppleSymbol = Extract<ComponentProps<typeof SymbolView>['name'], string>;
 
 const material: Record<string, AndroidSymbol> = {
-  'arrow.down': 'arrow_downward', 'arrow.left': 'arrow_back', 'arrow.up.arrow.down': 'swap_vert',
+  'arrow.down': 'arrow_downward', 'arrow.up': 'arrow_upward', 'arrow.left': 'arrow_back', 'arrow.up.arrow.down': 'swap_vert',
   'checkmark': 'check', 'checkmark.circle.fill': 'check_circle', 'chevron.down': 'expand_more',
   'chevron.left': 'chevron_left', 'chevron.right': 'chevron_right', 'arrowtriangle.down.fill': 'arrow_drop_down',
   'chevron.up.chevron.down': 'unfold_more', 'clock.arrow.circlepath': 'history',
