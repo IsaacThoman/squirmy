@@ -12,6 +12,14 @@ struct NowPlayingItem: Record {
   @Field var durationMs: Double = 0
 }
 
+/** Where the route picker's popover points: the button that opened it, in window coordinates. */
+struct RoutePickerAnchor: Record {
+  @Field var x: Double = 0
+  @Field var y: Double = 0
+  @Field var width: Double = 0
+  @Field var height: Double = 0
+}
+
 /** The heart on the lock screen: whether the current track can be saved, and whether it is. */
 struct Favorite {
   var available = false
@@ -106,8 +114,8 @@ public class NowPlayingModule: Module {
     // Squirmy's device list chooses which device plays; this chooses where this phone's own
     // sound goes: AirPlay, Bluetooth or the speaker. The system's picker opens from its own
     // button, so the button is pressed for it.
-    AsyncFunction("showRoutePicker") {
-      self.showRoutePicker()
+    AsyncFunction("showRoutePicker") { (anchor: RoutePickerAnchor?) in
+      self.showRoutePicker(anchor)
     }.runOnQueue(.main)
 
     AsyncFunction("setItem") { (item: NowPlayingItem) in
@@ -220,7 +228,7 @@ public class NowPlayingModule: Module {
     }
   }
 
-  private func showRoutePicker() {
+  private func showRoutePicker(_ anchor: RoutePickerAnchor?) {
     guard let window = UIApplication.shared.connectedScenes
       .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
       var top = window.rootViewController
@@ -238,8 +246,7 @@ public class NowPlayingModule: Module {
     picker.alpha = 0.01
     picker.isAccessibilityElement = false
     picker.accessibilityElementsHidden = true
-    // Low in the middle, so the picker's popover points somewhere sensible.
-    picker.frame = CGRect(x: host.bounds.midX - 22, y: host.bounds.maxY - host.safeAreaInsets.bottom - 88, width: 44, height: 44)
+    picker.frame = NowPlayingModule.routePickerFrame(anchor, in: host, window: window)
     if picker.superview !== host {
       picker.removeFromSuperview()
       host.addSubview(picker)
@@ -252,6 +259,27 @@ public class NowPlayingModule: Module {
     #else
     button?.sendActions(for: .touchUpInside)
     #endif
+  }
+
+  /**
+   * Over the button that asked, so the popover (iPad) points at it. Without one, low in the
+   * middle, so it points somewhere sensible.
+   */
+  private static func routePickerFrame(_ anchor: RoutePickerAnchor?, in host: UIView, window: UIWindow) -> CGRect {
+    let bounds = host.bounds
+    guard let anchor, anchor.width > 0, anchor.height > 0 else {
+      return CGRect(x: bounds.midX - 22, y: bounds.maxY - host.safeAreaInsets.bottom - 88, width: 44, height: 44)
+    }
+    let rect = host.convert(CGRect(x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height), from: window)
+    // Kept on screen, should the button be partly off it.
+    let width = min(rect.width, bounds.width)
+    let height = min(rect.height, bounds.height)
+    return CGRect(
+      x: min(max(rect.minX, bounds.minX), bounds.maxX - width),
+      y: min(max(rect.minY, bounds.minY), bounds.maxY - height),
+      width: width,
+      height: height
+    )
   }
 
   private static func button(in view: UIView) -> UIButton? {

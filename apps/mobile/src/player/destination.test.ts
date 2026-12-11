@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
-import { playbackDestination, playbackDestinationAccessibility, playbackRoutePicker } from './destination';
+import { playbackDestination, playbackDestinationAccessibility, playbackRoutePicker, showRoutePickerAt, showRoutePickerFrom } from './destination';
 
 const phone = { icon: 'iphone', name: 'This iPhone' };
 const airpods = { icon: 'airpods.pro', name: 'Isa’s AirPods Pro' };
@@ -21,6 +21,44 @@ describe('playbackRoutePicker', () => {
 
   it('falls back to Playback Device without the native picker', () => {
     expect(playbackRoutePicker({ remote: false }, null)).toBeNull();
+  });
+});
+
+describe('showRoutePickerAt', () => {
+  const button = { x: 120, y: 1380, width: 64, height: 56 };
+
+  it('points the picker at the button that opened it', () => {
+    const picker = { showRoutePicker: vi.fn(async () => {}) };
+    showRoutePickerAt(picker, button);
+    expect(picker.showRoutePicker).toHaveBeenCalledWith(button);
+  });
+
+  it.each([null, undefined, { ...button, width: 0 }, { ...button, height: 0 }])('opens it without an anchor when there is none to point at (%o)', anchor => {
+    const picker = { showRoutePicker: vi.fn(async () => {}) };
+    showRoutePickerAt(picker, anchor);
+    expect(picker.showRoutePicker).toHaveBeenCalledWith();
+  });
+});
+
+describe('showRoutePickerFrom', () => {
+  it('measures the view as the tap lands and points the picker at it', () => {
+    const picker = { showRoutePicker: vi.fn(async () => {}) };
+    const view = { measureInWindow: vi.fn((callback: (x: number, y: number, width: number, height: number) => void) => callback(76, 1352, 100, 56)) };
+    showRoutePickerFrom(picker, view);
+    expect(view.measureInWindow).toHaveBeenCalledOnce();
+    expect(picker.showRoutePicker).toHaveBeenCalledWith({ x: 76, y: 1352, width: 100, height: 56 });
+  });
+
+  it('opens the picker without an anchor when the view is gone', () => {
+    const picker = { showRoutePicker: vi.fn(async () => {}) };
+    showRoutePickerFrom(picker, null);
+    expect(picker.showRoutePicker).toHaveBeenCalledWith();
+  });
+
+  it('opens the picker without an anchor when the view is not laid out', () => {
+    const picker = { showRoutePicker: vi.fn(async () => {}) };
+    showRoutePickerFrom(picker, { measureInWindow: callback => callback(0, 0, 0, 0) });
+    expect(picker.showRoutePicker).toHaveBeenCalledWith();
   });
 });
 

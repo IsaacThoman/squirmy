@@ -8,7 +8,8 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   StyleSheet: { create: <T,>(styles: T) => styles },
   useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1, scale: 3 }),
-  View: ({ children, accessibilityLabel }: import('react-native').ViewProps) => <div aria-label={accessibilityLabel}>{children}</div>,
+  View: ({ children, accessibilityLabel, ref }: import('react-native').ViewProps & { ref?: import('react').Ref<HTMLDivElement> }) =>
+    <div ref={ref} aria-label={accessibilityLabel}>{children}</div>,
   Text: ({ children }: import('react-native').TextProps) => <span>{children}</span>,
 }));
 
