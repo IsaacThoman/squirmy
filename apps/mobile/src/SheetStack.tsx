@@ -3,7 +3,7 @@ import {
 } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, lineLimit, listRowBackground, listSectionSpacing, navigationTitle,
-  scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
+  onGeometryChange, scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { KeyboardAvoidingView, StyleSheet, useWindowDimensions } from 'react-native';
@@ -116,17 +116,19 @@ export function SheetPage({ title, onClose, reorders = false, children }: { titl
  * A row's icon, title and what it holds: the leading symbol in the secondary colour (chrome is
  * monochrome), then the title, an optional second line, and `value` or `trailing` at the end.
  */
-export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value, trailing }: {
+export function SheetRowLabel({ title, subtitle, icon, cover, destructive, value, trailing, onFrame }: {
   title: string; subtitle?: string; icon?: string; destructive?: boolean; value?: string; trailing?: ReactNode;
   /** A picture (hosted React Native view) in the symbol's place, such as a playlist's cover. */
   cover?: ReactNode;
+  /** Told the label's frame in the window whenever it moves. On the label, not the row: on the row it hides the row's traits from the list. */
+  onFrame?: (frame: { x: number; y: number; width: number; height: number }) => void;
 }) {
   const colors = useColors();
   // At accessibility sizes a title and its value side by side squeeze the title until it breaks
   // mid-word ("Normaliza-tion"), so the value goes under the title, as Apple's Settings do.
   const stacked = isAccessibilitySize(useWindowDimensions().fontScale);
   const valueText = value && <Text modifiers={[foregroundStyle(colors.muted), ...(stacked ? [] : [lineLimit(1)])]}>{value}</Text>;
-  return <HStack spacing={cover ? 12 : 14} modifiers={[frame({ minHeight: 30 }), hitShape]}>
+  return <HStack spacing={cover ? 12 : 14} modifiers={[frame({ minHeight: 30 }), hitShape, ...(onFrame ? [onGeometryChange(onFrame)] : [])]}>
     {cover}
     {icon && <HStack modifiers={[frame({ width: 26 })]}>
       <Symbol name={icon} size={19} color={destructive ? colors.danger : colors.muted} />

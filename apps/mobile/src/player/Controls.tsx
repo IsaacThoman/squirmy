@@ -1,6 +1,7 @@
 import type { LyricAlternate } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import type { Ref } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type HostInstance, type StyleProp, type ViewStyle } from 'react-native';
 import { Icon } from '../ui';
 import { createThemedStyles, useColors } from '../theme';
 import { displayFontScale } from '../fontScale';
@@ -29,6 +30,8 @@ export type DeviceButtonProps = {
   opensRoutePicker?: boolean;
   /** iOS: opens Playback Device on a long press. */
   onLongPress?: () => void;
+  /** iOS: the button's view, which the route picker's popover points at. */
+  anchorRef?: Ref<HostInstance>;
 };
 export type TrackMenuButtonProps = { track: TrackSummary; onPress: () => void };
 /** The translate button of the lyrics: each of `available` on or off, as `shown` has it. */
