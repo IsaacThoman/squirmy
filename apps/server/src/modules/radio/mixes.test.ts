@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, mixes, sonicAnalyses } from '../../database/schema.js'
+import { albums, blockedTracks, mixes, sonicAnalyses } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
@@ -238,5 +238,28 @@ describe('mixes', () => {
     // An early skip or an unfinished play is not listening.
     await createPlay({ userId: user.id, ...one.tracks[1]!, minutesAgo: 5, completed: false })
     expect(await makeMixes(user.id, '2026-11-28')).toEqual([])
+  })
+
+  it('excludes blocked tracks from Daily Mixes favourites and suggestions', async () => {
+    const user = await signIn()
+    const bandA = await shelf('Mix Band A', 'indie rock')
+    const bandB = await shelf('Mix Band B', 'indie rock')
+    const blockedFav = bandA.tracks[0]!
+    const blockedSuggested = bandB.tracks[5]!
+    for (const one of [bandA, bandB]) {
+      for (const [n, track] of one.tracks.slice(0, 4).entries()) {
+        for (let play = 0; play < 3; play++) await createPlay({ userId: user.id, ...track, minutesAgo: 60 * (n + play * 12) })
+      }
+    }
+    await db.insert(blockedTracks).values([
+      { userId: user.id, recordingId: blockedFav.recordingId },
+      { userId: user.id, recordingId: blockedSuggested.recordingId },
+    ])
+
+    const made = await makeMixes(user.id, '2026-11-28')
+    expect(made.length).toBeGreaterThan(0)
+    const ids = made.flatMap((mix) => mix.tracks.map((track) => track.id))
+    expect(ids).not.toContain(blockedFav.recordingId)
+    expect(ids).not.toContain(blockedSuggested.recordingId)
   })
 })

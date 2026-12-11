@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { homePicks } from '../../database/schema.js'
-import { blockedArtistIds } from '../catalog/blocked.js'
+import { blockedArtistIds, blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
@@ -76,11 +76,13 @@ export function mixOwnedByUser(idExpr: SQL, userId: string): SQL {
 /** The user's most played tracks over the last 90 days, with when the most recent play occurred. */
 export const homeMostPlayedQuery = (userId: string) => sql`
   with top as (
-    select recording_id as id, count(*) as plays, max(started_at) as "lastPlayed"
+    select p.recording_id as id, count(*) as plays, max(p.started_at) as "lastPlayed"
     from plays p
-    where user_id = ${userId} and ${tastePlay('p')} and started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
-    group by recording_id
-    order by count(*) desc, max(started_at) desc
+    join recordings r on r.id = p.recording_id
+    where p.user_id = ${userId} and ${tastePlay('p')} and p.started_at > now() - make_interval(days => ${MOST_PLAYED_DAYS})
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+    group by p.recording_id
+    order by count(*) desc, max(p.started_at) desc
     limit ${HOME_MIX_LIMIT}
   )
   select top.id, latest.album_id as "albumId", top."lastPlayed"
@@ -145,24 +147,26 @@ export function homeMixSummaryOf({ userId, slug, tracks, generatedAt, liked, blo
   }
 }
 
-async function resolveTracks(userId: string, slug: HomeMixSlug, requester: boolean, allowsExplicit: boolean): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
+async function resolveTracks(userId: string, slug: HomeMixSlug, requester: boolean, allowsExplicit: boolean, blockedArtists: ReadonlySet<string>): Promise<{ tracks: TrackSummary[]; generatedAt: Date }> {
   if (slug === 'most-played') {
     const rows = await db.execute<{ id: string; albumId: string | null; lastPlayed: Date | string }>(homeMostPlayedQuery(userId))
     const tracks = rows.length ? await trackSummaries(userId, rows) : []
+    const blocked = await blockedRecordingsFor(userId, tracks.map((track) => track.id))
     const latest = rows.reduce((max, row) => {
       const time = new Date(row.lastPlayed).getTime()
       return time > max ? time : max
     }, 0)
     return {
-      tracks: tracks.filter((track) => playable(track, requester, allowsExplicit)),
+      tracks: tracks.filter((track) => !track.blocked && !blocked.has(track.id) && !track.artists.some((artist) => blockedArtists.has(artist.id)) && playable(track, requester, allowsExplicit)),
       generatedAt: latest > 0 ? new Date(latest) : EPOCH,
     }
   }
   const [picks] = await db.select().from(homePicks).where(eq(homePicks.userId, userId))
   const refs = picks?.rediscover ?? []
   const tracks = refs.length ? await trackSummaries(userId, refs) : []
+  const blocked = await blockedRecordingsFor(userId, tracks.map((track) => track.id))
   return {
-    tracks: tracks.filter((track) => playable(track, requester, allowsExplicit)).slice(0, HOME_MIX_LIMIT),
+    tracks: tracks.filter((track) => !track.blocked && !blocked.has(track.id) && !track.artists.some((artist) => blockedArtists.has(artist.id)) && playable(track, requester, allowsExplicit)).slice(0, HOME_MIX_LIMIT),
     generatedAt: picks?.generatedAt ?? EPOCH,
   }
 }
@@ -180,7 +184,7 @@ export async function homeMixDetails(userId: string, slugs: readonly HomeMixSlug
       where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(ids)})`),
   ])
   const likedIds = new Set(saved.map((row) => row.id))
-  const resolved = await Promise.all(slugs.map((slug) => resolveTracks(userId, slug, requester, allowsExplicit)))
+  const resolved = await Promise.all(slugs.map((slug) => resolveTracks(userId, slug, requester, allowsExplicit, blockedArtists)))
   return slugs.map((slug, index) => {
     const { tracks, generatedAt } = resolved[index]!
     const id = homeMixId(userId, slug)

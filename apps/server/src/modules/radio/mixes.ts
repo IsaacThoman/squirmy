@@ -32,6 +32,7 @@ import { db } from '../../database/client.js'
 import { customMixes, mixes, similarMixes } from '../../database/schema.js'
 import { notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
+import { blockedRecordingsFor, recordingNotBlocked } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { isoTime, placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
@@ -254,6 +255,7 @@ async function favourites(userId: string, artistIds: string[]): Promise<{ id: st
     from plays p join recordings r on r.id = p.recording_id
     where p.user_id = ${userId} and ${tastePlay('p')}
       and p.started_at > now() - make_interval(days => ${FAVOURITE_DAYS})
+      and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
       and (r.primary_artist_id = any(${uuidArray(artistIds)}) or exists (
         select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = any(${uuidArray(artistIds)})))
     group by p.recording_id order by count(*) desc, max(p.started_at) desc limit ${FAVOURITES * 3}`)
@@ -297,16 +299,20 @@ export async function makeMixes(userId: string, day: string): Promise<MadeMix[]>
   const made: MadeMix[] = []
   for (const [index, members] of clusters.entries()) {
     const artistIds = members.map((member) => member.id)
-    const loved = (await trackSummaries(userId, await favourites(userId, artistIds)))
-      .filter((track) => playable(track, requester, allowsExplicit) && !used.has(track.id)).slice(0, FAVOURITES)
+    const favSummaries = await trackSummaries(userId, await favourites(userId, artistIds))
+    const blockedFavs = await blockedRecordingsFor(userId, favSummaries.map((track) => track.id))
+    const loved = favSummaries
+      .filter((track) => !track.blocked && !blockedFavs.has(track.id) && playable(track, requester, allowsExplicit) && !used.has(track.id)).slice(0, FAVOURITES)
     if (loved.length === 0) continue
     const seeds = loved.slice(0, SEEDS).map((track) => track.id).toReversed()
     const suggested = await suggest(
       { userId, seeds, exclude: [...used, ...loved.map((track) => track.id)], limit: MIX_LENGTH - loved.length },
       { random: seededRandom(`${userId}:${day}:${index}`) },
     )
-    const suggestions = (await trackSummaries(userId, suggested.map((seed) => ({ id: seed.trackId, albumId: seed.albumId }))))
-      .filter((track) => playable(track, requester, allowsExplicit) && !used.has(track.id))
+    const suggestedSummaries = await trackSummaries(userId, suggested.filter((one) => !one.blocked).map((seed) => ({ id: seed.trackId, albumId: seed.albumId })))
+    const blockedSuggested = await blockedRecordingsFor(userId, suggestedSummaries.map((track) => track.id))
+    const suggestions = suggestedSummaries
+      .filter((track) => !track.blocked && !blockedSuggested.has(track.id) && playable(track, requester, allowsExplicit) && !used.has(track.id))
     const fresh = await onTopic(suggestions, topicOf(members), await seedSound(loved.map((track) => track.id), new Set(), false))
     const mixed = interleave(loved, fresh, MIX_LENGTH)
     if (mixed.length < MIN_MIX_TRACKS) continue
