@@ -19,7 +19,7 @@ import type { MiniPlayerContentProps } from './MiniPlayerContent';
 import { useStatusLines } from './usePlaybackStatus';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 
-import { radii, useColors } from '../theme';
+import { radii, useArtworkColors, useColors } from '../theme';
 
 /**
  * The mini-player: the cover, the title over the artist, then where the music plays, the heart
@@ -135,13 +135,14 @@ function Destination({ onDevices, preview }: { onDevices?: () => void; preview: 
   </RNHostView>;
 }
 
-/** The playing song's heart: filled in the liked purple once saved, as on every song row and Now Playing. */
+/** The playing song's heart: filled in the cover/glass liked purple once saved, matching Now Playing, the queue and collection pages over the translucent glass pill. */
 function Heart({ preview }: { preview: boolean }) {
   const colors = useColors();
+  const artworkColors = useArtworkColors();
   const track = useCurrentTrack();
   const { heart, toggle } = useCurrentTrackHeart();
   return <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected} size={sideSymbol} width={sideWidth}
-    color={heart.selected && !heart.failed ? colors.liked : heartColor(heart, colors, colors.text)}
+    color={heart.selected && !heart.failed ? artworkColors.liked : heartColor(heart, colors, colors.text)}
     onPress={preview || !track ? undefined : toggle} />;
 }
 

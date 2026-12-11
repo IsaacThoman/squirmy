@@ -1,6 +1,6 @@
 import { RealtimeBatch, type ChangePlan } from '@squirmy/client-core';
 import type { SquirmySocket } from '@squirmy/client-core/socket';
-import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts';
+import { changedEntityKey, HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChange, type ServerEvent } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Network from 'expo-network';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
@@ -135,7 +135,7 @@ export function RealtimeProvider({ children }: PropsWithChildren) {
     // `batchMs` so each burst does one cache pass and one library-store catch-up check.
     const entities = new EntityChangeBatch(queryClient, keys => changes.changed(keys), (plan, info) => {
       for (const listener of [...changeListeners]) listener(plan, info);
-    }, batchMs);
+    }, batchMs, (entity, id) => echoes.hasPending(changedEntityKey(entity, id)));
     let link: SocketLink = { connected: false, downSince: Date.now(), everConnected: false };
     let lastHeard = Date.now();
     let retry: ReturnType<typeof setTimeout> | undefined;
