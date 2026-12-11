@@ -179,10 +179,15 @@ struct NowPlayingView: View {
   }
 
   private func playButton(size: CGFloat) -> some View {
-    Button(intent: TogglePlaybackIntent()) {
-      control(entry.live ? "pause.fill" : "play.fill", size: size * 0.5)
-        .frame(width: size, height: size)
-        .background(Circle().fill(text.opacity(0.16)))
+    let icon = control(entry.live ? "pause.fill" : "play.fill", size: size * 0.5)
+      .frame(width: size, height: size)
+      .background(Circle().fill(text.opacity(0.16)))
+    return Group {
+      if entry.live {
+        Button(intent: PauseIntent()) { icon }
+      } else {
+        Button(intent: ResumeIntent()) { icon }
+      }
     }
     .buttonStyle(.plain)
     .accessibilityLabel(entry.live ? "Pause" : "Play")
@@ -229,8 +234,16 @@ struct NowPlayingView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if entry.item != nil {
-        Button(intent: TogglePlaybackIntent()) {
-          Image(systemName: entry.live ? "pause.fill" : "play.fill").font(.title3)
+        Group {
+          if entry.live {
+            Button(intent: PauseIntent()) {
+              Image(systemName: "pause.fill").font(.title3)
+            }
+          } else {
+            Button(intent: ResumeIntent()) {
+              Image(systemName: "play.fill").font(.title3)
+            }
+          }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(entry.live ? "Pause" : "Play")
@@ -240,17 +253,22 @@ struct NowPlayingView: View {
   }
 
   private var circular: some View {
-    Button(intent: TogglePlaybackIntent()) {
-      ZStack {
-        if entry.live, let span = entry.span {
-          ProgressView(timerInterval: span, countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() })
-            .progressViewStyle(.circular)
-        } else {
-          ProgressView(value: entry.progress).progressViewStyle(.circular)
-        }
-        Image(systemName: entry.item == nil ? "music.note" : entry.live ? "pause.fill" : "play.fill")
-          .font(.title3.weight(.semibold))
-          .widgetAccentable()
+    let gauge = ZStack {
+      if entry.live, let span = entry.span {
+        ProgressView(timerInterval: span, countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() })
+          .progressViewStyle(.circular)
+      } else {
+        ProgressView(value: entry.progress).progressViewStyle(.circular)
+      }
+      Image(systemName: entry.item == nil ? "music.note" : entry.live ? "pause.fill" : "play.fill")
+        .font(.title3.weight(.semibold))
+        .widgetAccentable()
+    }
+    return Group {
+      if entry.live {
+        Button(intent: PauseIntent()) { gauge }
+      } else {
+        Button(intent: ResumeIntent()) { gauge }
       }
     }
     .buttonStyle(.plain)

@@ -7,6 +7,8 @@ const { login, dismiss } = vi.hoisted(() => ({ login: vi.fn(), dismiss: vi.fn() 
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) }, Keyboard: { dismiss }, Platform: { OS: 'android' } }));
 vi.mock('expo-constants', () => ({ default: {} }));
 vi.mock('../../modules/passkeys', () => ({}));
+vi.mock('../../modules/app-intents', () => ({ default: null }));
+vi.mock('../../modules/audio-engine', () => ({ default: null }));
 vi.mock('../inlineFeedback', () => ({}));
 vi.mock('../data/handoff', () => ({ clearHandoffs() {} }));
 vi.mock('../data/accountStorage', () => ({}));

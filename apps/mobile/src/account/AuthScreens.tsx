@@ -16,6 +16,7 @@ import { lastUsername, rememberUsername } from './storage';
 import { accountTitle } from './storageUsage';
 import { deviceNoun } from '../thisDevice';
 import { showAlert } from '../dialog';
+import { SystemBack } from '../systemBack';
 
 /**
  * iOS puts the cursor in the first field to fill. Android leaves the keyboard down until a field
@@ -113,9 +114,14 @@ export function SignInScreen() {
   const [wrongPassword, setWrongPassword] = useState(0);
   const usernameField = useRef<FieldHandle>(null);
   const passwordField = useRef<FieldHandle>(null);
+  const codeField = useRef<FieldHandle>(null);
   const clearPassword = () => {
     setPassword('');
     passwordField.current?.clear();
+  };
+  const clearCode = () => {
+    setCode('');
+    codeField.current?.clear();
   };
   // The error's footer rebuilds the fields on iOS, which takes their focus; it goes back
   // to the password field once that has happened.
@@ -139,11 +145,11 @@ export function SignInScreen() {
     },
     onError: error => {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      if (error instanceof ApiError && error.code === 'invalid_code') setCode('');
+      if (error instanceof ApiError && error.code === 'invalid_code') clearCode();
       // The step is gone (too slow, or too many wrong codes): back to the password.
       if (error instanceof ApiError && error.code === 'invalid_challenge') {
         setChallenge(null);
-        setCode('');
+        clearCode();
         clearPassword();
       }
       // Like any iOS sign-in: the wrong password goes, and the keyboard stays up to retype it.
@@ -187,14 +193,14 @@ export function SignInScreen() {
     return <AuthPage onCancel={onCancel} title={titles.code} message={`Open your authenticator app and enter the code it shows for ${server.name}.`}>
       <AuthServer server={server} onChange={changeServer} />
       <AuthSection footer={error ?? 'Lost your phone? Enter one of your recovery codes instead.'} tone={error ? 'error' : 'note'}>
-        <AuthField kind="code" placeholder="Authentication code" value={code} onChange={setCode} onSubmit={submitCode} autoFocus />
+        <AuthField ref={codeField} kind="code" placeholder="Authentication code" value={code} onChange={setCode} onSubmit={submitCode} autoFocus />
       </AuthSection>
       <AuthSubmit title="Verify" busyTitle="Verifying…" busy={attempt.isPending} disabled={!code.trim()} onPress={submitCode} />
       <AuthSection>
         <AuthLink title={titles.backToSignIn} icon="chevron.backward" onPress={() => {
           attempt.reset();
           setChallenge(null);
-          setCode('');
+          clearCode();
           clearPassword();
         }} />
       </AuthSection>
@@ -263,7 +269,13 @@ export function PendingScreen() {
   const [deleting, setDeleting] = useState(false);
   useApprovalSocket();
   if (state.status !== 'pending') return null;
-  if (deleting) return <DeleteAccountScreen onClose={() => setDeleting(false)} />;
+  if (deleting) {
+    const closeDelete = () => setDeleting(false);
+    return <>
+      <SystemBack enabled onBack={closeDelete} />
+      <DeleteAccountScreen onClose={closeDelete} />
+    </>;
+  }
   const { server, user } = state;
   const confirmSignOut = () => {
     void Haptics.selectionAsync();

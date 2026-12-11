@@ -59,6 +59,16 @@ describe('the playback controls', () => {
     expect(actions.resumeHere).toHaveBeenCalledOnce();
   });
 
+  it('waits for playback when togglePlayback resumes from paused, and command when pausing', async () => {
+    const paused = setup({}, { playing: false });
+    await expect(runIntent('togglePlayback', {}, paused.deps)).resolves.toEqual({ wait: 'playback', result: {} });
+    expect(paused.actions.playPause).toHaveBeenCalledOnce();
+
+    const playing = setup({}, { playing: true });
+    await expect(runIntent('togglePlayback', {}, playing.deps)).resolves.toEqual({ wait: 'command', result: {} });
+    expect(playing.actions.playPause).toHaveBeenCalledOnce();
+  });
+
   it('turns down what it does not know', async () => {
     await expect(runIntent('rewind', {}, setup().deps)).rejects.toThrow(intentText.unknown);
   });

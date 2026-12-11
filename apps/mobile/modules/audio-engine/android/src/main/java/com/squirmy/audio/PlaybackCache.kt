@@ -93,7 +93,10 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
       }
       val error = runCatching { writer.cache() }.exceptionOrNull()
       main.post {
-        if (requests[key] !== request) return@post
+        if (requests[key] !== request) {
+          if (key !in requests) exportQueue.execute { runCatching { cache.removeResource(key) } }
+          return@post
+        }
         request.job = null
         request.prefetch = false
         if (error != null) request.lastError = "Prefetch stopped before the cache was complete"
@@ -106,6 +109,24 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
     val request = requests[key] ?: return
     request.prefetch = false
     if (!request.active) settle(request)
+  }
+
+  /** Removes cached streams (matching `prefix`, or all when null) not currently active in playback. */
+  fun clear(prefix: String? = null) {
+    val matches: (String) -> Boolean = { key -> prefix == null || key.startsWith(prefix) }
+    for (request in requests.values.toList()) {
+      if (!matches(request.key)) continue
+      request.prefetch = false
+      request.job?.cancel()
+      if (!request.active) remove(request)
+    }
+    val activeKeys = requests.values.filter { it.active }.map { it.key }.toSet()
+    exportQueue.execute {
+      for (key in cache.keys.toList()) {
+        if (matches(key) && key !in activeKeys) runCatching { cache.removeResource(key) }
+      }
+      if (prefix == null) directory.listFiles()?.forEach { it.delete() }
+    }
   }
 
   private fun request(key: String, url: String): Request {
@@ -137,7 +158,10 @@ internal class PlaybackCache(private val context: Context, private val emit: Aud
 
   private fun remove(request: Request) {
     requests.remove(request.key)
-    exportQueue.execute { cache.removeListener(request.key, request.listener) }
+    exportQueue.execute {
+      cache.removeListener(request.key, request.listener)
+      runCatching { cache.removeResource(request.key) }
+    }
   }
 
   private fun export(request: Request) {

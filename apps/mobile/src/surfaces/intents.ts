@@ -16,6 +16,8 @@ export type IntentDeps = {
   serverUrl: string;
   viewer: Viewer | null;
   offline: boolean;
+  /** Whether playback is currently active, so `togglePlayback` waits for audio when resuming. */
+  playing?: boolean;
   canPlay: (track: TrackSummary) => boolean;
   prime: (tracks: readonly TrackSummary[]) => void;
   actions: {
@@ -67,7 +69,11 @@ export async function runIntent(action: string, payload: Record<string, unknown>
     return { wait: 'command', result: {} };
   };
   switch (action) {
-    case 'togglePlayback': return command(deps.actions.playPause);
+    case 'togglePlayback': {
+      const resuming = deps.playing === false;
+      deps.actions.playPause();
+      return { wait: resuming ? 'playback' : 'command', result: {} };
+    }
     case 'pause': return command(deps.actions.pause);
     case 'resume': return { ...command(deps.actions.play), wait: 'playback' };
     case 'resumeHere': return { ...command(deps.actions.resumeHere ?? deps.actions.play), wait: 'playback' };

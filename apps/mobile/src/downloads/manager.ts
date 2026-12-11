@@ -859,6 +859,7 @@ export class DownloadManager {
     if (written === null) {
       job.paused = true;
       this.setState(trackId, 'queued');
+      this.pump();
       return;
     }
     const descriptor = job.descriptor!;

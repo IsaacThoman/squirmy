@@ -121,7 +121,7 @@ export function TabTitle({ title, inline = false, endRoom = 0 }: { title: string
 function AccountButton({ onPress }: { onPress: () => void }) {
   const colors = useM3Colors();
   const { state: account } = useAccount();
-  const name = account.status === 'signedIn' ? account.user.username : '';
+  const name = account.status === 'signedIn' ? (account.user.displayName?.trim() || account.user.username.trim()) : '';
   return <Pressable accessibilityRole="button" accessibilityLabel="Account" onPress={onPress} hitSlop={4}
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), borderless: true, radius: 24 }}
     style={styles.account}>

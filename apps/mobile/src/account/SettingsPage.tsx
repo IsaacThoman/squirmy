@@ -39,6 +39,8 @@ import { useColors } from '../theme';
 import { deviceNoun } from '../thisDevice';
 import { WatchSection } from '../watch/WatchSection';
 import { useWatchSnapshot } from '../watch/store';
+import { supportsPasskeys } from '../../modules/passkeys';
+import { useAccount } from './AccountProvider';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import {
@@ -64,8 +66,10 @@ function Footer({ children }: { children: string }) {
 
 export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
+  const { state } = useAccount();
   const screen = useSettingsScreen();
   const { settings, update } = screen;
+  const passkeysAvailable = state.status === 'signedIn' && Boolean(state.server.passkeysAvailable && supportsPasskeys());
   const lastFm = screen.lastFm;
   const equalizerAvailable = useEqualizerAvailable();
   const [equalizer] = useEqualizerSetting();
@@ -168,7 +172,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
       </Toggle>
     </Section>}
     <Section>
-      <SheetLink page="settings/passkeys" title="Passkeys" />
+      {passkeysAvailable && <SheetLink page="settings/passkeys" title="Passkeys" />}
       <SheetLink page="settings/storage" title="Storage" />
       {watch?.paired && <SheetLink page="settings/watch" title="Apple Watch" />}
     </Section>
@@ -199,7 +203,7 @@ function Choices<T extends string | number>({ title, options, value, footer, onC
 
 /** Volume Normalization, pushed from Settings: how it works and the loudness it aims for, with the detail said here. */
 export function NormalizationPage() {
-  const { settings, update } = useSettingsScreen();
+  const { settings, settingsFailure, update, errors } = useSettingsScreen();
   const boosts = useNormalizationBoosts();
   return <SheetPage title="Volume Normalization">
     {settings ? <>
@@ -208,7 +212,10 @@ export function NormalizationPage() {
       {/* Only normalization has a target: with it off, songs play as they are. */}
       {settings.normalization !== 'off' && <Choices title="Target Loudness" options={targetOptions} value={normalizationTarget(settings)}
         footer={targetNote(boosts)} onChange={target => update({ normalizationTarget: target })} />}
-    </> : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+      {errors.playback && <Section><ServiceError message={errors.playback} /></Section>}
+    </> : settingsFailure
+      ? <LoadFailure title="Couldn’t load your settings" failure={settingsFailure} />
+      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
   </SheetPage>;
 }
 
@@ -244,7 +251,7 @@ export function EqualizerPage() {
  */
 export function AudioFormatPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
-  const { settings, update, errors } = useSettingsScreen();
+  const { settings, settingsFailure, update, errors } = useSettingsScreen();
   const viewer = useViewer();
   const rules = audioFormatRules(settings);
   const capable = atmosCapable(supportedCodecs());
@@ -271,7 +278,9 @@ export function AudioFormatPage({ onClose }: { onClose?: () => void }) {
         </Toggle>)}
       </Section>}
       {errors.playback && <Section><ServiceError message={errors.playback} /></Section>}
-    </> : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
+    </> : settingsFailure
+      ? <LoadFailure title="Couldn’t load your settings" failure={settingsFailure} />
+      : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
   </SheetPage>;
 }
 

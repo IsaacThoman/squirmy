@@ -54,9 +54,11 @@ export function PasskeysSection() {
   const failure = change.error instanceof ApiError || change.error instanceof PasskeyError
     ? change.error.message : 'Couldn’t save the passkey change. Try again.';
 
+  const failed = security.isError || (security.isPending && security.fetchStatus === 'paused');
+
   return <Section title="Passkeys">
-    {security.isError && <Button label="Couldn’t load passkeys. Try again" onPress={() => void security.refetch()} />}
-    {security.isLoading && <ProgressView />}
+    {failed && <Button label="Couldn’t load passkeys. Try again" onPress={() => void security.refetch()} />}
+    {!failed && security.isPending && <ProgressView />}
     {security.data?.passkeys.map(passkey => <VStack key={passkey.id} alignment="leading" spacing={6}>
       <Text modifiers={[font({ textStyle: 'body', weight: 'medium' })]}>{passkey.name}</Text>
       <HStack spacing={16}>

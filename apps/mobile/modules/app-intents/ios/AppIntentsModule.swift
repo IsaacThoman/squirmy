@@ -65,6 +65,10 @@ public class AppIntentsModule: Module {
       MediaSuggestionsController.shared.clear { promise.resolve() }
     }
 
+    AsyncFunction("clearMusicMemory") {
+      DispatchQueue.main.async { SquirmyIntentsHost.clearMusicMemory() }
+    }
+
     /// The downloads' progress, or null when none are running.
     AsyncFunction("setDownloadActivity") { (state: [String: Any]?) async throws in
       #if canImport(ActivityKit)

@@ -66,6 +66,7 @@ type AppIntentsModule = {
   setMediaSuggestions?(items: MediaSuggestionItem[]): Promise<void>;
   donateMediaSuggestion?(item: MediaSuggestionItem): Promise<void>;
   clearMediaSuggestions?(): Promise<void>;
+  clearMusicMemory?(): Promise<void>;
   setDownloadActivity(state: DownloadActivityState | null): Promise<void>;
   addListener(event: 'onRequest', listener: (request: IntentRequest) => void): EventSubscription;
 };
