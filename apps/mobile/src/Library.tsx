@@ -4,6 +4,7 @@ import { useNavigation, useRouter, type Href } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useAccount, useWantlistEnabled } from './account/AccountProvider';
+import { dismissKeyboard } from './keyboard';
 import { shade } from './data/color';
 import {
   libraryMatchLimit, libraryMatchMinLength, useAllLikedMixes, useAllPlaylists, useGenreCovers, useGenres, useHome, useLibraryAlbumIds, usePlaylistFolders,
@@ -401,8 +402,11 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   }, [category, filtering, matched, query, searching, showSongs, songs.items]);
   const songList = useMemo((): SongListProps => ({
     tracks, onTrackMenu: track => onTrackMenu(track), context: songsContext,
-    onPlay: start => actions.playTracks(tracks, { start, context: songsContext }),
-  }), [actions, onTrackMenu, tracks]);
+    onPlay: start => {
+      if (showSearch) dismissKeyboard();
+      actions.playTracks(tracks, { start, context: songsContext });
+    },
+  }), [actions, onTrackMenu, showSearch, tracks]);
   // iOS's Mixes: the person's own over the day's. Everywhere else the pins lead the one run of
   // collections, each with its pin, as on Android and the web.
   const groups = useMemo((): LibraryGroup[] | undefined => {
@@ -724,15 +728,17 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
 
   const tracks = useMemo(() => listItems.flatMap(item => (item.type === 'track' ? [item.track] : [])), [listItems]);
   const songs = useMemo((): SongListProps => ({
-    tracks, kind: 'Song', onTrackMenu: track => onTrackMenu(track),
+    tracks, kind: 'Song', onTrackMenu: track => { dismissKeyboard(); onTrackMenu(track); },
     // As on the web, a song that can't play opens its album, where there may be more to say or want.
     onUnavailable: index => {
+      dismissKeyboard();
       const track = tracks[index]!;
       if (!track.album) return;
       recents.add({ type: 'track', track });
       onOpen(link('album', track.album.id));
     },
     onPlay: index => {
+      dismissKeyboard();
       const track = tracks[index]!;
       recents.add({ type: 'track', track });
       // The song on its own: when it ends, autoplay goes on with music like it, not the rest of what was found.
@@ -747,7 +753,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   const menuFor = useCallback((item: Exclude<SearchItem, { type: 'track' }>): RowAction[] => {
     const run = () => runners.current;
     // Offline, as on the tiles (`collectionActions`), only what opens a page is offered.
-    const open = (href: Href): RowAction[] => [{ title: 'Open', icon: 'music.note.list', onPress: () => run().onOpen(href) }];
+    const open = (href: Href): RowAction[] => [{ title: 'Open', icon: 'music.note.list', onPress: () => { dismissKeyboard(); run().onOpen(href); } }];
     /** The heart's entry (`libraryEntry`); nothing when the answer does not say, or offline. */
     const saveAction = (type: 'album' | 'artist', id: string, name: string, liked: boolean | undefined): RowAction[] => {
       if (liked === undefined || offline) return [];
@@ -760,12 +766,12 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
         plays: !offline && albumPresentation(album, viewer) === 'normal', offline, artists: album.artists,
         saved: album.liked === undefined || offline ? undefined : { liked: album.liked, failed: likeFailures.has(`album:${album.id}`) },
       }, {
-        play: shuffle => { tapFeedback(); run().albumPlayer.play(album.id, shuffle); },
+        play: shuffle => { dismissKeyboard(); tapFeedback(); run().albumPlayer.play(album.id, shuffle); },
         enqueue: placement => run().albumPlayer.enqueue(album.id, album.title, placement),
-        openSimilar: () => run().onOpen(run().link('songs', similarSongsId('album', album.id))),
-        addToPlaylist: () => run().onOpen(albumPlaylistSheet(album.id)),
+        openSimilar: () => { dismissKeyboard(); run().onOpen(run().link('songs', similarSongsId('album', album.id))); },
+        addToPlaylist: () => { dismissKeyboard(); run().onOpen(albumPlaylistSheet(album.id)); },
         setSaved: saved => { tapFeedback(); run().setLiked('album', album.id, saved, album.title); },
-        goToArtist: index => run().onOpen(run().link('artist', album.artists[index]!.id)),
+        goToArtist: index => { dismissKeyboard(); run().onOpen(run().link('artist', album.artists[index]!.id)); },
       });
       return entries.length ? entries : open(run().link('album', album.id));
     }
@@ -774,7 +780,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
     }
     return open(run().link('playlist', item.playlist.id));
   }, [likeFailures, offline, viewer]);
-  const onSelect = useCallback((item: Exclude<SearchItem, { type: 'track' }>) => { tapFeedback(); runners.current.add(item); }, []);
+  const onSelect = useCallback((item: Exclude<SearchItem, { type: 'track' }>) => { dismissKeyboard(); tapFeedback(); runners.current.add(item); }, []);
 
   const collectionDim = useCollectionDim();
 
@@ -822,7 +828,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
           const artwork = genreCovers[index]?.artwork;
           return {
             id: name, title: name, width: genreWidth, color: shade(artwork?.color), artwork, dim: offline,
-            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => onOpen(link('genre', name)), href: link('genre', name),
+            cover: <Cover artwork={artwork} size={85} radius={radii.tile} />, onPress: () => { dismissKeyboard(); onOpen(link('genre', name)); }, href: link('genre', name),
           };
         })} />
       </View>

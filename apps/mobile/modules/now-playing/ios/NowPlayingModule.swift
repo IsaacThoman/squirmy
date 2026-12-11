@@ -203,6 +203,22 @@ public class NowPlayingModule: Module {
       UIImage(systemName: name) != nil
     }
 
+    #if os(iOS)
+    // Resigns first responder across every window so native SwiftUI and UIKit fields (such as
+    // Search's field, including iPad's floating keyboard) put the keyboard away when Now Playing opens.
+    Function("dismissKeyboard") {
+      DispatchQueue.main.async {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        for scene in UIApplication.shared.connectedScenes {
+          guard let scene = scene as? UIWindowScene else { continue }
+          for window in scene.windows {
+            window.endEditing(true)
+          }
+        }
+      }
+    }
+    #endif
+
     AsyncFunction("clear") {
       self.clear()
     }.runOnQueue(.main)

@@ -43,6 +43,8 @@ type NowPlayingModule = {
   currentOutputs(): AudioOutput[];
   /** Whether this system has the SF Symbol. */
   hasSymbol(name: string): boolean;
+  /** Resigns first responder across every window so native iOS fields (including iPad's floating keyboard) dismiss. */
+  dismissKeyboard?(): void;
   addListener(event: 'onRemoteCommand', listener: (command: RemoteCommand) => void): EventSubscription;
   addListener(event: 'onInterruption', listener: (interruption: AudioInterruption) => void): EventSubscription;
   addListener(event: 'onRouteChange', listener: (change: AudioRouteChange) => void): EventSubscription;

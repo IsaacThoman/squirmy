@@ -51,6 +51,7 @@ vi.mock('./library/libraryView', async () => {
 });
 vi.mock('./library/useLocalSearch', () => ({ useLocalSearch: () => null }));
 vi.mock('./playback', () => ({ usePlaybackActions: () => ({}) }));
+vi.mock('./keyboard', () => ({ dismissKeyboard: vi.fn() }));
 // The other tabs exported from Library.tsx have their own native screens and data providers.
 vi.mock('./account/AccountProvider', () => ({}));
 vi.mock('./downloads/DownloadsProvider', () => ({}));

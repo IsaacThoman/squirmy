@@ -1,4 +1,4 @@
-import { memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Divider, Host, HStack, Image, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
@@ -20,6 +20,7 @@ import { collectionLabel } from './collectionLabel';
 import { libraryViewIcons, libraryViewTitles, type LibraryViewOption } from './gridLayout';
 import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
+import { onKeyboardDismiss } from '../keyboard';
 import { NavGroup } from './NavGroup';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
@@ -49,6 +50,7 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef,
   const colors = useColors();
   const [initialText] = useState(value);
   const [requests, setRequests] = useState<{ focus: number; blur: number; text?: { request: number; text: string } }>({ focus: 0, blur: 0 });
+  const focused = useRef(Boolean(autoFocus));
   useImperativeHandle(inputRef, () => ({
     focus: () => setRequests(last => ({ ...last, focus: last.focus + 1 })),
     blur: () => setRequests(last => ({ ...last, blur: last.blur + 1 })),
@@ -57,11 +59,17 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef,
       onChange(text);
     },
   }), [onChange]);
+  useEffect(() => onKeyboardDismiss(() => {
+    if (focused.current) setRequests(last => ({ ...last, blur: last.blur + 1 }));
+  }), []);
   return <Host ignoreSafeArea="container" style={styles.search}>
     {SearchFieldView && <SearchFieldView placeholder={placeholder} initialText={initialText} autoFocus={autoFocus} textRequest={requests.text}
       focusRequest={requests.focus} blurRequest={requests.blur} cancels={cancels} surfaceColor={colors.surface} textColor={colors.text}
       mutedColor={colors.muted} radius={radii.row} onChangeText={event => onChange(event.nativeEvent.text)}
-      onFocusChange={onFocusChange && (event => onFocusChange(event.nativeEvent.focused))} />}
+      onFocusChange={event => {
+        focused.current = event.nativeEvent.focused;
+        onFocusChange?.(event.nativeEvent.focused);
+      }} />}
   </Host>;
 }
 
