@@ -1089,10 +1089,12 @@ function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {
 // and re-renders only when that fact changes, not on every session broadcast.
 
 /** Reads one value from the session client; re-renders only when it changes (compared with `Object.is`). */
-/** Who added the entry, by name, while the session is in a jam; null otherwise. */
+/** Who added the entry, by name, while the session is in a jam; null for the viewer's own entries or outside a jam. */
 export function useAddedBy(entry: Pick<QueueEntry, 'addedBy'>): string | null {
   const jam = useJam();
-  return jam ? addedByName({ jam }, entry) : null;
+  const { state } = useAccount();
+  const userId = state.status === 'signedIn' ? state.user.id : null;
+  return jam ? addedByName({ jam }, entry, userId) : null;
 }
 
 /** The listening session the session is in ("Listen together"), which names who added each entry. */
