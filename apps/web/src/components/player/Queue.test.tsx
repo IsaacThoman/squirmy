@@ -6,6 +6,7 @@ import { track } from '@/fixtures/catalog'
 import type { QueueItem } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
 import type { Player, PlayerControls, PlayerState } from '@/player/player-context'
+import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { QueueContent, SortableQueue } from './Queue'
 
 const items: QueueItem[] = ['soft-signal', 'amber', 'passing-glass'].map((slug, index) => {
@@ -265,6 +266,30 @@ describe('QueueContent', () => {
     act(() => setState({ ...baseState, shuffle: true }))
     expect(titleReads).toBeGreaterThan(afterMount)
     expect(screen.getByRole('button', { name: 'Shuffle' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('waits three seconds before spinning the current row in the queue and clears immediately when playback starts', () => {
+    vi.useFakeTimers()
+    try {
+      const preparing = { ...items[0], entry: { ...items[0].entry, id: 'e-current-wait', state: 'preparing' as const } }
+      const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
+      let setState!: (next: PlayerState) => void
+      function Harness() {
+        const [state, update] = useState(queueState({ current: preparing, playing: true, waiting: true }))
+        setState = update
+        return <QueueContent player={{ state, controls }} />
+      }
+      renderWithApp(<Harness />)
+      expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
+      act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS - 1) })
+      expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
+      act(() => { vi.advanceTimersByTime(1) })
+      expect(screen.getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+      act(() => setState(queueState({ current: { ...preparing, entry: { ...preparing.entry, state: 'ready' } }, playing: true, waiting: false })))
+      expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

@@ -8,6 +8,7 @@ import { formatDuration, formatRemaining } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { rememberVolume, toggleMute } from './mute'
 import { usePosition, type Player } from '@/player/player-context'
+import { useLoadingSpinner } from '@/player/use-still-loading'
 import { seekBarPosition } from './progress'
 
 /** Desktop-sized buttons grow to a 44px target where the pointer is a finger (a tablet). */
@@ -24,6 +25,7 @@ type TransportButtonsProps = {
 /** Shuffle, previous, play or pause, next and repeat. */
 export function TransportButtons({ player, large, disabled, modeClassName }: TransportButtonsProps) {
   const { state, controls } = player
+  const loading = useLoadingSpinner(state.current?.entry, state.waiting)
   return (
     <div className={cn('flex items-center justify-center', large ? 'gap-2' : 'gap-1')}>
       <IconButton label={state.shuffle ? 'Turn off shuffle' : 'Shuffle'} size={large ? 'lg' : 'sm'} shape="round" pressed={state.shuffle} disabled={disabled} onClick={() => controls.setShuffle(!state.shuffle)} className={cn(large ? 'size-11' : touchTarget, modeClassName)}>
@@ -32,7 +34,7 @@ export function TransportButtons({ player, large, disabled, modeClassName }: Tra
       <IconButton label="Previous" size={large ? 'xl' : 'sm'} shape="round" disabled={disabled} onClick={controls.previous} className={cn('text-foreground', !large && touchTarget)}>
         <SkipBack fill="currentColor" />
       </IconButton>
-      <PlayPauseButton playing={state.playing} loading={state.waiting} onClick={controls.togglePlay} large={large} disabled={disabled} className={large ? 'mx-2' : cn('mx-1', touchTarget)} />
+      <PlayPauseButton playing={state.playing} loading={loading} onClick={controls.togglePlay} large={large} disabled={disabled} className={large ? 'mx-2' : cn('mx-1', touchTarget)} />
       <IconButton label="Next" size={large ? 'xl' : 'sm'} shape="round" disabled={disabled} onClick={controls.next} className={cn('text-foreground', !large && touchTarget)}>
         <SkipForward fill="currentColor" />
       </IconButton>
