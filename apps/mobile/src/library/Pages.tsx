@@ -260,7 +260,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     buttons={buttons} download={control.line} status={versionFailed && <FailureLine message={versionFailure(data.title)} />}
     nav={[
       // The heart saves the album to the library. The placeholder does not know whether it is saved.
-      !album.isPlaceholderData && { ...heartButton(liked, data.title, likeFailure),
+      !album.isPlaceholderData && { id: 'heart', ...heartButton(liked, data.title, likeFailure),
         onPress: () => { tapFeedback(); setLiked('album', data.id, !liked, data.title); } },
       control.nav,
       // Audio Format goes into the ⋯ on every platform (`role: 'versions'`, `headerActions.ts`).
@@ -642,7 +642,7 @@ function ArtistPage({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }
     nav={[
       // The heart saves (follows) the artist, which puts it in the library. The placeholder
       // does not know whether the artist is saved.
-      !placeholder && { ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
+      !placeholder && { id: 'heart', ...heartButton(liked, data.name, likeFailure), onPress: () => { tapFeedback(); setLiked('artist', data.id, !liked, data.name); } },
       moreMenu.length > 0 && { icon: 'ellipsis', label: `More options for ${data.name}`, menu: moreMenu },
     ]}
     onBack={onBack} onScrollBegin={scrolled ? undefined : () => setScrolled(true)} bottomInset={bottomInset}>
@@ -816,7 +816,7 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     ? { byline: mixInfo(data), info: ['Mix', ...custom ? mixMeta(data).slice(-1) : [updatedLabel(data.generatedAt)]].filter(Boolean).join(' · ') }
     : { info: mixInfo(data), meta: mixMeta(data) };
   return <TrackListPage item={mixCollection(data, props.link)} title={title} {...header} tracks={data.tracks}
-    nav={custom ? [] : [{ ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
+    nav={custom ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', data.id, !liked, data.name); } }]}
     status={<>
       {custom && data.lastRunError && <FailureLine message={`The last refresh failed: ${data.lastRunError}`} />}
       {runsSheet.sheet}
@@ -850,7 +850,7 @@ function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageP
     // The server's names are sentence case ("Most played"); iOS titles them as Home's headings.
     const title = onIos ? headingTitle(mix.name) : mix.name;
     return <TrackListPage item={mixCollection(mix, props.link)} title={title} {...onIos ? { byline: mix.description, info: 'Mix' } : { info: mix.description }} tracks={section.tracks}
-      nav={mix.custom ? [] : [{ ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
+      nav={mix.custom ? [] : [{ id: 'heart', ...heartButton(liked, title, likeFailure), onPress: () => { tapFeedback(); setLiked('mix', mix.id, !liked, mix.name); } }]}
       context={{ type: 'mix', id: mix.id, title }} loadMore={noop} loadingMore={false}
       empty={emptyHomeSongs} props={props} />;
   }

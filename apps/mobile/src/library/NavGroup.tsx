@@ -80,6 +80,15 @@ export function useGlassEdge(shape: 'capsule' | 'circle') {
   return contrast || reduceTransparency ? [strokeBorder({ content: colors.stroke, style: { lineWidth: 1 }, shape })] : [];
 }
 
+/** Stable React key for a nav-group slot so state transitions (heart save/remove, download progress) update in place instead of remounting the SwiftUI button. */
+export function navButtonKey(button: Pick<AlbumNavProps, 'id' | 'icon' | 'menu' | 'choices'>, index: number): string {
+  if (button.id) return button.id;
+  if (button.menu) return 'menu';
+  if (button.choices) return `choices:${button.icon}`;
+  if (button.icon === 'heart' || button.icon === 'heart.fill') return 'heart';
+  return `slot:${index}`;
+}
+
 /** How wide each button of a group is: 44, Apple's least target, the glass around them drawn as one capsule. */
 export const navGroupSlot = 44;
 
@@ -101,7 +110,8 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
       <HStack spacing={0} modifiers={[fixedSize, ...glass
         ? [glassEffect({ glass: { variant: 'regular', interactive: true }, shape: 'capsule' })]
         : [background(colors.surface), clipShape('capsule')], ...edge]}>
-        {buttons.map(button => {
+        {buttons.map((button, index) => {
+          const key = navButtonKey(button, index);
           const content = button.busy
             ? <ProgressView modifiers={[progressViewStyle('circular'), controlSize('regular'), tint(colors.text), slot, hitShape]} />
             : <Image systemName={button.icon as SymbolName} size={button.progress === undefined ? 19 : 15} color={navSymbolColor(button, colors)}
@@ -111,14 +121,14 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
             ? <PageMenuEntries entries={rowMenuEntries(button.menu)} run={id => runRowEntry(button.menu!, id)} />
             : button.choices && <NavChoices choices={button.choices} />;
           return items
-            ? <Menu key={button.label} label={content} modifiers={[...look, menuIndicator('hidden'), menuOrder('fixed')]}>{items}</Menu>
-            : <Button key={button.label} onPress={button.onPress} modifiers={look}>{content}</Button>;
+            ? <Menu key={key} label={content} modifiers={[...look, menuIndicator('hidden'), menuOrder('fixed')]}>{items}</Menu>
+            : <Button key={key} onPress={button.onPress} modifiers={look}>{content}</Button>;
         })}
       </HStack>
     </Host>
     {/* A download's ring, around its symbol: inside the capsule, over no touches. */}
     {buttons.map((button, index) => button.progress !== undefined
-      && <View key={button.label} pointerEvents="none" style={{ position: 'absolute', top: 7, left: index * navGroupSlot + 7, width: 30, height: 30 }}>
+      && <View key={navButtonKey(button, index)} pointerEvents="none" style={{ position: 'absolute', top: 7, left: index * navGroupSlot + 7, width: 30, height: 30 }}>
         <ProgressRing progress={button.progress} size={30} thickness={2.5} color={colors.accent} track={colors.stroke} />
       </View>)}
   </View>;

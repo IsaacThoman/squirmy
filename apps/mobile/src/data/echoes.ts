@@ -14,6 +14,11 @@ export class Echoes {
     this.expected.set(hash, [...this.live(hash), this.now() + this.windowMs]);
   };
 
+  /** True while at least one unexpired expectation for `key` has not yet arrived. */
+  hasPending(key: readonly unknown[]): boolean {
+    return this.live(JSON.stringify(key)).length > 0;
+  }
+
   /** True when `keys` is the echo of a change made here; that expectation is used up. */
   isOwn(keys: readonly (readonly unknown[])[]): boolean {
     for (const key of keys) {
