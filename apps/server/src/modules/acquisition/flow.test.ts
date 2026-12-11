@@ -1,4 +1,4 @@
-import { access, mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
+import { access, mkdtemp, readdir, realpath, rm, truncate } from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -15,7 +15,7 @@ import { io as connect } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionMisses, imports, likes, matchReviews, mediaFiles, playbackSessions, recordings } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionMisses, acquisitionProviders, imports, likes, matchReviews, mediaFiles, playbackSessions, recordings } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
@@ -29,9 +29,11 @@ import { createAlbum } from '../../test/factories.js'
 import { trackAvailability } from '../catalog/availability.js'
 import { resolveOne } from '../catalog/redirects.js'
 import { importsModule } from '../imports/index.js'
+import * as importProcess from '../imports/process.js'
 import { libraryModule } from '../library/index.js'
 import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
+import { realFileOps } from '../organize/files.js'
 import { sessionsModule } from '../sessions/index.js'
 import { acquireAndWait, requestRecording } from './coverage.js'
 import * as delivery from './delivery.js'
@@ -385,15 +387,103 @@ describe('acquisition end to end', () => {
     expect(await jobsFor(forbidden)).toEqual([])
   })
 
+  it.each([
+    ['EACCES', 'The server does not have permission to write there'],
+    ['EPERM', 'The server does not have permission to write there'],
+    ['EROFS', 'The destination is on a read-only filesystem'],
+    ['ENOSPC', 'The disk is full'],
+  ])('fails a delivered import on %s without blaming the provider', async (code, message) => {
+    const album = await createAlbum({ tracks: [{ title: 'Delivered', durationMs: 3000 }, { title: 'Owned Fallback', durationMs: 3000 }], owned: [1] })
+    const [wanted, owned] = album.tracks.map((track) => track.recordingId) as [string, string]
+    const tone = await makeTone(fixtures, { path: `${code}.flac`, durationSec: 3, tags: { title: 'Delivered', artist: album.artist.name, album: album.title } })
+    mock.settings.delayMs = 120_000
+    const phone = await device(await signIn({ canAcquire: true }))
+    phone.client.dispatch({ type: 'setAutoplay', value: false })
+    play(phone, [wanted, owned], album.albumId)
+    await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
+    const [queued] = await jobsFor(wanted)
+
+    const denied = Object.assign(new Error('Could not move the file'), { code })
+    const link = vi.spyOn(realFileOps, 'link').mockRejectedValue(denied)
+    const rename = vi.spyOn(realFileOps, 'rename').mockRejectedValue(denied)
+    try {
+      await deliver(mock.jobs.get(queued!.id)!, [{ path: tone, name: 'delivered.flac' }])
+      await drainJobs()
+    } finally {
+      rename.mockRestore()
+      link.mockRestore()
+    }
+
+    const [job] = await jobsFor(wanted)
+    expect(job).toMatchObject({ status: 'failed', error: `The import failed: ${message}` })
+    const [imported] = await db.select().from(imports).where(eq(imports.id, job!.importId!))
+    expect(imported).toMatchObject({ status: 'failed', receivedFiles: 1, error: message })
+    expect(await db.select().from(acquisitionMisses).where(eq(acquisitionMisses.entityId, wanted))).toEqual([])
+    const [provider] = await db.select().from(acquisitionProviders).where(eq(acquisitionProviders.id, providerId))
+    expect(provider).toMatchObject({ failingSince: null, failingRecordings: [], lastError: null })
+    expect((await trackAvailability([wanted])).get(wanted)).toBe('on_demand')
+
+    await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: owned, state: 'ready' }), 5000)
+    expect(phone.events.filter((event) => event.type === 'playback.failed' && event.trackId === wanted))
+      .toEqual([{ type: 'playback.failed', trackId: wanted, failure: 'error' }])
+    const reconciled = (await recentOutcomes()).find((outcome) => outcome.failed.includes(wanted))
+    expect(reconciled).toBeDefined()
+    expect(reconciled?.cause).toBeUndefined()
+  })
+
+  it('keeps coverage when the import cannot read the audio', async () => {
+    const album = await createAlbum({ tracks: [{ title: 'Unreadable', durationMs: 3000 }] })
+    const wanted = album.tracks[0]!.recordingId
+    const tone = await makeTone(fixtures, { path: 'unreadable.flac' })
+    await truncate(tone, 3)
+    mock.settings.delayMs = 120_000
+    body(await acquire(fan, wanted), AcquireResponse, 202)
+    await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
+    const [queued] = await jobsFor(wanted)
+    await deliver(mock.jobs.get(queued!.id)!, [{ path: tone, name: 'unreadable.flac' }])
+    await settle(wanted)
+
+    expect((await jobsFor(wanted))[0]).toMatchObject({ status: 'failed', error: 'The import could not read every delivered audio file' })
+    expect(await db.select().from(acquisitionMisses).where(eq(acquisitionMisses.entityId, wanted))).toEqual([])
+    expect((await trackAvailability([wanted])).get(wanted)).toBe('on_demand')
+  })
+
+  it('keeps coverage when the import runs out of time to identify the delivery', async () => {
+    const album = await createAlbum({ tracks: [{ title: 'Unidentified', durationMs: 3000 }] })
+    const wanted = album.tracks[0]!.recordingId
+    const tone = await makeTone(fixtures, { path: 'unidentified.flac', durationSec: 3, frequency: 325 })
+    mock.settings.delayMs = 120_000
+    body(await acquire(fan, wanted), AcquireResponse, 202)
+    await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
+    const [queued] = await jobsFor(wanted)
+    const { processImport } = importProcess
+    const process = vi.spyOn(importProcess, 'processImport').mockImplementation((id) => processImport(id, { identifyTimeoutMs: 0 }))
+    try {
+      await deliver(mock.jobs.get(queued!.id)!, [{ path: tone, name: 'unidentified.flac' }])
+      await settle(wanted)
+    } finally {
+      process.mockRestore()
+    }
+
+    expect((await jobsFor(wanted))[0]).toMatchObject({ status: 'failed', error: 'The import timed out while identifying the delivery' })
+    expect(await db.select().from(acquisitionMisses).where(eq(acquisitionMisses.entityId, wanted))).toEqual([])
+    expect((await trackAvailability([wanted])).get(wanted)).toBe('on_demand')
+  })
+
   it('fails a delivery that is not what was asked for, deletes it, records a miss and skips the entry', async () => {
     const album = await createAlbum({ tracks: [{ title: 'The Right One', durationMs: 4000 }, { title: 'Owned Next', durationMs: 3000 }], owned: [1] })
     const [wanted, owned] = album.tracks.map((track) => track.recordingId) as [string, string]
-    mock.settings.wrongFile = true
+    const tone = await makeTone(fixtures, { path: 'wrong.flac', durationSec: 4, tags: { title: 'A Different Recording', artist: 'A Different Artist' } })
+    mock.settings.delayMs = 120_000
     const watching = await observe(await signIn())
     const phone = await device(fan)
     play(phone, [wanted, owned], album.albumId)
     await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: wanted, state: 'preparing' }), 5000)
+    await eventually(async () => expect((await jobsFor(wanted))[0]?.status).toBe('queued'), 10_000)
+    const [queued] = await jobsFor(wanted)
+    await deliver(mock.jobs.get(queued!.id)!, [{ path: tone, name: 'wrong.flac' }])
     await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: owned }))
+    expect(phone.client.failureOf(wanted)).toBe('unavailable')
 
     await eventually(async () => expect((await jobsFor(wanted))[0]).toMatchObject({ status: 'failed', error: 'The delivered files are not what was asked for' }))
     const [job] = await jobsFor(wanted)

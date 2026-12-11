@@ -863,9 +863,9 @@ export async function completeDelivery(jobId: string) {
  * are announced ready, so playback starts without waiting for matching and filing; a
  * delivery of one file is also placed on its album then (place.ts), and any other when the
  * import settles it (delivery.ts). Once the import ends, the delivery is checked again and
- * the job ends: `completed` when it satisfied at least one requested recording (the rest
- * get misses), `failed` otherwise. What could not be placed while the import ran is placed
- * then and filed. Delivered files that are not a requested recording are deleted
+ * the job ends: `completed` when it satisfied at least one requested recording, `failed`
+ * otherwise. Only a delivery that the import could check can earn misses. What could not
+ * be placed while the import ran is placed then and filed. Unrequested files are deleted
  * (`discardUnrequested`): a delivery is never left for review.
  *
  * A recording announced early that the final check no longer finds (matching linked its
@@ -880,33 +880,39 @@ export async function finishDelivery(jobId: string) {
   for (;;) {
     const job = await loadJob(jobId)
     if (job?.status !== 'importing') return
-    const done = job.importId ? await getImport(job.importId).catch(() => null) : null
+    const done = job.importId ? await getImport(job.importId).catch((error: unknown) => {
+      if (error instanceof AppError && error.code === 'import_not_found') return null
+      throw error
+    }) : null
     if (!done) {
-      await finishJob(jobId, { status: 'failed', error: 'The import of the delivery is gone', missed: job.recordingIds, cause: 'error' })
+      await finishJob(jobId, { status: 'failed', error: 'The import of the delivery is gone', cause: 'error' })
       return
     }
     if (done.status === 'failed') {
-      // This server's import, not the provider, failed.
-      await finishJob(jobId, { status: 'failed', error: `The import failed: ${done.error ?? 'no reason given'}`, missed: job.recordingIds, cause: 'error' })
+      await finishJob(jobId, { status: 'failed', error: `The import failed: ${done.error ?? 'no reason given'}`, cause: 'error' })
       await discardUnrequested(job).catch(report)
       return
     }
     if (done.status === 'completed') {
       const ready = await verifyDelivery(job, { copies: await importCopies(job.importId!) })
       const unmatched = job.recordingIds.filter((id) => !ready.includes(id))
-      const revoked = unmatched.filter((id) => announced.has(id)).length
+      // Import counts cannot distinguish a damaged file from an I/O or analysis failure.
+      // Only a fully checked delivery can tell us the provider omitted a recording.
+      const importError = done.timedOut ? 'The import timed out while identifying the delivery'
+        : done.counts.unreadable > 0 ? 'The import could not read every delivered audio file' : null
+      const failure = importError ? { cause: 'error' as const } : { missed: unmatched }
       if (ready.length === 0) {
         // Ready is announced for prefetches too, so nothing may have played it yet.
-        const error = revoked > 0
+        const error = importError ?? (unmatched.some((id) => announced.has(id))
           ? 'Identification found the delivery is a different recording after it was reported ready'
-          : 'The delivered files are not what was asked for'
-        await finishJob(jobId, { status: 'failed', error, missed: job.recordingIds })
+          : 'The delivered files are not what was asked for')
+        await finishJob(jobId, { status: 'failed', error, ...failure })
       } else {
         // Place files on the requested album before announcing ready so `selectFile` sees the
         // new format on that album immediately instead of falling back to an older copy.
         await placeLate(job)
-        const error = unmatched.length > 0 ? `${unmatched.length} of ${job.recordingIds.length} tracks were not in the delivery` : null
-        await finishJob(jobId, { status: 'completed', error, ready, missed: unmatched })
+        const error = unmatched.length > 0 ? importError ?? `${unmatched.length} of ${job.recordingIds.length} tracks were not in the delivery` : null
+        await finishJob(jobId, { status: 'completed', error, ready, ...failure })
       }
       await discardUnrequested(job).catch(report)
       return
