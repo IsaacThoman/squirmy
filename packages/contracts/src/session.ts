@@ -451,7 +451,8 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  *   does: it becomes current, the playable entries after it in `playedInCycle` and the
  *   current entry (to `manual` when `fromManual`, else `queue`) return to the front of their
  *   lists, and those entries leave `history`.
- * - `removeFromQueue`: remove an entry of `manual`, `queue` or the autoplay queue.
+ * - `removeFromQueue`: remove an entry of `manual`, `queue`, `autoplayQueue`, `history` or
+ *   `playedInCycle`.
  * - `moveInQueue`: move an entry within its own list (`manual`, `queue` or the autoplay
  *   queue); `toIndex` indexes that list. With shuffle on, `queue`'s new order becomes the
  *   order shuffle-off restores.
@@ -525,9 +526,9 @@ export type SessionCommand = z.infer<typeof SessionCommand>
  * for `UNDO_KEEP_MS`: `removeFromQueue`, `enqueue`, `moveInQueue` and `clearQueue`. `undo`
  * names one by the `commandId` it was sent with, from any device of the session:
  *
- * - `removeFromQueue`: the entry goes back into its list after the entry that was before it
- *   (by id; at the front when that one has gone), and into `playOrder` the same way while
- *   shuffled.
+ * - `removeFromQueue`: the entry goes back into each list it left after the entry that was
+ *   before it (by id; at the front when that one has gone), and into `playOrder` the same way
+ *   while shuffled.
  * - `enqueue`: the entries it added that are still in `manual` are removed.
  * - `moveInQueue`: the entry moves back after the entry that was before it in its list.
  * - `clearQueue`: the entries go back in front of what was added to `manual` since.

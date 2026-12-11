@@ -939,6 +939,9 @@ export class SessionClient {
     const route = memberCommandRoute(command)
     if (route === 'own') return true
     if (route !== 'jam') return false
+    if (command.type === 'removeFromQueue') {
+      return this.local.jam?.queuePolicy === 'everyone' && this.local.manual.some(entry => entry.id === command.entryId)
+    }
     return command.type !== 'enqueue' || this.local.jam?.queuePolicy === 'everyone'
   }
 

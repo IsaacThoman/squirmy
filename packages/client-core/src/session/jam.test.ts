@@ -1,7 +1,7 @@
 import type { JamInfo } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api/client.js'
-import { addedByName, followJam, leaveJam, memberCommandRoute, memberJam, sitOutNotice, withoutJam } from './jam.js'
+import { addedByName, followJam, leaveJam, memberCommandRoute, memberJam, memberMay, sitOutNotice, withoutJam } from './jam.js'
 import { createInitialSession, reduceSession, type Session } from './reducer.js'
 
 const HOST = '01900000-0000-7000-8000-000000000001'
@@ -61,8 +61,11 @@ describe('listening together', () => {
   it('leaves playback to the host', () => {
     expect(memberCommandRoute({ type: 'pause' })).toBe('jam_host_only')
     expect(memberCommandRoute({ type: 'enqueue', placement: 'next', tracks: [{ trackId: TRACK, durationMs: 0 }] })).toBe('jam')
+    expect(memberCommandRoute({ type: 'removeFromQueue', entryId: 'e1' })).toBe('jam')
     expect(memberCommandRoute({ type: 'transfer', deviceId: 'x' })).toBe('own')
     expect(memberCommandRoute({ type: 'setSleepTimer', timer: null })).toBe('jam_unsupported')
+    expect(memberMay(memberJam(jam), 'removeFromQueue')).toBe(true)
+    expect(memberMay(memberJam({ ...jam, queuePolicy: 'host' }), 'removeFromQueue')).toBe(false)
   })
 
   it('says why a member\'s device sits a song out, and that it joins in again', () => {

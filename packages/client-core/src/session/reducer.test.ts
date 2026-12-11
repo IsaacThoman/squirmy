@@ -796,6 +796,66 @@ describe('reduceSession', () => {
       session = run(session, { type: 'removeFromQueue', entryId: session.autoplayQueue[0]!.id })
       expect(session.autoplayQueue).toEqual([])
       expect(run(session, { type: 'removeFromQueue', entryId: 'missing' })).toBe(session)
+      expect(run(session, { type: 'removeFromQueue', entryId: session.current!.id })).toBe(session)
+    })
+
+    it('removeFromQueue removes individual entries from history and playedInCycle', () => {
+      // Earlier collection entry in history only, then a collection started from index 2 so
+      // tracks 10 and 11 sit in playedInCycle only, and advancing puts track 12 into both.
+      let session = playing(2)
+      session = run(session, { type: 'playTracks', tracks: seeds(10, 11, 12, 13, 14), startIndex: 2, seed: 1 })
+      session = run(session, { type: 'next' })
+      expect(trackNumbers(session.history)).toEqual([1, 12])
+      expect(trackNumbers(session.playedInCycle)).toEqual([10, 11, 12])
+
+      // Removing a history-only entry leaves playedInCycle and queue untouched by identity.
+      const beforeHistoryOnly = session
+      const historyOnly = session.history[0]!
+      session = run(session, { type: 'removeFromQueue', entryId: historyOnly.id })
+      expect(trackNumbers(session.history)).toEqual([12])
+      expect(session.playedInCycle).toBe(beforeHistoryOnly.playedInCycle)
+      expect(session.queue).toBe(beforeHistoryOnly.queue)
+      expect(session.manual).toBe(beforeHistoryOnly.manual)
+      expect(session.autoplayQueue).toBe(beforeHistoryOnly.autoplayQueue)
+
+      // Removing a playedInCycle-only entry leaves history untouched and previous skips past it.
+      const beforeCycleOnly = session
+      const cycleOnly = session.playedInCycle[1]!
+      session = run(session, { type: 'removeFromQueue', entryId: cycleOnly.id })
+      expect(trackNumbers(session.playedInCycle)).toEqual([10, 12])
+      expect(session.history).toBe(beforeCycleOnly.history)
+
+      // Removing an entry present in both history and playedInCycle hides it from both lists.
+      const both = session.history[0]!
+      expect(session.playedInCycle.at(-1)).toBe(both)
+      session = run(session, { type: 'removeFromQueue', entryId: both.id })
+      expect(session.history).toEqual([])
+      expect(trackNumbers(session.playedInCycle)).toEqual([10])
+      expect(queueBehind(session.history, session.playedInCycle)).toEqual({ history: [], previous: session.playedInCycle })
+      expect(currentTrack(run(session, { type: 'previous', restart: false }))).toBe(10)
+    })
+
+    it('removeFromQueue drops removed playedInCycle entries from playOrder without breaking shuffle-off or repeat-all', () => {
+      let session = playing(6, { shuffle: true, seed: 7 })
+      session = run(session, { type: 'next' })
+      session = run(session, { type: 'next' })
+      const removed = session.playedInCycle[0]!
+      const keptTrack = Number(session.playedInCycle[1]!.trackId.slice(-12))
+      const removedTrack = Number(removed.trackId.slice(-12))
+      session = run(session, { type: 'removeFromQueue', entryId: removed.id })
+      expect(session.history.map(entry => entry.id)).not.toContain(removed.id)
+      expect(session.playedInCycle.map(entry => entry.id)).not.toContain(removed.id)
+      expect(session.playOrder).not.toContain(removed.id)
+
+      const unshuffled = run(session, { type: 'setShuffle', value: false, seed: 0 })
+      const allUnshuffled = trackNumbers([...unshuffled.playedInCycle, unshuffled.current!, ...unshuffled.queue])
+      expect(allUnshuffled).not.toContain(removedTrack)
+      expect(allUnshuffled).toContain(keptTrack)
+      expect(allUnshuffled).toEqual([...allUnshuffled].sort((a, b) => a - b))
+
+      let repeated = run(session, { type: 'setRepeat', value: 'all' })
+      for (let i = 0; i < session.queue.length + 1; i += 1) repeated = run(repeated, { type: 'next' })
+      expect(trackNumbers([repeated.current!, ...repeated.queue])).not.toContain(removedTrack)
     })
 
     it('moveInQueue moves within the queue and clamps the index', () => {
@@ -1091,7 +1151,7 @@ describe('reduceSession under random commands', () => {
       durationMs: random() < 0.1 ? 0 : 1000 + int(300_000),
       ...(random() < 0.15 ? { blocked: true } : {}),
     }))
-    const entryIds = [...session.queue, ...session.autoplayQueue, ...session.playedInCycle, ...(session.current ? [session.current] : [])].map(entry => entry.id)
+    const entryIds = [...session.manual, ...session.queue, ...session.autoplayQueue, ...session.history, ...session.playedInCycle, ...(session.current ? [session.current] : [])].map(entry => entry.id)
     const anEntry = () => (entryIds.length && random() < 0.9 ? pick(entryIds) : 'missing')
     const device = () => pick(['phone', 'web', 'tv'])
     const commands: (() => AnySessionCommand)[] = [
