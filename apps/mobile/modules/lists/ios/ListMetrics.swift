@@ -61,9 +61,24 @@ enum ListMetrics {
     return result
   }
 
-  /** A font sized in points as React Native sizes text: scaled with the text size, up to `maxScale`. */
+  /**
+   * A font sized in points as React Native sizes text: scaled with the text size, up to `maxScale`,
+   * and not rounded (`RCTFontWithFontProperties` takes the scaled size as it is: 15 pt at xLarge is 16.77 pt).
+   */
   static func pointFont(_ size: CGFloat, _ category: UIContentSizeCategory, maxScale: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-    UIFont.systemFont(ofSize: (size * min(fontScale(category), maxScale)).rounded(.toNearestOrEven), weight: weight)
+    UIFont.systemFont(ofSize: size * min(fontScale(category), maxScale), weight: weight)
+  }
+
+  /** `value` rounded up onto the display's pixels, as React Native sizes a line of text (`roundToPixel<&ceil>`). */
+  static func ceilToPixel(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+    let scale = max(1, scale)
+    return ceil(value * scale) / scale
+  }
+
+  /** `value` rounded to the nearest pixel, halves up, as Yoga places a view (`YGRoundValueToPixelGrid`). */
+  static func roundToPixel(_ value: CGFloat, scale: CGFloat) -> CGFloat {
+    let scale = max(1, scale)
+    return (value * scale).rounded(.toNearestOrAwayFromZero) / scale
   }
 
   static func lineHeight(_ font: UIFont) -> CGFloat {
@@ -128,9 +143,36 @@ enum ListMetrics {
     pointFont(15, category, maxScale: 1.6, weight: status ? .semibold : .regular)
   }
 
-  static func nowHeight(_ content: ItemContent, category: UIContentSizeCategory) -> CGFloat {
-    let text = lineHeight(nowTitleFont(category)) + 2 + lineHeight(nowDetailFont(category, status: content.status != nil))
-    return nowTop + max(nowArtwork, 44, text) + nowBottom
+  /** Between the title and the artist, as `compactTrackArtist`'s `marginTop`. */
+  static let nowTextGap: CGFloat = 1
+
+  /**
+   * Where the title and artist sit in the row, from its top: each line as tall as React Native
+   * measures it (the font's line height, up to a whole pixel), the pair centred on the artwork
+   * as Yoga centres them (on whole pixels). Set any other way, the artist moved a pixel or more
+   * when the player handed the song over to the queue.
+   */
+  struct NowText: Equatable {
+    var titleY: CGFloat
+    var titleHeight: CGFloat
+    var detailY: CGFloat
+    var detailHeight: CGFloat
+    /** The row's height between `nowTop` and `nowBottom`. */
+    var rowHeight: CGFloat
+  }
+
+  static func nowText(category: UIContentSizeCategory, status: Bool, scale: CGFloat) -> NowText {
+    let title = ceilToPixel(nowTitleFont(category).lineHeight, scale: scale)
+    let detail = ceilToPixel(nowDetailFont(category, status: status).lineHeight, scale: scale)
+    let text = title + nowTextGap + detail
+    // The heart and ⋯ are 44 pt; the artwork is taller.
+    let row = max(nowArtwork, 44, text)
+    let titleY = nowTop + roundToPixel((row - text) / 2, scale: scale)
+    return NowText(titleY: titleY, titleHeight: title, detailY: titleY + title + nowTextGap, detailHeight: detail, rowHeight: row)
+  }
+
+  static func nowHeight(_ content: ItemContent, category: UIContentSizeCategory, scale: CGFloat) -> CGFloat {
+    nowTop + nowText(category: category, status: content.status != nil, scale: scale).rowHeight + nowBottom
   }
 
   // MARK: Headings

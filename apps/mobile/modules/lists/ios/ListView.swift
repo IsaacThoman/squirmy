@@ -705,7 +705,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     if let browse = browseHeight(kind, content: content, width: width) {
       height = browse
     } else if kind == "nowPlaying" {
-      height = content.map { ListMetrics.nowHeight($0, category: category) } ?? ListMetrics.nowHeight(ItemContent(kind: "nowPlaying"), category: category)
+      height = ListMetrics.nowHeight(content ?? ItemContent(kind: "nowPlaying"), category: category, scale: displayScale)
     } else if kind == "song" {
       height = SongRowLayout(content?.song, width: width, category: category, scale: window?.screen.scale ?? UIScreen.main.scale).height
     } else {
