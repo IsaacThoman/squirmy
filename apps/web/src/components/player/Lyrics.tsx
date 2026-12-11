@@ -1,7 +1,7 @@
 import { availableLyricAlternates, LYRIC_GAP, shownLyricAlternates } from '@squirmy/client-core'
 import type { Lyrics, LyricWord } from '@squirmy/contracts'
 import { MessageSquareQuote } from 'lucide-react'
-import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { EmptyState, Skeleton } from '@/components/ui/feedback'
 import { Button } from '@/components/ui/button'
 import { LoadError } from '@/components/ui/query-state'
@@ -74,22 +74,36 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
   const [shown, setShown] = useState({ translation: true, romanized: false })
   const active = usePosition(position => activeLine(lines, position), visible)
   // The line the keyboard is on while it is in the list; out of it, Tab comes back to the line playing.
-  const [cursor, setCursor] = useState<number | null>(null)
-  const tabStop = cursor ?? Math.max(0, active)
+  // Keyed to the current lyrics object so switching tracks immediately clears stale cursor/scroll state.
+  const [cursorState, setCursorState] = useState<{ lyrics: Lyrics | null; index: number } | null>(null)
+  const cursor = cursorState?.lyrics === lyrics && cursorState.index < lines.length ? cursorState.index : null
+  const setCursor = (index: number | null) => setCursorState(index === null ? null : { lyrics, index })
+  const tabStop = lines.length ? Math.max(0, Math.min(lines.length - 1, cursor ?? Math.max(0, active))) : -1
   const lineRefs = useRef<(HTMLElement | null)[]>([])
   // Scrolling by hand: the lines are all sharp, and the list stops following until it rests a while.
-  const [scrolling, setScrolling] = useState(false)
+  const [scrollingFor, setScrollingFor] = useState<Lyrics | null>(null)
+  const scrolling = scrollingFor === lyrics
   const resume = useRef<number | undefined>(undefined)
   const browsing = scrolling || cursor !== null
-  const onReaderScroll = () => {
-    setScrolling(true)
+  const clearScroll = () => {
     window.clearTimeout(resume.current)
-    resume.current = window.setTimeout(() => setScrolling(false), resumeFollowMs)
+    resume.current = undefined
+    setScrollingFor(null)
   }
-  useEffect(() => () => window.clearTimeout(resume.current), [])
+  const onReaderScroll = () => {
+    setScrollingFor(lyrics)
+    window.clearTimeout(resume.current)
+    resume.current = window.setTimeout(() => setScrollingFor(null), resumeFollowMs)
+  }
+  useEffect(() => () => window.clearTimeout(resume.current), [lyrics])
 
   // The box the lines scroll in. Its size says where the sung line belongs, and changes with the window.
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  const attachScroller = useCallback((node: HTMLDivElement | null) => {
+    scrollerRef.current = node
+    setScroller(node)
+  }, [])
   const [size, setSize] = useState('')
   useEffect(() => {
     if (!scroller) return
@@ -99,20 +113,28 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
   }, [scroller])
 
   // The lyrics the list was last put in place for, and the size it had then.
-  const placed = useRef<{ lines: typeof lines; size: string } | null>(null)
+  const placed = useRef<{ lyrics: Lyrics | null; lines: typeof lines; size: string } | null>(null)
   useEffect(() => {
     // While the keyboard moves through the lines, or a reader scrolls, the list stays where they put it.
     if (!visible || browsing || !scroller) return
+    if (!lines.length) {
+      if (placed.current?.lyrics !== lyrics) {
+        placed.current = { lyrics, lines, size }
+        if (scrollerRef.current) scrollerRef.current.scrollTop = 0
+      }
+      return
+    }
     // The list glides from line to line. New lyrics, or a new size, are put in place at once: there
     // is nothing to glide from, and a browser may drop a glide begun as the page goes full screen.
     const behavior = placed.current?.lines === lines && placed.current.size === size ? scrollBehavior() : 'auto'
-    placed.current = { lines, size }
+    placed.current = { lyrics, lines, size }
     lineRefs.current[Math.max(0, active)]?.scrollIntoView({ block: 'center', behavior })
-  }, [active, browsing, lines, scroller, shown, size, visible])
+  }, [active, browsing, lines, lyrics, scroller, shown, size, visible])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const at = cursor ?? tabStop
     const last = lines.length - 1
+    if (last < 0) return
+    const at = Math.max(0, Math.min(last, cursor ?? tabStop))
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: last, PageDown: at + 5, PageUp: at - 5 }[event.key]
     if (to !== undefined) {
       event.preventDefault()
@@ -151,7 +173,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
           the screen's, so it stays within the space between the title and the controls. The pane places
           the list itself: Chromium's scroll anchoring would move it by that room again going full screen. */}
       <div
-        ref={setScroller}
+        ref={attachScroller}
         onWheel={onReaderScroll}
         onTouchMove={onReaderScroll}
         className={cn(
@@ -182,6 +204,7 @@ export function LyricsPane({ lyrics, onSeek, status: given, onRetry: givenRetry,
                     onSeek(line.startMs)
                     // A click seeks and leaves the lyrics following the music.
                     setCursor(null)
+                    clearScroll()
                   }}
                   style={{ '--lyric-opacity': look.opacity, '--lyric-blur': `${look.blur}px` } as CSSProperties}
                   className={cn(

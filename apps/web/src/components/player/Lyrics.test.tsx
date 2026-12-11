@@ -102,6 +102,83 @@ describe('LyricsPane', () => {
       vi.useRealTimers()
     }
   })
+
+  it('resets keyboard cursor and keeps a valid tab stop when a shorter track starts', async () => {
+    const onSeek = vi.fn()
+    const clock = new PositionClock(() => 0)
+    const view = (lyrics: Lyrics) => (
+      <PositionContext value={clock}>
+        <button type="button">Before</button>
+        <LyricsPane lyrics={lyrics} status="ready" onSeek={onSeek} />
+        <button type="button">After</button>
+      </PositionContext>
+    )
+    const { rerender } = render(view(long))
+    screen.getByRole('button', { name: 'Before' }).focus()
+    await userEvent.tab()
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(screen.getByRole('option', { name: 'Line 40' }))
+
+    rerender(view(synced))
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(3)
+    expect(options.filter(option => option.tabIndex === 0)).toHaveLength(1)
+
+    // Pressing Enter or Space on the listbox must not throw and must seek to a valid line.
+    const list = screen.getByRole('listbox', { name: 'Lyrics' })
+    fireEvent.keyDown(list, { key: 'Enter' })
+    expect(onSeek).toHaveBeenLastCalledWith(1000)
+    fireEvent.keyDown(list, { key: ' ' })
+    expect(onSeek).toHaveBeenLastCalledWith(1000)
+
+    // Keyboard navigation still reaches the listbox with Tab.
+    screen.getByRole('button', { name: 'Before' }).focus()
+    await userEvent.tab()
+    expect(document.activeElement).toBe(screen.getByRole('option', { name: 'One' }))
+  })
+
+  it('clears manual scrolling immediately when a synced line is clicked to seek', () => {
+    vi.useFakeTimers()
+    try {
+      const onSeek = vi.fn()
+      renderWithApp(<LyricsPane lyrics={synced} status="ready" onSeek={onSeek} />)
+      const two = screen.getByRole('option', { name: 'Two' })
+      const three = screen.getByRole('option', { name: 'Three' })
+      const resting = three.style.getPropertyValue('--lyric-blur')
+      fireEvent.wheel(screen.getByRole('listbox', { name: 'Lyrics' }), { deltaY: 40 })
+      expect(three.style.getPropertyValue('--lyric-blur')).toBe('0px')
+
+      fireEvent.click(two)
+      expect(onSeek).toHaveBeenCalledWith(2000)
+      // Clicking restores normal blur immediately instead of waiting out the scroll timeout.
+      expect(three.style.getPropertyValue('--lyric-blur')).toBe(resting)
+
+      // A subsequent manual scroll is not cancelled early by the cleared timer.
+      vi.advanceTimersByTime(resumeFollowMs - 500)
+      fireEvent.wheel(screen.getByRole('listbox', { name: 'Lyrics' }), { deltaY: 40 })
+      expect(three.style.getPropertyValue('--lyric-blur')).toBe('0px')
+      act(() => vi.advanceTimersByTime(500))
+      expect(three.style.getPropertyValue('--lyric-blur')).toBe('0px')
+      act(() => vi.advanceTimersByTime(resumeFollowMs))
+      expect(three.style.getPropertyValue('--lyric-blur')).toBe(resting)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resets scrollTop to 0 when plain lyrics change to a new track', () => {
+    const nextPlain: Lyrics = { ...plain, trackId: '00000000-0000-4000-8300-000000000009', plain: 'Second song\nPlain words' }
+    const clock = new PositionClock(() => 0)
+    const view = (lyrics: Lyrics) => <PositionContext value={clock}><LyricsPane lyrics={lyrics} status="ready" onSeek={vi.fn()} /></PositionContext>
+    const { rerender } = render(view(plain))
+    const scroller = screen.getByText(/Paper boats/).parentElement!
+    scroller.scrollTop = 240
+    expect(scroller.scrollTop).toBe(240)
+
+    rerender(view(nextPlain))
+    expect(screen.getByText(/Second song/).parentElement).toBe(scroller)
+    expect(scroller.scrollTop).toBe(0)
+  })
 })
 
 const long: Lyrics = { ...synced, lines: Array.from({ length: 40 }, (_, index) => ({ startMs: 1000 * (index + 1), text: `Line ${index + 1}` })) }
