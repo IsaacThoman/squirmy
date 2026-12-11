@@ -8,7 +8,7 @@ Squirmy for Android connects to the same server and playback session as the web 
 
 Use **Playback device** to move the session to another device or control the one already playing. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
 
-With TalkBack, activate the mini-player to hear the Now Playing heading and song. In a song’s options, keep swiping forward at the last visible row to expand the sheet, or use **Expand for more actions** on the song title. To reorder the queue, focus a song and choose **Move up** or **Move down** from its accessibility actions. TalkBack announces its new position.
+With TalkBack, activate the mini-player to hear the Now Playing heading and song. In a song’s options, keep swiping forward at the last visible row to expand the sheet, or use **Expand for more actions** on the song title. To reorder the queue, focus a song and choose **Move up** or **Move down** from its accessibility actions; at either end of its list they carry it into the list above or below. TalkBack announces its new position.
 
 ## Audio format
 

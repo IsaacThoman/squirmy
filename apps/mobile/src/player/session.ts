@@ -332,12 +332,15 @@ export type QueuePlacement = 'up' | 'down' | 'remove';
 
 /**
  * A queued row's own menu entries, after its song's: Move up and Move down while there is a
- * place to move to, and Remove from queue. Ids start `queue:`, which no song action's does.
+ * place to move to (in its list, or across into the list shown above or below it: `across`),
+ * and Remove from queue. Ids start `queue:`, which no song action's does.
  */
-export function queuePlacementEntries({ index, total }: Pick<QueuePosition, 'index' | 'total'>): { id: `queue:${QueuePlacement}`; title: string; icon: string; destructive?: boolean }[] {
+export function queuePlacementEntries(
+  { index, total }: Pick<QueuePosition, 'index' | 'total'>, across: { above?: boolean; below?: boolean } = {},
+): { id: `queue:${QueuePlacement}`; title: string; icon: string; destructive?: boolean }[] {
   return [
-    ...index > 0 ? [{ id: 'queue:up' as const, title: 'Move up', icon: 'chevron.up' }] : [],
-    ...index + 1 < total ? [{ id: 'queue:down' as const, title: 'Move down', icon: 'chevron.down' }] : [],
+    ...index > 0 || across.above ? [{ id: 'queue:up' as const, title: 'Move up', icon: 'chevron.up' }] : [],
+    ...index + 1 < total || across.below ? [{ id: 'queue:down' as const, title: 'Move down', icon: 'chevron.down' }] : [],
     { id: 'queue:remove', title: 'Remove from queue', icon: 'trash', destructive: true },
   ];
 }

@@ -30,7 +30,10 @@ import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
-import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart, type QueueSwipe } from './queueList';
+import {
+  isUpcoming, queueAcross, queueDropTarget, queueItemEntry, queueListSnapshot, queueMoveNotice, queuePartEntries, queuePosition, queueStep,
+  upcomingLists, type QueuePart, type QueueSwipe, type QueueTarget,
+} from './queueList';
 import type { QueueProps } from './QueuePage';
 import { queuedEntryActions, queuePlacement, queuePlacementEntries, runQueuedEntry, type QueuePosition } from './session';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
@@ -125,8 +128,8 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.
-  const latest = useRef({ items, queue, heart, status, likes });
-  latest.current = { items, queue, heart, status, likes };
+  const latest = useRef({ items, queue, heart, status, likes, modes });
+  latest.current = { items, queue, heart, status, likes, modes };
 
   // Opened again, the page is back on the song playing, as Apple Music's queue is. Left, the
   // player's own artwork and lines start from where the page has them: read once, now.
@@ -143,9 +146,12 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     }
   }, [listId, nowPlayingShift, selected]);
 
-  const move = useCallback((entryId: string, index: number) => {
-    selectionFeedback();
-    actions.moveInQueue(entryId, index);
+  // A song moved into another part of what plays next can be taken back with Undo on the player.
+  const moveTo = useCallback((item: string, entry: { part: QueuePart; entryId: string }, target: QueueTarget) => {
+    if (target.part === entry.part) return actions.moveInQueue(entry.entryId, target.index);
+    const row = latest.current.items[item];
+    const title = row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined;
+    return actions.moveInQueue(entry.entryId, target.index, upcomingLists[target.part], queueMoveNotice(target.part, latest.current.modes.context, title));
   }, [actions]);
 
   const select = useCallback((item: string, id: string) => {
@@ -153,14 +159,17 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     const placement = queuePlacement(id);
     if (entry && placement) {
       const position = queuePosition(latest.current, entry.part, entry.entryId);
-      if (!position) return;
-      if (placement === 'up') return actions.moveInQueue(entry.entryId, position.index - 1);
-      if (placement === 'down') return actions.moveInQueue(entry.entryId, position.index + 1);
+      if (!position || !isUpcoming(entry.part)) return;
+      if (placement === 'up' || placement === 'down') {
+        // Up from the top of a part, or down from its end, crosses into the part shown next to it.
+        const target = queueStep(latest.current.queue, latest.current.modes.autoplay, entry.part, entry.entryId, placement);
+        return target ? moveTo(item, entry, target) : undefined;
+      }
       const row = latest.current.items[item];
       return actions.removeWithUndo(entry.entryId, row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined);
     }
     selectors.current.get(item)?.(id);
-  }, [actions]);
+  }, [actions, moveTo]);
 
   /** The song of a row, if its summary is in. */
   const rowTrack = useCallback((item: string): TrackSummary | undefined => {
@@ -238,17 +247,20 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     }
   }, [actions, rowTrack, run, select, store]);
 
-  // The list says which row the moved one now follows; its place is worked out against the queue
-  // as it is now, which may have changed (a song ended) since the drag began.
-  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after } }) => {
+  // The list says which part the moved row is in now (its own, or another of what plays next) and
+  // which row it now follows; its place is worked out against the queue as it is now, which may
+  // have changed (a song ended) since the drag began.
+  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, section, after } }) => {
     resync();
     const entry = queueItemEntry(item);
-    if (!entry) return;
+    if (!entry || !isUpcoming(section)) return;
     const neighbour = after ? queueItemEntry(after)?.entryId ?? null : null;
     if (after && !neighbour) return;
-    const index = queueMoveIndex(queuePartEntries(latest.current.queue, entry.part), entry.entryId, neighbour);
-    if (index !== null) move(entry.entryId, index);
-  }, [move, resync]);
+    const target = queueDropTarget(latest.current.queue, entry, section, neighbour);
+    if (!target) return;
+    selectionFeedback();
+    moveTo(item, entry, target);
+  }, [moveTo, resync]);
 
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(({ nativeEvent }) => {
     const entry = queueItemEntry(nativeEvent.item);
@@ -347,6 +359,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       const found = entry && findEntry(queue, entry.part, entry.entryId);
       if (!entry || !found) return null;
       return <QueueRowMenu key={request.request} request={request} entry={found} position={queuePosition({ queue }, entry.part, entry.entryId)}
+        across={queueAcross(queue, modes.autoplay, entry.part)}
         onAnswer={answer} runQueued={runQueued} run={run} />;
     })}
   </View>;
@@ -439,8 +452,8 @@ type Answer = (request: MenuRequest, entries: readonly ListMenuEntry[], select: 
  * (Move to end for Add to queue, and no Play next on the first row), then Move up, Move down
  * and Remove from queue. Mounted for the one render that answers, then gone.
  */
-function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
-  request: MenuRequest; entry: QueueEntry; position: QueuePosition | undefined; onAnswer: Answer;
+function QueueRowMenu({ request, entry, position, across, onAnswer, runQueued, run }: {
+  request: MenuRequest; entry: QueueEntry; position: QueuePosition | undefined; across: { above: boolean; below: boolean }; onAnswer: Answer;
   runQueued: ReturnType<typeof useQueueHandlers>['runQueued']; run: ReturnType<typeof useQueueHandlers>['run'];
 }) {
   const track = useTrack(entry.trackId, entry.albumId);
@@ -460,7 +473,7 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
   useLayoutEffect(() => {
     const listed = track ? trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
     const actions = position ? queuedEntryActions(listed, position) : listed;
-    const entries = playerMenuEntries(actions, { extra: position ? queuePlacementEntries(position) : [] });
+    const entries = playerMenuEntries(actions, { extra: position ? queuePlacementEntries(position, across) : [] });
     onAnswer(request, entries, id => runTrackEntry(actions, id, action => {
       if (!track) return;
       if (position) runQueued(entry, track, action, position);

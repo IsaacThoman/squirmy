@@ -42,7 +42,7 @@ export function moveQueueRow(
   return `${titleOf(entry) ?? 'Song'} moved to position ${to + 1} of ${entries.length}`;
 }
 
-/** Parts whose rows move: reorder within their list. Every part's rows swipe (`queueRowSwipes`). */
+/** Parts whose rows move: within their list and between them. Every part's rows swipe (`queueRowSwipes`). */
 export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
 
 /**
@@ -134,10 +134,55 @@ export function queueItemOffsets(items: readonly QueuePageItem[], heights: Queue
   return offsets;
 }
 
-/** The slot a dragged row is over: where it started plus the rows it has travelled, kept in its list. */
-export function queueDragTarget(from: number, travel: number, rowHeight: number, count: number): number {
+/** A part of what plays next as a dragged row sees it: where its first row starts in the list, and how many it has. */
+export type QueueDragPart = { part: string; top: number; count: number };
+
+/** Each part of what plays next whose rows show, top to bottom, for `queueDropSlot`. */
+export function queueDragParts(items: readonly QueuePageItem[], offsets: readonly number[]): QueueDragPart[] {
+  const parts: QueueDragPart[] = [];
+  items.forEach((item, index) => {
+    if (item.kind !== 'row' || !movableParts.includes(item.part)) return;
+    const last = parts[parts.length - 1];
+    if (last?.part === item.part) last.count += 1;
+    else parts.push({ part: item.part, top: offsets[index]!, count: 1 });
+  });
+  return parts;
+}
+
+/**
+ * The slot a dragged row is over: in its own part, where it started plus the rows it has
+ * travelled; or in another part of what plays next, before any of its rows or after the last.
+ * Whichever slot's top is nearest the row's wins, its own part when as near.
+ */
+export function queueDropSlot(
+  parts: readonly QueueDragPart[], fromPart: string, from: number, travel: number, rowHeight: number,
+): { part: string; index: number } {
   'worklet';
-  return Math.max(0, Math.min(count - 1, from + Math.round(travel / rowHeight)));
+  let origin = -1;
+  for (let i = 0; i < parts.length; i++) if (parts[i]!.part === fromPart) origin = i;
+  if (origin < 0) return { part: fromPart, index: from };
+  const y = parts[origin]!.top + from * rowHeight + travel;
+  let best = { part: fromPart, index: from };
+  let nearest = Infinity;
+  for (let i = 0; i < parts.length; i++) {
+    const { part, top, count } = parts[i]!;
+    // In its own part the row takes one of its places; elsewhere it can also go after the last row.
+    const last = part === fromPart ? count - 1 : count;
+    const index = Math.max(0, Math.min(last, Math.round((y - top) / rowHeight)));
+    const distance = Math.abs(y - (top + index * rowHeight));
+    if (distance < nearest || (distance === nearest && part === fromPart)) {
+      best = { part, index };
+      nearest = distance;
+    }
+  }
+  return best;
+}
+
+/** Where a slot of `queueDropSlot` starts in the list: a dragged row lands there. */
+export function queueSlotTop(parts: readonly QueueDragPart[], part: string, index: number, rowHeight: number): number {
+  'worklet';
+  for (let i = 0; i < parts.length; i++) if (parts[i]!.part === part) return parts[i]!.top + index * rowHeight;
+  return 0;
 }
 
 /** How far a row swipes before letting go acts: a third of its width, at least 96 dp. */

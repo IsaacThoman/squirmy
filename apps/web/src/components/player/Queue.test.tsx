@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import type { QueueItem } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
-import type { Player, PlayerControls, PlayerState } from '@/player/player-context'
+import { JamContext, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
+import type { JamInfo } from '@squirmy/contracts'
 import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { QueueContent, SortableQueue } from './Queue'
 
@@ -293,3 +294,104 @@ describe('QueueContent', () => {
   })
 })
 
+
+describe('moving songs between Next in queue, Next from and Autoplay', () => {
+  const [first, second, third] = items
+  const entry = (item: QueueItem, id: string) => ({ ...item, entry: { ...item.entry, id } })
+  const state = (overrides: Partial<PlayerState> = {}) => ({
+    current: null, playing: false, waiting: false, history: [], previous: [], shuffle: false, repeat: 'off', context: { type: 'album', id: 'a1', title: 'Night Drives' }, outage: null,
+    manual: [entry(first, 'm0')],
+    queue: [entry(second, 'q0'), entry(third, 'q1')],
+    autoplayQueue: [entry(first, 'a0')],
+    autoplay: true,
+    ...overrides,
+  }) as unknown as PlayerState
+
+  function render(playerState = state(), jam?: JamInfo) {
+    const moveEntry = vi.fn()
+    const controls = new Proxy({}, { get: (_, key) => key === 'moveEntry' ? moveEntry : vi.fn() }) as PlayerControls
+    const queue = <QueueContent player={{ state: playerState, controls }} />
+    renderWithApp(jam ? <JamContext value={jam}>{queue}</JamContext> : queue)
+    // Lay the three lists out as a browser would: Next in queue at 100, Next from at 200, Autoplay at 350.
+    const lists = screen.getAllByRole('list')
+    lists.forEach((list, index) => {
+      const top = [100, 200, 350][index]!
+      list.getBoundingClientRect = () => ({ top, bottom: top + 96, left: 0, right: 300, width: 300, height: 96, x: 0, y: top, toJSON: () => ({}) })
+    })
+    return { moveEntry, lists }
+  }
+
+  const drag = (name: string, from: number, to: number) => {
+    const row = screen.getAllByRole('button', { name })[0]!
+    fireEvent.pointerDown(row, { button: 0, clientY: from, pointerId: 1 })
+    fireEvent.pointerMove(row, { clientY: from + 10, pointerId: 1 })
+    fireEvent.pointerMove(row, { clientY: to, pointerId: 1 })
+    return row
+  }
+
+  it('lets the only song of Next in queue be picked up while Next from has songs', () => {
+    render()
+    expect(screen.getAllByRole('list')).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: 'Play Soft Signal' })[0]).toHaveClass('cursor-grab')
+    // Autoplay's suggestions move too.
+    expect(screen.getAllByRole('button', { name: 'Play Soft Signal' })[1]).toHaveClass('cursor-grab')
+  })
+
+  it('drags the only song of Next in queue down into Next from', () => {
+    const { moveEntry } = render()
+    // From the middle of Next in queue's row (124) to between Next from's two songs (272).
+    const row = drag('Play Soft Signal', 124, 124 + 148)
+    // Next from shows where it would go.
+    expect(document.querySelector('li[aria-hidden]')).toHaveStyle({ top: '47px' })
+    fireEvent.pointerUp(row, { pointerId: 1 })
+    expect(moveEntry).toHaveBeenCalledWith('m0', 1, 'queue')
+    expect(document.querySelector('li[aria-hidden]')).toBeNull()
+  })
+
+  it('drags songs of Next from and Autoplay up into Next in queue', () => {
+    const { moveEntry } = render()
+    fireEvent.pointerUp(drag('Play Passing Glass', 272, 272 - 148), { pointerId: 1 })
+    expect(moveEntry).toHaveBeenLastCalledWith('q1', 0, 'manual')
+    fireEvent.pointerUp(drag('Play Amber', 224, 224 - 76), { pointerId: 1 })
+    expect(moveEntry).toHaveBeenLastCalledWith('q0', 1, 'manual')
+    const suggestion = screen.getAllByRole('button', { name: 'Play Soft Signal' })[1]!
+    fireEvent.pointerDown(suggestion, { button: 0, clientY: 374, pointerId: 2 })
+    fireEvent.pointerMove(suggestion, { clientY: 364, pointerId: 2 })
+    fireEvent.pointerMove(suggestion, { clientY: 248, pointerId: 2 })
+    fireEvent.pointerUp(suggestion, { pointerId: 2 })
+    expect(moveEntry).toHaveBeenLastCalledWith('a0', 1, 'queue')
+  })
+
+  it('keeps a song in its own list while one of its places is nearest', () => {
+    const { moveEntry } = render()
+    fireEvent.pointerUp(drag('Play Amber', 224, 224 + 48), { pointerId: 1 })
+    expect(moveEntry).toHaveBeenLastCalledWith('q0', 1)
+  })
+
+  it('moves a song past the end of its list with the arrow keys into the next one', () => {
+    const { moveEntry } = render()
+    fireEvent.keyDown(screen.getAllByRole('button', { name: 'Play Soft Signal' })[0]!, { key: 'ArrowDown' })
+    expect(moveEntry).toHaveBeenLastCalledWith('m0', 0, 'queue')
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Play Amber' }), { key: 'ArrowUp' })
+    expect(moveEntry).toHaveBeenLastCalledWith('q0', 1, 'manual')
+    fireEvent.keyDown(screen.getAllByRole('button', { name: 'Play Soft Signal' })[1]!, { key: 'ArrowUp' })
+    expect(moveEntry).toHaveBeenLastCalledWith('a0', 2, 'queue')
+    // Nothing above Next in queue.
+    moveEntry.mockClear()
+    fireEvent.keyDown(screen.getAllByRole('button', { name: 'Play Soft Signal' })[0]!, { key: 'ArrowUp' })
+    expect(moveEntry).not.toHaveBeenCalled()
+  })
+
+  it('moves nothing for a member of someone else’s jam', () => {
+    const { moveEntry } = render(state(), { role: 'member', queuePolicy: 'everyone' } as JamInfo)
+    // The host picks what plays: the row names its song rather than offer to play it.
+    expect(screen.getAllByRole('button', { name: 'Soft Signal' })[0]).not.toHaveClass('cursor-grab')
+    fireEvent.pointerUp(drag('Soft Signal', 124, 124 + 148), { pointerId: 1 })
+    expect(moveEntry).not.toHaveBeenCalled()
+  })
+
+  it('gives a lone song nothing to be dragged past', () => {
+    render(state({ queue: [], autoplay: false }))
+    expect(screen.getByRole('button', { name: 'Play Soft Signal' })).not.toHaveClass('cursor-grab')
+  })
+})

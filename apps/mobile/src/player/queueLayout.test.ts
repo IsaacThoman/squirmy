@@ -1,7 +1,8 @@
 import type { QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  moveQueueRow, queueDragTarget, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSwipeOutcome, type QueuePageInput,
+  moveQueueRow, queueDragParts, queueDropSlot, queueEdgeScroll, queueItemHeights, queueItemOffsets, queuePageItems, queueSlotTop, queueSwipeOutcome,
+  type QueueDragPart, type QueuePageInput,
 } from './queueLayout';
 
 const entry = (id: string) => ({ id, trackId: `t-${id}`, albumId: null, state: 'ready' }) as unknown as QueueEntry;
@@ -71,12 +72,56 @@ describe('queueItemOffsets', () => {
   });
 });
 
-describe('queueDragTarget', () => {
+describe('queueDropSlot', () => {
+  // Next in queue with one song at 100, its heading 64 tall, then Next from (3 songs), its heading, then Autoplay (2).
+  const parts: QueueDragPart[] = [
+    { part: 'manual', top: 100, count: 1 },
+    { part: 'upNext', top: 236, count: 3 },
+    { part: 'autoplay', top: 516, count: 2 },
+  ];
+
   it('moves a slot per row travelled, within the list', () => {
-    expect(queueDragTarget(2, 0, 72, 5)).toBe(2);
-    expect(queueDragTarget(2, 40, 72, 5)).toBe(3);
-    expect(queueDragTarget(2, -150, 72, 5)).toBe(0);
-    expect(queueDragTarget(2, 1000, 72, 5)).toBe(4);
+    const one: QueueDragPart[] = [{ part: 'upNext', top: 0, count: 5 }];
+    expect(queueDropSlot(one, 'upNext', 2, 0, 72)).toEqual({ part: 'upNext', index: 2 });
+    expect(queueDropSlot(one, 'upNext', 2, 40, 72)).toEqual({ part: 'upNext', index: 3 });
+    expect(queueDropSlot(one, 'upNext', 2, -150, 72)).toEqual({ part: 'upNext', index: 0 });
+    expect(queueDropSlot(one, 'upNext', 2, 1000, 72)).toEqual({ part: 'upNext', index: 4 });
+  });
+
+  it('takes the only song of Next in queue down into Next from', () => {
+    expect(queueDropSlot(parts, 'manual', 0, 30, 72)).toEqual({ part: 'manual', index: 0 });
+    expect(queueDropSlot(parts, 'manual', 0, 136, 72)).toEqual({ part: 'upNext', index: 0 });
+    expect(queueDropSlot(parts, 'manual', 0, 136 + 72, 72)).toEqual({ part: 'upNext', index: 1 });
+    // After the last song of Next from rather than into Autoplay, while that is nearer.
+    expect(queueDropSlot(parts, 'manual', 0, 236 - 100 + 3 * 72, 72)).toEqual({ part: 'upNext', index: 3 });
+  });
+
+  it('takes songs of Next from and Autoplay up into Next in queue', () => {
+    expect(queueDropSlot(parts, 'upNext', 0, -136, 72)).toEqual({ part: 'manual', index: 0 });
+    // Just above Next from's heading: after the song of Next in queue.
+    expect(queueDropSlot(parts, 'upNext', 1, -72 - 64, 72)).toEqual({ part: 'manual', index: 1 });
+    expect(queueDropSlot(parts, 'autoplay', 0, -416, 72)).toEqual({ part: 'manual', index: 0 });
+    expect(queueDropSlot(parts, 'autoplay', 1, (236 + 72) - (516 + 72), 72)).toEqual({ part: 'upNext', index: 1 });
+  });
+
+  it('keeps the row in its own part when another is as near', () => {
+    // Half way between Next in queue's song and Next from's first: its own place wins.
+    expect(queueDropSlot(parts, 'manual', 0, 68, 72)).toEqual({ part: 'manual', index: 0 });
+  });
+
+  it('lands the row where its slot starts', () => {
+    expect(queueSlotTop(parts, 'upNext', 2, 72)).toBe(236 + 144);
+    expect(queueSlotTop(parts, 'manual', 1, 72) - queueSlotTop(parts, 'upNext', 0, 72)).toBe(-64);
+  });
+
+  it('finds where each part of what plays next starts', () => {
+    const { items } = queuePageItems({ queue: queue({ manual: [entry('m1')], queue: [entry('q1'), entry('q2')], autoplayQueue: [entry('a1')] }), autoplay: true, context: null });
+    const offsets = queueItemOffsets(items, { row: 72, heading: 64, autoplay: 68, toggles: 44, empty: 200 });
+    expect(queueDragParts(items, offsets)).toEqual([
+      { part: 'manual', top: 64, count: 1 },
+      { part: 'upNext', top: 64 + 72 + 64, count: 2 },
+      { part: 'autoplay', top: 64 + 72 + 64 + 144 + 68, count: 1 },
+    ]);
   });
 });
 

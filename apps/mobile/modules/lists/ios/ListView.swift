@@ -48,6 +48,10 @@ final class ListCollectionView: UICollectionView {
   }
   /** A row is carried by the collection view's interactive movement (a press and hold on the row). */
   private(set) var moving = false
+  /** A row was picked up at this index path. */
+  var onMovingBegan: ((IndexPath) -> Void)?
+  /** The carried row is about to go back where it was. */
+  var onMovingCanceled: (() -> Void)?
   var onMovingEnded: (() -> Void)?
 
   override func didMoveToWindow() {
@@ -80,7 +84,10 @@ final class ListCollectionView: UICollectionView {
 
   override func beginInteractiveMovementForItem(at indexPath: IndexPath) -> Bool {
     let began = super.beginInteractiveMovementForItem(at: indexPath)
-    if began { moving = true }
+    if began {
+      moving = true
+      onMovingBegan?(indexPath)
+    }
     return began
   }
 
@@ -90,6 +97,7 @@ final class ListCollectionView: UICollectionView {
   }
 
   override func cancelInteractiveMovement() {
+    onMovingCanceled?()
     super.cancelInteractiveMovement()
     endMoving()
   }
@@ -104,7 +112,8 @@ final class ListCollectionView: UICollectionView {
 /**
  * A native list (iOS): a `UICollectionView` whose sections, rows and headings JavaScript gives as
  * data (`ListsModule.setSnapshot`, `updateItems`), with headings that pin (`PinnedListLayout`),
- * rows that can be reordered within their section, menus built only when they open, and covers
+ * rows that can be reordered within their section (or between the sections of a `moveGroup`),
+ * menus built only when they open, and covers
  * from expo-image's cache. Nothing in it is a React view, so scrolling it involves neither
  * JavaScript nor React Native: rows are UIKit cells, recycled as they scroll.
  *
@@ -293,7 +302,16 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     collectionView.allowsSelection = false
     // A drag puts the keyboard away, as the browse screens' lists did (Find in your library, Search).
     collectionView.keyboardDismissMode = .onDrag
+    collectionView.onMovingBegan = { [weak self] indexPath in
+      guard let self, let id = self.dataSource.itemIdentifier(for: indexPath) else { return }
+      self.carried = (id, indexPath, indexPath)
+    }
+    collectionView.onMovingCanceled = { [weak self] in
+      // UIKit puts the row back and lays the list out from the data source's order again.
+      self?.carried = nil
+    }
     collectionView.onMovingEnded = { [weak self] in
+      self?.carried = nil
       self?.reorderingItems.removeAll()
       self?.movingEnded()
     }
@@ -496,6 +514,18 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
       diffable.appendItems(unique, toSection: section.id)
       for item in unique { items[item] = section.id }
     }
+    // A row dropped into another section comes back under the id the snapshot gives it there: it
+    // stays where it was dropped, rather than fade out and in again.
+    var renamed: [String: String] = [:]
+    // (Until a snapshot without its old id comes: one sent meanwhile still has it.)
+    if let moved = crossMoved, items[moved.id] == nil {
+      crossMoved = nil
+      let current = Set(dataSource.snapshot().itemIdentifiers)
+      if let id = ListMoves.renamed(moved.id, into: moved.section, current: current, next: next.sections.map { ($0.id, $0.items) }) {
+        renamed[id] = moved.id
+        if let height = heights[moved.id] { heights[id] = height }
+      }
+    }
     sectionOfItem = items
     // Heights of rows that left are forgotten; headings keep theirs.
     let headers = Set(next.sections.compactMap(\.header))
@@ -520,9 +550,12 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     // Rows only taken away (a swipe, Remove, Clear) or only put back (Undo, Add to queue) move:
     // the others close the gap or make room, as the system's lists do. Anything else is set at once.
     let animates = !isListMode && placed && collectionView.window != nil && !UIAccessibility.isReduceMotionEnabled
-      && Self.animatesChange(from: dataSource.snapshot().itemIdentifiers, to: diffable.itemIdentifiers)
+      && Self.animatesChange(from: dataSource.snapshot().itemIdentifiers, to: diffable.itemIdentifiers, renamed: renamed)
     let update: () -> Void = {
-      if animates { self.layout.capturesNextUpdate = true }
+      if animates {
+        self.layout.capturesNextUpdate = true
+        self.layout.renamed = renamed
+      }
       self.dataSource.apply(diffable, animatingDifferences: animates)
       // A set of every row id of a long list is made only when rows wait to be forgotten (they did while a row was carried).
       if let store = self.store, !store.retired.isEmpty { store.purgeRetired(keeping: Set(items.keys).union(headers)) }
@@ -581,7 +614,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
    * Whether going from rows `old` to `new` is animated: only rows taken away, or only rows put
    * in, the others keeping their order, and not too many of them.
    */
-  static func animatesChange(from old: [String], to new: [String]) -> Bool {
+  static func animatesChange(from old: [String], to new: [String], renamed: [String: String] = [:]) -> Bool {
+    // A row that only came back under another id (dropped into another section) moves as itself.
+    let new = renamed.isEmpty ? new : new.map { renamed[$0] ?? $0 }
+    if !renamed.isEmpty, old == new { return true }
     guard old != new, abs(old.count - new.count) <= animatedChangeLimit else { return false }
     let (short, long) = old.count < new.count ? (old, new) : (new, old)
     var index = long.startIndex
@@ -751,11 +787,21 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   func layoutSections() -> [LayoutSection] {
     let current = dataSource.snapshot()
-    return current.sectionIdentifiers.map { id in
+    var sections = current.sectionIdentifiers.map { id in
       LayoutSection(spec: specs[id] ?? SectionSpec(id: id, header: nil, items: [], inset: nil, insetTrailing: nil, separatorTrailing: nil, reorder: nil, clip: nil,
                                                     pin: nil, kind: nil, headerKind: nil, slot: nil),
                     items: current.itemIdentifiers(inSection: id))
     }
+    // A row carried into another section is laid out there, as UIKit has it, until it is dropped.
+    if let carried, carried.target.section != carried.original.section {
+      let order = ListMoves.carrying(carried.id, to: carried.target, in: moveSections(sections))
+      sections = zip(sections, order).map { LayoutSection(spec: $0.spec, items: $1.items) }
+    }
+    return sections
+  }
+
+  private func moveSections(_ sections: [LayoutSection]) -> [ListMoves.Section] {
+    sections.map { ListMoves.Section(id: $0.spec.id, items: $0.items, group: $0.spec.moveGroup, reorders: $0.spec.reorder == true) }
   }
 
   func itemHeight(_ id: String, width: CGFloat) -> CGFloat {
@@ -1239,24 +1285,40 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   // MARK: Reordering
 
+  /**
+   * The row being carried: where it was picked up and where it is now (the last place this
+   * delegate gave UIKit). The pinned layout lays it out there (`layoutSections`), as the data
+   * source has it only once it is dropped.
+   */
+  private var carried: (id: String, original: IndexPath, target: IndexPath)?
+  /** The row the last drop carried into another section, and that section, until the next snapshot names it. */
+  private var crossMoved: (id: String, section: String)?
+
   func collectionView(_ collectionView: UICollectionView, targetIndexPathForMoveOfItemFromOriginalIndexPath originalIndexPath: IndexPath,
                       atCurrentIndexPath currentIndexPath: IndexPath, toProposedIndexPath proposedIndexPath: IndexPath) -> IndexPath {
-    // Within its own section only: Up next stays Up next, a suggestion stays a suggestion.
-    guard proposedIndexPath.section != originalIndexPath.section else { return proposedIndexPath }
-    let count = collectionView.numberOfItems(inSection: originalIndexPath.section)
-    return IndexPath(item: proposedIndexPath.section < originalIndexPath.section ? 0 : max(0, count - 1), section: originalIndexPath.section)
+    // Within its own section, or into another of its move group (the queue's Next in queue, Next
+    // from and Autoplay); never among the history, the song playing or the toggles.
+    let sections = moveSections(layoutSections())
+    let target = ListMoves.target(original: originalIndexPath, current: currentIndexPath, proposed: proposedIndexPath, sections: sections)
+    if let carried, carried.original == originalIndexPath { self.carried = (carried.id, originalIndexPath, target) }
+    return target
   }
 
   private func didReorder(_ transaction: NSDiffableDataSourceTransaction<String, String>) {
-    for section in transaction.finalSnapshot.sectionIdentifiers {
-      guard transaction.initialSnapshot.indexOfSection(section) != nil else { continue }
-      let before = transaction.initialSnapshot.itemIdentifiers(inSection: section)
-      let after = transaction.finalSnapshot.itemIdentifiers(inSection: section)
-      guard before != after, let moved = movedItem(before, after),
-            let from = before.firstIndex(of: moved), let to = after.firstIndex(of: moved) else { continue }
+    carried = nil
+    let sections = { (snapshot: NSDiffableDataSourceSnapshot<String, String>) in
+      snapshot.sectionIdentifiers.map { (id: $0, items: snapshot.itemIdentifiers(inSection: $0)) }
+    }
+    if let move = ListMoves.moved(before: sections(transaction.initialSnapshot), after: sections(transaction.finalSnapshot)) {
       // The row it now follows, by id: JavaScript places the entry against the queue as it is
-      // then, which an index into a list that changed meanwhile would not.
-      onMove(["item": moved, "section": section, "after": to > 0 ? after[to - 1] : NSNull(), "from": from, "to": to])
+      // then, which an index into a list that changed meanwhile would not. `section` is where it
+      // went, `fromSection` where it came from.
+      onMove(["item": move.item, "section": move.toSection, "fromSection": move.fromSection, "after": move.after ?? NSNull(),
+              "from": move.from, "to": move.to])
+      if move.toSection != move.fromSection {
+        sectionOfItem[move.item] = move.toSection
+        crossMoved = (move.item, move.toSection)
+      }
     }
     // The data source now has the new order; keep `snapshot` in step until JavaScript sends its own.
     if let current = snapshot {
@@ -1269,15 +1331,6 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     // one for the move (`onMove`), with whatever else changed meanwhile.
     pendingSnapshot = nil
     layout.invalidateLayout()
-  }
-
-  /** The one row a drag moved: without it, the two orders are the same. */
-  private func movedItem(_ before: [String], _ after: [String]) -> String? {
-    guard let first = (0..<min(before.count, after.count)).first(where: { before[$0] != after[$0] }) else { return nil }
-    for candidate in [before[first], after[first]] where before.filter({ $0 != candidate }) == after.filter({ $0 != candidate }) {
-      return candidate
-    }
-    return nil
   }
 
   // MARK: Prefetching covers
@@ -1407,7 +1460,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 extension SectionSpec {
   func with(items: [String]) -> SectionSpec {
     SectionSpec(id: id, header: header, items: items, inset: inset, insetTrailing: insetTrailing, separatorTrailing: separatorTrailing, reorder: reorder,
-                clip: clip, pin: pin, kind: kind, headerKind: headerKind, slot: slot)
+                clip: clip, pin: pin, kind: kind, headerKind: headerKind, slot: slot, moveGroup: moveGroup)
   }
 }
 #endif
