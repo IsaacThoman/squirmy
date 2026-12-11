@@ -57,6 +57,16 @@ export type RowAction = {
   featured?: boolean;
   /** iOS: a submenu of these in place of `onPress` (Share's link lifetimes, `useShareChoices`). */
   children?: readonly RowAction[];
+  /**
+   * iOS: a submenu of these choices in place of `onPress`, the one in force checked, each group
+   * under its heading (an album's Audio Format).
+   */
+  choices?: readonly RowChoiceGroup[];
+};
+/** A group of an action's choices (`RowAction.choices`), as a nav button's (`AlbumNavProps.choices`). */
+export type RowChoiceGroup = {
+  heading?: string;
+  options: readonly { id: string; title: string; subtitle?: string; checked?: boolean; onPress: () => void }[];
 };
 /**
  * A collection that opens `href` when pressed. On iOS the page zooms out of its cover. `dim`

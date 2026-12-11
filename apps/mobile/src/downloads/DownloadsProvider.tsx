@@ -1,10 +1,11 @@
 import { ApiError, artworkUrl, canFetch, streamUrl, type Viewer } from '@squirmy/client-core';
-import type { AlbumDetail, DolbyAtmosMode, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
+import type { AlbumDetail, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { Platform } from 'react-native';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi, type Api } from '../account/AccountProvider';
+import { audioFormatsChanged, audioFormatsKey } from '../audioFormats';
 import { accountItem } from '../data/accountStorage';
 import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
@@ -156,16 +157,17 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     if (settings) manager?.setOptions({ quality: settings.downloadQuality, wifiOnly: settings.downloadOnWifiOnly });
   }, [manager, settings?.downloadQuality, settings?.downloadOnWifiOnly]);
 
-  // Changing Dolby Atmos can change which file the server chooses for downloaded tracks.
+  // The audio format order (and which formats are fetched) can change which file the server
+  // chooses for downloaded tracks.
+  const formatsKey = audioFormatsKey(settings?.audioFormats);
   useEffect(() => {
-    if (!manager || !account || !settings) return;
-    const next = settings.dolbyAtmos ?? 'off';
-    const item = accountItem<DolbyAtmosMode>('dolbyAtmosDownloads', account);
+    if (!manager || !account || formatsKey === null) return;
+    const item = accountItem<string>('audioFormatsDownloads', account);
     const previous = item.read();
-    if (previous === next) return;
-    item.write(next);
-    if (previous !== null || next === 'auto') manager.recheck();
-  }, [account, manager, settings?.dolbyAtmos]);
+    if (previous === formatsKey) return;
+    item.write(formatsKey);
+    if (audioFormatsChanged(previous, formatsKey)) manager.recheck();
+  }, [account, manager, formatsKey]);
 
   useEffect(() => {
     manager?.setOptions({ canFetch: fetches, viewer });

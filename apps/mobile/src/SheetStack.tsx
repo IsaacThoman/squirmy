@@ -2,7 +2,7 @@ import {
   Button, Form, Group, Host, HStack, Image, NavigationDestination, NavigationLink, NavigationStack, Spacer, Text, Toolbar, ToolbarItem, VStack,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityLabel, background, buttonStyle, disabled, font, foregroundStyle, frame, lineLimit, listRowBackground, listSectionSpacing, navigationTitle,
+  accessibilityLabel, background, buttonStyle, disabled, environment, font, foregroundStyle, frame, lineLimit, listRowBackground, listSectionSpacing, navigationTitle,
   scrollContentBackground, scrollDismissesKeyboard, tint, toolbarTitleDisplayMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { createContext, useContext, useState, type ReactNode } from 'react';
@@ -75,9 +75,11 @@ export function SheetStack({ pages, children }: { pages?: (page: string) => Reac
 /**
  * One page of a sheet: its inline title, its toolbar and its form. `onClose` puts the system
  * close button in the toolbar: trailing on its own, leading when a `SheetAction` that `confirms`
- * puts its ✓ trailing. A pushed page leaves it out and gets the system back button.
+ * puts its ✓ trailing. A pushed page leaves it out and gets the system back button. `reorders`
+ * keeps the form in edit mode, so a list that moves (`List.ForEach` with `onMove`) shows its
+ * rows' reorder handles for as long as the page is open, as Settings' ordered lists do.
  */
-export function SheetPage({ title, onClose, children }: { title: string; onClose?: () => void; children?: ReactNode }) {
+export function SheetPage({ title, onClose, reorders = false, children }: { title: string; onClose?: () => void; reorders?: boolean; children?: ReactNode }) {
   const colors = useColors();
   const prominent = useProminentTint();
   // The form fills the page with the sheet's gray and its rows take the full-height row colour
@@ -88,7 +90,8 @@ export function SheetPage({ title, onClose, children }: { title: string; onClose
   const close = onClose && <Button role="close" onPress={onClose} />;
   return <Toolbar>
     <Form modifiers={[navigationTitle(title), toolbarTitleDisplayMode('inline'), scrollDismissesKeyboard('interactively'),
-      listSectionSpacing('compact'), scrollContentBackground('hidden'), background(iosSheetColors.background[appearance]), tint(colors.accent)]}>
+      listSectionSpacing('compact'), scrollContentBackground('hidden'), background(iosSheetColors.background[appearance]), tint(colors.accent),
+      ...reorders ? [environment('editMode', 'active')] : []]}>
       <Group modifiers={[listRowBackground(iosSheetColors.row[appearance])]}>
         <ConfirmSlot.Provider value={setConfirm}>{children}</ConfirmSlot.Provider>
       </Group>

@@ -1,7 +1,7 @@
 import { artworkUrl, streamUrl } from '@squirmy/client-core';
-import type { DolbyAtmosMode } from '@squirmy/contracts';
 import { useCallback, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react';
 import { useAccountKey, useServerUrl, useSignedInApi } from '../account/AccountProvider';
+import { audioFormatsChanged, audioFormatsKey } from '../audioFormats';
 import { accountItem } from '../data/accountStorage';
 import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
@@ -113,16 +113,17 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     if (settings) cache?.setSettings({ wifiQuality: settings.qualityWifi, cellularQuality: settings.qualityCellular });
   }, [cache, settings?.qualityWifi, settings?.qualityCellular]);
 
-  // Changing Dolby Atmos changes which file the server chooses for albums with both stereo and Atmos.
+  // The audio format order (and which formats are fetched) changes which file the server chooses
+  // for albums held in more than one format.
+  const formatsKey = audioFormatsKey(settings?.audioFormats);
   useEffect(() => {
-    if (!cache || !account || !settings) return;
-    const next = settings.dolbyAtmos ?? 'off';
-    const item = accountItem<DolbyAtmosMode>('dolbyAtmosCache', account);
+    if (!cache || !account || formatsKey === null) return;
+    const item = accountItem<string>('audioFormatsCache', account);
     const previous = item.read();
-    if (previous === next) return;
-    item.write(next);
-    if (previous !== null || next === 'auto') cache.recheckAll();
-  }, [account, cache, settings?.dolbyAtmos]);
+    if (previous === formatsKey) return;
+    item.write(formatsKey);
+    if (audioFormatsChanged(previous, formatsKey)) cache.recheckAll();
+  }, [account, cache, formatsKey]);
 
   const online = Boolean(socket) && !offline;
   useEffect(() => cache?.setOnline(online), [cache, online]);

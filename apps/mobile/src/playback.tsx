@@ -15,12 +15,13 @@ import {
 import { AppState, Platform } from 'react-native';
 import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
 import { clientDevice } from './account/storage';
+import { atmosCapable, audioFormatsKey } from './audioFormats';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
 import { useLibraryActions, useLikeChanges, useTrack, useTrackStore } from './data/library';
 import { useUserSettings } from './data/queries';
 import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
-import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine } from './player/engine';
+import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine, supportedCodecs } from './player/engine';
 import NativeAudio from '../modules/audio-engine';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
@@ -130,10 +131,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const qualityWifi = qualityFor(settings, 'wifi');
   const qualityCellular = qualityFor(settings, 'cellular');
   const adaptiveQuality = settings?.adaptiveQuality ?? true;
-  const dolbyAtmos = settings?.dolbyAtmos;
+  // The format order picks which copy of an album plays, so a change resolves what is loaded again.
+  const audioFormats = audioFormatsKey(settings?.audioFormats);
   const [runtime, setRuntime] = useState<Runtime | null>(null);
-  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network, dolbyAtmos });
-  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network, dolbyAtmos };
+  const stream = useRef({ qualityWifi, qualityCellular, adaptiveQuality, network, audioFormats });
+  stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network, audioFormats };
   const normalization = settings?.normalization;
   const normalizationTarget = settings?.normalizationTarget;
   // Read through refs so the runtime outlives a new API client or store:
@@ -207,6 +209,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
           baseUrl: serverUrl,
           canBoost: engine.canBoost,
           limiter: engine.limiter,
+          // The server fetches Dolby Atmos on demand only for a device that decodes it (iOS's E-AC-3).
+          atmosCapable: atmosCapable(supportedCodecs()),
           // On iOS, and Apple TV on routes with controllable output volume, the system
           // applies volume and the player stays at full volume.
           systemVolume: SystemVolume?.isAvailable?.() ?? (SystemVolume !== null),
@@ -244,13 +248,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       });
       const updateStreamQuality = () => {
         const next = stream.current;
-        const atmosChanged = configured.dolbyAtmos !== undefined && next.dolbyAtmos !== undefined && configured.dolbyAtmos !== next.dolbyAtmos;
+        const formatsChanged = configured.audioFormats !== null && next.audioFormats !== null && configured.audioFormats !== next.audioFormats;
         const reset = (next.network === 'wifi' && configured.network !== 'wifi')
           || configured.qualityWifi !== next.qualityWifi || configured.qualityCellular !== next.qualityCellular;
         configured = next;
         const changed = abr.configure(qualityFor(next, next.network), next.adaptiveQuality);
         if (reset && !changed) abr.reset();
-        if (reset || changed || atmosChanged) client.forgetPlayback();
+        if (reset || changed || formatsChanged) client.forgetPlayback();
       };
       // Seeks from the app and the lock screen alike: one made while the server fetches the song waits for it.
       const seeks = new PendingSeek(client);
@@ -572,7 +576,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (runtime && cache) return followSession(cache, runtime.client);
   }, [cache, runtime]);
 
-  useEffect(() => runtime?.updateStreamQuality(), [runtime, network, qualityWifi, qualityCellular, adaptiveQuality, dolbyAtmos]);
+  useEffect(() => runtime?.updateStreamQuality(), [runtime, network, qualityWifi, qualityCellular, adaptiveQuality, audioFormats]);
 
   useEffect(() => {
     if (runtime && normalization) runtime.client.setNormalization(normalization);
