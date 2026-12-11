@@ -1539,9 +1539,12 @@ export class SessionClient {
     this.describeStallTimer = null
   }
 
-  /** Whether `entryId` was synthesized optimistically by a command the server has not acked yet. */
+  /**
+   * Whether `entryId` was synthesized optimistically by a pending command whose resulting
+   * server state has not arrived yet (kept in `pending` until `prune` sees `version >= ackVersion`).
+   */
   private isOptimisticEntry(entryId: string): boolean {
-    return this.pending.some(item => item.ackVersion === null && entryId.startsWith(`${item.commandId}.`))
+    return this.pending.some(item => entryId.startsWith(`${item.commandId}.`))
   }
 
   private async load(entry: QueueEntry, options?: { fromStart?: boolean }): Promise<void> {

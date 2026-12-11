@@ -108,7 +108,14 @@ export async function requestRecording(request: {
   const tier = request.tier ?? null
   if (tier) {
     try {
-      await requestTrack(request.userId, request.recordingId, albumId, origin, request.upcoming, tier)
+      const job = await requestTrack(request.userId, request.recordingId, albumId, origin, request.upcoming, tier)
+      if (job.completedAt === null) return
+      if ((await ownedRecordings([request.recordingId], tier)).size > 0) {
+        await announceOutcome({ ready: [request.recordingId] })
+        return
+      }
+      if ((await stillWorking([request.recordingId], tier)).size > 0) return
+      await announceOutcome({ failed: [request.recordingId], cause: 'unavailable', tier })
       return
     } catch (error) {
       if (!(error instanceof AppError)) throw error
@@ -118,7 +125,14 @@ export async function requestRecording(request: {
       }
       if (error.code === 'not_available' && albumId) {
         try {
-          await requestAlbum(request.userId, albumId, origin, tier)
+          const jobs = await requestAlbum(request.userId, albumId, origin, tier)
+          if (jobs.some((job) => job.completedAt === null)) return
+          if ((await ownedRecordings([request.recordingId], tier)).size > 0) {
+            await announceOutcome({ ready: [request.recordingId] })
+            return
+          }
+          if ((await stillWorking([request.recordingId], tier)).size > 0) return
+          await announceOutcome({ failed: [request.recordingId], cause: 'unavailable', tier })
           return
         } catch (albumError) {
           if (!(albumError instanceof AppError)) throw albumError
@@ -136,7 +150,18 @@ export async function requestRecording(request: {
     }
   }
   try {
-    await requestTrack(request.userId, request.recordingId, albumId, origin, request.upcoming, null, { stereoOnly: Boolean(request.requireStereo) })
+    const job = await requestTrack(request.userId, request.recordingId, albumId, origin, request.upcoming, null, { stereoOnly: Boolean(request.requireStereo) })
+    if (job.completedAt === null) return
+    if ((await ownedRecordings([request.recordingId], null, { stereoOnly: Boolean(request.requireStereo) })).size > 0) {
+      await announceOutcome({ ready: [request.recordingId] })
+      return
+    }
+    if ((await stillWorking([request.recordingId])).size > 0) return
+    if (request.requireStereo && (await ownedRecordings([request.recordingId])).size > 0) {
+      await announceOutcome({ ready: [request.recordingId] })
+      return
+    }
+    await announceOutcome({ failed: [request.recordingId], cause: 'error' })
   } catch (error) {
     if (!(error instanceof AppError)) throw error
     if (error.code === 'already_available') {

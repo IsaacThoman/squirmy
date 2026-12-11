@@ -2495,6 +2495,51 @@ describe('SessionClient playback reliability', () => {
     expect(onLoadError).not.toHaveBeenCalled()
   })
 
+  it('keeps deferring a 404 on an optimistic playTracks after ack arrives before session:state', async () => {
+    const onLoadError = vi.fn()
+    const { client, transport, resolvePlayback, settle } = setup({ onLoadError })
+    await settle()
+
+    // Hold resolvePlayback until after the server acks the command (but before session:state is delivered).
+    let rejectPlayback!: (error: Error) => void
+    resolvePlayback.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPlayback = reject }))
+
+    client.dispatch({ type: 'playTracks', tracks: seeds(1), seed: 1 })
+    expect(resolvePlayback).toHaveBeenCalledTimes(1)
+
+    // Hold pushed state/queue events while letting the command ack reach the client first.
+    const held: (() => void)[] = []
+    const realPush = transport.push.bind(transport)
+    transport.push = ((event: Parameters<typeof transport.push>[0], payload: Parameters<typeof transport.push>[1]) => {
+      if (event === 'session:state' || event === 'session:queue' || event === 'session:queueOps') {
+        if (event === 'session:state') {
+          const update = payload as { version: number; state: ReturnType<typeof splitSession>['state'] }
+          const adjusted = { ...update, state: { ...update.state, current: { ...update.state.current!, state: 'preparing' as const } } }
+          held.push(() => realPush(event, adjusted))
+          return
+        }
+        held.push(() => realPush(event, payload as never))
+        return
+      }
+      realPush(event, payload as never)
+    }) as typeof transport.push
+
+    transport.flush()
+    // Now the optimistic GET /tracks/:id/playback returns 404 before session:state arrives.
+    rejectPlayback(new ApiError(404, 'not_available', 'not available'))
+    await Promise.resolve()
+    await Promise.resolve()
+    // Must still defer instead of aborting playback as a real refusal.
+    expect(onLoadError).not.toHaveBeenCalled()
+
+    // Deliver the held session:state (`preparing`): entry transitions cleanly with no error.
+    for (const deliver of held) deliver()
+    transport.flush()
+    await Promise.resolve()
+    expect(client.getSnapshot().session.current?.state).toBe('preparing')
+    expect(onLoadError).not.toHaveBeenCalled()
+  })
+
   it('reloads when the server substitutes a different trackId for the same entryId', async () => {
     const { server, client, transport, calls, settle } = setup()
     await settle()
