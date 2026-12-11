@@ -173,6 +173,16 @@ final class CellReuseTests: XCTestCase {
     // The heart and ⋯, 44 pt square and 5 pt apart, centred on the artwork, 24 pt from the edge.
     let buttons = cell.contentView.subviews.compactMap { $0 as? SymbolButton }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
     XCTAssertEqual(buttons.map(\.frame), [CGRect(x: 273, y: 12, width: 44, height: 44), CGRect(x: 322, y: 12, width: 44, height: 44)])
+    // Each symbol centred on whole pixels with halves rounded right and down, as SwiftUI's 44 pt frame centres the compact header's.
+    for button in buttons {
+      button.traitOverrides.displayScale = 3
+      button.layoutIfNeeded()
+      let image = try XCTUnwrap(button.imageView)
+      let size = try XCTUnwrap(image.image?.size)
+      XCTAssertEqual(image.frame.minX, ((44 - size.width) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.minY, ((44 - size.height) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.size, size)
+    }
   }
 
   func testReusedQueueRowCancelsRemoveSpring() throws {

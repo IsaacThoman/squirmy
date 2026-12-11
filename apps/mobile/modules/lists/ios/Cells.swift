@@ -94,6 +94,20 @@ final class SymbolButton: UIButton {
   override var isHighlighted: Bool {
     didSet { imageView?.alpha = isHighlighted ? 0.55 : 1 }
   }
+
+  /**
+   * The symbol centred on whole pixels, a half rounded right and down, as SwiftUI's frame places
+   * it. UIButton rounded it the other way: the heart a pixel left of the one Now Playing's compact
+   * header draws, and the ⋯ a pixel higher, so both moved when the header handed the song over.
+   */
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let imageView, let size = imageView.image?.size else { return }
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    imageView.frame = CGRect(x: ListMetrics.roundToPixel((bounds.width - size.width) / 2, scale: scale),
+                             y: ListMetrics.roundToPixel((bounds.height - size.height) / 2, scale: scale),
+                             width: size.width, height: size.height)
+  }
 }
 
 /**
