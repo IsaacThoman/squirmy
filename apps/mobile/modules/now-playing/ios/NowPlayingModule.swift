@@ -246,6 +246,8 @@ public class NowPlayingModule: Module {
     picker.alpha = 0.01
     picker.isAccessibilityElement = false
     picker.accessibilityElementsHidden = true
+    // It stays over the button that opened it: the button keeps its taps and long presses.
+    picker.isUserInteractionEnabled = false
     picker.frame = NowPlayingModule.routePickerFrame(anchor, in: host, window: window)
     if picker.superview !== host {
       picker.removeFromSuperview()
