@@ -119,9 +119,10 @@ final class SwipePill: UIControl {
   private let symbol = UIImageView()
   private(set) var spec: SwipeSpec?
   /** Where the symbol sits: centred, or held at the row's edge as a full swipe stretches the pill. */
-  var symbolAlignment: NSTextAlignment = .center {
-    didSet { if symbolAlignment != oldValue { setNeedsLayout() } }
-  }
+  private(set) var symbolAlignment: NSTextAlignment = .center
+
+  private static let slideDuration: TimeInterval = 0.26
+  private static let slideDamping: CGFloat = 0.82
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -145,6 +146,62 @@ final class SwipePill: UIControl {
     setNeedsLayout()
   }
 
+  /** Horizontal centre of the symbol inside a pill of `width` for `alignment`. */
+  static func symbolCenterX(for alignment: NSTextAlignment, width: CGFloat, minimumRoom: CGFloat = QueueRowCell.pillMinimum) -> CGFloat {
+    switch alignment {
+    case .left: return minimumRoom / 2
+    case .right: return width - minimumRoom / 2
+    default: return width / 2
+    }
+  }
+
+  /**
+   * Moves the symbol to `alignment`, smoothly springing its horizontal translation when crossing
+   * into or out of a full swipe so ongoing drag resizes keep updating the anchor without
+   * interrupting the slide.
+   */
+  func setSymbolAlignment(_ alignment: NSTextAlignment, animated: Bool) {
+    guard alignment != symbolAlignment else { return }
+    let previous = symbolAlignment
+    symbolAlignment = alignment
+    guard animated, !UIAccessibility.isReduceMotionEnabled, !isHidden, bounds.width > 0, window != nil else {
+      symbol.layer.removeAllAnimations()
+      symbol.transform = .identity
+      setNeedsLayout()
+      return
+    }
+    let currentOffset = symbol.layer.presentation()?.affineTransform().tx ?? symbol.transform.tx
+    let oldCenterX = Self.symbolCenterX(for: previous, width: bounds.width) + currentOffset
+    let newCenterX = Self.symbolCenterX(for: alignment, width: bounds.width)
+    let deltaX = oldCenterX - newCenterX
+    symbol.layer.removeAllAnimations()
+    UIView.performWithoutAnimation {
+      self.layoutSymbol()
+      self.symbol.transform = CGAffineTransform(translationX: deltaX, y: 0)
+    }
+    guard abs(deltaX) >= 0.5 else {
+      symbol.transform = .identity
+      return
+    }
+    UIView.animate(
+      withDuration: Self.slideDuration,
+      delay: 0,
+      usingSpringWithDamping: Self.slideDamping,
+      initialSpringVelocity: 0,
+      options: [.allowUserInteraction, .beginFromCurrentState]
+    ) {
+      self.symbol.transform = .identity
+    }
+  }
+
+  /** Clears any in-flight symbol slide and returns the symbol to its centred rest position. */
+  func resetSymbol() {
+    symbolAlignment = .center
+    symbol.layer.removeAllAnimations()
+    symbol.transform = .identity
+    setNeedsLayout()
+  }
+
   /** The symbol as a contextual action's: the body size, semibold. */
   static let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
 
@@ -156,15 +213,16 @@ final class SwipePill: UIControl {
     super.layoutSubviews()
     // A capsule, however narrow: one only just opened is a dot growing into it.
     layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    layoutSymbol()
+  }
+
+  private func layoutSymbol() {
     let size = symbol.image?.size ?? .zero
-    let room = QueueRowCell.pillMinimum
-    let x: CGFloat
-    switch symbolAlignment {
-    case .left: x = (room - size.width) / 2
-    case .right: x = bounds.width - (room + size.width) / 2
-    default: x = (bounds.width - size.width) / 2
-    }
-    symbol.frame = CGRect(x: x.rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+    let originX = (Self.symbolCenterX(for: symbolAlignment, width: bounds.width) - size.width / 2).rounded()
+    let originY = ((bounds.height - size.height) / 2).rounded()
+    // Set bounds and center rather than frame so an in-flight slide transform is preserved across drag ticks.
+    symbol.bounds = CGRect(origin: .zero, size: size)
+    symbol.center = CGPoint(x: originX + size.width / 2, y: originY + size.height / 2)
     // Too narrow for its symbol yet: it shows once there is room around it.
     symbol.alpha = bounds.width >= size.width + 12 ? 1 : 0
   }
@@ -478,7 +536,6 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
   }
 
   @objc private func swiped(_ recognizer: UIPanGestureRecognizer) {
-    let width = bounds.width
     switch recognizer.state {
     case .began:
       if Self.open !== self { Self.open?.close(animated: true) }
@@ -486,17 +543,8 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       swipeStart = swipeOffset
       pastFull = false
     case .changed:
-      swipeOffset = Self.swipeTravel(start: swipeStart, translation: recognizer.translation(in: self).x,
-                                     leading: leadingAction != nil, trailing: trailingAction != nil)
-      let edge = swipeOffset > 0 ? "leading" : "trailing"
-      let full = fullSwipeEdges.contains(edge) && (swipeOffset > 0 ? leadingAction : trailingAction) != nil
-        && abs(swipeOffset) > width * Self.fullSwipe
-      if full != pastFull {
-        pastFull = full
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        animatePills()
-      }
-      placeSwipe()
+      updateSwipe(offset: Self.swipeTravel(start: swipeStart, translation: recognizer.translation(in: self).x,
+                                           leading: leadingAction != nil, trailing: trailingAction != nil))
     case .ended:
       let velocity = recognizer.velocity(in: self).x
       switch Self.swipeEnd(offset: swipeOffset, velocity: velocity, pastFull: pastFull) {
@@ -509,11 +557,18 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     }
   }
 
-  /** The pill grows or settles back as the swipe crosses into a full one, rather than jump. */
-  private func animatePills() {
-    guard !UIAccessibility.isReduceMotionEnabled else { return placeSwipe() }
-    UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                   options: [.allowUserInteraction, .beginFromCurrentState]) { self.placeSwipe() }
+  /** Updates the interactive swipe offset, animating the pill symbol when crossing the full-swipe threshold. */
+  func updateSwipe(offset: CGFloat) {
+    swipeOffset = offset
+    let edge = swipeOffset > 0 ? "leading" : "trailing"
+    let full = fullSwipeEdges.contains(edge) && (swipeOffset > 0 ? leadingAction : trailingAction) != nil
+      && abs(swipeOffset) > bounds.width * Self.fullSwipe
+    let crossed = full != pastFull
+    if crossed {
+      pastFull = full
+      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+    placeSwipe(animateSymbol: crossed)
   }
 
   /**
@@ -530,7 +585,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
    * from the row's top and bottom, and a full swipe stretches it to the content's edge, its
    * symbol carried along with it as the system's do.
    */
-  private func placeSwipe() {
+  private func placeSwipe(animateSymbol: Bool = false) {
     row.transform = swipeOffset == 0 ? .identity : CGAffineTransform(translationX: swipeOffset, y: 0)
     let handleAlpha = max(0, 1 - abs(swipeOffset) / 24)
     for view in handleViews { view.alpha = handleAlpha }
@@ -542,8 +597,9 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     trailingPill.isHidden = geometry.trailing == nil || trailingAction == nil
     if let frame = geometry.leading { leadingPill.frame = frame }
     if let frame = geometry.trailing { trailingPill.frame = frame }
-    leadingPill.symbolAlignment = pastFull || committed ? .right : .center
-    trailingPill.symbolAlignment = pastFull || committed ? .left : .center
+    let armed = pastFull || committed
+    leadingPill.setSymbolAlignment(armed && swipeOffset > 0 ? .right : .center, animated: animateSymbol)
+    trailingPill.setSymbolAlignment(armed && swipeOffset < 0 ? .left : .center, animated: animateSymbol)
     if !leadingPill.isHidden { bringSubviewToFront(leadingPill) }
     if !trailingPill.isHidden { bringSubviewToFront(trailingPill) }
   }
@@ -579,6 +635,8 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       if self.swipeOffset == 0 {
         self.leadingPill.isHidden = true
         self.trailingPill.isHidden = true
+        self.leadingPill.resetSymbol()
+        self.trailingPill.resetSymbol()
       }
       completion?()
     }
@@ -598,6 +656,8 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       row.layer.removeAllAnimations()
       leadingPill.layer.removeAllAnimations()
       trailingPill.layer.removeAllAnimations()
+      leadingPill.resetSymbol()
+      trailingPill.resetSymbol()
     }
     guard swipeOffset != 0 || !leadingPill.isHidden || !trailingPill.isHidden else { return }
     if animated {
