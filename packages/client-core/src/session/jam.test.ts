@@ -51,11 +51,23 @@ describe('listening together', () => {
     expect(withoutJam(member).playing).toBe(true)
   })
 
-  it('keeps who added an entry, and names them while in the jam', () => {
+  it('keeps who added an entry, and names them while in the jam except for the viewer’s own', () => {
     const host = hostSession()
+    const member = followJam({ ...createInitialSession(), jam: memberJam(jam) }, host)
+    const guestEntry = { addedBy: GUEST }
     expect(host.current!.addedBy).toBe(HOST)
+    // Backwards behavior when viewerUserId is omitted.
     expect(addedByName(host, host.current!)).toBe('Host')
+    expect(addedByName(host, guestEntry)).toBe('Guest')
+    // As host: hides own entries, names guest entries.
+    expect(addedByName(host, host.current!, HOST)).toBeNull()
+    expect(addedByName(host, guestEntry, HOST)).toBe('Guest')
+    // As member: hides own entries, names host entries.
+    expect(addedByName(member, guestEntry, GUEST)).toBeNull()
+    expect(addedByName(member, host.current!, GUEST)).toBe('Host')
+    // Outside a jam: always null.
     expect(addedByName(withoutJam(host), host.current!)).toBeNull()
+    expect(addedByName(withoutJam(host), guestEntry, HOST)).toBeNull()
   })
 
   it('leaves playback to the host', () => {

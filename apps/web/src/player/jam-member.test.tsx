@@ -110,6 +110,13 @@ describe('a member of someone’s jam', () => {
     expect(screen.queryByRole('menuitem', { name: 'Play next' })).toBeNull()
   })
 
+  it('shows who added other members’ songs in the queue, and omits the viewer’s own', async () => {
+    await joinJam('everyone')
+    const { next } = await openQueue()
+    expect(within(next).queryByTitle('Added by Alex Kim')).toBeNull()
+    expect(within(next).getAllByTitle('Added by Sam Okafor').length).toBeGreaterThan(0)
+  })
+
   it('takes out of the queue only the songs they added, from the row and the selection bar', async () => {
     const { socket } = await joinJam('everyone')
     const { panel, next } = await openQueue()
