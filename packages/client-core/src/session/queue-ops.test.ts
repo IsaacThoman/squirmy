@@ -68,7 +68,12 @@ describe('diffQueue and applyQueueOps', () => {
       [3, () => ({ type: 'enqueue', tracks: someSeeds(6), placement: pick(['next', 'last'] as const) })],
       [2, () => ({ type: 'playQueueEntry', entryId: anEntry() })],
       [2, () => ({ type: 'removeFromQueue', entryId: anEntry() })],
-      [2, () => ({ type: 'moveInQueue', entryId: anEntry(), toIndex: int(80) })],
+      [2, () => ({
+        type: 'moveInQueue',
+        entryId: anEntry(),
+        toIndex: int(80),
+        ...(random() < 0.6 ? { toList: pick(['manual', 'queue', 'autoplayQueue'] as const) } : {}),
+      })],
       [0.3, () => ({ type: 'clearQueue' })],
       [0.3, () => ({ type: 'clearHistory' })],
       [6, () => ({ type: 'trackEnded', entryId: current() })],
@@ -151,6 +156,52 @@ describe('diffQueue and applyQueueOps', () => {
     expect(applied).toEqual(after)
     expect(ops).toHaveLength(2)
     expect(bytes(ops)).toBeLessThan(200)
+  })
+
+  it('diffs cross-list moves across manual, queue, and autoplayQueue using entry refs', () => {
+    let session = run(createInitialSession(), { type: 'playTracks', tracks: seeds(6), seed: 1 }, 0)
+    session = run(session, { type: 'enqueue', tracks: seeds(2, 50), placement: 'last' })
+    session = run(session, { type: 'setAutoplayQueue', tracks: seeds(2, 80) })
+
+    const pairs: [from: 'manual' | 'queue' | 'autoplayQueue', to: 'manual' | 'queue' | 'autoplayQueue'][] = [
+      ['manual', 'queue'],
+      ['queue', 'manual'],
+      ['autoplayQueue', 'manual'],
+      ['autoplayQueue', 'queue'],
+      ['manual', 'autoplayQueue'],
+      ['queue', 'autoplayQueue'],
+    ]
+
+    for (const [from, to] of pairs) {
+      const entry = session[from][0]!
+      const next = run(session, { type: 'moveInQueue', entryId: entry.id, toIndex: 0, toList: to })
+      const { ops, applied, after } = roundTrip(session, next, QUEUE_OPS_LIMITS)
+      const label = `${from} -> ${to}`
+      expect(ops, label).not.toBeNull()
+      expect(applied, label).toEqual(after)
+      expect(JSON.stringify(ops), label).toContain(`{"ref":"${entry.id}"}`)
+      // No full entry object is inlined: both lists use small splices with a ref.
+      const inlined = ops!.flatMap(op => (op.op === 'splice' ? op.insert : [])).filter(item => typeof item === 'object' && !('ref' in item))
+      expect(inlined, label).toHaveLength(0)
+      expect(bytes(ops), label).toBeLessThan(250)
+      session = next
+    }
+
+    // Moving out of and into queue while shuffled also round-trips cleanly.
+    let shuffled = run(session, { type: 'setShuffle', value: true, seed: 7 })
+    const pulled = shuffled.queue[0]!
+    const afterPull = run(shuffled, { type: 'moveInQueue', entryId: pulled.id, toIndex: 0, toList: 'manual' })
+    const pullDiff = roundTrip(shuffled, afterPull, QUEUE_OPS_LIMITS)
+    expect(pullDiff.applied).toEqual(pullDiff.after)
+    expect(JSON.stringify(pullDiff.ops)).toContain(`{"ref":"${pulled.id}"}`)
+
+    const pushed = afterPull.manual[0]!
+    const afterPush = run(afterPull, { type: 'moveInQueue', entryId: pushed.id, toIndex: 1, toList: 'queue' })
+    const pushDiff = roundTrip(afterPull, afterPush, QUEUE_OPS_LIMITS)
+    expect(pushDiff.applied).toEqual(pushDiff.after)
+    expect(JSON.stringify(pushDiff.ops)).toContain(`{"ref":"${pushed.id}"}`)
+    shuffled = afterPush
+    expect(shuffled.playOrder).toContain(pushed.id)
   })
 
   it('patches the entries of a track whose state changed', () => {

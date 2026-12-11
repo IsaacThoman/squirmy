@@ -1413,6 +1413,15 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
       mergeFormatHints(record, seeds, trusted.formatHints)
       return { ...command, tracks: seeds }
     }
+    case 'moveInQueue': {
+      if (!command.toList) return command
+      const fromAutoplay = session.autoplayQueue.some(entry => entry.id === command.entryId)
+      if (fromAutoplay && command.toList !== 'autoplayQueue' && queuedCount(session) >= QUEUE_LIMIT) return 'queue_full'
+      if (!fromAutoplay && command.toList === 'autoplayQueue'
+        && (session.manual.some(entry => entry.id === command.entryId) || session.queue.some(entry => entry.id === command.entryId))
+        && session.autoplayQueue.length >= QUEUE_LIMIT) return 'queue_full'
+      return command
+    }
     default:
       return command
   }

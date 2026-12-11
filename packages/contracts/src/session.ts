@@ -335,6 +335,10 @@ export type SessionSnapshot = z.infer<typeof SessionSnapshot>
 export const QueueListName = z.enum(['manual', 'queue', 'history', 'autoplayQueue', 'playOrder', 'playedInCycle'])
 export type QueueListName = z.infer<typeof QueueListName>
 
+/** The queue lists an entry can be moved within or between (`moveInQueue`). */
+export const QueueMoveList = z.enum(['manual', 'queue', 'autoplayQueue'])
+export type QueueMoveList = z.infer<typeof QueueMoveList>
+
 /** An entry the client already holds, by id. */
 export const QueueEntryRef = z.object({ ref: z.string() })
 export type QueueEntryRef = z.infer<typeof QueueEntryRef>
@@ -453,9 +457,14 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
  *   lists, and those entries leave `history`.
  * - `removeFromQueue`: remove an entry of `manual`, `queue`, `autoplayQueue`, `history` or
  *   `playedInCycle`.
- * - `moveInQueue`: move an entry within its own list (`manual`, `queue` or the autoplay
- *   queue); `toIndex` indexes that list. With shuffle on, `queue`'s new order becomes the
- *   order shuffle-off restores.
+ * - `moveInQueue`: move an entry within or between `manual`, `queue` and `autoplayQueue`.
+ *   When `toList` is omitted or matches the entry's current list, it reorders within that
+ *   list (`toIndex` clamped to `list.length - 1`); otherwise it moves the entry into
+ *   `toList` at `min(toIndex, dest.length)`. Moving from `autoplayQueue` into `manual` or
+ *   `queue` is refused when `manual` and `queue` already hold `QUEUE_LIMIT` entries, and
+ *   moving into `autoplayQueue` when it already holds `QUEUE_LIMIT` entries. With shuffle
+ *   on, moving within or into `queue` makes `queue`'s new order the order shuffle-off
+ *   restores, while moving out of `queue` removes the entry's id from `playOrder`.
  * - `clearQueue`: empty `manual`.
  * - `undo`: see "Undo" below. The reducer leaves the session as it is, and the server's
  *   answer brings the change.
@@ -492,7 +501,12 @@ export const SessionCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('enqueue'), tracks: seeds, placement: z.enum(['next', 'last']) }),
   z.object({ type: z.literal('playQueueEntry'), entryId: z.string(), playHere: z.literal(true).optional() }),
   z.object({ type: z.literal('removeFromQueue'), entryId: z.string() }),
-  z.object({ type: z.literal('moveInQueue'), entryId: z.string(), toIndex: z.number().int().min(0) }),
+  z.object({
+    type: z.literal('moveInQueue'),
+    entryId: z.string(),
+    toIndex: z.number().int().min(0),
+    toList: QueueMoveList.optional(),
+  }),
   z.object({ type: z.literal('clearQueue') }),
   z.object({ type: z.literal('clearHistory') }),
   /** Undoes the queue edit sent as `commandId`. See "Undo". */
@@ -530,7 +544,9 @@ export type SessionCommand = z.infer<typeof SessionCommand>
  *   before it (by id; at the front when that one has gone), and into `playOrder` the same way
  *   while shuffled.
  * - `enqueue`: the entries it added that are still in `manual` are removed.
- * - `moveInQueue`: the entry moves back after the entry that was before it in its list.
+ * - `moveInQueue`: the entry moves back into its original list after the entry that was
+ *   before it there (by id; at the front when that one has gone), restoring its place in
+ *   `playOrder` when it moved out of `queue` while shuffled.
  * - `clearQueue`: the entries go back in front of what was added to `manual` since.
  *
  * Undo works by ids, so later edits from any device do not break it. An undo is applied as

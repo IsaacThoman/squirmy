@@ -2115,4 +2115,44 @@ describe('sessions', () => {
     expect(restored.queue.playedInCycle.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
     expect(a.queues().at(-1)?.queue).toEqual(restored.queue)
   })
+
+  it('syncs cross-list moveInQueue and its undo across devices via queueOps', async () => {
+    const a = await device('device-a-cross-move')
+    const b = await device('device-b-cross-move')
+
+    await a.send(playAlbum(), 'xm-play')
+    await a.send({ type: 'enqueue', tracks: seeds().slice(0, 1), placement: 'last' }, 'xm-enq')
+    await b.state(2)
+
+    const initial = await getSnapshot(user.id)
+    expect(initial.queue.manual.map((entry) => entry.id)).toEqual(['xm-enq.0'])
+    expect(initial.queue.queue.map((entry) => entry.id)).toEqual(['xm-play.1', 'xm-play.2'])
+
+    // Move the only entry in manual down into queue.
+    expect(await a.send({ type: 'moveInQueue', entryId: 'xm-enq.0', toIndex: 1, toList: 'queue' }, 'xm-down')).toEqual({ ok: true, version: 3 })
+    await b.state(3)
+    const afterDown = await getSnapshot(user.id)
+    expect(afterDown.queue.manual).toEqual([])
+    expect(afterDown.queue.queue.map((entry) => entry.id)).toEqual(['xm-play.1', 'xm-enq.0', 'xm-play.2'])
+    expect(b.queues().at(-1)?.queue).toEqual(afterDown.queue)
+
+    // Move a queue entry up into the now-empty manual list from device b.
+    expect(await b.send({ type: 'moveInQueue', entryId: 'xm-play.2', toIndex: 0, toList: 'manual' }, 'xm-up')).toEqual({ ok: true, version: 4 })
+    await a.state(4)
+    const afterUp = await getSnapshot(user.id)
+    expect(afterUp.queue.manual.map((entry) => entry.id)).toEqual(['xm-play.2'])
+    expect(afterUp.queue.queue.map((entry) => entry.id)).toEqual(['xm-play.1', 'xm-enq.0'])
+    expect(a.queues().at(-1)?.queue).toEqual(afterUp.queue)
+
+    // Undo both cross-list moves from the opposite devices.
+    expect(await a.send({ type: 'undo', commandId: 'xm-up' })).toEqual({ ok: true, version: 5 })
+    await b.state(5)
+    expect((await getSnapshot(user.id)).queue).toEqual(afterDown.queue)
+    expect(b.queues().at(-1)?.queue).toEqual(afterDown.queue)
+
+    expect(await b.send({ type: 'undo', commandId: 'xm-down' })).toEqual({ ok: true, version: 6 })
+    await a.state(6)
+    expect((await getSnapshot(user.id)).queue).toEqual(initial.queue)
+    expect(a.queues().at(-1)?.queue).toEqual(initial.queue)
+  })
 })
