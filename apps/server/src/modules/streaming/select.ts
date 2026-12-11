@@ -93,6 +93,16 @@ function fileTier(file: MediaFile): AudioTier {
   return 'lossy'
 }
 
+/** The tier that actually reaches the client after applying `profile`. */
+function deliveredTier(file: MediaFile, profile: StreamProfile): AudioTier {
+  if (profile === 'original') return fileTier(file)
+  const lossless = profile === 'flac_mp4' || (profile === 'copy_mp4' && file.lossless)
+  if (!lossless) return 'lossy'
+  const sampleRate = outputSampleRate(file, profile) ?? file.sampleRate ?? 0
+  const bitDepth = outputBitDepth(file, profile) ?? file.bitDepth ?? 16
+  return sampleRate > 48_000 || bitDepth > 16 ? 'hi_res_lossless' : 'lossless'
+}
+
 /**
  * Picks the file to play for a recording and the profile to serve it with. Among present
  * files, in order: the one in the user's pick for the song; those on `albumId`; those in
@@ -132,14 +142,20 @@ export async function selectFile(
     // Stereo (<= 2 channels) and eligible Dolby Atmos rank by the user's `audioFormats` order.
     // Non-Atmos multichannel (e.g. 5.1 FLAC) and ineligible Atmos (non-E-AC-3 device or
     // transcoded quality) rank behind them so they never override an eligible copy.
+    // A transcode that downgrades a source to a lower-priority tier drops to its delivered rank
+    // (so a direct lossless ALAC beats a hi-res FLAC transcoded to lossy), while never promoting
+    // a transcoded lossless source above its own tier when a user prefers lossy files.
     const channelGroup = (!multichannel || atmosEligible) ? 0 : 1
-    const formatRank = atmos && !atmosEligible ? ineligibleRank : (tierOrder.get(tier) ?? ineligibleRank)
+    const sourceRank = atmos && !atmosEligible ? ineligibleRank : (tierOrder.get(tier) ?? ineligibleRank)
+    const deliveredRank = atmos && !atmosEligible ? ineligibleRank : (tierOrder.get(deliveredTier(file, profile)) ?? ineligibleRank)
+    const formatRank = Math.max(sourceRank, deliveredRank)
     const key = [
       preference?.songPick ? 0 : 1,
       options.albumId && file.albumId !== options.albumId ? 1 : 0,
       preference?.albumPick ? 0 : preference?.albumTierPick ? 1 : 2,
       channelGroup,
       formatRank,
+      sourceRank,
       reaches.lossless ? 0 : 1,
       -reaches.fineness,
       profile === 'original' ? 0 : 1,
