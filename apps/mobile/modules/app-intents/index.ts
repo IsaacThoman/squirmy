@@ -39,6 +39,12 @@ export type SurfaceItem = {
 /** Something Siri or Shortcuts can play, as `MusicEntity` in Swift. */
 export type IntentItem = { id: string; kind: SurfaceItem['kind'] | 'track'; title: string; subtitle?: string; artworkUrl?: string };
 
+/** Something fed to SiriKit's media suggestions (`INUpcomingMediaManager` and `INPlayMediaIntent` donations). */
+export type MediaSuggestionItem = IntentItem & {
+  /** Cached file name in the shared artwork folder, when already fetched for widgets. */
+  artwork?: string;
+};
+
 export type IntentRequest = {
   id: string;
   action: string;
@@ -50,11 +56,16 @@ export type DownloadActivityState = { title: string; detail: string; done: numbe
 type AppIntentsModule = {
   /** The build has the widget extension and its App Group. */
   hasWidgets: boolean;
+  /** The build includes SiriKit's `INPlayMediaIntent` capability for Lock Screen media suggestions. */
+  hasMediaSuggestions?: boolean;
   setListening(listening: boolean): void;
   respond(id: string, result: Record<string, unknown> | null, error: string | null): void;
   /** `artwork` maps each cover's file name to the URL (or downloaded file) it comes from. */
   setSnapshot(snapshot: SurfaceSnapshot, artwork: Record<string, string>): Promise<void>;
   donate(item: IntentItem): Promise<void>;
+  setMediaSuggestions?(items: MediaSuggestionItem[]): Promise<void>;
+  donateMediaSuggestion?(item: MediaSuggestionItem): Promise<void>;
+  clearMediaSuggestions?(): Promise<void>;
   setDownloadActivity(state: DownloadActivityState | null): Promise<void>;
   addListener(event: 'onRequest', listener: (request: IntentRequest) => void): EventSubscription;
 };

@@ -61,6 +61,12 @@ final class SurfaceStore {
   }
 
   private static func store(_ source: URL, at target: URL) async {
+    guard let encoded = await thumbnailData(from: source) else { return }
+    try? encoded.write(to: target, options: .atomic)
+  }
+
+  /// Fetches (or reads from disk) an image and shrinks it to a small JPEG for widgets and Siri suggestions.
+  static func thumbnailData(from source: URL, maxPixels: Int = artworkPixels) async -> Data? {
     let data: Data?
     if source.isFileURL {
       data = try? Data(contentsOf: source)
@@ -73,15 +79,15 @@ final class SurfaceStore {
           let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: artworkPixels,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
           ] as CFDictionary) else {
-      return
+      return nil
     }
     let encoded = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(encoded, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+    guard let destination = CGImageDestinationCreateWithData(encoded, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
     CGImageDestinationAddImage(destination, thumbnail, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-    guard CGImageDestinationFinalize(destination) else { return }
-    try? (encoded as Data).write(to: target, options: .atomic)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return encoded as Data
   }
 
   private func commit(_ proposed: SurfaceSnapshot) {

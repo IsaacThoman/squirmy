@@ -55,6 +55,7 @@ final class SquirmyCarPlaySceneDelegate: UIResponder, CPTemplateApplicationScene
   }
 }
 
+@objc(SquirmyCarPlayMediaIntentHandler)
 final class SquirmyPlayMediaIntentHandler: NSObject, INPlayMediaIntentHandling {
   private static let mediaTypes: [String: INMediaItemType] = [
     "track": .song, "album": .album, "artist": .artist, "playlist": .playlist,

@@ -1,6 +1,6 @@
 import type { AlbumSummary, HomeResponse, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
-import { recentItems, snapshotKey, surfaceSnapshot, type SnapshotInput } from './snapshot';
+import { recentItems, snapshotKey, suggestedMediaItems, surfaceSnapshot, type SnapshotInput } from './snapshot';
 
 const art = (n: number) => ({ id: `00000000-0000-4000-8000-00000000000${n}`, color: '#7862b4', thumbhash: null });
 const album = (id: string, artwork = art(1)): AlbumSummary => ({
@@ -80,6 +80,38 @@ describe('Jump back in for the widget', () => {
     expect(recentItems(undefined)).toEqual([]);
     const many: HomeResponse = { sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: Array.from({ length: 12 }, (_, n) => ({ kind: 'album', album: album(`a${n}`) })) }] };
     expect(recentItems(many)).toHaveLength(8);
+  });
+});
+
+describe('Lock Screen media suggestions', () => {
+  it('combines Jump back in with Made for you mixes without duplicates and prefers kept artwork', () => {
+    const mix = (id: string, name: string, artwork = art(6)) => ({
+      id, name, description: 'Daily mix', artworks: [artwork], trackCount: 15, durationMs: 3000,
+      generatedAt: '2026-11-01T00:00:00.000Z', seed: null, liked: false, custom: false,
+    });
+    const combined: HomeResponse = {
+      sections: [
+        ...home.sections,
+        {
+          kind: 'items', id: 'made-for-you', title: 'Made for you', items: [
+            { kind: 'album', album: album('a1') }, // duplicate of Jump back in
+            { kind: 'mix', mix: mix('m1', 'Evening Drift') },
+          ],
+        },
+      ],
+    };
+    const items = suggestedMediaItems({
+      home: combined,
+      serverUrl: 'https://music.example.com',
+      keptArtwork: id => id === art(1).id ? 'file:///cache/a1.jpg' : null,
+    });
+    expect(items.map(item => ({ id: item.id, title: item.title, artworkUrl: item.artworkUrl }))).toEqual([
+      { id: 'liked', title: 'Liked Songs', artworkUrl: undefined },
+      { id: 'album:a1', title: 'Album a1', artworkUrl: 'file:///cache/a1.jpg' },
+      { id: 'artist:r1', title: 'Lumen Drift', artworkUrl: `https://music.example.com/api/v1/art/${art(3).id}/600.webp` },
+      { id: 'playlist:p1', title: 'Night Drive', artworkUrl: `https://music.example.com/api/v1/art/${art(4).id}/600.webp` },
+      { id: 'mix:m1', title: 'Evening Drift', artworkUrl: `https://music.example.com/api/v1/art/${art(6).id}/600.webp` },
+    ]);
   });
 });
 

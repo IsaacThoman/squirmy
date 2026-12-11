@@ -20,15 +20,34 @@ const fake = vi.hoisted(() => ({
   accountStatus: 'signedIn' as 'restoring' | 'signedIn' | 'signedOut',
   downloads: null as FakeDownloads | null,
   catalog: { home: vi.fn() },
+  mediaSuggestions: false,
+  mediaSuggestionListeners: new Set<() => void>(),
   native: {
     hasWidgets: true,
+    hasMediaSuggestions: false,
     setSnapshot: vi.fn(async () => undefined),
     setDownloadActivity: vi.fn(async () => undefined),
+    donate: vi.fn(async () => undefined),
+    setMediaSuggestions: vi.fn(async () => undefined),
+    donateMediaSuggestion: vi.fn(async () => undefined),
+    clearMediaSuggestions: vi.fn(async () => undefined),
     setListening: () => undefined,
     addListener: () => ({ remove: () => undefined }),
   },
 }));
 vi.mock('../../modules/app-intents', () => ({ default: fake.native }));
+vi.mock('./mediaSuggestions', () => ({
+  useMediaSuggestions: () => {
+    const React = require('react') as typeof import('react');
+    return React.useSyncExternalStore(
+      (listener: () => void) => {
+        fake.mediaSuggestionListeners.add(listener);
+        return () => fake.mediaSuggestionListeners.delete(listener);
+      },
+      () => fake.mediaSuggestions,
+    );
+  },
+}));
 vi.mock('expo-linking', () => ({ getInitialURL: async () => null, addEventListener: () => ({ remove: () => undefined }) }));
 vi.mock('expo-router', () => ({ useRootNavigationState: () => null }));
 vi.mock('react-native-worklets', () => ({}));
@@ -90,8 +109,20 @@ beforeEach(() => {
   fake.accountStatus = 'signedIn';
   fake.downloads = null;
   fake.catalog.home.mockReset();
+  fake.mediaSuggestions = false;
+  fake.native.hasMediaSuggestions = false;
   fake.native.setSnapshot.mockClear();
   fake.native.setDownloadActivity.mockClear();
+  fake.native.donate.mockClear();
+  fake.native.setMediaSuggestions.mockClear();
+  fake.native.donateMediaSuggestion.mockClear();
+  fake.native.clearMediaSuggestions.mockClear();
+  fakePlayback.snapshot = {
+    session: { current: null, playing: false, positionMs: 0, anchorAt: 0, context: null, activeDeviceId: null, volumes: {} },
+    queue: { manual: [], queue: [], autoplayQueue: [], history: [], playedInCycle: [] },
+    devices: [],
+    isActiveDevice: true,
+  };
 });
 
 afterEach(() => {
@@ -251,5 +282,65 @@ it('waits until account restoration settles before dismissing a leftover Live Ac
     expect(fake.native.setDownloadActivity).not.toHaveBeenCalled();
   } finally {
     act(() => noWidgetsRoot.unmount());
+  }
+});
+
+it('only feeds SiriKit media suggestions and donations while opted in, and clears them when turned off', async () => {
+  fake.native.hasWidgets = false;
+  fake.native.hasMediaSuggestions = true;
+  fake.mediaSuggestions = false;
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  const home: HomeResponse = {
+    sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'liked' }] }],
+  };
+  client.setQueryData(queryKeys.home(), home);
+  const root = createRoot(document.createElement('div'));
+  const toggleSuggestions = (next: boolean) => {
+    fake.mediaSuggestions = next;
+    for (const listener of fake.mediaSuggestionListeners) listener();
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(fake.native.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+    expect(fake.native.setMediaSuggestions).not.toHaveBeenCalled();
+
+    // Playing while opted out donates only to App Intents, not SiriKit media suggestions.
+    await act(async () => {
+      fakePlayback.snapshot = {
+        ...fakePlayback.snapshot,
+        session: { ...fakePlayback.snapshot.session, context: { type: 'album', id: 'a1', title: 'Entropy' } as never },
+      };
+      for (const listener of fakePlayback.listeners) listener();
+    });
+    expect(fake.native.donate).toHaveBeenCalledWith(expect.objectContaining({ id: 'album:a1', title: 'Entropy' }));
+    expect(fake.native.donateMediaSuggestion).not.toHaveBeenCalled();
+
+    // Opting in pushes Jump back in to SiriKit and enables playback donations.
+    await act(async () => {
+      toggleSuggestions(true);
+      await vi.advanceTimersByTimeAsync(450);
+    });
+    expect(fake.native.setMediaSuggestions).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'liked', kind: 'liked', title: 'Liked Songs' }),
+    ]);
+
+    await act(async () => {
+      fakePlayback.snapshot = {
+        ...fakePlayback.snapshot,
+        session: { ...fakePlayback.snapshot.session, context: { type: 'mix', id: 'm1', title: 'Focus' } as never },
+      };
+      for (const listener of fakePlayback.listeners) listener();
+    });
+    expect(fake.native.donateMediaSuggestion).toHaveBeenCalledWith(expect.objectContaining({ id: 'mix:m1', title: 'Focus' }));
+
+    // Turning it back off clears SiriKit media suggestions and donations.
+    fake.native.clearMediaSuggestions.mockClear();
+    await act(async () => {
+      toggleSuggestions(false);
+    });
+    expect(fake.native.clearMediaSuggestions).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
   }
 });

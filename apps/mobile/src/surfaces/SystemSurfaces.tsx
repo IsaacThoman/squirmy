@@ -16,7 +16,8 @@ import { useStreamingCache } from '../streamingCache/context';
 import { nextDownloadActivity, type DownloadActivity } from './downloadActivity';
 import { donationFor, IntentRefusal, intentText, runIntent, type IntentDeps } from './intents';
 import { widgetLink, type WidgetLink } from './links';
-import { snapshotKey, surfaceSnapshot } from './snapshot';
+import { useMediaSuggestions } from './mediaSuggestions';
+import { snapshotKey, suggestedMediaItems, suggestedMediaKey, surfaceSnapshot } from './snapshot';
 import { Waiters } from '../waiters';
 
 type Native = NonNullable<typeof AppIntents>;
@@ -68,8 +69,10 @@ function Surfaces({ native }: { native: Native }) {
     && a.anchorAt === b.anchorAt && a.context === b.context && a.remoteDevice === b.remoteDevice);
   const downloads = useDownloadManager();
   const cache = useStreamingCache();
+  const mediaSuggestions = useMediaSuggestions();
+  const suggestionsEnabled = Boolean(native.hasMediaSuggestions && mediaSuggestions);
   // Jump Back In needs fresh Home data even while the app shows another tab.
-  const home = useHome(native.hasWidgets).data;
+  const home = useHome(native.hasWidgets || suggestionsEnabled).data;
   const { motion, close } = usePlayerTransition();
 
   // Requests read the app as it is when they run, not as it was when they arrived.
@@ -141,15 +144,52 @@ function Surfaces({ native }: { native: Native }) {
 
   // What the session plays from, for Siri's suggestions; not what a relaunch restored.
   const donated = useRef<string | null | undefined>(undefined);
+  const donationMeta = useRef({ track, home, serverUrl, downloads, cache });
+  donationMeta.current = { track, home, serverUrl, downloads, cache };
   useEffect(() => {
     if (!signedIn) return;
-    const item = donationFor(context);
+    const { track: currentTrack, home: currentHome, serverUrl: currentServerUrl, downloads: currentDownloads, cache: currentCache } = donationMeta.current;
+    const item = donationFor(context, {
+      track: currentTrack,
+      home: currentHome,
+      serverUrl: currentServerUrl,
+      keptArtwork: artworkId => currentDownloads?.artworkUri(artworkId) ?? currentCache?.artworkUri(artworkId) ?? null,
+    });
     const key = item?.id ?? null;
     const first = donated.current === undefined;
     if (key === donated.current) return;
     donated.current = key;
-    if (item && !first) native.donate(item).catch(() => undefined);
-  }, [context, native, signedIn]);
+    if (item && !first) {
+      native.donate(item).catch(() => undefined);
+      if (suggestionsEnabled) native.donateMediaSuggestion?.(item).catch(() => undefined);
+    }
+  }, [context, native, signedIn, suggestionsEnabled]);
+
+  // SiriKit Lock Screen and Control Center media suggestions: Jump back in and Made for you when
+  // opted in from Settings; cleared whenever turned off or signed out.
+  const suggestionsWritten = useRef<string | null>(null);
+  useEffect(() => {
+    if (!native.hasMediaSuggestions || state.status === 'restoring') return;
+    if (!signedIn || !mediaSuggestions) {
+      if (suggestionsWritten.current !== 'cleared') {
+        suggestionsWritten.current = 'cleared';
+        native.clearMediaSuggestions?.().catch(() => { suggestionsWritten.current = null; });
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      const items = suggestedMediaItems({
+        home,
+        serverUrl,
+        keptArtwork: artworkId => downloads?.artworkUri(artworkId) ?? cache?.artworkUri(artworkId) ?? null,
+      });
+      const key = suggestedMediaKey(items);
+      if (key === suggestionsWritten.current) return;
+      suggestionsWritten.current = key;
+      native.setMediaSuggestions?.(items).catch(() => { suggestionsWritten.current = null; });
+    }, writeDelayMs);
+    return () => clearTimeout(timer);
+  }, [cache, downloads, home, mediaSuggestions, native, serverUrl, signedIn, state.status]);
 
   // The downloads Live Activity, from the manager's counts.
   // Starts `undefined` so cold launch still sends `null` once to dismiss any activity left behind.

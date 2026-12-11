@@ -94,11 +94,14 @@ module.exports = ({ config }) => {
   }
 
   // Siri, Shortcuts and Spotlight, the widgets and the Live Activity, on the phone only.
-  // SQUIRMY_IOS_WIDGETS=0 leaves out the widget extension and its App Group.
+  // SQUIRMY_IOS_WIDGETS=0 leaves out the widget extension and its App Group; SQUIRMY_IOS_SIRI=0
+  // leaves out the SiriKit media entitlement when CarPlay is also off.
   const widgets = process.env.SQUIRMY_IOS_WIDGETS !== '0';
+  const carplay = process.env.SQUIRMY_IOS_CARPLAY === '1';
+  const siri = process.env.SQUIRMY_IOS_SIRI !== '0' || carplay;
   plugins.unshift(withCleanPlainIosSplash);
-  plugins.push(['./modules/app-intents/app.plugin.js', { widgets }]);
-  plugins.push(['./modules/carplay/app.plugin.js', { enabled: process.env.SQUIRMY_IOS_CARPLAY === '1' }]);
+  plugins.push(['./modules/app-intents/app.plugin.js', { widgets, siri }]);
+  plugins.push(['./modules/carplay/app.plugin.js', { enabled: carplay }]);
   // Squirmy for Apple Watch (apps/watch), embedded in the phone app. SQUIRMY_IOS_WATCH=0 leaves it
   // out; its App Group, if it has one, goes with the widgets'.
   plugins.push(['./modules/watch/app.plugin.js', { enabled: process.env.SQUIRMY_IOS_WATCH !== '0', widgets }]);
