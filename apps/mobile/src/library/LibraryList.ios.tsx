@@ -11,10 +11,8 @@ import { useBrowseEvents, useListTheme, type BrowseTarget } from '../native/useB
 import { ScrollEdge } from '../ScrollEdge';
 import { radii } from '../theme';
 import { useCollectionActions } from './collectionActions';
-import { useContentWidth } from './contentWidth';
 import type { LibraryGroup, LibraryListProps } from './LibraryList';
 import { useNativeSongRows } from './nativeSongRows';
-import { readableTrailing } from './regularLayout';
 import { gutter, songListInset } from './shared';
 import { songSwipes } from './songListItems';
 
@@ -35,7 +33,7 @@ const songSection = `section:${ids.songs}`;
  * and search field (`header`) and what is under the rows (`footer`) are React Native, each
  * drawn once in the list (`ListSlot`); the status bar's edge shows over it as it scrolls.
  */
-export function LibraryList({ handle, mode, items, groups: anyGroups, songs, showSongHeading, columns, tileSize, header, footer, onEndReached,
+export function LibraryList({ handle, mode, items, groups: anyGroups, songs, showSongHeading, columns, tileSize, gap, header, footer, onEndReached,
   top, contentTop, bottomInset, onOpen }: LibraryListProps) {
   const listId = useListId('library');
   const theme = useListTheme();
@@ -43,7 +41,6 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
   const viewerId = useViewerId();
   const actionsFor = useCollectionActions();
   const markOf = useCollectionMarks();
-  const width = useContentWidth();
   useImperativeHandle(handle, () => ({ scrollToTop: animated => void Lists?.scrollToTop(listId, animated) }), [listId]);
   const hasSongs = songs.tracks.length > 0;
   // Collections come first, so the songs' end loads the next page only where there are only songs (the Songs category).
@@ -61,15 +58,15 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
       const section = mode === 'grid'
         ? cache.gridSection(`grid:${group.id}`, group.items.map(item =>
           cache.tile(`grid:${group.id}`, item, { size: tileSize, radius: radii.tile, source, mark: markOf(item), viewerId, menu: true, plain: true })),
-          { columns, size: tileSize, inset: gutter })
+          { columns, size: tileSize, inset: gutter, gap })
         : cache.rowsSection(`rows:${group.id}`, group.items.map(item =>
           cache.tile(`rows:${group.id}`, item, { size: rowCover, radius: radii.rowCover, source, mark: markOf(item), viewerId, menu: true, plain: true })),
-          { size: rowCover, inset: gutter, trailing: readableTrailing(width, gutter, gutter) });
+          { size: rowCover, inset: gutter, trailing: gutter });
       return { group, section };
     });
     cache.finish();
     return built;
-  }, [columns, groups, markOf, mode, source, tileSize, viewerId, width]);
+  }, [columns, gap, groups, markOf, mode, source, tileSize, viewerId]);
   const songRows = rows.ids.get(ids.songs);
   const { snapshot, data } = useMemo(() => {
     const parts = [{ sections: [{ id: ids.header, kind: 'tiles' as const, items: [], slot: 'header' }] as ListSection[], items: {} }];
@@ -83,9 +80,8 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
     ]);
     const sections: ListSection[] = [
       ...built.sections,
-      // Song rows start where song lists do and end on the gutter, among rows that stand on it,
-      // or at a readable width in a wide window.
-      ...songRows?.length ? [{ id: songSection, kind: 'song' as const, items: songRows, inset: songListInset, insetTrailing: readableTrailing(width, gutter, gutter) }] : [],
+      // Song rows start where song lists do and end on the gutter, among rows that stand on it.
+      ...songRows?.length ? [{ id: songSection, kind: 'song' as const, items: songRows, inset: songListInset, insetTrailing: gutter }] : [],
       { id: ids.footer, kind: 'tiles', items: [], slot: 'footer' },
     ];
     return {

@@ -12,8 +12,6 @@ import { useNativeSongRows } from './nativeSongRows';
 import { RecentHeading, resultCollection, resultCover, underSearchField, type SearchListProps } from './searchResults';
 import { resultRuns, type CollectionResult } from './searchRuns';
 import { gutter, songListInset, songRowLead } from './shared';
-import { useContentWidth } from './contentWidth';
-import { readableTrailing } from './regularLayout';
 import type { SongListProps } from './SongList';
 import { songSwipes } from './songListItems';
 import { useAfter } from './useAfter';
@@ -38,10 +36,8 @@ export function SearchList({ shown, active, songs, link, collectionDim, menuFor,
   const source = useArtworkSources();
   const viewerId = useViewerId();
   const markOf = useCollectionMarks();
-  // In a wide window (an iPad's) the results stop at a readable width, as the Library's rows do,
-  // so a title stays near its heart and ⋯; on a phone they end on the gutter.
-  const width = useContentWidth();
-  const rowsEnd = readableTrailing(width, gutter, gutter);
+  // The results end on the gutter, in a wide window (an iPad's) as on a phone, as the Library's rows do.
+  const rowsEnd = gutter;
   // Everything found is one list in the order the server ranks it, every kind mixed, as Apple
   // Music's results are; so are the recently viewed. Where kinds mix, each row says its kind
   // ("Song ·", "Album ·"); a search of one kind needs no such word.

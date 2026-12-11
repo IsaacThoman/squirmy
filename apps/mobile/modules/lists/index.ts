@@ -163,6 +163,8 @@ export type BrowseContent = {
   top?: number;
   /** A grid's row of small tiles: each its cover and one line of title, no subtitle (Home's recently played). */
   compact?: boolean;
+  /** Between a grid's tiles, where it isn't 12 points: what whole-point tiles leave of the row (`gridLayout`). */
+  gap?: number;
 };
 
 /** What a row or heading shows. Each kind reads its own fields. */

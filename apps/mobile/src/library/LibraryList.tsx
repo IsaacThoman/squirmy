@@ -25,6 +25,8 @@ export type LibraryListProps = {
   columns: number;
   /** A grid tile's width. */
   tileSize: number;
+  /** Between the grid's tiles (`gridLayout`): iOS's grid fills its row with it; Android's keeps 12 dp. */
+  gap?: number;
   /** Above the rows: the page's title, buttons, search field and sort, or what says why there are none. */
   header: ReactElement;
   /** Under them: loading more, Load more, how many matches were shown. */

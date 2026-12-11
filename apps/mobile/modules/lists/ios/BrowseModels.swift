@@ -23,6 +23,8 @@ struct BrowseContent: Decodable, Equatable {
   var top: Double?
   /** A grid's row of small tiles: each its cover and one line of title, no subtitle (Home's recently played). */
   var compact: Bool?
+  /** Between a grid's tiles, where it isn't `BrowseMetrics.tileGap`: what whole-point tiles leave of the row. */
+  var gap: Double?
 }
 
 struct BrowseActionSpec: Decodable, Equatable {

@@ -356,9 +356,12 @@ final class TileRowCell: UICollectionViewCell {
     // A grid's first row may have room above it, standing in for a section title it has none of.
     let top = CGFloat(content?.browse?.top ?? 0)
     let height = contentView.bounds.height - top - BrowseMetrics.gridRowGap
-    let gap = BrowseMetrics.tileGap
+    let gap = content?.browse?.gap.map { CGFloat($0) } ?? BrowseMetrics.tileGap
+    let scale = max(1, traitCollection.displayScale)
     for (index, tile) in tiles.enumerated() where !tile.isHidden {
-      tile.frame = CGRect(x: CGFloat(index) * (size + gap), y: top, width: size, height: max(0, height))
+      // On a whole pixel: a gap of a fraction of a point would otherwise blur a cover's edges.
+      let x = (CGFloat(index) * (size + gap) * scale).rounded() / scale
+      tile.frame = CGRect(x: x, y: top, width: size, height: max(0, height))
     }
   }
 
