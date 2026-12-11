@@ -1,4 +1,4 @@
-import { queuedCount, reduceSession, type Session } from '@squirmy/client-core'
+import { CYCLE_LIMIT, HISTORY_LIMIT, queuedCount, reduceSession, type Session } from '@squirmy/client-core'
 import { QUEUE_LIMIT, type QueueEntry, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
 
 /**
@@ -7,30 +7,40 @@ import { QUEUE_LIMIT, type QueueEntry, type SessionCommand, UNDO_KEEP_MS, UNDO_L
  * leave it meaningful.
  */
 export type UndoStep = { commandId: string; at: number } & (
-  /** `after`: the id of the entry before it in `list` (null: it was first), and in `playOrder` while shuffled. */
-  | { type: 'removeFromQueue'; list: EditedList; entry: QueueEntry; after: string | null; orderAfter: string | null | undefined }
+  /**
+   * `placements`: each list the entry left and the id of the entry before it there (null: it was
+   * first). `orderAfter`: its predecessor in `playOrder` while shuffled.
+   */
+  | { type: 'removeFromQueue'; entry: QueueEntry; placements: { list: RemovableList; after: string | null }[]; orderAfter: string | null | undefined }
   | { type: 'enqueue'; ids: string[] }
   | { type: 'moveInQueue'; list: EditedList; entryId: string; after: string | null }
   /** The entries `manual` held. */
   | { type: 'clearQueue'; entries: QueueEntry[] }
 )
 
-/** The lists a queue edit can change. */
+/** The lists a move edit can change. */
 type EditedList = 'manual' | 'queue' | 'autoplayQueue'
 const EDITED_LISTS = ['manual', 'queue', 'autoplayQueue'] as const satisfies readonly EditedList[]
+/** Every list `removeFromQueue` can take an entry out of. */
+type RemovableList = EditedList | 'history' | 'playedInCycle'
+const REMOVABLE_LISTS = ['manual', 'queue', 'autoplayQueue', 'history', 'playedInCycle'] as const satisfies readonly RemovableList[]
 
 /** The step that undoes `command`, which turned `before` into `after`; null for a command that cannot be undone. */
 export function undoStepFor(command: SessionCommand, commandId: string, before: Session, after: Session, at: number): UndoStep | null {
   switch (command.type) {
     case 'removeFromQueue': {
-      for (const list of EDITED_LISTS) {
-        const index = before[list].findIndex(entry => entry.id === command.entryId)
+      let entry: QueueEntry | undefined
+      const placements: { list: RemovableList; after: string | null }[] = []
+      for (const list of REMOVABLE_LISTS) {
+        const index = before[list].findIndex(item => item.id === command.entryId)
         if (index < 0) continue
-        const order = before.playOrder.indexOf(command.entryId)
-        const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
-        return { type: 'removeFromQueue', commandId, at, list, entry: before[list][index]!, after: before[list][index - 1]?.id ?? null, orderAfter }
+        entry ??= before[list][index]!
+        placements.push({ list, after: before[list][index - 1]?.id ?? null })
       }
-      return null
+      if (!entry || !placements.length) return null
+      const order = before.playOrder.indexOf(command.entryId)
+      const orderAfter = order < 0 ? undefined : before.playOrder[order - 1] ?? null
+      return { type: 'removeFromQueue', commandId, at, entry, placements, orderAfter }
     }
     case 'enqueue': {
       const had = new Set(before.manual.map(entry => entry.id))
@@ -71,10 +81,24 @@ export function applyUndo(session: Session, step: UndoStep, now: number, command
   switch (step.type) {
     case 'removeFromQueue': {
       if (holds(session, step.entry.id)) return 'nothing_to_undo'
-      const list = session[step.list]
-      if (step.list !== 'autoplayQueue' && queuedCount(session) >= QUEUE_LIMIT) return 'queue_full'
-      const playOrder = step.list === 'queue' && session.shuffle && step.orderAfter !== undefined ? insertAfter(session.playOrder, step.orderAfter, step.entry.id, id => id) : session.playOrder
-      return { ...session, [step.list]: insertAfter(list, step.after, step.entry, entry => entry.id), playOrder }
+      const counts = step.placements.some(({ list }) => list === 'manual' || list === 'queue')
+      if (counts && queuedCount(session) >= QUEUE_LIMIT) return 'queue_full'
+      const restored: Partial<Pick<Session, RemovableList>> = {}
+      let inserted = false
+      let restoredInOrder = false
+      for (const { list, after } of step.placements) {
+        const next = insertAfter(session[list], after, step.entry, entry => entry.id)
+        const capped = list === 'history' ? next.slice(-HISTORY_LIMIT) : list === 'playedInCycle' ? next.slice(-CYCLE_LIMIT) : next
+        if (!capped.some(entry => entry.id === step.entry.id)) continue
+        restored[list] = capped
+        inserted = true
+        if (list === 'queue' || list === 'playedInCycle') restoredInOrder = true
+      }
+      if (!inserted) return 'nothing_to_undo'
+      const playOrder = restoredInOrder && session.shuffle && step.orderAfter !== undefined && !session.playOrder.includes(step.entry.id)
+        ? insertAfter(session.playOrder, step.orderAfter, step.entry.id, id => id)
+        : session.playOrder
+      return { ...session, ...restored, playOrder }
     }
     case 'enqueue': {
       const ids = new Set(step.ids)

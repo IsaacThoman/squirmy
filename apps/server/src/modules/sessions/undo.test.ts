@@ -93,6 +93,40 @@ describe('undo', () => {
     expect(undone(removed.after, removed.step).playOrder).toEqual(before.playOrder)
   })
 
+  it('undoes removing entries from history and playedInCycle, including shuffle playOrder', () => {
+    let before = playing(1, 2)
+    before = run(before, { type: 'playTracks', tracks: seeds(10, 11, 12, 13, 14), startIndex: 2, seed: 1 })
+    before = run(before, { type: 'next' })
+    // history: [1, 12], playedInCycle: [10, 11, 12]
+
+    const fromHistoryOnly = edit(before, { type: 'removeFromQueue', entryId: before.history[0]!.id })
+    const backHistory = undone(fromHistoryOnly.after, fromHistoryOnly.step)
+    expect(backHistory.history).toEqual(before.history)
+    expect(backHistory.playedInCycle).toEqual(before.playedInCycle)
+
+    const fromCycleOnly = edit(before, { type: 'removeFromQueue', entryId: before.playedInCycle[1]!.id })
+    const backCycle = undone(fromCycleOnly.after, fromCycleOnly.step)
+    expect(backCycle.playedInCycle).toEqual(before.playedInCycle)
+    expect(backCycle.history).toEqual(before.history)
+
+    const fromBoth = edit(before, { type: 'removeFromQueue', entryId: before.history[1]!.id })
+    expect(fromBoth.after.history.map(entry => entry.id)).not.toContain(before.history[1]!.id)
+    expect(fromBoth.after.playedInCycle.map(entry => entry.id)).not.toContain(before.history[1]!.id)
+    const backBoth = undone(fromBoth.after, fromBoth.step)
+    expect(backBoth.history).toEqual(before.history)
+    expect(backBoth.playedInCycle).toEqual(before.playedInCycle)
+
+    // Shuffled playedInCycle entry restores playOrder too.
+    let shuffled = run(playing(1, 2, 3, 4, 5), { type: 'setShuffle', value: true, seed: 3 })
+    shuffled = run(shuffled, { type: 'next' })
+    shuffled = run(shuffled, { type: 'next' })
+    const removedShuffled = edit(shuffled, { type: 'removeFromQueue', entryId: shuffled.playedInCycle[0]!.id })
+    const backShuffled = undone(removedShuffled.after, removedShuffled.step)
+    expect(backShuffled.history).toEqual(shuffled.history)
+    expect(backShuffled.playedInCycle).toEqual(shuffled.playedInCycle)
+    expect(backShuffled.playOrder).toEqual(shuffled.playOrder)
+  })
+
   it('has nothing to undo once the edit no longer applies', () => {
     const before = playing(1, 2, 3)
     const added = edit(before, { type: 'enqueue', tracks: seeds(8), placement: 'next' })

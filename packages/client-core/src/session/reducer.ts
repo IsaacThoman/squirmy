@@ -235,8 +235,11 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       const manual = remove(s.manual, item => item.id === command.entryId)
       const queue = remove(s.queue, item => item.id === command.entryId)
       const autoplayQueue = remove(s.autoplayQueue, item => item.id === command.entryId)
-      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue) return s
-      return { ...s, manual, queue, autoplayQueue, playOrder: queue === s.queue ? s.playOrder : remove(s.playOrder, id => id === command.entryId) }
+      const history = remove(s.history, item => item.id === command.entryId)
+      const playedInCycle = remove(s.playedInCycle, item => item.id === command.entryId)
+      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue && history === s.history && playedInCycle === s.playedInCycle) return s
+      const playOrder = queue === s.queue && playedInCycle === s.playedInCycle ? s.playOrder : remove(s.playOrder, id => id === command.entryId)
+      return { ...s, manual, queue, autoplayQueue, history, playedInCycle, playOrder }
     }
     case 'moveInQueue': {
       const manual = moveEntry(s.manual, command.entryId, command.toIndex)

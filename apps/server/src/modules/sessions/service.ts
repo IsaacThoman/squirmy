@@ -1624,9 +1624,10 @@ async function jamCommand(host: SessionRecord, memberId: string, command: Sessio
       return { ...command, tracks: seeds }
     }
     case 'removeFromQueue': {
-      const entry = [...session.manual, ...session.queue, ...session.autoplayQueue].find(item => item.id === command.entryId)
-      if (!entry) return null
-      return jam.queuePolicy === 'everyone' && entry.addedBy === memberId ? command : 'jam_host_only'
+      const manual = session.manual.find(item => item.id === command.entryId)
+      if (manual) return jam.queuePolicy === 'everyone' && manual.addedBy === memberId ? command : 'jam_host_only'
+      const other = [...session.queue, ...session.autoplayQueue, ...session.history, ...session.playedInCycle].some(item => item.id === command.entryId)
+      return other ? 'jam_host_only' : null
     }
     case 'trackEnded': {
       // Every listener plays to the same clock, so the first to finish moves everyone on; one

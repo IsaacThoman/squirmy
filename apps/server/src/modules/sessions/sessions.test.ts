@@ -1973,4 +1973,49 @@ describe('sessions', () => {
       { recordingId: ids[0], client: 'subsonic', msPlayed: album.tracks[0]!.durationMs, completed: true, startedAt: new Date('2026-01-01T00:00:00Z') },
     ])
   })
+
+  it('removes individual entries from session history and playedInCycle across devices without touching DB plays', async () => {
+    const clock = stoppedClock()
+    const a = await device('device-a-history-remove')
+    const b = await device('device-b-history-remove')
+
+    // Play track 1 long enough to record a completed DB play, then advance to track 2 and track 3.
+    await a.send(playAlbum(), 'hist-play')
+    clock.advance(album.tracks[0]!.durationMs)
+    await a.send({ type: 'next' }, 'hist-next-1')
+    clock.advance(5_000)
+    await a.send({ type: 'next' }, 'hist-next-2')
+    await b.state(3)
+
+    // Ensure the DB listening history row exists before removal.
+    await eventually(
+      () => db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id)),
+      (rows) => expect(rows.map((row) => row.recordingId)).toContain(album.tracks[0]!.recordingId),
+    )
+    const playsBefore = await db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id))
+
+    const before = await getSnapshot(user.id)
+    expect(before.queue.history.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
+    expect(before.queue.playedInCycle.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
+
+    // Remove the first entry from both history and playedInCycle.
+    expect(await a.send({ type: 'removeFromQueue', entryId: 'hist-play.0' }, 'rm-hist-0')).toEqual({ ok: true, version: 4 })
+    await b.state(4)
+
+    const after = await getSnapshot(user.id)
+    expect(after.queue.history.map((entry) => entry.id)).toEqual(['hist-play.1'])
+    expect(after.queue.playedInCycle.map((entry) => entry.id)).toEqual(['hist-play.1'])
+    // Synced to the other device through queueOps.
+    expect(b.queues().at(-1)?.queue).toEqual(after.queue)
+    // DB listening history records are untouched.
+    expect(await db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id))).toEqual(playsBefore)
+
+    // Undo puts the entry back into both history and playedInCycle across devices.
+    expect(await b.send({ type: 'undo', commandId: 'rm-hist-0' })).toEqual({ ok: true, version: 5 })
+    await a.state(5)
+    const restored = await getSnapshot(user.id)
+    expect(restored.queue.history.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
+    expect(restored.queue.playedInCycle.map((entry) => entry.id)).toEqual(['hist-play.0', 'hist-play.1'])
+    expect(a.queues().at(-1)?.queue).toEqual(restored.queue)
+  })
 })

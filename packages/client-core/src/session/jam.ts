@@ -92,8 +92,8 @@ export function memberCommandRoute(command: SessionCommand): 'own' | 'jam' | 'ja
 /** Whether a member may send `command` on to the jam, as far as the client can tell: for disabling controls. */
 export function memberMay(jam: JamInfo | undefined, command: SessionCommand['type']): boolean {
   if (!jam || jam.role === 'host') return true
-  if (command === 'enqueue') return jam.queuePolicy === 'everyone'
-  return command === 'transfer' || command === 'setVolume' || command === 'trackEnded' || command === 'removeFromQueue'
+  if (command === 'enqueue' || command === 'removeFromQueue') return jam.queuePolicy === 'everyone'
+  return command === 'transfer' || command === 'setVolume' || command === 'trackEnded'
 }
 
 /**
