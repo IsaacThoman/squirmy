@@ -1,19 +1,13 @@
-import { createContext, useContext } from 'react';
+import { createContext } from 'react';
 import { useWindowDimensions } from 'react-native';
 
-/**
- * The width a page's content has, where a part of it lays out in less than the window (the song
- * column beside a collection's header). Without a provider it is the window's.
- */
-export const ContentWidth = createContext<number | null>(null);
-
+/** The width a page's content lays out in: the window's, every page filling it to its gutters. */
 export function useContentWidth(): number {
-  const window = useWindowDimensions().width;
-  return useContext(ContentWidth) ?? window;
+  return useWindowDimensions().width;
 }
 
 /**
  * Inside a page section whose short song list may spread into columns in a wide window (an
- * artist's top songs, as Apple Music's grid of them): `SongList` on iOS reads it.
+ * artist's top songs and Home's songs, as Apple Music's grid of them): `SongList` on iOS reads it.
  */
 export const SpreadSongs = createContext(false);

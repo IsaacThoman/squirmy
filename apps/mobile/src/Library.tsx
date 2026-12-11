@@ -301,7 +301,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   // iOS: at accessibility sizes the collections are rows, several to a screen rather than one
   // huge tile; from the largest standard size the grid has fewer, wider columns, so titles wrap.
   const rowsOnly = !materialTabs && isAccessibilitySize(fontScale);
-  const { columns, tileSize } = gridLayout(width, materialTabs ? fontScale : wrapGridScale(fontScale), view.size, tabGutter);
+  const { columns, tileSize, gap } = gridLayout(width, materialTabs ? fontScale : wrapGridScale(fontScale), view.size, tabGutter);
   // iOS: the day's mixes (Home's Made for You), under the ones made or saved in Mixes.
   const home = useHome(!materialTabs && mixScope && !server);
   const scrollY = useTabScroll();
@@ -537,7 +537,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
 
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} groups={groups} songs={songList} showSongHeading={!showSongs}
-      columns={columns} tileSize={tileSize} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
+      columns={columns} tileSize={tileSize} gap={gap} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
       top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset} onOpen={onOpen}
       header={materialTabs ? <>
         {/* The title and chips reach the screen's edges; the list pads its rows. */}

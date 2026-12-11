@@ -139,7 +139,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     if (versionsShown.length > 0) {
       list.push({
         id: 'versions',
-        title: 'Other versions',
+        // iOS sets section titles in title case, as its More by and Similar Songs are.
+        title: Platform.OS === 'ios' ? 'Other Versions' : 'Other versions',
         items: versionsShown.map(other => albumCollection(other, link, releaseSubtitle(other))),
       });
     }

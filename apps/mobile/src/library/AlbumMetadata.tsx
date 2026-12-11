@@ -1,4 +1,4 @@
-import { ActionSheetIOS, PixelRatio, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
+import { ActionSheetIOS, PixelRatio, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import { displayFontScale, secondaryFontScale } from '../fontScale';
 import { useMenuSheet } from '../MenuSheet';
 import { createThemedStyles, useColors } from '../theme';
@@ -19,14 +19,16 @@ export type DetailLine = { text: string; spoken?: string; action?: { label: stri
  * `beside`: the block sits beside the cover, aligned to its leading edge, as an album page's
  * does, with `details` (lines such as the format and the song count) under the facts. `under`:
  * the block goes under a cover it would not fit beside (a long title), at the page's full width,
- * still aligned to the leading edge.
+ * still aligned to the leading edge. `wide`: beside a wide window's larger cover, in larger type.
  */
 export type AlbumMetadataProps = {
   /** Left out where the page draws the title itself, such as over an artist's banner. */
   title?: string; info: string; artist?: string; artistLinks?: readonly { name: string; open: () => void }[];
-  beside?: boolean; under?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
+  beside?: boolean; under?: boolean; wide?: boolean; details?: readonly (DetailLine | false | null | undefined)[];
   /** An "E" after the title, as Apple Music marks a record with an explicit song. */
   explicit?: boolean;
+  /** iOS: over the block's own, as where it heads a column with a description under it. */
+  style?: StyleProp<ViewStyle>;
   /** iOS: where the block is laid out, for the top bar that takes its title (`DetailPage`). */
   onLayout?: (event: LayoutChangeEvent) => void;
 };
@@ -40,10 +42,12 @@ const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
  * mid-bounce. Its styles resolve here, inside the page's `ArtworkSurface`, so on a cover's
  * backdrop they all take the artwork palette.
  */
-export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, details, explicit, onLayout }: AlbumMetadataProps) {
+export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks, beside, under, wide, details, explicit, style, onLayout }: AlbumMetadataProps) {
   const plain = useStyles();
   const besideStyles = useBesideStyles();
-  const styles = beside || under ? { ...plain, ...besideStyles } : plain;
+  const wideStyles = useWideStyles();
+  const styles = beside || under ? { ...plain, ...besideStyles, ...wide ? wideStyles : null } : plain;
+  const sizes = wide ? wideSizes : besideSizes;
   const menu = useMenuSheet();
   const openArtist = () => {
     if (artistLinks.length === 1) {
@@ -61,11 +65,11 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
   const lines = (details ?? []).filter((line): line is DetailLine => Boolean(line) && (line as DetailLine).role !== 'count');
   const facts = [info ? { text: info } : null, ...lines.filter(line => line.role === 'fact')].filter((line): line is DetailLine => Boolean(line));
   const rest = lines.filter(line => line.role !== 'fact');
-  return <View style={[styles.metadata, under && styles.under]} onLayout={onLayout}>
+  return <View style={[styles.metadata, under && styles.under, style]} onLayout={onLayout}>
     {title !== undefined && <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.title} lineBreakStrategyIOS="standard"
       accessibilityLabel={explicit ? `${title}, Explicit` : undefined}>
-      {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? besideTitleSize : titleSize}
-        lineHeight={beside || under ? besideTitleLine : titleLine} /></>}
+      {title}{explicit && <>{'\u00a0'}<ExplicitMark size={beside || under ? sizes.title : titleSize}
+        lineHeight={beside || under ? sizes.titleLine : titleLine} /></>}
     </Text>}
     {artist && (artistLinks.length
       ? <Pressable accessibilityRole="link" accessibilityHint={artistLinks.length > 1 ? 'Chooses an artist to open' : 'Opens the artist'}
@@ -117,27 +121,27 @@ const useMarkStyles = createThemedStyles(colors => StyleSheet.create({
  * number of characters (a bold title averages a little over half its size per character), so
  * the page lays out once, without measuring first.
  */
-export function titleFitsBeside(title: string, artist: string | undefined, { width, size, gap, fontScale }: {
-  width: number; size: number; gap: number; fontScale: number;
+export function titleFitsBeside(title: string, artist: string | undefined, { width, size, gap, fontScale, wide = false }: {
+  width: number; size: number; gap: number; fontScale: number; wide?: boolean;
 }): boolean {
   const column = width - size - gap;
   if (column <= 0) return false;
+  const sizes = wide ? wideSizes : besideSizes;
   const scale = Math.min(fontScale, displayFontScale);
   const perLine = (points: number, weight: number) => Math.max(1, Math.floor(column / (points * scale * weight)));
-  const titleLines = Math.ceil(title.length / perLine(besideTitleSize, 0.56));
+  const titleLines = Math.ceil(title.length / perLine(sizes.title, 0.56));
   // Who is drawn in two lines at most (a long one, a custom mix's sources, is cut short there).
-  const artistLines = artist ? Math.min(2, Math.ceil(artist.length / perLine(besideArtistSize, 0.52))) : 0;
-  const height = titleLines * besideTitleLine * scale + artistLines * besideArtistLine * scale + 2 * besideLine * scale + 8;
+  const artistLines = artist ? Math.min(2, Math.ceil(artist.length / perLine(sizes.artist, 0.52))) : 0;
+  const height = titleLines * sizes.titleLine * scale + artistLines * sizes.artistLine * scale + 2 * sizes.line * scale + 8;
   return titleLines <= 4 && height <= size;
 }
 
 const titleSize = 28;
 const titleLine = 34;
-const besideTitleSize = 24;
-const besideTitleLine = 29;
-const besideArtistSize = 18;
-const besideArtistLine = 23;
-const besideLine = 20;
+/** Beside a phone's cover: Title 2 bold over the artist in 18 points. */
+const besideSizes = { title: 24, titleLine: 29, artist: 18, artistLine: 23, line: 20 };
+/** Beside a wide window's larger cover: the large title's 34 points over Title 2. */
+const wideSizes = { title: 34, titleLine: 41, artist: 22, artistLine: 28, line: 22 };
 
 // Sizes of the iOS large title and footnote styles. Centered under the cover: any page at
 // accessibility text sizes.
@@ -163,9 +167,19 @@ const useBesideStyles = createThemedStyles(colors => StyleSheet.create({
   // Stretched, so a long title wraps within the column instead of running past the screen's edge.
   metadata: { flex: 1, alignSelf: 'center', alignItems: 'stretch', gap: 0 },
   under: { flex: 0, alignSelf: 'stretch', marginTop: 16 },
-  title: { color: colors.text, fontSize: besideTitleSize, lineHeight: besideTitleLine, fontWeight: '700', letterSpacing: -0.4, textAlign: 'left' },
+  title: { color: colors.text, fontSize: besideSizes.title, lineHeight: besideSizes.titleLine, fontWeight: '700', letterSpacing: -0.4, textAlign: 'left' },
   artistPress: { alignSelf: 'flex-start', marginTop: 3 },
-  artist: { color: colors.text, fontSize: besideArtistSize, lineHeight: besideArtistLine, fontWeight: '400', textAlign: 'left' },
-  line: { color: colors.muted, fontSize: 15, lineHeight: besideLine, textAlign: 'left' },
+  artist: { color: colors.text, fontSize: besideSizes.artist, lineHeight: besideSizes.artistLine, fontWeight: '400', textAlign: 'left' },
+  line: { color: colors.muted, fontSize: 15, lineHeight: besideSizes.line, textAlign: 'left' },
   factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 8 },
+}));
+
+// Beside a wide window's cover, read from further away: the same block a size or two up.
+// (Whole styles: they replace the beside ones key by key.)
+const useWideStyles = createThemedStyles(colors => StyleSheet.create({
+  title: { color: colors.text, fontSize: wideSizes.title, lineHeight: wideSizes.titleLine, fontWeight: '700', letterSpacing: -0.6, textAlign: 'left' },
+  artistPress: { alignSelf: 'flex-start', marginTop: 4 },
+  artist: { color: colors.text, fontSize: wideSizes.artist, lineHeight: wideSizes.artistLine, fontWeight: '400', textAlign: 'left' },
+  line: { color: colors.muted, fontSize: 17, lineHeight: wideSizes.line, textAlign: 'left' },
+  factsLine: { fontSize: 15, lineHeight: 20, fontWeight: '600', letterSpacing: -0.2, marginTop: 10 },
 }));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { metadataHeight, rhythm, titleLines, sideBySideArtworkSize, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth, tabletSideBySide } from './layout';
+import { metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
 
 describe('metadataHeight', () => {
   it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
@@ -62,25 +62,15 @@ describe('tablet Now Playing', () => {
     expect(tabletPaneWidth(834, 1194, 2)).toBeGreaterThanOrEqual(390);
   });
 
-  it('leaves room for metadata and fits the artwork to its column, up to a size the controls under it stay readable at', () => {
+  it('leaves room for metadata and fits the artwork to its column, as large as the height allows', () => {
     expect(tabletArtworkSize(1024, 530, 60)).toBe(470);
     expect(tabletArtworkSize(410, 530, 60)).toBe(362);
-    expect(tabletArtworkSize(1366, 820, 60)).toBe(640);
-    expect(tabletArtworkSize(1032, 1200, 60)).toBe(640);
-    expect(tabletArtworkSize(696, 1200, 60)).toBe(640);
+    // Landscape: the height decides; the cover stays centred with the controls under it.
+    expect(tabletArtworkSize(1366, 820, 60)).toBe(760);
+    // Upright: as wide as the window's margins allow, up to the most it ever gets.
+    expect(tabletArtworkSize(1032, 1200, 60)).toBe(900);
+    expect(tabletArtworkSize(696, 1200, 60)).toBe(648);
     expect(tabletArtworkSize(400, 120, 140)).toBe(1);
-  });
-
-  it('puts the artwork beside the controls in landscape windows only', () => {
-    expect(tabletSideBySide(1376, 1032)).toBe(true);
-    expect(tabletSideBySide(1133, 744)).toBe(true);
-    expect(tabletSideBySide(1032, 1376)).toBe(false);
-    expect(tabletSideBySide(744, 1133)).toBe(false);
-    // Half a landscape 13-inch screen in Split View.
-    expect(tabletSideBySide(683, 1032)).toBe(false);
-    expect(sideBySideArtworkSize(1376, 970)).toBe(616);
-    expect(sideBySideArtworkSize(1133, 680)).toBe(494);
-    expect(sideBySideArtworkSize(2000, 2000)).toBe(640);
   });
 });
 

@@ -56,11 +56,15 @@ function gridColumns(width: number, fontScale: number, size: GridSize, edge: num
 
 /**
  * A grid's columns, and the width of tiles that fill the window between its gutters (`edge`:
- * the page's, or Material's 16 dp on Android). A phone shows small as medium.
+ * the page's, or Material's 16 dp on Android). A phone shows small as medium. Tiles are whole
+ * points wide; what that leaves over goes into the gaps (`gap`, at least 12), so the last column
+ * ends on the gutter, under the end of the bar's buttons, rather than a few points short of it.
  */
-export function gridLayout(width: number, fontScale: number, size: GridSize, edge = gutter): { columns: number; tileSize: number } {
+export function gridLayout(width: number, fontScale: number, size: GridSize, edge = gutter): { columns: number; tileSize: number; gap: number } {
   const columns = gridColumns(width, fontScale, size, edge);
-  return { columns, tileSize: Math.floor((width - edge * 2 - (columns - 1) * gridGap) / columns) };
+  const room = width - edge * 2;
+  const tileSize = Math.floor((room - (columns - 1) * gridGap) / columns);
+  return { columns, tileSize, gap: columns > 1 ? (room - columns * tileSize) / (columns - 1) : gridGap };
 }
 
 /** How the Library shows its collections. `size` is kept while it is a list, for the grid it goes back to. */

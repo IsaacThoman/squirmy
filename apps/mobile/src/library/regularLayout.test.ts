@@ -1,25 +1,41 @@
 import { describe, expect, it } from 'vitest';
-import { collectionColumns, collectionColumnsWidth, genreColumns, heroBannerHeight, heroFocus, readableTrailing, songColumns, wideRailSize } from './regularLayout';
+import { collectionCover, genreColumns, heroBannerHeight, heroFocus, similarPeek, similarSongColumns, songColumns, wideRailSize } from './regularLayout';
 
 /** Window widths in points: iPhones' screens, then iPads' at full screen and in Split View. */
 const phones = [375, 402, 440];
 const iPads = { miniPortrait: 744, thirteenPortrait: 1032, miniLandscape: 1133, thirteenLandscape: 1376 };
 
-describe('collection columns', () => {
-  it('keeps a phone, a narrow window, an iPad mini held upright and accessibility text in one column', () => {
-    for (const width of [...phones, 507, 678, iPads.miniPortrait]) expect(collectionColumns(width, 1)).toBeNull();
-    expect(collectionColumns(iPads.thirteenLandscape, 2)).toBeNull();
+describe('collection cover', () => {
+  it('leaves a phone, a narrow window and accessibility text to the phone header', () => {
+    for (const width of [...phones, 507, 678]) expect(collectionCover(width, 1)).toBeNull();
+    expect(collectionCover(iPads.thirteenLandscape, 2)).toBeNull();
   });
 
-  it('gives a wider iPad window a header column and a song column filling the rest', () => {
-    expect(collectionColumns(iPads.thirteenPortrait, 1)).toEqual({ side: 392, cover: 348, list: 640, margin: 0 });
-    expect(collectionColumns(iPads.miniLandscape, 1)).toEqual({ side: 431, cover: 387, list: 702, margin: 0 });
-    expect(collectionColumns(iPads.thirteenLandscape, 1)).toEqual({ side: 480, cover: 436, list: 896, margin: 0 });
-    expect(collectionColumns(collectionColumnsWidth, 1.3)).not.toBeNull();
+  it('grows with a wide window, between the smallest and largest it gets', () => {
+    expect(collectionCover(iPads.miniPortrait, 1)).toBe(240);
+    expect(collectionCover(iPads.thirteenPortrait, 1)).toBe(258);
+    expect(collectionCover(iPads.miniLandscape, 1)).toBe(283);
+    expect(collectionCover(iPads.thirteenLandscape, 1)).toBe(344);
+    // A 13-inch iPad at More Space.
+    expect(collectionCover(1536, 1)).toBe(360);
+    expect(collectionCover(iPads.thirteenLandscape, 1.3)).toBe(344);
+  });
+});
+
+describe('similar songs', () => {
+  it('shows a phone one column at a time, with the next peeking in', () => {
+    expect(similarSongColumns(386, 12, 4, false)).toEqual({ width: 386 - similarPeek, shown: 1 });
+    expect(similarSongColumns(386, 12, 1, false)).toEqual({ width: 386, shown: 1 });
   });
 
-  it('keeps the two columns together in the middle of a window wider than both', () => {
-    expect(collectionColumns(1600, 1)).toEqual({ side: 480, cover: 436, list: 920, margin: 100 });
+  it('shows as many columns of about 360 points as fit across a wide window', () => {
+    expect(similarSongColumns(iPads.thirteenLandscape - 16, 12, 4, true)).toEqual({ width: 435, shown: 3 });
+    expect(similarSongColumns(iPads.thirteenPortrait - 16, 12, 4, true)).toEqual({ width: 487, shown: 2 });
+    expect(similarSongColumns(iPads.miniPortrait - 16, 12, 4, true)).toEqual({ width: 343, shown: 2 });
+  });
+
+  it('lets the columns fill the window when there are no more to peek in', () => {
+    expect(similarSongColumns(iPads.thirteenLandscape - 16, 12, 3, true)).toEqual({ width: 445, shown: 3 });
   });
 });
 
@@ -50,18 +66,6 @@ describe('artist banner', () => {
     expect(heroFocus(iPads.thirteenLandscape, height)).toBe(31);
     expect(heroBannerHeight(iPads.thirteenPortrait, 1376)).toBe(581);
     expect(heroFocus(1000, 1000)).toBe(30);
-  });
-});
-
-describe('readable rows', () => {
-  it('leaves a phone’s rows as they are', () => {
-    for (const width of [375, 402, 440]) expect(readableTrailing(width, 8, 22)).toBe(22);
-  });
-
-  it('ends a wide window’s rows at the readable width', () => {
-    expect(readableTrailing(1376, 8, 22)).toBe(608);
-    expect(readableTrailing(1032, 22, 22)).toBe(250);
-    expect(1032 - 22 - readableTrailing(1032, 22, 22)).toBe(760);
   });
 });
 

@@ -232,13 +232,16 @@ export function CollectionRail({ items, size: baseSize = 131, wideSize = wideRai
  * The heading of a section of a page: a rail, a song list, About. `detail` follows the title
  * ("10 songs · 49 min"); `onPress` adds "See all". At large text sizes they wrap under it.
  */
+const iosPhoneOrPad = Platform.OS === 'ios' && !Platform.isTV;
+
 export function SectionTitle({ title, detail, onPress, style }: { title: string; detail?: string; onPress?: () => void; style?: StyleProp<ViewStyle> }) {
   const styles = useStyles();
   // A native button has no text baseline to line up with, so a row with one is centred instead.
   return <View style={[styles.sectionTitle, !onPress && styles.sectionTitleText, style]}>
     <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.sectionText}>{title}</Text>
     {detail && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.sectionDetail}>{detail}</Text>}
-    {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title={Platform.OS === 'ios' && !Platform.isTV ? 'See All' : 'See all'} icon="chevron.right" onPress={onPress} />}
+    {/* iOS: muted, as the native lists' section titles have it (`BrowseCells.swift`). */}
+    {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title={iosPhoneOrPad ? 'See All' : 'See all'} muted={iosPhoneOrPad} icon="chevron.right" onPress={onPress} />}
   </View>;
 }
 
@@ -283,7 +286,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
     columnGap: 10, rowGap: 2,
   },
   sectionTitleText: { alignItems: 'baseline' },
-  sectionText: { color: colors.text, fontSize: 22, fontWeight: '700', letterSpacing: -0.65 },
+  // iOS: the system font's own tracking, as the native lists' section titles (`BrowseMetrics.sectionFont`) beside them have.
+  sectionText: { color: colors.text, fontSize: 22, fontWeight: '700', letterSpacing: iosPhoneOrPad ? 0 : -0.65 },
   sectionDetail: { color: colors.quiet, fontSize: 12, fontWeight: '600' },
   railContent: { paddingHorizontal: gutter },
   mosaic: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', backgroundColor: colors.surface },
