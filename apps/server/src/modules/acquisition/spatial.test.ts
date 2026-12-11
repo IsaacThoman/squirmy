@@ -9,7 +9,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
-import { db } from '../../database/client.js'
+import { db, getSql } from '../../database/client.js'
 import { acquisitionJobs, acquisitionMisses, acquisitionOffers, albums, mediaFiles } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
@@ -24,6 +24,7 @@ import { insertRoot } from '../library/roots.js'
 import { matchingModule } from '../matching/index.js'
 import { acquisitionModule } from './index.js'
 import { chooseOffer, configureAcquisition } from './jobs.js'
+import type { Outcome } from './outcomes.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { requestRecording } from './coverage.js'
 import { createProvider, deleteProvider, updateProvider } from './providers.js'
@@ -591,5 +592,80 @@ describe('acquiring audio tiers', () => {
 
     const selected = await selectFile(second!.recordingId, { albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: member.id })
     expect(selected).toMatchObject({ file: { codec: 'eac3', channels: 6, albumId }, profile: 'original', versionId: `${releaseId}:dolby_atmos` })
+  })
+
+  it('does not fan out spurious play-priority per-track jobs when a single-track playback tier fallback album job misses', async () => {
+    const title = 'No Atmos Anywhere'
+    const { albumId, tracks } = await createAlbum({
+      title, rootId,
+      tracks: [
+        { title: 'Play Target', durationMs: 2000 },
+        { title: 'Untouched Two', durationMs: 2000 },
+        { title: 'Untouched Three', durationMs: 2000 },
+      ],
+    })
+    stereoOnly.add(title)
+    for (const track of tracks) stereoOnly.add(track.title)
+    try {
+      await requestRecording({ userId: member.id, recordingId: tracks[0]!.recordingId, albumId, origin: 'play', tier: 'dolby_atmos' })
+      // Expect ONLY the requested track job (failed) and the fallback album job (failed) — NEVER per-track jobs for tracks[1] or tracks[2]!
+      await settle(tracks[0]!.recordingId, ['failed', 'failed'])
+      const albumJobs = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.albumId, albumId)).orderBy(acquisitionJobs.id)
+      expect(albumJobs.map((job) => ({ recordingId: job.recordingId, origin: job.origin, tier: job.tier, status: job.status }))).toEqual([
+        { recordingId: tracks[0]!.recordingId, origin: 'play', tier: 'dolby_atmos', status: 'failed' },
+        { recordingId: null, origin: 'play', tier: 'dolby_atmos', status: 'failed' },
+      ])
+    } finally {
+      stereoOnly.delete(title)
+      for (const track of tracks) stereoOnly.delete(track.title)
+    }
+  })
+
+  it('enqueues replacement per-track jobs before finishing a library album job so waiting tiers do not fail prematurely', async () => {
+    const title = 'Order Matters'
+    const { albumId, tracks } = await createAlbum({
+      title, rootId,
+      tracks: [{ title: 'Order Track One', durationMs: 2000 }, { title: 'Order Track Two', durationMs: 2000 }],
+    })
+    albumOffers.set(title, [stereo, lossless])
+    albumOffers.set('Order Track One', [stereo, lossless])
+    albumOffers.set('Order Track Two', [stereo, lossless])
+    noWholeAlbum.add(title)
+    // Hold the per-track fetch briefly so we inspect outcomes while per-track jobs are in flight.
+    let releaseTracks!: () => void
+    const gate = new Promise<void>((resolve) => { releaseTracks = resolve })
+    held.set('Order Track One', gate)
+    held.set('Order Track Two', gate)
+    const announced: Outcome[] = []
+    const outcomeListener = await getSql().listen('squirmy_acquisition', (payload) => {
+      announced.push(JSON.parse(payload) as Outcome)
+    })
+    try {
+      body(await post(`/albums/${albumId}/acquire?tier=lossless`), AcquireResponse, 202)
+      // Wait until parent album job fails and both replacement per-track jobs exist.
+      await expect.poll(async () => {
+        await drainJobs()
+        const rows = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.albumId, albumId))
+        const parent = rows.find((row) => row.recordingId === null)
+        const children = rows.filter((row) => row.recordingId !== null)
+        return parent?.status === 'failed' && children.length === 2
+      }, { timeout: 15_000, interval: 50 }).toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+
+      // No tier-failure outcome was announced for either track because replacement jobs were active before the parent ended!
+      const failedLossless = announced.flatMap((event) =>
+        event.tier === 'lossless' ? (event.failed ?? []) : [],
+      )
+      expect(failedLossless).not.toContain(tracks[0]!.recordingId)
+      expect(failedLossless).not.toContain(tracks[1]!.recordingId)
+    } finally {
+      await outcomeListener.unlisten()
+      releaseTracks()
+      held.delete('Order Track One')
+      held.delete('Order Track Two')
+      noWholeAlbum.delete(title)
+    }
+    await settle(tracks[0]!.recordingId, ['failed', 'completed'])
+    await settle(tracks[1]!.recordingId, ['failed', 'completed'])
   })
 })
