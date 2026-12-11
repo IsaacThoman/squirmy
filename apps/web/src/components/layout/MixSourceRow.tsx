@@ -13,6 +13,7 @@ import { Slider } from '@/components/ui/slider'
 import { dayOptions } from '@/lib/mix-recipe'
 import { useDebounced } from '@/lib/use-debounced'
 import { ChipField, type ChipOption } from './mix-builder-fields'
+import { seedDetail, seedLabel, useSeedSearch, type SeedKind } from './mix-seeds'
 
 type SourceRowProps = {
   source: MixSource
@@ -133,7 +134,6 @@ function SourceOptions({ source, onChange, labels, onLabel }: Pick<SourceRowProp
   }
 }
 
-type SeedKind = 'artists' | 'albums' | 'tracks'
 const seedNouns: Record<SeedKind, { label: string; type: 'artist' | 'album' | 'track'; placeholder: string }> = {
   artists: { label: 'Artists', type: 'artist', placeholder: 'Find an artist' },
   albums: { label: 'Albums', type: 'album', placeholder: 'Find an album' },
@@ -262,6 +262,59 @@ export function GenreField({ label, values, onChange, max = 20, invalid }: { lab
       free={text => (text.length <= 80 && !chosen.has(text.toLowerCase()) ? { id: text, label: text } : null)}
       onAdd={option => onChange([...values, option.id])}
       onRemove={id => onChange(values.filter(value => value !== id))}
+    />
+  )
+}
+
+/**
+ * A seeds source's picks as one row of chips, with one field to find more of any kind: the
+ * builder's seed view. Its genres show as chips too, but are added in the full blend.
+ */
+export function SeedField({ source, onChange, labels, onLabel, invalid }: { source: MixSeedsSource; invalid?: boolean } & Pick<SourceRowProps, 'onChange' | 'labels' | 'onLabel'>) {
+  const [query, setQuery] = useState('')
+  const q = useDebounced(query.trim(), 250, '')
+  const search = useSeedSearch(q)
+  const artists = useSeedLabels('artists', source.artists, labels)
+  const albums = useSeedLabels('albums', source.albums, labels)
+  const tracks = useSeedLabels('tracks', source.tracks, labels)
+  const chips: ChipOption[] = [
+    ...artists.map(chip => ({ ...chip, id: `artists:${chip.id}` })),
+    ...albums.map(chip => ({ ...chip, id: `albums:${chip.id}` })),
+    ...tracks.map(chip => ({ ...chip, id: `tracks:${chip.id}` })),
+    ...source.genres.map(genre => ({ id: `genres:${genre}`, label: genre })),
+  ]
+  const options = !q ? [] : (search.data ?? [])
+    .filter(pick => !source[pick.kind].includes(pick.id) && source[pick.kind].length < SEED_LIMIT)
+    .map((pick): ChipOption => ({
+      id: `${pick.kind}:${pick.id}`, label: pick.label, detail: seedDetail(pick),
+      art: <Cover artwork={pick.artwork} size={96} round={pick.kind === 'artists'} className="size-8" />,
+    }))
+  const split = (id: string) => {
+    const at = id.indexOf(':')
+    return [id.slice(0, at) as SeedKind | 'genres', id.slice(at + 1)] as const
+  }
+  return (
+    <ChipField
+      label="Seeds"
+      placeholder="Add an artist, album or song"
+      chips={chips}
+      options={options}
+      query={query}
+      onQueryChange={setQuery}
+      loading={search.isFetching || q !== query.trim()}
+      invalid={invalid}
+      empty="Nothing matches"
+      onAdd={option => {
+        const [kind, id] = split(option.id)
+        if (kind === 'genres') return
+        const pick = search.data?.find(item => item.kind === kind && item.id === id)
+        onLabel(id, pick ? seedLabel(pick) : option.label)
+        onChange({ ...source, [kind]: [...source[kind], id] })
+      }}
+      onRemove={chipId => {
+        const [kind, id] = split(chipId)
+        onChange({ ...source, [kind]: source[kind].filter(other => other !== id) })
+      }}
     />
   )
 }

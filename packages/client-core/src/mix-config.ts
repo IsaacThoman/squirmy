@@ -365,3 +365,251 @@ export function describeMixSources(sources: readonly MixSource[]): string {
     : list(merged.map(item => item.phrase))
   return sentence.charAt(0).toUpperCase() + sentence.slice(1)
 }
+
+// ---------------------------------------------------------------------------
+// Seed-first studio helpers (shared by mobile and web mix creators)
+// ---------------------------------------------------------------------------
+
+/** How far a seed-led mix reaches beyond the user's own library. */
+export type MixDiscoveryBalance = 'library' | 'balanced' | 'discover'
+
+/** One-tap filter shortcuts that map bidirectionally to `CustomMixConfig`. */
+export type MixVibeId = 'lowEnergy' | 'upbeat' | 'deepCuts' | 'lossless' | 'private'
+
+export type MixVibeOption = {
+  id: MixVibeId
+  label: string
+}
+
+export const MIX_VIBE_OPTIONS: readonly MixVibeOption[] = [
+  { id: 'lowEnergy', label: 'Low energy' },
+  { id: 'upbeat', label: 'Upbeat' },
+  { id: 'deepCuts', label: 'Deep cuts' },
+  { id: 'lossless', label: 'Lossless' },
+  { id: 'private', label: 'Private' },
+]
+
+export type EraDecadeId = '70s' | '80s' | '90s' | '00s' | '10s' | '20s'
+
+export type EraDecade = {
+  id: EraDecadeId
+  label: string
+  from: number
+  to: number
+}
+
+export const MIX_ERA_DECADES: readonly EraDecade[] = [
+  { id: '70s', label: '70s', from: 1970, to: 1979 },
+  { id: '80s', label: '80s', from: 1980, to: 1989 },
+  { id: '90s', label: '90s', from: 1990, to: 1999 },
+  { id: '00s', label: '00s', from: 2000, to: 2009 },
+  { id: '10s', label: '10s', from: 2010, to: 2019 },
+  { id: '20s', label: '20s', from: 2020, to: 2029 },
+]
+
+export type MixSeedSelection = {
+  artists?: readonly string[]
+  albums?: readonly string[]
+  tracks?: readonly string[]
+  genres?: readonly string[]
+}
+
+/** Suggests a clean mix name from picked seed names ("Beach House & Alvvays Mix"). */
+export function seedMixName(names: readonly string[]): string {
+  const clean = names.map(name => name.trim()).filter(Boolean)
+  if (clean.length === 0) return ''
+  if (clean.length === 1) return `${clean[0]} Mix`
+  if (clean.length === 2) return `${clean[0]} & ${clean[1]} Mix`
+  return `${clean[0]}, ${clean[1]} & More`
+}
+
+/** Builds a new seed-first mix request (60% seeds + 40% balanced discover, weekly Mondays). */
+export function requestFromSeeds(
+  seeds: MixSeedSelection,
+  names: readonly string[],
+  timezone = 'UTC',
+): CreateCustomMixRequest {
+  const artists = [...new Set(seeds.artists ?? [])].slice(0, 10)
+  const albums = [...new Set(seeds.albums ?? [])].slice(0, 10)
+  const tracks = [...new Set(seeds.tracks ?? [])].slice(0, 10)
+  const genres = [...new Set(seeds.genres ?? [])].slice(0, 10)
+  return {
+    name: seedMixName(names),
+    description: null,
+    config: {
+      sources: [
+        { kind: 'seeds', weight: 60, artists, albums, tracks, genres, mode: 'balanced' },
+        { kind: 'discover', weight: 40, familiarity: 'balanced' },
+      ],
+      filters: defaultMixFilters(),
+      trackCount: 30,
+      order: 'flow',
+      maxPerArtist: 2,
+      maxPerAlbum: 1,
+      cooldownRuns: 3,
+      excludeFromTaste: false,
+    },
+    schedule: MixSchedule.parse({ cadence: 'weekly', daysOfWeek: [1], hour: 6, timezone }),
+  }
+}
+
+/**
+ * True when `sources` fits the simplified Seed View: a leading `seeds` source on its own, or
+ * paired with a single `library` or `discover` source. Any richer blend stays in Blend View.
+ */
+export function isSeedSimpleSources(sources: readonly MixSource[]): boolean {
+  if (sources.length === 0 || sources.length > 2) return false
+  if (sources[0]?.kind !== 'seeds') return false
+  if (sources.length === 1) return true
+  const second = sources[1]
+  return second?.kind === 'library' || second?.kind === 'discover'
+}
+
+/** Which Discovery Balance segment a seed-simple source list corresponds to, or null. */
+export function discoveryBalanceOf(sources: readonly MixSource[]): MixDiscoveryBalance | null {
+  if (!isSeedSimpleSources(sources)) return null
+  const first = sources[0]
+  if (!first || first.kind !== 'seeds') return null
+  const second = sources[1]
+  if (!second) return first.mode === 'strict' ? 'library' : 'balanced'
+  if (second.kind === 'library') return 'library'
+  if (second.kind === 'discover' && second.familiarity === 'new') return 'discover'
+  return 'balanced'
+}
+
+/** Rebuilds a seed-led source list for `balance`, preserving every picked seed. */
+export function sourcesForDiscoveryBalance(sources: readonly MixSource[], balance: MixDiscoveryBalance): MixSource[] {
+  const existing = sources.find((source): source is Extract<MixSource, { kind: 'seeds' }> => source.kind === 'seeds')
+  const baseSeeds = existing
+    ? {
+      artists: [...existing.artists],
+      albums: [...existing.albums],
+      tracks: [...existing.tracks],
+      genres: [...existing.genres],
+    }
+    : { artists: [], albums: [], tracks: [], genres: [] }
+  if (balance === 'library') {
+    return [
+      { kind: 'seeds', weight: 60, ...baseSeeds, mode: 'strict' },
+      { kind: 'library', weight: 40, scope: 'library', focus: 'all' },
+    ]
+  }
+  if (balance === 'discover') {
+    return [
+      { kind: 'seeds', weight: 45, ...baseSeeds, mode: 'sonic' },
+      { kind: 'discover', weight: 55, familiarity: 'new' },
+    ]
+  }
+  return [
+    { kind: 'seeds', weight: 60, ...baseSeeds, mode: 'balanced' },
+    { kind: 'discover', weight: 40, familiarity: 'balanced' },
+  ]
+}
+
+/**
+ * Shifts weight across the divider between `dividerIndex` and `dividerIndex + 1`, keeping every
+ * source at least `minWeight` percent and preserving a 100% total across all sources.
+ */
+export function adjustAdjacentSourceWeights(
+  sources: readonly Pick<MixSource, 'weight'>[],
+  dividerIndex: number,
+  deltaPercent: number,
+  minWeight = 5,
+): number[] {
+  const percents = sourcePercentages(sources)
+  if (dividerIndex < 0 || dividerIndex >= percents.length - 1 || deltaPercent === 0) return percents
+  const left = percents[dividerIndex]!
+  const right = percents[dividerIndex + 1]!
+  const floor = Math.min(minWeight, Math.floor((left + right) / 2))
+  const nextLeft = Math.max(floor, Math.min(left + right - floor, Math.round(left + deltaPercent)))
+  const nextRight = left + right - nextLeft
+  const result = [...percents]
+  result[dividerIndex] = nextLeft
+  result[dividerIndex + 1] = nextRight
+  return result
+}
+
+/** Which one-tap vibe chips are active for a mix's current filters and taste flag. */
+export function activeMixVibes(config: Pick<CustomMixConfig, 'filters' | 'excludeFromTaste'>): Record<MixVibeId, boolean> {
+  const { filters, excludeFromTaste } = config
+  return {
+    lowEnergy: filters.energyMax != null && filters.energyMax <= 0.5 && (filters.energyMin == null || filters.energyMin < 0.5),
+    upbeat: filters.energyMin != null && filters.energyMin >= 0.6 && (filters.energyMax == null || filters.energyMax > 0.6),
+    deepCuts: filters.unplayedOnly || (filters.notPlayedInDays != null && filters.notPlayedInDays >= 60),
+    lossless: filters.losslessOnly,
+    private: excludeFromTaste,
+  }
+}
+
+/** Returns the minimal filter and taste patches that toggle `vibe` on or off. */
+export function toggleMixVibe(
+  config: Pick<CustomMixConfig, 'filters' | 'excludeFromTaste'>,
+  vibe: MixVibeId,
+): { filters?: Partial<MixFilters>; excludeFromTaste?: boolean } {
+  const active = activeMixVibes(config)
+  switch (vibe) {
+    case 'lowEnergy':
+      return active.lowEnergy
+        ? { filters: { energyMax: null } }
+        : { filters: { energyMin: null, energyMax: 0.5 } }
+    case 'upbeat':
+      return active.upbeat
+        ? { filters: { energyMin: null, danceabilityMin: null } }
+        : { filters: { energyMin: 0.65, energyMax: null, danceabilityMin: 0.55 } }
+    case 'deepCuts':
+      return active.deepCuts
+        ? { filters: { unplayedOnly: false, notPlayedInDays: null } }
+        : { filters: { notPlayedInDays: 90 } }
+    case 'lossless':
+      return { filters: { losslessOnly: !active.lossless } }
+    case 'private':
+      return { excludeFromTaste: !active.private }
+  }
+}
+
+/** Decades covered by the current year range (empty when no year filter is set). */
+export function selectedEraDecades(filters: Pick<MixFilters, 'yearFrom' | 'yearTo'>): EraDecadeId[] {
+  if (filters.yearFrom == null && filters.yearTo == null) return []
+  const from = filters.yearFrom ?? 1900
+  const to = filters.yearTo ?? 2100
+  return MIX_ERA_DECADES
+    .filter(decade => decade.to >= from && decade.from <= to)
+    .map(decade => decade.id)
+}
+
+/** Toggles a decade chip, setting `yearFrom`/`yearTo` to the contiguous span of selected decades. */
+export function toggleEraDecade(
+  filters: Pick<MixFilters, 'yearFrom' | 'yearTo'>,
+  decadeId: EraDecadeId,
+): { yearFrom: number | null; yearTo: number | null } {
+  const current = new Set(selectedEraDecades(filters))
+  if (current.has(decadeId)) current.delete(decadeId)
+  else current.add(decadeId)
+  if (current.size === 0) return { yearFrom: null, yearTo: null }
+  const picked = MIX_ERA_DECADES.filter(decade => current.has(decade.id))
+  const first = picked[0]!
+  const last = picked[picked.length - 1]!
+  return { yearFrom: first.from, yearTo: last.to }
+}
+
+/** Short blueprint caption for template cards ("Discover · Weekly", "Calm · Private"). */
+export function templateCaption(template: MixTemplate): string {
+  switch (template.id) {
+    case 'new-to-you':
+      return 'Discover · Weekly'
+    case 'new-releases':
+      return 'Last 45d · Fridays'
+    case 'trending':
+      return 'Charts · Weekly'
+    case 'daily-library':
+      return '40 songs · Daily'
+    case 'rediscover':
+      return 'Unplayed 60d+ · Sun'
+    case 'wind-down':
+      return 'Low energy · Private'
+    case 'new-on-server':
+      return 'Added 60d · Owned'
+    case 'blank':
+      return 'Custom sources'
+  }
+}

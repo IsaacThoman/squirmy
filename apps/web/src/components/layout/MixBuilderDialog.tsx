@@ -1,31 +1,38 @@
 import {
-  defaultCustomMixConfig, defaultMixSchedule, defaultMixSource, MIX_CADENCE_OPTIONS, MIX_ORDER_OPTIONS, MIX_SOURCE_INFO, MIX_SOURCE_KINDS, MIX_TEMPLATES,
-  requestFromTemplate, sourcePercentages, WEEKDAY_SHORT, type MixTemplate, type MixTemplateId,
+  activeMixVibes, defaultCustomMixConfig, defaultMixSchedule, defaultMixSource, discoveryBalanceOf, isSeedSimpleSources, MIX_CADENCE_OPTIONS, MIX_ERA_DECADES,
+  MIX_ORDER_OPTIONS, MIX_SOURCE_INFO, MIX_SOURCE_KINDS, MIX_TEMPLATES, MIX_VIBE_OPTIONS, requestFromSeeds, requestFromTemplate, selectedEraDecades,
+  sourcePercentages, sourcesForDiscoveryBalance, toggleEraDecade, toggleMixVibe, WEEKDAY_SHORT,
+  type MixDiscoveryBalance, type MixTemplate, type MixVibeId,
 } from '@squirmy/client-core'
 import {
   CreateCustomMixRequest, CUSTOM_MIX_MAX_SOURCES, CUSTOM_MIX_NAME_MAX_LENGTH,
-  type CustomMixConfig, type MixDetail, type MixFilters, type MixSchedule, type MixSource, type UpdateCustomMixRequest,
+  type Artwork, type CustomMixConfig, type MixDetail, type MixFilters, type MixSchedule, type MixSource, type TrackSummary, type UpdateCustomMixRequest,
 } from '@squirmy/contracts'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { CalendarPlus, ChevronDown, Compass, Disc3, History, Library, Moon, Plus, TrendingUp, type LucideIcon } from 'lucide-react'
+import { ChevronDown, Plus, RefreshCw } from 'lucide-react'
 import { useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { errorMessage, errorsFromApi } from '@/api/errors'
 import { useApi } from '@/api/services'
+import { MixCover } from '@/components/music/CollectionArt'
+import { Cover } from '@/components/music/Cover'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
+import { Spinner } from '@/components/ui/feedback'
 import { Field, FormError, Input } from '@/components/ui/input'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { formatTotalDuration, plural } from '@/lib/format'
+import { formatDuration, formatTotalDuration, plural } from '@/lib/format'
 import { browserTimeZone, SOURCE_ICONS, sourceProblem, spanOfDays } from '@/lib/mix-recipe'
 import { useDebounced } from '@/lib/use-debounced'
 import { cn } from '@/lib/utils'
-import { RangeSlider } from './mix-builder-fields'
-import { GenreField, MixSourceRow } from './MixSourceRow'
+import { BlendBar, RangeSlider } from './mix-builder-fields'
+import { MixStartCanvas } from './MixStartCanvas'
+import { seedLabel, type SeedPick } from './mix-seeds'
+import { GenreField, MixSourceRow, SeedField } from './MixSourceRow'
 
-/** What the builder opens on: a new mix (from the templates, or from `initial`), or a custom mix to change. */
+/** What the builder opens on: a new mix (from the start, or from `initial`), or a custom mix to change. */
 export type MixBuilderTarget = { kind: 'create'; initial?: CreateCustomMixRequest } | { kind: 'edit'; mix: MixDetail }
 
 type MixBuilderDialogProps = {
@@ -39,7 +46,7 @@ type MixBuilderDialogProps = {
   onUpdate: (id: string, request: UpdateCustomMixRequest) => Promise<unknown>
 }
 
-/** A new mix, picked from a few starting points and then changed, or a custom mix's settings. */
+/** A new mix, started from picked artists, a blueprint or nothing and then changed, or a custom mix's settings. */
 export function MixBuilderDialog({ target, onOpenChange, ...props }: MixBuilderDialogProps) {
   return (
     <Dialog open={target !== null} onOpenChange={onOpenChange}>
@@ -66,6 +73,7 @@ function toDraft(request: Pick<CreateCustomMixRequest, 'name' | 'config' | 'sche
 }
 
 const toConfig = (draft: Draft): CustomMixConfig => ({ ...draft.settings, sources: draft.sources.map(item => item.source) })
+const sourcesOf = (draft: Draft) => draft.sources.map(item => item.source)
 
 type Problems = Partial<Record<'name' | 'years' | 'length' | 'genres' | 'days', string>> & { sources?: Record<string, string> }
 
@@ -96,23 +104,15 @@ function problemsOf(draft: Draft): Problems {
 /** A problem only More options can fix: it opens to show it. */
 const hiddenProblem = (problems: Problems) => Boolean(problems.years || problems.length || problems.genres)
 
-const templateIcons: Record<MixTemplateId, LucideIcon> = {
-  'new-to-you': Compass,
-  'new-releases': Disc3,
-  trending: TrendingUp,
-  'daily-library': Library,
-  rediscover: History,
-  'wind-down': Moon,
-  'new-on-server': CalendarPlus,
-  blank: Plus,
-}
+/** "Build mix with 2 artists" while only artists are picked; "Build mix" once albums or songs are too. */
+const buildLabel = (picks: SeedPick[]) => (picks.every(pick => pick.kind === 'artists') ? `Build mix with ${plural(picks.length, 'artist')}` : 'Build mix')
 
 function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDone }: Omit<MixBuilderDialogProps, 'target' | 'onOpenChange'> & { target: MixBuilderTarget; onDone: () => void }) {
   const editing = target.kind === 'edit' ? target.mix : null
   const timezone = useMemo(() => browserTimeZone(), [])
-  // A new mix with nothing to start from begins at the templates.
-  const fromTemplates = target.kind === 'create' && !target.initial
-  const [step, setStep] = useState<'templates' | 'editor'>(fromTemplates ? 'templates' : 'editor')
+  // A new mix with nothing to start from begins at the start: seeds to pick, or a blueprint.
+  const fromStart = target.kind === 'create' && !target.initial
+  const [step, setStep] = useState<'start' | 'editor'>(fromStart ? 'start' : 'editor')
   const [draft, setDraft] = useState<Draft>(() => {
     if (editing) {
       return toDraft({
@@ -124,6 +124,9 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
     if (target.kind === 'create' && target.initial) return toDraft(target.initial)
     return toDraft(requestFromTemplate(MIX_TEMPLATES[MIX_TEMPLATES.length - 1], timezone))
   })
+  // Seeds alone, or with one library or discover source, show as their picks and a balance; anything richer as the full blend.
+  const [blendView, setBlendView] = useState(() => !isSeedSimpleSources(sourcesOf(draft)))
+  const [picks, setPicks] = useState<SeedPick[]>([])
   const [more, setMore] = useState(false)
   const [labels, setLabels] = useState<Record<string, string>>({})
   // Problems are marked once Save was pressed, then follow each change.
@@ -136,8 +139,10 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
   const problems = useMemo(() => problemsOf(draft), [draft])
   const shown: Problems = tried ? problems : {}
   const config = useMemo(() => toConfig(draft), [draft])
-  const percents = useMemo(() => sourcePercentages(draft.sources.map(item => item.source)), [draft.sources])
+  const sources = useMemo(() => sourcesOf(draft), [draft])
+  const percents = useMemo(() => sourcePercentages(sources), [sources])
   const ready = !problems.sources && !hiddenProblem(problems)
+  const seedView = !blendView && isSeedSimpleSources(sources)
 
   const settings = (patch: Partial<Draft['settings']>) => setDraft(current => ({ ...current, settings: { ...current.settings, ...patch } }))
   const filters = (patch: Partial<MixFilters>) => setDraft(current => ({ ...current, settings: { ...current.settings, filters: { ...current.settings.filters, ...patch } } }))
@@ -146,13 +151,48 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
     ...current,
     sources: current.sources.flatMap(item => (item.key === key ? (source ? [{ key, source }] : []) : [item])),
   }))
+  const onLabel = (id: string, label: string) => setLabels(current => ({ ...current, [id]: label }))
+  // A source keeps its key while it stays the same kind, so its problem stays beside it.
+  const replaceSources = (next: MixSource[]) => setDraft(current => ({
+    ...current,
+    sources: next.map((source, index) => {
+      const before = current.sources[index]
+      return before && before.source.kind === source.kind ? { key: before.key, source } : keyed(source)
+    }),
+  }))
+  const setShares = (shares: number[]) => setDraft(current => ({
+    ...current,
+    sources: current.sources.map((item, index) => ({ ...item, source: { ...item.source, weight: Math.max(1, shares[index] ?? item.source.weight) } })),
+  }))
+  const toggleVibe = (vibe: MixVibeId) => setDraft(current => {
+    const patch = toggleMixVibe(current.settings, vibe)
+    return {
+      ...current,
+      settings: {
+        ...current.settings,
+        ...(patch.excludeFromTaste === undefined ? {} : { excludeFromTaste: patch.excludeFromTaste }),
+        filters: { ...current.settings.filters, ...patch.filters },
+      },
+    }
+  })
 
-  const pickTemplate = (template: MixTemplate) => {
-    setDraft(toDraft(requestFromTemplate(template, timezone)))
+  const open = (next: Draft) => {
+    setDraft(next)
+    setBlendView(!isSeedSimpleSources(sourcesOf(next)))
     setTried(false)
     setMore(false)
+    setFailure({})
     setStep('editor')
   }
+  const pickTemplate = (template: MixTemplate) => open(toDraft(requestFromTemplate(template, timezone)))
+  const buildFromPicks = () => {
+    const ids = (kind: SeedPick['kind']) => picks.filter(pick => pick.kind === kind).map(pick => pick.id)
+    setLabels(current => ({ ...current, ...Object.fromEntries(picks.map(pick => [pick.id, seedLabel(pick)])) }))
+    open(toDraft(requestFromSeeds({ artists: ids('artists'), albums: ids('albums'), tracks: ids('tracks') }, picks.map(pick => pick.label), timezone)))
+  }
+  const togglePick = (pick: SeedPick) => setPicks(current => (current.some(other => other.kind === pick.kind && other.id === pick.id)
+    ? current.filter(other => !(other.kind === pick.kind && other.id === pick.id))
+    : [...current, pick]))
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -182,41 +222,71 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
     }
   }
 
-  if (step === 'templates') {
+  if (step === 'start') {
     return (
-      <DialogContent title="New mix" className="sm:max-w-md">
-        <TemplateList onPick={pickTemplate} />
+      <DialogContent title="New mix" className="sm:max-w-2xl">
+        <MixStartCanvas picks={picks} onToggle={togglePick} onTemplate={pickTemplate} />
+        {picks.length > 0 && (
+          // Stays in sight below the canvas as it scrolls.
+          <DialogFooter className="sticky -bottom-6 -mx-6 -mb-6 border-t bg-background px-6 py-4">
+            <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+            <Button variant="primary" onClick={buildFromPicks}>{buildLabel(picks)}</Button>
+          </DialogFooter>
+        )}
       </DialogContent>
     )
   }
 
   const nameError = shown.name ?? failure.name
+  const seeds = seedView ? draft.sources[0] : undefined
   return (
     <DialogContent title={editing ? 'Edit mix' : 'New mix'} className="sm:max-w-2xl">
-      <form onSubmit={event => void submit(event)} noValidate className="@container flex flex-col gap-5">
-        <Field label="Name" htmlFor="mix-name" error={nameError}>
-          <Input ref={nameRef} id="mix-name" value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="Weekend mornings"
-            maxLength={CUSTOM_MIX_NAME_MAX_LENGTH} aria-invalid={Boolean(nameError)} aria-describedby={nameError ? 'mix-name-message' : undefined} autoFocus={!editing} />
-        </Field>
+      <form onSubmit={event => void submit(event)} noValidate className="@container flex flex-col gap-6">
+        <StudioHero
+          name={draft.name}
+          config={ready ? config : null}
+          fallbackArt={editing?.tracks ?? []}
+          field={(
+            <Field label="Name" htmlFor="mix-name" error={nameError}>
+              <Input ref={nameRef} id="mix-name" value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="Weekend mornings"
+                maxLength={CUSTOM_MIX_NAME_MAX_LENGTH} aria-invalid={Boolean(nameError)} aria-describedby={nameError ? 'mix-name-message' : undefined} autoFocus={!editing} />
+            </Field>
+          )}
+        />
 
-        <section aria-labelledby="mix-sources" className="flex flex-col gap-2">
-          <h3 id="mix-sources" className="text-sm font-medium">Songs from</h3>
-          <ul aria-label="Sources" className="divide-y rounded-lg border px-3">
-            {draft.sources.map(({ key, source }, index) => (
-              <MixSourceRow
-                key={key}
-                source={source}
-                percent={draft.sources.length > 1 ? percents[index] ?? 0 : null}
-                labels={labels}
-                onLabel={(id, label) => setLabels(current => ({ ...current, [id]: label }))}
-                onChange={next => changeSource(key, next)}
-                onRemove={draft.sources.length > 1 ? () => changeSource(key, null) : undefined}
-                error={shown.sources?.[key]}
-              />
-            ))}
-          </ul>
-          <AddSource count={draft.sources.length} onAdd={kind => setDraft(current => ({ ...current, sources: [...current.sources, keyed(defaultMixSource(kind))] }))} />
-        </section>
+        {seeds && seeds.source.kind === 'seeds' ? (
+          <section aria-labelledby="mix-sources" className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 id="mix-sources" className="text-sm font-medium">Songs like</h3>
+              <Button variant="link" size="sm" onClick={() => setBlendView(true)}>Edit blend</Button>
+            </div>
+            <SeedField source={seeds.source} labels={labels} onLabel={onLabel} onChange={next => changeSource(seeds.key, next)} invalid={Boolean(shown.sources?.[seeds.key])} />
+            {shown.sources?.[seeds.key] && <p role="alert" className="text-xs text-destructive">{shown.sources[seeds.key]}</p>}
+            <DiscoveryBalance value={discoveryBalanceOf(sources) ?? 'balanced'} onChange={balance => replaceSources(sourcesForDiscoveryBalance(sources, balance))} />
+          </section>
+        ) : (
+          <section aria-labelledby="mix-sources" className="flex flex-col gap-3">
+            <h3 id="mix-sources" className="text-sm font-medium">Songs from</h3>
+            <BlendBar parts={draft.sources.map(({ key, source }, index) => ({ key, label: MIX_SOURCE_INFO[source.kind].label, percent: percents[index] ?? 0 }))} onChange={setShares} />
+            <ul aria-label="Sources" className="divide-y rounded-lg border px-3">
+              {draft.sources.map(({ key, source }, index) => (
+                <MixSourceRow
+                  key={key}
+                  source={source}
+                  percent={draft.sources.length > 1 ? percents[index] ?? 0 : null}
+                  labels={labels}
+                  onLabel={onLabel}
+                  onChange={next => changeSource(key, next)}
+                  onRemove={draft.sources.length > 1 ? () => changeSource(key, null) : undefined}
+                  error={shown.sources?.[key]}
+                />
+              ))}
+            </ul>
+            <AddSource count={draft.sources.length} onAdd={kind => setDraft(current => ({ ...current, sources: [...current.sources, keyed(defaultMixSource(kind))] }))} />
+          </section>
+        )}
+
+        <VibeChips settings={draft.settings} onToggle={toggleVibe} />
 
         <div className="flex flex-col gap-4">
           <Row htmlFor="mix-count" label="Songs">
@@ -247,8 +317,7 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
 
         <FormError message={failure.form} />
         <DialogFooter className="sm:items-center">
-          {fromTemplates && <Button variant="ghost" className="sm:-ml-2" onClick={() => setStep('templates')}>Back</Button>}
-          <SongCount config={ready ? config : null} />
+          {fromStart && <Button variant="ghost" className="sm:-ml-2 sm:mr-auto" onClick={() => setStep('start')}>Back</Button>}
           <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
           <Button type="submit" variant="primary" pending={pending}>{editing ? 'Save' : 'Create'}</Button>
         </DialogFooter>
@@ -257,29 +326,132 @@ function MixBuilderForm({ target, showRatings = false, onCreate, onUpdate, onDon
   )
 }
 
-/** The starting points, each a whole mix to change from there. */
-function TemplateList({ onPick }: { onPick: (template: MixTemplate) => void }) {
+/** The look of a selected and an unselected segment of a choice, as Settings → Appearance's. */
+const segment = (selected: boolean) => cn(
+  'flex flex-1 items-center justify-center rounded-md px-3 py-1.5 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11',
+  selected ? 'bg-primary font-medium text-primary-foreground focus-visible:ring-offset-1 focus-visible:ring-offset-background' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+)
+
+const balanceOptions: { value: MixDiscoveryBalance; label: string }[] = [
+  { value: 'library', label: 'My library' },
+  { value: 'balanced', label: 'Balanced' },
+  { value: 'discover', label: 'All new' },
+]
+
+/** How far a mix of seeds reaches past the user's own music. */
+function DiscoveryBalance({ value, onChange }: { value: MixDiscoveryBalance; onChange: (balance: MixDiscoveryBalance) => void }) {
+  const label = useId()
   return (
-    <ul aria-label="Templates" className="-mx-2 -mb-2 flex flex-col">
-      {MIX_TEMPLATES.map(template => {
-        const Icon = templateIcons[template.id]
-        return (
-          <li key={template.id}>
-            <button
-              type="button"
-              onClick={() => onPick(template)}
-              className="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-5"><Icon /></span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-medium">{template.name}</span>
-                <span className="block text-xs text-muted-foreground">{template.description}</span>
-              </span>
-            </button>
-          </li>
-        )
-      })}
-    </ul>
+    <Row label={<span id={label}>Discovery balance</span>}>
+      <div role="group" aria-labelledby={label} className="flex w-full rounded-lg border p-0.5 @md:w-auto">
+        {balanceOptions.map(option => (
+          <button key={option.value} type="button" aria-pressed={value === option.value} onClick={() => onChange(option.value)} className={segment(value === option.value)}>
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </Row>
+  )
+}
+
+/** A chip that is on or off, as the schedule's days are. */
+const chip = (on: boolean) => cn(
+  'inline-flex h-8 items-center rounded-full border px-3 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11',
+  on ? 'border-primary bg-primary font-medium text-primary-foreground focus-visible:ring-offset-1 focus-visible:ring-offset-background' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+)
+
+/** One-tap shortcuts to the filters most mixes want; each reads its state back from the filters. */
+function VibeChips({ settings, onToggle }: { settings: Draft['settings']; onToggle: (vibe: MixVibeId) => void }) {
+  const label = useId()
+  const active = activeMixVibes(settings)
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 id={label} className="text-sm font-medium">Vibe</h3>
+      <div role="group" aria-labelledby={label} className="flex flex-wrap gap-2">
+        {MIX_VIBE_OPTIONS.map(vibe => (
+          <button key={vibe.id} type="button" aria-pressed={active[vibe.id]} onClick={() => onToggle(vibe.id)} className={chip(active[vibe.id])}>{vibe.label}</button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * What the mix finds now, asked again once editing pauses: its made cover from the songs found,
+ * beside its name, how many songs they are and how long, and the songs themselves on request.
+ * `config` is null while something stops the mix from being made.
+ */
+function StudioHero({ name, config, fallbackArt, field }: { name: string; config: CustomMixConfig | null; fallbackArt: TrackSummary[]; field: ReactNode }) {
+  const api = useApi()
+  const listId = useId()
+  const [showing, setShowing] = useState(false)
+  const settled = useDebounced(config, 500, config)
+  const preview = useQuery({
+    queryKey: ['mix-preview', settled],
+    queryFn: ({ signal }) => api.radio.previewMix(settled!, { signal }),
+    enabled: settled !== null,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    retry: false,
+  })
+  const waiting = config !== null && (settled !== config || preview.isFetching)
+  const data = config ? preview.data : undefined
+  const tracks = preview.data?.tracks ?? fallbackArt
+  const artworks = tracks.flatMap(track => (track.album?.artwork ? [track.album.artwork] : [] as Artwork[]))
+  let text: ReactNode = null
+  if (config && preview.isError && !preview.isFetching) {
+    text = <>Couldn’t count the songs. <Button variant="link" size="sm" className="text-xs" onClick={() => void preview.refetch()}>Try again</Button></>
+  } else if (data) {
+    text = data.trackCount ? `Finds ${plural(data.trackCount, 'song')}, ${formatTotalDuration(data.durationMs)}` : 'Finds no songs yet'
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4 @md:flex-row @md:items-start">
+        <MixCover name={name.trim() || 'New mix'} artworks={artworks} custom className={cn('size-32 self-center transition-opacity @md:size-36 @md:self-start', waiting && 'opacity-80')} />
+        <div className="flex min-w-0 flex-1 flex-col gap-2">
+          {field}
+          <p role="status" aria-live="polite" className={cn('text-xs tabular text-muted-foreground transition-opacity', waiting && 'opacity-60')}>{text}</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <Button variant="link" size="sm" aria-expanded={showing} aria-controls={listId} onClick={() => setShowing(on => !on)}>
+              Preview tracks
+              <ChevronDown aria-hidden className={cn('transition-transform', showing && 'rotate-180')} />
+            </Button>
+            {showing && (
+              <Button variant="link" size="sm" disabled={!config || preview.isFetching} onClick={() => void preview.refetch()}>
+                <RefreshCw aria-hidden className={cn(preview.isFetching && 'animate-spin motion-reduce:animate-none')} />
+                Refresh sample
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+      {showing && <PreviewTracks id={listId} tracks={data?.tracks} waiting={waiting} />}
+    </div>
+  )
+}
+
+/** The songs the preview found, a sample of what the mix will hold. */
+function PreviewTracks({ id, tracks, waiting }: { id: string; tracks: TrackSummary[] | undefined; waiting: boolean }) {
+  if (!tracks?.length) {
+    return (
+      <div id={id} className="flex items-center gap-2 rounded-lg border px-3 py-3 text-sm text-muted-foreground">
+        {waiting ? <><Spinner label={null} className="size-4" />Finding songs…</> : 'No songs to show yet.'}
+      </div>
+    )
+  }
+  return (
+    <ol id={id} aria-label="Preview" className={cn('max-h-72 divide-y overflow-y-auto rounded-lg border px-3 transition-opacity', waiting && 'opacity-60')}>
+      {tracks.map(track => (
+        <li key={track.id} className="flex items-center gap-3 py-2">
+          <Cover artwork={track.album?.artwork ?? null} size={96} className="size-9" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm">{track.title}</span>
+            <span className="block truncate text-xs text-muted-foreground">{track.artistCredit}</span>
+          </span>
+          <span className="shrink-0 text-xs tabular text-muted-foreground">{formatDuration(track.durationMs)}</span>
+        </li>
+      ))}
+    </ol>
   )
 }
 
@@ -403,6 +575,7 @@ function FilterRows({ filters, onChange, showRatings, problems }: { filters: Mix
         <Row label="Leave out genres">
           <div className="w-full @md:w-72"><GenreField label="Leave out genres" values={filters.excludeGenres} onChange={excludeGenres => onChange({ excludeGenres })} invalid={Boolean(problems.genres)} /></div>
         </Row>
+        <EraRow filters={filters} onChange={onChange} />
         <Row label="Released" description={error(problems.years)}>
           <Input aria-label="From year" inputMode="numeric" placeholder="Any" className="w-20" value={filters.yearFrom ?? ''} aria-invalid={Boolean(problems.years)}
             onChange={event => onChange({ yearFrom: Number(digits(event.target.value, 4)) || null })} />
@@ -456,6 +629,23 @@ function FilterRows({ filters, onChange, showRatings, problems }: { filters: Mix
         </RangeRow>
       </Group>
     </>
+  )
+}
+
+/** Decades as chips, one tap each: the year range below follows, from the first picked to the last. */
+function EraRow({ filters, onChange }: { filters: MixFilters; onChange: (patch: Partial<MixFilters>) => void }) {
+  const label = useId()
+  const picked = new Set(selectedEraDecades(filters))
+  return (
+    <Row label={<span id={label}>Era</span>}>
+      <div role="group" aria-labelledby={label} className="flex flex-wrap gap-1.5">
+        {MIX_ERA_DECADES.map(decade => (
+          <button key={decade.id} type="button" aria-pressed={picked.has(decade.id)} aria-label={`${decade.from}s`} onClick={() => onChange(toggleEraDecade(filters, decade.id))} className={chip(picked.has(decade.id))}>
+            {decade.label}
+          </button>
+        ))}
+      </div>
+    </Row>
   )
 }
 
@@ -518,30 +708,4 @@ function OtherRows({ settings, schedule, timezone, onSettings, onSchedule }: {
       )}
     </Group>
   )
-}
-
-/**
- * How many songs the mix finds now, and how long they last, asked again once editing pauses.
- * `config` is null while something stops the mix from being made.
- */
-function SongCount({ config }: { config: CustomMixConfig | null }) {
-  const api = useApi()
-  const settled = useDebounced(config, 500, config)
-  const preview = useQuery({
-    queryKey: ['mix-preview', settled],
-    queryFn: ({ signal }) => api.radio.previewMix(settled!, { signal }),
-    enabled: settled !== null,
-    placeholderData: keepPreviousData,
-    staleTime: 30_000,
-    retry: false,
-  })
-  const waiting = config !== null && (settled !== config || preview.isFetching)
-  const data = config ? preview.data : undefined
-  let text: ReactNode = null
-  if (config && preview.isError && !preview.isFetching) {
-    text = <>Couldn’t count the songs. <Button variant="link" size="sm" className="text-xs" onClick={() => void preview.refetch()}>Try again</Button></>
-  } else if (data) {
-    text = data.trackCount ? `Finds ${plural(data.trackCount, 'song')}, ${formatTotalDuration(data.durationMs)}` : 'Finds no songs yet'
-  }
-  return <p role="status" aria-live="polite" className={cn('text-xs tabular text-muted-foreground transition-opacity sm:mr-auto', waiting && 'opacity-60')}>{text}</p>
 }
