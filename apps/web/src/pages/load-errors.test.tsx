@@ -3,6 +3,7 @@ import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { AppRoutes } from '@/App'
+import { userSettings } from '@/fixtures/server'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 
@@ -80,5 +81,55 @@ describe('a read that fails says so where its content would be, with a retry', (
     expect(await within(dialog).findByText('Your scrobbling connections did not load')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: 'App passwords' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Your app passwords did not load')
+  })
+
+  it('Settings: routes showRatings and shareActivity save errors to their own sections and restores previous values offline', async () => {
+    const fake = fakeServices()
+    fake.api.userdata.updateSettings.mockRejectedValue(new TypeError('Offline'))
+    fake.api.userdata.settings
+      .mockResolvedValueOnce({ ...userSettings, showRatings: false, shareActivity: false })
+      .mockRejectedValue(new TypeError('Offline'))
+    renderWithApp(<AppRoutes />, '/settings/library', fake.services)
+    const dialog = await screen.findByRole('dialog')
+    const ratings = await within(dialog).findByRole('switch', { name: 'Show star ratings' })
+    expect(ratings).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(ratings)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Couldn’t save that change')
+    // Rolled back optimistically even when refetch fails offline.
+    expect(ratings).toHaveAttribute('aria-checked', 'false')
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Scrobbling' }))
+    const activity = await within(dialog).findByRole('switch', { name: 'Share listening activity' })
+    expect(activity).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(activity)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Couldn’t save that change')
+    expect(activity).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('Wantlist: shows a load error with retry instead of hanging on a skeleton', async () => {
+    const fake = fakeServices()
+    fake.api.userdata.wants.mockRejectedValueOnce(refused())
+    renderWithApp(<AppRoutes />, '/wantlist', fake.services)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('This page did not load')
+    await userEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('heading', { name: 'Wantlist' })).toBeInTheDocument()
+  })
+
+  it('JoinJamPage: shows a retryable error on transient failure and ended-session copy on 404', async () => {
+    const fake = fakeServices()
+    fake.api.sessions.jam.mockRejectedValueOnce(new ApiError(503, 'unavailable', 'Temporarily unavailable'))
+    const { unmount } = renderWithApp(<AppRoutes />, '/jam/abcdefghijklmnopqrstuv', fake.services)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Couldn’t load this listening session')
+    expect(screen.queryByText('This listening session has ended')).toBeNull()
+    await userEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('heading', { name: /Listen with / })).toBeInTheDocument()
+    unmount()
+
+    const gone = fakeServices()
+    gone.api.sessions.jam.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Not found'))
+    renderWithApp(<AppRoutes />, '/jam/abcdefghijklmnopqrstuv', gone.services)
+    expect(await screen.findByRole('heading', { name: 'This listening session has ended' })).toBeInTheDocument()
   })
 })

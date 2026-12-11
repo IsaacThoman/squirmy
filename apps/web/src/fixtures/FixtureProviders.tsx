@@ -83,7 +83,16 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
       removeEntry: entryId => dispatch({ type: 'patch', patch: state => ({
         manual: state.manual.filter(item => item.entry.id !== entryId),
         queue: state.queue.filter(item => item.entry.id !== entryId),
+        autoplayQueue: state.autoplayQueue.filter(item => item.entry.id !== entryId),
       }) }),
+      removeEntries: entryIds => {
+        const gone = new Set(entryIds)
+        dispatch({ type: 'patch', patch: state => ({
+          manual: state.manual.filter(item => !gone.has(item.entry.id)),
+          queue: state.queue.filter(item => !gone.has(item.entry.id)),
+          autoplayQueue: state.autoplayQueue.filter(item => !gone.has(item.entry.id)),
+        }) })
+      },
       moveEntry: (entryId, toIndex, toList) => dispatch({ type: 'move', entryId, toIndex, toList }),
       clearQueue: () => dispatch({ type: 'patch', patch: () => ({ manual: [] }) }),
       clearHistory: () => {

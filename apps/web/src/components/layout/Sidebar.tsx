@@ -453,7 +453,10 @@ function PlaylistRow({ to, title, detail, art, playing, entries, collapsed, labe
     }
     const added = music.kind === 'tracks' ? onDropTracks!(music.drag.tracks) : songsOf(music).then(tracks => onDropTracks!(tracks))
     added.then(
-      () => settle({ state: 'done' }, DROPPED_MS),
+      value => {
+        if (value === false) setDropped(null)
+        else settle({ state: 'done' }, DROPPED_MS)
+      },
       (error: unknown) => settle({ state: 'failed', message: errorMessage(error) }, FAILURE_MS),
     )
   }

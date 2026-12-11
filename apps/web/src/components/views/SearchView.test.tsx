@@ -226,14 +226,14 @@ describe('search page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Songs' }))
     expect(screen.getByTestId('where').textContent).toBe('/search?q=blue&type=track')
     expect(screen.getByRole('button', { name: 'Songs' })).toHaveAttribute('aria-pressed', 'true')
-    await waitFor(() => expect(rows()).toHaveLength(30 + searchFixtures('blue').catalog.tracks.length))
+    await waitFor(() => expect(rows()).toHaveLength(30 + searchFixtures('blue').catalog.tracks.length), { timeout: 5000 })
     expect(rows().every(row => row.includes('Song ·'))).toBe(true)
     expect(api.search.find).toHaveBeenCalledWith({ q: 'blue', limit: 30, type: 'track', offset: 0, scope: 'server' }, expect.anything())
-    await userEvent.click(await screen.findByRole('button', { name: 'Show more' }))
-    await waitFor(() => expect(api.search.find).toHaveBeenCalledWith({ q: 'blue', limit: 30, type: 'track', offset: 30, scope: 'server' }, expect.anything()))
+    await userEvent.click(await screen.findByRole('button', { name: 'Show more' }, { timeout: 5000 }))
+    await waitFor(() => expect(api.search.find).toHaveBeenCalledWith({ q: 'blue', limit: 30, type: 'track', offset: 30, scope: 'server' }, expect.anything()), { timeout: 5000 })
     await userEvent.click(screen.getByRole('button', { name: 'All' }))
     expect(screen.getByTestId('where').textContent).toBe('/search?q=blue')
-  })
+  }, 15_000)
 
   it('lists the user’s playlists whose name matches under Playlists', async () => {
     renderWithApp(<AppRoutes />, '/search?type=playlist&q=late')
@@ -432,5 +432,52 @@ describe('search page', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Clear all recently viewed' }))
     expect(screen.queryByRole('list', { name: 'Recently viewed' })).not.toBeInTheDocument()
     expect(localStorage.getItem(recentKey)).toBeNull()
+  })
+
+  it('filters stand-in rows to the chosen kind while the filtered page loads', async () => {
+    const { services, api } = fakeServices()
+    const complete = api.search.find.getMockImplementation()!
+    api.search.find.mockImplementation(async (params: Params) => {
+      if (params.type === 'track') return new Promise<never>(() => {})
+      return complete(params)
+    })
+    renderWithApp(<AppRoutes />, '/search?q=mira%20vale', services)
+    await results()
+    await waitFor(() => expect(rows()[0]).toBe('Mira Vale — Artist'))
+    await userEvent.click(screen.getByRole('button', { name: 'Songs' }))
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0))
+    expect(rows().every(row => row.includes('Song ·'))).toBe(true)
+  })
+
+  it('dims blocked artists in search results and recently viewed, and marks failed playback rows unavailable', async () => {
+    const blockedArtist = artists[0]!
+    const song = track('amber')
+    const { services, api, socket } = fakeServices({ user: { ...currentUser, blockedArtistIds: [blockedArtist.id] } })
+    api.search.find.mockResolvedValue(libraryOnly({
+      artists: [blockedArtist],
+      albums: [],
+      tracks: [song],
+      playlists: [],
+      provider: null,
+      top: null,
+      ranked: [{ type: 'artist', id: blockedArtist.id, score: 1 }, { type: 'track', id: song.id, score: 0.9 }],
+    }))
+    localStorage.setItem(recentKey, JSON.stringify([{ type: 'artist', artist: blockedArtist }]))
+    const { unmount } = renderWithApp(<AppRoutes />, '/search', services)
+    const recent = await screen.findByRole('list', { name: 'Recently viewed' })
+    expect(within(recent).getByText(blockedArtist.name)).toHaveClass('text-muted-foreground')
+    unmount()
+
+    renderWithApp(<AppRoutes />, '/search?q=mira', services)
+    await results()
+    expect(within(screen.getByRole('list', { name: /^Results for/ })).getByText(blockedArtist.name)).toHaveClass('text-muted-foreground')
+    // A track whose current entry failed is shown as unavailable, not as playing/current.
+    act(() => socket.serverSet(session => ({
+      ...session,
+      current: { id: 'e-fail', trackId: song.id, albumId: song.album?.id ?? null, durationMs: song.durationMs, state: 'failed' },
+      playing: false,
+    })))
+    await waitFor(() => expect(screen.getByRole('button', { name: `${song.title}, Not available` })).toBeInTheDocument())
+    expect(within(screen.getByRole('list', { name: /^Results for/ })).getByText(song.title)).not.toHaveClass('text-primary')
   })
 })

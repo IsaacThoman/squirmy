@@ -1,5 +1,5 @@
 import { Blob } from 'node:buffer'
-import type { ApiClient } from '@squirmy/client-core'
+import { ApiError, type ApiClient } from '@squirmy/client-core'
 import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { albumDetail, lyricsFor, summary, track } from '@/fixtures/catalog'
@@ -134,5 +134,21 @@ describe('offline downloads', () => {
     resolver.dispose()
     expect(revoke).toHaveBeenCalledExactlyOnceWith(blobUrl)
     expect(offlineAudioBlob(blobUrl)).toBeUndefined()
+  })
+
+  it('throws 403 explicit_blocked when resolving a downloaded explicit track with explicit content off', async () => {
+    const { store, download } = setup()
+    const explicitTrack = { ...song, explicit: true }
+    await download({ kind: 'track', summary: explicitTrack }, [explicitTrack])
+    const remote = vi.fn(async () => descriptor)
+    const resolver = new OfflinePlayback(store)
+    resolver.setExplicitAllowed(false)
+    for (const offline of [true, false]) {
+      await expect(resolver.resolve(request, remote, offline)).rejects.toSatisfy(
+        (error: unknown) => error instanceof ApiError && error.status === 403 && error.code === 'explicit_blocked',
+      )
+    }
+    expect(remote).not.toHaveBeenCalled()
+    resolver.dispose()
   })
 })

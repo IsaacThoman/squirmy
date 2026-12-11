@@ -34,9 +34,10 @@ describe('genre page', () => {
 
   it('shows the user’s albums alone when nothing is recommended, and says so when there is nothing at all', async () => {
     const { services, api } = fakeServices()
-    renderWithApp(<AppRoutes />, '/search/genre/Dream%20Pop', services)
+    const { unmount } = renderWithApp(<AppRoutes />, '/search/genre/Dream%20Pop', services)
     expect(await screen.findByRole('region', { name: 'In your library' })).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Recommended' })).toBeNull()
+    unmount()
 
     api.catalog.albums.mockResolvedValue({ items: [], nextCursor: null })
     renderWithApp(<AppRoutes />, '/search/genre/Polka', services)

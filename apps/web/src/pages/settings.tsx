@@ -85,13 +85,13 @@ const lastFmReturns: Record<string, { message: string; ok: boolean }> = {
   error: { message: 'Last.fm did not answer. Try again in a moment.', ok: false },
 }
 
-const scrobbleSettings: (keyof UpdateUserSettings)[] = ['scrobbleListenBrainz', 'scrobbleLastFm', 'syncListenBrainzHearts', 'syncLastFmHearts', 'shareNowPlaying']
+const scrobbleSettings: (keyof UpdateUserSettings)[] = ['scrobbleListenBrainz', 'scrobbleLastFm', 'syncListenBrainzHearts', 'syncLastFmHearts', 'shareNowPlaying', 'shareActivity']
 
-/** The section whose controls made a change: a scrobbling switch is in Scrobbling, the library's and explicit content's in Library, the rest in Playback. */
+/** The section whose controls made a change: a scrobbling switch is in Scrobbling, the library's, ratings and explicit content's in Library, the rest in Playback. */
 function refusedIn(patch: UpdateUserSettings): 'scrobbling' | 'library' | 'playback' {
   const keys = Object.keys(patch) as (keyof UpdateUserSettings)[]
   if (keys.some(key => scrobbleSettings.includes(key))) return 'scrobbling'
-  return keys.includes('libraryIncludesServerMusic') || keys.includes('allowExplicit') ? 'library' : 'playback'
+  return keys.includes('libraryIncludesServerMusic') || keys.includes('allowExplicit') || keys.includes('showRatings') ? 'library' : 'playback'
 }
 
 /** The user's playback settings, saved as they change. */
@@ -100,7 +100,11 @@ function useSettingsUpdate() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (patch: UpdateUserSettings) => api.userdata.updateSettings(patch),
-    onMutate: patch => queryClient.setQueryData<UserSettings>(queryKeys.settings(), settings => settings && { ...settings, ...patch }),
+    onMutate: patch => {
+      const previous = queryClient.getQueryData<UserSettings>(queryKeys.settings())
+      queryClient.setQueryData<UserSettings>(queryKeys.settings(), settings => settings && { ...settings, ...patch })
+      return { previous }
+    },
     onSuccess: (settings, patch) => {
       queryClient.setQueryData(queryKeys.settings(), settings)
       // A service's switch is a setting, and the scrobbling status reports it. The library's
@@ -113,7 +117,10 @@ function useSettingsUpdate() {
         ...patch.allowExplicit !== undefined ? [queryClient.invalidateQueries({ queryKey: queryKeys.me(), exact: true })] : [],
       ])
     },
-    onError: () => queryClient.invalidateQueries({ queryKey: queryKeys.settings() }),
+    onError: (_error, _patch, context) => {
+      if (context?.previous) queryClient.setQueryData(queryKeys.settings(), context.previous)
+      void queryClient.invalidateQueries({ queryKey: queryKeys.settings() })
+    },
   })
 }
 

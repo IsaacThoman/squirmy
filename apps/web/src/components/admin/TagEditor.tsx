@@ -74,7 +74,10 @@ function TagForm({ albumId, data, onClose, saving, setSaving }: { albumId: strin
   const covers = [...new Map([...data.covers, ...(looking ? candidates.data ?? [] : [])].map(cover => [cover.id, cover])).values()]
   const mutation = useMutation({
     mutationFn: (body: TagEdit) => api.admin.editAlbumTags(albumId, body),
-    onSuccess: () => void cache.invalidateQueries({ queryKey: queryKeys.album(albumId) }),
+    onSuccess: () => {
+      void cache.invalidateQueries({ queryKey: queryKeys.album(albumId) })
+      void cache.invalidateQueries({ queryKey: [...queryKeys.admin(), 'album-tags', albumId] })
+    },
   })
   const trackValue = (row: Entry, key: keyof TrackTagPatch) => tracks[row.id]?.[key] ?? display(row.tags[key])
   const albumDefaults = (key: keyof typeof albumFields) => new Set(editable.map(row => display(row.tags[key])))

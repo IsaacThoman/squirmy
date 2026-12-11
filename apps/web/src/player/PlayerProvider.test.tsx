@@ -1,10 +1,13 @@
 import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { ApiError } from '@squirmy/client-core'
+import { ApiError, type EngineEvent } from '@squirmy/client-core'
 import { queryKeys, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, allTracks, track } from '@/fixtures/catalog'
+import { currentUser } from '@/fixtures/server'
+import { EngineContext } from '@/player/engine/engine-context'
+import type { BrowserEngine } from '@/player/engine/types'
 import { endTrackDrag, startTrackDrag } from '@/lib/drag'
 import { dataTransfer } from '@/test/data-transfer'
 import { fakeServices } from '@/test/fake-services'
@@ -372,9 +375,37 @@ describe('dragging music to the queue and the player', () => {
     await userEvent.click(within(bar).getByRole('button', { name: 'Remove from queue' }))
     await waitFor(() => expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(second.id))
     expect(socket.session.queue.map(entry => entry.trackId)).not.toContain(first.id)
+    // One Undo restores every removed song in order.
+    const player = screen.getByRole('region', { name: 'Player' })
+    expect(await within(player).findByText('Removed 2 songs')).toBeInTheDocument()
+    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(socket.session.queue.slice(0, 2).map(entry => entry.trackId)).toEqual([first.id, second.id]))
   })
 
-  it('plays next what is dropped on the player, and says so there', async () => {
+  it('clears queue selection on empty space, History, or another queue section, never showing two bars', async () => {
+    const { services, socket } = fakeServices()
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    await playAlbum()
+    await userEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    const panel = await screen.findByRole('complementary', { name: 'Queue' })
+    await waitFor(() => expect(socket.session.queue.length).toBeGreaterThan(1))
+    await drop(within(panel).getByRole('region', { name: 'Next from: Blue Hour' }), [track('amber'), track('riverside')], 60)
+    await waitFor(() => expect(socket.session.manual).toHaveLength(2))
+    const manual = within(panel).getByRole('region', { name: 'Next in queue' })
+    const next = within(panel).getByRole('region', { name: 'Next from: Blue Hour' })
+    const nextFirst = blueHour.discs[0].tracks[1]!
+    fireEvent.click(await within(manual).findByRole('button', { name: 'Play Amber' }), { ctrlKey: true })
+    expect(within(panel).getAllByRole('toolbar', { name: 'Selected songs' })).toHaveLength(1)
+    // Selecting in another queue section replaces the selection rather than showing two bars.
+    fireEvent.pointerDown(within(next).getByRole('button', { name: `Play ${nextFirst.title}` }))
+    fireEvent.click(within(next).getByRole('button', { name: `Play ${nextFirst.title}` }), { ctrlKey: true })
+    expect(within(panel).getAllByRole('toolbar', { name: 'Selected songs' })).toHaveLength(1)
+    // Clicking empty space inside the queue panel clears the selection.
+    fireEvent.pointerDown(within(panel).getByRole('heading', { name: 'Next from: Blue Hour' }))
+    expect(within(panel).queryByRole('toolbar', { name: 'Selected songs' })).toBeNull()
+  })
+
+  it('plays next what is dropped on the player with Undo, and stays silent when nothing is playable', async () => {
     const { services, socket } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await playAlbum()
@@ -388,6 +419,106 @@ describe('dragging music to the queue and the player', () => {
     fireEvent.drop(player, { dataTransfer: transfer })
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual(songs.map(song => song.id)))
     expect(await within(player).findByText(/Playing next/)).toBeInTheDocument()
+    await userEvent.click(within(player).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(socket.session.manual).toEqual([]))
+
+    // Dropping only unplayable songs does not falsely announce Playing next.
+    const unplayable = { ...track('amber'), availability: 'none' as const }
+    const badTransfer = dataTransfer()
+    startTrackDrag({ dataTransfer: badTransfer }, { tracks: [unplayable], list: null, index: 0 })
+    fireEvent.drop(player, { dataTransfer: badTransfer })
+    await act(async () => {})
+    expect(within(player).queryByText(/Playing next/)).toBeNull()
+  })
+
+  it('plays remaining selected tracks when the first selected track is unavailable', async () => {
+    const { services, api, socket } = fakeServices({ user: { ...currentUser, role: 'member', canAcquire: false } })
+    const unavailable = { ...blueHour.discs[0].tracks[0]!, availability: 'none' as const }
+    const playable = { ...blueHour.discs[0].tracks[1]!, availability: 'server' as const }
+    api.catalog.album.mockResolvedValue({
+      ...blueHour,
+      discs: [{ ...blueHour.discs[0], tracks: [unavailable, playable] }],
+    })
+    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
+    const list = await screen.findByRole('list', { name: `${blueHour.title} tracks` })
+    const rows = within(list).getAllByRole('listitem')
+    fireEvent.click(rows[0]!.querySelector('.grid')!)
+    fireEvent.click(rows[1]!.querySelector('.grid')!, { ctrlKey: true })
+    const bar = screen.getByRole('toolbar', { name: 'Selected songs' })
+    await userEvent.click(within(bar).getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(socket.session.current?.trackId).toBe(playable.id))
+  })
+
+  it('marks album tracks preparing when played from a card and albumNeedsPreparing is true', async () => {
+    const { services, api, socket } = fakeServices()
+    const version = {
+      id: `${blueHour.id}:aac`,
+      title: blueHour.title,
+      disambiguation: null,
+      releaseDate: '2024',
+      country: null,
+      label: null,
+      catalogNumber: null,
+      format: 'Digital Media',
+      identified: true,
+      trackCount: blueHour.discs[0].tracks.length,
+      ownedTrackCount: blueHour.discs[0].tracks.length,
+      quality: { tier: 'lossy' as const, codec: 'aac', sampleRate: 44_100, bitDepth: null, bitrate: 256_000 },
+    }
+    api.catalog.album.mockResolvedValue({
+      ...blueHour,
+      ownedVersions: [version],
+      versionId: `${blueHour.id}:lossless`,
+      canAcquireFormats: true,
+    })
+    renderWithApp(<AppRoutes />, '/library?filter=albums', services)
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900)
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(220)
+    const playButton = await screen.findByRole('button', { name: `Play ${blueHour.title}` })
+    await userEvent.click(playButton)
+    await waitFor(() => expect(socket.session.current?.state).toBe('preparing'))
+    vi.restoreAllMocks()
+  })
+
+  it('reports and skips an active-device engine error even while offline', async () => {
+    const { services, socket } = fakeServices()
+    const listeners = new Set<(event: EngineEvent) => void>()
+    const fakeEngine: BrowserEngine = {
+      canBoost: false,
+      limiter: false,
+      load: vi.fn(),
+      preload: vi.fn(),
+      play: vi.fn(),
+      pause: vi.fn(),
+      seek: vi.fn(),
+      setGain: vi.fn(),
+      setRate: vi.fn(),
+      setEqualizer: vi.fn(),
+      setOutputDevice: vi.fn(async () => {}),
+      stop: vi.fn(),
+      unlock: vi.fn(),
+      warm: vi.fn(),
+      isBlocked: () => false,
+      getStatus: () => ({ state: 'playing', entryId: socket.session.current?.id ?? null, positionMs: 0, durationMs: 0 }),
+      playbackQuery: () => ({}),
+      subscribe: listener => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      dispose: vi.fn(),
+    }
+    renderWithApp(<EngineContext value={{ engine: fakeEngine, replace: vi.fn() }}><AppRoutes /></EngineContext>, `/album/${blueHour.id}`, services)
+    await playAlbum()
+    await waitFor(() => expect(socket.session.current).not.toBeNull())
+    const failedEntry = socket.session.current!
+    // Drop the socket connection so connection !== 'online'.
+    act(() => socket.serverEmit('disconnect', 'transport close'))
+    act(() => {
+      for (const listener of listeners) listener({ type: 'error', entryId: failedEntry.id, message: 'Decode failed.' })
+    })
+    const player = screen.getByRole('region', { name: 'Player' })
+    expect(await within(player).findByText(/Decode failed\. Skipped\./)).toBeInTheDocument()
   })
 })
 

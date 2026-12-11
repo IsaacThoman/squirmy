@@ -1,6 +1,7 @@
 import { ApiError } from '@squirmy/client-core'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useNavigate } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album } from '@/fixtures/catalog'
@@ -54,6 +55,79 @@ describe('public share page', () => {
     api.share.page.mockRejectedValue(new ApiError(404, 'share_not_found', 'This link does not work.'))
     renderWithApp(<AppRoutes />, '/s/gone', services)
     expect(await screen.findByRole('heading', { level: 1, name: 'This link doesn’t work' })).toBeInTheDocument()
+  })
+
+  it('ignores stale playback responses and AbortError, and advances duplicate playlist tracks without looping', async () => {
+    const { services, api } = fakeServices({ user: null })
+    const first = publicShare.tracks[0]!
+    const second = { ...publicShare.tracks[1]!, available: true }
+    api.share.page.mockResolvedValue({
+      ...publicShare,
+      kind: 'playlist',
+      title: 'Loop Test',
+      tracks: [first, second, first],
+    })
+    let resolveFirst!: (value: Awaited<ReturnType<typeof api.share.trackPlayback>>) => void
+    const firstPending = new Promise<Awaited<ReturnType<typeof api.share.trackPlayback>>>(resolve => { resolveFirst = resolve })
+    api.share.trackPlayback
+      .mockReturnValueOnce(firstPending)
+      .mockResolvedValueOnce({ url: '/api/v1/share/stream?key=second', expiresAt: '2026-11-30T00:00:00.000Z', mime: 'audio/mpeg', durationMs: second.durationMs, preview: true })
+      .mockResolvedValueOnce({ url: '/api/v1/share/stream?key=third', expiresAt: '2026-11-30T00:00:00.000Z', mime: 'audio/mpeg', durationMs: first.durationMs, preview: true })
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(new DOMException('Interrupted', 'AbortError'))
+      .mockResolvedValue(undefined)
+    try {
+      renderWithApp(<AppRoutes />, '/s/dup-playlist', services)
+      const songs = within(await screen.findByRole('list', { name: 'Loop Test songs' }))
+      const rows = songs.getAllByRole('listitem')
+      // Click first song (slow), then immediately click second song: stale first answer must not overwrite second.
+      await userEvent.click(within(rows[0]!).getByRole('button', { name: `Play ${first.title}` }))
+      await userEvent.click(within(rows[1]!).getByRole('button', { name: `Play ${second.title}` }))
+      await waitFor(() => expect(document.querySelector('audio')!.getAttribute('src')).toContain('key=second'))
+      // AbortError on superseded/aborted play does not render an error alert.
+      expect(screen.queryByRole('alert')).toBeNull()
+      resolveFirst({ url: '/api/v1/share/stream?key=stale-first', expiresAt: '2026-11-30T00:00:00.000Z', mime: 'audio/mpeg', durationMs: first.durationMs, preview: true })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(document.querySelector('audio')!.getAttribute('src')).toContain('key=second')
+
+      // Ending row 1 advances to row 2 (duplicate of row 0), highlighting only row 2.
+      fireEvent.ended(document.querySelector('audio')!)
+      await waitFor(() => expect(document.querySelector('audio')!.getAttribute('src')).toContain('key=third'))
+      expect(within(rows[0]!).queryByRole('button', { name: `Pause ${first.title}` })).toBeNull()
+      expect(within(rows[2]!).getByRole('button', { name: `Pause ${first.title}` })).toBeInTheDocument()
+
+      // Ending row 2 (the last track) stops cleanly instead of looping back to row 1.
+      const callsBeforeEnd = api.share.trackPlayback.mock.calls.length
+      fireEvent.ended(document.querySelector('audio')!)
+      await waitFor(() => expect(within(rows[2]!).getByRole('button', { name: `Play ${first.title}` })).toBeInTheDocument())
+      expect(api.share.trackPlayback).toHaveBeenCalledTimes(callsBeforeEnd)
+    } finally {
+      play.mockRestore()
+    }
+  })
+
+  it('resets playback state when navigating to a different share token', async () => {
+    const { services, api } = fakeServices({ user: null })
+    api.share.page
+      .mockResolvedValueOnce({ ...publicShare, title: 'First Share' })
+      .mockResolvedValueOnce({ ...publicShare, title: 'Second Share' })
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    function Switcher() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => void navigate('/s/tok-b')}>Go B</button>
+    }
+    try {
+      renderWithApp(<><AppRoutes /><Switcher /></>, '/s/tok-a', services)
+      const songs = within(await screen.findByRole('list', { name: 'First Share songs' }))
+      await userEvent.click(songs.getByRole('button', { name: `Play ${publicShare.tracks[0]!.title}` }))
+      await waitFor(() => expect(songs.getByRole('button', { name: `Pause ${publicShare.tracks[0]!.title}` })).toBeInTheDocument())
+      await userEvent.click(screen.getByRole('button', { name: 'Go B' }))
+      const secondSongs = within(await screen.findByRole('list', { name: 'Second Share songs' }))
+      expect(secondSongs.getByRole('button', { name: `Play ${publicShare.tracks[0]!.title}` })).toBeInTheDocument()
+      expect(secondSongs.queryByRole('button', { name: `Pause ${publicShare.tracks[0]!.title}` })).toBeNull()
+    } finally {
+      play.mockRestore()
+    }
   })
 })
 

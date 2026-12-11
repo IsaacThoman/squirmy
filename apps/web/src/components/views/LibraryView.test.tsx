@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, playlistSummaries, searchFixtures, summary } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
+import { draggedMusic, endTrackDrag } from '@/lib/drag'
+import { dataTransfer } from '@/test/data-transfer'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 
@@ -649,5 +651,55 @@ describe('saved mixes in Library', () => {
     await userEvent.click(filters().getByRole('link', { name: 'Mixes' }))
     const mixGrid = await main().findByRole('list', { name: 'Mixes' })
     expect(titles(mixGrid)).toEqual([savedMix.name])
+  })
+
+  it('supports dragging AlbumRow, menus on PlaylistRow and ArtistRow, and blocked artist dimming in list view and Cmd+K', async () => {
+    localStorage.setItem('squirmy.library.layout', 'list')
+    const [firstAlbum] = libraryAlbums
+    const [firstArtist] = libraryArtists
+    const playlist = ownPlaylists.items[0]!
+    const fake = fakeServices({ user: { ...currentUser, blockedArtistIds: [firstArtist!.id] } })
+    fake.api.catalog.items.mockResolvedValue({
+      nextCursor: null,
+      items: [
+        { kind: 'album', album: firstAlbum!, playedAt: null, pinned: false },
+        { kind: 'playlist', playlist, playedAt: null, pinned: false },
+        { kind: 'artist', artist: firstArtist!, playedAt: null, pinned: false },
+      ],
+    })
+    fake.api.search.find.mockResolvedValue({
+      library: { artists: [firstArtist!], albums: [], tracks: [], playlists: [], provider: null, top: null, ranked: [{ type: 'artist', id: firstArtist!.id, score: 1 }] },
+      catalog: null,
+      catalogStatus: 'ready',
+    })
+    await renderLibrary('/library?filter=all', fake)
+    const list = await main().findByRole('list', { name: 'Library' })
+    await waitFor(() => expect(rowTitles(list)).toEqual([firstAlbum!.title, playlist.name, firstArtist!.name]))
+
+    // AlbumRow is draggable as a collection.
+    const albumLink = within(list).getByRole('link', { name: new RegExp(firstAlbum!.title) })
+    const transfer = dataTransfer()
+    fireEvent.dragStart(albumLink, { dataTransfer: transfer })
+    expect(draggedMusic({ dataTransfer: transfer })).toEqual({ kind: 'collection', collection: { kind: 'album', id: firstAlbum!.id, title: firstAlbum!.title } })
+    endTrackDrag()
+
+    // PlaylistRow exposes PlaylistAnchoredMenu.
+    await userEvent.click(within(list).getByRole('button', { name: `More options for ${playlist.name}` }))
+    expect(await screen.findByRole('menuitem', { name: 'Go to playlist' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    // ArtistRow dims blocked artist, labels it Blocked, and exposes ArtistAnchoredMenu.
+    expect(within(list).getByText('Artist · Blocked')).toBeInTheDocument()
+    expect(within(list).getByText(firstArtist!.name)).toHaveClass('text-muted-foreground')
+    await userEvent.click(within(list).getByRole('button', { name: `More options for ${firstArtist!.name}` }))
+    expect(await screen.findByRole('menuitem', { name: 'Unblock artist' })).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    // Cmd+K (SearchDialogHost) also dims the blocked artist.
+    await userEvent.keyboard('{Control>}k{/Control}')
+    const dialog = await screen.findByRole('dialog', { name: 'Search' })
+    await userEvent.type(within(dialog).getByRole('combobox', { name: 'Search' }), firstArtist!.name)
+    const option = await within(dialog).findByRole('option', { name: `${firstArtist!.name} Artist` })
+    expect(within(option).getByText(firstArtist!.name)).toHaveClass('text-muted-foreground')
   })
 })
