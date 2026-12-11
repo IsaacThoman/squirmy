@@ -21,6 +21,7 @@ import { acquisitionMisses, acquisitionOffers, acquisitionProviders } from '../.
 import { enqueue, enqueueMany } from '../../jobs/index.js'
 import { publishChanges } from '../../realtime/index.js'
 import { albumAvailability, trackAvailability } from '../catalog/availability.js'
+import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { ownedRecordings } from './catalog.js'
 import { busyWaitSeconds, ProviderCallError, resolveItems, type ProviderTrace } from './client.js'
@@ -187,9 +188,23 @@ export type ResolveJob = { providerId: string; recordingIds: string[]; albums?: 
 export async function runResolveJob({ providerId, recordingIds, albums, attempt = 0 }: ResolveJob) {
   const provider = (await activeProviders()).find((candidate) => candidate.id === providerId)
   if (!provider) return
+  const [resolvedRecordings, resolvedAlbums] = await Promise.all([
+    resolveMerged('recordings', recordingIds),
+    resolveMerged('albums', Object.values(albums ?? {}).filter((id): id is string => Boolean(id))),
+  ])
+  const targets = new Map<string, string | null>()
+  for (const id of recordingIds) {
+    const currentId = resolvedRecordings.get(id)
+    if (!currentId) continue
+    const rawAlbumId = albums?.[id] ?? null
+    const currentAlbumId = rawAlbumId ? (resolvedAlbums.get(rawAlbumId) ?? null) : null
+    if (!targets.has(currentId) || (targets.get(currentId) === null && currentAlbumId !== null)) {
+      targets.set(currentId, currentAlbumId)
+    }
+  }
+  if (targets.size === 0) return
   let answers: Map<string, ProviderOffer[]>
   try {
-    const targets = new Map(recordingIds.map((id) => [id, albums?.[id] ?? null]))
     const check = () => resolveUncached(provider, targets, provider.coverage === 'assume_available' ? FRESH_OFFER_MS : OFFER_TTL_MS)
     answers = provider.coverage === 'assume_available' ? await withRecordingResolve(provider, check) : await check()
   } catch (error) {
@@ -198,7 +213,8 @@ export async function runResolveJob({ providerId, recordingIds, albums, attempt 
     if (error.busy) {
       // Rate limited: not a fault to show the admin, and the answer is wanted soon, not in ten minutes.
       if (attempt < timing.busyRetries) {
-        await enqueue<ResolveJob>('acquisition.resolve', { providerId, recordingIds, albums, attempt: attempt + 1 }, {
+        const nextAlbums = Object.fromEntries([...targets].filter(([, albumId]) => albumId !== null))
+        await enqueue<ResolveJob>('acquisition.resolve', { providerId, recordingIds: [...targets.keys()], albums: nextAlbums, attempt: attempt + 1 }, {
           startAfter: busyWaitSeconds(attempt, error.retryAfterSeconds, { firstSeconds: timing.busyWaitSeconds }),
         })
       }

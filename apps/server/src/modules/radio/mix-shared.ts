@@ -9,6 +9,7 @@ import { db } from '../../database/client.js'
 import type { customMixes, mixes, similarMixes } from '../../database/schema.js'
 import { albumByBlockedArtist, blockedArtistIds, blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed } from '../catalog/explicit.js'
+import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { servable, trackSummaries } from '../catalog/summaries.js'
 import type { SonicPoint } from '../sonic/index.js'
@@ -177,22 +178,33 @@ export function smoothOrder(tracks: readonly TrackSummary[], favourites: Readonl
   return result
 }
 
-/** Current titles of Similar songs seeds, by seed id; a merged one goes by the row it became. */
-async function seedTitles(rows: SimilarMixRow[]): Promise<Map<string, string>> {
+/** Current titles and resolved ids of Similar songs seeds; merged seeds resolve to the row they became. */
+async function resolveSeeds(rows: SimilarMixRow[]): Promise<{
+  titles: Map<string, string>
+  resolved: { track: Map<string, string>; album: Map<string, string>; artist: Map<string, string> }
+}> {
   const idsOf = (type: SimilarMixRow['seedType']) => [...new Set(rows.flatMap((row) => (row.seedType === type ? [row.seedId] : [])))]
   const [tracks, albums, artists] = [idsOf('track'), idsOf('album'), idsOf('artist')]
-  const [trackTitles, albumTitles, artistTitles] = await Promise.all([
-    tracks.length ? db.execute<{ id: string; title: string }>(sql`
-      select requested.id, coalesce(merged.title, r.title) as title from unnest(${uuidArray(tracks)}) requested(id)
-      join recordings r on r.id = requested.id left join recordings merged on merged.id = r.merged_into_id`) : [],
-    albums.length ? db.execute<{ id: string; title: string }>(sql`
-      select requested.id, coalesce(merged.title, al.title) as title from unnest(${uuidArray(albums)}) requested(id)
-      join albums al on al.id = requested.id left join albums merged on merged.id = al.merged_into_id`) : [],
-    artists.length ? db.execute<{ id: string; title: string }>(sql`
-      select requested.id, coalesce(merged.name, ar.name) as title from unnest(${uuidArray(artists)}) requested(id)
-      join artists ar on ar.id = requested.id left join artists merged on merged.id = ar.merged_into_id`) : [],
+  const [resolvedTracks, resolvedAlbums, resolvedArtists] = await Promise.all([
+    resolveMerged('recordings', tracks),
+    resolveMerged('albums', albums),
+    resolveMerged('artists', artists),
   ])
-  return new Map([...trackTitles, ...albumTitles, ...artistTitles].map((row) => [row.id, row.title]))
+  const currentTracks = [...new Set(resolvedTracks.values())]
+  const currentAlbums = [...new Set(resolvedAlbums.values())]
+  const currentArtists = [...new Set(resolvedArtists.values())]
+  const [trackTitles, albumTitles, artistTitles] = await Promise.all([
+    currentTracks.length ? db.execute<{ id: string; title: string }>(sql`
+      select r.id, r.title from recordings r where r.id = any(${uuidArray(currentTracks)})`) : [],
+    currentAlbums.length ? db.execute<{ id: string; title: string }>(sql`
+      select al.id, al.title from albums al where al.id = any(${uuidArray(currentAlbums)})`) : [],
+    currentArtists.length ? db.execute<{ id: string; title: string }>(sql`
+      select ar.id, ar.name as title from artists ar where ar.id = any(${uuidArray(currentArtists)})`) : [],
+  ])
+  return {
+    titles: new Map([...trackTitles, ...albumTitles, ...artistTitles].map((row) => [row.id, row.title])),
+    resolved: { track: resolvedTracks, album: resolvedAlbums, artist: resolvedArtists },
+  }
 }
 
 /**
@@ -206,18 +218,25 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
   const trackIds = [...new Set(rows.flatMap((row) => row.tracks.map((track) => track.id)))]
   const albumIds = [...new Set(rows.flatMap((row) => row.tracks.flatMap((track) => (track.albumId ? [track.albumId] : []))))]
   const artistIds = [...new Set(rows.flatMap((row) => row.artistIds))]
-  const [covers, names, blockedArtists, blockedTracks, titles, saved] = await Promise.all([
-    db.execute<{ albumId: string; id: string; color: string | null; thumbhash: string | null }>(sql`
+  const [resolvedTracks, resolvedAlbums, resolvedArtists, seeds] = await Promise.all([
+    resolveMerged('recordings', trackIds),
+    resolveMerged('albums', albumIds),
+    resolveMerged('artists', artistIds),
+    resolveSeeds(rows.filter(isSimilar)),
+  ])
+  const currentTrackIds = [...new Set(resolvedTracks.values())]
+  const currentAlbumIds = [...new Set(resolvedAlbums.values())]
+  const currentArtistIds = [...new Set(resolvedArtists.values())]
+  const [covers, names, blockedArtists, blockedTracks, saved] = await Promise.all([
+    currentAlbumIds.length ? db.execute<{ albumId: string; id: string; color: string | null; thumbhash: string | null }>(sql`
       select al.id as "albumId", art.id, art.color, art.thumbhash
       from albums al join assets art on art.id = al.artwork_asset_id and ${servable('art')}
-      where al.id = any(${uuidArray(albumIds)})
-        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}`),
-    db.execute<{ id: string; name: string }>(sql`
-      select requested.id, coalesce(merged.name, a.name) as name from unnest(${uuidArray(artistIds)}) requested(id)
-      join artists a on a.id = requested.id left join artists merged on merged.id = a.merged_into_id`),
+      where al.id = any(${uuidArray(currentAlbumIds)})
+        and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}`) : [],
+    currentArtistIds.length ? db.execute<{ id: string; name: string }>(sql`
+      select a.id, a.name from artists a where a.id = any(${uuidArray(currentArtistIds)})`) : [],
     blockedArtistIds(userId).then((ids) => new Set(ids)),
-    blockedRecordingsFor(userId, trackIds),
-    seedTitles(rows.filter(isSimilar)),
+    blockedRecordingsFor(userId, currentTrackIds),
     db.execute<{ id: string }>(sql`
       select entity_id as id from likes
       where user_id = ${userId} and entity_type = 'mix' and entity_id = any(${uuidArray(rowIds)})`),
@@ -226,9 +245,14 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
   const nameOf = new Map(names.map((row) => [row.id, row.name]))
   const likedIds = new Set(saved.map((row) => row.id))
   return rows.map((row) => {
-    const artworks = [...new Set(row.tracks.flatMap((track) => (track.albumId && !blockedTracks.has(track.id) ? [track.albumId] : [])))]
-      .flatMap((albumId) => coverOf.get(albumId) ?? []).slice(0, 4)
-    const fallbackDescription = artistLine(row.artistIds.filter((id) => !blockedArtists.has(id)).flatMap((id) => nameOf.get(id) ?? []))
+    const artworks = [...new Set(row.tracks.flatMap((track) => {
+      if (!track.albumId) return []
+      const currentTrackId = resolvedTracks.get(track.id) ?? track.id
+      if (blockedTracks.has(currentTrackId)) return []
+      return [resolvedAlbums.get(track.albumId) ?? track.albumId]
+    }))].flatMap((albumId) => coverOf.get(albumId) ?? []).slice(0, 4)
+    const currentRowArtists = [...new Set(row.artistIds.map((id) => resolvedArtists.get(id) ?? id))]
+    const fallbackDescription = artistLine(currentRowArtists.filter((id) => !blockedArtists.has(id)).flatMap((id) => nameOf.get(id) ?? []))
     if (isCustom(row)) {
       return {
         id: row.id,
@@ -248,7 +272,8 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
       }
     }
     const similar = isSimilar(row)
-    const title = similar ? titles.get(row.seedId) : undefined
+    const resolvedSeedId = similar ? (seeds.resolved[row.seedType].get(row.seedId) ?? row.seedId) : null
+    const title = similar && resolvedSeedId ? seeds.titles.get(resolvedSeedId) : undefined
     return {
       id: row.id,
       name: similar ? (title ? `Similar to ${title}` : 'Similar songs') : `Mix ${row.position} · ${row.label}`,
@@ -257,7 +282,7 @@ export async function summaries(userId: string, rows: StoredMix[]): Promise<MixS
       trackCount: row.tracks.length,
       durationMs: row.tracks.reduce((sum, track) => sum + track.durationMs, 0),
       generatedAt: row.generatedAt.toISOString(),
-      seed: similar ? { type: row.seedType, id: row.seedId } : null,
+      seed: similar ? { type: row.seedType, id: resolvedSeedId! } : null,
       liked: likedIds.has(row.id),
       custom: false,
     }

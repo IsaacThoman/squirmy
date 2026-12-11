@@ -13,7 +13,7 @@ import type { PgTable } from 'drizzle-orm/pg-core'
 import { db, type Executor, type Transaction } from '../../database/client.js'
 import {
   albumArtists, albums, artists, externalIds, lyrics, mediaFiles, playlistItems, plays, recordingArtists, recordingCredits, recordings, recordingWorks, releases,
-  releaseTracks,
+  releaseTracks, shares,
 } from '../../database/schema.js'
 import { conflict } from '../../lib/errors.js'
 
@@ -119,6 +119,93 @@ async function moveExternalIds(tx: Transaction, type: EntityType, from: string, 
   await tx.update(externalIds).set({ entityId: into }).where(sql`${externalIds.entityType} = ${type} and ${externalIds.entityId} = ${from}`)
 }
 
+/** Re-points acquisition misses (`acquisition_misses`); where both exist for a provider, the newer epoch/miss wins. */
+async function moveAcquisitionMisses(tx: Transaction, type: 'album' | 'recording', from: string, into: string) {
+  await tx.execute(sql`
+    update acquisition_misses t
+    set reason = f.reason, provider_epoch = f.provider_epoch, provider_identity = f.provider_identity, created_at = f.created_at
+    from acquisition_misses f
+    where f.entity_type = ${type} and f.entity_id = ${from}
+      and t.provider_id = f.provider_id and t.entity_type = ${type} and t.entity_id = ${into}
+      and (f.provider_epoch > t.provider_epoch or (f.provider_epoch = t.provider_epoch and f.created_at > t.created_at))`)
+  await tx.execute(sql`
+    delete from acquisition_misses f where f.entity_type = ${type} and f.entity_id = ${from}
+      and exists (
+        select 1 from acquisition_misses t
+        where t.provider_id = f.provider_id and t.entity_type = ${type} and t.entity_id = ${into}
+      )`)
+  await tx.execute(sql`update acquisition_misses set entity_id = ${into} where entity_type = ${type} and entity_id = ${from}`)
+}
+
+/** Re-points cached acquisition offers (`acquisition_offers`); where both exist for a provider, the newer resolve wins. */
+async function moveAcquisitionOffers(tx: Transaction, from: string, into: string) {
+  await tx.execute(sql`
+    update acquisition_offers t set offers = f.offers, resolved_at = f.resolved_at from acquisition_offers f
+    where f.recording_id = ${from} and t.provider_id = f.provider_id and t.recording_id = ${into}
+      and f.resolved_at > t.resolved_at`)
+  await tx.execute(sql`
+    delete from acquisition_offers f where f.recording_id = ${from}
+      and exists (select 1 from acquisition_offers t where t.provider_id = f.provider_id and t.recording_id = ${into})`)
+  await tx.execute(sql`update acquisition_offers set recording_id = ${into} where recording_id = ${from}`)
+}
+
+/**
+ * Re-points Similar songs mixes (`similar_mixes.seed_id`). When a user already has a mix
+ * seeded on `into`, its saves, pins and collection plays absorb the losing mix's before the
+ * duplicate row is dropped.
+ */
+async function moveSimilarMixes(tx: Transaction, seedType: 'track' | 'album' | 'artist', from: string, into: string) {
+  const collisions = await tx.execute<{ fromMixId: string; intoMixId: string }>(sql`
+    select f.id as "fromMixId", t.id as "intoMixId"
+    from similar_mixes f
+    join similar_mixes t on t.user_id = f.user_id and t.seed_type = f.seed_type and t.seed_id = ${into}
+    where f.seed_type = ${seedType} and f.seed_id = ${from}`)
+  if (collisions.length > 0) {
+    await tx.execute(sql`
+      update similar_mixes t set opened_at = greatest(t.opened_at, f.opened_at) from similar_mixes f
+      where f.seed_type = ${seedType} and f.seed_id = ${from}
+        and t.user_id = f.user_id and t.seed_type = ${seedType} and t.seed_id = ${into}`)
+    for (const { fromMixId, intoMixId } of collisions) {
+      await tx.execute(sql`
+        update likes t set created_at = f.created_at, imported_heart = f.imported_heart from likes f
+        where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+          and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
+          and f.created_at < t.created_at`)
+      await tx.execute(sql`
+        delete from likes f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+          and exists (select 1 from likes t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
+      await tx.execute(sql`update likes set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
+
+      await tx.execute(sql`
+        update library_pins t set pinned_at = f.pinned_at from library_pins f
+        where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+          and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
+          and f.pinned_at < t.pinned_at`)
+      await tx.execute(sql`
+        delete from library_pins f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+          and exists (select 1 from library_pins t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
+      await tx.execute(sql`update library_pins set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
+
+      await tx.execute(sql`
+        update collection_plays t set played_at = f.played_at from collection_plays f
+        where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+          and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
+          and f.played_at > t.played_at`)
+      await tx.execute(sql`
+        delete from collection_plays f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+          and exists (select 1 from collection_plays t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
+      await tx.execute(sql`update collection_plays set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
+    }
+    await tx.execute(sql`
+      delete from similar_mixes f where f.seed_type = ${seedType} and f.seed_id = ${from}
+        and exists (
+          select 1 from similar_mixes t
+          where t.user_id = f.user_id and t.seed_type = ${seedType} and t.seed_id = ${into}
+        )`)
+  }
+  await tx.execute(sql`update similar_mixes set seed_id = ${into} where seed_type = ${seedType} and seed_id = ${from}`)
+}
+
 /** Resolves both ids and refuses a merge that would close a cycle. Null means nothing to do. */
 async function target(tx: Transaction, table: Mergeable, fromId: string, intoId: string): Promise<string | null> {
   const into = await resolveMerged(tx, table, intoId)
@@ -152,6 +239,7 @@ export async function mergeRecording(fromId: string, intoId: string, executor: E
     await tx.update(releaseTracks).set({ recordingId: into }).where(eq(releaseTracks.recordingId, fromId))
     await tx.update(playlistItems).set({ recordingId: into }).where(eq(playlistItems.recordingId, fromId))
     await tx.update(plays).set({ recordingId: into }).where(eq(plays.recordingId, fromId))
+    await tx.update(shares).set({ recordingId: into }).where(eq(shares.recordingId, fromId))
     await tx.execute(sql`
       update ${lyrics} set recording_id = ${into} where recording_id = ${fromId}
         and not exists (select 1 from ${lyrics} l where l.recording_id = ${into})`)
@@ -173,6 +261,9 @@ export async function mergeRecording(fromId: string, intoId: string, executor: E
     for (const table of ['likes', 'ratings', 'wants', 'cache_pins'] as const) await moveUserRows(tx, table, 'recording', fromId, into)
     await moveVersionPicks(tx, 'recording', fromId, into)
     await moveBlocks(tx, 'track', fromId, into)
+    await moveAcquisitionMisses(tx, 'recording', fromId, into)
+    await moveAcquisitionOffers(tx, fromId, into)
+    await moveSimilarMixes(tx, 'track', fromId, into)
     await tx.execute(sql`
       insert into scrobble_hearts (user_id, connection, recording_id, remote_at, exported_heart_at, exported_at)
       select user_id, connection, ${into}, remote_at, exported_heart_at, exported_at
@@ -207,6 +298,9 @@ export async function mergeAlbum(fromId: string, intoId: string, executor: Execu
     await tx.update(releases).set({ albumId: into, updatedAt: new Date() }).where(eq(releases.albumId, fromId))
     await tx.update(playlistItems).set({ albumId: into }).where(eq(playlistItems.albumId, fromId))
     await tx.update(plays).set({ albumId: into }).where(eq(plays.albumId, fromId))
+    await tx.update(shares).set({ albumId: into }).where(eq(shares.albumId, fromId))
+    await tx.update(albums).set({ editionOfId: null, updatedAt: new Date() }).where(and(eq(albums.id, into), eq(albums.editionOfId, fromId)))
+    await tx.update(albums).set({ editionOfId: into, updatedAt: new Date() }).where(and(eq(albums.editionOfId, fromId), sql`${albums.id} <> ${into}`))
     // Search cleanup keeps an album that a recording hints at, so a hint left on the loser
     // would keep the redirect row alive for nothing.
     await tx.update(recordings).set({ albumHintId: into }).where(eq(recordings.albumHintId, fromId))
@@ -218,6 +312,8 @@ export async function mergeAlbum(fromId: string, intoId: string, executor: Execu
     await moveCollectionPlays(tx, 'album', fromId, into)
     await moveLibraryPins(tx, 'album', fromId, into)
     await moveVersionPicks(tx, 'album', fromId, into)
+    await moveAcquisitionMisses(tx, 'album', fromId, into)
+    await moveSimilarMixes(tx, 'album', fromId, into)
     await tx.execute(sql`
       update ${albums} a set
         artwork_asset_id = case when f.artwork_locked and not a.artwork_locked then f.artwork_asset_id
@@ -254,6 +350,7 @@ export async function mergeArtist(fromId: string, intoId: string, executor: Exec
     await moveCollectionPlays(tx, 'artist', fromId, into)
     await moveLibraryPins(tx, 'artist', fromId, into)
     await moveBlocks(tx, 'artist', fromId, into)
+    await moveSimilarMixes(tx, 'artist', fromId, into)
     await tx.execute(sql`
       update ${artists} a set image_asset_id = coalesce(a.image_asset_id, f.image_asset_id),
         disambiguation = coalesce(a.disambiguation, f.disambiguation),
