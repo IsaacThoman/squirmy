@@ -36,6 +36,7 @@ function unreferenced(type: 'recording' | 'album' | 'artist', table: string, ali
     and not exists (select 1 from wants where entity_type = ${type} and entity_id = ${id})
     and not exists (select 1 from playlist_items where ${column} = ${id})
     and not exists (select 1 from plays where ${column} = ${id})
+    and not exists (select 1 from shares where ${column} = ${id})
     ${type === 'recording' ? sql`and not exists (select 1 from blocked_tracks where recording_id = ${id})` : sql``}`
 }
 
@@ -50,10 +51,14 @@ export async function cleanupStubs(now = new Date()) {
     // The library lock first: ingest may link files to a stub while this runs.
     await lockCatalog(tx)
     await lockStubs(tx, 'exclusive')
-    // Queues and history in stored sessions are JSON; any id in them counts as kept.
+    // Queues and history in stored sessions (shared or detached) are JSON; any id in them counts as kept.
     await tx.execute(sql`
       create temp table session_ids on commit drop as
-      select distinct match[1]::uuid as id from playback_sessions s,
+      select distinct match[1]::uuid as id from (
+        select state from playback_sessions
+        union all
+        select state from detached_sessions
+      ) s,
         regexp_matches(s.state::text, '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', 'g') as match`)
 
     const recordings = await ids(tx, sql`

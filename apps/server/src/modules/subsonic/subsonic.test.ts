@@ -10,7 +10,7 @@ import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, appPasswords, mediaFiles, plays, recordings, releaseLoudness, sonicAnalyses, users } from '../../database/schema.js'
+import { albums, appPasswords, blockedArtists, blockedTracks, mediaFiles, plays, recordings, releaseLoudness, sonicAnalyses, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { startJobs } from '../../jobs/index.js'
 import { createAsset } from '../../test/catalog.js'
@@ -615,6 +615,51 @@ describe('subsonic', () => {
       expect(await getPlaylist(sol.id, playlist.id.slice(3))).toMatchObject({ name: 'y'.repeat(120), description: null, trackCount: PLAYLIST_ITEM_LIMIT - 1 })
       await sol.client.json('updatePlaylist', { playlistId: playlist.id, comment: 'z'.repeat(2000), songIdToAdd: many(1) })
       expect(await getPlaylist(sol.id, playlist.id.slice(3))).toMatchObject({ description: 'z'.repeat(2000), trackCount: PLAYLIST_ITEM_LIMIT })
+    })
+
+    it('keeps blocked tracks hidden, index-aligned on removal, and preserved on overwrite', async () => {
+      const blocker = await person('blocker')
+      const blockedArtist = await createArtist({ name: 'Blocked Artist' })
+      const blockedAlbum = await createAlbum({
+        title: 'Blocked Album', artist: blockedArtist, year: 2022, owned: true, rootId,
+        tracks: [{ title: 'Muted By Artist' }],
+      })
+      const created = await createPlaylist(blocker.id, { name: 'Mixed Blocks' })
+      await addPlaylistItems(blocker.id, created.id, [
+        { trackId: blueHour.tracks[0]!.recordingId }, // blocked track (index 0 in native)
+        { trackId: blockedAlbum.tracks[0]!.recordingId }, // blocked artist (index 1 in native)
+        { trackId: blueHour.tracks[1]!.recordingId }, // visible 0: Glass
+        { trackId: kites.tracks[0]!.recordingId }, // visible 1: Updraft
+        { trackId: kites.tracks[2]!.recordingId }, // visible 2: Landing
+      ])
+      await db.insert(blockedTracks).values({ userId: blocker.id, recordingId: blueHour.tracks[0]!.recordingId })
+      await db.insert(blockedArtists).values({ userId: blocker.id, artistId: blockedArtist.id })
+
+      const subsonicId = `pl-${created.id}`
+      const read = (await blocker.client.call('getPlaylist', { id: subsonicId })).playlist
+      expect(read.entry.map((entry: { title: string }) => entry.title)).toEqual(['Glass', 'Updraft', 'Landing'])
+      expect(read.songCount).toBe(3)
+      const expectedDuration = Math.round((blueHour.tracks[1]!.durationMs + kites.tracks[0]!.durationMs + kites.tracks[2]!.durationMs) / 1000)
+      expect(read.duration).toBe(expectedDuration)
+
+      const listed = (await blocker.client.call('getPlaylists')).playlists.playlist
+      expect(listed).toEqual([expect.objectContaining({ id: subsonicId, songCount: 3, duration: expectedDuration })])
+
+      // Removing visible index 1 must remove "Updraft", NOT a blocked track or "Glass".
+      await blocker.client.json('updatePlaylist', { playlistId: subsonicId, songIndexToRemove: [1] })
+      expect((await blocker.client.call('getPlaylist', { id: subsonicId })).playlist.entry.map((entry: { title: string }) => entry.title))
+        .toEqual(['Glass', 'Landing'])
+      expect((await getPlaylist(blocker.id, created.id)).items.map((item) => item.track.title))
+        .toEqual(['Night Swimming', 'Muted By Artist', 'Glass', 'Landing'])
+
+      // Overwriting via createPlaylist replaces only visible slots and preserves both hidden blocked tracks.
+      const overwritten = (await blocker.client.call('createPlaylist', {
+        playlistId: subsonicId, songId: [song(kites, 2)],
+      }, { varies: true })).playlist
+      expect(overwritten.entry.map((entry: { title: string }) => entry.title)).toEqual(['Landing'])
+      expect(overwritten.songCount).toBe(1)
+      expect((await getPlaylist(blocker.id, created.id)).items.map((item) => item.track.title))
+        .toEqual(['Night Swimming', 'Muted By Artist', 'Landing'])
     })
   })
 

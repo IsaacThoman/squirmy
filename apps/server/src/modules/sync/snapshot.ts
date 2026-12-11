@@ -117,11 +117,16 @@ async function snapshotPlaylists(userId: string, position: string | null, page: 
 
 function savedMixIds(userId: string, position: string | null, limit: number) {
   return db.execute<{ id: string }>(sql`
-    select l.entity_id as id from likes l
-    where l.user_id = ${userId} and l.entity_type = 'mix'
-      and ${mixOwnedByUser(sql`l.entity_id`, userId)}
-      and (${position}::uuid is null or l.entity_id > ${position})
-    order by l.entity_id limit ${limit}`)
+    select id from (
+      select l.entity_id as id from likes l
+      where l.user_id = ${userId} and l.entity_type = 'mix'
+        and ${mixOwnedByUser(sql`l.entity_id`, userId)}
+      union
+      select cm.id from custom_mixes cm
+      where cm.user_id = ${userId}
+    ) saved
+    where (${position}::uuid is null or saved.id > ${position})
+    order by saved.id limit ${limit}`)
 }
 
 async function nextPhase(userId: string, seq: string, start: number): Promise<string | null> {
@@ -140,9 +145,12 @@ async function nextPhase(userId: string, seq: string, start: number): Promise<st
       union all
       select 1, 'playlists' where ${start} <= 1 and exists (select 1 from playlists p where ${playlistVisibleTo(userId)})
       union all
-      select 2, 'mixes' where ${start} <= 2 and exists (
-        select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'mix'
-          and ${mixOwnedByUser(sql`l.entity_id`, userId)})
+      select 2, 'mixes' where ${start} <= 2 and (
+        exists (
+          select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'mix'
+            and ${mixOwnedByUser(sql`l.entity_id`, userId)})
+        or exists (select 1 from custom_mixes cm where cm.user_id = ${userId})
+      )
       union all
       select 3, 'likes' where ${start} <= 3 and exists (select 1 from likes where user_id = ${userId} and entity_type = 'recording')
     ) available order by n limit 1`)
