@@ -245,8 +245,11 @@ export async function saveUploadedAlbums(importId: string): Promise<void> {
       and f.album_id is not null and f.missing_since is null
     on conflict do nothing
     returning user_id as "userId", entity_id as "albumId"`)
+  const users = new Set<string>()
   for (const row of saved) {
+    users.add(row.userId)
     await recordCollectionAdd(row.userId, { type: 'album', id: row.albumId })
     await announceUserChange(row.userId, 'album', row.albumId)
   }
+  for (const user of users) await invalidate({ user }, [queryKeys.likes()])
 }

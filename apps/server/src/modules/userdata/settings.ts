@@ -15,7 +15,7 @@ const libraryRoots = [['library'], ['home'], ['album'], ['artist'], ['track'], [
  * user (`User.allowsExplicit`, by which clients gray explicit songs) and everything cached
  * with the songs in it. Admins changing a restriction invalidate the same.
  */
-export const explicitRoots = [...libraryRoots, ['me']] as const
+export const explicitRoots = [...libraryRoots, ['me'], queryKeys.customMixes()] as const
 
 /** The user's settings with defaults filled in for keys never set. */
 export async function getUserSettings(userId: string): Promise<UserSettings> {

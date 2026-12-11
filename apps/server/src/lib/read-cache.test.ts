@@ -1,4 +1,4 @@
-import { AlbumDetail, AlbumPage, ArtistDetail, PlaylistDetail, PlaylistPage, queryKeys } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, ArtistDetail, GenreRecommendations, PlaylistDetail, PlaylistPage, queryKeys } from '@squirmy/contracts'
 import { eq } from 'drizzle-orm'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -12,8 +12,10 @@ import { flushInvalidations, invalidateSoon } from '../modules/library/progress.
 import { invalidate, startRealtime } from '../realtime/index.js'
 import { body, signIn } from '../test/api.js'
 import { createFile } from '../test/catalog.js'
+import { createAsset } from '../test/catalog.js'
 import { useTestDatabase } from '../test/database.js'
-import { createAlbum, createLibraryRoot } from '../test/factories.js'
+import { createAlbum, createArtist, createLibraryRoot } from '../test/factories.js'
+import { listenRealtime } from '../test/realtime.js'
 import { cachedRead, clearReadCache, dropCachedReads, readCacheStats } from './read-cache.js'
 
 describe('read cache', () => {
@@ -219,5 +221,43 @@ describe('read cache', () => {
     release()
     expect((await third).json()).toEqual({ value: 'new' })
     await small.close()
+  })
+
+  it('drops /genres/recommended read-cache on artist block/unblock and invalidates customMixes on explicit and block changes', async () => {
+    const freshUser = await signIn({ settings: { libraryIncludesServerMusic: false } })
+    const artist = await createArtist({ name: 'Cached Genre Artist' })
+    const album = await createAlbum({ artist, title: 'Cached Ambient LP', owned: true, tracks: [{ title: 'Drift' }] })
+    await db.update(albums).set({ genres: ['ambient'], artworkAssetId: (await createAsset()).id }).where(eq(albums.id, album.albumId))
+
+    const rec = async () => body(await get('/genres/recommended?genre=ambient', freshUser), GenreRecommendations).albums.map((a) => a.id)
+    expect(await rec()).toContain(album.albumId)
+
+    const events = await listenRealtime()
+    const waitForKey = async (key: unknown[]) => {
+      await expect.poll(() => events.keys.some((seen) => JSON.stringify(seen) === JSON.stringify(key)), { timeout: 3000, interval: 20 }).toBe(true)
+    }
+    try {
+      // Block artist -> drops cached /genres/recommended immediately & invalidates customMixes.
+      expect((await app.inject({ method: 'PUT', url: `/api/v1/me/blocked-artists/${artist.id}`, headers: freshUser.headers })).statusCode).toBe(200)
+      expect(await rec()).not.toContain(album.albumId)
+      await waitForKey([...queryKeys.customMixes()])
+
+      // Unblock artist -> drops cached /genres/recommended (even though blocked artist wasn't in the cached body!) & invalidates customMixes.
+      events.keys.length = 0
+      expect((await app.inject({ method: 'DELETE', url: `/api/v1/me/blocked-artists/${artist.id}`, headers: freshUser.headers })).statusCode).toBe(200)
+      expect(await rec()).toContain(album.albumId)
+      await waitForKey([...queryKeys.customMixes()])
+
+      // Block/unblock track & toggle allowExplicit -> invalidate customMixes.
+      events.keys.length = 0
+      expect((await app.inject({ method: 'PUT', url: `/api/v1/me/blocked-tracks/${album.tracks[0]!.recordingId}`, headers: freshUser.headers })).statusCode).toBe(200)
+      await waitForKey([...queryKeys.customMixes()])
+
+      events.keys.length = 0
+      expect((await app.inject({ method: 'PATCH', url: '/api/v1/me/settings', headers: freshUser.headers, payload: { allowExplicit: false } })).statusCode).toBe(200)
+      await waitForKey([...queryKeys.customMixes()])
+    } finally {
+      await events.stop()
+    }
   })
 })

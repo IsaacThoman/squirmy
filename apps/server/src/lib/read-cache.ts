@@ -23,11 +23,11 @@ import { weakEtag } from './conditional.js'
 
 /** The first element of a `queryKeys` key: what changed. */
 export type CacheTag =
-  | 'home' | 'library' | 'album' | 'artist' | 'track' | 'search' | 'likes' | 'playlists' | 'history' | 'wants'
+  | 'home' | 'library' | 'album' | 'artist' | 'track' | 'search' | 'likes' | 'playlists' | 'history' | 'wants' | 'blocked-artists'
 
 /** Key roots that never change what a cached read returns. */
-const unrelated = new Set(['admin', 'settings', 'scrobbling', 'me', 'lyrics', 'uploads', 'blocked-artists'])
-const known = new Set<string>(['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants'])
+const unrelated = new Set(['admin', 'settings', 'scrobbling', 'me', 'lyrics', 'uploads', 'mixes'])
+const known = new Set<string>(['home', 'library', 'album', 'artist', 'track', 'search', 'likes', 'playlists', 'history', 'wants', 'blocked-artists'])
 
 const ttlMs = 5 * 60_000
 /** A dropped entry that was read this recently is computed again in the background. */
