@@ -176,7 +176,7 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     if (targetTier) {
       await announceOutcome({ ready }, tx)
       const notReady = row.recordingIds.filter((id) => !ready.includes(id))
-      return { row, ready, missed: [], failed: [], restored: [], tierFallback: (row.origin === 'play' || row.origin === 'prefetch') ? notReady : [] }
+      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady }
     }
     const missed = health.outage ? [] : ending.missed ?? []
     await recordMisses(tx, row.providerId, 'recording', missed, ending.error ?? 'Not delivered')
@@ -275,11 +275,11 @@ async function checkJobLimit(requester: Requester) {
  * that is being fetched for a library save makes it the next to start.
  */
 async function promote(job: JobRow, origin: AcquisitionOrigin): Promise<JobRow> {
-  if (ORIGIN_RANK[origin] >= ORIGIN_RANK[job.origin]) return job
+  if (ORIGIN_RANK[origin] >= ORIGIN_RANK[job.origin]) return (await loadJob(job.id)) ?? job
   const [row] = await db.update(acquisitionJobs).set({ origin })
     .where(and(eq(acquisitionJobs.id, job.id), isNull(acquisitionJobs.completedAt), sql`${originRank(acquisitionJobs.origin)} > ${ORIGIN_RANK[origin]}`))
     .returning()
-  return row ?? job
+  return row ?? (await loadJob(job.id)) ?? job
 }
 
 /** Providers without a miss that counts (misses.ts) for at least one of the recordings, in priority order. */
@@ -441,10 +441,14 @@ export async function requestAlbum(
   const [existing] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.idempotencyKey, `album:${found.album.id}${tierSuffix(targetTier)}`))
   if (existing) return [await promote(existing, origin)]
   const inFlight = await stillWorking(unowned, targetTier, options.excludeJobId)
-  const missing = unowned.filter((id) => !inFlight.has(id))
+  let missing = unowned.filter((id) => !inFlight.has(id))
   if (missing.length === 0) {
-    return db.select().from(acquisitionJobs).where(and(isNull(acquisitionJobs.completedAt), jobMatchesTier(targetTier), sql`${acquisitionJobs.recordingIds} && ${uuidArray(unowned)}`))
+    const active = await db.select().from(acquisitionJobs).where(and(isNull(acquisitionJobs.completedAt), jobMatchesTier(targetTier), sql`${acquisitionJobs.recordingIds} && ${uuidArray(unowned)}`))
       .orderBy(acquisitionJobs.id)
+    if (active.length > 0) return Promise.all(active.map((job) => promote(job, origin)))
+    const ownedNow = await ownedRecordings(unowned, targetTier)
+    missing = unowned.filter((id) => !ownedNow.has(id))
+    if (missing.length === 0) throw conflict('The server already has this album', 'already_available')
   }
   const providers = await candidates(requester.providers, missing, targetTier)
   if (providers.length === 0) throw notFound('No provider can supply this album right now', 'not_available')
