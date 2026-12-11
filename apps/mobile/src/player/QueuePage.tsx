@@ -26,6 +26,8 @@ import {
   type QueueEdits, type QueuePart, type QueueTarget,
 } from './queueList';
 import { pendingQueueRow, queueRow, type QueueList } from './session';
+import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
+import { playbackStatus } from './usePlaybackStatus';
 import { useQueueEdits } from './useQueueEdits';
 import { BackdropContext, backdropColorAt, tonalOn } from './backdrop';
 
@@ -141,8 +143,8 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const { fontScale } = useWindowDimensions();
   const heights = useMemo(() => queueItemHeights(fontScale), [fontScale]);
   const { items, home } = useMemo(
-    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId }),
-    [currentTrackId, modes.autoplay, modes.context, queue],
+    () => queuePageItems({ queue, autoplay: modes.autoplay, context: modes.context, currentTrackId, control: edits.control }),
+    [currentTrackId, edits.control, modes.autoplay, modes.context, queue],
   );
   const offsets = useMemo(() => queueItemOffsets(items, heights), [heights, items]);
   const homeOffset = offsets[home]!;
@@ -199,7 +201,8 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   const { height: screenHeight } = useWindowDimensions();
   const pageRef = useRef<ComponentRef<typeof View>>(null);
   const [pageTop, setPageTop] = useState(0);
-  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + heights.toggles + heights.heading / 2) / screenHeight) : colors.surface;
+  const togglesHeight = edits.control ? heights.toggles : 0;
+  const pinColor = backdrop ? backdropColorAt(backdrop, (pageTop + togglesHeight + heights.heading / 2) / screenHeight) : colors.surface;
   // In dark, the toggles that are off are tonal containers on the backdrop where they sit (light keeps the scheme's pale ones).
   const { dark } = useM3Scheme();
   const toggleOff = dark && backdrop ? tonalOn(backdropColorAt(backdrop, (pageTop + heights.toggles / 2) / screenHeight)) : undefined;
@@ -329,6 +332,11 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
 
   const handlers = useMemo<QueueHandlers>(() => ({
     play: (part, entryId, track) => {
+      if (!edits.control) {
+        haptics.reject();
+        playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+        return;
+      }
       if (part === 'history') actions.playNow(track);
       else actions.playQueueEntry(entryId);
     },
@@ -340,6 +348,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     },
     drop: (entryId, part, from, toPart, to) => {
       latest.current.autoScroll.setActive(false);
+      if (!edits.move) return reset();
       const entries = queuePartEntries(latest.current.queue, part);
       if (entries[from]?.id !== entryId) return reset();
       if (toPart !== part && isUpcoming(toPart)) {
@@ -354,7 +363,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     },
     move,
     step: (entryId, part, direction) => {
-      if (!isUpcoming(part)) return;
+      if (!edits.move || !isUpcoming(part)) return;
       const { queue: current, modes: playing } = latest.current;
       const target = queueStep(current, playing.autoplay, part, entryId, direction);
       if (!target) return;
@@ -362,19 +371,21 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       else moveAcross(entryId, part, target);
     },
     remove: (entryId, title, part) => {
+      const found = queuePartEntries(latest.current.queue, part).find(entry => entry.id === entryId);
+      if (!found || !edits.remove(found, part)) return;
       actions.removeWithUndo(entryId, title || undefined, part === 'history' || part === 'previous' ? 'history' : 'queue');
       settleLater();
     },
     enqueue: (entryId, part, track) => {
       if (part === 'manual') {
+        if (!edits.move) return;
         const end = latest.current.queue.manual.length - 1;
         if (end < 0 || !latest.current.queue.manual.some(entry => entry.id === entryId)) return;
         haptics.confirm();
         return move(entryId, part, end);
       }
-      if (!track) return;
-      haptics.confirm();
-      actions.enqueue([track], 'last');
+      if (!edits.enqueue || !track) return;
+      if (actions.enqueue([track], 'last')) haptics.confirm();
     },
     swiping: settleLater,
     edits,
@@ -417,9 +428,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
   }, [m]);
 
   const onHeadingAction = useCallback((action: 'clearHistory' | 'clearQueue') => {
+    if (!edits.control) return;
     if (action === 'clearHistory') setConfirmClear(true);
     else actions.clearQueue();
-  }, [actions]);
+  }, [actions, edits.control]);
 
   const renderItem = useCallback(({ item }: { item: QueuePageItem }) => {
     switch (item.kind) {
@@ -439,7 +451,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     item.kind === 'row' && item.entry.id === lifted ? styles.liftedCell : undefined, [lifted]);
 
   return <View style={styles.page} ref={pageRef}>
-    <QueueToggles height={heights.toggles} offColor={toggleOff} />
+    {edits.control && <QueueToggles height={heights.toggles} offColor={toggleOff} />}
     <MotionContext.Provider value={m}>
       <HandlersContext.Provider value={handlers}>
         <GestureDetector gesture={m.scrollGesture}>
@@ -475,7 +487,7 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
       </HandlersContext.Provider>
     </MotionContext.Provider>
     {/* Opaque, with an edge where the rows go under it, so a row half under it reads as scrolled away rather than cut. */}
-    {pinnable.length ? <View pointerEvents="box-none" style={[styles.pinSlot, { top: heights.toggles, height: heights.heading + 1 }]}>
+    {pinnable.length ? <View pointerEvents="box-none" style={[styles.pinSlot, { top: togglesHeight, height: heights.heading + 1 }]}>
       {pinnable.map(pin => <PinnedHeading key={pin.key} from={pin.offset} until={pin.until} height={heights.heading} scroll={scroll}
         color={pinColor} title={pin.title} action={pin.action} onAction={onHeadingAction} />)}
     </View> : null}

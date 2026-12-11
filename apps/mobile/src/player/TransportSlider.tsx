@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { I18nManager, StyleSheet, View, type ViewProps } from 'react-native';
-import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
+import { GestureDetector, useCompetingGestures, usePanGesture, useTapGesture } from 'react-native-gesture-handler';
 import Animated, { useAnimatedProps, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { SliderBar } from '../../modules/now-playing';
@@ -32,6 +32,10 @@ type TransportSliderProps = SliderPosition & {
   previewStep?: number;
   /** A finger has started or stopped dragging. */
   onScrubbing?: (scrubbing: boolean) => void;
+  /** Disables dragging and adjustable actions (e.g., while following someone else's Listen Together session). */
+  disabled?: boolean;
+  /** Called when the user interacts with a disabled slider (e.g., to explain why it is locked). */
+  onDisabled?: () => void;
 };
 
 const AnimatedSliderBar = SliderBar && Animated.createAnimatedComponent(SliderBar);
@@ -52,7 +56,7 @@ const lightImpact = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.L
  * moves with it by itself, and React draws nothing as it ticks.
  */
 export default function TransportSlider({
-  label, running, accessibilityStep, valueText, onChange, onPreview, previewStep, onScrubbing, ...position
+  label, running, accessibilityStep, valueText, onChange, onPreview, previewStep, onScrubbing, disabled = false, onDisabled, ...position
 }: TransportSliderProps) {
   const styles = useStyles();
   const colors = useColors();
@@ -120,9 +124,14 @@ export default function TransportSlider({
     scheduleOnRN(update, moved.point.value);
   };
 
+  const disabledRef = useRef(onDisabled);
+  disabledRef.current = onDisabled;
+  const reportDisabled = () => disabledRef.current?.();
+
   // Only a sideways drag scrubs: one that moves up or down first is someone scrolling, or
   // swiping Now Playing away, and is left to them.
   const drag = usePanGesture({
+    enabled: !disabled,
     maxPointers: 1,
     activeOffsetX: [-8, 8],
     failOffsetY: [-12, 12],
@@ -150,6 +159,15 @@ export default function TransportSlider({
       scheduleOnRN(finish, committed);
     },
   });
+  const lockedTap = useTapGesture({
+    enabled: disabled && Boolean(onDisabled),
+    maxDistance: 10,
+    onActivate: () => {
+      'worklet';
+      scheduleOnRN(reportDisabled);
+    },
+  });
+  const gesture = useCompetingGestures(drag, lockedTap);
 
   const bar = { settled, limit, scrub, holding, dragging, stretch };
   // Where the clock was set: the value itself for a slider without one.
@@ -160,15 +178,17 @@ export default function TransportSlider({
     accessible: true,
     accessibilityRole: 'adjustable',
     accessibilityLabel: label,
-    accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
+    ...(disabled ? { accessibilityState: { disabled: true } } : {}),
+    accessibilityActions: disabled ? [] : [{ name: 'increment' }, { name: 'decrement' }],
     onAccessibilityAction: ({ nativeEvent: { actionName } }: { nativeEvent: { actionName: string } }) => {
+      if (disabled) return onDisabled?.();
       if (actionName === 'increment') onChange(Math.min(maximum, now() + accessibilityStep));
       if (actionName === 'decrement') onChange(Math.max(0, now() - accessibilityStep));
     },
   } as const;
 
   return (
-    <GestureDetector gesture={drag} touchAction="pan-y">
+    <GestureDetector gesture={gesture} touchAction="pan-y">
       <View
         {...(ownClock ? undefined : adjustable)}
         accessibilityValue={ownClock ? undefined : { min: 0, max: 100, now: Math.round(fraction * 100), text: valueText }}

@@ -31,7 +31,7 @@ import { followOutputSettings } from './player/engine/output';
 import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, sessionSaver } from './player/savedSession';
 import {
-  currentRowRestart, deviceRows, findEntry, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
+  currentRowRestart, deviceRows, findEntry, hasNextPlayable, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
   qualityFor, seedOf, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
@@ -39,6 +39,7 @@ import { backgroundHoldState, canCarPlayPlay } from './player/backgroundHold';
 import { createNoticeReporter } from './player/playbackNotices';
 import { PendingSeek } from './player/pendingSeek';
 import { nextClock, type Clock, type ClockReading } from './player/clock';
+import { HOST_CONTROLS_MESSAGE, type ReportOptions } from './player/playbackStatus';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
 import { useAudioRoute } from './player/useAudioRoute';
@@ -139,10 +140,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   stream.current = { qualityWifi, qualityCellular, adaptiveQuality, network, audioFormats };
   const normalization = settings?.normalization;
   const normalizationTarget = settings?.normalizationTarget;
+  const userId = auth.status === 'signedIn' ? auth.user?.id : undefined;
   // Read through refs so the runtime outlives a new API client or store:
   // rebuilding it stops the music.
-  const live = useRef({ downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget });
-  live.current = { downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget };
+  const live = useRef({ downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget, userId });
+  live.current = { downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget, userId };
   const onOffline = useRef<((offline: boolean) => void) | null>(null);
   useEffect(() => onOffline.current?.(offline), [offline]);
   // A heart changed, here or on another device: the lock screen's star follows.
@@ -155,7 +157,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
     if (!socket || !live.current.api || !account) return;
     const { tracks } = live.current;
     // What playback has to say shows in the player, in place of the artist (`playbackStatus`).
-    const report = (notice: PlaybackNotice, lasting = false, aside = false) => playbackStatus.report(notice, { lasting, aside });
+    const report = (notice: PlaybackNotice, options?: ReportOptions) => playbackStatus.report(notice, options);
     let cancelled = false;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
@@ -182,6 +184,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const client: SessionClient = new SessionClient({
         transport: createSocketTransport(socket),
         device,
+        userId: live.current.userId,
         restore: saved?.session,
         onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
         onJamEvent: event => {
@@ -435,7 +438,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const target = nextDownloaded({ ...queue, autoplay: session.autoplay }, onPhone);
         if (!target && !pauseIfNone) return false;
         // With nothing left to play, the song itself can't: an aside about it (`PlaybackStatus`).
-        if (!toldOffline) report({ message: target ? 'Skipped songs that aren’t downloaded or cached.' : 'Only downloaded or cached songs play offline.' }, !target, !target);
+        if (!toldOffline) {
+          report(
+            { message: target ? 'Skipped songs that aren’t downloaded or cached.' : 'Only downloaded or cached songs play offline.' },
+            target ? undefined : { lasting: true, aside: true, entryId: current.id },
+          );
+        }
         toldOffline = true;
         send(target ? { type: 'playQueueEntry', entryId: target.id } : { type: 'pause' });
         return true;
@@ -456,20 +464,22 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       });
 
       const failed = (entryId: string | null | undefined, message: string, error?: unknown) => {
-        const { session, connection } = client.getSnapshot();
+        const { session, queue, connection } = client.getSnapshot();
         if (!matchesCurrentEntry(session.current, entryId) || (live.current.offline && skipToDownload(true))) return;
         const title = tracks.get(session.current.trackId, session.current.albumId)?.title;
         // In someone else's jam skipping and pausing are the host's: the phone sits the song
         // out silently and plays along again from the next one (explicit songs, for a
-        // listener who has them off, end up here).
-        if (followsJam(session)) return report(sitOutNotice(title, error));
+        // listener who has them off, end up here). The notice stays for the sat-out song's lifetime.
+        if (followsJam(session)) {
+          return report(sitOutNotice(title, error), { lasting: true, entryId: session.current.id, sitOut: true });
+        }
         const notice = title ? { message: `Couldn’t play “${title}”`, detail: message } : { message };
-        if (connection === 'online' && Date.now() - lastSkip > errorSkipWindowMs) {
+        if (connection === 'online' && hasNextPlayable({ ...session, ...queue }) && Date.now() - lastSkip > errorSkipWindowMs) {
           lastSkip = Date.now();
           report(notice);
           send({ type: 'next' });
         } else {
-          report(notice, true);
+          report(notice, { lasting: true, entryId: session.current.id });
           send({ type: 'pause' });
         }
       };
@@ -613,9 +623,9 @@ function createActions(
     const viewer = viewerOf();
     return isTrackBlocked(track, viewer) && playableIfUnblocked(track, viewer);
   };
-  const enqueue = (tracks: readonly TrackSummary[], placement: 'next' | 'last') => {
+  const enqueue = (tracks: readonly TrackSummary[], placement: 'next' | 'last'): string | null => {
     const { seeds } = playableSeeds(tracks, 0, canPlay, tracks.length > 1 ? keepBlocked : undefined);
-    if (seeds.length) send({ type: 'enqueue', tracks: seeds, placement });
+    return seeds.length ? (send({ type: 'enqueue', tracks: seeds, placement }) ?? null) : null;
   };
   /**
    * In someone else's jam only the host picks what plays: a member's pick joins the queue
@@ -629,8 +639,9 @@ function createActions(
       return true;
     }
     const picked = start === undefined ? tracks : tracks.slice(start, start + 1);
-    enqueue(picked, 'last');
-    playbackStatus.report({ message: picked.length === 1 ? `Added “${picked[0]!.title}” for everyone.` : 'Added for everyone.' });
+    if (enqueue(picked, 'last')) {
+      playbackStatus.report({ message: picked.length === 1 ? `Added “${picked[0]!.title}” for everyone.` : 'Added for everyone.' });
+    }
     return true;
   };
   /** Sends a queue edit and, where the server can take it back, says so in the player with Undo. */
@@ -715,8 +726,12 @@ function createActions(
     },
     /** Plays one track now and keeps the queue: it goes to the front, then playback moves to it. */
     playNow: (track: TrackSummary) => {
-      enqueue([track], 'next');
-      send({ type: 'next' });
+      if (followsJam(session())) {
+        playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+        return null;
+      }
+      if (!enqueue([track], 'next')) return null;
+      return send({ type: 'next' }) ?? null;
     },
     enqueue,
     playQueueEntry: (entryId: string) => send({ type: 'playQueueEntry', entryId }),
@@ -743,9 +758,11 @@ function createActions(
      * list (`joins`: the rest of the context, a suggestion) moves into Next in queue.
      */
     promote: (entry: QueueEntry, track: TrackSummary | undefined, joins: boolean) => {
-      if (!joins) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 });
-      send({ type: 'enqueue', tracks: [track ? seedOf(track) : { trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs }], placement: 'next' });
-      send({ type: 'removeFromQueue', entryId: entry.id });
+      if (followsJam(session())) return null;
+      if (!joins) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 }) ?? null;
+      const enqueued = send({ type: 'enqueue', tracks: [track ? seedOf(track) : { trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs }], placement: 'next' });
+      if (!enqueued) return null;
+      return send({ type: 'removeFromQueue', entryId: entry.id }) ?? null;
     },
     /**
      * Loads songs again from the server the next time they start (every song, or one track's),

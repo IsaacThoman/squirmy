@@ -58,6 +58,17 @@ describe('queuePageItems', () => {
     expect(items[0]).toMatchObject({ kind: 'heading', title: 'Next up', detail: '2 songs' });
     expect(items[2]).toMatchObject({ kind: 'row', index: 1, total: 2 });
   });
+
+  it('omits Clear history and Clear queue actions when control is false', () => {
+    const { items } = queuePageItems({
+      queue: queue({ history: [entry('h1')], manual: [entry('m1')] }),
+      autoplay: false,
+      context: null,
+      control: false,
+    });
+    expect(items.find(item => item.key === 'heading:history')).not.toHaveProperty('action');
+    expect(items.find(item => item.key === 'heading:manual')).not.toHaveProperty('action');
+  });
 });
 
 describe('queueItemOffsets', () => {

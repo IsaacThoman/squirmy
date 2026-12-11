@@ -8,8 +8,10 @@ import Animated, {
   withSequence, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
-import { Chip, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
-import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
+import { Chip, haptics, shape, state, useM3Colors, useM3Scheme, withAlpha } from '../material';
+import { useActiveLyricLine, useHostControls, useIsPlaying, usePlaybackActions } from '../playback';
+import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
+import { playbackStatus } from './usePlaybackStatus';
 import { LyricButton, LyricCredits } from './Controls';
 import {
   blurReachFor, chromeDeadline, initialChrome, lineSpacing, lyricCredits, lyricLines, lyricsChrome, scrollRun, scrollTurn, shouldAnimateLyricMove,
@@ -123,6 +125,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
   const playing = useIsPlaying();
+  const hostControls = useHostControls();
+  const hostControlsRef = useRef(hostControls);
+  hostControlsRef.current = hostControls;
   const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
   const { lines, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
@@ -349,11 +354,17 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // for the controls must not move the song. A line seeks only while the transport shows.
   const revealing = useRef(false);
   const seek = useCallback((startMs: number) => {
-    if (!revealing.current) actionsRef.current.seek(startMs);
+    if (revealing.current) return;
+    if (hostControlsRef.current) {
+      haptics.reject();
+      playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+      return;
+    }
+    actionsRef.current.seek(startMs);
   }, []);
   // So a line shows it is pressed only when the press will seek: the tap that brings the
   // transport back is the page's, not the line's.
-  const canSeek = useCallback(() => !controlsHiddenRef.current, []);
+  const canSeek = useCallback(() => !controlsHiddenRef.current && !hostControlsRef.current, []);
   const watched = Math.max(0, sung);
   const watchedRef = useRef(watched);
   watchedRef.current = watched;

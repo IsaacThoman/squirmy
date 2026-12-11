@@ -7,10 +7,13 @@ import Animated, {
   cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
+import { followsJam } from '@squirmy/client-core';
 import type { QueueEntry } from '@squirmy/contracts';
 import { useTrack } from '../data/library';
-import { usePlaybackActions, useSessionSelection } from '../playback';
+import { useHostControls, usePlaybackActions, useSessionSelection } from '../playback';
 import { selectionFeedback } from './design';
+import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
+import { playbackStatus } from './usePlaybackStatus';
 import { landedPage, nextEntry, previousEntry, skipCommits, skipDirection, swipeOffset, type PendingSkip } from './skipSwipe';
 import type { Motion } from './transition';
 
@@ -52,6 +55,9 @@ export type SkipSwipe = {
  */
 export function useSkipSwipe(motion: Motion, onActivate: () => void): SkipSwipe {
   const actions = usePlaybackActions();
+  const hostControls = useHostControls();
+  const hostControlsRef = useRef(hostControls);
+  hostControlsRef.current = hostControls;
   const reduceMotion = useReducedMotion();
   const scroll = useSharedValue(0);
   const page = useSharedValue(0);
@@ -64,6 +70,11 @@ export function useSkipSwipe(motion: Motion, onActivate: () => void): SkipSwipe 
   const pending = useRef<PendingSkip | null>(null);
 
   const play = (direction: 1 | -1) => {
+    if (hostControlsRef.current) {
+      selectionFeedback();
+      playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+      return;
+    }
     if (direction > 0) actions.next();
     else actions.previousTrack();
   };
@@ -93,6 +104,7 @@ export function useSkipSwipe(motion: Motion, onActivate: () => void): SkipSwipe 
   const activated = () => activateRef.current();
 
   const gesture = usePanGesture({
+    enabled: !hostControls,
     activeOffsetX: [-12, 12],
     failOffsetY: [-10, 10],
     maxPointers: 1,
@@ -180,6 +192,7 @@ function useLine(entry: QueueEntry | null): TitleLine | null {
 export function useSkipNeighbours(): { previous: TitleLine | null; next: TitleLine | null } {
   // Picked on each broadcast, but redrawn only when the entries either side change.
   const { previous, next } = useSessionSelection(({ session, queue }) => {
+    if (followsJam(session)) return { previous: null, next: null };
     const entries = { ...session, ...queue };
     return { previous: previousEntry(entries), next: nextEntry(entries) };
   }, sameNeighbours);

@@ -400,8 +400,8 @@ class FadingEngine extends FakeEngine {
   }
 }
 
-function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
-  canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string
+function setup({ canPlay = true, connect = true, restore, server = new FakeServer(), id = PHONE, userId, onLoadError, onEntryReady, onCollectionPlay, systemVolume, canBoost, limiter, fading, clock, engine: given }: {
+  canPlay?: boolean; connect?: boolean; restore?: SavedSession; server?: FakeServer; id?: string; userId?: string
   onLoadError?: SessionPlayer['onLoadError']; onEntryReady?: SessionPlayer['onEntryReady']; systemVolume?: boolean; canBoost?: boolean; limiter?: boolean; fading?: boolean
   clock?: { now: () => number; steadyNow: () => number }
   engine?: FakeEngine
@@ -415,6 +415,7 @@ function setup({ canPlay = true, connect = true, restore, server = new FakeServe
   const client = new SessionClient({
     transport,
     device: { id, name: 'Phone', kind: 'ios' },
+    userId,
     player: canPlay ? { engine, resolvePlayback, baseUrl: 'https://music.test', normalization: 'off', onLoadError, onEntryReady, systemVolume, canBoost, limiter } : undefined,
     restore,
     onDetachedEnded: ended,
@@ -2802,5 +2803,74 @@ describe('SessionClient playback reliability', () => {
     await settle()
     expect(calls('setGain').length).toBeGreaterThan(gainCallsBeforeEnd)
     expect(calls('setGain').at(-1)).toEqual(['setGain', 0.5])
+  })
+})
+
+describe('SessionClient listen together member rules', () => {
+  const HOST = '01900000-0000-7000-8000-000000000001'
+  const GUEST = '01900000-0000-7000-8000-000000000002'
+  const memberJam = (queuePolicy: 'everyone' | 'host' = 'everyone') => ({
+    id: 'abcdefghijklmnopqrstuv',
+    hostUserId: HOST,
+    members: [{ userId: HOST, name: 'Host', joinedAt: 1 }, { userId: GUEST, name: 'Guest', joinedAt: 2 }],
+    queuePolicy,
+    startedAt: 1,
+    role: 'member' as const,
+  })
+
+  it('hides sleep timer while following someone else’s jam and restores it on leaving', async () => {
+    const server = new FakeServer()
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, PHONE)
+    server.session = { ...server.session, jam: memberJam() }
+    const { client, settle } = setup({ server, userId: GUEST })
+    await settle()
+    expect(client.getSnapshot().canSetSleepTimer).toBe(false)
+    expect(client.dispatch({ type: 'setSleepTimer', timer: { kind: 'track' } })).toBeNull()
+
+    // Leaving the jam restores sleep timer capability.
+    const { jam: _jam, ...solo } = server.session
+    server.replaceSession(solo)
+    await settle()
+    expect(client.getSnapshot().canSetSleepTimer).toBe(true)
+  })
+
+  it('allows a member to remove only manual entries they added themselves', async () => {
+    const server = new FakeServer()
+    server.apply({ type: 'playTracks', tracks: seeds(1), seed: 1 }, PHONE)
+    server.session = {
+      ...server.session,
+      jam: memberJam('everyone'),
+      manual: [
+        { id: 'm-guest', trackId: track(2), albumId: null, durationMs: 200_000, state: 'ready', addedBy: GUEST },
+        { id: 'm-host', trackId: track(3), albumId: null, durationMs: 200_000, state: 'ready', addedBy: HOST },
+      ],
+    }
+    const { client, settle } = setup({ server, userId: GUEST })
+    await settle()
+    expect(client.dispatch({ type: 'removeFromQueue', entryId: 'm-host' })).toBeNull()
+    expect(client.dispatch({ type: 'removeFromQueue', entryId: 'm-guest' })).not.toBeNull()
+  })
+
+  it('holds local audio stopped without queuing synthetic pause/seek when restoring a saved member jam session', async () => {
+    const server = new FakeServer()
+    server.apply({ type: 'playTracks', tracks: seeds(1, 2), seed: 1 }, PHONE)
+    server.session = { ...server.session, jam: memberJam('everyone') }
+    const { state, queue } = splitSession(server.session)
+    const saved: SavedSession = { version: server.version, state, queue, pending: [], savedAt: Date.now() }
+
+    const { client, engine, calls, settle } = setup({ server, restore: saved, userId: GUEST })
+    // Must not queue synthetic pause/seek commands that the server would reject with jam_host_only.
+    expect(client.save().pending).toEqual([])
+    await settle()
+    // Even after hello reconnects into the playing jam, audio stays stopped/unloaded.
+    expect(client.getSnapshot().session.playing).toBe(true)
+    expect(engine.getStatus().state).toBe('idle')
+    expect(calls('load')).toEqual([])
+
+    // Explicit user interaction releases the hold and loads local audio synced to the jam.
+    client.dispatch({ type: 'play' })
+    await settle()
+    expect(calls('load')).toHaveLength(1)
+    expect(engine.getStatus().state).toBe('playing')
   })
 })

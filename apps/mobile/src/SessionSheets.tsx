@@ -1,4 +1,4 @@
-import { plural, type SessionMoveResult } from '@squirmy/client-core';
+import { fileSection, plural, type SessionMoveResult } from '@squirmy/client-core';
 import { type DeviceInfo, type PlaylistSummary, type TrackSummary as Track } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
@@ -11,7 +11,7 @@ import { useRealtime } from './data/realtime';
 import { useCanPlay, useViewer } from './downloads/DownloadsProvider';
 import { unavailableReason } from './downloads/model';
 import { awaitsTrackList } from './data/albums';
-import { useAlbum, useAllPlaylists, useTrackSonic, useTrackVersions } from './data/queries';
+import { useAlbum, useAllPlaylists, useTrackFile, useTrackSonic, useTrackVersions } from './data/queries';
 import { CollectionCover, matches } from './library/shared';
 import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
@@ -96,7 +96,9 @@ export function DeviceSheet() {
             onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
         </SheetRows>
         {failure && <SheetNote error>{failure}</SheetNote>}
-        {output.isThisDevice && SystemVolumeSlider && <SheetSystemVolume label={`Volume on this ${deviceNoun()}`} />}
+        {output.isThisDevice && (SystemVolumeSlider
+          ? <SheetSystemVolume label={`Volume on this ${deviceNoun()}`} />
+          : <SheetSlider label={`Volume on this ${deviceNoun()}`} value={shownVolume} onChange={setVolume} />)}
         {output.isThisDevice && <RouteRow />}
         <SeparateDevices devices={separate} />
       </Sheet>
@@ -244,13 +246,17 @@ export function TrackCreditsSheet({ id, albumId }: { id: string; albumId?: strin
  */
 export function TrackInfoSheet() {
   const { track, signal, output, session, current } = usePlaybackState();
-  const where = { signal, output: session.activeDeviceId ? output : null };
+  const { offline } = useRealtime();
+  const where = { signal, output: session.activeDeviceId ? output : null, playing: session.playing, entryState: current?.state ?? null };
+  const reported = trackInfoSections(where);
+  const file = useTrackFile(track?.id, current?.albumId, { enabled: !signal && !offline }).data;
+  const sections = signal || !file ? reported : [...reported, fileSection(file)];
   const note = trackInfoNote(where);
   const analysis = analysisRows(useTrackSonic(track?.id).data);
   return (
     <Sheet title="Track info">
       <TrackSummary track={track} subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
-      {trackInfoSections(where).map(section => <SheetFacts key={section.title} title={section.title} rows={section.rows} />)}
+      {sections.map(section => <SheetFacts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <SheetNote>{note}</SheetNote>}
       {/* The song's tempo and key, as the TV shows them, once the server has analysed it. */}
       {analysis.length > 0 && <SheetFacts title="Analysis" rows={analysis} />}
@@ -410,12 +416,13 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       ]);
     });
   // One playlist after another; each one done leaves the selection, so trying again after a
-  // refusal adds only to the rest. The sheet closes once all have the songs.
+  // refusal adds only to the rest. The sheet closes once at least one playlist actually had songs added.
   const addChosen = async () => {
     if (!songs?.length || sending.current || !chosen.length) return;
     void Haptics.selectionAsync();
     sending.current = true;
     setFailed(null);
+    let addedAny = false;
     for (const id of chosen) {
       const playlist = owned.find(item => item.id === id);
       if (!playlist) continue;
@@ -427,7 +434,20 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
       if (!open.current) return;
       if (choice?.tracks.length) {
         try {
-          await playlists.add(playlist, choice.tracks, { anyway: choice.anyway });
+          const { skipped } = await playlists.add(playlist, choice.tracks, { anyway: choice.anyway });
+          if (!open.current) return;
+          if (skipped && choice.tracks.length === 1 && !choice.anyway) {
+            // The server left out a duplicate the phone didn't know of (its copy of the playlist was old).
+            const retry = await answer(playlist, choice.tracks, choice.tracks);
+            if (!open.current) return;
+            if (retry?.tracks.length) {
+              await playlists.add(playlist, retry.tracks, { anyway: retry.anyway });
+              if (!open.current) return;
+              addedAny = true;
+            }
+          } else {
+            addedAny = true;
+          }
         } catch {
           sending.current = false;
           if (!open.current) return;
@@ -437,13 +457,12 @@ export function AddToPlaylistSheet({ trackId, albumId }: { trackId?: string; alb
           announce(message);
           return;
         }
-        if (!open.current) return;
       }
       setChosen(current => current.filter(item => item !== playlist.id));
     }
     sending.current = false;
     setAdding(null);
-    if (open.current) closeSheet(router);
+    if (open.current && addedAny) closeSheet(router);
   };
   const playlistCover = 40;
   const rows = (items: readonly PlaylistSummary[]) => items.map(playlist => (

@@ -389,10 +389,18 @@ describe('queue row swipes', () => {
 
   it('offers a member of someone else\'s jam only what the host lets them change', () => {
     const member = (queuePolicy: 'everyone' | 'host') => queueEdits({ role: 'member', queuePolicy }, 'me');
-    const { items } = queueListSnapshot(input({
+    const { snapshot, items } = queueListSnapshot(input({
       edits: member('everyone'),
       queue: { history: [entry('h1')], manual: [entry('m1', { addedBy: 'me' }), entry('m2', { addedBy: 'host' })], queue: [entry('q1')], autoplayQueue: [entry('a1')] },
     }));
+    // Host-only toggles and Clear actions are omitted for members.
+    expect(snapshot.sections.map(section => section.id)).not.toContain('controls');
+    expect(items.toggles).toBeUndefined();
+    expect(items['heading:history']).not.toHaveProperty('action');
+    expect(items['heading:manual']).not.toHaveProperty('action');
+    expect(snapshot.sections.find(section => section.id === 'manual')?.pin).toEqual({ limit: 'section', fades: true });
+    // Without Now Playing (iPad pane), home rests on the first up-next heading instead of missing toggles.
+    expect(queueListSnapshot(input({ nowPlaying: null, edits: member('everyone') })).snapshot.home).toBe('heading:manual');
     // Songs can be added; only what they added can be taken out; nothing moves.
     expect(items['q:q1']).toMatchObject({ leading: ['last'] });
     expect(items['q:q1']).not.toHaveProperty('trailing');

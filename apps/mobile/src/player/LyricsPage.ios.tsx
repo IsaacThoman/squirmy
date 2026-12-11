@@ -10,7 +10,9 @@ import Animated, {
 } from 'react-native-reanimated';
 import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
 import { useTrackLyrics } from './useTrackLyrics';
-import { useActiveLyricLine, useIsPlaying, usePlaybackActions } from '../playback';
+import { useActiveLyricLine, useHostControls, useIsPlaying, usePlaybackActions } from '../playback';
+import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
+import { playbackStatus } from './usePlaybackStatus';
 import { LyricButton, LyricCredits } from './Controls';
 import { SungLyricButton } from './SungLyric';
 import { AlbumNavButton } from '../library/AlbumButtons';
@@ -80,6 +82,9 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const visible = selected && shown;
   const { height: screenHeight, fontScale } = useWindowDimensions();
   const playing = useIsPlaying();
+  const hostControls = useHostControls();
+  const hostControlsRef = useRef(hostControls);
+  hostControlsRef.current = hostControls;
   const actions = usePlaybackActions();
   const lyrics = useTrackLyrics(track);
   const { lines: given, synced } = useMemo(() => lyricLines(lyrics.data), [lyrics.data]);
@@ -266,6 +271,11 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   // line again. The line is a SwiftUI button, whose taps the page's touch handlers never see.
   const seek = useCallback((startMs: number) => {
     selectionFeedback();
+    if (hostControlsRef.current) {
+      playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+      dispatch({ type: 'tap' });
+      return;
+    }
     actionsRef.current.seek(startMs);
     dispatch({ type: 'tap' });
   }, [dispatch]);

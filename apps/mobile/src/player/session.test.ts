@@ -1,7 +1,7 @@
 import type { DeviceInfo, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  codecsFor, currentRowRestart, deviceRows, playbackRequestFor, isPlayable, matchesCurrentEntry, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, runQueuedEntry, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
+  codecsFor, currentRowRestart, deviceRows, hasNextPlayable, playbackRequestFor, isPlayable, matchesCurrentEntry, pendingQueueRow, queuedEntryActions, queuedEntryCommand, queuePlacement, runQueuedEntry, queuePlacementEntries, queueRow, isRemote, nextDownloaded, nextRepeat, outputDevice, playableSeeds, qualityFor,
   seedOf, whereItPlays,
 } from './session';
 
@@ -123,6 +123,19 @@ describe('deviceRows', () => {
     expect(deviceRows([web, phone], phone, { ...playingOn('web'), route })[0]!.subtitle).toBe('This device · Isa’s AirPods Pro');
     // The output button names the browser while it plays, whatever the phone's route.
     expect(outputDevice(deviceRows([web, phone], phone, { ...playingOn('web'), route })).icon).toBe('laptopcomputer');
+  });
+
+  it('excludes detached devices from transfer targets and duplicate-name disambiguation', () => {
+    const now = Date.UTC(2026, 10, 22, 12);
+    const attachedSpeaker: DeviceInfo = { id: 'spk-1', name: 'Kitchen', kind: 'speaker', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: now };
+    const detachedSpeaker: DeviceInfo = {
+      id: 'spk-2', name: 'Kitchen', kind: 'speaker', canPlay: true, isActive: false, isCurrent: false, lastSeenAt: now,
+      detached: { playing: true, trackId: 't1', albumId: null },
+    };
+    const rows = deviceRows([phone, attachedSpeaker, detachedSpeaker], phone, idle, now);
+    expect(rows.map(row => row.id)).toEqual(['phone', 'spk-1']);
+    // Attached speaker does not get an "ID ..." hint from colliding with the detached speaker.
+    expect(rows[1]!.subtitle).toBe('Squirmy speaker');
   });
 });
 
@@ -306,6 +319,36 @@ describe('queued rows', () => {
   it('keeps the usual menu for a song of the context or an autoplay suggestion, which joins Next in queue', () => {
     expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'context' })).toEqual(menu);
     expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'autoplay' })).toEqual(menu);
+  });
+
+  it('gates host-only menu actions for Listen Together members according to queue policy', () => {
+    const everyone = { control: false, enqueue: true, move: false };
+    const hostOnly = { control: false, enqueue: false, move: false };
+    // In Next in queue, members cannot play, move to front, or move to end.
+    expect(queuedEntryActions(menu, { index: 1, total: 3, list: 'manual' }, everyone).map(a => a.id)).toEqual(['like']);
+    // In context/autoplay, members with everyone policy can still Add to queue (`last`), not Play now or Play next (promote).
+    expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'context' }, everyone).map(a => a.id)).toEqual(['last', 'like']);
+    expect(queuedEntryActions(menu, { index: 0, total: 3, list: 'context' }, hostOnly).map(a => a.id)).toEqual(['like']);
+  });
+});
+
+describe('hasNextPlayable', () => {
+  const base = { repeat: 'off' as const, autoplay: false, manual: [] as QueueEntry[], queue: [] as QueueEntry[], autoplayQueue: [] as QueueEntry[], playedInCycle: [] as QueueEntry[] };
+
+  it('returns false when no playable next entry exists', () => {
+    expect(hasNextPlayable(base)).toBe(false);
+    expect(hasNextPlayable({ ...base, queue: [entry('a', 'failed'), { ...entry('b', 'ready'), blocked: true }] })).toBe(false);
+    // Repeat all with empty playedInCycle would only replay the current failing entry.
+    expect(hasNextPlayable({ ...base, repeat: 'all' })).toBe(false);
+    // Autoplay off ignores autoplayQueue.
+    expect(hasNextPlayable({ ...base, autoplayQueue: [entry('a', 'ready')] })).toBe(false);
+  });
+
+  it('returns true when a playable manual, queue, repeat-all cycle, or autoplay entry exists', () => {
+    expect(hasNextPlayable({ ...base, manual: [entry('m1', 'ready')] })).toBe(true);
+    expect(hasNextPlayable({ ...base, queue: [entry('q1', 'preparing')] })).toBe(true);
+    expect(hasNextPlayable({ ...base, repeat: 'all', playedInCycle: [entry('p1', 'ready')] })).toBe(true);
+    expect(hasNextPlayable({ ...base, autoplay: true, autoplayQueue: [entry('a1', 'ready')] })).toBe(true);
   });
 });
 

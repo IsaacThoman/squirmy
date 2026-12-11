@@ -2,7 +2,7 @@ import type { ComponentRef, Ref } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { WavyBar } from '../../modules/now-playing';
-import { useCurrentDurationMs, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionClock } from '../playback';
+import { useCurrentDurationMs, useHostControls, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionClock } from '../playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover, coverTransitionMs } from '../ui';
@@ -15,7 +15,8 @@ import { useM3Colors } from '../material/MaterialTheme';
 import { useHalfwayColor } from '../material/easedColor';
 import { withAlpha } from '../material/scheme';
 import { floatingMiniPlayer, state } from '../material/tokens';
-import { usePlaybackStatus } from './usePlaybackStatus';
+import { HOST_CONTROLS_MESSAGE } from './playbackStatus';
+import { playbackStatus, usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
 import { libraryToggle } from '../material/playbackAccessibility';
@@ -55,7 +56,15 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
   const current = useCurrentEntryId();
   const track = useCurrentTrack();
   const playing = useIsPlaying();
+  const hostControls = useHostControls();
   const actions = usePlaybackActions();
+  const togglePlay = () => {
+    if (hostControls) {
+      haptics.reject();
+      return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
+    }
+    actions.playPause();
+  };
   const { output, remote, detached } = usePlaybackOutput();
   const { previous, next } = useSkipNeighbours();
   const loading = useLoading();
@@ -108,8 +117,8 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
             toggleLiked();
           }} color={heartColor(heart, palette, colors.onSurfaceVariant)} />}
         <View style={styles.play}>
-          <PlayPauseButton size="small" easeColor playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
-            onPress={preview ? undefined : actions.playPause} />
+          <PlayPauseButton size="small" easeColor playing={playing} busy={loading !== 'none'} dimmed={hostControls} label={playPauseLabel(playing, loading)}
+            onPress={preview ? undefined : togglePlay} />
         </View>
         <Progress preview={preview} />
       </Animated.View>
