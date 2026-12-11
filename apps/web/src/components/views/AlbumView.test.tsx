@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
 import { album, artistDetail, similarMixDetail, summary } from '@/fixtures/catalog'
 import { users } from '@/fixtures/server'
+import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { TRACK_LIST_WAIT_MS } from './AlbumView'
@@ -234,15 +235,22 @@ describe('album page', () => {
       expect(await albumMenuItem('Play')).not.toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('plays a song that is not on the server yet after the spinner any song shows while it loads', async () => {
-      const { services, socket } = fakeServices()
-      renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
-      const edit = lowTide.discs[0].tracks[1]
-      await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
-      await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
-      const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
-      expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
-      expect(document.body.textContent).not.toMatch(/preparing/i)
+    it('plays a song that is not on the server yet and waits three seconds before showing the loading spinner', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        const { services, socket } = fakeServices()
+        renderWithApp(<AppRoutes />, `/album/${lowTide.id}`, services)
+        const edit = lowTide.discs[0].tracks[1]
+        await userEvent.click(await screen.findByRole('button', { name: `Play ${edit.title}` }))
+        await waitFor(() => expect(socket.session.current?.trackId).toBe(edit.id))
+        const row = within(screen.getByRole('list', { name: 'Low Tide tracks' })).getAllByRole('listitem')[1]!
+        expect(within(row).queryByRole('status', { name: 'Loading' })).toBeNull()
+        act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS) })
+        expect(within(row).getByRole('status', { name: 'Loading' })).toBeInTheDocument()
+        expect(document.body.textContent).not.toMatch(/preparing/i)
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('saves the album with the heart at once, and takes it out again', async () => {

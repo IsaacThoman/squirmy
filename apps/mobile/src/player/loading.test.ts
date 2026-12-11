@@ -105,13 +105,17 @@ describe('waitsForAudio', () => {
 });
 
 describe('watchLoading', () => {
-  it('shows nothing for a short wait, then the spinner, then "Still loading" after 8 seconds', () => {
+  it('shows nothing for a wait under 3 seconds, then the spinner, then "Still loading" after 8 seconds', () => {
+    expect(loadingDelayMs).toBe(3000);
+    expect(slowLoadingMs).toBe(8000);
     const session = fakeSession();
     const timers = fakeTimers();
     const watch = watchLoading(session, undefined, timers);
     session.set({ playing: true, current: entry('a', 'preparing'), stalled: true });
     expect(watch.getSnapshot().phase).toBe('none');
-    timers.advance(loadingDelayMs);
+    timers.advance(loadingDelayMs - 1);
+    expect(watch.getSnapshot().phase).toBe('none');
+    timers.advance(1);
     expect(watch.getSnapshot()).toEqual({ trackId: 'track-a', phase: 'loading' });
     timers.advance(slowLoadingMs - loadingDelayMs - 1);
     expect(watch.getSnapshot().phase).toBe('loading');

@@ -8,6 +8,7 @@ import { formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
 import { hostControls, usePlayer, usePosition } from '@/player/player-context'
+import { useLoadingSpinner } from '@/player/use-still-loading'
 import { PlayerStatusLine } from './PlayerStatus'
 import { progressPosition } from './progress'
 import { setWindowTitle } from './pop-out'
@@ -30,6 +31,7 @@ function PopOutContent({ target }: { target: Window }) {
   const library = useLibrary()
   const item = state.current
   const track = item?.track
+  const loading = useLoadingSpinner(item?.entry, state.waiting)
   // The host plays, pauses and skips in a jam this user follows, as in the main window.
   const transport = Boolean(item) && !hostControls(state)
 
@@ -74,7 +76,7 @@ function PopOutContent({ target }: { target: Window }) {
       <Progress durationMs={item?.entry.durationMs ?? 0} />
       <div className="flex items-center justify-center gap-2">
         <IconButton label="Previous" tooltip={false} shape="round" disabled={!transport} onClick={controls.previous} className="text-foreground"><SkipBack fill="currentColor" /></IconButton>
-        <PlayPauseButton playing={state.playing} loading={state.waiting} disabled={!transport} onClick={controls.togglePlay} />
+        <PlayPauseButton playing={state.playing} loading={loading} disabled={!transport} onClick={controls.togglePlay} />
         <IconButton label="Next" tooltip={false} shape="round" disabled={!transport} onClick={controls.next} className="text-foreground"><SkipForward fill="currentColor" /></IconButton>
       </div>
     </div>

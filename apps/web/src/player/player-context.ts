@@ -3,6 +3,7 @@ import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEnt
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
 import type { PlayerStatus } from './status'
+import { useLoadingSpinner } from './use-still-loading'
 
 /** A queue entry with the track it points at, hydrated for display. */
 export type QueueItem = { entry: QueueEntry; track: TrackSummary }
@@ -14,7 +15,8 @@ export type PlayerState = {
   playing: boolean
   /**
    * Playing, and nothing can be heard yet: the song is being fetched, its stream is loading or
-   * buffering, or the device that plays has stalled. It looks like buffering, a spinner.
+   * buffering, or the device that plays has stalled. Immediate for playback timing; UI spinners
+   * wait `LOADING_SPINNER_DELAY_MS` (`useLoadingSpinner`) before showing.
    */
   waiting: boolean
   /** This tab should play and the browser held its audio back; play (a click) starts it. */
@@ -337,11 +339,11 @@ export class NowPlayingStore {
 }
 
 /** What the rows show of `state`. */
-export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>): NowPlaying | null {
+export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>, loading = state.waiting): NowPlaying | null {
   return state.current && {
     trackId: state.current.track.id,
     playing: state.playing,
-    loading: state.waiting,
+    loading,
     failed: readsUnavailable(state.current.entry, state.outage),
     context: state.context && { type: state.context.type, id: state.context.id },
   }
@@ -352,8 +354,9 @@ export function nowPlayingOf(state: Pick<PlayerState, 'current' | 'playing' | 'w
  * the rows that change render in the same frame, after it.
  */
 export function useNowPlayingStore(state: Pick<PlayerState, 'current' | 'playing' | 'waiting' | 'outage' | 'context'>): NowPlayingStore {
-  const [store] = useState(() => new NowPlayingStore(nowPlayingOf(state)))
-  const value = nowPlayingOf(state)
+  const loading = useLoadingSpinner(state.current?.entry, state.waiting)
+  const [store] = useState(() => new NowPlayingStore(nowPlayingOf(state, loading)))
+  const value = nowPlayingOf(state, loading)
   useLayoutEffect(() => store.set(value))
   return store
 }
