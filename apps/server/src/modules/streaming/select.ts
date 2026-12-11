@@ -1,4 +1,4 @@
-import type { PlaybackQuery, StreamProfile, StreamQuality } from '@squirmy/contracts'
+import { DEFAULT_AUDIO_FORMATS, type AudioTier, type PlaybackQuery, type StreamProfile, type StreamQuality } from '@squirmy/contracts'
 import { and, desc, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
@@ -84,13 +84,23 @@ function delivered(file: MediaFile, profile: StreamProfile) {
   return { lossless, fineness: 'bitrate' in spec && spec.bitrate ? spec.bitrate : file.bitrate ?? 0 }
 }
 
+/** Matches `tierOf` in `catalog/versions.ts`. */
+function fileTier(file: MediaFile): AudioTier {
+  if (file.lossless) {
+    return (file.sampleRate ?? 0) > 48_000 || (file.bitDepth ?? 0) > 16 ? 'hi_res_lossless' : 'lossless'
+  }
+  if (codecFamily(file) === 'eac3' && (file.channels ?? 0) > 2) return 'dolby_atmos'
+  return 'lossy'
+}
+
 /**
  * Picks the file to play for a recording and the profile to serve it with. Among present
  * files, in order: the one in the user's pick for the song; those on `albumId`; those in
- * the user's pick for their own album; stereo over multichannel by default (or Dolby Atmos
- * when the user explicitly enabled automatic Atmos and the client decodes E-AC-3 at original
- * quality); the best the client receives (lossless first, then finer, then the file as it is
- * over a transcode); then lossless, higher bitrate, newest.
+ * the user's pick for their own album; eligible stereo/Atmos copies ahead of non-Atmos
+ * multichannel and ineligible Atmos; the user's ordered `audioFormats` priority (with
+ * `dolby_atmos` eligible only when the client decodes E-AC-3 at original quality); the best
+ * the client receives (lossless first, then finer, then the file as it is over a transcode);
+ * then lossless, higher bitrate, newest.
  * The album comes before quality so a hi-res single never takes over a song mid-album.
  * See docs/architecture.md, "Editions and versions". Null when the recording has no
  * present file.
@@ -106,25 +116,30 @@ export async function selectFile(
   const codecs = parseCodecs(options.codecs)
   const [preferences, settings] = await Promise.all([
     filePreferences(options.versionUserId ?? options.userId, recordingId, files.map((file) => file.id)),
-    options.userId && codecs.has('eac3') ? getUserSettings(options.userId) : undefined,
+    options.userId ? getUserSettings(options.userId).catch(() => undefined) : undefined,
   ])
-  const preferAtmos = codecs.has('eac3') && settings?.dolbyAtmos === 'auto'
+  const formats = settings?.audioFormats ?? DEFAULT_AUDIO_FORMATS
+  const tierOrder = new Map(formats.map((rule, index) => [rule.tier, index]))
+  const ineligibleRank = formats.length
   const ranked = files.map((file, order) => {
     const profile = options.originalOnly ? 'original' : chooseProfile(file, options.quality, codecs, options)
     const preference = preferences.get(file.id)
     const reaches = delivered(file, profile)
+    const tier = fileTier(file)
     const multichannel = (file.channels ?? 0) > 2
-    const atmos = codecFamily(file) === 'eac3' && multichannel
-    // Stereo (<= 2 channels) is preferred over multichannel by default; only an explicit pick
-    // (above) or the user opting into automatic Dolby Atmos on an E-AC-3 client overrides it.
-    const channelRank = preferAtmos && atmos && options.quality === 'original' && profile === 'original'
-      ? -1
-      : multichannel ? 1 : 0
+    const atmos = tier === 'dolby_atmos'
+    const atmosEligible = atmos && codecs.has('eac3') && options.quality === 'original' && profile === 'original'
+    // Stereo (<= 2 channels) and eligible Dolby Atmos rank by the user's `audioFormats` order.
+    // Non-Atmos multichannel (e.g. 5.1 FLAC) and ineligible Atmos (non-E-AC-3 device or
+    // transcoded quality) rank behind them so they never override an eligible copy.
+    const channelGroup = (!multichannel || atmosEligible) ? 0 : 1
+    const formatRank = atmos && !atmosEligible ? ineligibleRank : (tierOrder.get(tier) ?? ineligibleRank)
     const key = [
       preference?.songPick ? 0 : 1,
       options.albumId && file.albumId !== options.albumId ? 1 : 0,
       preference?.albumPick ? 0 : preference?.albumTierPick ? 1 : 2,
-      channelRank,
+      channelGroup,
+      formatRank,
       reaches.lossless ? 0 : 1,
       -reaches.fineness,
       profile === 'original' ? 0 : 1,

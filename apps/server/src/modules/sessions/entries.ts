@@ -1,5 +1,5 @@
 import { canFetch } from '@squirmy/client-core'
-import type { AudioTier, QueueSeed } from '@squirmy/contracts'
+import { defaultAudioFormats, dolbyAtmosFromFormats, isDefaultStereoFormats, type AudioTier, type QueueSeed } from '@squirmy/contracts'
 import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { albums, mediaFiles, recordings, users } from '../../database/schema.js'
@@ -108,18 +108,28 @@ export async function isRequester(userId: string): Promise<boolean> {
   return Boolean(user && !user.disabledAt && canFetch(user))
 }
 
+export type FormatPlanOptions = {
+  /** Whether the active playback device supports native Dolby Atmos (E-AC-3). Defaults to true. */
+  atmosCapable?: boolean
+  /** Tiers already attempted and failed in this session, keyed by recording id. */
+  attemptedTiers?: ReadonlyMap<string, ReadonlySet<AudioTier>>
+}
+
 /**
- * Checks every entry's format requirement against the user's picks and stereo default.
+ * Checks every entry's format requirement against the user's explicit picks and prioritized
+ * `audioFormats` setting (skipping `dolby_atmos` when the active device explicitly reported
+ * `atmosCapable: false`).
  * - `needing`: `${trackId}:${albumId ?? ''}` keys for already-owned (`availability === 'server'`)
- *   entries that still need to enter `preparing` to fetch the selected tier or a stereo copy.
- * - `hints`: per-entry target format (`tier` or `requireStereo`) for `requestRecording`,
- *   covering both `on_demand` entries with an explicit pick and `needing` entries.
+ *   entries that still need to enter `preparing` to fetch a higher-priority or picked format.
+ * - `hints`: per-entry target format (`tier`, `requireStereo`, or `unacquirable`) for
+ *   `requestRecording`, covering both `on_demand` entries and `needing` entries.
  */
 export async function entriesNeedingFormat(
   userId: string,
   entries: readonly { trackId: string; albumId: string | null }[],
   tracks: ReadonlyMap<string, TrackInfo>,
   fetchable: boolean,
+  options: FormatPlanOptions = {},
 ): Promise<{ needing: Set<string>; hints: Map<string, FormatHint> }> {
   const needing = new Set<string>()
   const hints = new Map<string, FormatHint>()
@@ -129,47 +139,102 @@ export async function entriesNeedingFormat(
     return availability === 'server' || availability === 'on_demand'
   })
   if (relevant.length === 0) return { needing, hints }
-  const picks = await pickedTierDetailsFor(userId, relevant.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId })))
+  const [picks, settings] = await Promise.all([
+    pickedTierDetailsFor(userId, relevant.map(({ trackId, albumId }) => ({ recordingId: trackId, albumId }))),
+    getUserSettings(userId).catch(() => null),
+  ])
 
-  const missingTier: { key: string; recordingId: string; tier: AudioTier; pickedAt: Date }[] = []
+  const formats = settings?.audioFormats ?? defaultAudioFormats()
+  const atmosCapable = options.atmosCapable !== false
+  const defaultStereo = isDefaultStereoFormats(formats)
+  const atmosPreferred = atmosCapable && dolbyAtmosFromFormats(formats) === 'auto'
+  const effectiveFormats = atmosCapable ? formats : formats.filter((rule) => rule.tier !== 'dolby_atmos')
+
+  const tierPairs: { recordingId: string; tier: AudioTier; pickedAt?: Date }[] = []
   const atmosOnly: { key: string; recordingId: string }[] = []
+
+  const collectFormatPairs = (track: TrackInfo, attempted: ReadonlySet<AudioTier> | undefined, key: string) => {
+    if (defaultStereo) {
+      if (track.availability === 'server' && !track.hasStereo && track.tiers.has('dolby_atmos') && !atmosPreferred) {
+        atmosOnly.push({ key, recordingId: track.id })
+      }
+      return
+    }
+    for (const rule of effectiveFormats) {
+      if (track.tiers.has(rule.tier)) break
+      if (rule.acquireOnDemand && !attempted?.has(rule.tier)) {
+        tierPairs.push({ recordingId: track.id, tier: rule.tier })
+      }
+    }
+  }
+
   for (const { trackId, albumId } of relevant) {
     const track = tracks.get(trackId)
     if (!track) continue
     const key = `${trackId}:${albumId ?? ''}`
+    const attempted = options.attemptedTiers?.get(trackId)
     const picked = picks.get(key)
-    if (track.availability === 'on_demand') {
-      if (picked) hints.set(key, { tier: picked.tier })
-      continue
-    }
     if (picked) {
-      if (!track.tiers.has(picked.tier)) missingTier.push({ key, recordingId: trackId, tier: picked.tier, pickedAt: picked.pickedAt })
-    } else if (!track.hasStereo && track.tiers.has('dolby_atmos')) {
-      atmosOnly.push({ key, recordingId: trackId })
+      if (track.tiers.has(picked.tier)) continue
+      if (!attempted?.has(picked.tier)) {
+        tierPairs.push({ recordingId: trackId, tier: picked.tier, pickedAt: picked.pickedAt })
+        if (track.availability === 'on_demand') collectFormatPairs(track, attempted, key)
+      } else if (track.availability === 'on_demand') {
+        collectFormatPairs(track, attempted, key)
+      }
+    } else {
+      collectFormatPairs(track, attempted, key)
     }
   }
 
-  if (missingTier.length > 0) {
-    const acquirable = await acquirableRecordingTiers(missingTier)
-    for (const item of missingTier) {
-      if (acquirable.has(`${item.recordingId}:${item.tier}`)) {
-        needing.add(item.key)
-        hints.set(item.key, { tier: item.tier })
+  const [acquirable, coveredStereo] = await Promise.all([
+    tierPairs.length > 0 ? acquirableRecordingTiers(tierPairs) : Promise.resolve(new Set<string>()),
+    atmosOnly.length > 0 ? onDemandRecordings(atmosOnly.map((item) => item.recordingId)) : Promise.resolve(new Set<string>()),
+  ])
+
+  const planFromFormats = (key: string, track: TrackInfo, attempted: ReadonlySet<AudioTier> | undefined) => {
+    if (defaultStereo) {
+      if (track.availability === 'on_demand') return
+      if (!track.hasStereo && track.tiers.has('dolby_atmos') && !atmosPreferred && coveredStereo.has(track.id)) {
+        needing.add(key)
+        hints.set(key, { requireStereo: true })
+      }
+      return
+    }
+    for (const rule of effectiveFormats) {
+      if (track.tiers.has(rule.tier)) return
+      if (rule.acquireOnDemand && !attempted?.has(rule.tier) && acquirable.has(`${track.id}:${rule.tier}`)) {
+        if (track.availability === 'server') needing.add(key)
+        hints.set(key, { tier: rule.tier })
+        return
       }
     }
-  }
-  if (atmosOnly.length > 0) {
-    const settings = await getUserSettings(userId).catch(() => null)
-    if (settings?.dolbyAtmos !== 'auto') {
-      const covered = await onDemandRecordings(atmosOnly.map(item => item.recordingId))
-      for (const item of atmosOnly) {
-        if (covered.has(item.recordingId)) {
-          needing.add(item.key)
-          hints.set(item.key, { requireStereo: true })
-        }
-      }
+    if (track.availability === 'on_demand') {
+      hints.set(key, { unacquirable: true })
     }
   }
+
+  for (const { trackId, albumId } of relevant) {
+    const track = tracks.get(trackId)
+    if (!track) continue
+    const key = `${trackId}:${albumId ?? ''}`
+    const attempted = options.attemptedTiers?.get(trackId)
+    const picked = picks.get(key)
+    if (picked) {
+      if (track.tiers.has(picked.tier)) continue
+      if (!attempted?.has(picked.tier) && acquirable.has(`${trackId}:${picked.tier}`)) {
+        if (track.availability === 'server') needing.add(key)
+        hints.set(key, { tier: picked.tier })
+        continue
+      }
+      if (track.availability === 'on_demand') {
+        planFromFormats(key, track, attempted)
+      }
+      continue
+    }
+    planFromFormats(key, track, attempted)
+  }
+
   return { needing, hints }
 }
 
@@ -187,7 +252,7 @@ export async function entriesNeedingFormat(
 export async function trustSeeds(
   userId: string,
   seeds: readonly QueueSeed[],
-  options: { keepBlocked?: boolean } = {},
+  options: { keepBlocked?: boolean; atmosCapable?: boolean } = {},
 ): Promise<{ seeds: QueueSeed[]; indexes: number[]; formatHints: Map<string, FormatHint> }> {
   const albumIds = seeds.flatMap(seed => (seed.albumId ? [seed.albumId] : []))
   const [tracks, albumMap, allowsExplicit] = await Promise.all([
@@ -227,6 +292,7 @@ export async function trustSeeds(
     kept.map(({ track, albumId }) => ({ trackId: track.id, albumId })),
     allTracks,
     fetchable,
+    { atmosCapable: options.atmosCapable },
   )
   const trusted: QueueSeed[] = []
   const indexes: number[] = []

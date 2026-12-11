@@ -13,7 +13,7 @@ import type { ClientDevice, DeviceInfo } from '@squirmy/contracts'
  * `listedSeenAt`: the value the user's devices were last sent, so a device that keeps
  * reporting is sent again only every `SEEN_STEP_MS`.
  */
-type PresentDevice = ClientDevice & { canPlay: boolean; sockets: Set<string>; handoffSockets: Set<string>; lastSeenAt: number; listedSeenAt: number }
+type PresentDevice = ClientDevice & { canPlay: boolean; atmosCapable?: boolean; sockets: Set<string>; handoffSockets: Set<string>; lastSeenAt: number; listedSeenAt: number }
 
 /** How far `lastSeenAt` may run ahead of what the other devices were sent. Clients show it to the minute. */
 export const SEEN_STEP_MS = 60_000
@@ -21,7 +21,7 @@ export const SEEN_STEP_MS = 60_000
 const presence = new Map<string, Map<string, PresentDevice>>()
 
 /** Adds a socket to a device, creating or renaming the device, and marks it seen at `now`. */
-export function joinDevice(userId: string, socketId: string, device: ClientDevice, canPlay: boolean, now: number, prepareHandoff = false): void {
+export function joinDevice(userId: string, socketId: string, device: ClientDevice, canPlay: boolean, now: number, prepareHandoff = false, atmosCapable?: boolean): void {
   const devices = presence.get(userId) ?? new Map<string, PresentDevice>()
   presence.set(userId, devices)
   const present = devices.get(device.id)
@@ -30,7 +30,16 @@ export function joinDevice(userId: string, socketId: string, device: ClientDevic
   sockets.add(socketId)
   if (canPlay && prepareHandoff) handoffSockets.add(socketId)
   else handoffSockets.delete(socketId)
-  devices.set(device.id, { ...device, canPlay, sockets, handoffSockets, lastSeenAt: now, listedSeenAt: now })
+  const resolvedAtmos = atmosCapable !== undefined ? atmosCapable : present?.atmosCapable
+  devices.set(device.id, {
+    ...device,
+    canPlay,
+    ...(resolvedAtmos !== undefined ? { atmosCapable: resolvedAtmos } : {}),
+    sockets,
+    handoffSockets,
+    lastSeenAt: now,
+    listedSeenAt: now,
+  })
 }
 
 /**

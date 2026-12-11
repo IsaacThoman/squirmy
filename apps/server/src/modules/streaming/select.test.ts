@@ -202,4 +202,67 @@ describe('file selection', () => {
     const selected = await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'eac3,flac,aac', userId: user!.id })
     expect(selected).toMatchObject({ file: { id: atmosId, codec: 'ec-3' }, profile: 'original' })
   })
+
+  it('ranks owned files by the user’s prioritized audioFormats and guards Atmos by device and quality', async () => {
+    const root = await createLibraryRoot()
+    const album = await createAlbum({ owned: true, rootId: root.id, tracks: [{ title: 'Multi Tier' }] })
+    const { recordingId, fileId: flacId } = album.tracks[0]!
+    const aacId = newId()
+    const atmosId = newId()
+    const hiResId = newId()
+    await db.insert(mediaFiles).values([
+      {
+        id: aacId, rootId: root.id, relPath: 'm/01.m4a', size: 1, mtime: new Date(),
+        container: 'mp4', codec: 'aac', lossless: false, bitrate: 320_000, channels: 2, recordingId, albumId: album.albumId,
+      },
+      {
+        ...atmos, id: atmosId, rootId: root.id, relPath: 'm/01-atmos.m4a', size: 1, mtime: new Date(),
+        channels: 6, recordingId, albumId: album.albumId,
+      },
+      {
+        id: hiResId, rootId: root.id, relPath: 'm/01-hires.flac', size: 1, mtime: new Date(),
+        container: 'flac', codec: 'FLAC', lossless: true, sampleRate: 96_000, bitDepth: 24, bitrate: 4_000_000, channels: 2, recordingId, albumId: album.albumId,
+      },
+    ])
+
+    // Priority: Dolby Atmos > Lossy > Lossless > Hi-Res Lossless
+    const [user] = await db.insert(users).values({
+      id: newId(),
+      username: 'priority-user',
+      usernameKey: 'priority-user',
+      passwordHash: 'x',
+      settings: {
+        audioFormats: [
+          { tier: 'dolby_atmos', acquireOnDemand: true },
+          { tier: 'lossy', acquireOnDemand: true },
+          { tier: 'lossless', acquireOnDemand: true },
+          { tier: 'hi_res_lossless', acquireOnDemand: false },
+        ],
+      },
+    }).returning()
+
+    // On an E-AC-3 device at original quality, Dolby Atmos wins.
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user!.id }))
+      .toMatchObject({ file: { id: atmosId }, profile: 'original' })
+
+    // On a stereo-only device (no eac3), Dolby Atmos is skipped and Lossy (AAC) beats Lossless & Hi-Res!
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'aac,flac', userId: user!.id }))
+      .toMatchObject({ file: { id: aacId }, profile: 'original' })
+
+    // At data_saver quality (even with eac3), Dolby Atmos is skipped and Lossy (AAC) wins over FLAC.
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'data_saver', codecs: 'eac3,aac,flac,opus', userId: user!.id }))
+      .toMatchObject({ file: { id: aacId } })
+
+    // Without AAC on disk, Lossless (16-bit FLAC) beats Hi-Res Lossless (24/96 FLAC) per user order!
+    await db.update(mediaFiles).set({ missingSince: new Date() }).where(eq(mediaFiles.id, aacId))
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'aac,flac', userId: user!.id }))
+      .toMatchObject({ file: { id: flacId }, profile: 'original' })
+
+    // Explicit per-song version pick still overrides global audioFormats.
+    await db.insert(versionPicks).values({
+      userId: user!.id, entityType: 'recording', entityId: recordingId, releaseId: album.releaseId, tier: 'hi_res_lossless',
+    })
+    expect(await selectFile(recordingId, { albumId: album.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user!.id }))
+      .toMatchObject({ file: { id: hiResId }, profile: 'original' })
+  })
 })

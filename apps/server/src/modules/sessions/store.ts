@@ -30,7 +30,7 @@ const COMMAND_MEMORY = 1000
  */
 const STORED_COMMANDS = 100
 
-export type FormatHint = { tier?: AudioTier; requireStereo?: boolean }
+export type FormatHint = { tier?: AudioTier; requireStereo?: boolean; unacquirable?: boolean }
 
 export type SessionRecord = {
   /** `sessionKey(userId, deviceId)`. */
@@ -52,6 +52,8 @@ export type SessionRecord = {
   requested: Map<string, 'play' | 'prefetch'>
   /** Target acquisition format for preparing entries, keyed by `${trackId}:${albumId ?? ''}`. */
   formatHints: Map<string, FormatHint>
+  /** Tiers already attempted and failed in this session, keyed by recording id, to prevent fallback loops. */
+  attemptedTiers: Map<string, Set<AudioTier>>
   /**
    * Current entries skipped because their fetch failed since a current entry was last
    * ready (or the user started something new). Enough in a row pause the session.
@@ -163,6 +165,7 @@ function newRecord(userId: string, deviceId: string | null, fields: Pick<Session
     play: null,
     requested: new Map(),
     formatHints: new Map(),
+    attemptedTiers: new Map(),
     failedInARow: 0,
     skippedTracks: new Set(),
     deferred: new Map(),
