@@ -1987,10 +1987,12 @@ describe('sessions', () => {
     await a.send({ type: 'next' }, 'hist-next-2')
     await b.state(3)
 
-    // Ensure the DB listening history row exists before removal.
+    // Ensure both async DB listening history rows have settled before snapshotting.
     await eventually(
       () => db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id)),
-      (rows) => expect(rows.map((row) => row.recordingId)).toContain(album.tracks[0]!.recordingId),
+      (rows) => expect(rows.map((row) => row.recordingId)).toEqual(
+        expect.arrayContaining([album.tracks[0]!.recordingId, album.tracks[1]!.recordingId]),
+      ),
     )
     const playsBefore = await db.select({ id: plays.id, recordingId: plays.recordingId }).from(plays).where(eq(plays.userId, user.id))
 
