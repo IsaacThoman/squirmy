@@ -12,7 +12,7 @@ import { SystemVolumeSlider } from '../modules/now-playing';
 import { BrandMark } from './BrandMark';
 import { NativeCover, Symbol, TrackCover, hitShape, plainButton } from './native/Controls';
 import type {
-  SheetActionProps, SheetFactsProps, SheetFieldProps, SheetFrameProps, SheetNoteProps, SheetPickerRowProps, SheetScrollProps, SheetInfoProps, SheetRowProps, SheetRowsProps,
+  SheetActionProps, SheetFactsProps, SheetFieldProps, SheetFrameProps, SheetLoadingProps, SheetNoteProps, SheetPickerRowProps, SheetScrollProps, SheetInfoProps, SheetRowProps, SheetRowsProps,
   SheetSliderProps, TrackSummaryProps,
 } from './SheetUI';
 import { titleCase } from './dialogButtons';
@@ -234,5 +234,12 @@ export function SheetAction({ title, disabled, confirms, secondary, onPress }: S
       <Text modifiers={[font({ textStyle: 'headline' }), foregroundStyle('#FFFFFF'), multilineTextAlignment('center'),
         frame({ maxWidth: Infinity, minHeight: 34 })]}>{title}</Text>
     </Button>
+  </Section>;
+}
+
+/** Centered loading indicator inside a sheet's form while its data loads. */
+export function SheetLoading({ label = 'Loading' }: SheetLoadingProps) {
+  return <Section modifiers={clearRow}>
+    <HStack><Spacer /><ProgressView modifiers={[accessibilityLabel(label)]} /><Spacer /></HStack>
   </Section>;
 }
