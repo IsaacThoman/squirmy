@@ -61,7 +61,7 @@ export type ListSnapshot = {
   /** Let go between them, the list settles on `home` or a screen above it. */
   snapsToHome?: boolean;
   bottomPadding?: number;
-  /** The swipe actions song rows name (`leading`, `trailing`), by id. */
+  /** The swipe actions song and queue rows name (`leading`, `trailing`), by id. */
   swipes?: Readonly<Record<string, ListSwipe>>;
   /** The edges whose first action runs on a full swipe. */
   fullSwipe?: readonly ('leading' | 'trailing')[];
@@ -185,8 +185,12 @@ export type ListItem =
     actions?: readonly { id: string; title: string }[];
     /** The song's heart, as a song row's: `liked` while saved, drawn in the theme's `liked`. */
     heart?: ListHeart;
-    /** A swipe to the left reveals Remove; a full swipe removes the song (`onAction` `swipe`, id `remove`). */
-    removable?: boolean;
+    /**
+     * The swipe actions of each edge, by id (`ListSnapshot.swipes`): a swipe reveals the first as a
+     * pill, and a full swipe (`fullSwipe`) runs it (`onAction` `swipe`, with its id).
+     */
+    leading?: readonly string[];
+    trailing?: readonly string[];
   }
   | {
     kind: 'nowPlaying';

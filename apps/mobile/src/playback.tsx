@@ -719,9 +719,14 @@ function createActions(
     enqueue,
     playQueueEntry: (entryId: string) => send({ type: 'playQueueEntry', entryId }),
     removeFromQueue: (entryId: string) => send({ type: 'removeFromQueue', entryId }),
-    /** Takes an entry out of the queue as the listener asked, offering Undo. `title`: the song's, for the line. */
-    removeWithUndo: (entryId: string, title?: string) =>
-      undoable({ type: 'removeFromQueue', entryId }, title ? { message: 'Removed from queue', detail: title } : { message: 'Removed from queue' }),
+    /**
+     * Takes an entry out of the queue (or the queue's history, `from`) as the listener asked,
+     * offering Undo. `title`: the song's, for the line.
+     */
+    removeWithUndo: (entryId: string, title?: string, from: 'queue' | 'history' = 'queue') => {
+      const message = from === 'history' ? 'Removed from history' : 'Removed from queue';
+      undoable({ type: 'removeFromQueue', entryId }, title ? { message, detail: title } : { message });
+    },
     moveInQueue: (entryId: string, toIndex: number) => send({ type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex) }),
     /**
      * Plays an entry of the queue next: one of Next in queue moves to its front; one of another

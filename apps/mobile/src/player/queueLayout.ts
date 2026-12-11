@@ -42,7 +42,7 @@ export function moveQueueRow(
   return `${titleOf(entry) ?? 'Song'} moved to position ${to + 1} of ${entries.length}`;
 }
 
-/** Parts whose rows move: reorder within their list, swipe away, Play next. */
+/** Parts whose rows move: reorder within their list. Every part's rows swipe (`queueRowSwipes`). */
 export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
 
 /**
@@ -148,14 +148,17 @@ export function queueSwipeThreshold(width: number): number {
 
 /**
  * What letting go of a swiped row does. End to start (left) removes it, start to end (right)
- * plays it next: past the threshold, or flung that way fast enough from 32 dp out.
+ * adds it to the queue: past the threshold, or flung that way fast enough from 32 dp out, and
+ * only towards an edge the row has an action on (`edges`).
  */
-export function queueSwipeOutcome(x: number, velocityX: number, width: number): 'remove' | 'promote' | 'none' {
+export function queueSwipeOutcome(
+  x: number, velocityX: number, width: number, edges: { start: boolean; end: boolean } = { start: true, end: true },
+): 'remove' | 'queue' | 'none' {
   'worklet';
   const threshold = queueSwipeThreshold(width);
   const flung = Math.abs(velocityX) > 1000 && Math.abs(x) > 32 && Math.sign(velocityX) === Math.sign(x);
-  if (x <= -threshold || (flung && x < 0)) return 'remove';
-  if (x >= threshold || (flung && x > 0)) return 'promote';
+  if (edges.end && (x <= -threshold || (flung && x < 0))) return 'remove';
+  if (edges.start && (x >= threshold || (flung && x > 0))) return 'queue';
   return 'none';
 }
 

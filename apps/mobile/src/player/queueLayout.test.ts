@@ -81,10 +81,16 @@ describe('queueDragTarget', () => {
 });
 
 describe('queueSwipeOutcome', () => {
-  it('removes past the threshold to the left and plays next past it to the right', () => {
+  it('removes past the threshold to the left and adds to the queue past it to the right', () => {
     expect(queueSwipeOutcome(-150, 0, 400)).toBe('remove');
-    expect(queueSwipeOutcome(150, 0, 400)).toBe('promote');
+    expect(queueSwipeOutcome(150, 0, 400)).toBe('queue');
     expect(queueSwipeOutcome(-60, 0, 400)).toBe('none');
+  });
+
+  it('does nothing towards an edge the row has no action on', () => {
+    expect(queueSwipeOutcome(150, 0, 400, { start: false, end: true })).toBe('none');
+    expect(queueSwipeOutcome(-150, 0, 400, { start: true, end: false })).toBe('none');
+    expect(queueSwipeOutcome(-50, -1500, 400, { start: true, end: false })).toBe('none');
   });
 
   it('takes a fast fling short of the threshold, but not one back the other way', () => {

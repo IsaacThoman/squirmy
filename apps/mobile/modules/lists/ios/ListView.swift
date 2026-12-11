@@ -367,8 +367,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     let queueRow = UICollectionView.CellRegistration<QueueRowCell, String> { [weak self] cell, _, id in
       guard let self else { return }
       cell.delegate = self
-      let section = self.sectionOfItem[id].flatMap { self.specs[$0] }
-      cell.configure(id: id, content: self.store?.items[id], colors: self.colors, reorders: section?.reorder == true, category: self.category)
+      self.configure(cell, id: id)
     }
     let nowPlaying = UICollectionView.CellRegistration<NowPlayingCell, String> { [weak self] cell, _, id in
       guard let self else { return }
@@ -509,29 +508,88 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
     // the view where it was relative to `home`, as the page kept its place on the song playing.
     let homeBefore = isListMode ? nil : layout.homeY
     let offsetFromHome = placed ? homeBefore.map { collectionView.contentOffset.y - $0 } : nil
+    // With `home` scrolled up out of the view, the first row in view that stays keeps its place
+    // instead: a song added to Next in queue, between `home` and the view, pushes nothing down.
+    let anchor = offsetFromHome.flatMap { $0 > 0 ? anchorInView(staying: items) : nil }
     if isListMode {
       collectionView.contentInset.bottom = CGFloat(next.bottomPadding ?? 0)
       // Rows whose content changed while their section was another shape are drawn again.
       diffable.reconfigureItems(pendingReconfigure.filter { items[$0] != nil })
       pendingReconfigure.removeAll()
     }
-    dataSource.apply(diffable, animatingDifferences: false)
-    // A set of every row id of a long list is made only when rows wait to be forgotten (they did while a row was carried).
-    if let store, !store.retired.isEmpty { store.purgeRetired(keeping: Set(items.keys).union(headers)) }
-    // The data source has the list's own layout lay out what changed; the pinned layout lays out everything again.
-    if !isListMode { layout.invalidateLayout() }
-    collectionView.layoutIfNeeded()
-    // A section that gains or loses its second row gains or loses its reorder handles; headings
-    // are supplementary views, which the data source does not reconfigure.
-    reconfigureVisible()
-    if let offsetFromHome, let homeAfter = layout.homeY, homeAfter != homeBefore {
-      setOffset(homeAfter + offsetFromHome)
+    // Rows only taken away (a swipe, Remove, Clear) or only put back (Undo, Add to queue) move:
+    // the others close the gap or make room, as the system's lists do. Anything else is set at once.
+    let animates = !isListMode && placed && collectionView.window != nil && !UIAccessibility.isReduceMotionEnabled
+      && Self.animatesChange(from: dataSource.snapshot().itemIdentifiers, to: diffable.itemIdentifiers)
+    let update: () -> Void = {
+      if animates { self.layout.capturesNextUpdate = true }
+      self.dataSource.apply(diffable, animatingDifferences: animates)
+      // A set of every row id of a long list is made only when rows wait to be forgotten (they did while a row was carried).
+      if let store = self.store, !store.retired.isEmpty { store.purgeRetired(keeping: Set(items.keys).union(headers)) }
+      // The data source has the list's own layout lay out what changed; the pinned layout lays out everything again.
+      if !self.isListMode { self.layout.invalidateLayout() }
+      self.collectionView.layoutIfNeeded()
+      if animates { self.layout.endAnimatedUpdate() }
+      // A section that gains or loses its second row gains or loses its reorder handles; headings
+      // are supplementary views, which the data source does not reconfigure.
+      self.reconfigureVisible()
+      // Rows above the view went or came: the view keeps its place relative to `home` (or the
+      // row it anchors on), moving with the rows (when animated) so those below stay where they are.
+      if let anchor, let path = self.dataSource.indexPath(for: anchor.id),
+         let frame = self.layout.layoutAttributesForItem(at: path)?.frame {
+        if frame.minY - anchor.top != self.collectionView.contentOffset.y { self.setOffset(frame.minY - anchor.top) }
+      } else if let offsetFromHome, let homeAfter = self.layout.homeY, homeAfter != homeBefore {
+        self.setOffset(homeAfter + offsetFromHome)
+      }
+    }
+    if animates {
+      UIView.animate(withDuration: Self.changeDuration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
+                     options: [.allowUserInteraction, .beginFromCurrentState], animations: update)
+    } else {
+      update()
     }
     placeIfNeeded()
     reportVisibleRange(force: true)
     updateOverlay()
     positionSlots()
     fitHeight()
+  }
+
+  /**
+   * The topmost row wholly in view, below any pinned heading, that `items` keeps, and how far
+   * below the view's top it is.
+   */
+  private func anchorInView(staying items: [String: String]) -> (id: String, top: CGFloat)? {
+    let top = collectionView.contentOffset.y
+    var best: (id: String, top: CGFloat)?
+    for path in collectionView.indexPathsForVisibleItems {
+      guard let id = dataSource.itemIdentifier(for: path), items[id] != nil,
+            let attributes = layout.layoutAttributesForItem(at: path) as? ListLayoutAttributes,
+            !attributes.isHidden, attributes.clipTop == 0, attributes.frame.minY >= top,
+            best.map({ attributes.frame.minY - top < $0.top }) ?? true else { continue }
+      best = (id, attributes.frame.minY - top)
+    }
+    return best
+  }
+
+  /** How long rows take to close a gap or open one. */
+  static let changeDuration: TimeInterval = 0.4
+  /** The most rows a change can take away or put back and still be animated. */
+  static let animatedChangeLimit = 100
+
+  /**
+   * Whether going from rows `old` to `new` is animated: only rows taken away, or only rows put
+   * in, the others keeping their order, and not too many of them.
+   */
+  static func animatesChange(from old: [String], to new: [String]) -> Bool {
+    guard old != new, abs(old.count - new.count) <= animatedChangeLimit else { return false }
+    let (short, long) = old.count < new.count ? (old, new) : (new, old)
+    var index = long.startIndex
+    for id in short {
+      guard let found = long[index...].firstIndex(of: id) else { return false }
+      index = long.index(after: found)
+    }
+    return true
   }
 
   /** Rows to draw again with the next snapshot (list mode). */
@@ -634,7 +692,7 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
   private func configure(_ cell: SongRowCell, id: String) {
     let section = sectionOfItem[id].flatMap { specs[$0] }
     let content = store?.items[id]
-    // The row's actions for VoiceOver: each swipe once, though Play next is on both edges.
+    // The row's actions for VoiceOver: each swipe once, should an action be on both edges.
     var named = Set<String>()
     let swipes = ((content?.song?.leading ?? []) + (content?.song?.trailing ?? [])).filter { named.insert($0).inserted }
     cell.configure(id: id, content: content, colors: colors, reorders: section?.reorder == true, category: category, covered: covered,
@@ -647,7 +705,10 @@ final class ListView: ExpoView, UICollectionViewDelegate, UICollectionViewDataSo
 
   private func configure(_ cell: QueueRowCell, id: String) {
     let section = sectionOfItem[id].flatMap { specs[$0] }
-    cell.configure(id: id, content: store?.items[id], colors: colors, reorders: section?.reorder == true, category: category)
+    let content = store?.items[id]
+    let swipes = { (ids: [String]?) -> [SwipeSpec] in (ids ?? []).compactMap { self.snapshot?.swipes?[$0] } }
+    cell.configure(id: id, content: content, colors: colors, reorders: section?.reorder == true, category: category,
+                   leading: swipes(content?.leading), trailing: swipes(content?.trailing), fullSwipe: Set(snapshot?.fullSwipe ?? []))
   }
 
   private func reconfigureVisible() {

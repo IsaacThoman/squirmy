@@ -55,10 +55,10 @@ it('mounts swipe feedback before the first gesture and keeps it mounted when a s
     await act(async () => root.render(<SongRow item={{ key: song.id, track: song, index: 0, showArtist: true }} handlers={handlers} run={run} />));
     const pan = mocks.pan.mock.lastCall![0];
 
-    expect(container.textContent).toContain('Play next');
+    expect(container.textContent).toContain('Add to queue');
     pan.onBegin();
     pan.onUpdate({ translationX: 130 });
-    expect(container.textContent).toContain('Play next');
+    expect(container.textContent).toContain('Add to queue');
     pan.onDeactivate({ canceled: false });
     const finishFirstSpring = mocks.spring.mock.lastCall?.[2];
 
@@ -66,10 +66,10 @@ it('mounts swipe feedback before the first gesture and keeps it mounted when a s
     finishFirstSpring?.(true);
     act(() => { for (const job of mocks.jobs.splice(0)) job(); });
     pan.onUpdate({ translationX: -130 });
-    expect(container.textContent).toContain('Add to queue');
+    expect(container.textContent).toContain('Play next');
     pan.onDeactivate({ canceled: false });
     act(() => { for (const job of mocks.jobs.splice(0)) job(); });
-    expect(run.mock.calls.map(([, action]) => action.id)).toEqual(['next', 'last']);
+    expect(run.mock.calls.map(([, action]) => action.id)).toEqual(['last', 'next']);
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
