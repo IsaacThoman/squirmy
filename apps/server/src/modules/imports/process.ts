@@ -549,6 +549,7 @@ async function applyWhenFree(batchId: string, options: typeof defaults) {
 export function failureMessage(error: unknown): string {
   const code = errorCode(error)
   if (code === 'ENOSPC') return 'The disk is full'
+  if (code === 'EROFS') return 'The destination is on a read-only filesystem'
   if (code === 'EACCES' || code === 'EPERM') return 'The server does not have permission to write there'
   return (error instanceof Error ? error.message : String(error)).slice(0, 500)
 }
