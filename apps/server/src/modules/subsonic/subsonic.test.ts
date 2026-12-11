@@ -13,7 +13,7 @@ import { db } from '../../database/client.js'
 import { albums, appPasswords, blockedArtists, blockedTracks, mediaFiles, plays, recordings, releaseLoudness, sonicAnalyses, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { startJobs } from '../../jobs/index.js'
-import { createAsset } from '../../test/catalog.js'
+import { createAsset, createFile } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createLibraryRoot, createUser } from '../../test/factories.js'
 import { createAppPassword } from '../auth/service.js'
@@ -819,6 +819,14 @@ describe('subsonic', () => {
       const route = (await user.client.call('findSonicPath', { startSongId: song(album, 0), endSongId: song(album, 2), count: 3 })).sonicMatch
       expect(route.map((item: { entry: { id: string } }) => item.entry.id)).toEqual([song(album, 0), song(album, 1), song(album, 2)])
       expect(route[0].similarity).toBe(1)
+
+      // Blocking the closest neighbour excludes it before sonicNeighbours/routeBetween so count: 1 still returns the next unblocked track.
+      await db.insert(blockedTracks).values({ userId: user.id, recordingId: middle!.recordingId })
+      const afterBlock = (await user.client.call('getSonicSimilarTracks', { id: song(album, 0), count: 1 })).sonicMatch
+      expect(afterBlock.map((item: { entry: { id: string } }) => item.entry.id)).not.toContain(`tr-${middle!.recordingId}`)
+      expect(afterBlock).toHaveLength(1)
+      await db.delete(blockedTracks).where(eq(blockedTracks.userId, user.id))
+
       const fallback = (await user.client.call('getSonicSimilarTracks', { id: `tr-${unanalysed!.recordingId}`, count: 2 }, { varies: true })).sonicMatch
       expect(fallback.length).toBeGreaterThan(0)
       expect(fallback.every((item: { similarity: number }) => item.similarity === -1)).toBe(true)
@@ -931,4 +939,54 @@ describe('subsonic', () => {
 
   const partialGain = (body: Record<string, any>) => body.song.replayGain
   const names = (body: Record<string, any>) => (body.albumList2.album ?? []).map((album: { name: string }) => album.name)
+
+  it('deduplicates multi-file recordings and filters blocked/explicit tracks in SQL before LIMIT/OFFSET for genre, random, and similar songs', async () => {
+    const user = await createUser({ username: 'sub-filter-user', explicitRestricted: true, settings: { libraryIncludesServerMusic: true } })
+    const filterClient = subsonicClient(app, { username: user.username, secret: (await createAppPassword(user.id, 'test')).secret! })
+    const artist = await createArtist({ name: 'Filter Band' })
+    const blockedArtist = await createArtist({ name: 'Blocked Filter Band' })
+
+    const albumA = await createAlbum({
+      artist, title: 'AA Filter Album', owned: true, rootId,
+      tracks: [
+        { title: 'Blocked Track' },
+        { title: 'Explicit Track', explicit: true },
+        { title: 'Kept One' },
+        { title: 'Kept Two' },
+      ],
+    })
+    const albumB = await createAlbum({
+      artist: blockedArtist, title: 'AB Blocked Artist Album', owned: true, rootId,
+      tracks: [{ title: 'Blocked Artist Song' }],
+    })
+    await db.update(albums).set({ genres: ['ShoegazeFilter'] }).where(eq(albums.id, albumA.albumId))
+    await db.update(albums).set({ genres: ['ShoegazeFilter'] }).where(eq(albums.id, albumB.albumId))
+
+    // Add a second media_file copy of Kept One (e.g. second quality tier) to verify deduplication.
+    await createFile({
+      rootId, albumId: albumA.albumId, recordingId: albumA.tracks[2]!.recordingId,
+      relPath: 'Filter Band/AA Filter Album/03 Kept One (Atmos).m4a',
+    })
+
+    await db.insert(blockedTracks).values({ userId: user.id, recordingId: albumA.tracks[0]!.recordingId })
+    await db.insert(blockedArtists).values({ userId: user.id, artistId: blockedArtist.id })
+
+    // getSongsByGenre with count=2, offset=0 must return BOTH Kept One and Kept Two (not short page or duplicates!).
+    const page1 = (await filterClient.call('getSongsByGenre', { genre: 'ShoegazeFilter', count: 2, offset: 0 })).songsByGenre.song
+    expect(page1.map((entry: { title: string }) => entry.title)).toEqual(['Kept One', 'Kept Two'])
+    // Offset=1 returns Kept Two only.
+    const page2 = (await filterClient.call('getSongsByGenre', { genre: 'ShoegazeFilter', count: 2, offset: 1 })).songsByGenre.song
+    expect(page2.map((entry: { title: string }) => entry.title)).toEqual(['Kept Two'])
+
+    // getRandomSongs with genre=ShoegazeFilter and size=2 returns both kept tracks without duplicates or blocked/explicit.
+    const rand = (await filterClient.call('getRandomSongs', { genre: 'ShoegazeFilter', size: 2 }, { varies: true })).randomSongs.song
+    expect(rand.map((entry: { title: string }) => entry.title).sort()).toEqual(['Kept One', 'Kept Two'])
+
+    // getSimilarSongs / getSimilarSongs2 exclude blocked and explicit tracks.
+    const sim = (await filterClient.call('getSimilarSongs2', { id: `tr-${albumA.tracks[2]!.recordingId}`, count: 20 }, { varies: true })).similarSongs2.song ?? []
+    const simIds = sim.map((entry: { id: string }) => entry.id)
+    expect(simIds).not.toContain(`tr-${albumA.tracks[0]!.recordingId}`)
+    expect(simIds).not.toContain(`tr-${albumA.tracks[1]!.recordingId}`)
+    expect(simIds).not.toContain(`tr-${albumB.tracks[0]!.recordingId}`)
+  })
 })

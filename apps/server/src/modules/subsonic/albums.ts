@@ -6,6 +6,7 @@
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { albumCoveredWithoutTracks, onDemandRecordings } from '../acquisition/coverage.js'
+import { albumByBlockedArtist, recordingBlocked, recordingNotBlocked } from '../catalog/blocked.js'
 import { albumTrackListQuery } from '../catalog/pages.js'
 import { explicitAllowed } from '../catalog/explicit.js'
 import { trackExplicit } from '../catalog/credits.js'
@@ -54,20 +55,23 @@ export async function playableAlbumStats(userId: string, ids: readonly string[],
   const stats = new Map<string, AlbumStats>()
   if (!ids.length) return stats
   const allowed = await explicitAllowed(userId)
-  const rows = await db.execute<{ album: string; track: string | null; owned: boolean; durationMs: number; explicit: boolean; expected: number }>(sql`
+  const rows = await db.execute<{ album: string; track: string | null; owned: boolean; durationMs: number; explicit: boolean; blocked: boolean; expected: number }>(sql`
     select catalog_album.id as album, r.id as track, f.id is not null as owned, rel.track_count as expected,
       coalesce(nullif(f.duration_ms, 0), r.duration_ms, 0) as "durationMs",
-      ${allowed ? sql`false` : sql`coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`catalog_album.id`)}, false)`} as explicit
+      ${allowed ? sql`false` : sql`coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`catalog_album.id`)}, false)`} as explicit,
+      case when r.id is not null then ${recordingBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
+        else ${albumByBlockedArtist(sql`catalog_album.id`, sql`catalog_album.primary_artist_id`, userId)} end as blocked
     from albums catalog_album left join releases rel on rel.id = coalesce(${editionId ?? null}::uuid, ${canonicalRelease('catalog_album')})
     left join lateral (${albumTrackListQuery(sql`catalog_album.id`, editionId)}) listed on true
     left join recordings r on r.id = listed."recordingId"
     left join lateral (${fileForSong(userId, sql`r.id`, sql`catalog_album.id`)}) f on true
     where catalog_album.id = any(${uuidArray([...new Set(ids)])})`)
   const [covered, coversStubs] = await Promise.all([
-    onDemandRecordings(rows.flatMap((row) => row.track && !row.owned && !row.explicit ? [row.track] : [])),
-    rows.some((row) => !row.track) && albumCoveredWithoutTracks(),
+    onDemandRecordings(rows.flatMap((row) => row.track && !row.owned && !row.explicit && !row.blocked ? [row.track] : [])),
+    rows.some((row) => !row.track && !row.blocked) && albumCoveredWithoutTracks(),
   ])
   for (const row of rows) {
+    if (row.blocked) continue
     if (!row.track) {
       if (coversStubs) stats.set(row.album, { songCount: row.expected ?? 0, duration: 0 })
     } else if (!row.explicit && (row.owned || covered.has(row.track))) {
@@ -116,7 +120,9 @@ export async function albums(userId: string, ids: readonly string[], options: Al
         select count(*)::int as "songCount", coalesce(sum(song.duration_ms), 0)::int8 as "durationMs", min(song.added_at) as created
         from (
           select distinct on (f.recording_id) f.duration_ms, f.added_at from media_files f
+          join recordings r on r.id = f.recording_id
           where f.album_id = a.id and f.recording_id is not null and ${libraryFile('f', userId, options.rootId, options.reach)}
+            and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
           order by f.recording_id, f.added_at
         ) song
       ) stats
