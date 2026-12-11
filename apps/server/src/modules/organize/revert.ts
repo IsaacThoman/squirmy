@@ -7,7 +7,7 @@ import { fileMoves, mediaFiles } from '../../database/schema.js'
 import { conflict } from '../../lib/errors.js'
 import { assertPathFree, describe, isLibraryFile, moveTempPath, type FileRow } from './apply.js'
 import { lstatOrNull, moveFile, MoveError, realFileOps, removeEmptyDirectory, type FileOps } from './files.js'
-import { assertManaged, deepestFirst, loadBatch, NOT_REVERTED, setBatch, withRootLock, type MoveRow } from './journal.js'
+import { assertManaged, assertRootAvailable, deepestFirst, loadBatch, NOT_REVERTED, setBatch, withRootLock, type MoveRow } from './journal.js'
 import { resolveInRoot } from './template.js'
 
 type Context = { rootId: string; root: string; ops: FileOps }
@@ -34,6 +34,7 @@ export async function revertBatch(batchId: string, options: { ops?: FileOps } = 
   await withRootLock(root.id, async () => {
     const { batch: current } = await loadBatch(batchId)
     if (current.status !== 'applied' && current.status !== 'reverting') return
+    await assertRootAvailable(root)
     await setBatch(batchId, { status: 'reverting' })
 
     const context: Context = { rootId: root.id, root: path.resolve(root.path), ops: options.ops ?? realFileOps }

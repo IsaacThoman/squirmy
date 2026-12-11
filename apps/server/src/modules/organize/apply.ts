@@ -9,7 +9,7 @@ import {
   errorCode, lstatOrNull, moveFile, MoveError, readdirOrEmpty, realFileOps, removeEmptyDirectory, type FileOps,
 } from './files.js'
 import {
-  ancestors, assertManaged, deepestFirst, loadBatch, recordCreatedDirectory, recordRemovedDirectory, setBatch, TAGS_NOT_WRITTEN,
+  ancestors, assertManaged, assertRootAvailable, deepestFirst, loadBatch, recordCreatedDirectory, recordRemovedDirectory, setBatch, TAGS_NOT_WRITTEN,
   withRootLock, type MoveRow,
 } from './journal.js'
 import { catalogTagValues, writeTags, writtenFileTags } from './tags.js'
@@ -42,6 +42,7 @@ export async function applyBatch(batchId: string, options: { ops?: FileOps } = {
   await withRootLock(root.id, async () => {
     const { batch: current } = await loadBatch(batchId)
     if (current.status !== 'planned' && current.status !== 'applying') return
+    await assertRootAvailable(root)
     await setBatch(batchId, { status: 'applying' })
 
     const context: Context = { batchId, rootId: root.id, root: path.resolve(root.path), ops: options.ops ?? realFileOps, writeTags: batchOptions.writeTags }

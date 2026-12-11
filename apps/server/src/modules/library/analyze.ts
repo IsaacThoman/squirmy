@@ -8,6 +8,7 @@ import { enqueue } from '../../jobs/index.js'
 import { audioHash } from '../../lib/ffmpeg.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
 import { ANALYZE_PRIORITY } from './probe.js'
+import { openLibraryRoot } from './root-availability.js'
 
 export type AnalyzeJob = { fileId: string }
 
@@ -48,7 +49,8 @@ export async function analyzeFile({ fileId }: AnalyzeJob) {
       .orderBy(sql`${mediaFiles.missingSince} is null`, desc(mediaFiles.missingSince))
     let original: typeof mediaFiles.$inferSelect | undefined
     for (const twin of twins) {
-      if (twin.file.missingSince || !(await exists(path.join(twin.rootPath, twin.file.relPath)))) {
+      if (twin.file.missingSince || (!await exists(path.join(twin.rootPath, twin.file.relPath))
+        && await openLibraryRoot(twin.rootPath, true))) {
         original = twin.file
         break
       }

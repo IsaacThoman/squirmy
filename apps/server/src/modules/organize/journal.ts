@@ -3,8 +3,9 @@ import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { withSessionLock } from '../../database/locks.js'
 import { fileMoves, libraryRoots, organizeBatches } from '../../database/schema.js'
-import { badRequest, conflict, notFound } from '../../lib/errors.js'
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
+import { hasPresentFiles, openLibraryRoot } from '../library/root-availability.js'
 
 /**
  * The organize journal: batches, their moves, and the directories a batch created or
@@ -32,6 +33,13 @@ export async function loadBatch(batchId: string) {
 /** Refuses to touch a root that is not (or no longer) managed. */
 export function assertManaged(root: typeof libraryRoots.$inferSelect) {
   if (root.mode !== 'managed') throw badRequest('Only managed library roots can be organized', 'root_not_managed')
+}
+
+/** Pause the batch before recording failures or changing folders on an empty mount point. */
+export async function assertRootAvailable(root: typeof libraryRoots.$inferSelect) {
+  if (!await openLibraryRoot(root.path, await hasPresentFiles(root.id))) {
+    throw new AppError(503, 'root_unavailable', 'The library folder is not available')
+  }
 }
 
 /**

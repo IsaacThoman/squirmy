@@ -1,4 +1,4 @@
-import { copyFile, link, mkdir, readdir, rename, unlink, utimes, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, readdir, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
@@ -157,6 +157,27 @@ describe('organize: apply and revert', () => {
       expect(moves.find((move) => move.fromRelPath.endsWith('two.flac'))).toMatchObject({ status: 'failed', error: 'The file is no longer there' })
       expect(moves.find((move) => move.fromRelPath.endsWith('three.flac'))?.status).toBe('applied')
       expect(await batchStatus(batchId)).toBe('applied')
+    })
+
+    it.each(['apply', 'undo'])('keeps the batch retryable if the root is empty during %s', async (operation) => {
+      const root = await makeRoot()
+      await addAlbum(root, { title: 'Album', tracks: [{ title: 'One' }] }, ['Downloads/one.flac'], { audio: true })
+      const batchId = await planOrganize({ rootId: root.id, userId: null })
+      if (operation === 'undo') await applyBatch(batchId)
+      const run = operation === 'apply' ? applyBatch : revertBatch
+      const unplugged = `${root.path}-unplugged`
+      await rename(root.path, unplugged)
+      try {
+        await mkdir(root.path)
+        await expect(run(batchId)).rejects.toMatchObject({ code: 'root_unavailable' })
+        expect(await batchStatus(batchId)).toBe(operation === 'apply' ? 'planned' : 'applied')
+        expect(await readdir(root.path)).toEqual([])
+      } finally {
+        await rm(root.path, { recursive: true, force: true })
+        await rename(unplugged, root.path)
+      }
+      await run(batchId)
+      expect(await batchStatus(batchId)).toBe(operation === 'apply' ? 'applied' : 'reverted')
     })
 
     it('refuses a root that is no longer managed', async () => {

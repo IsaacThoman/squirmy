@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { eq, sql } from 'drizzle-orm'
@@ -8,6 +8,7 @@ import { mediaFiles } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { makeAlbum } from '../../test/audio.js'
 import { useTestDatabase } from '../../test/database.js'
+import { deleteLibraryFile } from './delete.js'
 import { stopProgress } from './progress.js'
 import { insertRoot } from './roots.js'
 import { scanRoot } from './scan.js'
@@ -19,15 +20,17 @@ vi.mock('./walk.js', async (importOriginal) => {
   return {
     ...original,
     walk: async function* (...args: Parameters<typeof original.walk>) {
-      const hook = hooks.beforeWalk
-      hooks.beforeWalk = null
-      if (hook) await hook()
+      if (args[0] === 'Incoming') {
+        const hook = hooks.beforeWalk
+        hooks.beforeWalk = null
+        if (hook) await hook()
+      }
       yield* original.walk(...args)
     },
   }
 })
 
-describe('a scan racing a move', () => {
+describe('reconciling absent library files', () => {
   useTestDatabase()
   let library = ''
   let rootId = ''
@@ -35,7 +38,7 @@ describe('a scan racing a move', () => {
   beforeAll(async () => {
     library = await realpath(await mkdtemp(path.join(tmpdir(), 'squirmy-scan-race-')))
     await startJobs({ work: false })
-    rootId = (await insertRoot({ name: 'Music', path: library, mode: 'read_only', watch: false })).id
+    rootId = (await insertRoot({ name: 'Music', path: library, mode: 'managed', watch: false })).id
   })
   afterAll(async () => {
     await stopJobs()
@@ -70,12 +73,50 @@ describe('a scan racing a move', () => {
     expect(after).toMatchObject({ relPath: to, missingSince: null })
   })
 
-  it('still marks a file missing that is gone', async () => {
+  it('still marks a removed folder missing while other music remains in the root', async () => {
     const file = await oneFile()
-    await rm(path.join(library, file.relPath))
+    await makeAlbum(library, { artist: 'Mira Vale', album: 'Before Dawn', folder: 'Filed/Before Dawn', tracks: [{ title: 'First Light', durationSec: 1 }] })
+    await scanRoot({ rootId, paths: ['Filed'] })
+    await rm(path.join(library, 'Incoming'), { recursive: true })
     const stats = await scanRoot({ rootId, paths: ['Incoming'] })
     expect(stats?.filesMissing).toBe(1)
     const [after] = await db.select({ missing: sql<boolean>`${mediaFiles.missingSince} is not null` }).from(mediaFiles).where(eq(mediaFiles.id, file.id))
     expect(after!.missing).toBe(true)
+  })
+
+  it.each([
+    { name: 'full', paths: undefined },
+    { name: 'scoped', paths: ['Incoming'] },
+  ])('skips a $name scan when a populated root is now empty', async ({ paths }) => {
+    const file = await oneFile()
+    await rm(path.join(library, 'Incoming'), { recursive: true })
+    expect(await scanRoot({ rootId, paths })).toBeNull()
+    const [after] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, file.id))
+    expect(after?.missingSince).toBeNull()
+  })
+
+  it('skips a root that only has empty folders and sidecars', async () => {
+    const file = await oneFile()
+    await rm(path.join(library, file.relPath))
+    await writeFile(path.join(library, 'Incoming/Blue Hour/notes.txt'), 'No audio here')
+    expect(await scanRoot({ rootId })).toBeNull()
+    const [after] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, file.id))
+    expect(after?.missingSince).toBeNull()
+  })
+
+  it('rechecks the root before marking files missing if the disk disappeared during the scan', async () => {
+    const file = await oneFile()
+    hooks.beforeWalk = () => rm(path.join(library, 'Incoming'), { recursive: true })
+    expect(await scanRoot({ rootId, paths: ['Incoming'] })).toBeNull()
+    const [after] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, file.id))
+    expect(after?.missingSince).toBeNull()
+  })
+
+  it('keeps the row if a managed deletion cannot find the drive', async () => {
+    const file = await oneFile()
+    await rm(path.join(library, 'Incoming'), { recursive: true })
+    expect(await deleteLibraryFile(file.id)).toBeNull()
+    const [after] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, file.id))
+    expect(after?.missingSince).toBeNull()
   })
 })

@@ -1,4 +1,4 @@
-import { open, realpath, stat } from 'node:fs/promises'
+import { open, realpath } from 'node:fs/promises'
 import type { ServerResponse } from 'node:http'
 import path from 'node:path'
 import type { Readable } from 'node:stream'
@@ -7,6 +7,7 @@ import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { fileMoves, libraryRoots, mediaFiles, organizeBatches } from '../../database/schema.js'
 import { AppError, forbidden, notFound } from '../../lib/errors.js'
+import { openLibraryRoot } from '../library/root-availability.js'
 import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import type { MediaFile } from './profiles.js'
 
@@ -61,9 +62,9 @@ export async function libraryPath(file: Pick<MediaFile, 'rootId' | 'relPath'>): 
  * Records that a file has vanished from disk; the scanner clears it if the file returns.
  * Only while its row still has the path that was tried: a row that moved on was not missing.
  */
-export async function markMissing(fileId: string, relPath: string) {
+async function markMissing(file: Pick<MediaFile, 'id' | 'rootId' | 'relPath'>) {
   const [marked] = await db.update(mediaFiles).set({ missingSince: new Date(), updatedAt: new Date() })
-    .where(and(eq(mediaFiles.id, fileId), eq(mediaFiles.relPath, relPath), isNull(mediaFiles.missingSince)))
+    .where(and(eq(mediaFiles.id, file.id), eq(mediaFiles.rootId, file.rootId), eq(mediaFiles.relPath, file.relPath), isNull(mediaFiles.missingSince)))
     .returning({ cached: mediaFiles.cached })
   if (marked && !marked.cached) invalidateLibraryMedianGain()
 }
@@ -87,13 +88,12 @@ async function otherPaths(file: Pick<MediaFile, 'id' | 'relPath'>): Promise<stri
 }
 
 /**
- * True when the file's library root is a readable folder. A drive or share that is not
- * mounted takes every file with it; like the scanner, streaming then marks nothing missing,
- * or the library would lose those albums until a scan finds them again.
+ * The file came from a populated library root. If the drive or share is unavailable,
+ * keep its catalog entries so playback can resume as soon as it comes back.
  */
 async function rootAvailable(rootId: string): Promise<boolean> {
   const [root] = await db.select({ path: libraryRoots.path }).from(libraryRoots).where(eq(libraryRoots.id, rootId))
-  return root ? stat(root.path).then((info) => info.isDirectory(), () => false) : false
+  return !!root && !!await openLibraryRoot(root.path, true)
 }
 
 /**
@@ -101,7 +101,7 @@ async function rootAvailable(rootId: string): Promise<boolean> {
  * moved to while `attempt` answers null (not found). A stream URL handed out before
  * organize filed the file keeps working through the move. Throws 404 `file_missing`, and
  * marks the file missing, when it is nowhere; 503 `root_unavailable`, marking nothing,
- * when its whole library folder is gone.
+ * when its library folder is missing, unreadable or has no scannable audio.
  */
 export async function withLibraryFile<T>(
   file: MediaFile,
@@ -116,7 +116,7 @@ export async function withLibraryFile<T>(
     if (result !== null) return result
   }
   if (!await rootAvailable(file.rootId)) throw new AppError(503, 'root_unavailable', 'The library folder holding this file is not available')
-  await markMissing(file.id, file.relPath)
+  await markMissing(file)
   throw notFound('The file is missing from disk', 'file_missing')
 }
 

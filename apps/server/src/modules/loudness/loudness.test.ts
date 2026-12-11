@@ -281,6 +281,8 @@ describe('loudness', () => {
     const libraryPath = path.join(root, 'median')
     const relPath = 'tagged.flac'
     const file = await makeTone(libraryPath, { path: relPath, tags: { REPLAYGAIN_TRACK_GAIN: '-12 dB' } })
+    // Keep the root populated while the scoped scan notices the tagged file's removal.
+    await makeTone(libraryPath, { path: 'other.flac' })
     const parked = `${file}.parked`
     const library = await createLibraryRoot({ path: libraryPath, mode: 'managed' })
     const scan = () => scanRoot({ rootId: library.id, paths: [relPath] })

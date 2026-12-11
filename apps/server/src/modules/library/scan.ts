@@ -1,5 +1,5 @@
 import { emitWebhook } from '../integrations/webhooks.js'
-import { realpath, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { FETCHED_FOLDER, INCOMING_FOLDER, queryKeys, type ScanStats } from '@squirmy/contracts'
 import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
@@ -13,6 +13,7 @@ import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
 import { lockCatalog, removeOrphans } from './cleanup.js'
 import { ANALYZE_PRIORITY, TAG_VERSION } from './probe.js'
 import { invalidateSoon, publishProbeProgress, warn } from './progress.js'
+import { findRootAudio, hasPresentFiles, openLibraryRoot, type OpenLibraryRoot } from './root-availability.js'
 import { containerFromExtension } from './tags.js'
 import { compareBytes, isSkippedPath, walk, type WalkEntry } from './walk.js'
 
@@ -25,6 +26,8 @@ const pageSize = 1000
 export const FETCHED_SOURCE = 'provider:unknown'
 
 type Row = { id: string; relPath: string; size: number; mtime: Date; missingSince: Date | null; refreshTags: boolean }
+
+class RootUnavailable extends Error {}
 
 /** Rows under `scope` (a root-relative path, '' for all) in byte order of their path, a page at a time. */
 async function* rowsUnder(rootId: string, scope: string): AsyncGenerator<Row> {
@@ -59,10 +62,9 @@ class ScanWriter {
   private missing: { id: string; relPath: string }[] = []
 
   /**
-   * `rootPath`: the root's real path, where files the walk did not see are looked for again.
    * `managed`: only a managed root has a `_Fetched/` folder that Organize filed deliveries in.
    */
-  constructor(private readonly rootId: string, private readonly rootPath: string, private readonly managed: boolean) {}
+  constructor(private readonly rootId: string, private readonly root: OpenLibraryRoot, private readonly managed: boolean) {}
 
   async add(entry: WalkEntry) {
     this.added.push(entry)
@@ -90,7 +92,33 @@ class ScanWriter {
     if (Math.max(this.added.length, this.changed.length, this.returned.length, this.missing.length, this.refreshTags.length) >= batchSize) await this.flush()
   }
 
+  private async checkRoot() {
+    // A mount can disappear after a scan starts. Recheck the directory and keep one
+    // audio path as evidence so each batch does not have to walk the root again.
+    const { path: rootPath, audioPath } = this.root
+    if (!audioPath || !(await stat(path.join(rootPath, audioPath)).catch(() => null))?.isFile()) {
+      this.root.audioPath = await findRootAudio(rootPath)
+    }
+    const info = await stat(rootPath).catch(() => null)
+    if (!this.root.audioPath || !info?.isDirectory() || info.dev !== this.root.dev || info.ino !== this.root.ino) {
+      throw new RootUnavailable()
+    }
+  }
+
   async flush() {
+    const gone = await absent(this.root.path, this.missing)
+    if (gone.length > 0) {
+      await this.checkRoot()
+      // Organize can move a file out of the scanned folder while the walk runs.
+      // Keep the row if the file came back or the row now points elsewhere.
+      const marked = await db.execute<{ id: string }>(sql`
+        update media_files f set missing_since = now(), updated_at = now()
+        from jsonb_to_recordset(${JSON.stringify(gone)}::jsonb) as v(id uuid, "relPath" text)
+        where f.id = v.id and f.root_id = ${this.rootId} and f.rel_path = v."relPath" and f.missing_since is null
+        returning f.id`)
+      if (marked.length > 0) invalidateLibraryMedianGain()
+      this.stats.filesMissing += marked.length
+    }
     const probe = this.refreshTags
     if (this.added.length > 0) {
       const inserted = await db.insert(mediaFiles).values(this.added.map((entry) => ({
@@ -127,22 +155,6 @@ class ScanWriter {
       invalidateLibraryMedianGain()
       this.filesReturned += this.returned.length
     }
-    if (this.missing.length > 0) {
-      const gone = await absent(this.rootPath, this.missing)
-      // The walk and the rows are read at different moments, and files move in between:
-      // Organize files a delivery from `_Incoming/` while the watcher's scan of that folder
-      // runs. A row that has moved since it was read, or whose file is back at its path,
-      // is not missing (the scan of its new path, which the watcher queues, sees it).
-      // Marking it would make its recording unplayable for a moment, long enough for an
-      // acquisition job checking that delivery to find nothing and fail.
-      const marked = gone.length === 0 ? [] : await db.execute<{ id: string }>(sql`
-        update media_files f set missing_since = now(), updated_at = now()
-        from jsonb_to_recordset(${JSON.stringify(gone)}::jsonb) as v(id uuid, "relPath" text)
-        where f.id = v.id and f.rel_path = v."relPath" and f.missing_since is null
-        returning f.id`)
-      if (marked.length > 0) invalidateLibraryMedianGain()
-      this.stats.filesMissing += marked.length
-    }
     await enqueueMany('library.probe', probe.map((fileId) => ({ data: { fileId }, singletonKey: fileId })))
     this.refreshTags = []
     this.added = []
@@ -154,8 +166,10 @@ class ScanWriter {
 
 /** Of rows the walk did not see, those with nothing at their path now. */
 async function absent<T extends { relPath: string }>(rootPath: string, rows: readonly T[]): Promise<T[]> {
-  const found = await Promise.all(rows.map((row) => stat(path.join(rootPath, row.relPath)).then(() => true, () => false)))
-  return rows.filter((_, index) => !found[index])
+  const gone = await Promise.all(rows.map((row) => stat(path.join(rootPath, row.relPath)).then(
+    () => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR',
+  )))
+  return rows.filter((_, index) => gone[index])
 }
 
 /**
@@ -193,15 +207,16 @@ function normalizeScopes(paths: readonly string[]): string[] {
  * two sorted lists, so a scan of any size holds one page of rows and one folder listing
  * per level in memory, and issues a few queries per thousand files.
  *
- * A root that cannot be read (an unmounted drive) is skipped rather than marking every
- * file missing. A full scan also re-queues files whose probe or analysis never finished.
+ * Skips unavailable roots, including empty mount points for roots with present files.
+ * A full scan also re-queues files whose probe or analysis never finished.
  */
 export async function scanRoot({ rootId, paths }: ScanJob): Promise<ScanStats | null> {
   const [root] = await db.select().from(libraryRoots).where(eq(libraryRoots.id, rootId))
   if (!root?.enabled) return null
-  const rootPath = await realpath(root.path).catch(() => null)
-  if (!rootPath || !(await stat(rootPath)).isDirectory()) {
+  const directory = await openLibraryRoot(root.path, await hasPresentFiles(rootId))
+  if (!directory) {
     warn(`Skipping the scan of ${root.path}: the folder is not available`)
+    await invalidate('admins', [queryKeys.adminRoots()])
     return null
   }
   const full = paths === undefined
@@ -209,14 +224,32 @@ export async function scanRoot({ rootId, paths }: ScanJob): Promise<ScanStats | 
   if (full) await db.update(libraryRoots).set({ lastScanStartedAt: new Date(started) }).where(eq(libraryRoots.id, rootId))
   await invalidate('admins', [queryKeys.adminRoots()])
 
-  const writer = new ScanWriter(rootId, rootPath, root.mode === 'managed')
+  const writer = new ScanWriter(rootId, directory, root.mode === 'managed')
+  try {
+    await reconcileScopes(rootId, directory.path, full ? [''] : normalizeScopes(paths), writer)
+  } catch (error) {
+    if (!(error instanceof RootUnavailable)) throw error
+    warn(`Skipping the scan of ${root.path}: the folder is not available`)
+    await reportScanChanges(rootId, writer)
+    return null
+  }
+  if (full) await requeueUnfinished(rootId)
+
+  const { stats } = writer
+  if (full) await db.update(libraryRoots).set({ lastScanFinishedAt: new Date(), lastScanStats: stats, updatedAt: new Date() }).where(eq(libraryRoots.id, rootId))
+  await reportScanChanges(rootId, writer)
+  if (full) await emitWebhook('library.scan_finished', { rootId, stats })
+  return stats
+}
+
+async function reconcileScopes(rootId: string, rootPath: string, scopes: string[], writer: ScanWriter) {
   const held = await heldByImports(rootId)
   let lastProgress = 0
   const onError = (relPath: string, error: unknown) => {
     writer.stats.errors += 1
     warn(`Cannot read ${path.join(rootPath, relPath)}: ${(error as Error).message}`)
   }
-  for (const scope of full ? [''] : normalizeScopes(paths)) {
+  for (const scope of scopes) {
     const rows = rowsUnder(rootId, scope)
     let row = (await rows.next()).value as Row | undefined
     for await (const entry of walk(scope, { root: rootPath, onError })) {
@@ -243,16 +276,13 @@ export async function scanRoot({ rootId, paths }: ScanJob): Promise<ScanStats | 
     }
   }
   await writer.flush()
-  if (full) await requeueUnfinished(rootId)
+}
 
-  const { stats } = writer
-  if (full) await db.update(libraryRoots).set({ lastScanFinishedAt: new Date(), lastScanStats: stats, updatedAt: new Date() }).where(eq(libraryRoots.id, rootId))
+async function reportScanChanges(rootId: string, writer: ScanWriter) {
   // Missing and returning files change what is playable.
-  if (stats.filesMissing > 0 || writer.filesReturned > 0) invalidateSoon([queryKeys.library(), queryKeys.home()])
+  if (writer.stats.filesMissing > 0 || writer.filesReturned > 0) invalidateSoon([queryKeys.library(), queryKeys.home()])
   await invalidate('admins', [queryKeys.adminRoots()])
   await publishProbeProgress(rootId)
-  if (full) await emitWebhook('library.scan_finished', { rootId, stats })
-  return stats
 }
 
 /** Queues probes and analyses that were lost (a crash, a restart) for present files. */
