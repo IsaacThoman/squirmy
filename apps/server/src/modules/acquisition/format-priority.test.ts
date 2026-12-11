@@ -406,6 +406,63 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
     }
   })
 
+  it('uses the default audioFormats (lossy, dolby_atmos on demand; lossless, hi-res off) for a fresh user', async () => {
+    const user = await signIn({ canAcquire: true })
+    const { client, version } = await connectDevice(user, { id: 'default-formats-dev', atmosCapable: true })
+
+    // 1. Owned FLAC + provider offers Lossy, Atmos, Lossless -> acquires Lossy (#1) and plays Lossy.
+    const lossyFirst = await createAlbum({ title: 'Default Lossy', owned: true, rootId, tracks: [{ title: 'Default Lossy Song', durationMs: 2000 }] })
+    const lossyRec = lossyFirst.tracks[0]!.recordingId
+    trackOffers.set('Default Lossy Song', [lossyOffer, atmosOffer, losslessOffer])
+    let before = version()
+    client.dispatch({ type: 'playTracks', tracks: [{ trackId: lossyRec, albumId: lossyFirst.albumId, durationMs: 2000 }], seed: 1, playHere: true })
+    await eventually(() => {
+      const snap = client.getSnapshot()
+      expect(version()).toBeGreaterThan(before)
+      expect(snap.session.current).toMatchObject({ trackId: lossyRec, state: 'ready' })
+    })
+    expect((await jobsFor(lossyRec)).map((job) => [job.tier, job.status])).toEqual([['lossy', 'completed']])
+    expect(await selectFile(lossyRec, { albumId: lossyFirst.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user.id }))
+      .toMatchObject({ file: { codec: 'aac', channels: 2 }, profile: 'original' })
+
+    // 2. Owned FLAC + provider offers Atmos & Lossless (no Lossy) -> tries Lossy (fails), acquires Atmos (#2) and plays Atmos.
+    const atmosFallback = await createAlbum({ title: 'Default Atmos', owned: true, rootId, tracks: [{ title: 'Default Atmos Song', durationMs: 2000 }] })
+    const atmosRec = atmosFallback.tracks[0]!.recordingId
+    trackOffers.set('Default Atmos Song', [atmosOffer, losslessOffer])
+    before = version()
+    client.dispatch({ type: 'playTracks', tracks: [{ trackId: atmosRec, albumId: atmosFallback.albumId, durationMs: 2000 }], seed: 2, playHere: true })
+    await eventually(() => {
+      const snap = client.getSnapshot()
+      expect(version()).toBeGreaterThan(before)
+      expect(snap.session.current).toMatchObject({ trackId: atmosRec, state: 'ready' })
+    })
+    expect((await jobsFor(atmosRec)).map((job) => [job.tier, job.status])).toEqual([
+      ['lossy', 'failed'],
+      ['dolby_atmos', 'completed'],
+    ])
+    expect(await selectFile(atmosRec, { albumId: atmosFallback.albumId, quality: 'original', codecs: 'eac3,aac,flac', userId: user.id }))
+      .toMatchObject({ file: { codec: 'eac3', channels: 6 }, profile: 'original' })
+
+    // 3. Brand-new on-demand track where multi-tier provider only offers Lossless -> does not acquire Lossless when off by default.
+    const losslessOnly = await createAlbum({ title: 'Default No Lossless', tracks: [{ title: 'Default Lossless Only Song', durationMs: 2000 }] })
+    const losslessRec = losslessOnly.tracks[0]!.recordingId
+    trackOffers.set('Default Lossless Only Song', [losslessOffer])
+    before = version()
+    client.dispatch({
+      type: 'playTracks',
+      tracks: [{ trackId: losslessRec, albumId: losslessOnly.albumId, durationMs: 2000, state: 'preparing' }],
+      startedFrom: 'song',
+      seed: 3,
+      playHere: true,
+    })
+    await eventually(() => {
+      const snap = client.getSnapshot()
+      expect(version()).toBeGreaterThan(before)
+      expect(snap.session.current).toMatchObject({ trackId: losslessRec, state: 'failed' })
+    })
+    expect((await jobsFor(losslessRec)).every((job) => job.tier !== 'lossless' && job.tier !== 'hi_res_lossless')).toBe(true)
+  })
+
   it('notifies waiting sessions when a joined library-origin tier job fails and reconciles tier failures in recentOutcomes', async () => {
     const user = await signIn({ canAcquire: true })
     await setFormats(user, ATMOS_LOSSY_LOSSLESS)

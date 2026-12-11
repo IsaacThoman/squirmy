@@ -129,8 +129,8 @@ describe('streaming originals', () => {
     }), PlaybackDescriptor)
     const settings = '/api/v1/me/settings'
     const native = 'eac3,aac,opus'
-    // Stereo is preferred over Dolby Atmos by default, even on E-AC-3-capable clients.
-    expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('off')
+    // Default priority ranks Lossy ahead of Dolby Atmos (with dolbyAtmos: 'auto' because Atmos sits ahead of lossless).
+    expect(body(await call({ url: settings, headers: member }), UserSettings).dolbyAtmos).toBe('auto')
     expect(await playback(native)).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
     expect(await playback()).toMatchObject({ fileId, profile: 'original', codec: 'aac' })
     expect(await playback('aac,opus')).toMatchObject({ fileId, profile: 'original', codec: 'aac' })

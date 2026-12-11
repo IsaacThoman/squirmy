@@ -17,14 +17,14 @@ export const AudioFormatRule = z.object({
 export type AudioFormatRule = z.infer<typeof AudioFormatRule>
 
 /**
- * Default audio format priority: best stereo first (matching the default best-stereo
- * acquisition policy), Dolby Atmos last and not acquired on demand unless enabled.
+ * Default audio format priority: Lossy and Dolby Atmos first (both acquired on demand),
+ * falling back to owned Lossless and Hi-Res Lossless without acquiring them on demand.
  */
 export const DEFAULT_AUDIO_FORMATS: readonly AudioFormatRule[] = [
-  { tier: 'hi_res_lossless', acquireOnDemand: true },
-  { tier: 'lossless', acquireOnDemand: true },
   { tier: 'lossy', acquireOnDemand: true },
-  { tier: 'dolby_atmos', acquireOnDemand: false },
+  { tier: 'dolby_atmos', acquireOnDemand: true },
+  { tier: 'lossless', acquireOnDemand: false },
+  { tier: 'hi_res_lossless', acquireOnDemand: false },
 ]
 
 /** Fresh copy of the default audio format priority, optionally ranking Dolby Atmos first. */
@@ -72,7 +72,7 @@ export function applyDolbyAtmosMode(formats: readonly AudioFormatRule[], mode: D
 }
 
 /**
- * True when `formats` uses the default stereo acquisition order (`hi_res_lossless`, `lossless`,
+ * True when `formats` uses the best-stereo-first acquisition order (`hi_res_lossless`, `lossless`,
  * `lossy` all on-demand) and does not acquire `dolby_atmos` on demand.
  */
 export function isDefaultStereoFormats(formats: readonly AudioFormatRule[]): boolean {
@@ -107,7 +107,7 @@ const StoredAudioFormats = z.preprocess(
 export const UserSettings = z.object({
   normalization: NormalizationMode.default('auto'),
   normalizationTarget: NormalizationTarget.default(-18),
-  dolbyAtmos: DolbyAtmosMode.default('off'),
+  dolbyAtmos: DolbyAtmosMode.default('auto'),
   audioFormats: StoredAudioFormats.default(() => defaultAudioFormats()),
   qualityWifi: StreamQuality.default('original'),
   qualityCellular: StreamQuality.default('high'),
@@ -145,7 +145,7 @@ export const UserSettings = z.object({
 export type UserSettings = z.infer<typeof UserSettings>
 
 /**
- * Parses stored user settings, synthesizing `audioFormats` from legacy `dolbyAtmos: 'auto'`
+ * Parses stored user settings, synthesizing `audioFormats` from legacy `dolbyAtmos`
  * rows that have no explicit `audioFormats`, and keeping `dolbyAtmos` aligned with `audioFormats`.
  */
 export function parseUserSettings(raw: unknown): UserSettings {
@@ -155,6 +155,9 @@ export function parseUserSettings(raw: unknown): UserSettings {
       && record.audioFormats.some((item) => AudioFormatRule.safeParse(item).success)
     if (!hasStoredFormats && record.dolbyAtmos === 'auto') {
       return UserSettings.parse({ ...record, audioFormats: defaultAudioFormats(true), dolbyAtmos: 'auto' })
+    }
+    if (!hasStoredFormats && record.dolbyAtmos === 'off') {
+      return UserSettings.parse({ ...record, audioFormats: applyDolbyAtmosMode(DEFAULT_AUDIO_FORMATS, 'off'), dolbyAtmos: 'off' })
     }
     if (hasStoredFormats) {
       const normalized = normalizeAudioFormats(record.audioFormats)
