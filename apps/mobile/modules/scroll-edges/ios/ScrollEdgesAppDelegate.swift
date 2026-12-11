@@ -43,7 +43,10 @@ extension UIScrollView {
 
   @objc private func squirmy_didMoveToWindow() {
     squirmy_didMoveToWindow()
-    guard window != nil else { return }
+    guard window != nil else {
+      squirmy_clearFollowState()
+      return
+    }
     squirmy_hideEdgeEffects()
   }
 

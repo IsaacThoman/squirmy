@@ -56,34 +56,177 @@ final class TabBarScrollViewsTests: XCTestCase {
     XCTAssertTrue(page.contentScrollView(for: .bottom) === scrollView)
   }
 
-  func testOffsetWritesExpandTheTabBarOnlyWhenJumpingToTheTop() throws {
+  func testNavigationAndScrollToTopNeverToggleMinimizeBehavior() throws {
     guard #available(iOS 26, *) else { throw XCTSkip("Tab bar minimization requires iOS 26.") }
     UIScrollView.followPageScrollViews()
 
-    let window = UIWindow(frame: frame)
-    let tab = RecordingTabBarController()
-    let page = UIViewController()
-    tab.viewControllers = [page]
-    tab.tabBarMinimizeBehavior = .onScrollDown
-    window.rootViewController = tab
-    window.isHidden = false
+    let (window, tabBar, tabWrapper, stack, root) = makeTabHierarchy()
     defer { window.isHidden = true }
+
+    let rootScroll = makeScrollView(in: root)
+    rootScroll.layoutSubviews()
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === rootScroll)
+    tabBar.behaviorWrites.removeAll()
+
+    // Jumping to top programmatically must not snap tabBarMinimizeBehavior.
+    rootScroll.setContentOffset(CGPoint(x: 0, y: 120), animated: false)
+    rootScroll.setContentOffset(.zero, animated: false)
+    XCTAssertTrue(tabBar.behaviorWrites.isEmpty)
+
+    // Pushing and popping pages must not toggle tabBarMinimizeBehavior.
+    let pushed = UIViewController()
+    stack.pushViewController(pushed, animated: false)
+    window.layoutIfNeeded()
+    let pushedScroll = makeScrollView(in: pushed)
+    pushedScroll.layoutSubviews()
+    pushed.viewWillAppear(false)
+    pushed.viewDidAppear(false)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === pushedScroll)
+    XCTAssertTrue(tabBar.behaviorWrites.isEmpty)
+
+    stack.popViewController(animated: false)
+    window.layoutIfNeeded()
+    root.viewWillAppear(false)
+    root.viewDidAppear(false)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === rootScroll)
+    XCTAssertTrue(tabBar.behaviorWrites.isEmpty)
+  }
+
+  func testRecycledScrollViewReattachesToNewPageInSameWindow() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Scroll view following requires iOS 26.") }
+    UIScrollView.followPageScrollViews()
+
+    let (window, _, tabWrapper, stack, root) = makeTabHierarchy()
+    defer { window.isHidden = true }
+
+    let recycled = makeScrollView(in: root)
+    recycled.layoutSubviews()
+    XCTAssertTrue(root.contentScrollView(for: .bottom) === recycled)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === recycled)
+
+    // Simulate Fabric detaching the scroll view into its recycle pool and mounting it on a pushed page.
+    recycled.removeFromSuperview()
+    XCTAssertNil(recycled.squirmy_followedWindow)
+
+    let artist = UIViewController()
+    stack.pushViewController(artist, animated: false)
+    window.layoutIfNeeded()
+    recycled.frame = artist.view.bounds
+    artist.view.addSubview(recycled)
+    recycled.layoutSubviews()
+
+    XCTAssertTrue(recycled.squirmy_followedWindow === window)
+    XCTAssertTrue(artist.contentScrollView(for: .bottom) === recycled)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === recycled)
+  }
+
+  func testScrollViewResizedFromSmallToFullHeightClaimsPage() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Scroll view following requires iOS 26.") }
+    UIScrollView.followPageScrollViews()
+
+    let (window, _, tabWrapper, _, root) = makeTabHierarchy()
+    defer { window.isHidden = true }
+
+    let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: frame.width, height: 100))
+    root.view.addSubview(scrollView)
+    scrollView.layoutSubviews()
+    XCTAssertNil(root.contentScrollView(for: .bottom))
+
+    scrollView.frame = root.view.bounds
+    scrollView.layoutSubviews()
+    XCTAssertTrue(root.contentScrollView(for: .bottom) === scrollView)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === scrollView)
+  }
+
+  func testZoomTransformDoesNotPreventClaimingPage() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Scroll view following requires iOS 26.") }
+    UIScrollView.followPageScrollViews()
+
+    let (window, _, tabWrapper, stack, _) = makeTabHierarchy()
+    defer { window.isHidden = true }
+
+    let zoomed = UIViewController()
+    stack.pushViewController(zoomed, animated: false)
     window.layoutIfNeeded()
 
-    let scrollView = UIScrollView(frame: page.view.bounds)
-    scrollView.contentInsetAdjustmentBehavior = .never
-    scrollView.contentSize = CGSize(width: frame.width, height: frame.height * 2)
-    page.view.addSubview(scrollView)
+    let scrollView = UIScrollView(frame: zoomed.view.bounds)
+    scrollView.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
+    zoomed.view.addSubview(scrollView)
     scrollView.layoutSubviews()
-    XCTAssertTrue(page.contentScrollView(for: .bottom) === scrollView)
-    tab.behaviorWrites.removeAll()
 
-    scrollView.setContentOffset(.zero, animated: false)
-    XCTAssertTrue(tab.behaviorWrites.isEmpty)
+    XCTAssertTrue(zoomed.contentScrollView(for: .bottom) === scrollView)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === scrollView)
+  }
 
-    scrollView.setContentOffset(CGPoint(x: 0, y: 100), animated: false)
-    scrollView.setContentOffset(.zero, animated: false)
-    XCTAssertEqual(tab.behaviorWrites, [.never, .onScrollDown])
+  func testNonScrollableAndHorizontalScrollViewsAreIgnored() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Scroll view following requires iOS 26.") }
+    UIScrollView.followPageScrollViews()
+
+    let (window, _, tabWrapper, _, root) = makeTabHierarchy()
+    defer { window.isHidden = true }
+
+    let disabled = UICollectionView(frame: root.view.bounds, collectionViewLayout: UICollectionViewFlowLayout())
+    disabled.isScrollEnabled = false
+    root.view.addSubview(disabled)
+    disabled.layoutSubviews()
+    XCTAssertNil(root.contentScrollView(for: .bottom))
+
+    let horizontalLayout = UICollectionViewFlowLayout()
+    horizontalLayout.scrollDirection = .horizontal
+    let rail = UICollectionView(frame: root.view.bounds, collectionViewLayout: horizontalLayout)
+    root.view.addSubview(rail)
+    rail.layoutSubviews()
+    XCTAssertNil(root.contentScrollView(for: .bottom))
+
+    let pager = UIScrollView(frame: root.view.bounds)
+    pager.alwaysBounceHorizontal = true
+    pager.alwaysBounceVertical = false
+    root.view.addSubview(pager)
+    pager.layoutSubviews()
+    XCTAssertNil(root.contentScrollView(for: .bottom))
+
+    let pageScroll = makeScrollView(in: root)
+    pageScroll.layoutSubviews()
+    XCTAssertTrue(root.contentScrollView(for: .bottom) === pageScroll)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === pageScroll)
+  }
+
+  func testPushAndPopSyncTabScrollViewAndClearForScrolllessPage() throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("Scroll view following requires iOS 26.") }
+    UIScrollView.followPageScrollViews()
+
+    let (window, _, tabWrapper, stack, root) = makeTabHierarchy()
+    defer { window.isHidden = true }
+
+    let rootScroll = makeScrollView(in: root)
+    rootScroll.layoutSubviews()
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === rootScroll)
+
+    let artist = UIViewController()
+    stack.pushViewController(artist, animated: false)
+    window.layoutIfNeeded()
+    let artistScroll = makeScrollView(in: artist)
+    artistScroll.layoutSubviews()
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === artistScroll)
+
+    let emptyErrorPage = UIViewController()
+    stack.pushViewController(emptyErrorPage, animated: false)
+    window.layoutIfNeeded()
+    emptyErrorPage.viewWillAppear(false)
+    emptyErrorPage.viewDidAppear(false)
+    XCTAssertNil(tabWrapper.contentScrollView(for: .bottom))
+
+    stack.popViewController(animated: false)
+    window.layoutIfNeeded()
+    artist.viewWillAppear(false)
+    artist.viewDidAppear(false)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === artistScroll)
+
+    stack.popViewController(animated: false)
+    window.layoutIfNeeded()
+    root.viewWillAppear(false)
+    root.viewDidAppear(false)
+    XCTAssertTrue(tabWrapper.contentScrollView(for: .bottom) === rootScroll)
   }
 
   func testTabNavigationStackPreservesVerticalMargins() {
@@ -100,6 +243,35 @@ final class TabBarScrollViewsTests: XCTestCase {
     XCTAssertEqual(margins.bottom, 12)
     XCTAssertEqual(margins.leading, expectedGutter)
     XCTAssertEqual(margins.trailing, expectedGutter)
+  }
+
+  @available(iOS 26, *)
+  private func makeTabHierarchy() -> (UIWindow, RecordingTabBarController, UIViewController, UINavigationController, UIViewController) {
+    let window = UIWindow(frame: frame)
+    let tabBar = RecordingTabBarController()
+    let tabWrapper = UIViewController()
+    let root = UIViewController()
+    let stack = UINavigationController(rootViewController: root)
+    tabWrapper.addChild(stack)
+    stack.view.frame = tabWrapper.view.bounds
+    stack.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    tabWrapper.view.addSubview(stack.view)
+    stack.didMove(toParent: tabWrapper)
+
+    tabBar.viewControllers = [tabWrapper]
+    tabBar.tabBarMinimizeBehavior = .onScrollDown
+    window.rootViewController = tabBar
+    window.isHidden = false
+    window.layoutIfNeeded()
+    return (window, tabBar, tabWrapper, stack, root)
+  }
+
+  private func makeScrollView(in page: UIViewController) -> UIScrollView {
+    let scrollView = UIScrollView(frame: page.view.bounds)
+    scrollView.contentInsetAdjustmentBehavior = .never
+    scrollView.contentSize = CGSize(width: frame.width, height: frame.height * 2)
+    page.view.addSubview(scrollView)
+    return scrollView
   }
 }
 
