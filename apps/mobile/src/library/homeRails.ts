@@ -18,6 +18,8 @@ export type HomeListProps = {
   top: number;
   contentGap: number;
   bottomInset: number;
+  /** iOS: the foot of the tab's title row where it is pinned beside the iPad's tabs, which the soft edge keeps clear (`ScrollEdge`'s `textRow`). */
+  titleRow?: number;
   /** Android: where the list is scrolled, for the top app bar over it (`useTabScroll`). */
   scrollY?: SharedValue<number>;
 };

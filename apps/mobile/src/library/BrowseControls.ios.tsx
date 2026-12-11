@@ -21,6 +21,7 @@ import { libraryViewIcons, libraryViewTitles, type LibraryViewOption } from './g
 import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
 import { NavGroup } from './NavGroup';
+import { tabRowTitleSize } from './tabTitleRow';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
 const footnote = font({ textStyle: 'footnote' });
@@ -156,16 +157,17 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
  * `sections`' options, and the title names the one chosen. It is as large as the other pages'
  * titles, and grows with the reader's text size as far as they do.
  */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon, inline = false }: TitleMenuProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
-  const size = largeTitleSize * Math.min(fontScale, displayFontScale);
+  // Beside the iPad's tabs the title keeps to their row: it shrinks with the text size, never grows.
+  const size = inline ? tabRowTitleSize * Math.min(fontScale, 1) : largeTitleSize * Math.min(fontScale, displayFontScale);
   const menu = useMemo(() => sections.map(section => ({
     ...section.title ? { title: section.title } : {},
     options: section.options.map(option => ({ value: option, label: label(option), ...icon?.(option) ? { icon: icon(option) } : {} })),
   })), [icon, label, sections]);
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
-    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} chevronColor={colors.muted}
+    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} singleLine={inline} sections={menu} value={value} textColor={colors.text} chevronColor={colors.muted}
       onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }
