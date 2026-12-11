@@ -226,7 +226,7 @@ export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpe
   // The page's own buttons in their places (`LibraryScreen`'s `barButtons` for Library), so the glass
   // keeps its width as the page takes over.
   const buttons = [
-    ...offline ? [] : [{ icon: 'plus', label: 'New Playlist', onPress: () => undefined }],
+    ...offline ? [] : [{ icon: 'plus', label: 'New', onPress: () => undefined }],
     ...onOpenDownloads ? [{ icon: 'arrow.down', label: 'Downloads', onPress: onOpenDownloads }] : [],
     { icon: 'magnifyingglass', label: 'Search library', onPress: () => undefined },
     { icon: 'ellipsis', label: 'Sort and view', onPress: () => undefined },
@@ -464,10 +464,18 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   };
 
   // iOS: plain symbols on one glass beside the title on a tab's own page, as Apple Music's
-  // Library: + where it makes something, Downloads, the search, and ⋯ with the sort and the view.
+  // Library: + (New Playlist, New Mix), Downloads, the search, and ⋯ with the sort and the view.
   const newPlaylistShown = !offline && !server;
-  const newButton = materialTabs || !newPlaylistShown ? null : mixScope ? { icon: 'plus', label: 'New Mix', onPress: newMix }
-    : category === 'Library' || playlistScope ? { icon: 'plus', label: 'New Playlist', onPress: newPlaylist } : null;
+  const newButton = materialTabs || !newPlaylistShown ? null : {
+    icon: 'plus',
+    label: 'New',
+    choices: [{
+      options: [
+        { id: 'new-playlist', title: 'New Playlist', icon: 'music.note.list', onPress: newPlaylist },
+        { id: 'new-mix', title: 'New Mix', icon: 'waveform', onPress: newMix },
+      ],
+    }],
+  };
   const choose = <T,>(set: (value: T) => void, value: T) => () => { tapFeedback(); set(value); };
   const sortChoices = <T extends string>(options: readonly T[], value: T, set: (value: T) => void) =>
     ({ heading: 'Sort By', options: options.map(option => ({ id: `sort:${option}`, title: headingTitle(option), checked: option === value, onPress: choose(set, option) })) });
