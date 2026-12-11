@@ -7,12 +7,24 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useHome } from '../data/queries';
 import { ChangeRefetch } from '../data/refetchThrottle';
 import { isShownQuery, ownQuery } from '../screenVisibility';
+import type { CollectionDownload } from '../downloads/model';
 import { SystemSurfaces } from './SystemSurfaces';
 
+type FakeDownloads = {
+  summary: () => { collections: { id: string; title: string }[] };
+  collection: (id: string) => CollectionDownload | undefined;
+  subscribe: (listener: () => void) => () => void;
+};
+
 const fake = vi.hoisted(() => ({
+  accountStatus: 'signedIn' as 'restoring' | 'signedIn' | 'signedOut',
+  downloads: null as FakeDownloads | null,
   catalog: { home: vi.fn() },
   native: {
-    hasWidgets: true, setSnapshot: vi.fn(async () => undefined), setListening: () => undefined,
+    hasWidgets: true,
+    setSnapshot: vi.fn(async () => undefined),
+    setDownloadActivity: vi.fn(async () => undefined),
+    setListening: () => undefined,
     addListener: () => ({ remove: () => undefined }),
   },
 }));
@@ -21,7 +33,7 @@ vi.mock('expo-linking', () => ({ getInitialURL: async () => null, addEventListen
 vi.mock('expo-router', () => ({ useRootNavigationState: () => null }));
 vi.mock('react-native-worklets', () => ({}));
 vi.mock('../account/AccountProvider', () => ({
-  useAccount: () => ({ state: { status: 'signedIn' } }),
+  useAccount: () => ({ state: { status: fake.accountStatus } }),
   useServerUrl: () => 'https://music.example.com',
   useSignedInApi: () => ({ catalog: fake.catalog }),
 }));
@@ -33,7 +45,11 @@ vi.mock('../data/realtime', () => {
   const realtime = { offline: false, holdOpen: () => () => undefined };
   return { useRealtime: () => realtime };
 });
-vi.mock('../downloads/DownloadsProvider', () => ({ useAvailabilityNow: () => ({ canPlay: () => true }), useDownloadManager: () => null, useViewer: () => null }));
+vi.mock('../downloads/DownloadsProvider', () => ({
+  useAvailabilityNow: () => ({ canPlay: () => true }),
+  useDownloadManager: () => fake.downloads,
+  useViewer: () => null,
+}));
 const fakePlayback = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   snapshot: {
@@ -71,8 +87,11 @@ vi.mock('../streamingCache/context', () => ({ useStreamingCache: () => null }));
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
+  fake.accountStatus = 'signedIn';
+  fake.downloads = null;
   fake.catalog.home.mockReset();
   fake.native.setSnapshot.mockClear();
+  fake.native.setDownloadActivity.mockClear();
 });
 
 afterEach(() => {
@@ -153,5 +172,84 @@ it('ignores unrelated session updates such as queue edits and volume changes', a
     expect(fake.native.setSnapshot).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it('dismisses leftover download Live Activities on cold launch when no downloads are active', async () => {
+  fake.native.hasWidgets = true;
+  const listeners = new Set<() => void>();
+  const collections = [{ id: 'album:a1', title: 'Harbor' }];
+  const stateById = new Map<string, CollectionDownload>([
+    ['album:a1', {
+      state: 'done', done: 10, total: 10, failed: 0, unavailable: 0, wait: null, retryable: false, gone: false, bytes: 1024,
+    } as CollectionDownload],
+  ]);
+  fake.downloads = {
+    summary: () => ({ collections }),
+    collection: id => stateById.get(id),
+    subscribe: listener => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    // First update must still send null so native adopts and ends any stale/active activity from a prior launch.
+    expect(fake.native.setDownloadActivity).toHaveBeenCalledTimes(1);
+    expect(fake.native.setDownloadActivity).toHaveBeenCalledWith(null);
+
+    // Subsequent updates with no active downloads stay deduplicated.
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+    expect(fake.native.setDownloadActivity).toHaveBeenCalledTimes(1);
+
+    // Starting a download sends the active Live Activity state.
+    await act(async () => {
+      stateById.set('album:a2', {
+        state: 'downloading', done: 1, total: 8, failed: 0, unavailable: 0, wait: null, retryable: false, gone: false, bytes: 512,
+      } as CollectionDownload);
+      collections.push({ id: 'album:a2', title: 'Tidewater' });
+      for (const listener of listeners) listener();
+    });
+    expect(fake.native.setDownloadActivity).toHaveBeenCalledTimes(2);
+    expect(fake.native.setDownloadActivity).toHaveBeenLastCalledWith({
+      title: 'Tidewater', detail: 'Downloading 2 of 8', done: 1, total: 8, finished: false,
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('waits until account restoration settles before dismissing a leftover Live Activity, and skips when widgets are unavailable', async () => {
+  fake.native.hasWidgets = true;
+  fake.accountStatus = 'restoring';
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+  client.setQueryData(queryKeys.home(), { sections: [] });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.native.setDownloadActivity).not.toHaveBeenCalled();
+
+    fake.accountStatus = 'signedOut';
+    await act(async () => root.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.native.setDownloadActivity).toHaveBeenCalledTimes(1);
+    expect(fake.native.setDownloadActivity).toHaveBeenCalledWith(null);
+  } finally {
+    act(() => root.unmount());
+  }
+
+  fake.native.setDownloadActivity.mockClear();
+  fake.native.hasWidgets = false;
+  fake.accountStatus = 'signedIn';
+  const noWidgetsRoot = createRoot(document.createElement('div'));
+  try {
+    await act(async () => noWidgetsRoot.render(<QueryClientProvider client={client}><SystemSurfaces /></QueryClientProvider>));
+    expect(fake.native.setDownloadActivity).not.toHaveBeenCalled();
+  } finally {
+    act(() => noWidgetsRoot.unmount());
   }
 });
