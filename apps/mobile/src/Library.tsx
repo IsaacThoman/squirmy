@@ -56,7 +56,8 @@ import { Cover } from './ui';
 import { deviceNoun } from './thisDevice';
 import { useAfter } from './library/useAfter';
 import { serverPageTitle } from './library/homeHeading';
-import { useFloatingNav } from './tabChrome';
+import { navButtonHeight, useFloatingNav } from './tabChrome';
+import { tabRowContentGap, tabRowTitleSize, tabRowTitleWidth } from './library/tabTitleRow';
 
 
 export type BrowseProps = {
@@ -132,27 +133,57 @@ const rowCoverPadding = 7;
 /** Under the Library's title, the search field and folder rows sit closer, as Search's field does under its own. */
 const controlsUnderTitle = 10;
 
+/** A tab's title row in the iPad's tab bar row: its top, and the width its title has before the tabs. */
+type InlineRow = { top: number; titleWidth: number };
+
 /**
- * Where a tab's title row goes: `rowTop`, `gap` under `top`, the safe area's, which the status
- * bar's soft edge covers (on iPad with the tabs at the top, under them). Home, the Library and
- * Search all put theirs here, so their titles sit at the same place on every tab.
+ * Where a tab's title row goes. Home, the Library and Search all put theirs in the same place,
+ * so their titles never move as the tabs change.
+ *
+ * On an iPad with the tabs floating at the top, the row is the tab bar's (`inline`): the title
+ * before the tabs, its buttons after them, as a pushed page's Back and buttons are, and the page's
+ * content starts `tabRowContentGap` under the tabs (`contentTop`). Elsewhere (the iPhone, a narrow
+ * window, the accessibility text sizes, or where the title and buttons would not fit beside the
+ * tabs) the row is `rowTop`, `gap` under `top`, the safe area's, which the status bar's soft edge covers.
  */
-function useTitleRow(gap: number): { top: number; rowTop: number } {
-  const top = useFloatingNav(gap).contentTop;
-  return { top, rowTop: top + gap };
+function useTitleRow(gap: number): { top: number; rowTop: number; contentTop: number; inline: InlineRow | null } {
+  const nav = useFloatingNav(gap);
+  const { fontScale } = useWindowDimensions();
+  const top = nav.contentTop;
+  const titleWidth = tabRowTitleWidth({ inTabBar: nav.inTabBar, side: nav.side, gutter, accessibilitySize: isAccessibilitySize(fontScale) });
+  if (titleWidth === null) return { top, rowTop: top + gap, contentTop: top + gap, inline: null };
+  return { top, rowTop: nav.top, contentTop: top + tabRowContentGap, inline: { top: nav.top, titleWidth } };
 }
 
-/** A tab's title, then the offline mark and the buttons, on one row that scrolls with the page. */
-function TitleRow({ title, style, children }: PropsWithChildren<{ title: ReactNode; style?: StyleProp<ViewStyle> }>) {
+/**
+ * A tab's title, then the offline mark and the buttons, on one row that scrolls with the page.
+ * `inline` (`useTitleRow`): in the iPad's tab bar row instead, pinned there over the page's soft
+ * edge as a pushed page's buttons are, the tabs between the title and the buttons.
+ */
+function TitleRow({ title, inline, style, children }: PropsWithChildren<{ title: ReactNode; inline?: InlineRow | null; style?: StyleProp<ViewStyle> }>) {
   const styles = useStyles();
+  const end = <View style={styles.titleEnd}>
+    {/* The symbol alone: with the word beside it, a title such as Playlists broke apart. */}
+    <OfflineBadge iconOnly />
+    {children}
+  </View>;
+  if (inline) {
+    return <View pointerEvents="box-none" style={[styles.tabRow, { top: inline.top }]}>
+      <View style={[styles.tabRowTitle, { width: inline.titleWidth }]}>{title}</View>
+      {end}
+    </View>;
+  }
   return <View style={[styles.pageHeader, style]}>
     <View style={[styles.titleSlot, styles.flex]}>{title}</View>
-    <View style={styles.titleEnd}>
-      {/* The symbol alone: with the word beside it, a title such as Playlists broke apart. */}
-      <OfflineBadge iconOnly />
-      {children}
-    </View>
+    {end}
   </View>;
+}
+
+/** A plain tab title (Home's): beside the iPad's tabs, one line at the row's size, shrinking rather than growing with the text size. */
+function PlainTitle({ title, inline }: { title: string; inline: boolean }) {
+  const styles = useStyles();
+  return <Text accessibilityRole="header" maxFontSizeMultiplier={inline ? 1 : displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
+    style={[styles.pageTitle, inline && styles.tabRowTitleText, styles.flex]}>{title}</Text>;
 }
 
 export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu, onOpenAccount, bottomInset = 155 }: BrowseProps) {
@@ -163,7 +194,7 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
   latest.current = { onOpen: anyOnOpen, onTrackMenu: anyOnTrackMenu };
   const onOpen = useCallback((href: Href) => latest.current.onOpen(href), []);
   const onTrackMenu = useCallback<BrowseProps['onTrackMenu']>((track, playlist) => latest.current.onTrackMenu(track, playlist), []);
-  const { top, rowTop } = useTitleRow(12);
+  const { top, contentTop, inline } = useTitleRow(12);
   const { state } = useAccount();
   const home = useHome();
   const wantlist = useWantlistEnabled();
@@ -189,20 +220,21 @@ export function HomeScreen({ link: anyLink, onOpen: anyOnOpen, onTrackMenu: anyO
       action={empty.findMusic ? { title: materialTabs ? 'Find music' : 'Find Music', onPress: () => { tapFeedback(); router.navigate('/(tabs)/(search)'); } } : undefined} />}
   </>;
 
+  // With large text on a narrow phone the title shrinks to stay on one line.
+  const titleRow = <TitleRow inline={inline} style={styles.homeHeader} title={<PlainTitle title="Home" inline={Boolean(inline)} />}>
+    {accountButton}
+  </TitleRow>;
+
   return <View style={styles.page}>
     <HomeList handle={list} sections={sections} link={link} onOpen={onOpen} onTrackMenu={onTrackMenu} scrollY={scrollY}
-      top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : rowTop - top} bottomInset={bottomInset} header={materialTabs ? <>
+      top={materialTabs ? 0 : top} contentGap={materialTabs ? 0 : contentTop - top} titleRow={inline ? inline.top + navButtonHeight : undefined} bottomInset={bottomInset} header={materialTabs ? <>
       <TabTitle title="Listen now" inline endRoom={tabBarEnd(0, Boolean(onOpenAccount))} />
       {states}
     </> : <>
-      {/* With large text on a narrow phone the title shrinks to stay on one line. */}
-      <TitleRow style={styles.homeHeader}
-        title={<Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.65}
-          style={[styles.pageTitle, styles.flex]}>Home</Text>}>
-        {accountButton}
-      </TitleRow>
+      {!inline && titleRow}
       {states}
     </>} />
+    {!materialTabs && inline && titleRow}
     {materialTabs && <TabAppBar title="Listen now" scrollY={scrollY} account={onOpenAccount} />}
   </View>;
 }
@@ -231,24 +263,24 @@ export function LibraryPlaceholder({ onOpenDownloads }: Pick<BrowseProps, 'onOpe
     { icon: 'magnifyingglass', label: 'Search library', onPress: () => undefined },
     { icon: 'ellipsis', label: 'Sort and view', onPress: () => undefined },
   ];
+  const row = <TitleRow inline={titleRow.inline} style={styles.libraryHeader}
+    title={<TitleMenu title="Library" hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value="Library"
+      inline={Boolean(titleRow.inline)} onChange={() => undefined} />}>
+    <BarButtons buttons={buttons} />
+  </TitleRow>;
   return <View style={styles.page}>
-    <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>
-      <TitleRow style={styles.libraryHeader}
-        title={<TitleMenu title="Library" hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value="Library" onChange={() => undefined} />}>
-        <BarButtons buttons={buttons} />
-      </TitleRow>
-    </View>
+    {titleRow.inline ? row : <View style={[styles.placeholderHeader, { paddingTop: titleRow.rowTop }]}>{row}</View>}
   </View>;
 }
 
 /** iOS: Search's title and field in their places until the tab is first chosen, as `LibraryPlaceholder` stands for the Library. */
 export function SearchPlaceholder() {
   const styles = useStyles();
-  const { rowTop } = useTitleRow(12);
-  return <View style={[styles.page, { paddingTop: rowTop }]}>
-    <TitleRow title={<TitleMenu title="Search" hint="Chooses what Search finds" sections={searchScopes} icon={scopeIcon} value="all"
-      label={searchMenuLabel} onChange={() => undefined} />} />
-    <View style={styles.searchHeader}><SearchField value="" onChange={noChange} placeholder={searchPlaceholders.all} /></View>
+  const { rowTop, contentTop, inline } = useTitleRow(12);
+  return <View style={[styles.page, { paddingTop: inline ? contentTop : rowTop }]}>
+    <TitleRow inline={inline} title={<TitleMenu title="Search" hint="Chooses what Search finds" sections={searchScopes} icon={scopeIcon} value="all"
+      label={searchMenuLabel} inline={Boolean(inline)} onChange={() => undefined} />} />
+    <View style={[styles.searchHeader, inline && styles.searchHeaderInline]}><SearchField value="" onChange={noChange} placeholder={searchPlaceholders.all} /></View>
   </View>;
 }
 const noChange = () => undefined;
@@ -432,13 +464,17 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
   const loadMore = !playlistScope && !mixScope && !searching && !offline && library.hasNextPage;
   // A pushed page keeps the top for its floating back button, as the other pages do, unless it is in
   // the tab bar's row. The tab's own title row may share that row itself (`useTitleRow`).
-  const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : titleRow.rowTop;
+  const inline = onBack || materialTabs ? null : titleRow.inline;
+  const contentTop = onBack ? top + (floatingNav.inTabBar ? contentGap : backButtonSpace) : inline ? titleRow.contentTop : titleRow.rowTop;
   // iOS: the first tiles stand as far under the title as Home's, and rows' covers too (rows pad
   // their own). The search field and folder rows sit closer, and a group's title (Your Mixes)
   // keeps its own room above it (`groupTop`).
   const foldersShown = Boolean(currentFolder) || (playlistScope && !query.trim() && Boolean(folders.data?.length));
   const titleGap = showSearch || foldersShown || Boolean(groups?.[0]?.title) ? controlsUnderTitle
     : showSongs || !grid ? contentUnderTitle - rowCoverPadding : contentUnderTitle;
+  // With the title beside the iPad's tabs, the first tiles stand as far under them as Home's
+  // (its recently played grid's 4 points); rows' covers, the search field and folder rows start at once.
+  const inlineLead = titleGap === contentUnderTitle ? 4 : 0;
   const newPlaylist = () => {
     tapFeedback();
     onOpen({ pathname: '/name-playlist', params: { mode: 'create' } });
@@ -457,8 +493,8 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     onPress: () => {
       tapFeedback();
       if (showSearch) setQuery('');
-      // The field opens at the top of the page, which the floating button may be far from.
-      else if (inBackRow) scrollToTop();
+      // The field opens at the top of the page, which the floating (or pinned, beside the iPad's tabs) button may be far from.
+      else if (inBackRow || inline) scrollToTop();
       setShowSearch(!showSearch);
     },
   };
@@ -543,10 +579,21 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
     { icon: searchButton.icon, label: searchButton.label, onPress: () => { if (!showSearch) scrollToTop(); searchButton.onPress(); } },
   ] : [];
 
+  const titleRowView = <TitleRow inline={inline} style={[styles.libraryHeader, { marginBottom: titleGap }]} title={server
+    ? inline ? <PlainTitle title={title} inline /> : <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
+    : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value={category} inline={Boolean(inline)} onChange={next => {
+      tapFeedback();
+      setCategory(next);
+      setFolderId(null);
+      scrollToTop();
+    }} />}>
+    {!inBackRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
+  </TitleRow>;
+
   return <View style={styles.page}>
     <LibraryList handle={list} mode={grid ? 'grid' : 'list'} items={items} groups={groups} songs={songList} showSongHeading={!showSongs}
       columns={columns} tileSize={tileSize} gap={gap} onEndReached={loadMore ? library.loadMore : undefined} scrollY={scrollY}
-      top={top} contentTop={materialTabs ? 0 : contentTop} bottomInset={bottomInset} onOpen={onOpen}
+      top={top} contentTop={materialTabs ? 0 : contentTop} titleRow={inline ? inline.top + navButtonHeight : undefined} bottomInset={bottomInset} onOpen={onOpen}
       header={materialTabs ? <>
         {/* The title and chips reach the screen's edges; the list pads its rows. */}
         <View style={styles.bleed}>
@@ -570,16 +617,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>
         {states}
       </> : <>
-        <TitleRow style={[styles.libraryHeader, { marginBottom: titleGap }]} title={server
-          ? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={[styles.pageTitle, styles.flex]}>{title}</Text>
-          : <TitleMenu title={title} hint="Chooses what the library shows" sections={librarySections} icon={categoryIcon} value={category} onChange={next => {
-            tapFeedback();
-            setCategory(next);
-            setFolderId(null);
-            scrollToTop();
-          }} />}>
-          {!inBackRow && barButtons.length > 0 && <BarButtons buttons={barButtons} />}
-        </TitleRow>
+        {inline ? <View style={{ height: inlineLead }} /> : titleRowView}
         {folderRows}
         {states}
       </>}
@@ -591,6 +629,7 @@ export function LibraryScreen({ link: anyLink, onTrackMenu, onOpen, onOpenDownlo
         </View>}
         {!playlistScope && !mixScope && capped && <Text style={styles.matchNote}>Showing the best {libraryMatchLimit} matches. Type more to narrow them down.</Text>}
       </>} />
+    {inline && titleRowView}
     {!materialTabs && onBack && <View pointerEvents="box-none" style={[styles.nav, { top: floatingNav.top }]}>
       <BrowseBackButton onPress={onBack} />
       {barButtons.length > 0 && <View style={styles.navEnd}><BarButtons buttons={barButtons} /></View>}
@@ -712,7 +751,7 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
   // iOS: the field has the keyboard.
   const [focused, setFocused] = useState(false);
   // iOS: the title row, where Home's and the Library's are.
-  const { rowTop } = useTitleRow(12);
+  const { rowTop, contentTop, inline } = useTitleRow(12);
   const viewed = useMemo(() => recents.list.slice(0, recentItems), [recents.list]);
   const found = useReusedItems(active ? list.items : null);
   // iOS: a search typed from the landing page keeps that page until its first results are in, or
@@ -858,10 +897,10 @@ export function SearchScreen({ link: anyLink, onOpen, onTrackMenu, bottomInset =
 
   // The title, a menu of what Search looks in, as the Library's title is a menu of what it shows,
   // on the row Home's and the Library's titles take; the search field under it; the results under that.
-  return <View style={[styles.page, { paddingTop: rowTop }]}>
-    <TitleRow title={<TitleMenu title={filter === 'all' ? 'Search' : searchMenuLabel(filter)} hint="Chooses what Search finds"
-      sections={searchScopes} icon={scopeIcon} value={filter} label={searchMenuLabel} onChange={next => { tapFeedback(); setFilter(next); }} />} />
-    <View style={styles.searchHeader}>
+  return <View style={[styles.page, { paddingTop: inline ? contentTop : rowTop }]}>
+    <TitleRow inline={inline} title={<TitleMenu title={filter === 'all' ? 'Search' : searchMenuLabel(filter)} hint="Chooses what Search finds"
+      sections={searchScopes} icon={scopeIcon} value={filter} label={searchMenuLabel} inline={Boolean(inline)} onChange={next => { tapFeedback(); setFilter(next); }} />} />
+    <View style={[styles.searchHeader, inline && styles.searchHeaderInline]}>
       <SearchField inputRef={searchInput} value={query} onChange={setQuery} placeholder={searchPlaceholders[filter]} onFocusChange={setFocused} cancels />
     </View>
     {searchList}
@@ -877,6 +916,12 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   pageHeader: { marginHorizontal: gutter, flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight, gap: 12 },
   titleSlot: { flexDirection: 'row', alignItems: 'center', minHeight: titleRowHeight },
   titleEnd: { flexDirection: 'row', alignItems: 'center', gap: 12, marginLeft: 'auto', minHeight: titleRowHeight },
+  // The tab bar's row on iPad (`TitleRow`'s `inline`): as tall as the tabs, over the page's soft edge.
+  tabRow: {
+    position: 'absolute', left: 0, right: 0, zIndex: 2, height: navButtonHeight, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter,
+  },
+  tabRowTitle: { flexDirection: 'row', alignItems: 'center' },
+  tabRowTitleText: { fontSize: tabRowTitleSize },
   nav: { position: 'absolute', left: 0, right: 0, zIndex: 2, flexDirection: 'row', alignItems: 'center', paddingHorizontal: gutter },
   navEnd: { marginLeft: 'auto' },
   libraryHeader: { marginHorizontal: 0, marginBottom: contentUnderTitle },
@@ -894,6 +939,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   searching: { paddingVertical: 48, alignItems: 'center' },
   // Under Search's title, as the Library's search field is under its own.
   searchHeader: { marginHorizontal: gutter, marginTop: 6 },
+  // Under the iPad's tabs the field starts where the other tabs' content does (`tabRowContentGap`).
+  searchHeaderInline: { marginTop: 0 },
   // As a section title in the native list (`BrowseMetrics.sectionFont`, Title 2), and Recently Viewed's heading.
   scopeHeading: { flexDirection: 'row', alignItems: 'center', minHeight: 44, marginTop: 6 },
   scopeTitle: { color: colors.text, fontSize: 22, fontWeight: '700' },
