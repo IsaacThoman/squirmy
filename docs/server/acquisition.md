@@ -86,6 +86,8 @@ Then its tracks can be checked again when someone opens an album or prepares the
 
 An album page lists the songs of one edition, and a provider can only supply versions it carries. When MusicBrainz lists a digital release out the same day as the CD, the page shows the digital one, the edition stores sell: a CD can hold versions only it has (a solo take, a demo), which stay gray. Music fetched for an album does not tie its page to the edition it showed then; it chooses again the next time its details are refreshed. A provider that is only busy or rate limited never makes a track unavailable: the server asks again after a few seconds, longer each time, and the request waits.
 
+If Squirmy cannot import a delivery, for example because the managed library drive is missing, the filesystem is read-only, or the disk is full, the job shows the import error and the track stays eligible for another fetch. The same applies when identification times out or the importer cannot read the audio. These errors leave provider health unchanged. A readable delivery verified as the wrong recording still counts as a miss.
+
 ### Setting the mode
 
 The provider declares its mode, but you can set it: `PATCH /api/v1/admin/acquisition/providers/:id` with `{"coverage":"assume_available"}`. Do this for a provider that can fetch nearly anything, so search results are playable on first sight instead of a moment later. Your choice stays when the server asks the provider for its capabilities again; set the other value to change it back.

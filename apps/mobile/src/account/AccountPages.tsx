@@ -4,7 +4,7 @@ import { SheetPage, SheetStack, useSheetNavigation } from '../SheetStack';
 import { useAccount } from './AccountProvider';
 import { DeleteAccountPage } from './DeleteAccountPage';
 import { PairingSteps, pairingTitle } from './PairTvSheet';
-import { CrossfadePage, EqualizerPage, NormalizationPage, PasskeysPage, SettingsPage, StoragePage, WatchPage } from './SettingsPage';
+import { AudioFormatPage, CrossfadePage, EqualizerPage, NormalizationPage, PasskeysPage, SettingsPage, StoragePage, WatchPage } from './SettingsPage';
 import { UploadAlbumPage, UploadsPage } from './UploadsPage';
 
 /*
@@ -19,6 +19,7 @@ export function accountPage(page: string): ReactNode {
   switch (page) {
     case 'settings': return <SettingsPage />;
     case 'settings/normalization': return <NormalizationPage />;
+    case 'settings/audio-format': return <AudioFormatPage />;
     case 'settings/crossfade': return <CrossfadePage />;
     case 'settings/equalizer': return <EqualizerPage />;
     case 'settings/passkeys': return <PasskeysPage />;

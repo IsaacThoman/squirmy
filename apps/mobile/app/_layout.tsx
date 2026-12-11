@@ -142,6 +142,7 @@ function Routes() {
         <Stack.Screen name="account" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="pair" options={sheet} />
         <Stack.Screen name="settings" options={tall} />
+        <Stack.Screen name="audio-format" options={tall} />
         <Stack.Screen name="downloads" options={tall} />
         <Stack.Screen name="your-uploads" options={tall} />
         {/* Android's Compose sheet, iOS's alert with a field: either way the route only hosts it. */}

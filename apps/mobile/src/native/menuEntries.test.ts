@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ratingAction, trackActionKey, type TrackAction } from '../library/trackActionList';
-import { findEntry, findRowAction, menuEntriesJson, menuTitle, rowMenuEntries, runTrackEntry, trackMenuEntries } from './menuEntries';
+import { choiceEntryId, findEntry, findRowAction, isChoiceEntry, menuEntriesJson, menuTitle, rowMenuEntries, runRowEntry, runTrackEntry, trackMenuEntries } from './menuEntries';
 
 const actions: TrackAction[] = [
   { id: 'play', title: 'Play now', icon: 'play.fill' },
@@ -174,6 +174,44 @@ describe('rowMenuEntries', () => {
   it('saves a collection with the heart and removes it with the slashed heart, as a song', () => {
     expect(rowMenuEntries([{ title: 'Save to library', icon: 'heart' }, { title: 'Remove from library', icon: 'heart.slash' }]))
       .toEqual([{ id: 'Save to library', title: 'Save to Library', icon: 'heart' }, { id: 'Remove from library', title: 'Remove from Library', icon: 'heart.slash' }]);
+  });
+
+  it('makes an action\'s choices a submenu of headed sections, the one in force checked, after what goes to', () => {
+    const entries = rowMenuEntries([
+      { title: 'Go to artist', icon: 'music.mic' },
+      { title: 'Audio format', icon: 'square.stack', choices: [
+        { heading: 'Plays by default', options: [{ id: 'automatic', title: 'Automatic', subtitle: 'Best stereo', checked: true }] },
+        { heading: 'Stereo', options: [{ id: 'r:lossless', title: 'Lossless', subtitle: 'FLAC · 16-bit/44.1 kHz · On demand' }] },
+        { options: [{ id: 'retry-formats', title: 'Retry checking formats' }] },
+      ] },
+    ]);
+    expect(entries.map(entry => entry.id)).toEqual(['section:goTo', 'section:edit']);
+    const format = entries[1]!.children![0]!;
+    expect(format).toMatchObject({ id: 'Audio format', title: 'Audio Format', icon: 'square.stack' });
+    expect(format).not.toHaveProperty('subtitle');
+    expect(format.children!.map(section => [section.title, section.inline, section.children!.map(({ id, title, subtitle, checked }) => ({ id, title, subtitle, checked }))]))
+      .toEqual([
+        ['Plays by default', true, [{ id: choiceEntryId('Audio format', 'automatic'), title: 'Automatic', subtitle: 'Best stereo', checked: true }]],
+        ['Stereo', true, [{ id: choiceEntryId('Audio format', 'r:lossless'), title: 'Lossless', subtitle: 'FLAC · 16-bit/44.1 kHz · On demand', checked: undefined }]],
+        ['', true, [{ id: choiceEntryId('Audio format', 'retry-formats'), title: 'Retry Checking Formats', subtitle: undefined, checked: undefined }]],
+      ]);
+    expect(format.children!.flatMap(section => section.children!).every(choice => isChoiceEntry(choice.id))).toBe(true);
+    expect(isChoiceEntry('Audio format')).toBe(false);
+  });
+
+  it('runs an action or one of its choices by its entry\'s id', () => {
+    const lossless = vi.fn();
+    const artist = vi.fn();
+    const actions = [
+      { title: 'Go to artist', icon: 'music.mic', onPress: artist },
+      { title: 'Audio format', icon: 'square.stack', onPress: vi.fn(), choices: [{ options: [{ id: 'r:lossless', title: 'Lossless', onPress: lossless }] }] },
+    ];
+    runRowEntry(actions, choiceEntryId('Audio format', 'r:lossless'));
+    runRowEntry(actions, 'Go to artist');
+    runRowEntry(actions, choiceEntryId('Audio format', 'gone'));
+    expect(lossless).toHaveBeenCalledOnce();
+    expect(artist).toHaveBeenCalledOnce();
+    expect(actions[1]!.onPress).not.toHaveBeenCalled();
   });
 
   it('turns Block red and the wantlist\'s star into a bookmark', () => {

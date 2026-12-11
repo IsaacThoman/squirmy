@@ -42,11 +42,19 @@ export function movedTitle(button: AlbumNavProps): string {
 /**
  * The ⋮ menu with the moved buttons in it: after what plays and edits the collection, before
  * a destructive end (Delete Playlist), which keeps its place last. A moved button with choices
- * (the audio format) runs `openChoices` instead of its own press.
+ * (the audio format) runs `openChoices` instead of its own press (Android's choice sheet); with
+ * `submenus` (iOS) its choices are a submenu in the menu, the one in force checked in it. A
+ * refused pick says so on the page (`FailureLine`).
  */
-export function overflowMenu(menu: readonly RowAction[], moved: readonly AlbumNavProps[], openChoices: (button: AlbumNavProps) => void): RowAction[] {
+export function overflowMenu(menu: readonly RowAction[], moved: readonly AlbumNavProps[], openChoices: (button: AlbumNavProps) => void,
+  { submenus = false }: { submenus?: boolean } = {}): RowAction[] {
   if (!moved.length) return [...menu];
-  const entries: RowAction[] = moved.map(button => ({
+  const entries: RowAction[] = moved.map(button => (submenus && button.role === 'versions' && button.choices ? {
+    title: 'Audio format',
+    icon: 'square.stack',
+    onPress: noop,
+    choices: button.choices,
+  } : {
     title: movedTitle(button),
     icon: button.role === 'reorder' ? 'arrow.up.arrow.down' : button.role === 'share' ? 'square.and.arrow.up' : 'square.stack',
     onPress: button.choices ? () => openChoices(button) : button.onPress ?? noop,
@@ -62,22 +70,31 @@ const noop = () => undefined;
 
 /**
  * Where a collection page's actions go on iPhone and iPad (`PageChrome.ios.tsx`): one glass
- * group in the top bar's trailing corner, the heart, the download, the format and ⋯ in that
- * order. Reordering and sharing move into ⋯, as on Android; the format keeps its button, which
- * says what plays. While a playlist's songs are reordered the bar shows `done` alone.
+ * group in the top bar's trailing corner, the heart, the download and ⋯ in that order.
+ * Reordering, sharing and an album's Audio Format move into ⋯, as on Android, the format as a
+ * submenu of its choices; while a pick is on its way ⋯ spins. While a playlist's songs are
+ * reordered the bar shows `done` alone.
  */
 export function planNavGroup(nav: readonly (AlbumNavProps | false | null | undefined)[]): { group: AlbumNavProps[]; done?: AlbumNavProps } {
   const buttons = nav.filter((button): button is AlbumNavProps => Boolean(button));
   const reorder = buttons.find(button => button.role === 'reorder');
   if (reorder?.selected) return { group: [], done: reorder };
-  const moved = buttons.filter(button => button.role === 'reorder' || button.role === 'share');
+  const moved = buttons.filter(button => button.role === 'reorder' || button.role === 'share' || button.role === 'versions');
   const kept = buttons.filter(button => !moved.includes(button));
   if (!moved.length) return { group: kept };
+  const busy = moved.some(button => button.busy);
   const menu = kept.find(button => button.icon === 'ellipsis');
   // A ⋯ that is busy (a playlist being deleted) offers nothing until it is done.
   if (menu && !menu.menu) return { group: kept };
-  if (!menu) return { group: [...kept, { icon: 'ellipsis', label: `More options, ${moved.map(button => button.label).join(', ')}`, menu: overflowMenu([], moved, noop) }] };
-  return { group: kept.map(button => (button === menu ? { ...menu, menu: overflowMenu(menu.menu!, moved, noop) } : button)) };
+  if (!menu) {
+    return { group: [...kept, {
+      icon: 'ellipsis', label: `More options, ${moved.map(button => button.label).join(', ')}`,
+      menu: overflowMenu([], moved, noop, { submenus: true }), ...busy ? { busy } : {},
+    }] };
+  }
+  return { group: kept.map(button => (button === menu
+    ? { ...menu, menu: overflowMenu(menu.menu!, moved, noop, { submenus: true }), ...busy ? { busy } : {} }
+    : button)) };
 }
 
 /** An entry of an anchored menu (`DropdownMenu`'s `MenuEntry`): `divider` starts a group. */

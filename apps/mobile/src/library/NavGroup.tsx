@@ -7,7 +7,7 @@ import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import type { ComponentProps } from 'react';
 import { View } from 'react-native';
 import { ProgressRing } from '../downloads/DownloadMarkIcon';
-import { findRowAction, rowMenuEntries, type MenuEntry } from '../native/menuEntries';
+import { isChoiceEntry, rowMenuEntries, runRowEntry, type MenuEntry } from '../native/menuEntries';
 import { prominentTint } from '../SheetStack';
 import { useAccessibilityLook, useAppearance, useColors } from '../theme';
 import type { AlbumNavProps } from './AlbumButtons';
@@ -21,14 +21,26 @@ import type { AlbumNavProps } from './AlbumButtons';
 type SymbolName = ComponentProps<typeof Image>['systemName'];
 const hitShape = contentShape(shapes.rectangle());
 
-/** A page's ⋯ entries (`rowMenuEntries`): its sections, submenus (Share's link lifetimes), then buttons, destructive ones red. */
+/**
+ * A page's ⋯ entries (`rowMenuEntries`): its sections, submenus (Share's link lifetimes, an
+ * album's Audio Format), then buttons, destructive ones red. A submenu's choices are drawn as a
+ * picker's: the one in force checked, its subtitle under it.
+ */
 export function PageMenuEntries({ entries, run }: { entries: readonly MenuEntry[]; run: (id: string) => void }) {
   return entries.map(entry => (entry.children && entry.inline
-    ? <Section key={entry.id}><PageMenuEntries entries={entry.children} run={run} /></Section>
+    ? <Section key={entry.id} title={entry.title || undefined}><PageMenuEntries entries={entry.children} run={run} /></Section>
     : entry.children
-      ? <Menu key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}><PageMenuEntries entries={entry.children} run={run} /></Menu>
-      : <Button key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}
-        role={entry.destructive ? 'destructive' : undefined} onPress={() => run(entry.id)} />));
+      ? <Menu key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}>
+        <PageMenuEntries entries={entry.children} run={run} />
+      </Menu>
+      : isChoiceEntry(entry.id)
+        // A toggle is how a SwiftUI menu checks an item; choosing the checked one again leaves it so.
+        ? <Toggle key={entry.id} isOn={entry.checked ?? false} onIsOnChange={() => run(entry.id)}>
+          <Text>{entry.title}</Text>
+          {entry.subtitle ? <Text>{entry.subtitle}</Text> : null}
+        </Toggle>
+        : <Button key={entry.id} label={entry.title} systemImage={entry.icon as SymbolName}
+          role={entry.destructive ? 'destructive' : undefined} onPress={() => run(entry.id)} />));
 }
 
 /**
@@ -73,7 +85,7 @@ export const navGroupSlot = 44;
 
 /**
  * A page's buttons in the top bar's trailing corner as one glass capsule, as a navigation bar
- * groups its items: the heart, the download, the format and the ⋯, each a symbol 44 points
+ * groups its items: the heart, the download and the ⋯, each a symbol 44 points
  * wide, the glass shared (`glassEffect` over the row, not one per button). A download's ring
  * goes around its symbol.
  */
@@ -96,7 +108,7 @@ export function NavGroup({ buttons }: { buttons: readonly AlbumNavProps[] }) {
               modifiers={[slot, hitShape, accessibilityHidden(true)]} />;
           const look = [buttonStyle('plain'), accessibilityLabel(button.label)];
           const items = button.menu
-            ? <PageMenuEntries entries={rowMenuEntries(button.menu)} run={title => findRowAction(button.menu!, title)?.onPress()} />
+            ? <PageMenuEntries entries={rowMenuEntries(button.menu)} run={id => runRowEntry(button.menu!, id)} />
             : button.choices && <NavChoices choices={button.choices} />;
           return items
             ? <Menu key={button.label} label={content} modifiers={[...look, menuIndicator('hidden'), menuOrder('fixed')]}>{items}</Menu>

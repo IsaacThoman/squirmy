@@ -1,4 +1,4 @@
-import type { AcquirableFormat, AlbumVersion } from '@squirmy/contracts';
+import { DEFAULT_AUDIO_FORMATS, defaultAudioFormats, type AcquirableFormat, type AlbumVersion } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import type { AlbumNavProps } from './AlbumButtons';
 import { versionsButton } from './versions';
@@ -34,7 +34,7 @@ const shown = (button: AlbumNavProps | false) => {
   return button;
 };
 
-describe('the album page’s Versions button', () => {
+describe('the album page’s Audio Format choices', () => {
   it('shows from two versions or when on-demand formats are available', () => {
     expect(versionsButton({ ...album, ownedVersions: [lp] }, idle, () => undefined)).toBe(false);
     expect(shown(versionsButton(album, idle, () => undefined)).icon).toBe('square.stack');
@@ -65,6 +65,17 @@ describe('the album page’s Versions button', () => {
     expect(spatial!.options.map(({ title, subtitle }) => ({ title, subtitle }))).toEqual([
       { title: 'Dolby Atmos', subtitle: 'E-AC-3 · 773 kbps · On server' },
     ]);
+  });
+
+  it('says how Automatic chooses by the account\'s format order', () => {
+    const owned = { title: 'Ö', ownedVersions: [aac, atmos], versionId: null, canAcquireFormats: false };
+    const automatic = (options: Parameters<typeof versionsButton>[3]) => shown(versionsButton(owned, idle, () => undefined, options)).choices![0]!.options[0]!.subtitle;
+    expect(automatic({ audioFormats: DEFAULT_AUDIO_FORMATS })).toBe('Best stereo');
+    expect(automatic({ audioFormats: defaultAudioFormats(true) })).toBe('Best available');
+    expect(automatic({ audioFormats: [
+      { tier: 'lossy', acquireOnDemand: false }, { tier: 'lossless', acquireOnDemand: true },
+      { tier: 'hi_res_lossless', acquireOnDemand: true }, { tier: 'dolby_atmos', acquireOnDemand: false },
+    ] })).toBe('Your format order');
   });
 
   it('groups multiple editions by release heading', () => {

@@ -23,6 +23,8 @@ import { useAlbumFormats } from '../../library/useAcquireFormats';
 import { useVersionPick } from '../../library/useVersionPick';
 import { versionFailure, versionsButton } from '../../library/versions';
 import { usePlaybackActions } from '../../playback';
+import { atmosCapable } from '../../audioFormats';
+import { supportedCodecs } from '../../player/engine';
 import { Artwork } from '../Artwork';
 import { Button, SystemButton } from '../Button';
 import { CollectionLockup } from '../CollectionLockup';
@@ -83,7 +85,9 @@ export function AlbumPage({ id }: { id: string }) {
   if (!data) return <QueryPageState query={album} what="this album" />;
   const tracks = data.discs.flatMap(disc => disc.tracks);
   const context: PlaybackContext = { type: 'album', id: data.id, title: data.title };
-  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, { preferAtmos: settings.data?.dolbyAtmos === 'auto' });
+  // Automatic follows the account's format order, without Dolby Atmos where this device can't decode it.
+  const formatOrder = { audioFormats: settings.data?.audioFormats, atmosCapable: atmosCapable(supportedCodecs()) };
+  const prepare = !offline && !album.isPlaceholderData && albumNeedsPreparing(data, viewer, formatOrder);
   const play = (shuffle: boolean, start?: number) => actions.playTracks(tracks, { start, shuffle, context, prepare });
   const playable = tracks.some(canPlay);
   const awaiting = album.isPlaceholderData || lookingUp;
@@ -129,10 +133,10 @@ export function AlbumPage({ id }: { id: string }) {
     formats: formats.data?.items,
     formatsError: formats.isError,
     onRetryFormats: () => { void formats.refetch(); },
-    preferAtmos: settings.data?.dolbyAtmos === 'auto',
+    ...formatOrder,
   });
   // "Album" goes without saying on an album's page; a single, an EP or a live record says what it is.
-  const format = album.isPlaceholderData ? null : albumFormat(data);
+  const format = album.isPlaceholderData ? null : albumFormat(data, formatOrder);
   const facts = [data.type !== 'album' && albumTypeLabels[data.type], data.genres[0], data.year, format?.label, albumNote(data, viewer)].filter(Boolean).join(' · ');
   const failure = versionFailed ? versionFailure(data.title) : wantFailure !== undefined ? wantFailureMessage(wantFailure, data.title) : null;
   const similarTracks = similar.data ? similarShown(similar.data, data.id) : [];
