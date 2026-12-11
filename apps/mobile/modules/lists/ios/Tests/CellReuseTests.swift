@@ -212,6 +212,95 @@ final class CellReuseTests: XCTestCase {
     cell.configure(id: "next", content: nil, colors: colors, reorders: false, category: .large)
     XCTAssertTrue((row.layer.animationKeys() ?? []).isEmpty)
     XCTAssertTrue((pill.layer.animationKeys() ?? []).isEmpty)
+    let symbol = try XCTUnwrap(pill.subviews.compactMap { $0 as? UIImageView }.first)
+    XCTAssertEqual(pill.symbolAlignment, .center)
+    XCTAssertEqual(symbol.transform, .identity)
+    XCTAssertTrue((symbol.layer.animationKeys() ?? []).isEmpty)
+  }
+
+  func testQueueRowSwipePillAnimatesSymbolAcrossFullSwipeAndResetsOnReuse() throws {
+    XCTAssertEqual(SwipePill.symbolCenterX(for: .center, width: 200), 100, accuracy: 0.001)
+    XCTAssertEqual(SwipePill.symbolCenterX(for: .left, width: 200), QueueRowCell.pillMinimum / 2, accuracy: 0.001)
+    XCTAssertEqual(SwipePill.symbolCenterX(for: .right, width: 200), 200 - QueueRowCell.pillMinimum / 2, accuracy: 0.001)
+
+    let window = UIWindow(frame: frame)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let cell = QueueRowCell(frame: frame)
+    window.addSubview(cell)
+    cell.configure(id: "a:1", content: ItemContent(kind: "queue", title: "Song", label: "Song"), colors: colors, reorders: false, category: .large,
+                   leading: [queue], trailing: [remove], fullSwipe: ["leading", "trailing"])
+    cell.layoutIfNeeded()
+    let pills = cell.subviews.compactMap { $0 as? SwipePill }
+    let leading = try XCTUnwrap(pills.first { $0.spec == queue })
+    let trailing = try XCTUnwrap(pills.first { $0.spec == remove })
+    let leadingSymbol = try XCTUnwrap(leading.subviews.compactMap { $0 as? UIImageView }.first)
+    let trailingSymbol = try XCTUnwrap(trailing.subviews.compactMap { $0 as? UIImageView }.first)
+
+    let threshold = frame.width * QueueRowCell.fullSwipe
+    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+
+    // Trailing: unarmed -> armed -> ongoing drag -> unarmed.
+    cell.updateSwipe(offset: -(threshold - 10))
+    trailing.layoutIfNeeded()
+    XCTAssertEqual(trailing.symbolAlignment, .center)
+    XCTAssertEqual(trailingSymbol.center.x, SwipePill.symbolCenterX(for: .center, width: trailing.bounds.width), accuracy: 1)
+    XCTAssertTrue((trailingSymbol.layer.animationKeys() ?? []).isEmpty)
+
+    cell.updateSwipe(offset: -(threshold + 10))
+    XCTAssertEqual(trailing.symbolAlignment, .left)
+    XCTAssertEqual(trailingSymbol.center.x, SwipePill.symbolCenterX(for: .left, width: trailing.bounds.width), accuracy: 1)
+    if !reduceMotion {
+      XCTAssertFalse((trailingSymbol.layer.animationKeys() ?? []).isEmpty)
+    }
+
+    // Continuing to drag while sliding must not strip the in-flight slide animation.
+    cell.updateSwipe(offset: -(threshold + 24))
+    trailing.layoutIfNeeded()
+    XCTAssertEqual(trailing.symbolAlignment, .left)
+    XCTAssertEqual(trailingSymbol.center.x, SwipePill.symbolCenterX(for: .left, width: trailing.bounds.width), accuracy: 1)
+    if !reduceMotion {
+      XCTAssertFalse((trailingSymbol.layer.animationKeys() ?? []).isEmpty)
+    }
+
+    // Pulling back across the threshold animates back to center.
+    cell.updateSwipe(offset: -(threshold - 12))
+    XCTAssertEqual(trailing.symbolAlignment, .center)
+    XCTAssertEqual(trailingSymbol.center.x, SwipePill.symbolCenterX(for: .center, width: trailing.bounds.width), accuracy: 1)
+    if !reduceMotion {
+      XCTAssertFalse((trailingSymbol.layer.animationKeys() ?? []).isEmpty)
+    }
+
+    // Leading: unarmed -> armed -> ongoing drag (where the right anchor tracks the growing width) -> reuse reset.
+    cell.updateSwipe(offset: threshold - 10)
+    leading.layoutIfNeeded()
+    XCTAssertEqual(leading.symbolAlignment, .center)
+    XCTAssertEqual(leadingSymbol.center.x, SwipePill.symbolCenterX(for: .center, width: leading.bounds.width), accuracy: 1)
+
+    cell.updateSwipe(offset: threshold + 10)
+    XCTAssertEqual(leading.symbolAlignment, .right)
+    XCTAssertEqual(leadingSymbol.center.x, SwipePill.symbolCenterX(for: .right, width: leading.bounds.width), accuracy: 1)
+    if !reduceMotion {
+      XCTAssertFalse((leadingSymbol.layer.animationKeys() ?? []).isEmpty)
+    }
+
+    let previousLeadingWidth = leading.bounds.width
+    cell.updateSwipe(offset: threshold + 30)
+    leading.layoutIfNeeded()
+    XCTAssertGreaterThan(leading.bounds.width, previousLeadingWidth)
+    XCTAssertEqual(leadingSymbol.center.x, SwipePill.symbolCenterX(for: .right, width: leading.bounds.width), accuracy: 1)
+    if !reduceMotion {
+      XCTAssertFalse((leadingSymbol.layer.animationKeys() ?? []).isEmpty)
+    }
+
+    // Cell reuse clears any in-flight symbol slide, resets transform and returns alignment to center.
+    cell.prepareForReuse()
+    XCTAssertEqual(leading.symbolAlignment, .center)
+    XCTAssertEqual(trailing.symbolAlignment, .center)
+    XCTAssertEqual(leadingSymbol.transform, .identity)
+    XCTAssertEqual(trailingSymbol.transform, .identity)
+    XCTAssertTrue((leadingSymbol.layer.animationKeys() ?? []).isEmpty)
+    XCTAssertTrue((trailingSymbol.layer.animationKeys() ?? []).isEmpty)
   }
 
   func testQueueRowSwipesEachWayToItsPill() throws {
