@@ -7,6 +7,6 @@ import { queueEdits, type QueueEdits } from './queueList';
 export function useQueueEdits(): QueueEdits {
   const jam = useJam();
   const { state } = useAccount();
-  const userId = state.status === 'signedIn' ? state.user.id : null;
+  const userId = state.status === 'signedIn' ? state.user?.id ?? null : null;
   return useMemo(() => queueEdits(jam, userId), [jam, userId]);
 }

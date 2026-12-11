@@ -69,7 +69,7 @@ export type SessionClientSnapshot = {
    * the first hello is answered, and while following someone's jam, where only the host undoes.
    */
   canUndo: boolean
-  /** A sleep timer can be set. False until the first hello is answered. */
+  /** A sleep timer can be set. False until the first hello is answered, and while following someone's jam. */
   canSetSleepTimer: boolean
   /** The local output can change playback speed for this session. False until the first hello is answered. */
   canSetRate: boolean
@@ -193,6 +193,8 @@ export type SavedSession = {
 export type SessionClientOptions = {
   transport: SessionTransport
   device: ClientDevice
+  /** Current signed-in user's id, so member queue permissions match the server (`removeFromQueue` on own entries). */
+  userId?: string
   /** Omit on a device that only controls other devices. */
   player?: SessionPlayer
   /**
@@ -340,6 +342,7 @@ type Move = {
 export class SessionClient {
   private readonly transport: SessionTransport
   private device: ClientDevice
+  private readonly userId: string | undefined
   private readonly player: SessionPlayer | undefined
   private readonly now: () => number
   private readonly steadyNow: (() => number) | null
@@ -384,6 +387,11 @@ export class SessionClient {
    * server has moved on since: it then knows better where the music stopped.
    */
   private restored: { commands: Set<Pending>; version: number; savedAt: number } | null = null
+  /**
+   * Restored a jam session this device was following and playing: a member cannot pause the jam
+   * on the server (`jam_host_only`), so local engine output stays stopped until the user interacts.
+   */
+  private holdJamAudio = false
   private local: Session = createInitialSession()
   private devices: DeviceInfo[] = []
   /** Every device listed lately, the latest last, as last listed: an away device is named from here. */
@@ -454,6 +462,7 @@ export class SessionClient {
   constructor(options: SessionClientOptions) {
     this.transport = options.transport
     this.device = options.device
+    this.userId = options.userId
     this.player = options.player
     this.airPlay = this.player?.engine.getStatus().airPlay ?? false
     this.now = options.now ?? (() => Date.now())
@@ -560,6 +569,13 @@ export class SessionClient {
     // The server refuses these. Applying one until it does would stop this device's audio
     // for the round trip, so it is not tried at all.
     if (parsed.type === 'transfer' && this.outOfSession(parsed.deviceId)) return null
+    if (this.holdJamAudio && (parsed.type === 'play' || parsed.type === 'transfer')) {
+      this.holdJamAudio = false
+      if (parsed.type === 'play' && followsJam(this.local)) {
+        this.syncEngine(this.local, false)
+        return null
+      }
+    }
     // The same for what only a jam's host may do, while this user follows someone's jam.
     if (followsJam(this.local) && !this.memberMay(parsed)) return null
     const commandId = this.newCommandId()
@@ -622,6 +638,7 @@ export class SessionClient {
    * contract). Nothing is applied optimistically: the session's update follows the answer.
    */
   jam(request: JamRequest): Promise<JamResult> {
+    this.holdJamAudio = false
     if (this.connection !== 'online') return Promise.resolve({ ok: false, error: 'offline' })
     return new Promise(resolve => {
       this.transport.request('session:jam', request, REQUEST_TIMEOUT_MS, (_error, reply) => resolve(reply ?? { ok: false, error: 'timeout' }))
@@ -730,7 +747,7 @@ export class SessionClient {
       }
       for (const key of [...this.descriptors.keys()]) if (key.startsWith(`${trackId}:`)) this.descriptors.delete(key)
     }
-    const reloadCurrent = Boolean(options?.reloadCurrent && this.isActive())
+    const reloadCurrent = Boolean(options?.reloadCurrent && this.isActive() && !this.holdJamAudio)
     if (reloadCurrent) {
       const current = this.local.current
       const matches = current && current.state === 'ready' && !current.blocked
@@ -743,7 +760,7 @@ export class SessionClient {
     }
     if (trackId !== undefined && this.preloadTrackId !== trackId) return
     this.preloadTarget = null
-    if (this.isActive()) this.preloadNext()
+    if (this.isActive() && !this.holdJamAudio) this.preloadNext()
   }
 
   /** Renames this device. The server and the user's other devices learn the name from a fresh hello. */
@@ -816,12 +833,18 @@ export class SessionClient {
     })
     const session = this.rebase()
     if (session.playing && session.activeDeviceId === this.device.id) {
-      const commands: Pending[] = [
-        { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null },
-        { commandId: this.newCommandId(), command: { type: 'seek', positionMs: positionAt(session, saved.savedAt) }, at: saved.savedAt, ackVersion: null, sentEpoch: null },
-      ]
-      this.pending.push(...commands)
-      this.restored = { commands: new Set(commands), version: saved.version, savedAt: saved.savedAt }
+      if (followsJam(session)) {
+        // A member cannot pause the jam on the server (rejected with `jam_host_only`), so hold
+        // local audio stopped until the user interacts instead of queuing synthetic commands.
+        this.holdJamAudio = true
+      } else {
+        const commands: Pending[] = [
+          { commandId: this.newCommandId(), command: { type: 'pause' }, at: saved.savedAt, ackVersion: null, sentEpoch: null },
+          { commandId: this.newCommandId(), command: { type: 'seek', positionMs: positionAt(session, saved.savedAt) }, at: saved.savedAt, ackVersion: null, sentEpoch: null },
+        ]
+        this.pending.push(...commands)
+        this.restored = { commands: new Set(commands), version: saved.version, savedAt: saved.savedAt }
+      }
     }
     this.local = this.rebase()
   }
@@ -940,7 +963,10 @@ export class SessionClient {
     if (route === 'own') return true
     if (route !== 'jam') return false
     if (command.type === 'removeFromQueue') {
-      return this.local.jam?.queuePolicy === 'everyone' && this.local.manual.some(entry => entry.id === command.entryId)
+      if (this.local.jam?.queuePolicy !== 'everyone') return false
+      const manual = this.local.manual.find(entry => entry.id === command.entryId)
+      if (!manual) return false
+      return this.userId ? manual.addedBy === this.userId : true
     }
     return command.type !== 'enqueue' || this.local.jam?.queuePolicy === 'everyone'
   }
@@ -953,7 +979,7 @@ export class SessionClient {
   private alignToJam(): void {
     const session = this.local
     const current = session.current
-    if (!this.player || !followsJam(session) || !this.isActive() || this.connection !== 'online') return
+    if (this.holdJamAudio || !this.player || !followsJam(session) || !this.isActive() || this.connection !== 'online') return
     if (!session.playing || session.stalled || current?.state !== 'ready') return
     const status = this.player.engine.getStatus()
     if (status.entryId !== current.id || status.state !== 'playing') return
@@ -969,6 +995,7 @@ export class SessionClient {
    * carried it over; one not acked yet is applied to the new session.
    */
   private onMoved(reply: SessionHelloAck): void {
+    this.holdJamAudio = false
     this.adopt(reply)
     this.pending = this.pending.filter(pending => pending.ackVersion === null)
     this.recompute()
@@ -1228,6 +1255,9 @@ export class SessionClient {
   private recompute(seek = false): void {
     const previous = this.local
     this.local = this.rebase()
+    if (this.holdJamAudio && (!followsJam(this.local) || !this.isActive())) {
+      this.holdJamAudio = false
+    }
     // Keep the session clock at the speed an AirPlay or fixed-speed output actually plays.
     const resetRate = this.greeted && this.local.rate !== 1 && this.isActive() && !followsJam(this.local)
       && (this.airPlay || !this.player?.engine.setRate)
@@ -1267,7 +1297,8 @@ export class SessionClient {
     const queueHalf = shallowEqual(previous.queue, queue) ? previous.queue : queue
     const isActiveDevice = this.isActive()
     const canDetach = this.canDetach()
-    // A jam's edits are undone by its host alone, so a member is not offered undo.
+    // A jam's sleep timer and undo belong to its host alone, so a member is not offered either.
+    const canSetSleepTimer = this.greeted && !followsJam(this.local)
     const canUndo = this.greeted && !followsJam(this.local)
     const canSetRate = this.greeted && !this.airPlay && !followsJam(this.local)
       && (!this.player || Boolean(this.player.engine.setRate) || !isActiveDevice)
@@ -1278,12 +1309,12 @@ export class SessionClient {
     if (
       session === previous.session && queueHalf === previous.queue && this.devices === previous.devices
       && this.connection === previous.connection && isActiveDevice === previous.isActiveDevice
-      && this.detached === previous.detached && canDetach === previous.canDetach && this.greeted === previous.canSetSleepTimer && canUndo === previous.canUndo
+      && this.detached === previous.detached && canDetach === previous.canDetach && canSetSleepTimer === previous.canSetSleepTimer && canUndo === previous.canUndo
       && canSetRate === previous.canSetRate && this.greeted === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
     ) return
     this.snapshot = {
       session, queue: queueHalf, devices: this.devices, connection: this.connection, isActiveDevice, detached: this.detached, canDetach,
-      canSetSleepTimer: this.greeted, canSetRate, canUndo, canJam: this.greeted, outage, away, signal,
+      canSetSleepTimer, canSetRate, canUndo, canJam: this.greeted, outage, away, signal,
     }
     for (const listener of [...this.listeners]) listener()
   }
@@ -1406,9 +1437,9 @@ export class SessionClient {
     const { engine } = this.player
     const session = this.local
     const current = session.current
-    this.followFade(this.isActive() && session.playing && session.sleepTimer !== undefined)
-    if (!this.isActive() || !current || current.state !== 'ready' || current.blocked) {
-      if (this.preparation && !this.isActive() && current?.id === this.preparation.entry.id && current.state === 'ready' && !current.blocked) return
+    this.followFade(!this.holdJamAudio && this.isActive() && session.playing && session.sleepTimer !== undefined)
+    if (this.holdJamAudio || !this.isActive() || !current || current.state !== 'ready' || current.blocked) {
+      if (!this.holdJamAudio && this.preparation && !this.isActive() && current?.id === this.preparation.entry.id && current.state === 'ready' && !current.blocked) return
       return this.stopEngine()
     }
     this.preparation = null

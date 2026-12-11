@@ -1,14 +1,15 @@
 import { createInitialSession, splitSession, type SessionOutage } from '@squirmy/client-core';
-import type { EntryFailure, QueueEntry } from '@squirmy/contracts';
+import type { EntryFailure, JamInfo, QueueEntry } from '@squirmy/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { createNoticeReporter } from './playbackNotices';
+import { PlaybackStatusStore } from './playbackStatus';
 
 const entry = (n: number, state: QueueEntry['state'] = 'preparing'): QueueEntry => ({ id: `e.${n}`, trackId: `t.${n}`, albumId: null, durationMs: 1000, state });
 
-type Shape = { current?: QueueEntry | null; queue?: QueueEntry[]; playing?: boolean; outage?: SessionOutage | null };
+type Shape = { current?: QueueEntry | null; queue?: QueueEntry[]; playing?: boolean; outage?: SessionOutage | null; jam?: JamInfo };
 
-function snapshot({ current = null, queue = [], playing = true, outage = null }: Shape) {
-  const { state, queue: half } = splitSession({ ...createInitialSession(), current, queue, playing });
+function snapshot({ current = null, queue = [], playing = true, outage = null, jam }: Shape) {
+  const { state, queue: half } = splitSession({ ...createInitialSession(), current, queue, playing, ...(jam ? { jam } : {}) });
   return { session: state, queue: half, connection: 'online' as const, outage };
 }
 
@@ -24,7 +25,7 @@ describe('createNoticeReporter', () => {
     update({ current: entry(1), queue: [entry(2)], playing: true });
     update({ current: entry(1, 'failed'), queue: [entry(2)], playing: false });
     expect(status.report).toHaveBeenCalledTimes(1);
-    expect(status.report).toHaveBeenCalledWith({ message: 'Couldn’t play “Song 1”', detail: 'It isn’t available.' }, { lasting: true });
+    expect(status.report).toHaveBeenCalledWith({ message: 'Couldn’t play “Song 1”', detail: 'It isn’t available.' }, { lasting: true, entryId: 'e.1' });
   });
 
   it('tells a skipped song for a few seconds', () => {
@@ -49,9 +50,32 @@ describe('createNoticeReporter', () => {
     const { status, update } = reporter();
     update({ current: entry(1), queue: [entry(2)] });
     update({ current: entry(1, 'failed'), queue: [entry(2)], playing: false, outage: { kind: 'outage', reason: null, trackId: 't.1' } });
-    expect(status.report).toHaveBeenCalledWith({ message: 'Can’t load music right now', detail: 'Playback is paused.' }, { lasting: true });
+    expect(status.report).toHaveBeenCalledWith({ message: 'Can’t load music right now', detail: 'Playback is paused.' }, { lasting: true, entryId: 'e.1' });
     status.resume.mockClear();
     update({ current: entry(1, 'failed'), queue: [entry(2)], playing: true, outage: { kind: 'outage', reason: null, trackId: 't.1' } });
     expect(status.resume).toHaveBeenCalled();
+  });
+
+  it('clears an externally reported lasting error when the current entry changes while paused', () => {
+    const store = new PlaybackStatusStore();
+    const notices = createNoticeReporter({ failureOf: () => undefined, titleOf: () => undefined, status: store });
+    notices(snapshot({ current: entry(1, 'ready'), playing: false }));
+    store.report({ message: 'Couldn’t play “Song 1”', detail: 'Stream failed' }, { lasting: true, entryId: 'e.1' });
+    notices(snapshot({ current: entry(1, 'ready'), playing: false }));
+    expect(store.current()?.message).toBe('Couldn’t play “Song 1”');
+    notices(snapshot({ current: entry(2, 'ready'), playing: false }));
+    expect(store.current()).toBeNull();
+  });
+
+  it('keeps a sit-out notice until the jam moves to another entry or ends', () => {
+    const jam: JamInfo = { id: 'abcdefghijklmnopqrstuv', hostUserId: 'host', members: [], queuePolicy: 'everyone', startedAt: 1, role: 'member' };
+    const store = new PlaybackStatusStore();
+    const notices = createNoticeReporter({ failureOf: () => undefined, titleOf: () => undefined, status: store });
+    notices(snapshot({ current: entry(1, 'ready'), playing: true, jam }));
+    store.report({ message: '“Song 1” isn’t playing for you' }, { lasting: true, entryId: 'e.1', sitOut: true });
+    notices(snapshot({ current: entry(1, 'ready'), playing: true, jam }));
+    expect(store.current()?.message).toBe('“Song 1” isn’t playing for you');
+    notices(snapshot({ current: entry(2, 'ready'), playing: true, jam }));
+    expect(store.current()).toBeNull();
   });
 });

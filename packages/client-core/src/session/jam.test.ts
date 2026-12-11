@@ -77,7 +77,10 @@ describe('listening together', () => {
     expect(memberCommandRoute({ type: 'transfer', deviceId: 'x' })).toBe('own')
     expect(memberCommandRoute({ type: 'setSleepTimer', timer: null })).toBe('jam_unsupported')
     expect(memberMay(memberJam(jam), 'removeFromQueue')).toBe(true)
+    expect(memberMay(memberJam(jam), 'removeFromQueue', { entry: { addedBy: GUEST }, userId: GUEST })).toBe(true)
+    expect(memberMay(memberJam(jam), 'removeFromQueue', { entry: { addedBy: HOST }, userId: GUEST })).toBe(false)
     expect(memberMay(memberJam({ ...jam, queuePolicy: 'host' }), 'removeFromQueue')).toBe(false)
+    expect(memberMay(memberJam({ ...jam, queuePolicy: 'host' }), 'removeFromQueue', { entry: { addedBy: GUEST }, userId: GUEST })).toBe(false)
   })
 
   it('says why a member\'s device sits a song out, and that it joins in again', () => {

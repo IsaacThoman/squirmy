@@ -13,6 +13,7 @@ import { useCanPlay, useDownloadManager, useTrackDownload, useViewer } from '../
 import { songsId, type TrackDownload } from '../downloads/model';
 import { useCurrentTrackState, usePlaybackActions } from '../playback';
 import { usePlayerTransition } from '../player/transition';
+import { useQueueEdits } from '../player/useQueueEdits';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import { pageHref } from './links';
 import { tabIn } from './tabs';
@@ -82,9 +83,11 @@ export function useTrackActionRunner(inSheet = false) {
       case 'resume': return actions.play();
       case 'next':
       case 'last':
-        actions.enqueue([track], action.id);
-        // The queue isn't on screen: the player's status line, a tap and VoiceOver say it worked.
-        return reportQueued(track.title, action.id);
+        if (actions.enqueue([track], action.id)) {
+          // The queue isn't on screen: the player's status line, a tap and VoiceOver say it worked.
+          return reportQueued(track.title, action.id);
+        }
+        return undefined;
       case 'like': return setLiked('track', track.id, true, track.title);
       case 'unlike': return setLiked('track', track.id, false, track.title);
       case 'download': return void manager?.addTrack(track);
@@ -152,6 +155,7 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   const likeFailure = useLikeFailure('track', track?.id);
   const wantFailure = useWantFailure(track?.id);
   const playlists = usePlaylistActions();
+  const edits = useQueueEdits();
   const { perform } = useTrackActionRunner();
   if (!track) return [];
   const playlist = options.playlist && {
@@ -161,6 +165,11 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   // The page the song is shown on is not offered again: no Go to artist, nor Block artist, on that artist's own page.
   return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
     { playlist, album: options.album, artist: options.artist, continueHere: options.continueHere })
+    .filter(action => {
+      if ((action.id === 'play' || action.id === 'resume') && !edits.control) return false;
+      if ((action.id === 'next' || action.id === 'last') && !edits.enqueue) return false;
+      return true;
+    })
     .map(function bind(action): TrackAction {
       return {
         ...action,
