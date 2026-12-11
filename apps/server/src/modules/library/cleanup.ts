@@ -34,6 +34,7 @@ const noUserData = (type: 'album' | 'recording' | 'artist', column: SQL) => sql`
     : sql`and not exists (select 1 from wants where entity_type = ${type} and entity_id = ${column})
   and not exists (select 1 from playlist_items where ${sql.raw(`${type}_id`)} = ${column})
   and not exists (select 1 from plays where ${sql.raw(`${type}_id`)} = ${column})
+  and not exists (select 1 from shares where ${sql.raw(`${type}_id`)} = ${column})
   ${type === 'recording' ? sql`and not exists (select 1 from blocked_tracks where recording_id = ${column})` : sql``}`}`
 
 async function column(tx: Executor, query: SQL): Promise<string[]> {

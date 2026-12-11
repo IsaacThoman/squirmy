@@ -10,6 +10,7 @@ import { db } from '../../../database/client.js'
 import { isoTime, uuidArray } from '../../catalog/sql.js'
 import { resolveMerged } from '../../catalog/redirects.js'
 import { onDemandRecordings } from '../../acquisition/coverage.js'
+import { blockedRecordingsFor, recordingNotBlocked } from '../../catalog/blocked.js'
 import { trackExplicit } from '../../catalog/credits.js'
 import { explicitAllowed } from '../../catalog/explicit.js'
 import { onDemandPolicy } from '../on-demand.js'
@@ -54,6 +55,7 @@ async function playlistRows(userId: string, filter: { ids?: string[]; ownerId?: 
       from playlist_items i join recordings r on r.id = i.recording_id
       where i.playlist_id = p.id
         and exists (select 1 from media_files f where f.recording_id = i.recording_id and f.missing_since is null)
+        and ${recordingNotBlocked(sql`r.id`, sql`r.primary_artist_id`, userId)}
     ) stats
     left join lateral (
       select ${servableArt('a.artwork_asset_id')} as id from playlist_items i join albums a on a.id = i.album_id
@@ -93,22 +95,26 @@ async function playlistItems(ids: string[], user: SubsonicUser, includeOnDemand:
   ])
   // The advisory and duration follow the same preferred file as the displayed song.
   // Keeping the item id here preserves duplicate slots when an index is removed.
-  const slots = await db.execute<{ item: string; recording: string; owned: boolean; durationMs: number; explicit: boolean }>(sql`
-    select slot.item, r.id as recording, f.id is not null as owned,
-      coalesce(nullif(f.duration_ms, 0), r.duration_ms, 0) as "durationMs",
-      ${allowed ? sql`false` : sql`coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)}, false)`} as explicit
-    from unnest(${uuidArray(items.map((item) => item.itemId))},
-      ${uuidArray(items.map((item) => resolved.get(item.recordingId) ?? null))},
-      ${uuidArray(items.map((item) => albums.get(item.albumId ?? '') ?? null))}) as slot(item, recording, album)
-    join recordings r on r.id = slot.recording
-    left join lateral (${fileForSong(user.id, sql`r.id`, sql`slot.album`)}) f on true`)
+  const [slots, blocked] = await Promise.all([
+    db.execute<{ item: string; recording: string; owned: boolean; durationMs: number; explicit: boolean }>(sql`
+      select slot.item, r.id as recording, f.id is not null as owned,
+        coalesce(nullif(f.duration_ms, 0), r.duration_ms, 0) as "durationMs",
+        ${allowed ? sql`false` : sql`coalesce((f.tags ->> 'explicit')::boolean, ${trackExplicit(sql`r.id`, sql`r.explicit`, sql`f.album_id`)}, false)`} as explicit
+      from unnest(${uuidArray(items.map((item) => item.itemId))},
+        ${uuidArray(items.map((item) => resolved.get(item.recordingId) ?? null))},
+        ${uuidArray(items.map((item) => albums.get(item.albumId ?? '') ?? null))}) as slot(item, recording, album)
+      join recordings r on r.id = slot.recording
+      left join lateral (${fileForSong(user.id, sql`r.id`, sql`slot.album`)}) f on true`),
+    blockedRecordingsFor(user.id, [...resolved.values()]),
+  ])
   const covered = includeOnDemand
-    ? await onDemandRecordings(slots.filter((slot) => !slot.owned && !slot.explicit).map((slot) => slot.recording))
+    ? await onDemandRecordings(slots.filter((slot) => !slot.owned && !slot.explicit && !blocked.has(slot.recording)).map((slot) => slot.recording))
     : new Set<string>()
   const byItem = new Map(slots.map((slot) => [slot.item, slot]))
   return items.map((item) => {
     const slot = byItem.get(item.itemId)
-    return { ...item, durationMs: slot?.durationMs ?? 0, visible: !!slot && !slot.explicit && (slot.owned || covered.has(slot.recording)) }
+    const visible = !!slot && !slot.explicit && !blocked.has(slot.recording) && (slot.owned || covered.has(slot.recording))
+    return { ...item, durationMs: visible ? slot.durationMs : 0, visible }
   })
 }
 

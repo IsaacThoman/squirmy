@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders, albums, assets, externalIds, likes, playbackSessions, playlistItems, playlists, releases, wants } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders, albums, assets, detachedSessions, devices, externalIds, likes, playbackSessions, playlistItems, playlists, releases, shares, wants } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { createFile, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -117,5 +117,44 @@ describe('search.cleanup', () => {
     // Once the jobs end, the stubs are fair game again.
     await db.execute(sql`update acquisition_jobs set status = 'failed'`)
     expect(await cleanupStubs()).toMatchObject({ recordings: 2, albums: 1 })
+  })
+
+  it('keeps stubs referenced by public share links and detached_sessions', async () => {
+    const user = await createUser()
+    const deviceId = 'detached-stub-device'
+    await db.insert(devices).values({ userId: user.id, id: deviceId, name: 'Detached', kind: 'ios' })
+
+    const stored = await materialize('deezer', {
+      artists: [],
+      albums: [album('shared album'), album('shared track album')],
+      tracks: [track('shared track'), track('detached track')],
+    })
+    const [sharedAlbumId, sharedTrackAlbumId] = stored.albums as [string, string]
+    const [sharedTrackId, detachedTrackId] = stored.tracks as [string, string]
+
+    await db.execute(sql`update albums set created_at = now() - interval '${sql.raw(String(stubMaxAgeDays + 1))} days'`)
+    await db.execute(sql`update recordings set created_at = now() - interval '${sql.raw(String(stubMaxAgeDays + 1))} days'`)
+
+    const albumShareId = newId()
+    const trackShareId = newId()
+    await db.insert(shares).values([
+      { id: albumShareId, tokenHash: `tok-album-${albumShareId}`, userId: user.id, kind: 'album', albumId: sharedAlbumId },
+      { id: trackShareId, tokenHash: `tok-track-${trackShareId}`, userId: user.id, kind: 'track', recordingId: sharedTrackId, albumId: sharedTrackAlbumId },
+    ])
+    await db.insert(detachedSessions).values({
+      userId: user.id,
+      deviceId,
+      state: { state: { current: { id: newId(), trackId: detachedTrackId, albumId: null } }, queue: { queue: [] } },
+    })
+
+    await cleanupStubs()
+    expect((await db.execute(sql`select id from albums where id = any(${`{${sharedAlbumId},${sharedTrackAlbumId}}`}::uuid[])`)).length).toBe(2)
+    expect((await db.execute(sql`select id from recordings where id = any(${`{${sharedTrackId},${detachedTrackId}}`}::uuid[])`)).length).toBe(2)
+    expect((await db.select().from(shares).where(sql`${shares.id} = any(${`{${albumShareId},${trackShareId}}`}::uuid[])`))).toHaveLength(2)
+
+    // Once shares and detached session are gone, the stubs can be cleaned up.
+    await db.delete(shares).where(sql`${shares.id} = any(${`{${albumShareId},${trackShareId}}`}::uuid[])`)
+    await db.delete(detachedSessions).where(eq(detachedSessions.userId, user.id))
+    expect(await cleanupStubs()).toMatchObject({ recordings: 2, albums: 2 })
   })
 })

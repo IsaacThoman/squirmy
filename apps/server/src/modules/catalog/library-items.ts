@@ -80,9 +80,15 @@ function playlistIsVisible(playlist: string, userId: string): SQL {
 }
 
 function mixIsSaved(id: string, userId: string): SQL {
-  return sql`exists (
-    select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'mix' and saved.entity_id = ${sql.raw(id)}
-  ) and ${mixOwnedByUser(sql.raw(id), userId)}`
+  const idSql = sql.raw(id)
+  return sql`(
+    exists (select 1 from custom_mixes cm where cm.id = ${idSql} and cm.user_id = ${userId})
+    or (
+      exists (
+        select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'mix' and saved.entity_id = ${idSql}
+      ) and ${mixOwnedByUser(idSql, userId)}
+    )
+  )`
 }
 
 /** Artists by name (`title`), as creators (`artist`, ahead of their albums) or without a year (`year`). */

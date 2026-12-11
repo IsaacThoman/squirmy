@@ -4,7 +4,7 @@ import path from 'node:path'
 import { eq, inArray } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { acquisitionOffers, acquisitionProviders, albums, cachePins, imports, likes, mediaFiles, playbackSessions, playlistItems, playlists, recordings } from '../../database/schema.js'
+import { acquisitionOffers, acquisitionProviders, albums, cachePins, detachedSessions, devices, imports, likes, mediaFiles, playbackSessions, playlistItems, playlists, recordings } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
 import { useTestDatabase } from '../../test/database.js'
@@ -296,17 +296,20 @@ describe('clearing the provider cache', () => {
   async function cached(
     title: string,
     source = 'provider:test',
-    options: { lossless?: boolean; probeStage?: number } = {},
+    options: { lossless?: boolean; probeStage?: number; codec?: string; container?: string; channels?: number; minutesAgo?: number } = {},
   ) {
     const lossless = options.lossless ?? true
-    const ext = lossless ? 'flac' : 'mp3'
+    const ext = options.container ?? (lossless ? 'flac' : 'mp3')
+    const codec = options.codec ?? ext
     const artist = await createArtist({ name: `Artist ${title}` })
     const album = await createAlbum({ title, artist, rootId, owned: true, source, mbid: crypto.randomUUID(), tracks: [{ title }] })
     const track = album.tracks[0]!
     const relPath = `_Fetched/${artist.name}/${title}/01 ${title}.${ext}`
     await db.update(mediaFiles).set({
-      relPath, size: MB, addedAt: new Date(Date.now() - 5 * 60_000),
-      lossless, container: ext, codec: ext, ...(options.probeStage === undefined ? {} : { probeStage: options.probeStage }),
+      relPath, size: MB, addedAt: new Date(Date.now() - (options.minutesAgo ?? 5) * 60_000),
+      lossless, container: ext, codec,
+      ...(options.channels === undefined ? {} : { channels: options.channels }),
+      ...(options.probeStage === undefined ? {} : { probeStage: options.probeStage }),
     }).where(eq(mediaFiles.id, track.fileId!))
     await mkdir(path.dirname(path.join(rootDir, relPath)), { recursive: true })
     await writeFile(path.join(rootDir, relPath), 'audio')
@@ -427,5 +430,97 @@ describe('clearing the provider cache', () => {
     } finally {
       await updateAcquisitionPolicy({ keepSavedMusic: true, cachePinsEnabled: false })
     }
+  })
+
+  it('spares tracks playing or queued in detached_sessions during eviction and clearCache', async () => {
+    await db.delete(mediaFiles)
+    await db.delete(likes)
+    await db.delete(playlistItems)
+    await db.delete(playbackSessions)
+    await db.delete(detachedSessions)
+    await db.delete(cachePins)
+
+    const fan = await createUser()
+    const deviceId = 'detached-phone'
+    await db.insert(devices).values({ userId: fan.id, id: deviceId, name: 'Detached Phone', kind: 'ios' })
+
+    const detachedPlaying = await cached('Detached Playing', 'provider:test', { lossless: true, minutesAgo: 3 * day })
+    const detachedQueued = await cached('Detached Queued', 'provider:test', { lossless: true, minutesAgo: 3 * day })
+    const detachedManual = await cached('Detached Manual', 'provider:test', { lossless: true, minutesAgo: 3 * day })
+    const unpinned = await cached('Evictable Loose', 'provider:test', { lossless: true, minutesAgo: 3 * day })
+
+    const entry = (trackId: string) => ({ id: newId(), trackId, albumId: null, durationMs: 1000, state: 'ready' })
+    await db.insert(detachedSessions).values({
+      userId: fan.id,
+      deviceId,
+      state: {
+        state: { current: entry(detachedPlaying.recordingId), playing: true },
+        queue: { manual: [entry(detachedManual.recordingId)], queue: [entry(detachedQueued.recordingId)], autoplayQueue: [] },
+      },
+    })
+
+    // All three detached-session tracks must count as pinned in usage.
+    expect(await cacheUsage()).toMatchObject({ cachedFiles: 4, pinnedFiles: 3 })
+
+    // Quota eviction must spare all detached-session tracks and only evict the unpinned file.
+    await updateAcquisitionPolicy({ storageQuotaBytes: MB })
+    try {
+      const evicted = await evictCache()
+      expect(evicted.files).toBe(1)
+      expect(await present([detachedPlaying.fileId, detachedQueued.fileId, detachedManual.fileId, unpinned.fileId]).then((ids) => ids.sort()))
+        .toEqual([detachedPlaying.fileId, detachedQueued.fileId, detachedManual.fileId].sort())
+    } finally {
+      await updateAcquisitionPolicy({ storageQuotaBytes: 0 })
+    }
+
+    // clearCache without includePinned spares all detached-session tracks.
+    const clearedUnpinned = await clearCache({ scope: 'all', includePinned: false })
+    expect(clearedUnpinned.deletedFiles).toBe(0)
+    expect(await present([detachedPlaying.fileId, detachedQueued.fileId, detachedManual.fileId])).toHaveLength(3)
+
+    // clearCache with includePinned still spares the actively playing detached-session track.
+    const clearedAll = await clearCache({ scope: 'all', includePinned: true })
+    expect(clearedAll.deletedFiles).toBe(2)
+    expect(await present([detachedPlaying.fileId, detachedQueued.fileId, detachedManual.fileId])).toEqual([detachedPlaying.fileId])
+    expect(await onDisk(detachedPlaying.relPath)).toBe(true)
+  })
+
+  it('excludes Dolby Atmos cached files from lossy usage counts and clearCache(scope: lossy)', async () => {
+    await db.delete(mediaFiles)
+    await db.delete(likes)
+    await db.delete(playlistItems)
+    await db.delete(playbackSessions)
+    await db.delete(detachedSessions)
+    await db.delete(cachePins)
+
+    const fan = await createUser()
+    const atmosLoose = await cached('Atmos Loose', 'provider:test', { lossless: false, codec: 'eac3', container: 'mp4', channels: 6, probeStage: 1 })
+    const atmosSaved = await cached('Atmos Saved', 'provider:test', { lossless: false, codec: 'e-ac-3', container: 'mp4', channels: 6, probeStage: 1 })
+    await db.insert(likes).values({ userId: fan.id, entityType: 'recording', entityId: atmosSaved.recordingId })
+    const lossyMp3 = await cached('Stereo Mp3', 'provider:test', { lossless: false, codec: 'mp3', container: 'mp3', channels: 2, probeStage: 1 })
+
+    // Dolby Atmos files are cached (and pinned if saved), NOT lossy.
+    expect(await cacheUsage()).toEqual({
+      cachedFiles: 3, cachedBytes: 3 * MB, pinnedFiles: 1, pinnedBytes: MB,
+      lossyFiles: 1, lossyBytes: MB, lossyPinnedFiles: 0, lossyPinnedBytes: 0, limitBytes: 0,
+    })
+
+    // Clearing lossy cache (both unpinned and includePinned) must leave both Atmos files intact.
+    const clearedLossy = await clearCache({ scope: 'lossy', includePinned: false })
+    expect(clearedLossy.deletedFiles).toBe(1)
+    expect(await present([atmosLoose.fileId, atmosSaved.fileId, lossyMp3.fileId]).then((ids) => ids.sort()))
+      .toEqual([atmosLoose.fileId, atmosSaved.fileId].sort())
+
+    const clearedLossyPinned = await clearCache({ scope: 'lossy', includePinned: true })
+    expect(clearedLossyPinned.deletedFiles).toBe(0)
+    expect(await present([atmosLoose.fileId, atmosSaved.fileId]).then((ids) => ids.sort()))
+      .toEqual([atmosLoose.fileId, atmosSaved.fileId].sort())
+    expect(await onDisk(atmosLoose.relPath)).toBe(true)
+    expect(await onDisk(atmosSaved.relPath)).toBe(true)
+
+    // Clearing all unpinned cache does clear the unpinned Atmos file.
+    const clearedAll = await clearCache({ scope: 'all', includePinned: false })
+    expect(clearedAll.deletedFiles).toBe(1)
+    expect(await present([atmosLoose.fileId, atmosSaved.fileId])).toEqual([atmosSaved.fileId])
   })
 })

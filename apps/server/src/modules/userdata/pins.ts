@@ -37,10 +37,12 @@ export type PinPolicy = {
 
 const defaultPinPolicy: PinPolicy = { keepSavedMusic: true, cachePinsEnabled: false }
 
-/** Recordings in any user's stored queue, as stored and as they resolve after merges. */
+const storedSessions = sql`(select state from playback_sessions union all select state from detached_sessions)`
+
+/** Recordings in any user's stored queue (shared or detached), as stored and as they resolve after merges. */
 export async function queuedRecordings(): Promise<string[]> {
   const rows = await db.execute<{ id: string | null }>(sql`
-    select distinct entry.id from playback_sessions s
+    select distinct entry.id from ${storedSessions} s
     cross join lateral (
       select s.state->'state'->'current'->>'trackId' as id
       union all select item->>'trackId' from jsonb_array_elements(case when jsonb_typeof(s.state->'queue'->'manual') = 'array' then s.state->'queue'->'manual' else '[]'::jsonb end) item
@@ -53,11 +55,11 @@ export async function queuedRecordings(): Promise<string[]> {
   return [...new Set([...ids, ...resolved.values()])]
 }
 
-/** Recordings actively playing in any user's stored session, as stored and after merges. */
+/** Recordings actively playing in any user's stored session (shared or detached), as stored and after merges. */
 export async function playingRecordings(): Promise<string[]> {
   const rows = await db.execute<{ id: string | null }>(sql`
     select distinct s.state->'state'->'current'->>'trackId' as id
-    from playback_sessions s
+    from ${storedSessions} s
     where s.state->'state'->>'playing' = 'true'
       and s.state->'state'->'current'->>'trackId' is not null`)
   const ids = rows.flatMap((row) => row.id && Id.safeParse(row.id).success ? [row.id] : [])

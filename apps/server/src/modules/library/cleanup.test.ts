@@ -1,10 +1,11 @@
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, artists, externalIds, recordings, releases } from '../../database/schema.js'
+import { albums, artists, externalIds, recordings, releases, shares } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { useTestDatabase } from '../../test/database.js'
+import { createUser } from '../../test/factories.js'
 import { removeOrphans } from './cleanup.js'
 
 describe('library orphan cleanup', () => {
@@ -93,5 +94,50 @@ describe('library orphan cleanup', () => {
     expect(deletedAlbum).toBeUndefined()
     const [deletedArtist] = await db.select().from(artists).where(eq(artists.id, orphanArtistId))
     expect(deletedArtist).toBeUndefined()
+  })
+
+  it('keeps local-only albums and recordings referenced by public share links', async () => {
+    const user = await createUser()
+    const artistId = await insertArtist('Shared Local Artist')
+    const sharedAlbumId = await insertAlbum('Shared Local Album', artistId, 'Shared Local Artist')
+    const contextAlbumId = await insertAlbum('Track Context Album', artistId, 'Shared Local Artist')
+    const sharedRecId = newId()
+    await db.insert(recordings).values({
+      id: sharedRecId,
+      title: 'Shared Local Track',
+      artistCredit: 'Shared Local Artist',
+      primaryArtistId: artistId,
+      titleKey: matchKey('Shared Local Track'),
+      matchKey: creditKey('Shared Local Artist', 'Shared Local Track'),
+    })
+
+    const albumShareId = newId()
+    const trackShareId = newId()
+    await db.insert(shares).values([
+      { id: albumShareId, tokenHash: `local-album-${albumShareId}`, userId: user.id, kind: 'album', albumId: sharedAlbumId },
+      { id: trackShareId, tokenHash: `local-track-${trackShareId}`, userId: user.id, kind: 'track', recordingId: sharedRecId, albumId: contextAlbumId },
+    ])
+
+    await db.transaction(async (tx) => {
+      await removeOrphans(tx)
+    })
+
+    expect((await db.select().from(albums).where(eq(albums.id, sharedAlbumId)))).toHaveLength(1)
+    expect((await db.select().from(albums).where(eq(albums.id, contextAlbumId)))).toHaveLength(1)
+    expect((await db.select().from(recordings).where(eq(recordings.id, sharedRecId)))).toHaveLength(1)
+    expect((await db.select().from(artists).where(eq(artists.id, artistId)))).toHaveLength(1)
+    expect((await db.select().from(shares).where(eq(shares.id, albumShareId)))).toHaveLength(1)
+    expect((await db.select().from(shares).where(eq(shares.id, trackShareId)))).toHaveLength(1)
+
+    // Once the shares are revoked, orphan cleanup removes the unreferenced local rows.
+    await db.delete(shares).where(eq(shares.userId, user.id))
+    await db.transaction(async (tx) => {
+      await removeOrphans(tx)
+    })
+
+    expect((await db.select().from(albums).where(eq(albums.id, sharedAlbumId)))).toHaveLength(0)
+    expect((await db.select().from(albums).where(eq(albums.id, contextAlbumId)))).toHaveLength(0)
+    expect((await db.select().from(recordings).where(eq(recordings.id, sharedRecId)))).toHaveLength(0)
+    expect((await db.select().from(artists).where(eq(artists.id, artistId)))).toHaveLength(0)
   })
 })

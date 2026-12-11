@@ -1,5 +1,5 @@
 import {
-  AlbumDetail, LIKED_SONGS_ID, LibraryItemsSort, PlaylistDetail, SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, SyncChanges, SyncRows, SyncSnapshotPage,
+  AlbumDetail, CustomMixConfig, LIKED_SONGS_ID, LibraryItemsSort, MixDetail, PlaylistDetail, SYNC_ROWS_LIMIT, SYNC_TRACKS_LIMIT, SyncChanges, SyncRows, SyncSnapshotPage,
   SyncTracks, TrackPage, queryKeys, syncLibraryParts, syncTrackKey, type LibraryItem,
 } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
@@ -423,6 +423,36 @@ describe('library sync', () => {
     await publishChanges({ user: user.id }, [{ kind: 'deleted', entity: 'mix', ids: saved.savedDeletedIds }])
     const afterDrop = await getChanges(user.headers, afterRelike.seq)
     expect(afterDrop.removedMixes).toEqual([mixId])
+  })
+
+  it('includes custom mixes in Library Sync snapshot orders, playedAt, pins, and mix rows', async () => {
+    const user = await signIn({ settings: { libraryIncludesServerMusic: true } })
+    const artist = await createArtist({ name: 'Custom Sync Artist' })
+    const album = await createAlbum({ artist, title: 'Custom Sync Album', owned: true, tracks: [{ title: 'Custom Sync Song' }] })
+    const created = body(await app.inject({
+      method: 'POST',
+      url: '/api/v1/mixes',
+      headers: user.headers,
+      payload: {
+        name: 'Synced Custom Mix',
+        config: CustomMixConfig.parse({ sources: [{ kind: 'library', weight: 100 }] }),
+        schedule: { cadence: 'manual' },
+      },
+    }), MixDetail, 201)
+
+    // Unpinned: custom mix must appear in order.played, playedAt, and snapshot mixes even without a likes row.
+    const unpinnedPages = await walkSnapshot(user.headers)
+    expect(unpinnedPages[0]!.library!.order.played).toContain(created.id)
+    expect(unpinnedPages[0]!.library!.playedAt[created.id]).toBeTruthy()
+    expect(unpinnedPages.flatMap((page) => page.mixes).map((mix) => mix.id)).toContain(created.id)
+    expect(unpinnedPages.flatMap((page) => page.tracks).map((track) => track.id)).toContain(album.tracks[0]!.recordingId)
+
+    // Pinned: custom mix must appear in library.pins and stay pinned across snapshot.
+    await pinLibraryItem(user.id, 'mix', created.id)
+    const pinnedPages = await walkSnapshot(user.headers)
+    expect(pinnedPages[0]!.library!.pins).toContain(created.id)
+    expect(pinnedPages[0]!.library!.order.played).not.toContain(created.id)
+    expect(pinnedPages.flatMap((page) => page.mixes).map((mix) => mix.id)).toContain(created.id)
   })
 
   it.skipIf(process.env.SQUIRMY_TEST_SYNC_TIMING !== '1')('times a 300-album, 10,000-like snapshot', async () => {
