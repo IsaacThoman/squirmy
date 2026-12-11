@@ -5,6 +5,7 @@ import { db } from '../../database/client.js'
 import { albums, mediaFiles, recordings, users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
 import { acquirableRecordingTiers } from '../acquisition/formats.js'
+import { activeProviders, providerSupportsTier } from '../acquisition/providers.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { cleanVersions, explicitAllowed, recordingExplicit } from '../catalog/explicit.js'
 import { pickedTierDetailsFor, tierOf } from '../catalog/versions.js'
@@ -149,6 +150,9 @@ export async function entriesNeedingFormat(
   const defaultStereo = isDefaultStereoFormats(formats)
   const atmosPreferred = atmosCapable && dolbyAtmosFromFormats(formats) === 'auto'
   const effectiveFormats = atmosCapable ? formats : formats.filter((rule) => rule.tier !== 'dolby_atmos')
+  const enabledTiers = effectiveFormats.filter((rule) => rule.acquireOnDemand).map((rule) => rule.tier)
+  const providers = !defaultStereo && enabledTiers.length > 0 ? await activeProviders() : []
+  const anyEnabledTierSupported = enabledTiers.some((tier) => providers.some((provider) => providerSupportsTier(provider, tier)))
 
   const tierPairs: { recordingId: string; tier: AudioTier; pickedAt?: Date }[] = []
   const atmosOnly: { key: string; recordingId: string }[] = []
@@ -160,6 +164,7 @@ export async function entriesNeedingFormat(
       }
       return
     }
+    if (!anyEnabledTierSupported) return
     for (const rule of effectiveFormats) {
       if (track.tiers.has(rule.tier)) break
       if (rule.acquireOnDemand && !attempted?.has(rule.tier)) {
@@ -210,7 +215,13 @@ export async function entriesNeedingFormat(
       }
     }
     if (track.availability === 'on_demand') {
-      hints.set(key, { unacquirable: true })
+      // Only mark unacquirable when the user turned off every playable on-demand tier or an
+      // active provider can supply an enabled tier (and ruled out this track). When no active
+      // provider supports any enabled tier (e.g. a FLAC-only provider under the lossy-first
+      // default), fall through to the generic stereo acquisition policy so on-demand tracks play.
+      if (enabledTiers.length === 0 || anyEnabledTierSupported) {
+        hints.set(key, { unacquirable: true })
+      }
     }
   }
 

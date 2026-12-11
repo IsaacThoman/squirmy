@@ -49,6 +49,8 @@ export type ListSection = {
   slot?: string;
   /** Rows can be dragged to another place in the section (in list mode, while the list is `editing`). */
   reorder?: boolean;
+  /** Rows also move between the sections that `reorder` and share this name (the queue's Next in queue, Next from and Autoplay). */
+  moveGroup?: string;
   /** Rows are cut off under the section's pinned heading (in the `clip` header mode). */
   clip?: boolean;
   pin?: ListPin;
@@ -61,7 +63,7 @@ export type ListSnapshot = {
   /** Let go between them, the list settles on `home` or a screen above it. */
   snapsToHome?: boolean;
   bottomPadding?: number;
-  /** The swipe actions song rows name (`leading`, `trailing`), by id. */
+  /** The swipe actions song and queue rows name (`leading`, `trailing`), by id. */
   swipes?: Readonly<Record<string, ListSwipe>>;
   /** The edges whose first action runs on a full swipe. */
   fullSwipe?: readonly ('leading' | 'trailing')[];
@@ -185,8 +187,12 @@ export type ListItem =
     actions?: readonly { id: string; title: string }[];
     /** The song's heart, as a song row's: `liked` while saved, drawn in the theme's `liked`. */
     heart?: ListHeart;
-    /** A swipe to the left reveals Remove; a full swipe removes the song (`onAction` `swipe`, id `remove`). */
-    removable?: boolean;
+    /**
+     * The swipe actions of each edge, by id (`ListSnapshot.swipes`): a swipe reveals the first as a
+     * pill, and a full swipe (`fullSwipe`) runs it (`onAction` `swipe`, with its id).
+     */
+    leading?: readonly string[];
+    trailing?: readonly string[];
   }
   | {
     kind: 'nowPlaying';
@@ -264,8 +270,11 @@ export type NativeListProps = ViewProps & {
   /** `ListSlot`s: React Native content the list draws where its sections say. */
   children?: ReactNode;
   onAction: (event: { nativeEvent: ListAction }) => void;
-  /** A row dragged to another place in its section: `after` is the row it now follows (null: first). */
-  onMove: (event: { nativeEvent: { item: string; section: string; after: string | null; from: number; to: number } }) => void;
+  /**
+   * A row dragged to another place: `section` is where it is now (`fromSection` where it was, another
+   * of its `moveGroup` or the same), and `after` the row it now follows (null: first).
+   */
+  onMove: (event: { nativeEvent: { item: string; section: string; fromSection: string; after: string | null; from: number; to: number } }) => void;
   /** A row's menu, or the song playing's links; in a browse list a tile's or collection row's, `item` its key. */
   onMenuRequest: (event: { nativeEvent: { request: number; item: string; menu: 'row' | 'links' } }) => void;
   /** Rows near the view, by section: `[first, last]` indexes. */

@@ -5,7 +5,8 @@ import {
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
 import type {
-  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, SessionCommand, SleepTimer, SleepTimerRequest, TrackSummary,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, SessionCommand, SleepTimer, SleepTimerRequest,
+  TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
 import { useQueryClient } from '@tanstack/react-query';
@@ -635,11 +636,12 @@ function createActions(
   /** Sends a queue edit and, where the server can take it back, says so in the player with Undo. */
   const undoable = (command: SessionCommand, notice: PlaybackNotice) => {
     const commandId = send(command);
-    if (!commandId || !runtime?.client.getSnapshot().canUndo) return;
+    if (!commandId || !runtime?.client.getSnapshot().canUndo) return commandId;
     const id = playbackStatus.report({ ...notice, action: { label: 'Undo', run: () => {
       playbackStatus.withdraw(id);
       send({ type: 'undo', commandId });
     } } });
+    return commandId;
   };
   // `playHere` makes this phone the output in the same command that starts the new audio.
   const startHere = (command: StartHereCommand) => {
@@ -719,10 +721,23 @@ function createActions(
     enqueue,
     playQueueEntry: (entryId: string) => send({ type: 'playQueueEntry', entryId }),
     removeFromQueue: (entryId: string) => send({ type: 'removeFromQueue', entryId }),
-    /** Takes an entry out of the queue as the listener asked, offering Undo. `title`: the song's, for the line. */
-    removeWithUndo: (entryId: string, title?: string) =>
-      undoable({ type: 'removeFromQueue', entryId }, title ? { message: 'Removed from queue', detail: title } : { message: 'Removed from queue' }),
-    moveInQueue: (entryId: string, toIndex: number) => send({ type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex) }),
+    /**
+     * Takes an entry out of the queue (or the queue's history, `from`) as the listener asked,
+     * offering Undo. `title`: the song's, for the line.
+     */
+    removeWithUndo: (entryId: string, title?: string, from: 'queue' | 'history' = 'queue') => {
+      const message = from === 'history' ? 'Removed from history' : 'Removed from queue';
+      undoable({ type: 'removeFromQueue', entryId }, title ? { message, detail: title } : { message });
+    },
+    /**
+     * Moves an entry within its list, or into another of Next in queue (`manual`), Next from
+     * (`queue`) and the suggestions (`autoplayQueue`) with `toList`. `undo`: what the line with
+     * Undo on the player says, for a move the listener should be able to take back.
+     */
+    moveInQueue: (entryId: string, toIndex: number, toList?: QueueMoveList, undo?: PlaybackNotice) => {
+      const command: SessionCommand = { type: 'moveInQueue', entryId, toIndex: Math.max(0, toIndex), ...toList ? { toList } : {} };
+      return undo ? undoable(command, undo) : send(command);
+    },
     /**
      * Plays an entry of the queue next: one of Next in queue moves to its front; one of another
      * list (`joins`: the rest of the context, a suggestion) moves into Next in queue.
@@ -1089,10 +1104,12 @@ function clockKey({ session, isActiveDevice }: SessionClientSnapshot): string {
 // and re-renders only when that fact changes, not on every session broadcast.
 
 /** Reads one value from the session client; re-renders only when it changes (compared with `Object.is`). */
-/** Who added the entry, by name, while the session is in a jam; null otherwise. */
+/** Who added the entry, by name, while the session is in a jam; null for the viewer's own entries or outside a jam. */
 export function useAddedBy(entry: Pick<QueueEntry, 'addedBy'>): string | null {
   const jam = useJam();
-  return jam ? addedByName({ jam }, entry) : null;
+  const { state } = useAccount();
+  const userId = state.status === 'signedIn' ? state.user.id : null;
+  return jam ? addedByName({ jam }, entry, userId) : null;
 }
 
 /** The listening session the session is in ("Listen together"), which names who added each entry. */

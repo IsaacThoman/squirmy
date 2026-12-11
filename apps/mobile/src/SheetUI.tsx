@@ -32,6 +32,8 @@ export type SheetRowProps = {
    * there it is the row's VoiceOver hint instead.
    */
   hint?: string;
+  /** iOS: told where the row is in the window whenever it moves, for a popover to point at it. */
+  onFrame?: (frame: { x: number; y: number; width: number; height: number }) => void;
 };
 /** `address`: the subtitle is a server address, kept on one line and shortened in the middle, never wrapped (wrapped, iOS hyphenates a host name). */
 export type SheetInfoProps = { icon: string; title: string; subtitle: string; address?: boolean };

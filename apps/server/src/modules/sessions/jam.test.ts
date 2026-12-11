@@ -127,9 +127,10 @@ describe('listen together', () => {
     return reply.jam.id
   }
 
-  const playAlbum = (): SessionCommand => ({
+  const playAlbum = (startIndex?: number): Extract<SessionCommand, { type: 'playTracks' }> => ({
     type: 'playTracks',
     tracks: album.tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
+    startIndex,
     seed: 1,
     context: { type: 'album', id: album.albumId, title: album.title },
   })
@@ -440,6 +441,15 @@ describe('listen together', () => {
     await inStep(guest)
     await eventually(() => expect(b.client.getSnapshot().queue.queue[0]?.id).toBe(removed.id))
 
+    // Cross-list moveInQueue is host-only too, and the host's cross-list move and undo mirror to members.
+    expect(await rawCommand(b, { type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })).toEqual({ ok: false, error: 'jam_host_only' })
+    expect(b.client.dispatch({ type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })).toBeNull()
+    const moved = a.client.dispatch({ type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })!
+    await eventually(() => expect(b.client.getSnapshot().queue.manual.map((entry) => entry.id)).toEqual([removed.id]))
+    a.client.dispatch({ type: 'undo', commandId: moved })
+    await eventually(() => expect(b.client.getSnapshot().queue.manual).toEqual([]))
+    await eventually(() => expect(b.client.getSnapshot().queue.queue[0]?.id).toBe(removed.id))
+
     // A member's additions are not on the host's stack: the host removes them instead.
     const track = album.tracks[2]!
     const added = b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })!
@@ -565,5 +575,50 @@ describe('listen together', () => {
     const ids = (people.json() as { items: { userId: string }[] }).items.map((person) => person.userId)
     expect(ids).toContain(host.userId)
     expect(ids).not.toContain(guest.userId)
+  })
+
+  it('lets only the host remove history and playedInCycle entries in a jam', async () => {
+    const a = await device(host, 'host-phone-history')
+    const b = await device(guest, 'guest-phone-history')
+    // Start at index 1 so track 0 is in playedInCycle only; enqueue a guest track, then advance
+    // through both so host's track 1 is in history+playedInCycle and guest's track is in history.
+    a.client.dispatch(playAlbum(1))
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.playedInCycle).toHaveLength(1))
+    const jamId = await started(a)
+    await jam(b, { action: 'join', jamId })
+    await inStep(guest)
+
+    const track = album.tracks[2]!
+    b.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual).toHaveLength(1))
+    a.client.dispatch({ type: 'next' })
+    await eventually(async () => expect((await getSnapshot(host.userId)).state.fromManual).toBe(true))
+    a.client.dispatch({ type: 'next' })
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.history).toHaveLength(2))
+    await inStep(guest)
+
+    const snap = await getSnapshot(host.userId)
+    const cycleOnlyEntry = snap.queue.playedInCycle[0]!
+    const hostHistoryEntry = snap.queue.history[0]!
+    const guestHistoryEntry = snap.queue.history[1]!
+    expect(guestHistoryEntry.addedBy).toBe(guest.userId)
+
+    // Guest is refused with jam_host_only for playedInCycle, host history, and even their own played manual song in history.
+    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: cycleOnlyEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
+    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: hostHistoryEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
+    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: guestHistoryEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
+    // Guest's SessionClient also refuses to dispatch non-manual removals optimistically.
+    expect(b.client.dispatch({ type: 'removeFromQueue', entryId: hostHistoryEntry.id })).toBeNull()
+    expect(b.client.dispatch({ type: 'removeFromQueue', entryId: cycleOnlyEntry.id })).toBeNull()
+
+    // Host can remove entries from both history and playedInCycle, and guests stay in step.
+    a.client.dispatch({ type: 'removeFromQueue', entryId: hostHistoryEntry.id })
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.history.map((entry) => entry.id)).toEqual([guestHistoryEntry.id]))
+    await inStep(guest)
+    expect((await getSnapshot(guest.userId)).queue.playedInCycle.map((entry) => entry.id)).toEqual([cycleOnlyEntry.id])
+
+    a.client.dispatch({ type: 'removeFromQueue', entryId: cycleOnlyEntry.id })
+    await eventually(async () => expect((await getSnapshot(host.userId)).queue.playedInCycle).toEqual([]))
+    await inStep(guest)
   })
 })

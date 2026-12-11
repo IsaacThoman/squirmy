@@ -253,17 +253,21 @@ export { MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle } from '@squirmy/c
 export type QueuePosition = { index: number; total: number; list: QueueList };
 export type QueueList = 'manual' | 'context' | 'autoplay';
 
-/** A row not of Next in queue joins it with Play next and Add to queue, leaving its own list. */
+/**
+ * A row not of Next in queue joins it with Play next, leaving its own list, and with Add to
+ * queue, staying in it too (a suggestion or a song of the context stays where it was).
+ */
 export const joinsQueue = (list: QueueList) => list !== 'manual';
 
 /** What a queued row's menu action does to the entry itself; null for an action that is not about its place. */
 export type QueuedEntryCommand = 'playEntry' | 'promote' | 'moveToEnd' | null;
 
 /**
- * A queued row's menu moves the entry, as its swipe does, instead of queueing the song a second
- * time: Play now plays the entry where it is, Play next moves it to the front of Next in queue,
- * and Add to queue (Move to end) to its end. A song of the context or an autoplay suggestion
- * moves into Next in queue and leaves its own list.
+ * A queued row's menu acts on the entry rather than queue the song a second time: Play now
+ * plays the entry where it is, Play next moves it to the front of Next in queue, and Move to end
+ * to its end. A song of the context or an autoplay suggestion moves into Next in queue with Play
+ * next, leaving its own list; Add to queue puts it at the end of Next in queue and leaves it
+ * where it was, as its swipe does.
  */
 export function queuedEntryCommand(actionId: string): QueuedEntryCommand {
   switch (actionId) {
@@ -271,6 +275,39 @@ export function queuedEntryCommand(actionId: string): QueuedEntryCommand {
     case 'next': return 'promote';
     case 'last': return 'moveToEnd';
     default: return null;
+  }
+}
+
+/** What `runQueuedEntry` asks of playback (`usePlaybackActions`). */
+export type QueuedEntryActions = {
+  playQueueEntry: (entryId: string) => unknown;
+  promote: (entry: QueueEntry, track: TrackSummary | undefined, joins: boolean) => unknown;
+  moveInQueue: (entryId: string, toIndex: number) => unknown;
+  enqueue: (tracks: readonly TrackSummary[], placement: 'next' | 'last') => unknown;
+};
+
+/**
+ * Carries out a queued row's menu action on its entry (`queuedEntryCommand`); false for an action
+ * that is not about its place, which runs as it does anywhere. `manualLength`: Next in queue's
+ * length now. Add to queue on a song of the context or a suggestion puts it at the end of Next in
+ * queue and leaves it where it was.
+ */
+export function runQueuedEntry(
+  actions: QueuedEntryActions, entry: QueueEntry, track: TrackSummary, actionId: string, { list }: Pick<QueuePosition, 'list'>, manualLength: number,
+): boolean {
+  switch (queuedEntryCommand(actionId)) {
+    case 'playEntry':
+      actions.playQueueEntry(entry.id);
+      return true;
+    case 'promote':
+      actions.promote(entry, track, joinsQueue(list));
+      return true;
+    case 'moveToEnd':
+      if (joinsQueue(list)) actions.enqueue([track], 'last');
+      else if (manualLength > 0) actions.moveInQueue(entry.id, manualLength - 1);
+      return true;
+    default:
+      return false;
   }
 }
 
@@ -295,12 +332,15 @@ export type QueuePlacement = 'up' | 'down' | 'remove';
 
 /**
  * A queued row's own menu entries, after its song's: Move up and Move down while there is a
- * place to move to, and Remove from queue. Ids start `queue:`, which no song action's does.
+ * place to move to (in its list, or across into the list shown above or below it: `across`),
+ * and Remove from queue. Ids start `queue:`, which no song action's does.
  */
-export function queuePlacementEntries({ index, total }: Pick<QueuePosition, 'index' | 'total'>): { id: `queue:${QueuePlacement}`; title: string; icon: string; destructive?: boolean }[] {
+export function queuePlacementEntries(
+  { index, total }: Pick<QueuePosition, 'index' | 'total'>, across: { above?: boolean; below?: boolean } = {},
+): { id: `queue:${QueuePlacement}`; title: string; icon: string; destructive?: boolean }[] {
   return [
-    ...index > 0 ? [{ id: 'queue:up' as const, title: 'Move up', icon: 'chevron.up' }] : [],
-    ...index + 1 < total ? [{ id: 'queue:down' as const, title: 'Move down', icon: 'chevron.down' }] : [],
+    ...index > 0 || across.above ? [{ id: 'queue:up' as const, title: 'Move up', icon: 'chevron.up' }] : [],
+    ...index + 1 < total || across.below ? [{ id: 'queue:down' as const, title: 'Move down', icon: 'chevron.down' }] : [],
     { id: 'queue:remove', title: 'Remove from queue', icon: 'trash', destructive: true },
   ];
 }

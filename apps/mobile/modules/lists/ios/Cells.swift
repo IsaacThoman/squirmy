@@ -94,18 +94,91 @@ final class SymbolButton: UIButton {
   override var isHighlighted: Bool {
     didSet { imageView?.alpha = isHighlighted ? 0.55 : 1 }
   }
+
+  /**
+   * The symbol centred on whole pixels, a half rounded right and down, as SwiftUI's frame places
+   * it. UIButton rounded it the other way: the heart a pixel left of the one Now Playing's compact
+   * header draws, and the ⋯ a pixel higher, so both moved when the header handed the song over.
+   */
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let imageView, let size = imageView.image?.size else { return }
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
+    imageView.frame = CGRect(x: ListMetrics.roundToPixel((bounds.width - size.width) / 2, scale: scale),
+                             y: ListMetrics.roundToPixel((bounds.height - size.height) / 2, scale: scale),
+                             width: size.width, height: size.height)
+  }
+}
+
+/**
+ * A swipe action of a queue row, as iOS 26's list rows draw theirs: a capsule of the action's
+ * tint (the system's red for a destructive one) with its symbol in white, set inside the room the
+ * swipe opens. A tap runs it. VoiceOver reaches the action through the row's actions instead.
+ */
+final class SwipePill: UIControl {
+  private let symbol = UIImageView()
+  private(set) var spec: SwipeSpec?
+  /** Where the symbol sits: centred, or held at the row's edge as a full swipe stretches the pill. */
+  var symbolAlignment: NSTextAlignment = .center {
+    didSet { if symbolAlignment != oldValue { setNeedsLayout() } }
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
+    isAccessibilityElement = false
+    accessibilityElementsHidden = true
+    symbol.contentMode = .center
+    symbol.isUserInteractionEnabled = false
+    addSubview(symbol)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  func set(_ spec: SwipeSpec) {
+    guard spec != self.spec else { return }
+    self.spec = spec
+    backgroundColor = spec.tint.map { UIColor(hex: $0) } ?? (spec.destructive == true ? .systemRed : .systemGray)
+    symbol.image = UIImage(systemName: spec.icon, withConfiguration: SwipePill.symbolConfiguration)?
+      .withTintColor(.white, renderingMode: .alwaysOriginal)
+    setNeedsLayout()
+  }
+
+  /** The symbol as a contextual action's: the body size, semibold. */
+  static let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold)
+
+  override var isHighlighted: Bool {
+    didSet { alpha = isHighlighted ? 0.75 : 1 }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // A capsule, however narrow: one only just opened is a dot growing into it.
+    layer.cornerRadius = min(bounds.width, bounds.height) / 2
+    let size = symbol.image?.size ?? .zero
+    let room = QueueRowCell.pillMinimum
+    let x: CGFloat
+    switch symbolAlignment {
+    case .left: x = (room - size.width) / 2
+    case .right: x = bounds.width - (room + size.width) / 2
+    default: x = (bounds.width - size.width) / 2
+    }
+    symbol.frame = CGRect(x: x.rounded(), y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+    // Too narrow for its symbol yet: it shows once there is room around it.
+    symbol.alpha = bounds.width >= size.width + 12 ? 1 : 0
+  }
 }
 
 /**
  * A song of the queue, as Apple Music's queue draws one: cover, title and detail as a button that
  * plays it, the same heart as a song row (outlined, or filled in the liked colour), and the
- * system's reorder handle. A swipe to the left reveals Remove, and a full swipe removes the song
- * at once; a press and hold opens the row's menu (`ListView`'s context menu), as the ⋯ did.
+ * system's reorder handle. A swipe from either edge reveals that edge's action as a pill, as the
+ * system's list rows show theirs (`ItemContent.leading`, `trailing`): a full swipe runs it at
+ * once. A press and hold opens the row's menu (`ListView`'s context menu), as the ⋯ did.
  */
 final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate {
   static let reuseId = "queue"
-  /** The swipe action's id, as `onAction`'s `swipe` sends it. */
-  static let removeAction = "remove"
 
   weak var delegate: ListCellDelegate?
   private(set) var itemId = ""
@@ -116,19 +189,26 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
   private let heartButton = IconControl()
   /** The song and its heart, which a swipe carries: a list cell lays out its own content view, transform and all. */
   private let row = UIView()
-  /** What a swipe to the left reveals at the row's end: Remove, on the system's red. */
-  private let removeButton = UIButton(type: .custom)
+  /** What a swipe to the right reveals at the row's start, and one to the left at its end. */
+  private let leadingPill = SwipePill()
+  private let trailingPill = SwipePill()
   private let swipe = UIPanGestureRecognizer()
   private var clipTop: CGFloat = 0
   private(set) var content: ItemContent?
   private var category = UIContentSizeCategory.large
   private var colors = ListColors(ListTheme())
+  private var leadingAction: SwipeSpec?
+  private var trailingAction: SwipeSpec?
+  /** Which edges run their action on a full swipe (`ListSnapshot.fullSwipe`). */
+  private var fullSwipeEdges: Set<String> = []
 
-  /** How far the row is swiped open (0 closed, negative to the left). */
-  private var swipeOffset: CGFloat = 0
+  /** How far the row is swiped open: 0 closed, positive to the right (the leading action), negative to the left. */
+  private(set) var swipeOffset: CGFloat = 0
   private var swipeStart: CGFloat = 0
-  /** A full swipe would remove the song once let go: a tick as it crosses, as the system's rows give. */
+  /** A full swipe would run the action once let go: a tick as it crosses, as the system's rows give. */
   private var pastFull = false
+  /** The row was swiped all the way away and its action sent: it waits for the list to take it out. */
+  private var committed = false
   /** The one row swiped open in any queue: opening another, or scrolling, closes it. */
   private static weak var open: QueueRowCell?
 
@@ -156,14 +236,11 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       guard let self else { return }
       self.delegate?.cellDidHeart(self.itemId)
     }
-    removeButton.backgroundColor = .systemRed
-    removeButton.isHidden = true
-    removeButton.clipsToBounds = true
-    removeButton.accessibilityElementsHidden = true
-    removeButton.setImage(UIImage(systemName: "minus.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
-      .withTintColor(.white, renderingMode: .alwaysOriginal), for: .normal)
-    removeButton.addAction(UIAction { [weak self] _ in self?.commitRemove() }, for: .primaryActionTriggered)
-    addSubview(removeButton)
+    for (pill, leading) in [(leadingPill, true), (trailingPill, false)] {
+      pill.isHidden = true
+      pill.addAction(UIAction { [weak self] _ in self?.commit(leading: leading) }, for: .touchUpInside)
+      addSubview(pill)
+    }
     swipe.addTarget(self, action: #selector(swiped(_:)))
     swipe.delegate = self
     addGestureRecognizer(swipe)
@@ -171,7 +248,12 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  func configure(id: String, content: ItemContent?, colors: ListColors, reorders: Bool, category: UIContentSizeCategory) {
+  /**
+   * Sets the row. `leading` and `trailing` are its swipe actions (the first of each edge is
+   * offered); `fullSwipe` the edges whose action a full swipe runs.
+   */
+  func configure(id: String, content: ItemContent?, colors: ListColors, reorders: Bool, category: UIContentSizeCategory,
+                 leading: [SwipeSpec] = [], trailing: [SwipeSpec] = [], fullSwipe: Set<String> = []) {
     if id != itemId { close(animated: false) }
     itemId = id
     self.content = content
@@ -191,12 +273,28 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     cover.alpha = content?.faded == true ? colors.fadedOpacity : 1
     cover.setCover(content?.cover)
     song.accessibilityLabel = content?.label
-    song.accessibilityCustomActions = (content?.actions ?? []).map { action in
+    leadingAction = leading.first
+    trailingAction = trailing.first
+    fullSwipeEdges = fullSwipe
+    if let action = leadingAction { leadingPill.set(action) }
+    if let action = trailingAction { trailingPill.set(action) }
+    // An action no longer offered closes the edge that showed it.
+    if (swipeOffset > 0 && leadingAction == nil) || (swipeOffset < 0 && trailingAction == nil && !committed) { close(animated: false) }
+    // VoiceOver's actions: the row's own (Move up, Move down, Remove from queue), then each swipe not among them.
+    let own = (content?.actions ?? []).map { action in
       UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
         self?.delegate?.cell(id, didSelect: action.id)
         return self != nil
       }
     }
+    let titles = Set(own.map(\.name))
+    let swipes = [leadingAction, trailingAction].compactMap { $0 }.filter { !titles.contains($0.title) }.map { action in
+      UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
+        self?.delegate?.cell(id, didSwipe: action.id)
+        return self != nil
+      }
+    }
+    song.accessibilityCustomActions = own + swipes
     if let heart = content?.heart {
       heartButton.isHidden = false
       heartButton.accessibilityLabel = heart.label
@@ -204,7 +302,7 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     } else {
       heartButton.isHidden = true
     }
-    swipe.isEnabled = content?.removable == true
+    swipe.isEnabled = leadingAction != nil || trailingAction != nil
     // Up next and the suggestions show the system's reorder handle, as Apple Music's queue does,
     // where SwiftUI's List put it: 16 pt further in than a UIKit list cell does, 8 of them the
     // room the layout leaves after the row (`PinnedListLayout.handleMargin`), 8 a margin here.
@@ -326,18 +424,57 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     }
   }
 
-  // MARK: Swipe to remove
+  // MARK: Swiping
 
-  /** How wide Remove opens; past `fullSwipe` of the row's width, letting go removes the song. */
-  private static let revealWidth: CGFloat = 74
-  private static let fullSwipe: CGFloat = 0.55
+  /**
+   * The pills' geometry, as iOS 26's list rows set their swipe actions: a capsule this much
+   * shorter than the row at each end, `pillGap` clear of the content it follows and of the
+   * screen-side edge, `pillMinimum` wide once open. Past `fullSwipe` of the row's width, letting
+   * go runs the action.
+   */
+  static let pillInset: CGFloat = 4
+  static let pillGap: CGFloat = 10
+  static let pillMinimum: CGFloat = 60
+  static var revealWidth: CGFloat { pillMinimum + pillGap * 2 }
+  static let fullSwipe: CGFloat = 0.55
 
-  /** Only a sideways drag swipes; up and down are the list's to scroll. */
+  /** Only a sideways drag swipes, and only towards an edge with an action (or back to closed); up and down are the list's to scroll. */
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
     guard recognizer === swipe else { return super.gestureRecognizerShouldBegin(recognizer) }
+    guard !committed else { return false }
     let velocity = swipe.velocity(in: self)
     guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
-    return velocity.x < 0 || swipeOffset < 0
+    return Self.swipeBegins(velocityX: velocity.x, offset: swipeOffset, leading: leadingAction != nil, trailing: trailingAction != nil)
+  }
+
+  /** Whether a sideways drag at `velocityX` swipes a row open at `offset`, with actions on these edges. */
+  static func swipeBegins(velocityX: CGFloat, offset: CGFloat, leading: Bool, trailing: Bool) -> Bool {
+    velocityX < 0 ? trailing || offset > 0 : leading || offset < 0
+  }
+
+  /**
+   * Where the row goes with the finger `translation` from where it started: freely towards an
+   * edge with an action, with resistance past closed towards one without, as the system's do.
+   */
+  static func swipeTravel(start: CGFloat, translation: CGFloat, leading: Bool, trailing: Bool) -> CGFloat {
+    let next = start + translation
+    if next > 0, !leading { return min(12, next / 4) }
+    if next < 0, !trailing { return max(-12, next / 4) }
+    return next
+  }
+
+  /** What letting go of the row does, from where it is, how fast it moves, and whether a full swipe was reached. */
+  enum SwipeEnd: Equatable { case commit, open, close }
+
+  static func swipeEnd(offset: CGFloat, velocity: CGFloat, pastFull: Bool) -> SwipeEnd {
+    guard offset != 0 else { return .close }
+    // Along the swipe: positive opens further, negative goes back.
+    let direction: CGFloat = offset > 0 ? 1 : -1
+    let along = velocity * direction
+    let open = abs(offset)
+    if pastFull || (open > revealWidth && along > 1600) { return .commit }
+    if (open > revealWidth / 2 && along > -400) || along > 500 { return .open }
+    return .close
   }
 
   @objc private func swiped(_ recognizer: UIPanGestureRecognizer) {
@@ -349,53 +486,101 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
       swipeStart = swipeOffset
       pastFull = false
     case .changed:
-      var next = swipeStart + recognizer.translation(in: self).x
-      // Past closed, the row resists, as the system's do.
-      if next > 0 { next = min(12, next / 4) }
-      swipeOffset = next
-      let full = -swipeOffset > width * Self.fullSwipe
+      swipeOffset = Self.swipeTravel(start: swipeStart, translation: recognizer.translation(in: self).x,
+                                     leading: leadingAction != nil, trailing: trailingAction != nil)
+      let edge = swipeOffset > 0 ? "leading" : "trailing"
+      let full = fullSwipeEdges.contains(edge) && (swipeOffset > 0 ? leadingAction : trailingAction) != nil
+        && abs(swipeOffset) > width * Self.fullSwipe
       if full != pastFull {
         pastFull = full
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        animatePills()
       }
       placeSwipe()
     case .ended:
       let velocity = recognizer.velocity(in: self).x
-      if pastFull || (swipeOffset < -Self.revealWidth && velocity < -1600) {
-        commitRemove()
-      } else if swipeOffset < -Self.revealWidth / 2 && velocity < 400 || velocity < -500 {
-        settle(to: -Self.revealWidth, velocity: velocity)
-      } else {
-        close(animated: true, velocity: velocity)
+      switch Self.swipeEnd(offset: swipeOffset, velocity: velocity, pastFull: pastFull) {
+      case .commit: commit(leading: swipeOffset > 0, velocity: velocity)
+      case .open: settle(to: swipeOffset > 0 ? Self.revealWidth : -Self.revealWidth, velocity: velocity)
+      case .close: close(animated: true, velocity: velocity)
       }
     default:
       close(animated: true)
     }
   }
 
-  /** The content rides the swipe; Remove grows from the row's end under it, over the handle. */
-  private func placeSwipe() {
-    let reveal = max(0, -swipeOffset)
-    row.transform = swipeOffset == 0 ? .identity : CGAffineTransform(translationX: swipeOffset, y: 0)
-    removeButton.isHidden = reveal == 0
-    let width = max(reveal, 0)
-    removeButton.frame = CGRect(x: bounds.width + PinnedListLayout.handleMargin - width, y: 0, width: width + 0.5, height: bounds.height)
-    // A full swipe carries the symbol along to the row's start, as the system's do.
-    removeButton.contentHorizontalAlignment = pastFull ? .left : .center
-    removeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: pastFull ? 24 : 0, bottom: 0, right: 0)
-    bringSubviewToFront(removeButton)
+  /** The pill grows or settles back as the swipe crosses into a full one, rather than jump. */
+  private func animatePills() {
+    guard !UIAccessibility.isReduceMotionEnabled else { return placeSwipe() }
+    UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+                   options: [.allowUserInteraction, .beginFromCurrentState]) { self.placeSwipe() }
   }
 
-  private func settle(to offset: CGFloat, velocity: CGFloat = 0) {
+  /**
+   * What the cell draws besides its content and pills: the reorder handle (the system's accessory,
+   * in a container of UIKit's own), which fades as the row swipes rather than have the content
+   * slide over it. Its background only shows while a row is carried, which closes the swipe.
+   */
+  private var handleViews: [UIView] {
+    subviews.filter { $0 !== contentView && !($0 is SwipePill) }
+  }
+
+  /**
+   * The content rides the swipe; the pill of the edge it leaves fills the room it opens, inset
+   * from the row's top and bottom, and a full swipe stretches it to the content's edge, its
+   * symbol carried along with it as the system's do.
+   */
+  private func placeSwipe() {
+    row.transform = swipeOffset == 0 ? .identity : CGAffineTransform(translationX: swipeOffset, y: 0)
+    let handleAlpha = max(0, 1 - abs(swipeOffset) / 24)
+    for view in handleViews { view.alpha = handleAlpha }
+    let height = max(0, bounds.height - Self.pillInset * 2)
+    // The trailing pill reaches over the room the layout leaves after a reordering row's handle.
+    let end = bounds.width + (accessories.isEmpty ? 0 : PinnedListLayout.handleMargin)
+    let geometry = Self.pillFrames(offset: swipeOffset, start: 0, end: end, height: height, top: Self.pillInset)
+    leadingPill.isHidden = geometry.leading == nil || leadingAction == nil
+    trailingPill.isHidden = geometry.trailing == nil || trailingAction == nil
+    if let frame = geometry.leading { leadingPill.frame = frame }
+    if let frame = geometry.trailing { trailingPill.frame = frame }
+    leadingPill.symbolAlignment = pastFull || committed ? .right : .center
+    trailingPill.symbolAlignment = pastFull || committed ? .left : .center
+    if !leadingPill.isHidden { bringSubviewToFront(leadingPill) }
+    if !trailingPill.isHidden { bringSubviewToFront(trailingPill) }
+  }
+
+  /**
+   * Where the pills go for a row swiped `offset` from closed, between `start` and `end`: the
+   * opened room less a gap at each side. Each is nil while its edge is closed.
+   */
+  static func pillFrames(offset: CGFloat, start: CGFloat, end: CGFloat, height: CGFloat, top: CGFloat) -> (leading: CGRect?, trailing: CGRect?) {
+    let room = abs(offset)
+    guard room > 0 else { return (nil, nil) }
+    // As the row opens the pill grows from nothing; once open it keeps the room's width less its gaps.
+    let width = max(0, room - pillGap * 2)
+    if offset > 0 {
+      return (CGRect(x: start + pillGap, y: top, width: width, height: height), nil)
+    }
+    return (nil, CGRect(x: end - pillGap - width, y: top, width: width, height: height))
+  }
+
+  private func settle(to offset: CGFloat, velocity: CGFloat = 0, completion: (() -> Void)? = nil) {
     let distance = offset - swipeOffset
     swipeOffset = offset
     let animate = { self.placeSwipe() }
-    guard !UIAccessibility.isReduceMotionEnabled else { return animate() }
+    guard !UIAccessibility.isReduceMotionEnabled else {
+      animate()
+      completion?()
+      return
+    }
     let speed = distance == 0 ? 0 : velocity / distance
-    UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: min(abs(speed), 8),
+    UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: min(abs(speed), 8),
                    options: [.allowUserInteraction, .beginFromCurrentState], animations: animate) { [weak self] _ in
-      guard let self, self.swipeOffset == 0 else { return }
-      self.removeButton.isHidden = true
+      guard let self else { return }
+      if self.swipeOffset == 0 {
+        self.leadingPill.isHidden = true
+        self.trailingPill.isHidden = true
+      }
+      completion?()
     }
   }
 
@@ -407,12 +592,14 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
   func close(animated: Bool, velocity: CGFloat = 0) {
     if Self.open === self { Self.open = nil }
     pastFull = false
+    committed = false
     if !animated {
       // A spring can still be presenting its last frames even after the model offset reached zero.
       row.layer.removeAllAnimations()
-      removeButton.layer.removeAllAnimations()
+      leadingPill.layer.removeAllAnimations()
+      trailingPill.layer.removeAllAnimations()
     }
-    guard swipeOffset != 0 || !removeButton.isHidden else { return }
+    guard swipeOffset != 0 || !leadingPill.isHidden || !trailingPill.isHidden else { return }
     if animated {
       settle(to: 0, velocity: velocity)
     } else {
@@ -421,12 +608,31 @@ final class QueueRowCell: UICollectionViewListCell, UIGestureRecognizerDelegate 
     }
   }
 
-  private func commitRemove() {
+  /**
+   * Runs an edge's action. A destructive one (Remove) carries the row away, its pill stretched
+   * across it, and the list then closes the gap; any other (Add to queue) runs and the row slides
+   * back, as the system's rows do after a full swipe.
+   */
+  private func commit(leading: Bool, velocity: CGFloat = 0) {
+    guard let action = leading ? leadingAction : trailingAction else { return close(animated: true) }
     let id = itemId
-    pastFull = true
-    settle(to: -bounds.width - 40)
     if Self.open === self { Self.open = nil }
-    delegate?.cell(id, didSwipe: Self.removeAction)
+    if action.destructive == true {
+      committed = true
+      pastFull = true
+      let away = bounds.width + PinnedListLayout.handleMargin
+      settle(to: leading ? away : -away, velocity: velocity)
+      delegate?.cell(id, didSwipe: action.id)
+      // Should the row stay (the server refused), it comes back rather than sit swiped away.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        guard let self, self.committed, self.itemId == id, self.window != nil else { return }
+        self.close(animated: true)
+      }
+      return
+    }
+    delegate?.cell(id, didSwipe: action.id)
+    pastFull = false
+    settle(to: 0, velocity: velocity)
   }
 }
 
@@ -567,28 +773,27 @@ final class NowPlayingCell: UICollectionViewCell {
     let top = ListMetrics.nowTop
     let rowHeight = bounds.height - top - ListMetrics.nowBottom
     artwork.frame = CGRect(x: inset, y: top, width: size, height: size)
-    // Trailing buttons, 5 pt apart, each 44 pt square, centred on the lines.
+    // Trailing buttons, 5 pt apart, each 44 pt square, centred on the lines on whole pixels, as Yoga centres them.
+    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale
     var trailing = bounds.width - inset
-    let centre = top + rowHeight / 2
+    let buttonY = top + ListMetrics.roundToPixel((rowHeight - 44) / 2, scale: scale)
     for button in [menuButton, heartButton] where !button.isHidden {
       trailing -= 44
-      button.frame = CGRect(x: trailing, y: centre - 22, width: 44, height: 44)
+      button.frame = CGRect(x: trailing, y: buttonY, width: 44, height: 44)
       trailing -= 5
     }
     if !statusButton.isHidden {
       let width = max(44, ceil(statusButton.intrinsicContentSize.width) + 16)
       trailing -= width
-      statusButton.frame = CGRect(x: trailing, y: centre - 22, width: width, height: 44)
+      statusButton.frame = CGRect(x: trailing, y: buttonY, width: width, height: 44)
       trailing -= 5
     }
     let textX = inset + size + 12
     let textWidth = max(0, trailing - textX)
-    let titleHeight = ListMetrics.lineHeight(titleLabel.font)
-    let detailHeight = ListMetrics.lineHeight(detailLabel.font)
-    let total = titleHeight + 2 + detailHeight
-    let textY = (centre - total / 2).rounded()
-    titleLabel.frame = CGRect(x: textX, y: textY, width: textWidth, height: titleHeight)
-    detailLabel.frame = CGRect(x: textX, y: textY + titleHeight + 2, width: textWidth, height: detailHeight)
+    // As Now Playing's compact header sets them, so nothing moves when it hands the song over.
+    let text = ListMetrics.nowText(category: category, status: content?.status != nil, scale: scale)
+    titleLabel.frame = CGRect(x: textX, y: text.titleY, width: textWidth, height: text.titleHeight)
+    detailLabel.frame = CGRect(x: textX, y: text.detailY, width: textWidth, height: text.detailHeight)
     linksButton.frame = CGRect(x: textX, y: top, width: textWidth, height: rowHeight)
   }
 

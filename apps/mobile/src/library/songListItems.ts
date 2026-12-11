@@ -8,7 +8,10 @@ import { heartButton } from './heart';
 import { pressVerb, type SongRowItem } from './rows';
 import { continueAction, type TrackAction } from './trackActionList';
 
-/** A row's swipe actions: Play next leads, and trails before Add to queue; Remove from playlist trails first. */
+/**
+ * A row's swipe actions: Add to queue (to the end of Next in queue) leads, and a full swipe runs
+ * it; Play next trails, after Remove from playlist in a playlist.
+ */
 export const songSwipes = {
   next: { id: 'next', title: 'Play next', icon: 'text.line.first.and.arrowtriangle.forward', tint: '#8071D4' },
   last: { id: 'last', title: 'Add to queue', icon: 'text.line.last.and.arrowtriangle.forward', tint: '#3D826D' },
@@ -73,17 +76,17 @@ export function songListItem(row: SongRowItem, state: SongRowState, { noSwipes =
     label,
     editLabel,
     menuLabel: `More options for ${track.title}`,
-    ...!noSwipes && playable && !current ? { leading: [songSwipes.next.id] } : {},
+    ...!noSwipes && playable ? { leading: [songSwipes.last.id] } : {},
     ...!noSwipes ? { trailing: trailingSwipes(Boolean(row.playlist), playable, current !== null) } : {},
   };
   return { kind: 'song', song };
 }
 
+/** Remove from playlist nearest the edge, then Play next (not for the song playing, which is next already). */
 function trailingSwipes(inPlaylist: boolean, playable: boolean, current: boolean): string[] {
   const ids: string[] = [];
   if (inPlaylist) ids.push(songSwipes.remove.id);
   if (playable && !current) ids.push(songSwipes.next.id);
-  if (playable) ids.push(songSwipes.last.id);
   return ids;
 }
 

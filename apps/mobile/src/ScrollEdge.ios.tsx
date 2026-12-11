@@ -30,7 +30,7 @@ function useReduceTransparency() {
  * Under the status bar it is the blur alone on every page, a cover's backdrop included: no
  * colour over it, so each page's top edge looks the same. `color` reaches only the fades.
  */
-export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color }: ScrollEdgeProps) {
+export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color, textRow }: ScrollEdgeProps) {
   const appearance = useAppearance();
   const reduce = useReduceTransparency();
   const fadeKind = scrollEdgeFadeKind(solid > 0, reduce);
@@ -41,11 +41,17 @@ export function ScrollEdge({ solid, fade, scrollOffset, contentGap = 0, color }:
   const reveal = useAnimatedStyle(() => ({
     opacity: scrollOffset && !reduce ? interpolate(scrollOffset.value, [from, to], [0, 1], Extrapolation.CLAMP) : 1,
   }));
-  return <Animated.View pointerEvents="none" style={[styles.edge, { height: reduce ? solid + fade : blurHeight }, reveal]}>
-    {!reduce && ScrollBlur && <ScrollBlur tint={appearance} intensity={16} gradientMask={mask} style={StyleSheet.absoluteFill} />}
-    {fadeKind === 'plain' ? <EdgeFade solid={solid} fade={fade} color={color} />
+  // Under a pinned row of text the page's colour reaches past the blur, which keeps its own height.
+  const height = textRow !== undefined ? solid + fade : reduce ? solid + fade : blurHeight;
+  return <Animated.View pointerEvents="none" style={[styles.edge, { height }, reveal]}>
+    {!reduce && ScrollBlur && <ScrollBlur tint={appearance} intensity={16} gradientMask={mask} style={[styles.blur, { height: blurHeight }]} />}
+    {textRow !== undefined ? <EdgeFade solid={Math.min(textRow, solid)} fade={solid + fade - Math.min(textRow, solid)} color={color} />
+      : fadeKind === 'plain' ? <EdgeFade solid={solid} fade={fade} color={color} />
       : fadeKind === 'underHeader' && <EdgeFade solid={0} fade={blurHeight} color={color} />}
   </Animated.View>;
 }
 
-const styles = StyleSheet.create({ edge: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 } });
+const styles = StyleSheet.create({
+  edge: { position: 'absolute', top: 0, left: 0, right: 0, zIndex: 1 },
+  blur: { position: 'absolute', top: 0, left: 0, right: 0 },
+});

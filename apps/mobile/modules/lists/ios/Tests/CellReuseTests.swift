@@ -106,30 +106,229 @@ final class CellReuseTests: XCTestCase {
     XCTAssertFalse((cell.accessibilityElements ?? []).isEmpty)
   }
 
+  /**
+   * The queue's song playing sets its title and artist where Now Playing's compact header (React
+   * Native) does, so neither moves when the player hands the song over: each line as tall as React
+   * Native measures it (the font's line height, up to a whole pixel), 1 pt apart
+   * (`compactTrackArtist`'s `marginTop`), the pair centred on the 54 pt artwork on whole pixels.
+   */
+  func testNowPlayingLinesSitWhereTheCompactHeaderSetsThem() throws {
+    // The default size on a 3x screen, as measured from the compact header: the title 14⅓ pt down, the artist 35⅔.
+    let standard = ListMetrics.nowText(category: .large, status: false, scale: 3)
+    XCTAssertEqual(standard.titleY, 43.0 / 3, accuracy: 0.001)
+    XCTAssertEqual(standard.detailY, 107.0 / 3, accuracy: 0.001)
+    XCTAssertEqual(standard.rowHeight, 54)
+
+    let categories: [UIContentSizeCategory] = [
+      .extraSmall, .large, .extraLarge, .extraExtraExtraLarge, .accessibilityMedium, .accessibilityExtraExtraExtraLarge,
+    ]
+    for scale: CGFloat in [2, 3] {
+      for category in categories {
+        for status in [false, true] {
+          let fontScale = ListMetrics.fontScale(category)
+          let title = UIFont.systemFont(ofSize: 17 * min(fontScale, 1.3), weight: .semibold).lineHeight
+          let detail = UIFont.systemFont(ofSize: 15 * min(fontScale, 1.6), weight: status ? .semibold : .regular).lineHeight
+          let titleBox = ceil(title * scale) / scale
+          let detailBox = ceil(detail * scale) / scale
+          let text = titleBox + 1 + detailBox
+          let row = max(54, text)
+          let top = 7 + ((row - text) / 2 * scale).rounded(.toNearestOrAwayFromZero) / scale
+          let layout = ListMetrics.nowText(category: category, status: status, scale: scale)
+          let at = "\(category.rawValue) @\(scale)x status: \(status)"
+          XCTAssertEqual(layout.titleY, top, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.titleHeight, titleBox, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.detailY - (layout.titleY + layout.titleHeight), 1, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.detailHeight, detailBox, accuracy: 0.0001, at)
+          XCTAssertEqual(layout.rowHeight, row, accuracy: 0.0001, at)
+          for y in [layout.titleY, layout.detailY] {
+            XCTAssertEqual((y * scale).rounded(), y * scale, accuracy: 0.0001, "\(at) off the pixel grid")
+          }
+          let item = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject:
+            status ? ["kind": "nowPlaying", "status": "Removed"] : ["kind": "nowPlaying"]))
+          XCTAssertEqual(ListMetrics.nowHeight(item, category: category, scale: scale), 7 + row + 9, accuracy: 0.0001, at)
+        }
+      }
+    }
+  }
+
+  func testNowPlayingCellLaysItsLinesAndButtonsOutAsTheCompactHeader() throws {
+    guard #available(iOS 17, *) else { throw XCTSkip("Display scale overrides need iOS 17") }
+    let item = try JSONDecoder().decode(ItemContent.self, from: JSONSerialization.data(withJSONObject: [
+      "kind": "nowPlaying", "title": "Track", "detail": "Artist", "label": "Track, Artist", "menu": true, "menuLabel": "Song options",
+      "heart": ["icon": "heart", "label": "Like", "selected": false],
+    ]))
+    let height = ListMetrics.nowHeight(item, category: .large, scale: 3)
+    let cell = NowPlayingCell(frame: CGRect(x: 0, y: 0, width: 390, height: height))
+    cell.traitOverrides.displayScale = 3
+    cell.configure(id: "now", content: item, colors: colors, category: .large)
+    cell.layoutIfNeeded()
+    let labels = cell.contentView.subviews.compactMap { $0 as? UILabel }
+    XCTAssertEqual(labels.map(\.text), ["Track", "Artist"])
+    let expected = ListMetrics.nowText(category: .large, status: false, scale: 3)
+    XCTAssertEqual(labels[0].frame.minY, expected.titleY, accuracy: 0.0001)
+    XCTAssertEqual(labels[1].frame.minY, expected.detailY, accuracy: 0.0001)
+    XCTAssertEqual(labels[1].frame.minY - labels[0].frame.maxY, 1, accuracy: 0.0001)
+    // Both lines start beside the artwork, 24 + 54 + 12 pt in, as `compactMetadata`'s margin.
+    XCTAssertEqual(labels.map(\.frame.minX), [90, 90])
+    // The heart and ⋯, 44 pt square and 5 pt apart, centred on the artwork, 24 pt from the edge.
+    let buttons = cell.contentView.subviews.compactMap { $0 as? SymbolButton }.filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+    XCTAssertEqual(buttons.map(\.frame), [CGRect(x: 273, y: 12, width: 44, height: 44), CGRect(x: 322, y: 12, width: 44, height: 44)])
+    // Each symbol centred on whole pixels with halves rounded right and down, as SwiftUI's 44 pt frame centres the compact header's.
+    for button in buttons {
+      button.traitOverrides.displayScale = 3
+      button.layoutIfNeeded()
+      let image = try XCTUnwrap(button.imageView)
+      let size = try XCTUnwrap(image.image?.size)
+      XCTAssertEqual(image.frame.minX, ((44 - size.width) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.minY, ((44 - size.height) / 2 * 3).rounded(.toNearestOrAwayFromZero) / 3, accuracy: 0.0001)
+      XCTAssertEqual(image.frame.size, size)
+    }
+  }
+
+  private let remove = SwipeSpec(id: "remove", title: "Remove from queue", icon: "trash", tint: nil, destructive: true)
+  private let queue = SwipeSpec(id: "last", title: "Add to queue", icon: "text.line.last.and.arrowtriangle.forward", tint: "#3D826D", destructive: nil)
+
   func testReusedQueueRowCancelsRemoveSpring() throws {
     let window = UIWindow(frame: frame)
     window.isHidden = false
     defer { window.isHidden = true }
     let cell = QueueRowCell(frame: frame)
     window.addSubview(cell)
-    cell.configure(id: "first", content: ItemContent(kind: "queue", removable: true), colors: colors, reorders: false, category: .large)
+    cell.configure(id: "first", content: ItemContent(kind: "queue"), colors: colors, reorders: false, category: .large, trailing: [remove])
     cell.layoutIfNeeded()
-    let remove = try XCTUnwrap(cell.subviews.compactMap { $0 as? UIButton }.first)
-    remove.sendActions(for: .primaryActionTriggered)
+    let pill = try XCTUnwrap(cell.subviews.compactMap { $0 as? SwipePill }.first { $0.spec == remove })
+    pill.sendActions(for: .touchUpInside)
     let row = try XCTUnwrap(cell.contentView.subviews.first)
     XCTAssertLessThan(row.transform.tx, 0)
     cell.prepareForReuse()
     XCTAssertEqual(row.transform, .identity)
-    XCTAssertTrue(remove.isHidden)
+    XCTAssertTrue(pill.isHidden)
     XCTAssertTrue((row.layer.animationKeys() ?? []).isEmpty)
-    XCTAssertTrue((remove.layer.animationKeys() ?? []).isEmpty)
+    XCTAssertTrue((pill.layer.animationKeys() ?? []).isEmpty)
 
-    remove.sendActions(for: .primaryActionTriggered)
+    pill.sendActions(for: .touchUpInside)
     cell.close(animated: true)
     XCTAssertEqual(row.transform, .identity)
     cell.configure(id: "next", content: nil, colors: colors, reorders: false, category: .large)
     XCTAssertTrue((row.layer.animationKeys() ?? []).isEmpty)
-    XCTAssertTrue((remove.layer.animationKeys() ?? []).isEmpty)
+    XCTAssertTrue((pill.layer.animationKeys() ?? []).isEmpty)
+  }
+
+  func testQueueRowSwipesEachWayToItsPill() throws {
+    final class Listener: NSObject, ListCellDelegate {
+      var swiped: [String] = []
+      func cellDidPlay(_ id: String) {}
+      func cell(_ id: String, didSelect entry: String) {}
+      func cell(_ id: String, requestMenu menu: String, number: Int) {}
+      func cellDidHeart(_ id: String) {}
+      func cellDidStatusAction(_ id: String) {}
+      func cell(_ id: String, reordering: Bool) {}
+      func cellDidContinue(_ id: String) {}
+      func cell(_ id: String, didSwipe action: String) { swiped.append("\(id) \(action)") }
+    }
+    let window = UIWindow(frame: frame)
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let cell = QueueRowCell(frame: frame)
+    let listener = Listener()
+    cell.delegate = listener
+    window.addSubview(cell)
+    let content = ItemContent(kind: "queue", title: "Song", label: "Song", actions: [AccessibilityActionSpec(id: "queue:remove", title: "Remove from queue")])
+    cell.configure(id: "a:1", content: content, colors: colors, reorders: false, category: .large, leading: [queue], trailing: [remove],
+                   fullSwipe: ["leading", "trailing"])
+    cell.layoutIfNeeded()
+    let pills = cell.subviews.compactMap { $0 as? SwipePill }
+    let leading = try XCTUnwrap(pills.first { $0.spec == queue })
+    let trailing = try XCTUnwrap(pills.first { $0.spec == remove })
+    // Closed, neither shows; each is a capsule of its tint, the destructive one the system's red.
+    XCTAssertTrue(leading.isHidden && trailing.isHidden)
+    XCTAssertEqual(leading.backgroundColor, UIColor(hex: "#3D826D"))
+    XCTAssertEqual(trailing.backgroundColor, .systemRed)
+    // VoiceOver: the row's own Remove from queue, then Add to queue, which only a swipe offers.
+    let song = try XCTUnwrap(cell.contentView.descendants(of: PressArea.self).first)
+    XCTAssertEqual(song.accessibilityCustomActions?.map(\.name), ["Remove from queue", "Add to queue"])
+
+    // Add to queue runs and the row comes back to where it was.
+    leading.sendActions(for: .touchUpInside)
+    XCTAssertEqual(listener.swiped, ["a:1 last"])
+    XCTAssertEqual(cell.swipeOffset, 0)
+    // Remove carries the row away across the whole width.
+    trailing.sendActions(for: .touchUpInside)
+    XCTAssertEqual(listener.swiped, ["a:1 last", "a:1 remove"])
+    XCTAssertLessThanOrEqual(cell.swipeOffset, -frame.width)
+    cell.layoutIfNeeded()
+    XCTAssertEqual(trailing.layer.cornerRadius, min(trailing.bounds.width, trailing.bounds.height) / 2, accuracy: 0.001)
+    XCTAssertGreaterThan(trailing.bounds.width, frame.width - QueueRowCell.pillGap * 2 - 1)
+  }
+
+  func testQueueRowSwipeGeometryAndRelease() {
+    // Only towards an edge with an action, or back towards closed.
+    XCTAssertTrue(QueueRowCell.swipeBegins(velocityX: 300, offset: 0, leading: true, trailing: false))
+    XCTAssertFalse(QueueRowCell.swipeBegins(velocityX: -300, offset: 0, leading: true, trailing: false))
+    XCTAssertTrue(QueueRowCell.swipeBegins(velocityX: -300, offset: 40, leading: true, trailing: false))
+    XCTAssertEqual(QueueRowCell.swipeTravel(start: 0, translation: -80, leading: true, trailing: false), -12)
+    XCTAssertEqual(QueueRowCell.swipeTravel(start: 0, translation: 80, leading: true, trailing: false), 80)
+    // The pill fills the room the swipe opens, less a gap each side, inset from the row's top and bottom.
+    let open = QueueRowCell.revealWidth
+    let trailing = QueueRowCell.pillFrames(offset: -open, start: 0, end: 320, height: 44, top: 6)
+    XCTAssertNil(trailing.leading)
+    XCTAssertEqual(trailing.trailing, CGRect(x: 320 - QueueRowCell.pillGap - QueueRowCell.pillMinimum, y: 6, width: QueueRowCell.pillMinimum, height: 44))
+    let leading = QueueRowCell.pillFrames(offset: open, start: 0, end: 320, height: 44, top: 6)
+    XCTAssertEqual(leading.leading, CGRect(x: QueueRowCell.pillGap, y: 6, width: QueueRowCell.pillMinimum, height: 44))
+    let closed = QueueRowCell.pillFrames(offset: 0, start: 0, end: 320, height: 44, top: 6)
+    XCTAssertNil(closed.leading)
+    XCTAssertNil(closed.trailing)
+    // Let go: a full swipe or a fast fling from open runs it; half open stays open; a fling back closes.
+    XCTAssertEqual(QueueRowCell.swipeEnd(offset: -200, velocity: 0, pastFull: true), .commit)
+    XCTAssertEqual(QueueRowCell.swipeEnd(offset: open + 10, velocity: 2000, pastFull: false), .commit)
+    XCTAssertEqual(QueueRowCell.swipeEnd(offset: -open * 0.6, velocity: 0, pastFull: false), .open)
+    XCTAssertEqual(QueueRowCell.swipeEnd(offset: -open * 0.6, velocity: 800, pastFull: false), .close)
+    XCTAssertEqual(QueueRowCell.swipeEnd(offset: 10, velocity: 0, pastFull: false), .close)
+  }
+
+  func testOnlyRowsTakenAwayOrPutBackAnimate() {
+    XCTAssertTrue(ListView.animatesChange(from: ["a", "b", "c"], to: ["a", "c"]))
+    XCTAssertTrue(ListView.animatesChange(from: ["a", "c"], to: ["a", "b", "c"]))
+    XCTAssertFalse(ListView.animatesChange(from: ["a", "b"], to: ["a", "b"]))
+    // A song ending moves a row into the history: one in, one out.
+    XCTAssertFalse(ListView.animatesChange(from: ["a", "b", "c"], to: ["z", "b", "c"]))
+    // A move is the list's own drag.
+    XCTAssertFalse(ListView.animatesChange(from: ["a", "b", "c"], to: ["b", "a", "c"]))
+    XCTAssertFalse(ListView.animatesChange(from: (0..<300).map(String.init), to: []))
+  }
+
+  func testRowsInViewStayPutWhenASongJoinsTheQueueAboveThem() throws {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+    let list = ListView()
+    list.frame = window.bounds
+    window.addSubview(list)
+    list.layoutIfNeeded()
+    let collection = try XCTUnwrap(list.subviews.compactMap { $0 as? UICollectionView }.first)
+    func snapshot(_ next: [String]) throws -> ListSnapshot {
+      let more = (0..<30).map { "\"m\($0)\"" }.joined(separator: ",")
+      let ids = next.map { "\"\($0)\"" }.joined(separator: ",")
+      return try JSONDecoder().decode(ListSnapshot.self, from: Data("""
+        {"sections":[{"id":"history","items":["h0","h1"]},{"id":"now","items":["now"]},
+        {"id":"next","items":[\(ids)]},{"id":"more","items":[\(more)]}],"home":"now"}
+        """.utf8))
+    }
+    func top(_ item: Int) throws -> CGFloat {
+      let frame = try XCTUnwrap(collection.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: item, section: 3))).frame
+      return frame.minY - collection.contentOffset.y
+    }
+    list.apply(snapshot: try snapshot(["q0"]))
+    collection.layoutIfNeeded()
+    let m10 = try XCTUnwrap(collection.collectionViewLayout.layoutAttributesForItem(at: IndexPath(item: 10, section: 3))).frame
+    collection.setContentOffset(CGPoint(x: 0, y: m10.minY - 20), animated: false)
+    collection.layoutIfNeeded()
+    XCTAssertEqual(try top(10), 20, accuracy: 0.5)
+
+    // Add to queue from Autoplay: Next in queue, above the view, gains the song; the view stays.
+    list.apply(snapshot: try snapshot(["q0", "q1"]))
+    XCTAssertEqual(try top(10), 20, accuracy: 0.5)
+    // And the song is taken back out (Undo).
+    list.apply(snapshot: try snapshot(["q0"]))
+    XCTAssertEqual(try top(10), 20, accuracy: 0.5)
   }
 
   func testEmptyCollectionAndUnusedTilesReleaseTheirArtwork() throws {

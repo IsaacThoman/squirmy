@@ -70,17 +70,14 @@ describe('custom mixes', () => {
       const { services, api } = withMixes()
       renderWithApp(<AppRoutes />, '/library?filter=mixes', services)
       let dialog = await openBuilder()
+      // Each blueprint is a made cover with its name and a few words on what it does.
       const templates = within(dialog).getByRole('list', { name: 'Templates' })
-      expect(within(templates).getAllByRole('button').map(button => button.textContent)).toEqual([
-        'New to youArtists you haven’t played yet, close to the ones you do',
-        'New releasesRecent albums and singles from artists you play',
-        'TrendingWhat’s charting now, leaning toward your taste',
-        'Your library, dailyFavorites, deep cuts and old plays from your library',
-        'Old favoritesSongs you played a lot a while ago and haven’t since',
-        'Wind downQuieter songs that don’t change your recommendations',
-        'New on this serverMusic added in the last two months, newest first',
-        'From scratchChoose the sources yourself',
+      const blueprints = within(templates).getAllByRole('button')
+      expect(blueprints).toHaveLength(7)
+      expect(blueprints.map(button => within(button).getAllByText(/./).at(-1)!.textContent)).toEqual([
+        'Discover · Weekly', 'Last 45d · Fridays', 'Charts · Weekly', '40 songs · Daily', 'Unplayed 60d+ · Sun', 'Low energy · Private', 'Added 60d · Owned',
       ])
+      expect(within(dialog).getByRole('button', { name: 'From scratch' })).toBeInTheDocument()
       await userEvent.click(within(dialog).getByRole('button', { name: /^New releases/ }))
       dialog = await screen.findByRole('dialog', { name: 'New mix' })
       expect(within(dialog).getByLabelText('Name')).toHaveValue('New releases')
@@ -307,6 +304,126 @@ describe('custom mixes', () => {
       await waitFor(() => expect(count).toHaveTextContent(/^Finds 1 song, /))
     })
 
+    it('builds a mix from seeds found on the start, reaching as far as asked', async () => {
+      const { services, api } = withMixes()
+      renderWithApp(<AppRoutes />, '/library?filter=mixes', services)
+      let dialog = await openBuilder()
+      expect(within(dialog).queryByRole('button', { name: /^Build mix/ })).toBeNull()
+      const [artist] = libraryArtists
+      await userEvent.type(within(dialog).getByRole('searchbox', { name: 'Find artists, albums or songs' }), artist.name)
+      const results = await within(dialog).findByRole('list', { name: 'Results' })
+      const found = await within(results).findByRole('button', { name: new RegExp(`^${artist.name}`) })
+      await userEvent.click(found)
+      expect(found).toHaveAttribute('aria-pressed', 'true')
+      expect(within(within(dialog).getByRole('list', { name: 'Picked' })).getByText(artist.name)).toBeInTheDocument()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Build mix with 1 artist' }))
+
+      dialog = await screen.findByRole('dialog', { name: 'New mix' })
+      expect(within(dialog).getByLabelText('Name')).toHaveValue(`${artist.name} Mix`)
+      expect(within(dialog).getByRole('button', { name: `Remove ${artist.name}` })).toBeInTheDocument()
+      const balance = within(dialog).getByRole('group', { name: 'Discovery balance' })
+      expect(within(balance).getByRole('button', { name: 'Balanced' })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.click(within(balance).getByRole('button', { name: 'All new' }))
+      expect(within(balance).getByRole('button', { name: 'All new' })).toHaveAttribute('aria-pressed', 'true')
+
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(api.radio.createMix).toHaveBeenCalledTimes(1))
+      expect(lastCreate(api)).toEqual(expect.objectContaining({
+        name: `${artist.name} Mix`,
+        config: expect.objectContaining({
+          sources: [
+            { kind: 'seeds', weight: 45, artists: [artist.id], albums: [], tracks: [], genres: [], mode: 'sonic' },
+            { kind: 'discover', weight: 55, familiarity: 'new' },
+          ],
+        }),
+        schedule: expect.objectContaining({ cadence: 'weekly', daysOfWeek: [1], timezone }),
+      }))
+    })
+
+    it('sparks a mix from the user’s artists, then blends it on a bar', async () => {
+      const { services, api } = withMixes()
+      renderWithApp(<AppRoutes />, '/library?filter=mixes', services)
+      let dialog = await openBuilder()
+      const [first, second] = libraryArtists
+      const spark = await within(dialog).findByRole('list', { name: 'Spark from your library' })
+      await userEvent.click(within(spark).getByRole('button', { name: first.name }))
+      await userEvent.click(within(spark).getByRole('button', { name: second.name }))
+      expect(within(spark).getByRole('button', { name: first.name })).toHaveAttribute('aria-pressed', 'true')
+      // A second tap drops it again.
+      await userEvent.click(within(spark).getByRole('button', { name: second.name }))
+      expect(within(spark).getByRole('button', { name: second.name })).toHaveAttribute('aria-pressed', 'false')
+      await userEvent.click(within(spark).getByRole('button', { name: second.name }))
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Build mix with 2 artists' }))
+
+      dialog = await screen.findByRole('dialog', { name: 'New mix' })
+      expect(within(dialog).getByLabelText('Name')).toHaveValue(`${first.name} & ${second.name} Mix`)
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Edit blend' }))
+      const sources = within(dialog).getByRole('list', { name: 'Sources' })
+      expect(within(sources).getAllByRole('listitem').map(item => item.getAttribute('aria-label'))).toEqual(['Artists, albums & genres', 'Discover'])
+      const divider = within(within(dialog).getByRole('group', { name: 'Blend' })).getByRole('slider', { name: 'Artists, albums & genres and Discover' })
+      expect(divider).toHaveAttribute('aria-valuetext', 'Artists, albums & genres 60%, Discover 40%')
+      divider.focus()
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}')
+      expect(divider).toHaveAttribute('aria-valuetext', 'Artists, albums & genres 65%, Discover 35%')
+      // What one gains its neighbour gives up, and the rows say the same.
+      expect(within(sources).getByRole('slider', { name: 'Discover share' })).toHaveAttribute('aria-valuetext', '35% of the mix')
+      await userEvent.keyboard('{End}')
+      expect(divider).toHaveAttribute('aria-valuetext', 'Artists, albums & genres 95%, Discover 5%')
+
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(api.radio.createMix).toHaveBeenCalledTimes(1))
+      expect(lastCreate(api).config.sources.map(source => source.weight)).toEqual([95, 5])
+      expect(lastCreate(api).config.sources[0]).toEqual(expect.objectContaining({ artists: [first.id, second.id] }))
+    })
+
+    it('sets its vibe and era in one tap each, kept in step with the filters', async () => {
+      const { services, api } = withMixes()
+      renderWithApp(<AppRoutes />, '/library?filter=mixes', services)
+      const dialog = await fromScratch()
+      await userEvent.type(within(dialog).getByLabelText('Name'), 'Lift')
+      const vibe = within(dialog).getByRole('group', { name: 'Vibe' })
+      await userEvent.click(within(vibe).getByRole('button', { name: 'Upbeat' }))
+      await userEvent.click(within(vibe).getByRole('button', { name: 'Private' }))
+      expect(within(vibe).getByRole('button', { name: 'Upbeat' })).toHaveAttribute('aria-pressed', 'true')
+      await openMore(dialog)
+      expect(within(dialog).getByRole('switch', { name: 'Don’t affect recommendations' })).toBeChecked()
+      // Low energy and upbeat can't both be on: one replaces the other.
+      await userEvent.click(within(vibe).getByRole('button', { name: 'Low energy' }))
+      expect(within(vibe).getByRole('button', { name: 'Upbeat' })).toHaveAttribute('aria-pressed', 'false')
+      await userEvent.click(within(vibe).getByRole('button', { name: 'Upbeat' }))
+      expect(within(vibe).getByRole('button', { name: 'Low energy' })).toHaveAttribute('aria-pressed', 'false')
+
+      const era = within(dialog).getByRole('group', { name: 'Era' })
+      await userEvent.click(within(era).getByRole('button', { name: '1990s' }))
+      await userEvent.click(within(era).getByRole('button', { name: '2000s' }))
+      expect(within(dialog).getByLabelText('From year')).toHaveValue('1990')
+      expect(within(dialog).getByLabelText('To year')).toHaveValue('2009')
+
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(api.radio.createMix).toHaveBeenCalledTimes(1))
+      expect(lastCreate(api).config).toEqual(expect.objectContaining({
+        excludeFromTaste: true,
+        filters: expect.objectContaining({ energyMin: 0.65, energyMax: null, danceabilityMin: 0.55, yearFrom: 1990, yearTo: 2009 }),
+      }))
+    })
+
+    it('shows the songs it finds, a new sample on request', async () => {
+      const { services, api } = withMixes()
+      renderWithApp(<AppRoutes />, '/library?filter=mixes', services)
+      const dialog = await fromScratch()
+      await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent(/^Finds /))
+      const toggle = within(dialog).getByRole('button', { name: 'Preview tracks' })
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      await userEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      const preview = within(dialog).getByRole('list', { name: 'Preview' })
+      expect(within(preview).getAllByRole('listitem')).toHaveLength(customMix.tracks.length)
+      expect(within(preview).getByText(customMix.tracks[0].title)).toBeInTheDocument()
+      const calls = api.radio.previewMix.mock.calls.length
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Refresh sample' }))
+      await waitFor(() => expect(api.radio.previewMix.mock.calls.length).toBe(calls + 1))
+    })
+
     it('says a refusal in the form and stays open', async () => {
       const { services, api } = withMixes()
       api.radio.createMix.mockRejectedValueOnce(new ApiError(409, 'custom_mix_limit', 'You have the most custom mixes you can make.'))
@@ -330,6 +447,11 @@ describe('custom mixes', () => {
       // Straight to its settings: it starts from the mix rather than a template.
       expect(within(dialog).getByLabelText('Name')).toHaveValue(daily.name)
       expect(within(dialog).queryByRole('button', { name: 'Back' })).toBeNull()
+      // Its leading artists and recommendations beside them: seeds and a balance, not the full blend.
+      expect(within(dialog).getByRole('heading', { name: 'Songs like' })).toBeInTheDocument()
+      expect(within(dialog).queryByRole('list', { name: 'Sources' })).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Balanced' })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Edit blend' }))
       expect(within(dialog).getByRole('listitem', { name: 'Artists, albums & genres' })).toBeInTheDocument()
       await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
       await waitFor(() => expect(api.radio.createMix).toHaveBeenCalledTimes(1))
@@ -369,6 +491,9 @@ describe('custom mixes', () => {
       expect(within(dialog).getByLabelText('Name')).toHaveValue('Morning Focus')
       const sources = within(dialog).getByRole('list', { name: 'Sources' })
       expect(within(sources).getAllByRole('listitem').map(item => item.getAttribute('aria-label'))).toEqual(['Library', 'Discover'])
+      // Its quiet, private recipe reads back as its vibe.
+      const vibe = within(dialog).getByRole('group', { name: 'Vibe' })
+      expect(within(vibe).getAllByRole('button', { pressed: true }).map(button => button.textContent)).toEqual(['Low energy', 'Private'])
       await userEvent.clear(within(dialog).getByLabelText('Name'))
       await userEvent.type(within(dialog).getByLabelText('Name'), 'Morning Calm')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))

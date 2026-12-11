@@ -1,5 +1,5 @@
 import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
-import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
+import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, QueueMoveList, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
 import type { PlayerStatus } from './status'
@@ -116,8 +116,12 @@ export type PlayerControls = {
   /** Rechecks unresolved rows when the queue becomes visible. */
   retryQueueSummaries: () => void
   removeEntry: (entryId: string) => void
-  /** Within the entry's own list; `toIndex` counts the entries shown in it. */
-  moveEntry: (entryId: string, toIndex: number) => void
+  /**
+   * Within the entry's own list, or into another of Next in queue (`manual`), Next from (`queue`)
+   * and Autoplay (`autoplayQueue`) with `toList`, with Undo on the status line. `toIndex` counts
+   * the entries shown in the list it lands in.
+   */
+  moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) => void
   /** Empties Next in queue. */
   clearQueue: () => void
   /** Clears the history at once; the queue asks first. */

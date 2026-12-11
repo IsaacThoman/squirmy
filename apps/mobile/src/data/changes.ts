@@ -1,5 +1,5 @@
 import { patchEntities, planChanges, type ChangePlan } from '@squirmy/client-core';
-import { changedEntityKey, type EntityChange } from '@squirmy/contracts';
+import { changedEntityKey, type ChangedEntity, type EntityChange } from '@squirmy/contracts';
 import type { QueryClient } from '@tanstack/react-query';
 import { libraryStoreOf } from '../library-store/registry';
 import { seqAfter } from '../library-store/store';
@@ -17,6 +17,7 @@ export class EntityChangeBatch {
     private readonly refetch: (keys: ChangePlan['refetch']) => void,
     private readonly applied: (plan: ChangePlan, info: EntityChangeInfo) => void,
     private readonly delayMs: number,
+    private readonly hasPendingEcho: (entity: ChangedEntity, id: string) => boolean = () => false,
   ) {}
 
   add(message: ChangeMessage): void {
@@ -36,14 +37,24 @@ export class EntityChangeBatch {
     for (const { changes, own, seq } of pending) {
       if (seq !== undefined && seqAfter(seq, newest)) newest = seq;
       for (const change of changes) {
+        if (change.kind === 'patch' && 'liked' in change.fields) {
+          const key = `${change.entity}:${change.id}`;
+          if (own) {
+            remoteLikes.delete(key);
+            // A newer local heart change for this entity is still waiting on its own echo:
+            // ignore the stale `liked` from this superseded echo so rapid toggles cannot snap back.
+            if (this.hasPendingEcho(change.entity, change.id)) {
+              const { liked: _stale, ...rest } = change.fields;
+              if (Object.keys(rest).length) incoming.push({ ...change, fields: rest });
+              continue;
+            }
+          } else {
+            remoteLikes.set(key, change);
+          }
+        }
         incoming.push(change);
         if (!own && change.kind === 'updated') {
           for (const id of change.ids) remoteUpdates.add(JSON.stringify(changedEntityKey(change.entity, id)));
-        }
-        if (change.kind === 'patch' && 'liked' in change.fields) {
-          const key = `${change.entity}:${change.id}`;
-          if (own) remoteLikes.delete(key);
-          else remoteLikes.set(key, change);
         }
       }
     }

@@ -1,4 +1,4 @@
-import type { QueueEntry, TrackSummary } from '@squirmy/contracts'
+import type { QueueEntry, QueueMoveList, TrackSummary } from '@squirmy/contracts'
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { LibraryContext, type LibraryActions } from '@/player/library-context'
 import { OnDemandContext, type OnDemand } from '@/player/on-demand-context'
@@ -84,7 +84,7 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
         manual: state.manual.filter(item => item.entry.id !== entryId),
         queue: state.queue.filter(item => item.entry.id !== entryId),
       }) }),
-      moveEntry: (entryId, toIndex) => dispatch({ type: 'move', entryId, toIndex }),
+      moveEntry: (entryId, toIndex, toList) => dispatch({ type: 'move', entryId, toIndex, toList }),
       clearQueue: () => dispatch({ type: 'patch', patch: () => ({ manual: [] }) }),
       clearHistory: () => {
         dispatch({ type: 'patch', patch: () => ({ history: [] }) })
@@ -180,7 +180,7 @@ type Action =
   | { type: 'continueFrom'; tracks: TrackSummary[]; index: number; context: NonNullable<PlayerState['context']> }
   | { type: 'enqueue'; tracks: TrackSummary[]; placement: 'next' | 'last'; toIndex?: number }
   | { type: 'playEntry'; entryId: string }
-  | { type: 'move'; entryId: string; toIndex: number }
+  | { type: 'move'; entryId: string; toIndex: number; toList?: QueueMoveList }
 
 let entryCount = 0
 
@@ -294,13 +294,15 @@ function reduce(state: PlayerState, action: Action): PlayerState {
       }, target)
     }
     case 'move': {
-      const list = state.manual.some(entry => entry.entry.id === action.entryId) ? 'manual' : 'queue'
+      const list = (['manual', 'queue', 'autoplayQueue'] as const).find(name => state[name].some(entry => entry.entry.id === action.entryId))
+      if (!list) return state
       const from = state[list].findIndex(entry => entry.entry.id === action.entryId)
-      if (from < 0) return state
-      const entries = [...state[list]]
-      const [moved] = entries.splice(from, 1)
-      entries.splice(action.toIndex, 0, moved)
-      return { ...state, [list]: entries }
+      const to = action.toList ?? list
+      const source = [...state[list]]
+      const [moved] = source.splice(from, 1)
+      const dest = to === list ? source : [...state[to]]
+      dest.splice(action.toIndex, 0, moved)
+      return { ...state, [list]: source, [to]: dest }
     }
   }
 }

@@ -46,7 +46,7 @@ const railTile = 146;
  * artist's top songs do (`SongList` under `SpreadSongs`, in a slot of their own), rather than
  * leave the window's far side empty.
  */
-export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset }: HomeListProps) {
+export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, top, contentGap, bottomInset, titleRow }: HomeListProps) {
   const listId = useListId('home');
   const theme = useListTheme();
   const source = useArtworkSources();
@@ -174,7 +174,7 @@ export function HomeList({ handle, header, sections, link, onOpen, onTrackMenu, 
         <View style={styles.spread}><SpreadSongs.Provider value><SongList {...songs} /></SpreadSongs.Provider></View>
       </Slot>)}
       <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentGap)} pointerEvents="none" style={styles.slot}>
-        <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentGap} /></View>
+        <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentGap} textRow={titleRow} /></View>
       </ListSlot>
     </NativeList>
     {rows.menus}

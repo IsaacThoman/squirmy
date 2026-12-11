@@ -62,9 +62,14 @@ export function leaveJam(session: Session, now: number): Session {
   return { ...rest, playing: false, positionMs: positionAt(session, now), anchorAt: now }
 }
 
-/** Who added the entry, by name, while the session is in a jam. */
-export function addedByName(session: Pick<Session, 'jam'>, entry: Pick<QueueEntry, 'addedBy'>): string | null {
+/** Who added the entry, by name, while the session is in a jam — omitted for the viewer's own entries. */
+export function addedByName(
+  session: Pick<Session, 'jam'>,
+  entry: Pick<QueueEntry, 'addedBy'>,
+  viewerUserId?: string | null,
+): string | null {
   if (!session.jam || !entry.addedBy) return null
+  if (viewerUserId && entry.addedBy === viewerUserId) return null
   return session.jam.members.find(member => member.userId === entry.addedBy)?.name ?? null
 }
 
@@ -92,8 +97,8 @@ export function memberCommandRoute(command: SessionCommand): 'own' | 'jam' | 'ja
 /** Whether a member may send `command` on to the jam, as far as the client can tell: for disabling controls. */
 export function memberMay(jam: JamInfo | undefined, command: SessionCommand['type']): boolean {
   if (!jam || jam.role === 'host') return true
-  if (command === 'enqueue') return jam.queuePolicy === 'everyone'
-  return command === 'transfer' || command === 'setVolume' || command === 'trackEnded' || command === 'removeFromQueue'
+  if (command === 'enqueue' || command === 'removeFromQueue') return jam.queuePolicy === 'everyone'
+  return command === 'transfer' || command === 'setVolume' || command === 'trackEnded'
 }
 
 /**

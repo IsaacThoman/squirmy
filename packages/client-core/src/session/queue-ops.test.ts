@@ -47,7 +47,7 @@ describe('diffQueue and applyQueueOps', () => {
       state: random() < 0.2 ? 'preparing' : 'ready',
       durationMs: random() < 0.1 ? 0 : 1000 + int(300_000),
     }))
-    const entryIds = [...session.manual, ...session.queue, ...session.autoplayQueue, ...(session.current ? [session.current] : [])].map(entry => entry.id)
+    const entryIds = [...session.manual, ...session.queue, ...session.autoplayQueue, ...session.history, ...session.playedInCycle, ...(session.current ? [session.current] : [])].map(entry => entry.id)
     const anEntry = () => (entryIds.length && random() < 0.95 ? pick(entryIds) : 'missing')
     const current = () => session.current?.id ?? 'missing'
     const commands: [weight: number, make: () => AnySessionCommand][] = [
@@ -68,7 +68,12 @@ describe('diffQueue and applyQueueOps', () => {
       [3, () => ({ type: 'enqueue', tracks: someSeeds(6), placement: pick(['next', 'last'] as const) })],
       [2, () => ({ type: 'playQueueEntry', entryId: anEntry() })],
       [2, () => ({ type: 'removeFromQueue', entryId: anEntry() })],
-      [2, () => ({ type: 'moveInQueue', entryId: anEntry(), toIndex: int(80) })],
+      [2, () => ({
+        type: 'moveInQueue',
+        entryId: anEntry(),
+        toIndex: int(80),
+        ...(random() < 0.6 ? { toList: pick(['manual', 'queue', 'autoplayQueue'] as const) } : {}),
+      })],
       [0.3, () => ({ type: 'clearQueue' })],
       [0.3, () => ({ type: 'clearHistory' })],
       [6, () => ({ type: 'trackEnded', entryId: current() })],
@@ -153,6 +158,52 @@ describe('diffQueue and applyQueueOps', () => {
     expect(bytes(ops)).toBeLessThan(200)
   })
 
+  it('diffs cross-list moves across manual, queue, and autoplayQueue using entry refs', () => {
+    let session = run(createInitialSession(), { type: 'playTracks', tracks: seeds(6), seed: 1 }, 0)
+    session = run(session, { type: 'enqueue', tracks: seeds(2, 50), placement: 'last' })
+    session = run(session, { type: 'setAutoplayQueue', tracks: seeds(2, 80) })
+
+    const pairs: [from: 'manual' | 'queue' | 'autoplayQueue', to: 'manual' | 'queue' | 'autoplayQueue'][] = [
+      ['manual', 'queue'],
+      ['queue', 'manual'],
+      ['autoplayQueue', 'manual'],
+      ['autoplayQueue', 'queue'],
+      ['manual', 'autoplayQueue'],
+      ['queue', 'autoplayQueue'],
+    ]
+
+    for (const [from, to] of pairs) {
+      const entry = session[from][0]!
+      const next = run(session, { type: 'moveInQueue', entryId: entry.id, toIndex: 0, toList: to })
+      const { ops, applied, after } = roundTrip(session, next, QUEUE_OPS_LIMITS)
+      const label = `${from} -> ${to}`
+      expect(ops, label).not.toBeNull()
+      expect(applied, label).toEqual(after)
+      expect(JSON.stringify(ops), label).toContain(`{"ref":"${entry.id}"}`)
+      // No full entry object is inlined: both lists use small splices with a ref.
+      const inlined = ops!.flatMap(op => (op.op === 'splice' ? op.insert : [])).filter(item => typeof item === 'object' && !('ref' in item))
+      expect(inlined, label).toHaveLength(0)
+      expect(bytes(ops), label).toBeLessThan(250)
+      session = next
+    }
+
+    // Moving out of and into queue while shuffled also round-trips cleanly.
+    let shuffled = run(session, { type: 'setShuffle', value: true, seed: 7 })
+    const pulled = shuffled.queue[0]!
+    const afterPull = run(shuffled, { type: 'moveInQueue', entryId: pulled.id, toIndex: 0, toList: 'manual' })
+    const pullDiff = roundTrip(shuffled, afterPull, QUEUE_OPS_LIMITS)
+    expect(pullDiff.applied).toEqual(pullDiff.after)
+    expect(JSON.stringify(pullDiff.ops)).toContain(`{"ref":"${pulled.id}"}`)
+
+    const pushed = afterPull.manual[0]!
+    const afterPush = run(afterPull, { type: 'moveInQueue', entryId: pushed.id, toIndex: 1, toList: 'queue' })
+    const pushDiff = roundTrip(afterPull, afterPush, QUEUE_OPS_LIMITS)
+    expect(pushDiff.applied).toEqual(pushDiff.after)
+    expect(JSON.stringify(pushDiff.ops)).toContain(`{"ref":"${pushed.id}"}`)
+    shuffled = afterPush
+    expect(shuffled.playOrder).toContain(pushed.id)
+  })
+
   it('patches the entries of a track whose state changed', () => {
     let session = run(createInitialSession(), { type: 'playTracks', tracks: [seed(1), seed(2, { state: 'preparing' }), seed(3)], seed: 1 }, 0)
     session = run(session, { type: 'enqueue', tracks: [seed(2, { state: 'preparing' })], placement: 'last' })
@@ -160,6 +211,50 @@ describe('diffQueue and applyQueueOps', () => {
     const { ops, applied, after } = roundTrip(session, next)
     expect(applied).toEqual(after)
     expect(ops!.map(op => op.op)).toEqual(['patch', 'patch'])
+  })
+
+  it('diffs single-entry removals in history and playedInCycle at any position', () => {
+    let session = run(createInitialSession(), { type: 'playTracks', tracks: seeds(12), seed: 1 }, 0)
+    for (let i = 0; i < 6; i += 1) session = run(session, { type: 'next' })
+    // Add an earlier history-only entry by starting a new collection from the middle (creating playedInCycle-only entries too).
+    session = run(session, { type: 'playTracks', tracks: seeds(10, 20), startIndex: 4, seed: 2, shuffle: false })
+    session = run(session, { type: 'next' })
+    session = run(session, { type: 'next' })
+    session = run(session, { type: 'setShuffle', value: true, seed: 5 })
+    session = run(session, { type: 'next' })
+
+    // Middle of history only
+    const historyMid = session.history[2]!
+    const afterHistory = run(session, { type: 'removeFromQueue', entryId: historyMid.id })
+    const r1 = roundTrip(session, afterHistory, QUEUE_OPS_LIMITS)
+    expect(r1.applied).toEqual(r1.after)
+    expect(r1.ops).toEqual([{ op: 'splice', list: 'history', at: 2, remove: 1, insert: [] }])
+    expect(r1.applied!.playedInCycle).toBe(r1.before.playedInCycle)
+    expect(r1.applied!.playOrder).toBe(r1.before.playOrder)
+
+    // Entry present in both history and playedInCycle (and playOrder while shuffled)
+    const bothId = afterHistory.playedInCycle.at(-1)!.id
+    const afterBoth = run(afterHistory, { type: 'removeFromQueue', entryId: bothId })
+    const r2 = roundTrip(afterHistory, afterBoth, QUEUE_OPS_LIMITS)
+    expect(r2.applied).toEqual(r2.after)
+    expect(r2.ops!.map(op => [op.op, op.list])).toEqual([
+      ['splice', 'history'],
+      ['splice', 'playedInCycle'],
+      ['splice', 'playOrder'],
+    ])
+    expect(r2.applied!.queue).toBe(r2.before.queue)
+
+    // Re-inserting into both history and playedInCycle (as undo does) inlines once and refs the second
+    const restored = roundTrip(afterBoth, afterHistory, QUEUE_OPS_LIMITS)
+    expect(restored.applied).toEqual(restored.after)
+    expect(JSON.stringify(restored.ops)).toContain(`{"ref":"${bothId}"}`)
+
+    // First and middle entries of playedInCycle only
+    const cycleFirst = afterBoth.playedInCycle[0]!
+    const afterCycleFirst = run(afterBoth, { type: 'removeFromQueue', entryId: cycleFirst.id })
+    const r3 = roundTrip(afterBoth, afterCycleFirst, QUEUE_OPS_LIMITS)
+    expect(r3.applied).toEqual(r3.after)
+    expect(r3.ops!.some(op => op.op === 'splice' && op.list === 'playedInCycle' && op.at === 0 && op.remove === 1)).toBe(true)
   })
 
   it('removes scattered ids by id', () => {

@@ -280,9 +280,8 @@ function useQueuedMenu(entry: QueueEntry, track: TrackSummary | undefined, offse
       case 'promote': return actions.promote(entry, track, joinsQueue(position.list));
       case 'moveToEnd':
         if (!joinsQueue(position.list)) return actions.moveInQueue(entry.id, position.total - 1);
-        // A song of the context or a suggestion joins the end of Next in queue and leaves its own list.
-        if (track) actions.enqueue([track], 'last');
-        return actions.removeFromQueue(entry.id);
+        // A song of the context or a suggestion joins the end of Next in queue and stays where it was.
+        return track ? actions.enqueue([track], 'last') : undefined;
     }
     menu.onAction(id);
   };

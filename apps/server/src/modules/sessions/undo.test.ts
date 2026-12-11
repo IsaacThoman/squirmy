@@ -1,5 +1,5 @@
 import { type AnySessionCommand, createInitialSession, reduceSession, type Session } from '@squirmy/client-core'
-import { type QueueSeed, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, type QueueSeed, type SessionCommand, UNDO_KEEP_MS, UNDO_LIMIT } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import { applyUndo, fresh, pushUndo, undoStepFor, type UndoStep } from './undo.js'
 
@@ -74,6 +74,70 @@ describe('undo', () => {
     expect(numbers(undone(elsewhere, step))).toEqual([2, 3, 5])
   })
 
+  it('undoes cross-list moves across manual, queue, and autoplayQueue', () => {
+    let before = run(playing(1, 2, 3, 4), { type: 'enqueue', tracks: seeds(7, 8), placement: 'last' })
+    before = run(before, { type: 'setAutoplayQueue', tracks: seeds(50, 51) })
+
+    for (const command of [
+      { type: 'moveInQueue', entryId: before.manual[1]!.id, toIndex: 1, toList: 'queue' },
+      { type: 'moveInQueue', entryId: before.queue[1]!.id, toIndex: 0, toList: 'manual' },
+      { type: 'moveInQueue', entryId: before.autoplayQueue[1]!.id, toIndex: 1, toList: 'manual' },
+      { type: 'moveInQueue', entryId: before.autoplayQueue[0]!.id, toIndex: 2, toList: 'queue' },
+      { type: 'moveInQueue', entryId: before.manual[0]!.id, toIndex: 1, toList: 'autoplayQueue' },
+      { type: 'moveInQueue', entryId: before.queue[2]!.id, toIndex: 0, toList: 'autoplayQueue' },
+    ] satisfies SessionCommand[]) {
+      const { after, step } = edit(before, command)
+      const back = undone(after, step)
+      expect(back.manual, `${command.toList}`).toEqual(before.manual)
+      expect(back.queue, `${command.toList}`).toEqual(before.queue)
+      expect(back.autoplayQueue, `${command.toList}`).toEqual(before.autoplayQueue)
+    }
+
+    // Works when manual started empty or with 1 item, and when later edits moved the entry or removed its predecessor.
+    const singleManual = run(playing(1, 2, 3, 4), { type: 'enqueue', tracks: seeds(9), placement: 'last' })
+    const movedDown = edit(singleManual, { type: 'moveInQueue', entryId: singleManual.manual[0]!.id, toIndex: 1, toList: 'queue' })
+    expect(movedDown.after.manual).toEqual([])
+    const movedAgain = run(movedDown.after, { type: 'moveInQueue', entryId: singleManual.manual[0]!.id, toIndex: 0, toList: 'autoplayQueue' })
+    const backToManual = undone(movedAgain, movedDown.step)
+    expect(manualNumbers(backToManual)).toEqual([9])
+    expect(backToManual.autoplayQueue).toEqual([])
+
+    // Predecessor removed since: entry returns to index 0 of its original list.
+    const movedUp = edit(before, { type: 'moveInQueue', entryId: before.queue[1]!.id, toIndex: 0, toList: 'manual' })
+    const withoutPredecessor = run(movedUp.after, { type: 'removeFromQueue', entryId: before.queue[0]!.id })
+    const backAtFront = undone(withoutPredecessor, movedUp.step)
+    expect(numbers(backAtFront)).toEqual([3, 4])
+    expect(manualNumbers(backAtFront)).toEqual([7, 8])
+
+    // Entry moved out of queue while shuffled restores playOrder on undo.
+    const shuffled = run(playing(1, 2, 3, 4, 5, 6), { type: 'setShuffle', value: true, seed: 3 })
+    const pulled = edit(shuffled, { type: 'moveInQueue', entryId: shuffled.queue[1]!.id, toIndex: 0, toList: 'manual' })
+    expect(pulled.after.playOrder).not.toContain(shuffled.queue[1]!.id)
+    const restoredShuffled = undone(pulled.after, pulled.step)
+    expect(restoredShuffled.manual).toEqual([])
+    expect(restoredShuffled.queue).toEqual(shuffled.queue)
+    expect(restoredShuffled.playOrder).toEqual(shuffled.playOrder)
+
+    // Entry moved into queue while shuffled removes it from playOrder cleanly on undo.
+    const shuffledWithManual = run(shuffled, { type: 'enqueue', tracks: seeds(9), placement: 'last' })
+    const pushed = edit(shuffledWithManual, { type: 'moveInQueue', entryId: shuffledWithManual.manual[0]!.id, toIndex: 1, toList: 'queue' })
+    expect(pushed.after.playOrder).toContain(shuffledWithManual.manual[0]!.id)
+    const undonePush = undone(pushed.after, pushed.step)
+    expect(undonePush.manual).toEqual(shuffledWithManual.manual)
+    expect(undonePush.queue).toEqual(shuffledWithManual.queue)
+    expect(undonePush.playOrder).not.toContain(shuffledWithManual.manual[0]!.id)
+    expect(undonePush.queue.every(entry => undonePush.playOrder.includes(entry.id))).toBe(true)
+
+    // Undoing a move into autoplayQueue returns queue_full when manual + queue reached QUEUE_LIMIT since.
+    const many = (count: number) => Array.from({ length: count }, (_, index) => ({ trackId: track(index + 1), albumId: null, durationMs: 200_000 }))
+    let full = run(createInitialSession(), { type: 'playTracks', tracks: many(COMMAND_TRACK_LIMIT), seed: 1 })
+    full = run(full, { type: 'enqueue', tracks: many(QUEUE_LIMIT - COMMAND_TRACK_LIMIT), placement: 'last' })
+    full = run(full, { type: 'enqueue', tracks: seeds(99_998), placement: 'last' })
+    const movedOut = edit(full, { type: 'moveInQueue', entryId: full.manual[0]!.id, toIndex: 0, toList: 'autoplayQueue' })
+    const refilled = run(movedOut.after, { type: 'enqueue', tracks: seeds(99_999), placement: 'last' })
+    expect(applyUndo(refilled, movedOut.step, 2000, 'u-full')).toBe('queue_full')
+  })
+
   it('removes only the added entries still queued, and keeps what was queued since a clear', () => {
     const before = playing(1, 2, 3)
     const added = edit(before, { type: 'enqueue', tracks: seeds(8, 9), placement: 'last' })
@@ -91,6 +155,40 @@ describe('undo', () => {
     const before = run(playing(1, 2, 3, 4, 5, 6), { type: 'setShuffle', value: true, seed: 3 })
     const removed = edit(before, { type: 'removeFromQueue', entryId: before.queue[1]!.id })
     expect(undone(removed.after, removed.step).playOrder).toEqual(before.playOrder)
+  })
+
+  it('undoes removing entries from history and playedInCycle, including shuffle playOrder', () => {
+    let before = playing(1, 2)
+    before = run(before, { type: 'playTracks', tracks: seeds(10, 11, 12, 13, 14), startIndex: 2, seed: 1 })
+    before = run(before, { type: 'next' })
+    // history: [1, 12], playedInCycle: [10, 11, 12]
+
+    const fromHistoryOnly = edit(before, { type: 'removeFromQueue', entryId: before.history[0]!.id })
+    const backHistory = undone(fromHistoryOnly.after, fromHistoryOnly.step)
+    expect(backHistory.history).toEqual(before.history)
+    expect(backHistory.playedInCycle).toEqual(before.playedInCycle)
+
+    const fromCycleOnly = edit(before, { type: 'removeFromQueue', entryId: before.playedInCycle[1]!.id })
+    const backCycle = undone(fromCycleOnly.after, fromCycleOnly.step)
+    expect(backCycle.playedInCycle).toEqual(before.playedInCycle)
+    expect(backCycle.history).toEqual(before.history)
+
+    const fromBoth = edit(before, { type: 'removeFromQueue', entryId: before.history[1]!.id })
+    expect(fromBoth.after.history.map(entry => entry.id)).not.toContain(before.history[1]!.id)
+    expect(fromBoth.after.playedInCycle.map(entry => entry.id)).not.toContain(before.history[1]!.id)
+    const backBoth = undone(fromBoth.after, fromBoth.step)
+    expect(backBoth.history).toEqual(before.history)
+    expect(backBoth.playedInCycle).toEqual(before.playedInCycle)
+
+    // Shuffled playedInCycle entry restores playOrder too.
+    let shuffled = run(playing(1, 2, 3, 4, 5), { type: 'setShuffle', value: true, seed: 3 })
+    shuffled = run(shuffled, { type: 'next' })
+    shuffled = run(shuffled, { type: 'next' })
+    const removedShuffled = edit(shuffled, { type: 'removeFromQueue', entryId: shuffled.playedInCycle[0]!.id })
+    const backShuffled = undone(removedShuffled.after, removedShuffled.step)
+    expect(backShuffled.history).toEqual(shuffled.history)
+    expect(backShuffled.playedInCycle).toEqual(shuffled.playedInCycle)
+    expect(backShuffled.playOrder).toEqual(shuffled.playOrder)
   })
 
   it('has nothing to undo once the edit no longer applies', () => {

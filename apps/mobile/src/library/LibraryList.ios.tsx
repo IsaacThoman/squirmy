@@ -34,7 +34,7 @@ const songSection = `section:${ids.songs}`;
  * drawn once in the list (`ListSlot`); the status bar's edge shows over it as it scrolls.
  */
 export function LibraryList({ handle, mode, items, groups: anyGroups, songs, showSongHeading, columns, tileSize, gap, header, footer, onEndReached,
-  top, contentTop, bottomInset, onOpen }: LibraryListProps) {
+  top, contentTop, bottomInset, onOpen, titleRow }: LibraryListProps) {
   const listId = useListId('library');
   const theme = useListTheme();
   const source = useArtworkSources();
@@ -132,7 +132,7 @@ export function LibraryList({ handle, mode, items, groups: anyGroups, songs, sho
       <ListSlot name="header" style={styles.slot}><View style={[styles.body, { paddingTop: contentTop }]}>{header}</View></ListSlot>
       <ListSlot name="footer" style={styles.slot}><View style={styles.body}>{footer}</View></ListSlot>
       <ListSlot name="edge" overlay reveal={scrollEdgeReveal(top, scrollEdgeFade, contentTop - top)} pointerEvents="none" style={styles.slot}>
-        <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentTop - top} /></View>
+        <View style={{ height: top + scrollEdgeFade }}><ScrollEdge solid={top} fade={scrollEdgeFade} contentGap={contentTop - top} textRow={titleRow} /></View>
       </ListSlot>
     </NativeList>
     {rows.menus}

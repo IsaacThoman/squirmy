@@ -1,6 +1,7 @@
 import {
   QUEUE_LIMIT,
   type QueueEntry,
+  type QueueMoveList,
   type QueueSeed,
   ServerSessionCommand,
   SessionCommand,
@@ -235,19 +236,14 @@ function apply(s: Session, command: AnySessionCommand, context: Context): Sessio
       const manual = remove(s.manual, item => item.id === command.entryId)
       const queue = remove(s.queue, item => item.id === command.entryId)
       const autoplayQueue = remove(s.autoplayQueue, item => item.id === command.entryId)
-      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue) return s
-      return { ...s, manual, queue, autoplayQueue, playOrder: queue === s.queue ? s.playOrder : remove(s.playOrder, id => id === command.entryId) }
+      const history = remove(s.history, item => item.id === command.entryId)
+      const playedInCycle = remove(s.playedInCycle, item => item.id === command.entryId)
+      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue && history === s.history && playedInCycle === s.playedInCycle) return s
+      const playOrder = queue === s.queue && playedInCycle === s.playedInCycle ? s.playOrder : remove(s.playOrder, id => id === command.entryId)
+      return { ...s, manual, queue, autoplayQueue, history, playedInCycle, playOrder }
     }
-    case 'moveInQueue': {
-      const manual = moveEntry(s.manual, command.entryId, command.toIndex)
-      const queue = moveEntry(s.queue, command.entryId, command.toIndex)
-      const autoplayQueue = moveEntry(s.autoplayQueue, command.entryId, command.toIndex)
-      if (manual === s.manual && queue === s.queue && autoplayQueue === s.autoplayQueue) return s
-      if (!s.shuffle || queue === s.queue) return { ...s, manual, queue, autoplayQueue }
-      // The queue's new order is the one shuffle-off restores, all of it after the current entry.
-      const queued = new Set(queue.map(entry => entry.id))
-      return { ...s, queue, playOrder: [...s.playOrder.filter(id => !queued.has(id)), ...queue.map(entry => entry.id)] }
-    }
+    case 'moveInQueue':
+      return moveInQueue(s, command.entryId, command.toIndex, command.toList)
     case 'clearQueue':
       return s.manual.length ? { ...s, manual: [] } : s
     case 'clearHistory':
@@ -731,6 +727,48 @@ function mapEntries(list: QueueEntry[], update: (entry: QueueEntry) => QueueEntr
     return next
   })
   return changed ? mapped : list
+}
+
+const MOVABLE_LISTS = ['manual', 'queue', 'autoplayQueue'] as const satisfies readonly QueueMoveList[]
+
+function moveInQueue(s: Session, entryId: string, toIndex: number, target?: QueueMoveList): Session {
+  let fromList: QueueMoveList | undefined
+  let fromIndex = -1
+  for (const list of MOVABLE_LISTS) {
+    const index = s[list].findIndex(entry => entry.id === entryId)
+    if (index >= 0) {
+      fromList = list
+      fromIndex = index
+      break
+    }
+  }
+  if (!fromList) return s
+  const toList = target ?? fromList
+  if (toList === fromList) {
+    const moved = moveEntry(s[fromList], entryId, toIndex)
+    if (moved === s[fromList]) return s
+    if (!s.shuffle || fromList !== 'queue') return { ...s, [fromList]: moved }
+    // The queue's new order is the one shuffle-off restores, all of it after the current entry.
+    const queued = new Set(moved.map(entry => entry.id))
+    return { ...s, queue: moved, playOrder: [...s.playOrder.filter(id => !queued.has(id)), ...moved.map(entry => entry.id)] }
+  }
+  // Moving out of autoplayQueue grows manual + queue; moving into autoplayQueue stays within its cap.
+  if (fromList === 'autoplayQueue' && queuedCount(s) >= QUEUE_LIMIT) return s
+  if (toList === 'autoplayQueue' && s.autoplayQueue.length >= QUEUE_LIMIT) return s
+  const entry = s[fromList][fromIndex]!
+  const source = [...s[fromList].slice(0, fromIndex), ...s[fromList].slice(fromIndex + 1)]
+  const destIndex = Math.min(toIndex, s[toList].length)
+  const dest = [...s[toList].slice(0, destIndex), entry, ...s[toList].slice(destIndex)]
+  let playOrder = s.playOrder
+  if (s.shuffle) {
+    if (fromList === 'queue') {
+      playOrder = remove(s.playOrder, id => id === entry.id)
+    } else if (toList === 'queue') {
+      const queued = new Set(dest.map(item => item.id))
+      playOrder = [...s.playOrder.filter(id => !queued.has(id)), ...dest.map(item => item.id)]
+    }
+  }
+  return { ...s, [fromList]: source, [toList]: dest, playOrder }
 }
 
 function moveEntry(entries: QueueEntry[], id: string, toIndex: number): QueueEntry[] {

@@ -1,8 +1,8 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
+import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueMoveList, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useFollowPending } from '@/api/follow-pending'
@@ -538,12 +538,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const title = titleOf([...lists.manual, ...lists.queue, ...lists.autoplayQueue].find(entry => entry.id === entryId))
         undoable({ type: 'removeFromQueue', entryId }, title ? `Removed “${title}”` : 'Removed from the queue')
       },
-      moveEntry: (entryId, toIndex) => {
-        const { queue: lists } = latest()
-        const list = [lists.manual, lists.queue, lists.autoplayQueue].find(entries => entries.some(entry => entry.id === entryId))
-        if (!list) return
+      moveEntry: (entryId, toIndex, toList) => {
+        const { queue: lists, session } = latest()
+        const named = { manual: lists.manual, queue: lists.queue, autoplayQueue: lists.autoplayQueue }
+        const from = (Object.keys(named) as QueueMoveList[]).find(name => named[name].some(entry => entry.id === entryId))
+        if (!from) return
+        const list = named[toList ?? from]
         const target = shown(list)[toIndex]
-        if (target) dispatch({ type: 'moveInQueue', entryId, toIndex: list.indexOf(target) })
+        if (!toList || toList === from) {
+          if (target) dispatch({ type: 'moveInQueue', entryId, toIndex: list.indexOf(target) })
+          return
+        }
+        // Into another list: before the entry shown at `toIndex`, or after them all.
+        const heading = toList === 'manual' ? MANUAL_QUEUE_TITLE : toList === 'queue' ? nextFromTitle(session.context) : 'Autoplay'
+        const title = titleOf(named[from].find(entry => entry.id === entryId))
+        undoable({ type: 'moveInQueue', entryId, toIndex: target ? list.indexOf(target) : list.length, toList }, title ? `Moved “${title}” to ${heading}` : `Moved to ${heading}`)
       },
       clearQueue: () => {
         if (followsJam(latest().session)) return

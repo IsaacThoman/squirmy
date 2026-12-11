@@ -61,3 +61,16 @@ describe('continueFrom', () => {
     expect(SessionCommand.safeParse({ ...command, index: -1 }).success).toBe(false)
   })
 })
+
+describe('moveInQueue', () => {
+  it('accepts an optional destination list', () => {
+    expect(SessionCommand.parse({ type: 'moveInQueue', entryId: 'e1', toIndex: 0 })).toEqual({ type: 'moveInQueue', entryId: 'e1', toIndex: 0 })
+    for (const toList of ['manual', 'queue', 'autoplayQueue'] as const) {
+      const command = { type: 'moveInQueue', entryId: 'e1', toIndex: 2, toList }
+      expect(SessionCommand.parse(command)).toEqual(command)
+    }
+    expect(SessionCommand.safeParse({ type: 'moveInQueue', entryId: 'e1', toIndex: 0, toList: 'history' }).success).toBe(false)
+    expect(SessionCommand.safeParse({ type: 'moveInQueue', entryId: 'e1', toIndex: 0, toList: 'playedInCycle' }).success).toBe(false)
+    expect(SessionCommand.safeParse({ type: 'moveInQueue', entryId: 'e1', toIndex: -1, toList: 'manual' }).success).toBe(false)
+  })
+})

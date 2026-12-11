@@ -6,7 +6,7 @@ import Animated, { useAnimatedProps } from 'react-native-reanimated';
 import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { Lists, NativeList, type ListItem, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
-import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
+import { useAccount, useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
 import { useArtworkImage, useArtworkSources } from '../data/artwork';
 import { useLikeChanges, useLikeFailures, useLiked, useLikeFailure, useTrack, useTrackStore, useWanted, useWantFailure } from '../data/library';
 import { useRatingsEnabled } from '../data/queries';
@@ -30,10 +30,14 @@ import { playerMenuEntries } from './playerMenu';
 import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
-import { queueItemEntry, queueListSnapshot, queueMoveIndex, queuePartEntries, queuePosition, type QueuePart } from './queueList';
+import {
+  isUpcoming, queueAcross, queueDropTarget, queueItemEntry, queueListSnapshot, queueMoveNotice, queuePartEntries, queuePosition, queueStep,
+  upcomingLists, type QueuePart, type QueueSwipe, type QueueTarget,
+} from './queueList';
 import type { QueueProps } from './QueuePage';
-import { joinsQueue, queuedEntryActions, queuedEntryCommand, queuePlacement, queuePlacementEntries, type QueuePosition } from './session';
+import { queuedEntryActions, queuePlacement, queuePlacementEntries, runQueuedEntry, type QueuePosition } from './session';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
+import { useQueueEdits } from './useQueueEdits';
 import { useStatusLines } from './usePlaybackStatus';
 import { usePlayerShown } from './visibility';
 import type { HeartButton } from '../library/heart';
@@ -71,6 +75,9 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const queue = useSessionQueue();
   const actions = usePlaybackActions();
   const jam = useJam();
+  const edits = useQueueEdits();
+  const { state: auth } = useAccount();
+  const userId = auth.status === 'signedIn' ? auth.user.id : null;
   const shown = usePlayerShown();
   const store = useTrackStore();
   const summaries = useSummariesVersion(shown);
@@ -112,16 +119,17 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       canPlay: availability.canPlay,
       offline: availability.offline,
       viewer: availability.viewer,
-      addedBy: entry => jam ? addedByName({ jam }, entry) : null,
+      addedBy: entry => jam ? addedByName({ jam }, entry, userId) : null,
       cover: artwork => artworkSource(artwork, rowCover),
       heart: track => listHeart(likes.get(`track:${track.id}`) ?? track.liked ?? false, track.title, likeFailures.get(`track:${track.id}`)),
+      edits,
     });
-  }, [artworkSource, availability, jam, likeFailures, likes, modes, nowItem, queue, store, summaries]);
+  }, [artworkSource, availability, edits, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.
-  const latest = useRef({ items, queue, heart, status, likes });
-  latest.current = { items, queue, heart, status, likes };
+  const latest = useRef({ items, queue, heart, status, likes, modes });
+  latest.current = { items, queue, heart, status, likes, modes };
 
   // Opened again, the page is back on the song playing, as Apple Music's queue is. Left, the
   // player's own artwork and lines start from where the page has them: read once, now.
@@ -138,9 +146,12 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     }
   }, [listId, nowPlayingShift, selected]);
 
-  const move = useCallback((entryId: string, index: number) => {
-    selectionFeedback();
-    actions.moveInQueue(entryId, index);
+  // A song moved into another part of what plays next can be taken back with Undo on the player.
+  const moveTo = useCallback((item: string, entry: { part: QueuePart; entryId: string }, target: QueueTarget) => {
+    if (target.part === entry.part) return actions.moveInQueue(entry.entryId, target.index);
+    const row = latest.current.items[item];
+    const title = row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined;
+    return actions.moveInQueue(entry.entryId, target.index, upcomingLists[target.part], queueMoveNotice(target.part, latest.current.modes.context, title));
   }, [actions]);
 
   const select = useCallback((item: string, id: string) => {
@@ -148,14 +159,17 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
     const placement = queuePlacement(id);
     if (entry && placement) {
       const position = queuePosition(latest.current, entry.part, entry.entryId);
-      if (!position) return;
-      if (placement === 'up') return actions.moveInQueue(entry.entryId, position.index - 1);
-      if (placement === 'down') return actions.moveInQueue(entry.entryId, position.index + 1);
+      if (!position || !isUpcoming(entry.part)) return;
+      if (placement === 'up' || placement === 'down') {
+        // Up from the top of a part, or down from its end, crosses into the part shown next to it.
+        const target = queueStep(latest.current.queue, latest.current.modes.autoplay, entry.part, entry.entryId, placement);
+        return target ? moveTo(item, entry, target) : undefined;
+      }
       const row = latest.current.items[item];
       return actions.removeWithUndo(entry.entryId, row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined);
     }
     selectors.current.get(item)?.(id);
-  }, [actions]);
+  }, [actions, moveTo]);
 
   /** The song of a row, if its summary is in. */
   const rowTrack = useCallback((item: string): TrackSummary | undefined => {
@@ -207,25 +221,46 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       }
       case 'swipe': {
         const entry = queueItemEntry(event.item);
-        if (event.id !== 'remove' || !entry || entry.part === 'history' || entry.part === 'previous') return;
         const row = latest.current.items[event.item];
-        return actions.removeWithUndo(entry.entryId, row?.kind === 'queue' && row.titleTone !== 'pending' ? row.title : undefined);
+        // Only what the row offers: the snapshot may have changed since it was swiped.
+        if (!entry || row?.kind !== 'queue' || ![...row.leading ?? [], ...row.trailing ?? []].includes(event.id)) return;
+        const title = row.titleTone !== 'pending' ? row.title : undefined;
+        switch (event.id as QueueSwipe) {
+          case 'remove': return actions.removeWithUndo(entry.entryId, title);
+          case 'removeHistory': return actions.removeWithUndo(entry.entryId, title, 'history');
+          case 'end': {
+            const end = latest.current.queue.manual.length - 1;
+            selectionFeedback();
+            return end >= 0 ? actions.moveInQueue(entry.entryId, end) : undefined;
+          }
+          case 'last': {
+            // The song joins the end of Next in queue; the row it was swiped on stays where it is.
+            const track = rowTrack(event.item);
+            if (!track) return;
+            selectionFeedback();
+            return actions.enqueue([track], 'last');
+          }
+        }
+        return;
       }
       case 'status': return latest.current.status?.action?.run();
     }
   }, [actions, rowTrack, run, select, store]);
 
-  // The list says which row the moved one now follows; its place is worked out against the queue
-  // as it is now, which may have changed (a song ended) since the drag began.
-  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, after } }) => {
+  // The list says which part the moved row is in now (its own, or another of what plays next) and
+  // which row it now follows; its place is worked out against the queue as it is now, which may
+  // have changed (a song ended) since the drag began.
+  const onMove = useCallback<NativeListProps['onMove']>(({ nativeEvent: { item, section, after } }) => {
     resync();
     const entry = queueItemEntry(item);
-    if (!entry) return;
+    if (!entry || !isUpcoming(section)) return;
     const neighbour = after ? queueItemEntry(after)?.entryId ?? null : null;
     if (after && !neighbour) return;
-    const index = queueMoveIndex(queuePartEntries(latest.current.queue, entry.part), entry.entryId, neighbour);
-    if (index !== null) move(entry.entryId, index);
-  }, [move, resync]);
+    const target = queueDropTarget(latest.current.queue, entry, section, neighbour);
+    if (!target) return;
+    selectionFeedback();
+    moveTo(item, entry, target);
+  }, [moveTo, resync]);
 
   const onMenuRequest = useCallback<NativeListProps['onMenuRequest']>(({ nativeEvent }) => {
     const entry = queueItemEntry(nativeEvent.item);
@@ -324,6 +359,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       const found = entry && findEntry(queue, entry.part, entry.entryId);
       if (!entry || !found) return null;
       return <QueueRowMenu key={request.request} request={request} entry={found} position={queuePosition({ queue }, entry.part, entry.entryId)}
+        across={queueAcross(queue, modes.autoplay, entry.part)}
         onAnswer={answer} runQueued={runQueued} run={run} />;
     })}
   </View>;
@@ -403,20 +439,8 @@ function useQueueHandlers(manualLength: number) {
   manualCount.current = manualLength;
   return useMemo(() => ({
     run,
-    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, { list }: QueuePosition) => {
-      switch (queuedEntryCommand(action.id)) {
-        case 'playEntry': return actions.playQueueEntry(entry.id);
-        case 'promote': return actions.promote(entry, track, joinsQueue(list));
-        case 'moveToEnd':
-          if (!joinsQueue(list)) {
-            const end = manualCount.current - 1;
-            return end >= 0 ? actions.moveInQueue(entry.id, end) : undefined;
-          }
-          // A song of the context or a suggestion joins the end of Next in queue and leaves its own list, as Play next takes it to the front.
-          actions.enqueue([track], 'last');
-          return actions.removeFromQueue(entry.id);
-        default: return run(track, action);
-      }
+    runQueued: (entry: QueueEntry, track: TrackSummary, action: TrackAction, position: QueuePosition) => {
+      if (!runQueuedEntry(actions, entry, track, action.id, position, manualCount.current)) run(track, action);
     },
   }), [actions, run]);
 }
@@ -428,8 +452,8 @@ type Answer = (request: MenuRequest, entries: readonly ListMenuEntry[], select: 
  * (Move to end for Add to queue, and no Play next on the first row), then Move up, Move down
  * and Remove from queue. Mounted for the one render that answers, then gone.
  */
-function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
-  request: MenuRequest; entry: QueueEntry; position: QueuePosition | undefined; onAnswer: Answer;
+function QueueRowMenu({ request, entry, position, across, onAnswer, runQueued, run }: {
+  request: MenuRequest; entry: QueueEntry; position: QueuePosition | undefined; across: { above: boolean; below: boolean }; onAnswer: Answer;
   runQueued: ReturnType<typeof useQueueHandlers>['runQueued']; run: ReturnType<typeof useQueueHandlers>['run'];
 }) {
   const track = useTrack(entry.trackId, entry.albumId);
@@ -449,7 +473,7 @@ function QueueRowMenu({ request, entry, position, onAnswer, runQueued, run }: {
   useLayoutEffect(() => {
     const listed = track ? trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
     const actions = position ? queuedEntryActions(listed, position) : listed;
-    const entries = playerMenuEntries(actions, { extra: position ? queuePlacementEntries(position) : [] });
+    const entries = playerMenuEntries(actions, { extra: position ? queuePlacementEntries(position, across) : [] });
     onAnswer(request, entries, id => runTrackEntry(actions, id, action => {
       if (!track) return;
       if (position) runQueued(entry, track, action, position);

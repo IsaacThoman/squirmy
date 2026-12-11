@@ -15,7 +15,7 @@ export function audioFormatRules(settings: Pick<UserSettings, 'audioFormats'> | 
 
 /** The first format in the order: Settings' value for the Audio Format row. */
 export function audioFormatSummary(rules: readonly AudioFormatRule[]): string {
-  return audioTierLabel(rules[0]?.tier ?? 'hi_res_lossless');
+  return audioTierLabel(rules[0]?.tier ?? DEFAULT_AUDIO_FORMATS[0]!.tier);
 }
 
 /** `rules` with the format at `from` moved to `to` (both indices into `rules`), or the same list when either is out of range. */

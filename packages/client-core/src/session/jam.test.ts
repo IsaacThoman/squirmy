@@ -1,7 +1,7 @@
 import type { JamInfo } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../api/client.js'
-import { addedByName, followJam, leaveJam, memberCommandRoute, memberJam, sitOutNotice, withoutJam } from './jam.js'
+import { addedByName, followJam, leaveJam, memberCommandRoute, memberJam, memberMay, sitOutNotice, withoutJam } from './jam.js'
 import { createInitialSession, reduceSession, type Session } from './reducer.js'
 
 const HOST = '01900000-0000-7000-8000-000000000001'
@@ -51,18 +51,33 @@ describe('listening together', () => {
     expect(withoutJam(member).playing).toBe(true)
   })
 
-  it('keeps who added an entry, and names them while in the jam', () => {
+  it('keeps who added an entry, and names them while in the jam except for the viewer’s own', () => {
     const host = hostSession()
+    const member = followJam({ ...createInitialSession(), jam: memberJam(jam) }, host)
+    const guestEntry = { addedBy: GUEST }
     expect(host.current!.addedBy).toBe(HOST)
+    // Backwards behavior when viewerUserId is omitted.
     expect(addedByName(host, host.current!)).toBe('Host')
+    expect(addedByName(host, guestEntry)).toBe('Guest')
+    // As host: hides own entries, names guest entries.
+    expect(addedByName(host, host.current!, HOST)).toBeNull()
+    expect(addedByName(host, guestEntry, HOST)).toBe('Guest')
+    // As member: hides own entries, names host entries.
+    expect(addedByName(member, guestEntry, GUEST)).toBeNull()
+    expect(addedByName(member, host.current!, GUEST)).toBe('Host')
+    // Outside a jam: always null.
     expect(addedByName(withoutJam(host), host.current!)).toBeNull()
+    expect(addedByName(withoutJam(host), guestEntry, HOST)).toBeNull()
   })
 
   it('leaves playback to the host', () => {
     expect(memberCommandRoute({ type: 'pause' })).toBe('jam_host_only')
     expect(memberCommandRoute({ type: 'enqueue', placement: 'next', tracks: [{ trackId: TRACK, durationMs: 0 }] })).toBe('jam')
+    expect(memberCommandRoute({ type: 'removeFromQueue', entryId: 'e1' })).toBe('jam')
     expect(memberCommandRoute({ type: 'transfer', deviceId: 'x' })).toBe('own')
     expect(memberCommandRoute({ type: 'setSleepTimer', timer: null })).toBe('jam_unsupported')
+    expect(memberMay(memberJam(jam), 'removeFromQueue')).toBe(true)
+    expect(memberMay(memberJam({ ...jam, queuePolicy: 'host' }), 'removeFromQueue')).toBe(false)
   })
 
   it('says why a member\'s device sits a song out, and that it joins in again', () => {
