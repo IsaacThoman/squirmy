@@ -1,12 +1,16 @@
 import {
-  defaultMixSchedule, defaultMixSource, describeMixSources, MIX_ORDER_OPTIONS, MIX_SOURCE_INFO, MIX_TEMPLATES, mixRefreshPhrase, requestFromTemplate,
-  songCountLabel, WEEKDAY_SHORT, type MixTemplate, type MixTemplateId,
+  activeMixVibes, adjustAdjacentSourceWeights, artTone, defaultMixSchedule, defaultMixSource, describeMixSources, discoveryBalanceOf,
+  isSeedSimpleSources, madeCoverCount, MIX_ERA_DECADES, MIX_ORDER_OPTIONS, MIX_SOURCE_INFO, MIX_TEMPLATES, MIX_VIBE_OPTIONS, mixRefreshPhrase,
+  mosaicCovers, requestFromSeeds, requestFromTemplate, selectedEraDecades, songCountLabel, sourcesForDiscoveryBalance, templateCaption,
+  toggleEraDecade, toggleMixVibe, WEEKDAY_SHORT,
+  type EraDecadeId, type MixDiscoveryBalance, type MixTemplate, type MixTemplateId, type MixVibeId,
 } from '@squirmy/client-core';
 import {
   CUSTOM_MIX_MAX_SOURCES, CUSTOM_MIX_MAX_TRACKS, CUSTOM_MIX_MIN_TRACKS, CUSTOM_MIX_NAME_MAX_LENGTH, CustomMixConfig,
-  type CreateCustomMixRequest, type MixDetail, type MixFilters, type MixOrder, type MixPreview, type MixSchedule, type MixSource,
-  type MixSourceKind, type MixSummary, type UpdateCustomMixRequest,
+  type Artwork, type CreateCustomMixRequest, type MixDetail, type MixFilters, type MixOrder, type MixPreview, type MixSchedule, type MixSource,
+  type MixSourceKind, type MixSummary, type TrackSummary, type UpdateCustomMixRequest,
 } from '@squirmy/contracts';
+import type { MadeCover } from './madeArt';
 
 /**
  * A custom mix as its editor holds it: the request's fields, each source with a key of its own
@@ -73,6 +77,18 @@ function fromRequest(request: CreateCustomMixRequest): MixDraft {
 export function draftFromTemplate(id: MixTemplateId | undefined, timeZone: string): MixDraft {
   const template = findTemplate(id) ?? findTemplate('blank')!;
   return fromRequest(requestFromTemplate(template, timeZone));
+}
+
+/** One picked seed from the Start Canvas (artist, album, or song). */
+export type StarterSeed = { kind: SeedKind; id: string; name: string; artwork?: Artwork | null };
+
+/** A new mix's draft sparked from picked seeds (artists, albums, songs, and/or genres). */
+export function draftFromSeeds(seeds: readonly StarterSeed[], genres: readonly string[], timeZone: string): MixDraft {
+  const artists = seeds.filter(seed => seed.kind === 'artists').map(seed => seed.id);
+  const albums = seeds.filter(seed => seed.kind === 'albums').map(seed => seed.id);
+  const tracks = seeds.filter(seed => seed.kind === 'tracks').map(seed => seed.id);
+  const names = [...seeds.map(seed => seed.name), ...genres];
+  return fromRequest(requestFromSeeds({ artists, albums, tracks, genres }, names, timeZone));
 }
 
 /**
@@ -145,13 +161,13 @@ export function seedCount(source: SeedsSource): number {
 
 /** Each kind of source's symbol (an SF Symbol name, drawn as its Material Symbol on Android), monochrome. */
 export const sourceIcons: Record<MixSourceKind, string> = {
-  discover: 'sparkles', library: 'music.note.list', releases: 'opticaldisc', trending: 'chart.bar',
+  discover: 'dot.radiowaves.left.and.right', library: 'music.note.list', releases: 'opticaldisc', trending: 'chart.bar',
   history: 'clock.arrow.circlepath', seeds: 'music.mic', recentlyAdded: 'plus.square.on.square',
 };
 
 /** Each starting point's symbol, drawn in the list a new mix starts from. */
 export const templateIcons: Record<MixTemplateId, string> = {
-  'new-to-you': 'sparkles', 'new-releases': 'opticaldisc', trending: 'chart.bar', 'daily-library': 'music.note.list',
+  'new-to-you': 'dot.radiowaves.left.and.right', 'new-releases': 'opticaldisc', trending: 'chart.bar', 'daily-library': 'music.note.list',
   rediscover: 'clock.arrow.circlepath', 'wind-down': 'moon.zzz', 'new-on-server': 'plus.square.on.square', blank: 'plus',
 };
 
@@ -441,4 +457,198 @@ export function updatedLabel(generatedAt: string, now = new Date()): string {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+// ---------------------------------------------------------------------------
+// Seed-first live studio helpers (shared by iOS & Android editors)
+// ---------------------------------------------------------------------------
+
+export {
+  MIX_ERA_DECADES, MIX_VIBE_OPTIONS, activeMixVibes, discoveryBalanceOf, isSeedSimpleSources, selectedEraDecades, templateCaption,
+  type EraDecadeId, type MixDiscoveryBalance, type MixVibeId,
+};
+
+export const discoveryBalanceChoices: readonly Choice<MixDiscoveryBalance>[] = [
+  { value: 'library', label: 'My library' },
+  { value: 'balanced', label: 'Balanced' },
+  { value: 'discover', label: 'All new' },
+];
+
+/** Tonal shades of the single accent hue for the coupled source blend bar (up to 6 sources). */
+export const SOURCE_SEGMENT_COLORS = ['#6A50C4', '#8B74F2', '#523C9E', '#7862C9', '#3F2D7A', '#9B87F5'] as const;
+
+/** Replaces a seed-led draft's sources for the chosen Discovery Balance while keeping source keys stable. */
+export function applyDiscoveryBalance(draft: MixDraft, balance: MixDiscoveryBalance): MixDraft {
+  const next = sourcesForDiscoveryBalance(draft.sources, balance);
+  return {
+    ...draft,
+    sources: next.map((source, index) => {
+      const prev = draft.sources[index];
+      return prev && prev.kind === source.kind ? { ...source, key: prev.key } as DraftSource : keyed(source);
+    }),
+  };
+}
+
+/** Shifts weight across the divider between `dividerIndex` and `dividerIndex + 1`, keeping every source >= 5%. */
+export function adjustBlendDivider(draft: MixDraft, dividerIndex: number, deltaPercent: number): MixDraft {
+  const weights = adjustAdjacentSourceWeights(draft.sources, dividerIndex, deltaPercent, 5);
+  return {
+    ...draft,
+    sources: draft.sources.map((source, index) => ({ ...source, weight: clamp(weights[index] ?? source.weight, 1, 100) }) as DraftSource),
+  };
+}
+
+/** Toggles a one-tap vibe chip against `draft.filters` and `draft.excludeFromTaste`. */
+export function toggleVibe(draft: MixDraft, vibe: MixVibeId): MixDraft {
+  const patch = toggleMixVibe(draft, vibe);
+  return {
+    ...draft,
+    filters: patch.filters ? { ...draft.filters, ...patch.filters } : draft.filters,
+    excludeFromTaste: patch.excludeFromTaste ?? draft.excludeFromTaste,
+  };
+}
+
+/** Toggles an era decade chip against `draft.filters.yearFrom` and `yearTo`. */
+export function toggleDecade(draft: MixDraft, decade: EraDecadeId): MixDraft {
+  return updateFilters(draft, toggleEraDecade(draft.filters, decade));
+}
+
+/** Adds `genre` to `excludeGenres` once (used by Preview swipe-to-exclude). */
+export function excludeGenreFromDraft(draft: MixDraft, genre: string): MixDraft {
+  const trimmed = genre.trim();
+  if (!trimmed || draft.filters.excludeGenres.some(item => item.toLowerCase() === trimmed.toLowerCase())) return draft;
+  return updateFilters(draft, {
+    includeGenres: draft.filters.includeGenres.filter(item => item.toLowerCase() !== trimmed.toLowerCase()),
+    excludeGenres: [...draft.filters.excludeGenres, trimmed],
+  });
+}
+
+/** Builds a live `MadeCover` for the Studio hero from the preview's current tracks. */
+export function previewMadeCover(name: string, tracks: readonly TrackSummary[], fallbackTitle = 'New Mix'): MadeCover {
+  const covers = mosaicCovers(tracks.map(track => track.album?.artwork).filter((art): art is Artwork => Boolean(art)));
+  return {
+    name: name.trim() || fallbackTitle,
+    tone: artTone(covers[0] ?? null),
+    covers: covers.slice(0, madeCoverCount),
+  };
+}
+
+const blueprintFallbackTones: Record<MixTemplateId, string> = {
+  'new-to-you': '#4B3984',
+  'new-releases': '#245B66',
+  trending: '#6E3249',
+  'daily-library': '#6B364B',
+  rediscover: '#6F4F2B',
+  'wind-down': '#2E3E6B',
+  'new-on-server': '#2D5743',
+  blank: '#2E2C33',
+};
+
+/** Builds a `MadeCover` for a blueprint template card, borrowing up to 3 covers from the user's library. */
+export function blueprintMadeCover(
+  template: MixTemplate,
+  libraryCovers: readonly Artwork[],
+  index: number,
+  options: { titleCased?: boolean } = {},
+): MadeCover {
+  const unique = mosaicCovers(libraryCovers);
+  const picks: Artwork[] = [];
+  if (unique.length > 0) {
+    const start = (index * madeCoverCount) % unique.length;
+    for (let offset = 0; offset < Math.min(madeCoverCount, unique.length); offset++) {
+      picks.push(unique[(start + offset) % unique.length]!);
+    }
+  }
+  const name = options.titleCased ? titleCase(template.name) : template.name;
+  return {
+    name,
+    tone: picks[0] ? artTone(picks[0]) : blueprintFallbackTones[template.id],
+    covers: picks,
+  };
+}
+
+export type StudioDockId = 'schedule' | 'order' | 'sound' | 'filters';
+
+export type StudioDockTile = {
+  id: StudioDockId;
+  title: string;
+  badge: string;
+  value: string;
+  active: boolean;
+};
+
+/** Compact summary data for the Studio's 2×2 modifier dock, shared between iOS (title case) and Android (sentence case). */
+export function studioDockSummaries(draft: MixDraft, options: { titleCased?: boolean } = {}): StudioDockTile[] {
+  const fmt = (text: string) => (options.titleCased ? titleCase(text) : text);
+  const { schedule, filters } = draft;
+
+  const scheduleActive = schedule.cadence !== 'manual' && !schedule.paused;
+  const scheduleValue = schedule.paused
+    ? fmt('Paused')
+    : schedule.cadence === 'manual'
+      ? fmt('Manually')
+      : schedule.cadence === 'daily'
+        ? fmt('Every day')
+        : schedule.cadence === 'weekly'
+          ? fmt('Every week')
+          : fmt('Every month');
+  const scheduleBadge = schedule.cadence === 'manual'
+    ? fmt('On demand')
+    : schedule.cadence === 'weekly'
+      ? `${weekdaysLabel(schedule.daysOfWeek).replace(/Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday/g, d => d.slice(0, 3))} ${hourLabel(schedule.hour)}`
+      : schedule.cadence === 'monthly'
+        ? `${ordinal(schedule.dayOfMonth)} · ${hourLabel(schedule.hour)}`
+        : hourLabel(schedule.hour);
+
+  const orderLabel = fmt(choiceLabel(orderChoices, draft.order) || 'Smooth flow');
+  const orderValue = `${draft.trackCount} · ${orderLabel}`;
+  const orderBadge = `${draft.maxPerArtist}/artist`;
+
+  const soundParts: string[] = [];
+  if (filters.energyMin != null || filters.energyMax != null) {
+    const lo = Math.round((filters.energyMin ?? 0) * 100);
+    const hi = Math.round((filters.energyMax ?? 1) * 100);
+    soundParts.push(filters.energyMin == null ? `Energy ≤ ${hi}%` : filters.energyMax == null ? `Energy ≥ ${lo}%` : `Energy ${lo}–${hi}%`);
+  }
+  if (filters.bpmMin != null || filters.bpmMax != null) {
+    soundParts.push(`${filters.bpmMin ?? 40}–${filters.bpmMax ?? 220} BPM`);
+  }
+  if (filters.danceabilityMin != null || filters.danceabilityMax != null) {
+    const lo = Math.round((filters.danceabilityMin ?? 0) * 100);
+    const hi = Math.round((filters.danceabilityMax ?? 1) * 100);
+    soundParts.push(`Groove ${lo}–${hi}%`);
+  }
+  const soundActive = soundParts.length > 0;
+
+  const filterParts: string[] = [];
+  if (filters.includeGenres.length > 0) {
+    filterParts.push(filters.includeGenres.length === 1 ? filters.includeGenres[0]! : `${filters.includeGenres.length} genres`);
+  }
+  if (filters.excludeGenres.length > 0) filterParts.push(`-${filters.excludeGenres.length} genres`);
+  if (filters.yearFrom != null || filters.yearTo != null) {
+    filterParts.push(`${filters.yearFrom ?? '…'}–${filters.yearTo ?? 'now'}`);
+  }
+  if (filters.likedOnly) filterParts.push(fmt('Liked'));
+  if (filters.unplayedOnly) filterParts.push(fmt('Unplayed'));
+  if (filters.losslessOnly) filterParts.push(fmt('Lossless'));
+  if (filters.availability === 'owned') filterParts.push(fmt('On server'));
+  if (draft.excludeFromTaste) filterParts.push(fmt('Private'));
+  const filtersActive = filterParts.length > 0;
+
+  return [
+    { id: 'schedule', title: fmt('Refresh'), badge: scheduleBadge, value: scheduleValue, active: scheduleActive },
+    { id: 'order', title: fmt('Order'), badge: orderBadge, value: orderValue, active: true },
+    { id: 'sound', title: fmt('Sound'), badge: soundActive ? fmt('Active') : fmt('Any'), value: soundActive ? soundParts[0]! : fmt('Tempo & energy'), active: soundActive },
+    { id: 'filters', title: fmt('Filters'), badge: filtersActive ? `${filterParts.length} on` : fmt('Defaults'), value: filtersActive ? filterParts.slice(0, 2).join(' · ') : fmt('Genres & era'), active: filtersActive },
+  ];
+}
+
+/** Unique artist count across preview tracks, for the Preview Mix stats bar. */
+export function previewArtistCount(tracks: readonly TrackSummary[]): number {
+  const seen = new Set<string>();
+  for (const track of tracks) {
+    const first = track.artists[0]?.id ?? track.artistCredit;
+    if (first) seen.add(first);
+  }
+  return seen.size;
 }

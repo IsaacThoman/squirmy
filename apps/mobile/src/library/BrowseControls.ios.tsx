@@ -1,4 +1,4 @@
-import { memo, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Divider, Host, HStack, Image, RNHostView, Spacer, Text, VStack } from '@expo/ui/swift-ui';
 import {
   accessibilityLabel, disabled, font, foregroundStyle, frame, lineLimit, menuIndicator, padding, truncationMode,
@@ -20,7 +20,9 @@ import { collectionLabel } from './collectionLabel';
 import { libraryViewIcons, libraryViewTitles, type LibraryViewOption } from './gridLayout';
 import { iosTileLines } from './tileLines';
 import { radii, unavailableOpacity, useColors } from '../theme';
+import { onKeyboardDismiss } from '../keyboard';
 import { NavGroup } from './NavGroup';
+import { tabRowTitleSize } from './tabTitleRow';
 import { ZoomLink, ZoomSource } from './ZoomLink';
 
 const footnote = font({ textStyle: 'footnote' });
@@ -49,6 +51,7 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef,
   const colors = useColors();
   const [initialText] = useState(value);
   const [requests, setRequests] = useState<{ focus: number; blur: number; text?: { request: number; text: string } }>({ focus: 0, blur: 0 });
+  const focused = useRef(Boolean(autoFocus));
   useImperativeHandle(inputRef, () => ({
     focus: () => setRequests(last => ({ ...last, focus: last.focus + 1 })),
     blur: () => setRequests(last => ({ ...last, blur: last.blur + 1 })),
@@ -57,11 +60,17 @@ export function SearchField({ value, onChange, placeholder, autoFocus, inputRef,
       onChange(text);
     },
   }), [onChange]);
+  useEffect(() => onKeyboardDismiss(() => {
+    if (focused.current) setRequests(last => ({ ...last, blur: last.blur + 1 }));
+  }), []);
   return <Host ignoreSafeArea="container" style={styles.search}>
     {SearchFieldView && <SearchFieldView placeholder={placeholder} initialText={initialText} autoFocus={autoFocus} textRequest={requests.text}
       focusRequest={requests.focus} blurRequest={requests.blur} cancels={cancels} surfaceColor={colors.surface} textColor={colors.text}
       mutedColor={colors.muted} radius={radii.row} onChangeText={event => onChange(event.nativeEvent.text)}
-      onFocusChange={onFocusChange && (event => onFocusChange(event.nativeEvent.focused))} />}
+      onFocusChange={event => {
+        focused.current = event.nativeEvent.focused;
+        onFocusChange?.(event.nativeEvent.focused);
+      }} />}
   </Host>;
 }
 
@@ -156,16 +165,17 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
  * `sections`' options, and the title names the one chosen. It is as large as the other pages'
  * titles, and grows with the reader's text size as far as they do.
  */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon, inline = false }: TitleMenuProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
-  const size = largeTitleSize * Math.min(fontScale, displayFontScale);
+  // Beside the iPad's tabs the title keeps to their row: it shrinks with the text size, never grows.
+  const size = inline ? tabRowTitleSize * Math.min(fontScale, 1) : largeTitleSize * Math.min(fontScale, displayFontScale);
   const menu = useMemo(() => sections.map(section => ({
     ...section.title ? { title: section.title } : {},
     options: section.options.map(option => ({ value: option, label: label(option), ...icon?.(option) ? { icon: icon(option) } : {} })),
   })), [icon, label, sections]);
   return <Host ignoreSafeArea="container" matchContents={{ vertical: true }} style={styles.title}>
-    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} sections={menu} value={value} textColor={colors.text} chevronColor={colors.muted}
+    {TitleMenuView && <TitleMenuView title={title} hint={hint} size={size} singleLine={inline} sections={menu} value={value} textColor={colors.text} chevronColor={colors.muted}
       onSelect={event => onChange(event.nativeEvent.value as T)} />}
   </Host>;
 }

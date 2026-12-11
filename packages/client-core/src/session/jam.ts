@@ -62,9 +62,14 @@ export function leaveJam(session: Session, now: number): Session {
   return { ...rest, playing: false, positionMs: positionAt(session, now), anchorAt: now }
 }
 
-/** Who added the entry, by name, while the session is in a jam. */
-export function addedByName(session: Pick<Session, 'jam'>, entry: Pick<QueueEntry, 'addedBy'>): string | null {
+/** Who added the entry, by name, while the session is in a jam — omitted for the viewer's own entries. */
+export function addedByName(
+  session: Pick<Session, 'jam'>,
+  entry: Pick<QueueEntry, 'addedBy'>,
+  viewerUserId?: string | null,
+): string | null {
   if (!session.jam || !entry.addedBy) return null
+  if (viewerUserId && entry.addedBy === viewerUserId) return null
   return session.jam.members.find(member => member.userId === entry.addedBy)?.name ?? null
 }
 

@@ -12,7 +12,7 @@ With TalkBack, activate the mini-player to hear the Now Playing heading and song
 
 ## Audio format
 
-**Settings → Audio format** lists **Hi-Res Lossless**, **Lossless**, **Lossy** and **Dolby Atmos** in the order Squirmy tries them. Use the arrows beside a format to move it up or down. Squirmy plays the highest format on the list that the phone supports and the album has, and falls back down the list when it doesn't. Android phones play stereo, so Dolby Atmos says **Not supported on this phone** and is skipped. If you can fetch music, **Acquire on demand** has a switch for each format: on, a format the album lacks is fetched as you play instead of falling back. These settings belong to your account and apply on the web and your other devices too.
+**Settings → Audio format** lists **Lossy**, **Dolby Atmos**, **Lossless** and **Hi-Res Lossless** in the order Squirmy tries them (by default **Lossy** and **Dolby Atmos** come first with **Acquire on demand** on, followed by **Lossless** and **Hi-Res Lossless** off). Use the arrows beside a format to move it up or down. Squirmy plays the highest format on the list that the phone supports and the album has, and falls back down the list when it doesn't. Android phones play stereo, so Dolby Atmos says **Not supported on this phone** and is skipped. If you can fetch music, **Acquire on demand** has a switch for each format: on, a format the album lacks is fetched as you play instead of falling back. These settings belong to your account and apply on the web and your other devices too.
 
 On an album with several copies or formats on offer, choose **Audio format** in ⋮ to pick the one it plays, or **Automatic** for your order.
 

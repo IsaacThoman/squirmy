@@ -161,21 +161,54 @@ export async function applyOutcome({ ready, failed, cause, outage, restored = []
  * tells it now. A failed recording with a miss that counts is `unavailable`, as its job said.
  */
 export async function recentOutcomes(now = Date.now()): Promise<Outcome[]> {
-  const rows = await db.execute<{ id: string; working: boolean }>(sql`
+  const since = new Date(now - timing.windowMs).toISOString()
+  const rows = await db.execute<{ id: string; tier: AudioTier | null; working: boolean }>(sql`
     with recent as (
-      select distinct unnest(recording_ids) as id from acquisition_jobs
-      where (${jobTier('acquisition_jobs')} is null or origin in ('play', 'prefetch'))
-        and completed_at > ${new Date(now - timing.windowMs).toISOString()}
+      select distinct unnest(recording_ids) as id, ${jobTier('acquisition_jobs')} as tier
+      from acquisition_jobs
+      where completed_at > ${since}
     )
-    select recent.id, exists (select 1 from acquisition_jobs j where j.completed_at is null and (${jobTier('j')} is null or j.origin in ('play', 'prefetch')) and j.recording_ids @> array[recent.id]) as working
+    select recent.id, recent.tier,
+      exists (
+        select 1 from acquisition_jobs j
+        where j.completed_at is null
+          and (
+            ${jobTier('j')} is not distinct from recent.tier
+            or (recent.tier is null and j.origin in ('play', 'prefetch'))
+          )
+          and j.recording_ids @> array[recent.id]
+      ) as working
     from recent`)
-  const owned = await ownedRecordings(rows.map((row) => row.id))
-  const failed = rows.filter((row) => !owned.has(row.id) && !row.working).map((row) => row.id)
-  const missed = new Set((await currentMisses(failed)).map((miss) => miss.id))
-  return [
-    { ready: rows.filter((row) => owned.has(row.id)).map((row) => row.id), failed: failed.filter((id) => missed.has(id)), cause: 'unavailable' },
-    { ready: [], failed: failed.filter((id) => !missed.has(id)) },
-  ]
+  if (rows.length === 0) return []
+  const outcomes: Outcome[] = []
+  const untiered = rows.filter((row) => row.tier === null)
+  const tieredByTier = new Map<AudioTier, { id: string; tier: AudioTier | null; working: boolean }[]>()
+  for (const row of rows) {
+    if (row.tier === null) continue
+    const list = tieredByTier.get(row.tier) ?? []
+    list.push(row)
+    tieredByTier.set(row.tier, list)
+  }
+  const ready = new Set<string>()
+  if (untiered.length > 0) {
+    const owned = await ownedRecordings(untiered.map((row) => row.id))
+    for (const row of untiered) if (owned.has(row.id) && !row.working) ready.add(row.id)
+    const failed = untiered.filter((row) => !owned.has(row.id) && !row.working).map((row) => row.id)
+    const missed = new Set((await currentMisses(failed)).map((miss) => miss.id))
+    outcomes.push(
+      { ready: [...ready], failed: failed.filter((id) => missed.has(id)), cause: 'unavailable' },
+      { ready: [], failed: failed.filter((id) => !missed.has(id)) },
+    )
+  }
+  for (const [tier, group] of tieredByTier) {
+    const owned = await ownedRecordings(group.map((row) => row.id), tier)
+    const tierReady = group.filter((row) => owned.has(row.id) && !row.working && !ready.has(row.id)).map((row) => row.id)
+    for (const id of tierReady) ready.add(id)
+    const tierFailed = group.filter((row) => !owned.has(row.id) && !row.working).map((row) => row.id)
+    if (tierReady.length > 0) outcomes.push({ ready: tierReady, failed: [] })
+    if (tierFailed.length > 0) outcomes.push({ ready: [], failed: tierFailed, cause: 'unavailable', tier })
+  }
+  return outcomes
 }
 
 /** Starts listening for outcomes and reconciling. API roles call it from the module's `start`. */

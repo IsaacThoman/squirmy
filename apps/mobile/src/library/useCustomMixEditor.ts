@@ -1,13 +1,15 @@
-import type { MixTemplateId } from '@squirmy/client-core';
-import type { MixDetail, MixFilters, MixSchedule, MixSource, MixSourceKind } from '@squirmy/contracts';
+import { mosaicCovers, type EraDecadeId, type MixDiscoveryBalance, type MixTemplateId, type MixVibeId } from '@squirmy/client-core';
+import type { Artwork, MixDetail, MixFilters, MixSchedule, MixSource, MixSourceKind } from '@squirmy/contracts';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { useSignedInApi } from '../account/AccountProvider';
 import { loadFailure } from '../data/errors';
 import { useCustomMixActions } from '../data/library';
+import { useHome, useLibraryList } from '../data/queries';
 import {
-  addSeed, addSource, canAddSource, deviceTimeZone, draftFromMix, draftFromTemplate, previewLabel, recipeProblem, removeSeed, removeSource, titleCase,
-  saveProblem, setSourceWeight, toConfig, toggleWeekday, toRequest, updateFilters, updateSchedule, updateSource, type MixDraft, type SeedKind,
+  addSeed, addSource, adjustBlendDivider, applyDiscoveryBalance, canAddSource, deviceTimeZone, draftFromMix, draftFromSeeds, draftFromTemplate,
+  excludeGenreFromDraft, previewLabel, recipeProblem, removeSeed, removeSource, saveProblem, setSourceWeight, titleCase, toConfig,
+  toggleDecade, toggleVibe, toggleWeekday, toRequest, updateFilters, updateSchedule, updateSource, type MixDraft, type SeedKind, type StarterSeed,
 } from './customMix';
 
 /** `value`, once it has stayed the same for `ms`. */
@@ -43,8 +45,10 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
     return titleNames ? { ...made, name: titleCase(made.name) } : made;
   };
   const [draft, setDraft] = useState<MixDraft>(() => (mix ? draftFromMix(mix, timeZone) : fromTemplate(template ?? undefined)));
-  // Names of the artists, albums and songs picked as seeds, from the search that found them.
+  // Names of the artists, albums and songs picked as seeds, from the search or starter bubbles that found them.
   const [seedNames, setSeedNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [seedArtworks, setSeedArtworks] = useState<ReadonlyMap<string, Artwork | null>>(new Map());
+  const [previewNonce, setPreviewNonce] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<MixDetail | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -66,7 +70,7 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
   const config = useMemo(() => toConfig(draft), [draft]);
   const settled = useSettled(problem ? null : config, 500);
   const preview = useQuery({
-    queryKey: ['mix-preview', settled],
+    queryKey: ['mix-preview', settled, previewNonce],
     queryFn: ({ signal }) => api!.radio.previewMix(settled!, { signal }),
     enabled: Boolean(api) && previewing && settled !== null,
     placeholderData: keepPreviousData,
@@ -91,27 +95,56 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
       setChanged(false);
       setDraft(fromTemplate(id));
     },
+    /** Starts a new mix from picked seeds (artists, albums, songs, genres) on the Start Canvas. */
+    applySeeds: (seeds: readonly StarterSeed[], genres: readonly string[] = []) => {
+      if (mix) return;
+      setSeedNames(current => {
+        const next = new Map(current);
+        for (const seed of seeds) next.set(seed.id, seed.name);
+        return next;
+      });
+      setSeedArtworks(current => {
+        const next = new Map(current);
+        for (const seed of seeds) next.set(seed.id, seed.artwork ?? null);
+        return next;
+      });
+      setChanged(false);
+      setDraft(draftFromSeeds(seeds, genres, timeZone));
+    },
     canAddSource: canAddSource(draft),
     setName: (name: string) => change(current => ({ ...current, name })),
     addSource: (kind: MixSourceKind) => change(current => addSource(current, kind)),
     removeSource: (key: string) => change(current => removeSource(current, key)),
     updateSource: (key: string, patch: Partial<MixSource>) => change(current => updateSource(current, key, patch)),
     setWeight: (key: string, weight: number) => change(current => setSourceWeight(current, key, weight)),
-    addSeed: (key: string, kind: SeedKind | 'genres', id: string, name?: string) => {
+    setDiscoveryBalance: (balance: MixDiscoveryBalance) => change(current => applyDiscoveryBalance(current, balance)),
+    adjustBlendDivider: (dividerIndex: number, deltaPercent: number) => change(current => adjustBlendDivider(current, dividerIndex, deltaPercent)),
+    toggleVibe: (vibe: MixVibeId) => change(current => toggleVibe(current, vibe)),
+    toggleDecade: (decade: EraDecadeId) => change(current => toggleDecade(current, decade)),
+    excludeGenre: (genre: string) => change(current => excludeGenreFromDraft(current, genre)),
+    addSeed: (key: string, kind: SeedKind | 'genres', id: string, name?: string, artwork?: Artwork | null) => {
       if (name) setSeedNames(current => new Map(current).set(id, name));
+      if (artwork !== undefined) setSeedArtworks(current => new Map(current).set(id, artwork));
       change(current => addSeed(current, key, kind, id));
     },
     removeSeed: (key: string, kind: SeedKind | 'genres', id: string) => change(current => removeSeed(current, key, kind, id)),
     seedNames,
+    seedArtworks,
     setFilters: (patch: Partial<MixFilters>) => change(current => updateFilters(current, patch)),
     setSchedule: (patch: Partial<MixSchedule>) => change(current => updateSchedule(current, patch)),
     toggleWeekday: (day: number) => change(current => toggleWeekday(current, day)),
     set: (patch: Partial<Pick<MixDraft, 'trackCount' | 'order' | 'maxPerArtist' | 'maxPerAlbum' | 'cooldownRuns' | 'excludeFromTaste'>>) =>
       change(current => ({ ...current, ...patch })),
+    refreshPreview: () => {
+      setPreviewNonce(count => count + 1);
+    },
     preview: {
       label: previewLabel(stale ? undefined : preview.data, { failed: !stale && preview.isError, problem }),
       tracks: problem ? [] : preview.data?.tracks ?? [],
+      trackCount: problem ? 0 : preview.data?.trackCount ?? 0,
+      durationMs: problem ? 0 : preview.data?.durationMs ?? 0,
       loading: !problem && (stale || preview.isFetching),
+      failed: !problem && !stale && preview.isError,
     },
     /** Why Save waits, or null. */
     blocker: saveProblem(draft),
@@ -139,7 +172,7 @@ export function useCustomMixEditor({ mix, template, onSaved, preview: previewing
 export type CustomMixEditor = ReturnType<typeof useCustomMixEditor>;
 
 /** An artist, album or song found to start a seeds source from. */
-export type SeedResult = { kind: SeedKind; id: string; title: string; subtitle: string };
+export type SeedResult = { kind: SeedKind; id: string; title: string; subtitle: string; artwork?: Artwork | null };
 
 /**
  * Artists, albums and songs on the server whose names match `query`, for a seeds source's
@@ -153,9 +186,9 @@ export function useSeedSearch(query: string): { results: readonly SeedResult[]; 
     queryFn: async ({ signal }) => {
       const found = await api!.search.library({ q: settled, limit: 4, scope: 'server' }, { signal });
       return [
-        ...found.artists.map((artist): SeedResult => ({ kind: 'artists', id: artist.id, title: artist.name, subtitle: 'Artist' })),
-        ...found.albums.map((album): SeedResult => ({ kind: 'albums', id: album.id, title: album.title, subtitle: `Album · ${album.artistCredit}` })),
-        ...found.tracks.map((track): SeedResult => ({ kind: 'tracks', id: track.id, title: track.title, subtitle: `Song · ${track.artistCredit}` })),
+        ...found.artists.map((artist): SeedResult => ({ kind: 'artists', id: artist.id, title: artist.name, subtitle: 'Artist', artwork: artist.image })),
+        ...found.albums.map((album): SeedResult => ({ kind: 'albums', id: album.id, title: album.title, subtitle: `Album · ${album.artistCredit}`, artwork: album.artwork })),
+        ...found.tracks.map((track): SeedResult => ({ kind: 'tracks', id: track.id, title: track.title, subtitle: `Song · ${track.artistCredit}`, artwork: track.album?.artwork ?? null })),
       ];
     },
     enabled: Boolean(api) && settled.length >= 2,
@@ -178,4 +211,70 @@ export function useSeedName(kind: SeedKind, id: string, known: string | undefine
     staleTime: Infinity,
   });
   return known ?? name.data ?? '…';
+}
+
+export type StarterArtist = { id: string; name: string; artwork: Artwork | null };
+
+/**
+ * Top artists and album covers already cached for Home (falling back to the library) so the
+ * Start Canvas renders artist bubbles and `MadeCover` blueprints on its first frame.
+ */
+export function useMixStarterData(enabled = true): { artists: readonly StarterArtist[]; covers: readonly Artwork[]; loading: boolean } {
+  const home = useHome(enabled, { subscribed: false });
+  const homeData = useMemo(() => {
+    const artistMap = new Map<string, StarterArtist>();
+    const rawCovers: Artwork[] = [];
+    for (const section of home.data?.sections ?? []) {
+      if (section.kind === 'artists') {
+        for (const artist of section.artists) {
+          if (!artistMap.has(artist.id)) artistMap.set(artist.id, { id: artist.id, name: artist.name, artwork: artist.image });
+        }
+      } else if (section.kind === 'albums') {
+        for (const album of section.albums) {
+          if (album.artwork) rawCovers.push(album.artwork);
+        }
+      } else if (section.kind === 'tracks') {
+        for (const track of section.tracks) {
+          if (track.album?.artwork) rawCovers.push(track.album.artwork);
+        }
+      } else if (section.kind === 'items') {
+        for (const item of section.items) {
+          if (item.kind === 'artist' && !artistMap.has(item.artist.id)) {
+            artistMap.set(item.artist.id, { id: item.artist.id, name: item.artist.name, artwork: item.artist.image });
+          } else if (item.kind === 'album' && item.album.artwork) {
+            rawCovers.push(item.album.artwork);
+          } else if (item.kind === 'mix') {
+            for (const art of item.mix.artworks) rawCovers.push(art);
+          }
+        }
+      }
+    }
+    return { artists: [...artistMap.values()], covers: mosaicCovers(rawCovers) };
+  }, [home.data]);
+
+  const needArtists = enabled && homeData.artists.length < 8;
+  const needCovers = enabled && homeData.covers.length < 12;
+  const libraryArtists = useLibraryList('artists', 'recent', needArtists);
+  const libraryAlbums = useLibraryList('albums', 'recent', needCovers);
+
+  return useMemo(() => {
+    const artistMap = new Map<string, StarterArtist>();
+    for (const artist of homeData.artists) artistMap.set(artist.id, artist);
+    for (const page of libraryArtists.data?.pages ?? []) {
+      for (const artist of page.items) {
+        if (!artistMap.has(artist.id)) artistMap.set(artist.id, { id: artist.id, name: artist.name, artwork: artist.image });
+      }
+    }
+    const rawCovers: Artwork[] = [...homeData.covers];
+    for (const page of libraryAlbums.data?.pages ?? []) {
+      for (const album of page.items) {
+        if (album.artwork) rawCovers.push(album.artwork);
+      }
+    }
+    return {
+      artists: [...artistMap.values()].slice(0, 8),
+      covers: mosaicCovers(rawCovers).slice(0, 24),
+      loading: home.isLoading && libraryArtists.isLoading,
+    };
+  }, [homeData, libraryArtists.data, libraryAlbums.data, home.isLoading, libraryArtists.isLoading]);
 }

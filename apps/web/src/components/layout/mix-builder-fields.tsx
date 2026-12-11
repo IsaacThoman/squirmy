@@ -1,6 +1,7 @@
+import { adjustAdjacentSourceWeights } from '@squirmy/client-core'
 import { X } from 'lucide-react'
 import { Slider as SliderPrimitive } from 'radix-ui'
-import { useId, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import { inputClass } from '@/components/ui/input'
@@ -168,6 +169,97 @@ export function ChipField({ label, placeholder, chips, options, query, onQueryCh
           )}
         </ul>
       )}
+    </div>
+  )
+}
+
+export type BlendPart = { key: string; label: string; percent: number }
+
+/** The least share a source keeps while its divider is dragged. */
+const BLEND_MIN = 5
+/** Shades of the action color, one a source, the first the strongest: one color, never a rainbow. */
+const blendShades = [80, 58, 42, 30, 22, 16, 12]
+
+/**
+ * A mix's sources as one bar, each as wide as its share, with a divider between each two to
+ * drag or move with the arrow keys: what one gains its neighbour gives up, so the bar always
+ * makes the whole mix. `onChange` gets every source's new share, in order.
+ */
+export function BlendBar({ parts, onChange }: { parts: BlendPart[]; onChange: (percents: number[]) => void }) {
+  const barRef = useRef<HTMLDivElement>(null)
+  const dragging = useRef<number | null>(null)
+  if (parts.length < 2) return null
+  const percents = parts.map(part => part.percent)
+  const move = (divider: number, delta: number) => {
+    if (!delta) return
+    const next = adjustAdjacentSourceWeights(percents.map(weight => ({ weight })), divider, delta, BLEND_MIN)
+    if (next.some((value, index) => value !== percents[index])) onChange(next)
+  }
+  const onKeyDown = (divider: number) => (event: KeyboardEvent<HTMLDivElement>) => {
+    const steps: Record<string, number> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10, Home: -100, End: 100 }
+    const step = steps[event.key]
+    if (step === undefined) return
+    event.preventDefault()
+    move(divider, step)
+  }
+  const onPointerMove = (divider: number) => (event: PointerEvent<HTMLDivElement>) => {
+    const bar = barRef.current
+    if (dragging.current !== divider || !bar) return
+    const rect = bar.getBoundingClientRect()
+    if (!rect.width) return
+    const at = ((event.clientX - rect.left) / rect.width) * 100
+    const before = percents.slice(0, divider).reduce((sum, value) => sum + value, 0)
+    move(divider, Math.round(at - before - percents[divider]))
+  }
+  const offsets = percents.map((_, index) => percents.slice(0, index + 1).reduce((sum, value) => sum + value, 0))
+  return (
+    <div ref={barRef} role="group" aria-label="Blend" className="relative flex h-8 w-full touch-none select-none overflow-hidden rounded-md pointer-coarse:h-11">
+      {parts.map((part, index) => {
+        const shade = blendShades[Math.min(index, blendShades.length - 1)]
+        return (
+          <div
+            key={part.key}
+            aria-hidden
+            className={cn('flex min-w-0 items-center px-2 text-xs font-medium transition-[width] duration-150', shade >= 58 ? 'text-primary-foreground' : 'text-foreground')}
+            style={{ width: `${part.percent}%`, backgroundColor: `color-mix(in oklab, var(--primary) ${shade}%, var(--background))` }}
+          >
+            <span className="truncate">{part.label}</span>
+            <span className="ml-auto shrink-0 pl-1.5 tabular opacity-80">{part.percent}%</span>
+          </div>
+        )
+      })}
+      {parts.slice(0, -1).map((part, index) => {
+        const next = parts[index + 1]
+        const left = part.percent
+        const right = next.percent
+        return (
+          <div
+            key={part.key}
+            role="slider"
+            tabIndex={0}
+            aria-label={`${part.label} and ${next.label}`}
+            aria-orientation="horizontal"
+            aria-valuemin={Math.min(BLEND_MIN, left)}
+            aria-valuemax={left + right - Math.min(BLEND_MIN, right)}
+            aria-valuenow={left}
+            aria-valuetext={`${part.label} ${left}%, ${next.label} ${right}%`}
+            onKeyDown={onKeyDown(index)}
+            onPointerDown={event => {
+              event.preventDefault()
+              event.currentTarget.setPointerCapture?.(event.pointerId)
+              event.currentTarget.focus()
+              dragging.current = index
+            }}
+            onPointerMove={onPointerMove(index)}
+            onPointerUp={() => { dragging.current = null }}
+            onPointerCancel={() => { dragging.current = null }}
+            className="group absolute inset-y-0 flex w-4 -translate-x-1/2 cursor-col-resize items-center justify-center outline-none pointer-coarse:w-11"
+            style={{ left: `${offsets[index]}%` }}
+          >
+            <span aria-hidden className="h-full w-0.5 bg-background transition-[width] group-hover:w-1 group-focus-visible:w-1 group-focus-visible:bg-ring" />
+          </div>
+        )
+      })}
     </div>
   )
 }

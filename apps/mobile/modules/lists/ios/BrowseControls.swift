@@ -73,6 +73,8 @@ final class TitleMenuProps: ExpoSwiftUI.ViewProps {
   @Field var hint: String = ""
   /** The title's point size: the large title's 34, grown with the reader's text size as far as page titles grow. */
   @Field var size: Double = 34
+  /** Beside the iPad's tabs: one line whatever the title, shrunk and then cut short to fit the row. */
+  @Field var singleLine: Bool = false
   @Field var sections: [BrowseMenuSection] = []
   @Field var value: String = ""
   @Field var textColor: Color = .primary
@@ -107,8 +109,9 @@ struct TitleMenuView: ExpoSwiftUI.View {
             .font(.system(size: size, weight: .bold, design: .default))
             .foregroundStyle(props.textColor)
             // A single word has nowhere to wrap: where the row is too narrow for it, it shrinks
-            // rather than break apart. A longer name, such as a folder's, takes a second line.
-            .lineLimit(props.title.contains(" ") ? 2 : 1)
+            // rather than break apart. A longer name, such as a folder's, takes a second line, except
+            // in the tab bar's row, which has room for one.
+            .lineLimit(props.title.contains(" ") && !props.singleLine ? 2 : 1)
             .minimumScaleFactor(0.65)
           Image(systemName: "chevron.down")
             .accessibilityHidden(true)

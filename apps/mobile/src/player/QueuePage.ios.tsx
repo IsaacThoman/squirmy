@@ -6,7 +6,7 @@ import Animated, { useAnimatedProps } from 'react-native-reanimated';
 import { addedByName, queueBehind } from '@squirmy/client-core';
 import type { QueueEntry, TrackSummary } from '@squirmy/contracts';
 import { Lists, NativeList, type ListItem, type ListMenuEntry, type NativeListProps } from '../../modules/lists';
-import { useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
+import { useAccount, useSharingEnabled, useWantlistEnabled } from '../account/AccountProvider';
 import { useArtworkImage, useArtworkSources } from '../data/artwork';
 import { useLikeChanges, useLikeFailures, useLiked, useLikeFailure, useTrack, useTrackStore, useWanted, useWantFailure } from '../data/library';
 import { useRatingsEnabled } from '../data/queries';
@@ -73,6 +73,8 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
   const actions = usePlaybackActions();
   const jam = useJam();
   const edits = useQueueEdits();
+  const { state: auth } = useAccount();
+  const userId = auth.status === 'signedIn' ? auth.user.id : null;
   const shown = usePlayerShown();
   const store = useTrackStore();
   const summaries = useSummariesVersion(shown);
@@ -114,12 +116,12 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       canPlay: availability.canPlay,
       offline: availability.offline,
       viewer: availability.viewer,
-      addedBy: entry => jam ? addedByName({ jam }, entry) : null,
+      addedBy: entry => jam ? addedByName({ jam }, entry, userId) : null,
       cover: artwork => artworkSource(artwork, rowCover),
       heart: track => listHeart(likes.get(`track:${track.id}`) ?? track.liked ?? false, track.title, likeFailures.get(`track:${track.id}`)),
       edits,
     });
-  }, [artworkSource, availability, edits, jam, likeFailures, likes, modes, nowItem, queue, store, summaries]);
+  }, [artworkSource, availability, edits, jam, likeFailures, likes, modes, nowItem, queue, store, summaries, userId]);
   const { resync } = useListData(listId, snapshot, items);
 
   // What the handlers read when an event comes, without making them new on every render.

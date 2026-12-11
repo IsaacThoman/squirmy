@@ -1,5 +1,6 @@
 import type { AccessibilityActionEvent } from 'react-native';
 import type NowPlaying from '../../modules/now-playing';
+import type { WindowRect } from '../../modules/now-playing';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import type { DeviceRow } from './session';
 
@@ -8,6 +9,23 @@ type RoutePicker = Pick<NonNullable<typeof NowPlaying>, 'showRoutePicker'>;
 /** The system picker controls only this device's audio, including while it plays separately. */
 export function playbackRoutePicker({ remote }: { remote: boolean }, nativePicker: RoutePicker | null): RoutePicker | null {
   return remote ? null : nativePicker;
+}
+
+/** A view that can say where it is on screen, such as a React Native view's ref. */
+type Measurable = { measureInWindow(callback: (x: number, y: number, width: number, height: number) => void): void };
+
+/**
+ * Opens the system picker with its popover (iPad) pointing at `anchor`, the button that opened
+ * it. Without an anchor, or one not laid out yet, the picker points where it does by default.
+ */
+export function showRoutePickerAt(picker: RoutePicker, anchor: WindowRect | null | undefined): void {
+  void (anchor && anchor.width > 0 && anchor.height > 0 ? picker.showRoutePicker(anchor) : picker.showRoutePicker());
+}
+
+/** As `showRoutePickerAt`, pointing at `view`, measured as the tap lands: Now Playing may have moved since it was laid out. */
+export function showRoutePickerFrom(picker: RoutePicker, view: Measurable | null | undefined): void {
+  if (!view) return showRoutePickerAt(picker, null);
+  view.measureInWindow((x, y, width, height) => showRoutePickerAt(picker, { x, y, width, height }));
 }
 
 const playbackDevicesAction = [{ name: 'devices', label: 'Playback Devices' }];
