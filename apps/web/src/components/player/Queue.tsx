@@ -1,6 +1,7 @@
 import { addedByName, MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle, readsUnavailable, type SessionOutage } from '@squirmy/client-core'
 import { ArrowDownToLine, ArrowUpToLine, Heart, Infinity as InfinityIcon, ListMusic, ListPlus, Plus, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react'
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
+import { CurrentUserContext } from '@/auth/session'
 import { Equalizer } from '@/components/music/Equalizer'
 import { Cover } from '@/components/music/Cover'
 import { SaveHeart } from '@/components/music/LibrarySave'
@@ -409,7 +410,8 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
   const library = useLibrary()
   const jam = useContext(JamContext)
   const rights = useJamRights()
-  const addedBy = jam ? addedByName({ jam }, entry) : null
+  const userId = useContext(CurrentUserContext)?.id ?? null
+  const addedBy = jam ? addedByName({ jam }, entry, userId) : null
   // Built and mounted when it opens, from its button or a right-click, as a track list row's.
   const { rowProps, trigger, menuProps } = useTrackRowMenu({ longPress })
   const viewer = useViewer()

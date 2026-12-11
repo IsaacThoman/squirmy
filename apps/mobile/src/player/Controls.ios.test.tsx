@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { render } from '../../test/render';
-import { LyricButton } from './Controls.ios';
+import { createRef } from 'react';
+import { DeviceButton, LyricButton } from './Controls.ios';
 
 type Modifier = { $type: string; params?: unknown };
 
@@ -69,5 +70,17 @@ describe('LyricButton', () => {
     for (const entry of recordedTexts) {
       expect(entry.modifiers).toContainEqual({ $type: 'fixedSize', params: { horizontal: false, vertical: true } });
     }
+  });
+});
+
+describe('DeviceButton', () => {
+  it.each([
+    { label: 'with a long press', onLongPress: vi.fn() },
+    { label: 'without a long press', onLongPress: undefined },
+  ])('gives its view to the route picker to point at ($label)', ({ onLongPress }) => {
+    const anchor = createRef<never>();
+    render(<DeviceButton icon="airplay.audio" name="This iPad" highlighted={false} opensRoutePicker
+      onPress={vi.fn()} onLongPress={onLongPress} anchorRef={anchor} />);
+    expect(anchor.current).toBeInstanceOf(HTMLDivElement);
   });
 });

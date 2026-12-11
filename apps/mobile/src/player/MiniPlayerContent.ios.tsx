@@ -1,14 +1,15 @@
 import { Host, HStack, RNHostView } from '@expo/ui/swift-ui';
 import { frame, padding } from '@expo/ui/swift-ui/modifiers';
 import { SymbolView } from 'expo-symbols';
-import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useRef } from 'react';
+import { Pressable, StyleSheet, useWindowDimensions, View, type HostInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import NowPlaying from '../../modules/now-playing';
 import { IconButton } from '../native/Controls';
 import { useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput } from '../playback';
 import { heartColor } from '../library/heart';
 import { holdFeedback, selectionFeedback } from './design';
-import { playbackDestination, playbackDestinationAccessibility, playbackRoutePicker } from './destination';
+import { playbackDestination, playbackDestinationAccessibility, playbackRoutePicker, showRoutePickerFrom } from './destination';
 import { useAudioRoute } from './useAudioRoute';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
@@ -75,7 +76,9 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   return <View ref={containerRef} collapsable={false} pointerEvents={preview ? 'none' : 'auto'}
     accessibilityElementsHidden={preview} style={styles.container}>
     <Animated.View style={[styles.container, visibility]}>
-      <Host ignoreSafeArea="container" style={styles.container}>
+      {/* Ignore both container and keyboard safe areas: the tab accessory keeps its fixed height
+          while the keyboard is open, so keyboard avoidance would push its content into its top edge. */}
+      <Host ignoreSafeArea="all" style={styles.container}>
         <HStack spacing={0} modifiers={[padding({ leading: compact ? 10 : 12, trailing: compact ? 4 : 6 }), frame({ maxHeight: Infinity })]}>
           {/* React Native rather than SwiftUI, so the titles can slide on the UI thread with a swipe
               and VoiceOver can offer the swipe's Next and Previous track as actions. */}
@@ -112,16 +115,17 @@ function Destination({ onDevices, preview }: { onDevices?: () => void; preview: 
   const output = usePlaybackOutput();
   const destination = playbackDestination(output, useAudioRoute());
   const routePicker = playbackRoutePicker(output, NowPlaying);
+  const button = useRef<HostInstance>(null);
   const activate = () => {
     selectionFeedback();
-    if (routePicker) void routePicker.showRoutePicker(); else onDevices?.();
+    if (routePicker) showRoutePickerFrom(routePicker, button.current); else onDevices?.();
   };
   const devices = () => {
     holdFeedback();
     onDevices?.();
   };
   return <RNHostView matchContents>
-    <Pressable accessibilityRole="button" accessibilityLabel={destination.label}
+    <Pressable ref={button} accessibilityRole="button" accessibilityLabel={destination.label}
       {...(!preview ? playbackDestinationAccessibility(routePicker !== null, activate, onDevices) : {})}
       disabled={preview} onPress={activate} onLongPress={devices}
       style={({ pressed }) => [styles.destination, pressed && styles.pressed]}>

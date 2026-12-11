@@ -29,7 +29,8 @@ import { sessionsModule } from '../sessions/index.js'
 import { markRecordingTierFailed } from '../sessions/service.js'
 import { selectFile } from '../streaming/select.js'
 import { acquisitionModule } from './index.js'
-import { configureAcquisition } from './jobs.js'
+import { configureAcquisition, finishJob, requestTrack } from './jobs.js'
+import { applyOutcome, recentOutcomes } from './outcomes.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { createProvider } from './providers.js'
 
@@ -460,5 +461,69 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
       expect(snap.session.current).toMatchObject({ trackId: losslessRec, state: 'failed' })
     })
     expect((await jobsFor(losslessRec)).every((job) => job.tier !== 'lossless' && job.tier !== 'hi_res_lossless')).toBe(true)
+  })
+
+  it('notifies waiting sessions when a joined library-origin tier job fails and reconciles tier failures in recentOutcomes', async () => {
+    const user = await signIn({ canAcquire: true })
+    await setFormats(user, ATMOS_LOSSY_LOSSLESS)
+    const { client } = await connectDevice(user, { id: 'joined-library-tier', atmosCapable: true })
+
+    // Start a library-origin Dolby Atmos job first (like `fetchAtmosCompanion` or a library save),
+    // held while resolving so a playback session joins it, then fail it without delivering Atmos.
+    const album = await createAlbum({ title: 'Joined Library Tier', tracks: [{ title: 'Joined Song', durationMs: 2000 }] })
+    const rec = album.tracks[0]!.recordingId
+    trackOffers.set('Joined Song', [lossyOffer])
+    let releaseHold!: () => void
+    heldResolves.set('Joined Song', new Promise<void>((resolve) => { releaseHold = resolve }))
+    try {
+      const libraryJob = await requestTrack(user.id, rec, album.albumId, 'library', undefined, 'dolby_atmos')
+      expect(libraryJob.origin).toBe('library')
+
+      // Fail the library job directly (simulating a race where it finishes before `promote` can
+      // bump its origin to `play`), while the session waits on `rec` in `preparing`.
+      client.dispatch({
+        type: 'playTracks',
+        tracks: [{ trackId: rec, albumId: album.albumId, durationMs: 2000, state: 'preparing' }],
+        seed: 1,
+        playHere: true,
+      })
+      await waitFor(() => expect(client.getSnapshot().session.current).toMatchObject({ trackId: rec, state: 'preparing' }), 5000)
+
+      // Force origin back to 'library' before ending the job so we verify finishJob still emits tierFallback.
+      await db.update(acquisitionJobs).set({ origin: 'library' }).where(eq(acquisitionJobs.id, libraryJob.id))
+      releaseHold()
+      heldResolves.delete('Joined Song')
+      await finishJob(libraryJob.id, { status: 'failed', error: 'No Atmos offer', cause: 'unavailable' })
+
+      // The session must cascade to the next priority tier (`lossy`) and become ready without stalling.
+      await eventually(() => expect(client.getSnapshot().session.current).toMatchObject({ trackId: rec, state: 'ready' }))
+      expect((await jobsFor(rec)).map((job) => [job.tier, job.status])).toEqual([
+        ['dolby_atmos', 'failed'],
+        ['lossy', 'completed'],
+      ])
+    } finally {
+      releaseHold()
+      heldResolves.delete('Joined Song')
+      await drainJobs()
+    }
+
+    // Verify `recentOutcomes()` emits tier-scoped failures so reconciliation cascades instead of failing the track.
+    const reconcileAlbum = await createAlbum({ title: 'Reconcile Tier', tracks: [{ title: 'Reconcile Song', durationMs: 2000 }] })
+    const reconcileRec = reconcileAlbum.tracks[0]!.recordingId
+    trackOffers.set('Reconcile Song', [lossyOffer])
+    let releaseReconcile!: () => void
+    heldResolves.set('Reconcile Song', new Promise<void>((resolve) => { releaseReconcile = resolve }))
+    try {
+      const job = await requestTrack(user.id, reconcileRec, reconcileAlbum.albumId, 'play', undefined, 'dolby_atmos')
+      await finishJob(job.id, { status: 'failed', error: 'No Atmos offer', cause: 'unavailable' })
+      const outcomes = await recentOutcomes()
+      expect(outcomes.some((outcome) => outcome.tier === 'dolby_atmos' && outcome.failed.includes(reconcileRec))).toBe(true)
+      expect(outcomes.some((outcome) => !outcome.tier && outcome.failed.includes(reconcileRec))).toBe(false)
+      for (const outcome of outcomes) await applyOutcome(outcome)
+    } finally {
+      releaseReconcile()
+      heldResolves.delete('Reconcile Song')
+      await drainJobs()
+    }
   })
 })

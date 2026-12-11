@@ -21,6 +21,9 @@ export type AudioInterruption = { type: 'began' } | { type: 'ended'; shouldResum
 /** An output of the audio route: `type` is the port type, such as `AirPlay`, `Speaker` or `BluetoothA2DPOutput`. */
 export type AudioOutput = { type: string; name: string };
 
+/** A rectangle in window coordinates (`measureInWindow`), in points. */
+export type WindowRect = { x: number; y: number; width: number; height: number };
+
 /** `oldDeviceUnavailable`: the output went away, such as headphones unplugged. */
 export type AudioRouteChange = { reason: 'oldDeviceUnavailable' | 'other' };
 
@@ -35,8 +38,12 @@ type NowPlayingModule = {
    */
   setFavorite(available: boolean, active: boolean, label: string): Promise<void>;
   clear(): Promise<void>;
-  /** Opens the system's AirPlay and Bluetooth picker, which chooses where this device's own sound goes. */
-  showRoutePicker(): Promise<void>;
+  /**
+   * Opens the system's AirPlay and Bluetooth picker, which chooses where this device's own sound
+   * goes. On iPad its popover points at `anchor`, the button that opened it; without one, at the
+   * bottom middle of the screen.
+   */
+  showRoutePicker(anchor?: WindowRect | null): Promise<void>;
   /** Asks iOS for background running time (about 30 s) while `hold`, or gives it back. */
   holdBackgroundTime(hold: boolean): Promise<void>;
   /** Where the sound goes now. */
