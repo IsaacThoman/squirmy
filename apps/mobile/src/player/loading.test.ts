@@ -105,8 +105,8 @@ describe('waitsForAudio', () => {
 });
 
 describe('watchLoading', () => {
-  it('shows nothing for a wait under 3 seconds, then the spinner, then "Still loading" after 8 seconds', () => {
-    expect(loadingDelayMs).toBe(3000);
+  it('shows nothing for a wait under 6 seconds, then the spinner, then "Still loading" after 8 seconds', () => {
+    expect(loadingDelayMs).toBe(6000);
     expect(slowLoadingMs).toBe(8000);
     const session = fakeSession();
     const timers = fakeTimers();

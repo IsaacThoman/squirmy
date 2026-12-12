@@ -159,7 +159,7 @@ describe('the player\'s status line', () => {
 })
 
 describe('PlayerBar while the music is on its way', () => {
-  it('waits three seconds before spinning the play button and keeps the artist under the title', () => {
+  it('waits six seconds before spinning the play button and keeps the artist under the title', () => {
     renderWithApp(bar(player('preparing')))
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
@@ -197,7 +197,7 @@ describe('PlayerBar while the music is on its way', () => {
     expect(screen.queryByRole('status', { name: 'Loading' })).toBeNull()
   })
 
-  it('spins after three seconds while a song the server has is still loading or buffering, and says so after eight seconds', () => {
+  it('spins after six seconds while a song the server has is still loading or buffering, and says so after eight seconds', () => {
     renderWithApp(bar(player('ready', 'entry-stream', song, { waiting: true })))
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
