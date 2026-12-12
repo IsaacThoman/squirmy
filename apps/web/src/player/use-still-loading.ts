@@ -2,7 +2,7 @@ import type { QueueEntry } from '@squirmy/contracts'
 import { useEffect, useState } from 'react'
 
 /** A wait shorter than this (a normal track start or brief buffer) shows no spinner, so nothing flickers. */
-export const LOADING_SPINNER_DELAY_MS = 3000
+export const LOADING_SPINNER_DELAY_MS = 6000
 
 /** How long the current track may load before its subtitle says so. Most fetches take 4 to 9 seconds. */
 export const STILL_LOADING_MS = 8000

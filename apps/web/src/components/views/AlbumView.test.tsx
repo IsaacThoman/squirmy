@@ -242,7 +242,7 @@ describe('album page', () => {
       expect(await albumMenuItem('Play')).not.toHaveAttribute('aria-disabled', 'true')
     })
 
-    it('plays a song that is not on the server yet and waits three seconds before showing the loading spinner', async () => {
+    it('plays a song that is not on the server yet and waits six seconds before showing the loading spinner', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         const { services, socket } = fakeServices()

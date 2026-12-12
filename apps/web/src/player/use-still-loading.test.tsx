@@ -20,8 +20,8 @@ function HookProbe({ entryId, waiting }: { entryId: string | null; waiting: bool
 }
 
 describe('useLoadingSpinner and useStillLoading', () => {
-  it('waits 3000 ms before showing the spinner and 8000 ms before saying Still loading', () => {
-    expect(LOADING_SPINNER_DELAY_MS).toBe(3000)
+  it('waits 6000 ms before showing the spinner and 8000 ms before saying Still loading', () => {
+    expect(LOADING_SPINNER_DELAY_MS).toBe(6000)
     expect(STILL_LOADING_MS).toBe(8000)
     render(<HookProbe entryId="e1" waiting />)
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
@@ -42,7 +42,7 @@ describe('useLoadingSpinner and useStillLoading', () => {
     expect(screen.getByTestId('still')).toHaveTextContent('true')
   })
 
-  it('clears immediately when waiting stops and restarts the 3000 ms timer on a later stall', () => {
+  it('clears immediately when waiting stops and restarts the 6000 ms timer on a later stall', () => {
     const { rerender } = render(<HookProbe entryId="e1" waiting />)
     act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('true')
@@ -51,7 +51,7 @@ describe('useLoadingSpinner and useStillLoading', () => {
     rerender(<HookProbe entryId="e1" waiting={false} />)
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
 
-    // A later mid-song stall starts a fresh 3000 ms timer.
+    // A later mid-song stall starts a fresh 6000 ms timer.
     rerender(<HookProbe entryId="e1" waiting />)
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
     act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS - 1) })
@@ -60,30 +60,30 @@ describe('useLoadingSpinner and useStillLoading', () => {
     expect(screen.getByTestId('spinner')).toHaveTextContent('true')
   })
 
-  it('never flashes a spinner if a short wait resolves before 3000 ms and restarts cleanly', () => {
+  it('never flashes a spinner if a short wait resolves before 6000 ms and restarts cleanly', () => {
     const { rerender } = render(<HookProbe entryId="e1" waiting />)
-    act(() => { vi.advanceTimersByTime(2000) })
+    act(() => { vi.advanceTimersByTime(4000) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
 
     rerender(<HookProbe entryId="e1" waiting={false} />)
-    act(() => { vi.advanceTimersByTime(5000) })
+    act(() => { vi.advanceTimersByTime(7000) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
 
     rerender(<HookProbe entryId="e1" waiting />)
-    act(() => { vi.advanceTimersByTime(2999) })
+    act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS - 1) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
     act(() => { vi.advanceTimersByTime(1) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('true')
   })
 
-  it('resets the 3000 ms timer cleanly when switching tracks', () => {
+  it('resets the 6000 ms timer cleanly when switching tracks', () => {
     const { rerender } = render(<HookProbe entryId="e1" waiting />)
-    act(() => { vi.advanceTimersByTime(2500) })
+    act(() => { vi.advanceTimersByTime(5500) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
 
     // Switching to another track resets the wait.
     rerender(<HookProbe entryId="e2" waiting />)
-    act(() => { vi.advanceTimersByTime(2500) })
+    act(() => { vi.advanceTimersByTime(5500) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('false')
     act(() => { vi.advanceTimersByTime(500) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('true')
@@ -103,12 +103,12 @@ describe('useLoadingSpinner and useStillLoading', () => {
       return <span data-testid="secondary">{String(spinner)}</span>
     }
     const { rerender } = render(<HookProbe entryId="e1" waiting />)
-    act(() => { vi.advanceTimersByTime(2000) })
+    act(() => { vi.advanceTimersByTime(4000) })
 
-    // A second view (e.g. Now Playing) mounts 2 s into the wait and spins after the remaining 1 s.
+    // A second view (e.g. Now Playing) mounts 4 s into the wait and spins after the remaining 2 s.
     rerender(<><HookProbe entryId="e1" waiting /><Secondary /></>)
     expect(screen.getByTestId('secondary')).toHaveTextContent('false')
-    act(() => { vi.advanceTimersByTime(999) })
+    act(() => { vi.advanceTimersByTime(1999) })
     expect(screen.getByTestId('secondary')).toHaveTextContent('false')
     act(() => { vi.advanceTimersByTime(1) })
     expect(screen.getByTestId('spinner')).toHaveTextContent('true')
@@ -118,7 +118,7 @@ describe('useLoadingSpinner and useStillLoading', () => {
     rerender(<HookProbe entryId="e1" waiting />)
     expect(screen.getByTestId('spinner')).toHaveTextContent('true')
 
-    // Reopening the second view after 3 s shows the spinner right away.
+    // Reopening the second view after 6 s shows the spinner right away.
     rerender(<><HookProbe entryId="e1" waiting /><Secondary /></>)
     expect(screen.getByTestId('secondary')).toHaveTextContent('true')
   })
@@ -152,7 +152,7 @@ describe('useNowPlayingStore delayed track row loading', () => {
     context: null,
   })
 
-  it('delays the loading state on track rows until 3000 ms, clears on play, and resets on track switch', () => {
+  it('delays the loading state on track rows until 6000 ms, clears on play, and resets on track switch', () => {
     const { rerender } = render(<RowProbe state={stateOf(first, 'e1', true)} trackId={first.id} />)
     expect(screen.getByTestId('playback')).toHaveTextContent('playing')
 
@@ -166,7 +166,7 @@ describe('useNowPlayingStore delayed track row loading', () => {
     rerender(<RowProbe state={stateOf(first, 'e1', false)} trackId={first.id} />)
     expect(screen.getByTestId('playback')).toHaveTextContent('playing')
 
-    // Subsequent stall restarts the 3000 ms timer.
+    // Subsequent stall restarts the 6000 ms timer.
     rerender(<RowProbe state={stateOf(first, 'e1', true)} trackId={first.id} />)
     act(() => { vi.advanceTimersByTime(LOADING_SPINNER_DELAY_MS - 1) })
     expect(screen.getByTestId('playback')).toHaveTextContent('playing')

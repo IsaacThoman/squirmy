@@ -7,7 +7,7 @@ import type { SessionState } from '@squirmy/contracts';
  */
 export const slowLoadingMs = 8000;
 /** A wait shorter than this (a normal track start or brief buffer) shows no spinner, so nothing flickers. */
-export const loadingDelayMs = 3000;
+export const loadingDelayMs = 6000;
 
 /**
  * - `none`: nothing is waited for, or not for long enough to show.
