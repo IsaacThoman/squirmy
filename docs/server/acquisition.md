@@ -121,7 +121,7 @@ The option is off for every provider until you turn it on, on the provider's car
 
 A provider's `collection` in `GET /api/v1/admin/acquisition/providers` says where it stands: `supported` (it can list what it holds), `enabled` (the option), `state` (`off`, `syncing`, `synced`, `error` or `removing`), `items` (how many of its songs are in the collection), `lastSyncedAt` and `error`.
 
-A failed fetch of such a song does not make it unavailable for a day as other misses do: the song is left alone for ten minutes and tried again. When the provider sends a different file from the one it listed, it is listed again in full.
+A failed fetch of such a song does not make it unavailable for a day as other misses do: the song is left alone for ten minutes, then shows as playable again and is tried again. When the provider sends a different file from the one it listed, the server asks it what changed; a song it still lists as before keeps its wait.
 
 Subsonic apps see this music too while [on-demand playback](./subsonic.md#on-demand-search-and-playback) is on.
 

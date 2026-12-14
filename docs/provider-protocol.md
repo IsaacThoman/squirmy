@@ -195,7 +195,7 @@ An item (`ProviderHolding`):
 | `path` | Where it is at the provider, relative, with forward slashes, unique among its holdings. The server groups items into albums by folder and tags, as it groups files on disk, and orders tracks without a number by it. |
 | `durationMs`, `format`, `lossless` | Required. `bytes`, `modifiedAt`, `bitrate`, `sampleRate`, `bitDepth` and `channels` are optional. |
 | `tags` | What the file's own tags say (`ProviderHoldingTags`): titles, artists, album, date, track and disc numbers, genres, ISRCs, barcode, label and MusicBrainz ids. All optional. The server matches a holding from these as it matches a file from the tags it reads. |
-| `contentId` | Optional. Identifies the content whatever its path (a checksum, an ETag). An item that appears under a new `id` while one with the same `contentId` goes away is the same file moved: its match and plays stay. Without it, a move is a removal and an addition. |
+| `contentId` | Optional. Identifies the content whatever its path (a checksum, an ETag). An item that appears under a new `id` while one with the same `contentId` goes away is the same file moved: its match and plays stay. In a full listing this is settled when the listing ends, so a copy listed before the file it was copied from is not taken for it. Without it, a move is a removal and an addition. |
 | `artwork` | Optional `{ "id" }`, shared by the items of one album: a cover the provider serves at `GET /holdings/artwork/{id}`. |
 
 `full` says what kind of listing this is, and every page of one listing says the same:
@@ -219,7 +219,7 @@ Playing a holding is an ordinary `/acquire` of its `offerId`, delivered and chec
 
 - **Anyone who can play the collection may start it,** not only users allowed to fetch: the operator already owns the file.
 - **Only this provider is asked,** with the offer it listed. Its failures record no misses: the server leaves the item alone for ten minutes and then tries again. A provider that cannot be reached pauses playback, as any outage does.
-- **The delivery is trusted by where it came from.** One audio file from the holding's own provider for the one song asked, with a length within 5 seconds of the listing's, is that song, whatever its tags spell. A file of another length is held to the ordinary rules; when they refuse it, or the provider declines or sends nothing usable, the listing is taken to be out of date: the job fails without a miss and the provider is listed again in full.
+- **The delivery is trusted by where it came from.** One audio file from the holding's own provider for the one song asked, with a length within 5 seconds of the listing's, is that song, whatever its tags spell. A file of another length is held to the ordinary rules; when they refuse it, or the provider declines or sends nothing usable, the listing may be out of date: the job fails without a miss and the server asks what changed in it. An item listed again at the same `version` keeps its ten-minute wait; one at another `version` is written again and tried at once.
 
 The delivered file is cache, like any delivery: the cache may delete it, and the song stays in the collection, fetched again when played.
 
