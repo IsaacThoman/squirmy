@@ -22,6 +22,7 @@ The server tells a provider where to deliver with absolute URLs. Their origin is
 server                                   provider
   │  GET  /capabilities                    │   once, and again on each test call
   │  PUT  /settings    { values }          │   only for a provider that declares settings
+  │  POST /holdings    { cursor, since }   │   only for a provider that lists what it holds
   │  POST /resolve     { items }           │   what can you supply?
   │ ◄──── { items: [{ ref, offers }] }     │
   │  POST /acquire     { jobId, offerId,   │   fetch this one
@@ -62,6 +63,8 @@ Describes the provider.
 
 - `must_resolve`: a track is playable on demand only after a `resolve` call returned an offer for it. Use this when the provider knows exactly what it has. The server asks about tracks as lists show them, in batches of up to 100, and remembers the answers: offers for 30 days, "nothing" for a day.
 - `assume_available`: unowned tracks initially show as playable on demand. The server checks when an album page opens and as it prepares the next five queue entries, batching up to 100 recordings per call. It reuses available offers for up to an hour or until they expire. An empty answer or a failed delivery hides the track for a day if no other provider covers it. Open pages update as answers arrive, and playback skips known misses in the queue.
+
+`holdings` is optional: see [Holdings](#holdings).
 
 Either "nothing" (a miss) lasts a day, or until the provider changes: another `version` or capabilities, the operator turning it back on, giving it a new address or secret or saving its settings, or the operator choosing **Retry unavailable tracks**. Then everything it could not supply is asked for again.
 
@@ -137,6 +140,90 @@ That answer never counts as a miss and never counts toward the provider being ma
 The server never returns a `secret` value to an admin client. It reports only whether one is set, and saving with that key left out keeps the stored value.
 
 With `@squirmy/provider-kit`, pass `settings: { fields, apply }` to `createProviderServer`. The kit answers `PUT /settings`, checks the values against the fields (required, type, bounds, choices; defaults filled in) and calls `apply` with them; throw `ProviderSettingsError` from it to reject them. A provider without `settings` declares none and is unchanged.
+
+## Holdings
+
+Optional. A provider that keeps files the operator owns (a folder, an archive disk) can list them, so the operator can count them as part of the server's collection: its albums then show in everyone's library lists, Home and search like music on the server's own disk, with nothing copied until someone plays a song. Whether they count is the operator's choice, per provider, on the server; the provider only says it can list them, in `capabilities`:
+
+```json
+{ "protocol": 1, "name": "Music folder", "coverage": "must_resolve", "kinds": ["recording"], "holdings": { "revision": "3f1a9c:17" } }
+```
+
+`revision` is opaque text, up to 200 characters, that changes whenever the list would. The server compares it at every five-minute `capabilities` check and lists again when it changed. It is not part of the provider's identity: a new revision does not count as a new version, so it never clears misses.
+
+### `POST /holdings`
+
+One page of what the provider holds.
+
+```json
+{ "cursor": null, "since": "3f1a9c:12", "limit": 500 }
+```
+
+`cursor` is null for the first page of a listing and the previous page's `next` after that. `since` is the `checkpoint` of the last listing the server read to its end, or null when it wants everything. `limit` is at most 500.
+
+```json
+{
+  "items": [
+    {
+      "id": "a91c…",
+      "version": "1:41200000:1733312000000",
+      "offerId": "file:a91c…",
+      "path": "Lune Park/Low Tide/01 Foam.flac",
+      "bytes": 41200000,
+      "modifiedAt": "2024-12-04T11:33:20.000Z",
+      "durationMs": 187000,
+      "format": "flac", "lossless": true, "sampleRate": 44100, "bitDepth": 16, "channels": 2,
+      "tags": { "title": "Foam", "artist": "Lune Park", "album": "Low Tide", "albumArtist": "Lune Park", "date": "2019", "track": 1, "disc": 1 },
+      "contentId": "5be0…",
+      "artwork": { "id": "folder:77d2…" }
+    }
+  ],
+  "removed": ["0c4e…"],
+  "next": null,
+  "checkpoint": "3f1a9c:17",
+  "full": false
+}
+```
+
+An item (`ProviderHolding`):
+
+| Field | |
+|---|---|
+| `id` | The provider's id for it, up to 200 characters, stable while it is the same item. |
+| `version` | Opaque, up to 200 characters. Changes whenever anything else of the item would: the file was replaced or retagged. An item listed again with the same version is not written again. |
+| `offerId` | Sent back unchanged in `/acquire` to have the file delivered, for as long as the item is listed. |
+| `path` | Where it is at the provider, relative, with forward slashes, unique among its holdings. The server groups items into albums by folder and tags, as it groups files on disk, and orders tracks without a number by it. |
+| `durationMs`, `format`, `lossless` | Required. `bytes`, `modifiedAt`, `bitrate`, `sampleRate`, `bitDepth` and `channels` are optional. |
+| `tags` | What the file's own tags say (`ProviderHoldingTags`): titles, artists, album, date, track and disc numbers, genres, ISRCs, barcode, label and MusicBrainz ids. All optional. The server matches a holding from these as it matches a file from the tags it reads. |
+| `contentId` | Optional. Identifies the content whatever its path (a checksum, an ETag). An item that appears under a new `id` while one with the same `contentId` goes away is the same file moved: its match and plays stay. Without it, a move is a removal and an addition. |
+| `artwork` | Optional `{ "id" }`, shared by the items of one album: a cover the provider serves at `GET /holdings/artwork/{id}`. |
+
+`full` says what kind of listing this is, and every page of one listing says the same:
+
+- `full: true`: everything the provider holds, page by page. When the last page arrives (`next` null), the server removes the holdings it was not given.
+- `full: false`: only what changed since `since`: `items` added or changed, and the `removed` ids. Nothing else is touched. A provider that cannot tell what changed since `since`, or was given none, answers `full: true`.
+
+`checkpoint` counts on the last page: it is what the server sends as `since` next time. With `since` current and nothing changed, the answer is one empty page.
+
+A cursor the provider can no longer continue (it restarted, or its list changed too much since) is answered `409 { "error": "listing_expired" }`, and the server starts the listing again from the first page. While the list cannot be read (its disk is not attached, it is still being read for the first time), answer busy, as for `/resolve` (429, with `Retry-After` if you know): the server keeps what it has and asks again later. A provider that takes [settings](#settings) answers 503 `not_configured` until it has them.
+
+The server guards against a provider that loses its files without saying so: a listing that would remove every holding the provider has is not believed. Nothing is removed, the reason is shown on the provider's card, and the next listing asks for everything. The operator removes them all by turning the option off.
+
+### `GET /holdings/artwork/{id}`
+
+The image behind an item's `artwork.id`, with its `Content-Type`; 404 when there is none. The server fetches it once per album that has no cover yet, and enrichment may later find a better one once the album is matched.
+
+### Fetching a holding
+
+Playing a holding is an ordinary `/acquire` of its `offerId`, delivered and checked as any other job, with three differences:
+
+- **Anyone who can play the collection may start it,** not only users allowed to fetch: the operator already owns the file.
+- **Only this provider is asked,** with the offer it listed. Its failures record no misses: the server leaves the item alone for ten minutes and then tries again. A provider that cannot be reached pauses playback, as any outage does.
+- **The delivery is trusted by where it came from.** One audio file from the holding's own provider for the one song asked, with a length within 5 seconds of the listing's, is that song, whatever its tags spell. A file of another length is held to the ordinary rules; when they refuse it, or the provider declines or sends nothing usable, the listing is taken to be out of date: the job fails without a miss and the provider is listed again in full.
+
+The delivered file is cache, like any delivery: the cache may delete it, and the song stays in the collection, fetched again when played.
+
+With `@squirmy/provider-kit`, pass `holdings: { revision, list, artwork }` to `createProviderServer`. `HoldingsLedger` does the paging and the "what changed since" bookkeeping for a provider that can say everything it holds: call `ledger.replace(items)` with the whole list whenever it may have changed, and pass the ledger's `revision` and `list`. Throw `ListingExpiredError` for a cursor that cannot be continued and `ProviderBusyError` while the list is not ready.
 
 ## `POST /resolve`
 
@@ -271,7 +358,7 @@ A job goes `resolving → queued → downloading → importing → completed`, o
 
 ## What the server enforces
 
-- Only users the operator has allowed may trigger a fetch (admins, and members with "can acquire").
+- Only users the operator has allowed may trigger a fetch (admins, and members with "can acquire"). A song a provider holds for the collection is the exception: anyone who can play the collection plays it.
 - One job in flight per track or album: requests from several devices or users join it.
 - Per-file size limit, a byte and file budget per job, concurrency per provider, and a limit on how many jobs a member may have running.
 - An optional cache limit: past it, the least recently played delivered files nobody holds on to are deleted. Requests are never refused because of it.

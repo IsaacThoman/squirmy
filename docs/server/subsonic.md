@@ -22,6 +22,8 @@ Search the server from your client to find provider music alongside local matche
 
 On first play, download or transcode negotiation, the request waits for delivery. The default wait is 30 seconds, adjustable from 5 to 120. Set your reverse proxy’s response timeout above that wait. A player may give up sooner. Retrying joins the same fetch, and a delivered file supports seeking and byte-range probes. Format and size shown before delivery are estimates. During album playback Squirmy can fetch the following two tracks ahead. Playing a song leaves it in the provider cache. Starring it saves it to your library.
 
+Music a provider holds as part of the collection ([Music a provider holds](./acquisition.md#music-a-provider-holds)) counts like the server's own files while this is on, for every account, including ones not allowed to fetch: it appears wherever the server's music does (albums, songs, artists, folder browsing, library sync, random songs and search), but under no music folder of its own. A song is described from what the provider listed (its format, size and length), and the first play waits for the fetch as above. With this off, that music is left out of Subsonic apps, since they could not start it.
+
 ## Connect an app
 
 1. In Squirmy's web app, open **Settings → App passwords** and choose **Create** (the iOS app doesn't make app passwords). Name it after the app ("Symfonium on my phone"), confirm with your account password and choose **Create**. Passwordless accounts need a sign-in from the last ten minutes.

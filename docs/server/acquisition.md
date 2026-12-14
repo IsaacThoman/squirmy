@@ -2,7 +2,7 @@
 
 An acquisition provider is a separate service that can supply audio files for music the server does not have yet. You run it next to Squirmy, or, under the [desktop app](./desktop.md), Squirmy runs one of the adapters that ship with it. With one connected, tracks it can supply stop being gray: playing one fetches the file in the background, imports it like any other music, and starts playback when it arrives.
 
-This page explains how to connect one, managed providers, the coverage modes, the policy settings, what users see, and how deliveries are checked, with the bundled cold-storage provider as a worked example.
+This page explains how to connect one, managed providers, counting what a provider holds as part of your collection, the coverage modes, the policy settings, what users see, and how deliveries are checked, with the bundled cold-storage provider as a worked example.
 
 ## Before you start
 
@@ -61,8 +61,9 @@ Other calls:
 | `GET /api/v1/admin/acquisition/providers` | Lists providers with their capabilities, last success, last error and `unavailableTracks`. |
 | `POST /api/v1/admin/acquisition/providers/:id/test` | Asks for capabilities again. |
 | `POST /api/v1/admin/acquisition/providers/:id/clear-misses` | **Retry unavailable tracks**: answers `{ cleared, provider }`, with how many tracks it had made unavailable. |
-| `PATCH /api/v1/admin/acquisition/providers/:id` | Changes `name`, `baseUrl`, `secret`, `enabled`, `priority`, `coverage` (see [Coverage modes](#coverage-modes)) or `settings` (see [Provider settings](#provider-settings)). With several providers, higher priority is tried first. |
-| `DELETE /api/v1/admin/acquisition/providers/:id` | Removes it. A managed provider's process is stopped first. |
+| `PATCH /api/v1/admin/acquisition/providers/:id` | Changes `name`, `baseUrl`, `secret`, `enabled`, `priority`, `coverage` (see [Coverage modes](#coverage-modes)), `settings` (see [Provider settings](#provider-settings)) or `includeInCollection` (see [Music a provider holds](#music-a-provider-holds)). With several providers, higher priority is tried first. |
+| `POST /api/v1/admin/acquisition/providers/:id/sync-holdings` | Reads everything the provider holds again, for a provider whose holdings count as part of the collection. Answers the provider with `collection.state` `syncing`, or 409 `provider_not_in_collection` when the option is off. |
+| `DELETE /api/v1/admin/acquisition/providers/:id` | Removes it, and what it holds from the collection. A managed provider's process is stopped first. |
 | `GET /api/v1/admin/acquisition/catalog` | The adapters this server can run as [managed providers](#managed-providers). Empty unless the desktop app runs the server. |
 | `POST /api/v1/admin/acquisition/providers/:id/restart` | Restarts a managed provider's process. |
 | `GET /api/v1/admin/acquisition/jobs` | Every fetch: who asked, for what, why (`origin`), which provider, status and error. |
@@ -104,6 +105,25 @@ curl -s -X POST $SERVER/api/v1/admin/acquisition/providers \
 ```
 
 The answer has `managed` (`adapterId`, `state`, `error`) and `settings`. When the adapter does not accept the settings the answer is 422 `provider_settings_rejected` with a message per field in `error.details.fields`, and nothing is created. `name` is optional and defaults to the adapter's.
+
+## Music a provider holds
+
+Some providers keep music you own: the **Music folder** adapter, or the cold-storage provider, serves a folder you keep off the library. Such a provider can list what it holds, and you can choose to count all of it as part of your collection. Its albums and songs then appear in Albums, Songs, Artists, Home's recently added and search, for everyone, as if the files were on the server, while nothing is copied until someone plays a song. Playing one fetches it from the provider, like any fetch; the copy is [cache](#the-cache), and when the cache lets it go the song stays in the collection and is fetched again next time.
+
+The option is off for every provider until you turn it on, on the provider's card, and only offered for a provider that can list what it holds. Through the API it is `PATCH /api/v1/admin/acquisition/providers/:id` with `{ "includeInCollection": true }` (409 `provider_has_no_holdings` for a provider that cannot list them).
+
+- **Everyone plays it.** A song a provider holds for the collection plays for everyone who can play the collection, including members without **Can fetch missing music**. That permission still decides everything else a provider could fetch.
+- **It follows the provider.** Turning the option on reads the provider's whole list; a large folder takes a while, and the card says when it is syncing. After that the server asks for what changed whenever the provider says its list did (it checks every five minutes) and at least once a day, and again in full when you save the provider's settings. Files added there appear, files changed there are read and matched again, and files removed there leave the collection, with any album or artist only they used. A file the provider has moved keeps its match and plays when the provider can tell it is the same file. **Sync now** on the card (`POST …/providers/:id/sync-holdings`) reads everything again.
+- **Nothing is removed by mistake.** When the provider cannot be reached, is busy, or lists nothing at all while it held music before (its disk is not attached), what it held stays and the card shows why. Turn the option off to remove it all.
+- **Matching, covers and lyrics work as for files on disk.** Its songs are matched from the tags the provider lists; an album's cover comes from the provider's folder or files, else from enrichment once it is matched. Fix a wrong match as you would for any album. What needs the audio itself (fingerprints, loudness, sonic analysis) has nothing to work on until a song is played, and these songs are left out of duplicates and file health.
+- **Turning it off, or deleting the provider, takes it out of the collection.** Copies already fetched stay as cache until the cache lets them go.
+- **Admin → Library** counts these songs in its tracks, albums and artists, and not in its files or size (the `remote` count in `GET /admin/library/stats`).
+
+A provider's `collection` in `GET /api/v1/admin/acquisition/providers` says where it stands: `supported` (it can list what it holds), `enabled` (the option), `state` (`off`, `syncing`, `synced`, `error` or `removing`), `items` (how many of its songs are in the collection), `lastSyncedAt` and `error`.
+
+A failed fetch of such a song does not make it unavailable for a day as other misses do: the song is left alone for ten minutes and tried again. When the provider sends a different file from the one it listed, it is listed again in full.
+
+Subsonic apps see this music too while [on-demand playback](./subsonic.md#on-demand-search-and-playback) is on.
 
 ## Provider settings
 
@@ -148,7 +168,7 @@ Under **Admin → Providers → Policy**, or `GET` and `PATCH /api/v1/admin/acqu
 
 | Key | Default | What it does |
 |---|---|---|
-| `subsonicOnDemand` | `false` | Let users with fetch permission search provider music and play it in [Subsonic clients](./subsonic.md#on-demand-search-and-playback). |
+| `subsonicOnDemand` | `false` | Let users with fetch permission search provider music and play it in [Subsonic clients](./subsonic.md#on-demand-search-and-playback), and list music a provider holds for the collection there, for everyone. |
 | `subsonicStreamWaitSeconds` | `30` | Seconds a Subsonic request waits for a missing song, from 5 to 120. The job can finish after the client disconnects. |
 | `preferLossless` | `true` | With several offers, take lossless first, then the highest quality. |
 | `fetchDolbyAtmos` | `false` | **Also fetch Dolby Atmos** on screen. When a provider offers Dolby Atmos alongside stereo, also fetch it as an additional [version](./library.md#several-copies-of-one-album). |
@@ -191,8 +211,8 @@ Upgrading from a version where the quota refused new fetches: if fetched music w
 - When fetching itself is down (the provider counts as failing, can't be reached, or no provider is enabled), playback pauses at the first song that fails, keeps the rest of the queue, and the notice says the server can't fetch music on demand right now. An outage grays nothing out: the songs it touched stay playable, including any skipped as unavailable before the provider was marked failing, and they are fetched again when playback goes on.
 - Any other failure skips the song with **Couldn’t play “Title”**; after three of those in a row playback pauses rather than skipping through the queue.
 - Autoplay and mixes include tracks the provider can fetch for members allowed to fetch, chosen for how well they fit, not for being on the server already (a song on the server only wins a near tie for the first spot, so it starts at once); other members get only tracks on the server. For members allowed to fetch, a **Similar songs** mix can start from any song or album the provider covers, even with none of it on the server; for others, it is offered only from a song or album they can play.
-- A member without **Can fetch missing music** sees those tracks gray, and their row and menu say to ask an admin.
-- Subsonic apps sync each person’s library from files already on the server. The optional [on-demand policy](./subsonic.md#on-demand-search-and-playback) also lets eligible listeners discover provider music in live search and fetch it on first play.
+- A member without **Can fetch missing music** sees those tracks gray, and their row and menu say to ask an admin. Music a provider holds as part of the collection is the exception: it plays for everyone ([Music a provider holds](#music-a-provider-holds)).
+- Subsonic apps sync each person’s library from files already on the server. The optional [on-demand policy](./subsonic.md#on-demand-search-and-playback) also lets eligible listeners discover provider music in live search and fetch it on first play, and adds music a provider holds for the collection to everyone's library there.
 
 ## How deliveries are verified
 
@@ -256,10 +276,12 @@ Its other settings: `COLD_STORAGE_NAME` (default `Cold storage`), `COLD_STORAGE_
 
 Under the desktop app, skip all of this: add **Music folder** from the adapters it offers and choose the folder (see [Managed providers](#managed-providers)). It is this same provider.
 
+Either way, to have the archive's albums in everyone's library without copying them, turn on the provider's option to count what it holds as part of the collection ([Music a provider holds](#music-a-provider-holds)).
+
 This flow was tested end to end with the provider and the server running directly on one machine (an album moved out of the library turned "on demand", was fetched and imported); the Compose setup above has not been run.
 
 To try the feature without an archive, run the [mock provider](https://github.com/IsaacThoman/squirmy/blob/dev/adapters/mock/README.md), which answers every request with a quiet test tone of the right length.
 
 ## Writing your own
 
-A provider is a small HTTP service with three calls: `GET /capabilities`, `POST /resolve` (what can you supply?) and `POST /acquire` (fetch this one), and it delivers by uploading to the URL it was given. `@squirmy/provider-kit` in `adapters/kit` implements everything except "what do you have" and "fetch it". A provider can also declare [settings](#provider-settings) so that it is configured from Squirmy's admin page. The [provider protocol](../provider-protocol.md) specifies every message.
+A provider is a small HTTP service with three calls: `GET /capabilities`, `POST /resolve` (what can you supply?) and `POST /acquire` (fetch this one), and it delivers by uploading to the URL it was given. `@squirmy/provider-kit` in `adapters/kit` implements everything except "what do you have" and "fetch it". A provider can also declare [settings](#provider-settings) so that it is configured from Squirmy's admin page, and list [what it holds](#music-a-provider-holds) (`POST /holdings`) so the operator can count it as part of the collection. The [provider protocol](../provider-protocol.md) specifies every message.
