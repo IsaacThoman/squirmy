@@ -36,6 +36,7 @@ import { acquisitionModule } from './index.js'
 import { announceHoldingRetry, configureAcquisition } from './jobs.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { invalidateProviders } from './providers.js'
+import { flushResolves } from './resolve.js'
 
 /**
  * Playing a holding: a track whose only file a provider keeps. A real provider (the kit's
@@ -288,6 +289,9 @@ describe('playing a holding', () => {
 
     const [job] = await jobsFor(track.recordingId)
     expect(job).toMatchObject({ status: 'failed', holdingFileId: track.fileId })
+    // Let any background lookup from the availability change finish before checking for misses.
+    await flushResolves()
+    await drainJobs()
     expect(await missesOf(track.recordingId)).toEqual([])
     const after = await holdingOf(track.fileId)
     expect(after.retryAfter!.getTime()).toBeGreaterThan(Date.now() + 5 * 60_000)

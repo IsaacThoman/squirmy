@@ -87,6 +87,17 @@ export async function remoteRecordings(recordingIds: readonly string[]): Promise
   return new Set((await coveredHoldings(recordingIds)).keys())
 }
 
+/** A listing answers a speculative resolve even while a failed fetch is waiting for retry. */
+export async function listedHoldings(recordingIds: readonly string[], providerIds: readonly string[]) {
+  if (!recordingIds.length || !providerIds.length) return []
+  return db.execute<{ id: string; providerId: string; waiting: boolean }>(sql`
+    select f.recording_id as id, h.provider_id as "providerId",
+      h.retry_after is not null and h.retry_after > now() as waiting
+    from media_files f join acquisition_holdings h on h.file_id = f.id
+    where f.recording_id = any(${uuidArray(recordingIds)}) and f.remote
+      and h.provider_id = any(${uuidArray(providerIds)})`)
+}
+
 /**
  * A fetch of a holding failed for a reason that is not an outage: it is left alone for
  * {@link HOLDING_RETRY_MS}, so its track is not asked for over and over. Its version stays:

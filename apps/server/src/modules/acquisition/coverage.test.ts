@@ -9,10 +9,11 @@ import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { listenRealtime } from '../../test/realtime.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
-import { createFile } from '../../test/catalog.js'
+import { createFile, createHolding, createHoldingProvider } from '../../test/catalog.js'
 import { albumAvailability, trackAvailability } from '../catalog/availability.js'
 import { acquisitionModule } from './index.js'
 import { onDemandRecordings } from './coverage.js'
+import { backOffHolding } from './holdings.js'
 import { createProvider, invalidateProviders, testProvider, updateProvider } from './providers.js'
 import { configureResolve, flushResolves, MISS_TTL_MS, recordMisses, resetResolveQueue, runResolveJob } from './resolve.js'
 
@@ -139,6 +140,22 @@ describe('on-demand coverage', () => {
     await flushResolves()
     await drainJobs()
     expect(mock.resolved).toEqual([])
+  })
+
+  it('skips a waiting holding even for a queued resolve, without blocking other providers', async () => {
+    const archive = await createHoldingProvider({ baseUrl: url, secret: 'coverage-secret' })
+    const album = await createAlbum()
+    const id = album.tracks[0]!.recordingId
+    const fileId = await createHolding({ provider: archive, recordingId: id, albumId: album.albumId })
+    await backOffHolding(db, fileId)
+    await runResolveJob({ providerId: archive.id, recordingIds: [id] })
+    expect(mock.resolved).toEqual([])
+
+    await db.update(acquisitionProviders).set({ coverageOverride: 'assume_available' }).where(eq(acquisitionProviders.id, archive.id))
+    invalidateProviders()
+    expect(await onDemandRecordings([id])).toEqual(new Set())
+    await provider('assume_available')
+    expect(await onDemandRecordings([id])).toEqual(new Set([id]))
   })
 
   it('takes the coverage an admin sets over the declared one, also after capabilities are asked again', async () => {
