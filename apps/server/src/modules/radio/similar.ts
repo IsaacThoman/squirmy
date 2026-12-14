@@ -73,7 +73,7 @@ export async function similarArtists(artistId: string, options: { limit?: number
       and (a.mbid = any(${uuidArray(mbids)}) or a.name_key = any(${`{${keys.map((key) => JSON.stringify(key)).join(',')}}`}::text[]))
     order by exists (
       select 1 from album_artists aa join media_files mf on mf.album_id = aa.album_id
-      where aa.artist_id = a.id and mf.missing_since is null
+      where aa.artist_id = a.id and (mf.missing_since is null or mf.remote)
     ) desc, a.id`)
   const byMbid = new Map(rows.flatMap((row) => (row.mbid ? [[row.mbid, row] as const] : [])))
   const byKey = new Map<string, Row>()

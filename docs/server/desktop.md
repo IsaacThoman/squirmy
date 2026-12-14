@@ -121,6 +121,7 @@ The desktop app ships Squirmy's own [acquisition provider](./acquisition.md) ada
 - If one crashes, the tray starts it again after 1, 2, 4, 8 and 16 seconds without touching the server or the database. While it is being started again its card in **Admin → Providers** says **Starting…**. After repeated crashes it stays stopped and the card says **Not running** with the reason. Press **Restart** there once the cause is fixed.
 - What a provider prints is in **Admin → Logs** under `adapter:<name>`, for example `adapter:cold-storage`.
 - A runtime update also updates the adapters, and running providers are restarted on the new version.
+- The **Music folder** adapter can make its folder part of your collection without copying it: turn on **Include in collection** on its card. See [Music a provider holds](./acquisition.md#music-a-provider-holds).
 
 A provider you run yourself (in Docker or on another machine) is still added by its URL and secret, as described in [Acquisition providers](./acquisition.md#connecting-a-provider).
 

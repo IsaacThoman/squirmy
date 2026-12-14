@@ -130,6 +130,7 @@ describe('createApiClient', () => {
       lastOkAt: null, lastError: null, failingSince: null, unavailableTracks: 0,
       managed: { adapterId: 'cold-storage', state: 'running', error: null },
       settings: { fields: [{ key: 'folder', label: 'Folder', type: 'folder', required: true }], values: { folder: '/music' }, configured: true },
+      collection: { supported: true, enabled: false, state: 'off', items: 0, lastSyncedAt: null, error: null },
     }
     const fetch = respond(200, provider)
     fetch.mockImplementationOnce(respond(200, { items: [{ id: 'cold-storage', name: 'Music folder', summary: 'From a folder.', settings: provider.settings.fields }] }))

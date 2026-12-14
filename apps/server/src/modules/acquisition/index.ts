@@ -2,7 +2,8 @@ import { enqueue, schedule } from '../../jobs/index.js'
 import type { ServerModule } from '../types.js'
 import { evictCache } from './evict.js'
 import { reconcileManagedAtStart } from './managed.js'
-import { finishDelivery, startJob, sweepJobs, type StartJob } from './jobs.js'
+import { fetchHoldingCover, runHoldingsSync, type HoldingArtworkJob, type HoldingsSyncJob } from './holdings-sync.js'
+import { announceHoldingRetry, finishDelivery, startJob, sweepJobs, type HoldingRetryJob, type StartJob } from './jobs.js'
 import { startOutcomes, stopOutcomes } from './outcomes.js'
 import { repairDeliveries } from './repair.js'
 import { checkProviders } from './providers.js'
@@ -20,6 +21,9 @@ import { invalidateProviderServerSettings } from './server-settings.js'
  *   acquisition.finish   { jobId }                     waits for the delivery's import and checks it
  *   acquisition.sweep    {}                            timeouts, quiet providers, restart recovery
  *   acquisition.check    {}                            asks enabled providers for their capabilities, noticing new versions
+ *   acquisition.holdings-sync { providerId }           makes the collection follow what a provider holds
+ *   acquisition.holding-artwork { albumId }            the cover a provider lists for an album it holds
+ *   acquisition.holding-retry { fileId }               says a holding plays again once a failed fetch's wait is over
  *   acquisition.repair   {}                            deliveries that are not on the album they were requested from
  *   acquisition.evict    {}                            deletes least recently played unpinned cached files over the cache limit
  */
@@ -34,6 +38,10 @@ export const acquisitionModule: ServerModule = {
     jobs.define<ServeJob>('acquisition.serve', { concurrency: 8, retryLimit: 0, timeoutSeconds: 15 * 60 }, runServeJob)
     jobs.define('acquisition.sweep', { retryLimit: 1 }, async () => sweepJobs())
     jobs.define('acquisition.check', { retryLimit: 0, timeoutSeconds: 5 * 60 }, async () => checkProviders())
+    // One run reads a whole listing; an interrupted one continues from its saved cursor.
+    jobs.define<HoldingsSyncJob>('acquisition.holdings-sync', { concurrency: 2, retryLimit: 2, timeoutSeconds: 60 * 60 }, runHoldingsSync)
+    jobs.define<HoldingArtworkJob>('acquisition.holding-artwork', { concurrency: 2, retryLimit: 2, timeoutSeconds: 120 }, fetchHoldingCover)
+    jobs.define<HoldingRetryJob>('acquisition.holding-retry', { retryLimit: 1, timeoutSeconds: 60 }, announceHoldingRetry)
     jobs.define('acquisition.repair', { retryLimit: 1, timeoutSeconds: 30 * 60 }, async () => {
       await repairDeliveries()
     })

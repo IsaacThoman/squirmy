@@ -81,7 +81,7 @@ function libraryRecordingIds(userId: Members): SQL {
       select saved.entity_id from likes saved where saved.user_id = ${user} and saved.entity_type = 'recording'
       union all
       select present.recording_id from likes saved
-        join media_files present on present.album_id = saved.entity_id and present.missing_since is null
+        join media_files present on present.album_id = saved.entity_id and (present.missing_since is null or present.remote)
       where saved.user_id = ${user} and saved.entity_type = 'album' and present.recording_id is not null`)}`
 }
 
@@ -123,7 +123,7 @@ export function recordingIsMember(recording: string, userId: Members): SQL {
       union all
       select 1 from media_files present join likes saved
         on saved.user_id = ${user} and saved.entity_type = 'album' and saved.entity_id = present.album_id
-      where present.recording_id = ${sql.raw(recording)} and present.missing_since is null`)}
+      where present.recording_id = ${sql.raw(recording)} and (present.missing_since is null or present.remote)`)}
   )`
 }
 
@@ -135,7 +135,7 @@ export function libraryShapeQuery(userId: Members, kind: 'albums' | 'tracks'): S
     : sql`(select saved.entity_id from likes saved where saved.user_id = ${user} and saved.entity_type = 'recording' limit ${SMALL_LIBRARY})
         union all
         (select present.recording_id from likes saved
-          join media_files present on present.album_id = saved.entity_id and present.missing_since is null
+          join media_files present on present.album_id = saved.entity_id and (present.missing_since is null or present.remote)
         where saved.user_id = ${user} and saved.entity_type = 'album' limit ${SMALL_LIBRARY})`
   return sql`
     select count(*)::int as count from (
@@ -319,7 +319,7 @@ function recordingHasGenre(recording: string, genre: string | undefined): SQL {
   if (!genre) return sql`true`
   return sql`exists (
     select 1 from media_files g join albums ga on ga.id = g.album_id
-    where g.recording_id = ${sql.raw(recording)} and g.missing_since is null and ${hasGenre('ga', genre)}
+    where g.recording_id = ${sql.raw(recording)} and (g.missing_since is null or g.remote) and ${hasGenre('ga', genre)}
   )`
 }
 
@@ -343,10 +343,10 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
     return sql`
       select f.recording_id as id, f.album_id as "albumId", ${cursorKeys(ordering)}
       from media_files f join albums a on a.id = f.album_id
-      where f.missing_since is null and f.recording_id is not null and ${hasGenre('a', query.genre)}
+      where (f.missing_since is null or f.remote) and f.recording_id is not null and ${hasGenre('a', query.genre)}
         and not exists (
           select 1 from media_files newer
-          where newer.recording_id = f.recording_id and newer.missing_since is null and (newer.added_at, newer.id) > (f.added_at, f.id)
+          where newer.recording_id = f.recording_id and (newer.missing_since is null or newer.remote) and (newer.added_at, newer.id) > (f.added_at, f.id)
         )
         and ${member} and ${after(ordering, query.cursor)}
       order by ${orderBy(ordering)} limit ${limit}`
@@ -362,7 +362,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
     const albumSavedAfter = (recording: string, than: string, orEqual: boolean) => sql`exists (
       select 1 from media_files held join likes album_save
         on album_save.user_id = ${userId} and album_save.entity_type = 'album' and album_save.entity_id = held.album_id
-      where held.recording_id = ${sql.raw(recording)} and held.missing_since is null
+      where held.recording_id = ${sql.raw(recording)} and (held.missing_since is null or held.remote)
         and album_save.created_at ${sql.raw(orEqual ? '>=' : '>')} ${sql.raw(than)}
     )`
     return sql`
@@ -400,7 +400,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
         -- Lateral, so each save is walked newest first and its files are found by album, never by scanning all files.
         from likes s cross join lateral (
           select file.recording_id, min(file.rel_path) as path from media_files file
-          where file.album_id = s.entity_id and file.missing_since is null and file.recording_id is not null
+          where file.album_id = s.entity_id and (file.missing_since is null or file.remote) and file.recording_id is not null
           group by file.recording_id
         ) p
         where s.user_id = ${userId} and s.entity_type = 'album' and ${leadingBound(albumSaves, query.cursor)}
@@ -408,7 +408,7 @@ export function libraryTracksQuery(userId: Members, query: LibraryQuery, shape: 
           and not exists (
             select 1 from media_files held join likes album_save
               on album_save.user_id = ${userId} and album_save.entity_type = 'album' and album_save.entity_id = held.album_id
-            where held.recording_id = p.recording_id and held.missing_since is null
+            where held.recording_id = p.recording_id and (held.missing_since is null or held.remote)
               and (album_save.created_at, album_save.entity_id) > (s.created_at, s.entity_id)
           )
           and not (${counts} and exists (

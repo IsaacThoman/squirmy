@@ -76,9 +76,9 @@ public struct QueueSeed: Codable, Sendable, Hashable {
     self.blocked = blocked
   }
 
-  /// The seed a track is queued with: on-demand tracks start out preparing.
+  /// The seed a track is queued with: tracks the server fetches when played start out preparing.
   public init(track: TrackSummary) {
-    self.init(trackId: track.id, albumId: track.album?.id, durationMs: track.durationMs, state: track.availability == .onDemand ? .preparing : .ready)
+    self.init(trackId: track.id, albumId: track.album?.id, durationMs: track.durationMs, state: track.availability == .onDemand || track.availability == .remote ? .preparing : .ready)
   }
 }
 

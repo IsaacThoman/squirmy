@@ -1,13 +1,15 @@
 /**
  * The wantlist: albums and tracks a user does not have yet. A want is fulfilled once
  * the album is fully owned (every track of its canonical release) or the track is
- * owned; it then stays listed with `fulfilledAt` set, and leaves the Home rail.
+ * owned, on disk or as a provider's covered holding; it then stays listed with
+ * `fulfilledAt` set, and leaves the Home rail.
  */
 import { queryKeys, type PageQuery, type WantEntityType, type WantItem, type WantPage } from '@squirmy/contracts'
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { wants } from '../../database/schema.js'
 import { invalidate } from '../../realtime/index.js'
+import { collectionProviderIds, holdingCovers } from '../acquisition/holdings.js'
 import { canonicalRelease, recordingOwned } from '../catalog/availability.js'
 import { after, cursorKeys, orderBy, toPage, type Ordering } from '../catalog/pagination.js'
 import { resolveMerged } from '../catalog/redirects.js'
@@ -21,18 +23,21 @@ import { entityKey, entityTable, resolveEntity, storedType } from './entities.js
  * calls this after linking files; listing wants calls it too.
  */
 export async function refreshWants(userId?: string): Promise<void> {
+  // A covered holding counts like a file: its track plays for everyone (acquisition/holdings.ts).
+  const providerIds = await collectionProviderIds()
+  const owned = (recording: string) => sql`(${recordingOwned(recording)} or ${holdingCovers(recording, providerIds)})`
   const rows = await db.execute<{ userId: string }>(sql`
     update wants w set fulfilled_at = now()
     where w.fulfilled_at is null and ${userId ? sql`w.user_id = ${userId}` : sql`true`}
       and case w.entity_type
-        when 'recording' then ${recordingOwned('w.entity_id')}
+        when 'recording' then ${owned('w.entity_id')}
         else exists (
           select 1 from albums a
           where a.id = w.entity_id
             and exists (select 1 from release_tracks rt where rt.release_id = ${canonicalRelease('a')})
             and not exists (
               select 1 from release_tracks rt
-              where rt.release_id = ${canonicalRelease('a')} and not ${recordingOwned('rt.recording_id')}
+              where rt.release_id = ${canonicalRelease('a')} and not ${owned('rt.recording_id')}
             )
         )
       end

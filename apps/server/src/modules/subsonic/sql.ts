@@ -4,17 +4,44 @@
  * in docs/server/subsonic.md: what they saved, plus the server's collection when they
  * turned on `libraryIncludesServerMusic`) narrowed to music with a present file: a file fetched only
  * because someone played it is cache and stays out, or every sampled song would bring its
- * album into these apps. Lookups by id (a song, a stream, a starred or playlist song) only
+ * album into these apps. What a provider holds for the collection counts like a present
+ * file while Subsonic streams may wait for a fetch (`withHoldings`). Lookups by id (a song, a stream, a starred or playlist song) only
  * need a present file. A music folder (library root) narrows everything to its files.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { sql, type SQL } from 'drizzle-orm'
 import { collectionCounts, collectionFile, inLibraryAlbum } from '../catalog/availability.js'
 import { servable } from '../catalog/summaries.js'
 
-/** Condition on `media_files` alias: present, and in `rootId` when given. */
-export function presentFiles(alias: string, rootId?: string | null): SQL {
-  return sql`${sql.raw(alias)}.missing_since is null ${rootId ? sql`and ${sql.raw(alias)}.root_id = ${rootId}` : sql``}`
+const shownHoldings = new AsyncLocalStorage<readonly string[]>()
+
+/**
+ * Runs a request with the holdings it shows: the `media_files.source` values of the
+ * providers whose holdings count for it (`shownHoldingSources` in on-demand.ts), or none.
+ * A holding is a file a provider keeps for the collection; there is nothing of it on this
+ * server until it is played, so it is shown only where a stream can wait for the fetch.
+ * Kept per request rather than passed along, because every condition below asks it.
+ */
+export function withHoldings<T>(sources: readonly string[], work: () => T): T {
+  return shownHoldings.run(sources, work)
 }
+
+/**
+ * Condition on `media_files` alias: a file there is something to play of, and in `rootId`
+ * when given. That is a present file, and for a request that shows holdings also a holding
+ * of one of its providers. Without holdings the SQL is what it always was.
+ */
+export function presentFiles(alias: string, rootId?: string | null): SQL {
+  const file = sql.raw(alias)
+  const sources = shownHoldings.getStore() ?? []
+  const here = sources.length === 0
+    ? sql`${file}.missing_since is null`
+    : sql`(${file}.missing_since is null or ${file}.source in (${sql.join(sources.map((source) => sql`${source}`), sql`, `)}))`
+  return sql`${here} ${rootId ? sql`and ${file}.root_id = ${rootId}` : sql``}`
+}
+
+/** Whether this request shows holdings: then a present file is preferred over a holding of the same song. */
+export const showsHoldings = () => (shownHoldings.getStore()?.length ?? 0) > 0
 
 /** Condition: a present file (of `rootId`, when given) has `column` equal to the expression `owner`. */
 export function hasPresentFile(column: 'album_id' | 'recording_id', owner: string, rootId?: string | null): SQL {
@@ -74,7 +101,7 @@ export function libraryAlbumIds(userId: string, rootId?: string | null): SQL {
     // saved album has any present file. Both can use their own indexes.
     return sql`
       select f.album_id from media_files f
-      where f.album_id is not null and ${collectionFile('f')} and ${collectionCounts(userId)}
+      where f.album_id is not null and ${collectionFile('f')} and ${presentFiles('f')} and ${collectionCounts(userId)}
       union
       select saved.entity_id from likes saved
       where saved.user_id = ${userId} and saved.entity_type = 'album' and ${hasPresentFile('album_id', 'saved.entity_id')}`

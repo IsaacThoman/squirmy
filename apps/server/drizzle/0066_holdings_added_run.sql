@@ -1,0 +1,1 @@
+ALTER TABLE "acquisition_holdings" ADD COLUMN IF NOT EXISTS "added_run" integer;

@@ -14,11 +14,12 @@
  * Among several matching files the closest length wins, then lossless, then the higher bitrate.
  */
 import { createHash } from 'node:crypto'
+import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { ProviderAlbumQuery, ProviderRecordingQuery } from '@squirmy/contracts'
+import type { ProviderAlbumQuery, ProviderHoldingTags, ProviderRecordingQuery } from '@squirmy/contracts'
 import { textKey, titleKey } from '@squirmy/provider-kit'
-import { parseFile } from 'music-metadata'
+import { parseFile, type ICommonTagsResult } from 'music-metadata'
 
 export const DURATION_TOLERANCE_MS = 3000
 const audioExtensions = new Set(['.flac', '.mp3', '.m4a', '.mp4', '.aac', '.ogg', '.oga', '.opus', '.wav', '.aif', '.aiff', '.wv', '.ape', '.alac'])
@@ -46,6 +47,9 @@ export type ColdFile = {
   sampleRate: number | null
   bitDepth: number | null
   bitrate: number | null
+  channels: number | null
+  /** What the file's own tags say, as the holdings listing carries it. */
+  tags: ProviderHoldingTags
 }
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 24)
@@ -66,6 +70,39 @@ export function albumId(file: Pick<ColdFile, 'releaseGroupMbid' | 'albumArtist' 
   return key ? hash(key) : null
 }
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const text = (value: string | null | undefined, max: number) => value?.trim().slice(0, max) || undefined
+const texts = (values: readonly string[] | undefined, max: number, most: number) => {
+  const list = (values ?? []).flatMap((value) => text(value, max) ?? []).slice(0, most)
+  return list.length > 0 ? list : undefined
+}
+const count = (value: number | null | undefined, max = 32_000) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max ? value : undefined)
+const mbid = (value: string | null | undefined) => {
+  const id = lower(value)
+  return id && uuid.test(id) ? id : undefined
+}
+const mbids = (values: readonly string[] | undefined) => {
+  const list = (values ?? []).flatMap((value) => mbid(value) ?? []).slice(0, 100)
+  return list.length > 0 ? list : undefined
+}
+
+/** The tags a holding is listed with: only what the file says, nothing guessed from its name. */
+function holdingTags(common: ICommonTagsResult): ProviderHoldingTags {
+  const tags: ProviderHoldingTags = {
+    title: text(common.title, 1000), artist: text(common.artist, 1000), artists: texts(common.artists, 1000, 100),
+    album: text(common.album, 1000), albumArtist: text(common.albumartist, 1000),
+    date: text(common.date, 40), year: count(common.year, 9999),
+    track: count(common.track.no), trackTotal: count(common.track.of), disc: count(common.disk.no), discTotal: count(common.disk.of),
+    genres: texts(common.genre, 200, 100), compilation: common.compilation === true ? true : undefined,
+    isrcs: texts(common.isrc, 40, 50), barcode: text(common.barcode, 40),
+    label: text(common.label?.[0], 500), catalogNumber: text(common.catalognumber?.[0], 200),
+    mbRecordingId: mbid(common.musicbrainz_recordingid), mbTrackId: mbid(common.musicbrainz_trackid),
+    mbReleaseId: mbid(common.musicbrainz_albumid), mbReleaseGroupId: mbid(common.musicbrainz_releasegroupid),
+    mbArtistIds: mbids(common.musicbrainz_artistid), mbAlbumArtistIds: mbids(common.musicbrainz_albumartistid),
+  }
+  return Object.fromEntries(Object.entries(tags).filter(([, value]) => value !== undefined))
+}
+
 /** Reads one file's tags. Null for files nothing can read. */
 async function readFile(absolute: string, relPath: string, size: number, mtimeMs: number): Promise<ColdFile | null> {
   try {
@@ -82,19 +119,50 @@ async function readFile(absolute: string, relPath: string, size: number, mtimeMs
       format: path.extname(relPath).slice(1).toLowerCase(), lossless: format.lossless ?? false,
       sampleRate: format.sampleRate ?? null, bitDepth: format.bitsPerSample ?? null,
       bitrate: format.bitrate ? Math.round(format.bitrate) : null,
+      channels: format.numberOfChannels ?? null,
+      tags: holdingTags(common),
     }
   } catch {
     return null
   }
 }
 
-async function* walk(root: string, relDir = ''): AsyncGenerator<{ absolute: string; relPath: string }> {
-  const entries = await readdir(path.join(root, relDir), { withFileTypes: true }).catch(() => [])
+/** An error that says the path is not there, as opposed to one that says it cannot be read now. */
+const isGone = (error: unknown) => {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/**
+ * Yields the audio files under `root`. A folder inside that cannot be read for any reason
+ * other than not being there is put in `unreadable`: its files are not gone, it only cannot
+ * be read now (EACCES, EIO, a share that dropped). The root itself not being there is the
+ * caller's to notice (`ColdIndex.readable`).
+ */
+async function* walk(root: string, unreadable: string[], relDir = ''): AsyncGenerator<{ absolute: string; relPath: string }> {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(path.join(root, relDir), { withFileTypes: true })
+  } catch (error) {
+    if (!isGone(error)) unreadable.push(relDir)
+    return
+  }
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
     const relPath = relDir ? `${relDir}/${entry.name}` : entry.name
-    if (entry.isDirectory()) yield* walk(root, relPath)
+    if (entry.isDirectory()) yield* walk(root, unreadable, relPath)
     else if (entry.isFile() && audioExtensions.has(path.extname(entry.name).toLowerCase())) yield { absolute: path.join(root, relPath), relPath }
+  }
+}
+
+/** The root's device and inode, or null when it cannot be read: a disk swapped or unmounted under the walk changes them. */
+async function rootIdentity(root: string): Promise<string | null> {
+  try {
+    await readdir(root)
+    const info = await stat(root)
+    return `${info.dev}:${info.ino}`
+  } catch {
+    return null
   }
 }
 
@@ -144,6 +212,8 @@ export class ColdIndex {
   private files = new Map<string, ColdFile>()
   private lookup = lookups([])
   private scanning: Promise<ScanResult> | null = null
+  private changes = 0
+  private rootReadable = true
 
   constructor(readonly root: string) {}
 
@@ -156,6 +226,21 @@ export class ColdIndex {
     return this.files.get(id)
   }
 
+  /** Goes up whenever a scan changed what is indexed. */
+  get generation(): number {
+    return this.changes
+  }
+
+  /** False when the last scan could not read the folder at all (a disk that is not attached). */
+  get readable(): boolean {
+    return this.rootReadable
+  }
+
+  /** The indexed files directly in one folder (a path inside the root, forward slashes), in track order. */
+  inFolder(relDir: string): ColdFile[] {
+    return albumOrder(this.all().filter((file) => path.posix.dirname(file.relPath) === relDir))
+  }
+
   /**
    * Walks the folder, reading tags of new and changed files and forgetting vanished ones.
    * Unchanged files (same size and modification time) are not read again.
@@ -166,13 +251,22 @@ export class ColdIndex {
   }
 
   private async scanFolder(): Promise<ScanResult> {
+    const identity = await rootIdentity(this.root)
+    this.rootReadable = identity !== null
     const files = new Map(this.files)
     const seen = new Set<string>()
+    const unreadable: string[] = []
     let read = 0
-    for await (const { absolute, relPath } of walk(this.root)) {
-      const info = await stat(absolute).catch(() => null)
-      if (!info) continue
+    for await (const { absolute, relPath } of walk(this.root, unreadable)) {
       const id = hash(relPath)
+      let info: Awaited<ReturnType<typeof stat>>
+      try {
+        info = await stat(absolute)
+      } catch (error) {
+        // Not there any more is gone; cannot be read now keeps what the last scan read.
+        if (!isGone(error)) seen.add(id)
+        continue
+      }
       seen.add(id)
       const known = files.get(id)
       if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) continue
@@ -181,12 +275,20 @@ export class ColdIndex {
       if (file) files.set(id, file)
       else files.delete(id)
     }
-    for (const id of files.keys()) if (!seen.has(id)) files.delete(id)
+    // A disk ejected or a share dropped partway makes every folder after it read as missing:
+    // nothing this walk found or did not find can be trusted then, so the last scan stands.
+    if (identity !== null && await rootIdentity(this.root) !== identity) {
+      this.rootReadable = false
+      return { files: this.files.size, read: 0 }
+    }
+    const kept = (relPath: string) => unreadable.some((dir) => dir === '' || relPath.startsWith(`${dir}/`))
+    for (const [id, file] of files) if (!seen.has(id) && !kept(file.relPath)) files.delete(id)
     if (read > 0 || files.size !== this.files.size) {
       // While I/O is in flight, resolve and fetch keep using the last complete scan.
       const lookup = lookups(files.values())
       this.files = files
       this.lookup = lookup
+      this.changes += 1
     }
     return { files: files.size, read }
   }

@@ -67,7 +67,7 @@ export async function albumsMissingCovers(): Promise<string[]> {
   const rows = await db.execute<{ id: string }>(sql`
     select a.id from albums a
     where a.artwork_asset_id is null and a.merged_into_id is null
-      and (exists (select 1 from media_files f where f.album_id = a.id and f.missing_since is null)
+      and (exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote))
         or exists (select 1 from external_ids e where e.provider = 'deezer' and e.entity_type = 'album' and e.entity_id = a.id))
     order by a.id limit ${batch + triedAt.size}`)
   const picked = rows.map((row) => row.id).filter((albumId) => !triedAt.has(albumId)).slice(0, batch)

@@ -54,7 +54,7 @@ export async function relatedReads(keys: readonly (readonly unknown[])[]): Promi
             and (e.edition_of_id = any(${ids}) or e.edition_of_id in (select edition_of_id from changed))
       ) pages where id is not null
     )::text[] as ids,
-    exists (select 1 from media_files f where f.album_id = any(${ids}) and f.missing_since is null)
+    exists (select 1 from media_files f where f.album_id = any(${ids}) and (f.missing_since is null or f.remote))
       or exists (select 1 from likes l where l.entity_type = 'album' and l.entity_id = any(${ids})) as held`)
   const pages = (row?.ids ?? []).filter((id) => !albums.includes(id))
   const roots = row?.held ? ['library', 'home'] : []

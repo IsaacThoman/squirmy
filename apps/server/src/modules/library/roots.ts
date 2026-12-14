@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { LibraryRoot, LibraryRootMode, ScanStats } from '@squirmy/contracts'
-import { asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db, type Executor } from '../../database/client.js'
 import { libraryRoots } from '../../database/schema.js'
@@ -52,7 +52,9 @@ const inside = (parent: string, child: string) => {
 export async function insertRoot(input: { name: string; path: string; mode: LibraryRootMode; watch: boolean; template?: string | null }): Promise<RootRow> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('squirmy:library-roots'))`)
-    for (const existing of await tx.select({ id: libraryRoots.id, path: libraryRoots.path }).from(libraryRoots)) {
+    // The stand-in root of a provider's holdings is no folder: resolved as one it would seem
+    // to be in the working directory.
+    for (const existing of await tx.select({ id: libraryRoots.id, path: libraryRoots.path }).from(libraryRoots).where(folderRoot)) {
       // The id lets a client that added the folder before treat it as already added.
       if (existing.path === input.path) throw new AppError(409, 'duplicate_root', 'That folder is already a library root', { rootId: existing.id })
       if (inside(existing.path, input.path) || inside(input.path, existing.path)) {
@@ -64,7 +66,14 @@ export async function insertRoot(input: { name: string; path: string; mode: Libr
   })
 }
 
-/** Roots with their live file counts and whether a scan is queued or running. */
+/**
+ * A folder on this server. The other kind is the stand-in root of a provider's holdings
+ * (acquisition/holdings-sync.ts), which is no folder: it is never listed, edited, scanned
+ * or deleted as one.
+ */
+export const folderRoot = eq(libraryRoots.kind, 'folder')
+
+/** Folder roots with their live file counts and whether a scan is queued or running. */
 export async function listRoots(executor: Executor = db, id?: string): Promise<LibraryRoot[]> {
   const rows = await executor.select({
     root: libraryRoots,
@@ -72,7 +81,7 @@ export async function listRoots(executor: Executor = db, id?: string): Promise<L
     fileCount: sql<number>`(select count(*) from media_files f where f.root_id = library_roots.id and f.missing_since is null)::int`,
     cachedFileCount: sql<number>`(select count(*) from media_files f where f.root_id = library_roots.id and f.missing_since is null and f.cached)::int`,
     scanning: sql<boolean>`exists (select 1 from pgboss.job j where j.name = 'library.scan' and j.singleton_key = library_roots.id::text and j.state in ('created', 'retry', 'active'))`,
-  }).from(libraryRoots).where(id ? eq(libraryRoots.id, id) : undefined).orderBy(asc(libraryRoots.name), asc(libraryRoots.createdAt))
+  }).from(libraryRoots).where(and(folderRoot, id ? eq(libraryRoots.id, id) : undefined)).orderBy(asc(libraryRoots.name), asc(libraryRoots.createdAt))
   return Promise.all(rows.map(async ({ root, fileCount, cachedFileCount, scanning }) => ({
     id: root.id,
     name: root.name,

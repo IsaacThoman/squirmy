@@ -146,7 +146,7 @@ export function genreCandidatesQuery(userId: string, genre: string, seeds: reado
         and not ${albumByBlockedArtist(sql`al.id`, sql`al.primary_artist_id`, userId)}
       -- One row of copies of an album: the one with a file here, else the most complete.
       order by al.match_key,
-        exists (select 1 from media_files f where f.album_id = al.id and f.missing_since is null) desc,
+        exists (select 1 from media_files f where f.album_id = al.id and (f.missing_since is null or f.remote)) desc,
         (al.mbid is not null) desc, al.detail_level desc, al.id
     )
     -- A few per artist, so one with a long discography cannot fill every place.

@@ -26,12 +26,12 @@ export async function markEnrichmentStale(before: ServerSettings, after: ServerS
   if (switchedOn(albumSources)) {
     await db.execute(sql`
       update albums a set enriched_at = null
-      where a.enriched_at is not null and exists (select 1 from media_files f where f.album_id = a.id and f.missing_since is null)`)
+      where a.enriched_at is not null and exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote))`)
   }
   if (switchedOn(artistSources)) {
     await db.execute(sql`
       update artists ar set detail_level = 1, fetched_at = null
       where ar.detail_level >= 2
-        and exists (select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and f.missing_since is null where aa.artist_id = ar.id)`)
+        and exists (select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and (f.missing_since is null or f.remote) where aa.artist_id = ar.id)`)
   }
 }

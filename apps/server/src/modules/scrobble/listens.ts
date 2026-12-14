@@ -43,7 +43,7 @@ export async function describeTracks(executor: Executor, refs: readonly TrackRef
       from release_tracks rt join releases rel on rel.id = rt.release_id join albums al on al.id = rel.album_id
       where rt.recording_id = r.id
       order by al.id is not distinct from k.album_id desc,
-        exists (select 1 from media_files mf where mf.release_track_id = rt.id and mf.missing_since is null) desc,
+        exists (select 1 from media_files mf where mf.release_track_id = rt.id and (mf.missing_since is null or mf.remote)) desc,
         rel.id is not distinct from al.canonical_release_id desc,
         rel.id
       limit 1

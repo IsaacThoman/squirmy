@@ -81,6 +81,9 @@ export type ProviderSettingsRejection = z.infer<typeof ProviderSettingsRejection
 /** The `error` of the 503 a provider answers to `/resolve` and `/acquire` until it has settings it accepts. */
 export const PROVIDER_NOT_CONFIGURED = 'not_configured'
 
+/** The `error` of the 409 a provider answers to `/holdings` with a cursor it can no longer continue: the listing starts again. */
+export const PROVIDER_LISTING_EXPIRED = 'listing_expired'
+
 /** `GET {baseUrl}/capabilities` */
 export const ProviderCapabilities = z.object({
   protocol: z.literal(PROVIDER_PROTOCOL_VERSION),
@@ -103,6 +106,12 @@ export const ProviderCapabilities = z.object({
    * `configured` is false until it has been given values it accepts.
    */
   settings: z.object({ configured: z.boolean(), fields: ProviderSettingFields }).optional(),
+  /**
+   * Present when the provider can list what it holds (`POST /holdings`), so the operator
+   * can count its holdings as part of the collection. `revision` is opaque and changes
+   * whenever the list would: the server lists again when it sees a new one.
+   */
+  holdings: z.object({ revision: z.string().max(200) }).optional(),
 })
 export type ProviderCapabilities = z.infer<typeof ProviderCapabilities>
 
@@ -249,6 +258,108 @@ export const ProviderDeliveryComplete = z.object({
 })
 export type ProviderDeliveryComplete = z.infer<typeof ProviderDeliveryComplete>
 
+/**
+ * What a held file's own tags say, as far as they identify it. All optional: files are often
+ * badly tagged, and the server matches a holding from these the way it matches a file on
+ * disk from the tags it reads.
+ */
+export const ProviderHoldingTags = z.object({
+  title: z.string().max(1000),
+  artist: z.string().max(1000),
+  artists: z.array(z.string().max(1000)).max(100),
+  album: z.string().max(1000),
+  albumArtist: z.string().max(1000),
+  /** As written: a year, or an ISO date. */
+  date: z.string().max(40),
+  year: z.number().int().min(0).max(9999),
+  track: z.number().int().min(0).max(32_000),
+  trackTotal: z.number().int().min(0).max(32_000),
+  disc: z.number().int().min(0).max(32_000),
+  discTotal: z.number().int().min(0).max(32_000),
+  genres: z.array(z.string().max(200)).max(100),
+  compilation: z.boolean(),
+  isrcs: z.array(z.string().max(40)).max(50),
+  barcode: z.string().max(40),
+  label: z.string().max(500),
+  catalogNumber: z.string().max(200),
+  mbRecordingId: z.string().uuid(),
+  mbTrackId: z.string().uuid(),
+  mbReleaseId: z.string().uuid(),
+  mbReleaseGroupId: z.string().uuid(),
+  mbArtistIds: z.array(z.string().uuid()).max(100),
+  mbAlbumArtistIds: z.array(z.string().uuid()).max(100),
+}).partial()
+export type ProviderHoldingTags = z.infer<typeof ProviderHoldingTags>
+
+/** One file a provider holds for the operator. */
+export const ProviderHolding = z.object({
+  /** The provider's id for the item, stable while it is the same item. */
+  id: z.string().min(1).max(200),
+  /** Opaque; changes whenever anything else here would (the file was replaced or retagged). */
+  version: z.string().min(1).max(200),
+  /** Sent back unchanged in `/acquire` to have the file delivered. */
+  offerId: z.string().min(1).max(500),
+  /**
+   * Where the item is at the provider, with forward slashes, relative and unique among its
+   * holdings. Files in one folder are grouped as one album, and it orders tracks without a number.
+   */
+  path: z.string().min(1).max(1000),
+  bytes: z.number().int().nonnegative().nullable().optional(),
+  modifiedAt: IsoDateTime.nullable().optional(),
+  durationMs: z.number().int().nonnegative(),
+  /** Container or codec name, e.g. flac, mp3, m4a. */
+  format: z.string().min(1).max(20),
+  lossless: z.boolean(),
+  bitrate: z.number().int().nonnegative().nullable().optional(),
+  sampleRate: z.number().int().nonnegative().nullable().optional(),
+  bitDepth: z.number().int().nonnegative().nullable().optional(),
+  channels: z.number().int().min(1).max(16).nullable().optional(),
+  tags: ProviderHoldingTags,
+  /**
+   * Identifies the content whatever its path (a checksum, an ETag). With it, an item that
+   * moved keeps its match and its plays; without it a move is a removal and an addition.
+   */
+  contentId: z.string().min(1).max(200).nullable().optional(),
+  /** A cover the provider can serve from `GET /holdings/artwork/{id}`, shared by the items of one album. */
+  artwork: z.object({ id: z.string().min(1).max(200) }).nullable().optional(),
+})
+export type ProviderHolding = z.infer<typeof ProviderHolding>
+
+/** The most items one `POST /holdings` answer may carry. */
+export const PROVIDER_HOLDINGS_PAGE = 500
+
+/**
+ * `POST {baseUrl}/holdings`: one page of what the provider holds. `cursor` is null for the
+ * first page of a listing and the previous page's `next` after that. `since` is the
+ * `checkpoint` of the last listing the server finished, or null when it wants everything.
+ */
+export const ProviderHoldingsRequest = z.object({
+  cursor: z.string().max(1000).nullable().default(null),
+  since: z.string().max(1000).nullable().default(null),
+  limit: z.number().int().min(1).max(PROVIDER_HOLDINGS_PAGE).default(PROVIDER_HOLDINGS_PAGE),
+})
+export type ProviderHoldingsRequest = z.infer<typeof ProviderHoldingsRequest>
+
+/**
+ * `POST {baseUrl}/holdings` response.
+ *
+ * `full: true`: the listing is everything the provider holds, page by page; when it ends
+ * (`next` null) the server removes the holdings it was not given. `full: false`: the listing
+ * is only what changed since `since`: `items` added or changed, `removed` ids gone; nothing
+ * else is touched. A provider that cannot tell what changed since `since` (or was given
+ * none) answers `full: true`. Every page of one listing says the same.
+ *
+ * `checkpoint` is what to send as `since` next time; it counts on the last page.
+ */
+export const ProviderHoldingsResponse = z.object({
+  items: z.array(ProviderHolding).max(PROVIDER_HOLDINGS_PAGE),
+  removed: z.array(z.string().min(1).max(200)).max(PROVIDER_HOLDINGS_PAGE).default([]),
+  next: z.string().max(1000).nullable(),
+  checkpoint: z.string().max(1000).nullable().default(null),
+  full: z.boolean(),
+})
+export type ProviderHoldingsResponse = z.infer<typeof ProviderHoldingsResponse>
+
 // ---------------------------------------------------------------------------
 // Admin and client API
 // ---------------------------------------------------------------------------
@@ -295,6 +406,31 @@ export const AcquisitionProviderSettings = z.object({
 })
 export type AcquisitionProviderSettings = z.infer<typeof AcquisitionProviderSettings>
 
+/**
+ * Where a provider's holdings stand as part of the collection. `off`: the option is off.
+ * `syncing`: its listing is being read, or is about to be for the first time. `synced`: the
+ * collection has what the last listing said. `error`: the last sync did not finish, or was
+ * not believed (`error` says why); what was there before is kept. `removing`: the option
+ * was turned off and its holdings are being taken out.
+ */
+export const ProviderCollectionState = z.enum(['off', 'syncing', 'synced', 'error', 'removing'])
+export type ProviderCollectionState = z.infer<typeof ProviderCollectionState>
+
+/** "Include in collection" for one provider: what it holds counts as part of the server's collection. */
+export const AcquisitionProviderCollection = z.object({
+  /** The provider can list what it holds (`capabilities.holdings`); the option can only be on when it can. */
+  supported: z.boolean(),
+  /** The admin's choice. */
+  enabled: z.boolean(),
+  state: ProviderCollectionState,
+  /** Files of the provider that are in the collection now. */
+  items: z.number().int().nonnegative(),
+  /** When a listing was last read to its end. */
+  lastSyncedAt: IsoDateTime.nullable(),
+  error: z.string().nullable(),
+})
+export type AcquisitionProviderCollection = z.infer<typeof AcquisitionProviderCollection>
+
 export const AcquisitionProvider = z.object({
   id: Id,
   name: z.string(),
@@ -321,6 +457,7 @@ export const AcquisitionProvider = z.object({
   managed: ManagedProviderStatus.nullable(),
   /** Set for a provider that declares settings; null otherwise. */
   settings: AcquisitionProviderSettings.nullable(),
+  collection: AcquisitionProviderCollection,
 })
 export type AcquisitionProvider = z.infer<typeof AcquisitionProvider>
 
@@ -417,6 +554,12 @@ export const UpdateAcquisitionProviderRequest = z.object({
    * nothing changes.
    */
   settings: ProviderSettingValues,
+  /**
+   * Counts what the provider holds as part of the collection (`collection` on the provider).
+   * Turning it on needs a provider that lists its holdings (409 `provider_has_no_holdings`
+   * otherwise) and starts a sync; turning it off takes its holdings out of the collection.
+   */
+  includeInCollection: z.boolean(),
 }).partial()
 export type UpdateAcquisitionProviderRequest = z.infer<typeof UpdateAcquisitionProviderRequest>
 

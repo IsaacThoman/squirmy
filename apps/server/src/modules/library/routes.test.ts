@@ -1,18 +1,20 @@
 import { access, mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { eq } from 'drizzle-orm'
 import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { albums, libraryRoots } from '../../database/schema.js'
+import { acquisitionProviders, albums, libraryRoots } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
 import { makeAlbum } from '../../test/audio.js'
+import { createHoldingProvider } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { libraryModule } from './index.js'
 import { stopProgress } from './progress.js'
-import { addConfiguredRoots } from './roots.js'
+import { addConfiguredRoots, insertRoot } from './roots.js'
 
 describe('library roots API', () => {
   useTestDatabase()
@@ -128,6 +130,16 @@ describe('library roots API', () => {
     expect((await create({ name: 'Inside', path: path.join(music, 'Mira Vale') })).json().error.code).toBe('nested_root')
     expect((await create({ name: 'Around', path: base })).json().error.code).toBe('nested_root')
     expect((await create({ name: 'Other', path: path.join(base, 'other') })).statusCode).toBe(201)
+  })
+
+  it('does not take the stand-in root of a provider\'s holdings for a folder that overlaps', async () => {
+    const provider = await createHoldingProvider()
+    // Its path is no folder; resolved as one it would sit in the working directory.
+    const around = path.dirname(process.cwd())
+    const root = await insertRoot({ name: 'Around the working directory', path: around, mode: 'read_only', watch: false })
+    await db.delete(libraryRoots).where(eq(libraryRoots.id, root.id))
+    await db.delete(acquisitionProviders).where(eq(acquisitionProviders.id, provider.id))
+    await db.delete(libraryRoots).where(eq(libraryRoots.id, provider.rootId))
   })
 
   it('updates, rescans and deletes a root without touching disk', async () => {

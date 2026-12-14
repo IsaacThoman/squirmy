@@ -19,6 +19,11 @@
  *   (verify.ts). Files that are what was asked for are placed on the album they were
  *   requested from (place.ts) while the import runs, so the import files them.
  *
+ * A **holding job** fetches a file a provider keeps for the operator (holdings.ts): it is
+ * made with that provider and the offer stored with the holding, so it asks no provider
+ * for offers, any user who can play the collection may start it, and its failure records
+ * no miss: the holding is left alone for a few minutes instead.
+ *
  * One job per format is in flight per recording or album: the `idempotency_key` is
  * `recording:<id>` or `album:<id>`, with a suffix for a requested tier. It gets the job id
  * appended when it ends. Every status
@@ -47,11 +52,12 @@ import { albumWithTracks, ownedRecordings, providerAlbumQuery } from './catalog.
 import { acquire, busyWaitSeconds, jobStatus, ProviderCallError, resolveItems, saysBusy, type ProviderTrace } from './client.js'
 import { announceOutcome, stillWorking } from './outcomes.js'
 import { discardUnrequested, evictWhenOver } from './evict.js'
+import { backOffHolding, coveredHoldings, HOLDING_RETRY_MS } from './holdings.js'
 import { placeDelivery } from './place.js'
 import { deliveryUrls, getAcquisitionPolicy } from './policy.js'
 import { noteProviderDelivered, noteProviderFailure, recordProviderFailure } from './health.js'
 import { currentMisses } from './misses.js'
-import { activeProviders, noteProviderError, providerEndpoint, providerSupportsTier, type ActiveProvider } from './providers.js'
+import { activeProviders, noteProviderError, providerEndpoint, providerSupportsTier, requestHoldingsSync, type ActiveProvider } from './providers.js'
 import { repairDeliveries } from './repair.js'
 import { announceAvailability, expireCaches, recordingOffers, recordMisses, usableOffers, type RecordingTarget } from './resolve.js'
 import { isMultichannelOffer, jobTier, offerMatchesTier, offerQuality, requestedTier } from './tiers.js'
@@ -143,6 +149,22 @@ type Ending = {
   cause?: EntryFailure
 }
 
+export type HoldingRetryJob = { fileId: string }
+
+/**
+ * The `acquisition.holding-retry` job, queued when a failed fetch left a holding alone for a
+ * while: tells every client its track plays again. Nothing to say when the holding is gone
+ * or failed again since (that failure queued a job of its own).
+ */
+export async function announceHoldingRetry({ fileId }: HoldingRetryJob): Promise<void> {
+  const [holding] = await db.execute<{ recordingId: string | null; waiting: boolean }>(sql`
+    select f.recording_id as "recordingId", coalesce(h.retry_after > now(), false) as waiting
+    from acquisition_holdings h join media_files f on f.id = h.file_id
+    where h.file_id = ${fileId}`)
+  if (!holding?.recordingId || holding.waiting) return
+  await announceAvailability([holding.recordingId])
+}
+
 /**
  * Ends a job once: frees its idempotency key, fails an import still receiving, records
  * misses, and tells the sessions which recordings are ready and which failed (those not
@@ -176,9 +198,12 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     if (targetTier) {
       await announceOutcome({ ready }, tx)
       const notReady = row.recordingIds.filter((id) => !ready.includes(id))
-      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady }
+      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady, staleHolding: false, backedOff: false }
     }
-    const missed = health.outage ? [] : ending.missed ?? []
+    // What the provider could not supply. A holding earns no miss for it: its provider
+    // listed it, so it is asked again after a short wait rather than hidden for a day.
+    const lacking = health.outage ? [] : ending.missed ?? []
+    const missed = row.holdingFileId ? [] : lacking
     await recordMisses(tx, row.providerId, 'recording', missed, ending.error ?? 'Not delivered')
     const notReady = row.recordingIds.filter((id) => !ready.includes(id))
     const working = await stillWorking(notReady, null, row.id, tx)
@@ -189,15 +214,22 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     const readyWithFallback = [...ready, ...unresolved.filter((id) => existingFallback.has(id))]
     const failed = unresolved.filter((id) => !existingFallback.has(id))
     const cause = health.outage || ending.outage ? 'outage' : ending.cause
+    let staleHolding = false
+    let backedOff = false
+    if (row.holdingFileId && ending.status !== 'completed' && cause !== 'outage') {
+      staleHolding = ending.status === 'rejected' || lacking.length > 0
+      await backOffHolding(tx, row.holdingFileId)
+      backedOff = true
+    }
     if (cause) await announceOutcome({ ready: readyWithFallback, failed, cause }, tx)
     else {
-      await announceOutcome({ ready: readyWithFallback, failed: failed.filter((id) => missed.includes(id)), cause: 'unavailable' }, tx)
-      await announceOutcome({ failed: failed.filter((id) => !missed.includes(id)), cause: 'error' }, tx)
+      await announceOutcome({ ready: readyWithFallback, failed: failed.filter((id) => lacking.includes(id)), cause: 'unavailable' }, tx)
+      await announceOutcome({ failed: failed.filter((id) => !lacking.includes(id)), cause: 'error' }, tx)
     }
-    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[] }
+    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[], staleHolding, backedOff }
   })
   if (!ended) return null
-  const { row, ready, missed, failed, restored, tierFallback } = ended
+  const { row, ready, missed, failed, restored, tierFallback, staleHolding, backedOff } = ended
   const targetTier = requestedTier(row)
   if (targetTier && ending.providerFailure) await noteProviderError(row.providerId, ending.providerFailure).catch(report)
   if (row.importId && ending.status !== 'completed') {
@@ -214,6 +246,15 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
   // error stays as it was.
   await announceAvailability([...ready, ...missed, ...failed, ...restored])
   await announce(row)
+  // The provider did not deliver what it listed: what changed in its listing is read, which
+  // writes the item anew when its version changed or removes it when it is gone. An item
+  // listed as before keeps its wait.
+  if (staleHolding) await requestHoldingsSync(row.providerId).catch(report)
+  // Its track was just announced as not playable; once the wait is over it is again, and
+  // nothing else would say so.
+  if (backedOff && row.holdingFileId) {
+    await enqueue('acquisition.holding-retry', { fileId: row.holdingFileId } satisfies HoldingRetryJob, { startAfter: Math.ceil(HOLDING_RETRY_MS / 1000) + 1 }).catch(report)
+  }
   if (targetTier && row.albumId) await invalidate('all', [queryKeys.album(row.albumId)])
   // Its slot is free: the job first in line takes it now rather than at its next poll.
   await wakeWaiting(row.providerId).catch(report)
@@ -241,17 +282,19 @@ async function activeJobFor(recordingId: string, targetTier: AudioTier | null, e
   return row ?? null
 }
 
-type Requester = { id: string; admin: boolean; providers: ActiveProvider[] }
+/** `fetches`: an admin or a member with `canAcquire`, who may have providers asked for music the operator does not hold. */
+type Requester = { id: string; admin: boolean; fetches: boolean; providers: ActiveProvider[] }
 
 /**
  * Checks that a user may fetch. Starting a job also needs an active provider and a root
  * to file it in. Listing formats can show an empty list and needs no import root.
  * Runs before anything about other users' jobs is looked at, so a member who may not fetch
- * learns nothing about who is fetching what.
+ * learns nothing about who is fetching what. With `holding` the fetch is of a file a provider
+ * keeps for the operator, which is part of the collection: any enabled user may start it.
  */
-export async function checkRequest(userId: string, { listFormats = false } = {}): Promise<Requester> {
+export async function checkRequest(userId: string, { listFormats = false, holding = false } = {}): Promise<Requester> {
   const [user] = await db.select({ role: users.role, canAcquire: users.canAcquire, disabledAt: users.disabledAt }).from(users).where(eq(users.id, userId))
-  if (!user || user.disabledAt || !(user.canAcquire || user.role === 'admin')) {
+  if (!user || user.disabledAt || !(holding || user.canAcquire || user.role === 'admin')) {
     throw forbidden('Fetching music on demand is not enabled for your account', 'acquire_not_allowed')
   }
   const providers = await activeProviders()
@@ -259,7 +302,7 @@ export async function checkRequest(userId: string, { listFormats = false } = {})
     if (providers.length === 0) throw notFound('No acquisition provider is set up', 'not_available')
     await resolveImportRoot((await getAcquisitionPolicy()).targetRootId)
   }
-  return { id: userId, admin: user.role === 'admin', providers }
+  return { id: userId, admin: user.role === 'admin', fetches: user.canAcquire || user.role === 'admin', providers }
 }
 
 /**
@@ -304,6 +347,8 @@ type NewJob = {
   recordingIds: string[]
   origin: AcquisitionOrigin
   tier: AudioTier | null
+  /** A holding job: the holding's file row and the offer stored with it. */
+  holding?: { fileId: string; offer: ProviderOffer }
 }
 
 const jobMatchesTier = (tier: AudioTier | null) => sql`${jobTier('acquisition_jobs')} is not distinct from ${tier}`
@@ -324,6 +369,7 @@ async function createJob(input: NewJob, upcoming?: readonly RecordingTarget[]): 
         recordingId: input.recordingId, albumId: input.albumId,
         recordingIds: input.recordingIds, status: 'resolving', idempotencyKey: key, origin: input.origin,
         tier: input.tier, spatial: input.tier === 'dolby_atmos' ? 'dolby_atmos' : null,
+        holdingFileId: input.holding?.fileId ?? null, offer: input.holding?.offer ?? null,
       }).onConflictDoNothing({ target: acquisitionJobs.idempotencyKey }).returning()
       if (row) await enqueue<StartJob>('acquisition.start', { jobId: id, upcoming }, { singletonKey: id, tx })
       return row
@@ -360,6 +406,9 @@ async function settleTierFallback(row: JobRow, recordingIds: readonly string[], 
  * playback passes `play` or `prefetch`. The cache limit never refuses a request: delivered
  * files beyond it are evicted (evict.ts). Fails with `track_not_found`, `already_available`,
  * `acquire_not_allowed`, `not_available` or `acquire_limit_reached`.
+ *
+ * A recording with a covered holding, asked for in no particular format, becomes a holding
+ * job, for any enabled user.
  */
 export async function requestTrack(
   userId: string,
@@ -375,14 +424,23 @@ export async function requestTrack(
   if ((await ownedRecordings([target], targetTier, { stereoOnly: !targetTier && Boolean(options.stereoOnly) })).size > 0) {
     throw conflict('The server already has this track', 'already_available')
   }
-  const requester = await checkRequest(userId)
+  const album = albumId ? await resolveOne('albums', albumId) : null
+  // A request for a particular format is an ordinary fetch, which may bring another copy.
+  const holding = targetTier ? undefined : (await coveredHoldings([target], { albumId: album })).get(target)
+  const requester = await checkRequest(userId, { holding: holding !== undefined })
   const existing = await activeJobFor(target, targetTier, options.excludeJobId)
   if (existing) return promote(existing, origin)
   await checkJobLimit(requester)
+  if (holding) {
+    // On the holding's own album, so the delivered file is placed where the holding is (place.ts).
+    return createJob({
+      userId, providerId: holding.providerId, recordingId: target, albumId: holding.albumId ?? album, recordingIds: [target], origin, tier: null,
+      holding: { fileId: holding.fileId, offer: holding.offer },
+    }, upcoming)
+  }
   const providers = (await candidates(requester.providers, [target], targetTier))
     .filter((provider) => !targetTier || provider.capabilities.kinds.includes('recording'))
   if (providers.length === 0) throw notFound('No provider can supply this track right now', 'not_available')
-  const album = albumId ? await resolveOne('albums', albumId) : null
   return createJob({ userId, providerId: providers[0]!.id, recordingId: target, albumId: album, recordingIds: [target], origin, tier: targetTier }, upcoming)
 }
 
@@ -428,7 +486,8 @@ export async function requestTrackForPeer(input: {
  * else one per track (tracks no provider can supply are skipped). Tracks another job is
  * already fetching are left out, so playing an album and then saving it does not fetch the
  * playing tracks twice. Fails like `requestTrack`; a member who reaches the job limit part
- * way through keeps the jobs already made.
+ * way through keeps the jobs already made. Tracks with a covered holding each get a holding
+ * job, for any enabled user; a user who may not fetch gets those and nothing else.
  */
 export async function requestAlbum(
   userId: string,
@@ -440,28 +499,51 @@ export async function requestAlbum(
   const target = await resolveOne('albums', albumId)
   const found = target ? await albumWithTracks(target, targetTier) : null
   if (!found) throw notFound('No such album', 'album_not_found')
-  const unowned = found.tracks.filter((track) => !track.owned).map((track) => track.recordingId)
-  if (unowned.length === 0) throw conflict('The server already has this album', 'already_available')
-  const requester = await checkRequest(userId)
+  const everyUnowned = found.tracks.filter((track) => !track.owned).map((track) => track.recordingId)
+  if (everyUnowned.length === 0) throw conflict('The server already has this album', 'already_available')
+  // Tracks a provider keeps as holdings are fetched from it one by one, as the files it
+  // holds, for any user; only the rest is asked of providers, for a user who may fetch.
+  const held = targetTier || options.wholeOnly ? new Map<string, unknown>() : await coveredHoldings(everyUnowned, { albumId: found.album.id })
+  const requester = await checkRequest(userId, { holding: held.size > 0 })
+  const jobs: JobRow[] = []
+  for (const recordingId of everyUnowned.filter((id) => held.has(id))) {
+    try {
+      jobs.push(await requestTrack(userId, recordingId, found.album.id, origin))
+    } catch (error) {
+      if (!(error instanceof AppError)) throw error
+      if (error.code === 'acquire_limit_reached' && jobs.length > 0) return jobs
+      if (error.code !== 'not_available' && error.code !== 'already_available') throw error
+    }
+  }
+  const unowned = everyUnowned.filter((id) => !held.has(id))
+  if (unowned.length === 0 || !requester.fetches) {
+    if (jobs.length > 0) return jobs
+    throw notFound('No provider can supply this album right now', 'not_available')
+  }
   const [existing] = await db.select().from(acquisitionJobs).where(eq(acquisitionJobs.idempotencyKey, `album:${found.album.id}${tierSuffix(targetTier)}`))
-  if (existing) return [await promote(existing, origin)]
+  if (existing) return [...jobs, await promote(existing, origin)]
   const inFlight = await stillWorking(unowned, targetTier, options.excludeJobId)
   let missing = unowned.filter((id) => !inFlight.has(id))
   if (missing.length === 0) {
     const active = await db.select().from(acquisitionJobs).where(and(isNull(acquisitionJobs.completedAt), jobMatchesTier(targetTier), sql`${acquisitionJobs.recordingIds} && ${uuidArray(unowned)}`))
       .orderBy(acquisitionJobs.id)
-    if (active.length > 0) return Promise.all(active.map((job) => promote(job, origin)))
+    if (active.length > 0) return [...jobs, ...await Promise.all(active.map((job) => promote(job, origin)))]
     const ownedNow = await ownedRecordings(unowned, targetTier)
     missing = unowned.filter((id) => !ownedNow.has(id))
-    if (missing.length === 0) throw conflict('The server already has this album', 'already_available')
+    if (missing.length === 0) {
+      if (jobs.length > 0) return jobs
+      throw conflict('The server already has this album', 'already_available')
+    }
   }
   const providers = await candidates(requester.providers, missing, targetTier)
-  if (providers.length === 0) throw notFound('No provider can supply this album right now', 'not_available')
+  if (providers.length === 0) {
+    if (jobs.length > 0) return jobs
+    throw notFound('No provider can supply this album right now', 'not_available')
+  }
   await checkJobLimit(requester)
   const whole = providers.find((provider) => provider.capabilities.kinds.includes('album'))
-  if (whole) return [await createJob({ userId, providerId: whole.id, recordingId: null, albumId: found.album.id, recordingIds: missing, origin, tier: targetTier })]
+  if (whole) return [...jobs, await createJob({ userId, providerId: whole.id, recordingId: null, albumId: found.album.id, recordingIds: missing, origin, tier: targetTier })]
   if (options.wholeOnly) throw notFound('No provider can supply this album right now', 'not_available')
-  const jobs: JobRow[] = []
   for (const recordingId of missing) {
     try {
       jobs.push(await requestTrack(userId, recordingId, found.album.id, origin, undefined, targetTier))
@@ -594,7 +676,12 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
   const targetTier = requestedTier(job)
   let provider = job.offer ? providers.find((candidate) => candidate.id === job!.providerId && (!targetTier || providerSupportsTier(candidate, targetTier))) : undefined
   let offer = provider ? ProviderOffer.safeParse(job.offer).data : undefined
-  if (!provider || !offer || !offerMatchesTier(offer, targetTier)) {
+  if (job.holdingFileId && (!provider || !offer)) {
+    // Only the provider that keeps the file can deliver it; no other is asked in its place.
+    await finishJob(jobId, { status: 'failed', error: 'The provider that holds this track is not available', cause: 'outage' })
+    return
+  }
+  if (!provider || !offer || (!job.holdingFileId && !offerMatchesTier(offer, targetTier))) {
     const choice = await chooseProvider(job, job.origin === 'prefetch' ? upcoming : undefined)
     if ('reason' in choice && choice.busy) {
       await retryWhenFree(jobId, attempt, choice.busy.retryAfterSeconds, upcoming)

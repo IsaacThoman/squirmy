@@ -47,6 +47,7 @@ import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
+import { remoteRecordings } from '../acquisition/holdings.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
@@ -151,6 +152,11 @@ type Seed = { id: string; artistIds: string[]; primaryArtistId: string | null; a
 
 type Candidate = Seed & {
   owned: boolean
+  /**
+   * A file of it is on this server now. An owned track that is not is a provider's holding:
+   * it is in the collection and plays for everyone, but has to be fetched first.
+   */
+  present: boolean
   related: boolean
   durationMs: number
   liked: boolean
@@ -186,7 +192,7 @@ const genreKey = (genre: string) => genre.trim().toLowerCase()
 /** The album a recording is shown with: an owned file's album, else one it appears on. */
 export function albumOf(recording: string): SQL {
   return sql.raw(`coalesce(
-    (select mf.album_id from media_files mf where mf.recording_id = ${recording} and mf.missing_since is null and mf.album_id is not null order by mf.added_at, mf.id limit 1),
+    (select mf.album_id from media_files mf where mf.recording_id = ${recording} and (mf.missing_since is null or mf.remote) and mf.album_id is not null order by mf.added_at, mf.id limit 1),
     (select rel.album_id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = ${recording} order by rel.album_id limit 1))`)
 }
 
@@ -212,12 +218,13 @@ export async function isRequester(userId: string): Promise<boolean> {
 }
 
 /**
- * Whether the user can start the track now, by the queue's rule: a file plays for everyone,
+ * Whether the user can start the track now, by the queue's rule: a file plays for everyone
+ * and so does a provider's holding (`remote`),
  * `on_demand` only for a user who may have tracks fetched, and no explicit song for a user
  * who has explicit content off. Blocked artists are the caller's to check.
  */
 export const playable = (track: TrackSummary, requester: boolean, allowsExplicit: boolean) =>
-  (track.availability === 'server' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
+  (track.availability === 'server' || track.availability === 'remote' || (track.availability === 'on_demand' && requester)) && (allowsExplicit || track.explicit !== true)
 
 /** Artists, album, year and genres of each recording, in the order given; missing ids are left out. */
 async function describe(ids: readonly string[]): Promise<Seed[]> {
@@ -306,7 +313,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
   // A scalar subquery with a limit is probed per row through the index; an `exists` here
   // tends to become a hash join over every file.
   const ownership = (column: string) => sql.raw(`${owned ? '' : 'not '}coalesce((
-    select true from media_files f where f.recording_id = ${column} and f.missing_since is null limit 1), false)`)
+    select true from media_files f where f.recording_id = ${column} and (f.missing_since is null or f.remote) limit 1), false)`)
   const seedIds = uuidArray(profile.seeds.map((seed) => seed.id))
   const genres = sql`${`{${[...new Set(profile.seeds.flatMap((seed) => seed.genres))].map((genre) => JSON.stringify(genre)).join(',')}}`}::text[]`
   const [fromYear, toYear] = profile.years.length ? [Math.min(...profile.years) - 3, Math.max(...profile.years) + 3] : [0, -1]
@@ -341,7 +348,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
               from albums a left join artists ar on ar.id = a.primary_artist_id
               where a.merged_into_id is null
                 and exists (
-                  select 1 from media_files mf where mf.album_id = a.id and mf.missing_since is null and mf.recording_id is not null
+                  select 1 from media_files mf where mf.album_id = a.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
                 )
             ) typed
           ) ranked
@@ -349,7 +356,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
           limit 75
         ) pick
         cross join lateral (
-          select mf.recording_id from media_files mf where mf.album_id = pick.id and mf.missing_since is null and mf.recording_id is not null
+          select mf.recording_id from media_files mf where mf.album_id = pick.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
           order by ${shuffle('mf.recording_id')} limit 4
         ) file`,
       // Tracks the user played within half an hour of playing a seed, by on how many days.
@@ -379,6 +386,7 @@ async function features(userId: string, ids: readonly string[], owned: boolean):
       coalesce(al.genres, '{}') || coalesce(ar.genres, '{}') as genres,
       coalesce(r.duration_ms, f.duration_ms, 0) as "durationMs",
       coalesce(r.popularity, 0)::float8 as popularity,
+      ${owned ? sql`coalesce((select true from media_files p where p.recording_id = r.id and p.missing_since is null limit 1), false)` : sql`false`} as present,
       exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'recording' and l.entity_id = r.id) as liked,
       exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'artist' and l.entity_id = r.primary_artist_id) as "likedArtist",
       exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'album' and l.entity_id = al.id) as "likedAlbum",
@@ -395,7 +403,7 @@ async function features(userId: string, ids: readonly string[], owned: boolean):
     join recordings r on r.id = c.id and r.merged_into_id is null
     left join lateral (
       select mf.id, mf.album_id, mf.duration_ms from media_files mf
-      where mf.recording_id = r.id and mf.missing_since is null order by mf.album_id is null, mf.added_at, mf.id limit 1
+      where mf.recording_id = r.id and (mf.missing_since is null or mf.remote) order by mf.album_id is null, mf.added_at, mf.id limit 1
     ) f on true
     left join albums al on al.id = coalesce(f.album_id, ${albumOf('r.id')})
     left join artists ar on ar.id = r.primary_artist_id
@@ -580,6 +588,10 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     if (!owned) {
       const available = await onDemandRecordings(rows.map((candidate) => candidate.id))
       rows = rows.filter((candidate) => available.has(candidate.id))
+    } else if (rows.some((candidate) => !candidate.present)) {
+      // A holding plays only while it is covered: its provider is up and no fetch just failed.
+      const covered = await remoteRecordings(rows.filter((candidate) => !candidate.present).map((candidate) => candidate.id))
+      rows = rows.filter((candidate) => candidate.present || covered.has(candidate.id))
     }
     return rows.map((candidate) => ({ ...candidate, owned, coListened: near.get(candidate.id) ?? 0 }))
   }))
@@ -601,7 +613,8 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     trackId: candidate.id,
     albumId: candidate.albumId,
     durationMs: candidate.durationMs,
-    state: candidate.owned ? 'ready' : 'preparing',
+    // A holding is fetched like a track on demand, so the session asks for it ahead of time.
+    state: candidate.present ? 'ready' : 'preparing',
     ...(blocked.has(candidate.id) ? { blocked: true } : {}),
   }))
 }

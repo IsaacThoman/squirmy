@@ -54,7 +54,7 @@ export async function albumsWithTwins(limit = albumBatch): Promise<string[]> {
         union all
         select s.id, s.title_key, s.isrcs, s.duration_ms, s.mbid, s.merged_into_id, null, null
         from media_files f join recordings s on s.id = f.recording_id
-        where f.album_id = a.id and f.missing_since is null
+        where f.album_id = a.id and (f.missing_since is null or f.remote)
       ) s on true
       where ct.release_id = ${canonicalRelease('a')} and s.mbid is null and s.merged_into_id is null and s.id <> c.id
         and not exists (select 1 from release_tracks listed where listed.release_id = ct.release_id and listed.recording_id = s.id)
@@ -76,8 +76,8 @@ export async function albumsWithHeldCopies(limit = deezerBatch): Promise<string[
       select 1 from release_tracks ct join recordings c on c.id = ct.recording_id
       join recordings s on s.title_key = c.title_key and s.primary_artist_id = c.primary_artist_id and s.id <> c.id and s.merged_into_id is null
       where ct.release_id = ${canonicalRelease('a')} and c.merged_into_id is null
-        and not exists (select 1 from media_files f where f.recording_id = c.id and f.missing_since is null)
-        and exists (select 1 from media_files f where f.recording_id = s.id and f.missing_since is null)
+        and not exists (select 1 from media_files f where f.recording_id = c.id and (f.missing_since is null or f.remote))
+        and exists (select 1 from media_files f where f.recording_id = s.id and (f.missing_since is null or f.remote))
         and not exists (select 1 from release_tracks listed where listed.release_id = ct.release_id and listed.recording_id = s.id))
     order by md5(a.id::text || current_date::text) limit ${limit}`)
   return rows.map((row) => row.id)

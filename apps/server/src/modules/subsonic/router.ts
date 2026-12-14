@@ -8,8 +8,10 @@ import { AppError } from '../../lib/errors.js'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { authenticate } from './auth.js'
 import { endpoints } from './endpoints.js'
+import { shownHoldingSources } from './on-demand.js'
 import { ErrorCode, Params, SubsonicError, sent, type Payload } from './protocol.js'
 import { envelope, serialize, type Format } from './serialize.js'
+import { withHoldings } from './sql.js'
 
 const formats = new Set<string>(['xml', 'json', 'jsonp'])
 const callbackName = /^[A-Za-z_$][\w$.]{0,127}$/
@@ -64,7 +66,9 @@ async function handle(request: FastifyRequest, reply: FastifyReply) {
     if (endpoint.admin && user?.role !== 'admin') {
       throw new SubsonicError(ErrorCode.notAuthorized, 'User is not authorized for the given operation')
     }
-    const result = await endpoint.handler({ user: user!, params, client: params.string('c') ?? 'unknown', request, reply, baseUrl: baseUrl(request) })
+    // What a provider holds for the collection is listed with the files on disk (sql.ts).
+    const holdings = user ? await shownHoldingSources() : []
+    const result = await withHoldings(holdings, () => endpoint.handler({ user: user!, params, client: params.string('c') ?? 'unknown', request, reply, baseUrl: baseUrl(request) }))
     if (result === sent) return reply
     return send(reply, format, callback, envelope('ok', result))
   } catch (error) {

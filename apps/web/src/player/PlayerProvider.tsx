@@ -1,5 +1,5 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, startsPreparing, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
 import { queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueMoveList, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
@@ -177,7 +177,7 @@ function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSee
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: prepare || track.availability === 'on_demand' ? 'preparing' : 'ready',
+    state: prepare || startsPreparing(track) ? 'preparing' : 'ready',
     ...(blocked ? { blocked: true } : {}),
   }
 }

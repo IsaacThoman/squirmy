@@ -16,7 +16,7 @@ describe('acquisition patches', () => {
   it('can change everything a provider or the policy stores', () => {
     // Coverage comes from the provider's capabilities on create; a patch can only override it.
     // Settings are saved once the provider has said which it takes.
-    expect(Object.keys(UpdateAcquisitionProviderRequest.shape).sort()).toEqual([...Object.keys(CreateCustomProviderRequest.shape), 'coverage', 'settings'].sort())
+    expect(Object.keys(UpdateAcquisitionProviderRequest.shape).sort()).toEqual([...Object.keys(CreateCustomProviderRequest.shape), 'coverage', 'includeInCollection', 'settings'].sort())
     expect(Object.keys(UpdateAcquisitionPolicy.shape).sort()).toEqual(Object.keys(AcquisitionPolicy.shape).sort())
   })
 

@@ -4,6 +4,7 @@ import { and, eq, inArray, isNull, max, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { albums, mediaFiles, recordings, users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
+import { remoteRecordings } from '../acquisition/holdings.js'
 import { acquirableRecordingTiers } from '../acquisition/formats.js'
 import { activeProviders, providerSupportsTier } from '../acquisition/providers.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
@@ -28,6 +29,12 @@ export type TrackInfo = {
   tiers: Set<AudioTier>
   /** True when at least one present file is mono or stereo (<= 2 channels). */
   hasStereo: boolean
+  /**
+   * An `on_demand` track a provider keeps as a covered holding (the wire's `remote`): it is
+   * fetched for any user, not only one who may fetch music, and always as the file the
+   * provider holds, so no format is planned for it.
+   */
+  held: boolean
 }
 
 /** Merge chains longer than this are treated as broken. */
@@ -56,7 +63,7 @@ async function followMerges(table: typeof recordings | typeof albums, ids: reado
  *
  * Kept private to sessions until `catalog/availability.ts` provides the shared rule;
  * this follows the same one: a present file makes a track `server`, otherwise an
- * acquisition provider can make it `on_demand`.
+ * acquisition provider can make it `on_demand` (`held` when it is a covered holding).
  */
 export async function lookupTracks(ids: readonly string[]): Promise<Map<string, TrackInfo>> {
   if (!ids.length) return new Map()
@@ -80,7 +87,9 @@ export async function lookupTracks(ids: readonly string[]): Promise<Map<string, 
     tiers: new Set<AudioTier>(file.tiers ?? []),
     hasStereo: Boolean(file.hasStereo),
   }]))
-  const onDemand = await onDemandRecordings(targets.filter(id => !owned.has(id)))
+  const unowned = targets.filter(id => !owned.has(id))
+  const remote = unowned.length ? await remoteRecordings(unowned) : new Set<string>()
+  const onDemand = new Set([...remote, ...await onDemandRecordings(unowned.filter(id => !remote.has(id)))])
   const info = new Map(rows.map(row => {
     const held = owned.get(row.id)
     return [row.id, {
@@ -90,6 +99,7 @@ export async function lookupTracks(ids: readonly string[]): Promise<Map<string, 
       explicit: row.explicit,
       tiers: held?.tiers ?? new Set<AudioTier>(),
       hasStereo: held?.hasStereo ?? false,
+      held: !held && remote.has(row.id),
     }]
   }))
   const result = new Map<string, TrackInfo>()
@@ -136,8 +146,9 @@ export async function entriesNeedingFormat(
   const hints = new Map<string, FormatHint>()
   if (!fetchable || entries.length === 0) return { needing, hints }
   const relevant = entries.filter(({ trackId }) => {
-    const availability = tracks.get(trackId)?.availability
-    return availability === 'server' || availability === 'on_demand'
+    const track = tracks.get(trackId)
+    // A holding is fetched as the file its provider keeps, whatever formats the user prefers.
+    return track?.availability === 'server' || (track?.availability === 'on_demand' && !track.held)
   })
   if (relevant.length === 0) return { needing, hints }
   const [picks, settings] = await Promise.all([
@@ -254,7 +265,7 @@ export async function entriesNeedingFormat(
  * album ids, the recording's duration, and `ready` or `preparing` by availability and the
  * user's picked format. Tracks the user cannot play are dropped: `none` for everyone, and
  * `on_demand` for a user who may not have tracks fetched, whose entry would otherwise sit
- * preparing and then fail.
+ * preparing and then fail. A covered holding is kept for everyone.
  * For a user who does not allow explicit content, an explicit track gives way to a known
  * clean version that plays for them (`cleanVersions`), with no album context, and is
  * dropped when there is none.
@@ -280,7 +291,7 @@ export async function trustSeeds(
     allTargets.length ? isRequester(userId) : Promise.resolve(false),
     blockedRecordingsFor(userId, allTargets),
   ])
-  const available = (track: TrackInfo) => !explicitBlocked(track) && (track.availability === 'server' || (track.availability === 'on_demand' && fetchable))
+  const available = (track: TrackInfo) => !explicitBlocked(track) && (track.availability === 'server' || (track.availability === 'on_demand' && (fetchable || track.held)))
   const plays = (track: TrackInfo) => available(track) && !artistBlocked.has(track.id)
 
   const kept: { track: TrackInfo; albumId: string | null; blocked: boolean; index: number }[] = []

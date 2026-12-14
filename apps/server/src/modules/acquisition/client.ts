@@ -6,8 +6,9 @@
  * failure or a provider's `last_error`; nothing a provider sends can throw anything else.
  */
 import {
-  PROVIDER_NOT_CONFIGURED, ProviderAcquireResponse, ProviderCapabilities, ProviderJobStatus, ProviderResolveResponse, ProviderSettingsRejection, ProviderSettingsResponse,
-  type ProviderAcquireRequest, type ProviderResolveRequest, type ProviderSettingValues,
+  PROVIDER_LISTING_EXPIRED, PROVIDER_NOT_CONFIGURED, ProviderAcquireResponse, ProviderCapabilities, ProviderHoldingsResponse, ProviderJobStatus, ProviderResolveResponse,
+  ProviderSettingsRejection, ProviderSettingsResponse,
+  type ProviderAcquireRequest, type ProviderHoldingsRequest, type ProviderResolveRequest, type ProviderSettingValues,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { z } from 'zod'
@@ -44,6 +45,13 @@ class ProviderUnreachable extends ProviderCallError {}
 class ProviderNotConfigured extends ProviderCallError {
   constructor() {
     super('The provider is not configured')
+  }
+}
+
+/** The provider answered 409 `listing_expired`: the cursor of a `/holdings` listing cannot be continued. */
+export class ProviderListingExpired extends ProviderCallError {
+  constructor() {
+    super('The provider can no longer continue this listing')
   }
 }
 
@@ -89,7 +97,7 @@ export type ProviderEndpoint = { baseUrl: string; secret: string; id?: string }
 
 const maxBodyBytes = 4 * 1024 * 1024
 const maxRedirects = 3
-const timeouts = { capabilities: 10_000, resolve: 15_000, acquire: 15_000, status: 10_000, settings: 30_000 }
+const timeouts = { capabilities: 10_000, resolve: 15_000, acquire: 15_000, status: 10_000, settings: 30_000, holdings: 60_000, artwork: 30_000 }
 
 /** Overrides the per-call timeouts (milliseconds) in tests. */
 export function configureProviderTimeouts(options: Partial<typeof timeouts>) {
@@ -158,6 +166,7 @@ async function callOnce<Schema extends z.ZodType>(endpoint: ProviderEndpoint, pa
       const text = await readLimited(response)
       if (response.status === 401 || response.status === 403) throw new ProviderUnreachable('The provider refused the shared secret')
       if (response.status === 503 && errorOf(text) === PROVIDER_NOT_CONFIGURED) throw new ProviderNotConfigured()
+      if (response.status === 409 && errorOf(text) === PROVIDER_LISTING_EXPIRED) throw new ProviderListingExpired()
       if (response.status === 422 && path === '/settings') {
         const rejection = ProviderSettingsRejection.safeParse(parseJson(text))
         if (rejection.success) throw new ProviderSettingsRejected(rejection.data.error.slice(0, 300), rejection.data.fields)
@@ -293,4 +302,61 @@ export function acquire(endpoint: ProviderEndpoint, request: ProviderAcquireRequ
 /** `GET /jobs/{providerJobId}`. */
 export function jobStatus(endpoint: ProviderEndpoint, providerJobId: string, trace?: ProviderTrace): Promise<ProviderJobStatus> {
   return call(endpoint, `/jobs/${encodeURIComponent(providerJobId)}`, ProviderJobStatus, { method: 'GET', timeoutMs: timeouts.status, trace })
+}
+
+/**
+ * `POST /holdings`: one page of what the provider holds. Throws `ProviderListingExpired`
+ * when the cursor can no longer be continued, and a busy `ProviderCallError` while the
+ * provider cannot say what it holds (its storage is away): neither says anything is gone.
+ */
+export function listHoldings(endpoint: ProviderEndpoint & { id: string }, request: ProviderHoldingsRequest): Promise<ProviderHoldingsResponse> {
+  return call(endpoint, '/holdings', ProviderHoldingsResponse, { method: 'POST', body: request, timeoutMs: timeouts.holdings })
+}
+
+const maxArtworkBytes = 20 * 1024 * 1024
+
+/**
+ * `GET /holdings/artwork/{id}`: the bytes of a cover the provider listed, or null when it
+ * has none under that id. Held to the same rules as every call: a timeout, the bearer
+ * secret, redirects only within the provider's origin, and a size limit.
+ */
+export async function fetchHoldingArtwork(endpoint: ProviderEndpoint, artworkId: string): Promise<Uint8Array | null> {
+  const route = `/holdings/artwork/${encodeURIComponent(artworkId)}`
+  let url = urlFor(endpoint.baseUrl, route)
+  const origin = url.origin
+  const signal = AbortSignal.timeout(timeouts.artwork)
+  try {
+    for (let hop = 0; ; hop += 1) {
+      const response = await fetch(url, { redirect: 'manual', signal, headers: { authorization: `Bearer ${endpoint.secret}`, 'user-agent': userAgent() } })
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel()
+        const location = response.headers.get('location')
+        const next = location ? new URL(location, url) : null
+        if (!next || next.origin !== origin) throw new ProviderCallError('The provider redirected to another host')
+        if (hop >= maxRedirects) throw new ProviderCallError('The provider redirected too many times')
+        url = next
+        continue
+      }
+      if (response.status === 404) {
+        await response.body?.cancel()
+        return null
+      }
+      if (!response.ok || !response.body) {
+        await response.body?.cancel()
+        throw new ProviderCallError(`HTTP ${response.status} from ${route}`, response.status === 429, retryAfter(response))
+      }
+      const chunks: Buffer[] = []
+      let bytes = 0
+      for await (const chunk of response.body) {
+        bytes += chunk.byteLength
+        if (bytes > maxArtworkBytes) throw new ProviderCallError(`The image is larger than ${maxArtworkBytes} bytes`)
+        chunks.push(Buffer.from(chunk))
+      }
+      return Buffer.concat(chunks)
+    }
+  } catch (error) {
+    if (error instanceof AppError) throw error
+    if (signal.aborted) throw new ProviderCallError(`${route} did not answer within ${timeouts.artwork / 1000} seconds`)
+    throw new ProviderCallError(`Could not reach the provider: ${(error as Error).message}`)
+  }
 }

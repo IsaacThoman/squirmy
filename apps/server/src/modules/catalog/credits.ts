@@ -16,7 +16,7 @@ export async function trackCredits(ids: string[]): Promise<Map<string, TrackCred
       union all
       select f.recording_id, rc.artist_id, rc.role, rc.instrument
       from media_files f join recording_credits rc on rc.file_id = f.id
-      where f.recording_id = any(${requested}) and f.missing_since is null
+      where f.recording_id = any(${requested}) and (f.missing_since is null or f.remote)
     ) c join artists a on a.id = c.artist_id
     order by c.role, a.name, c.instrument, a.id`)
   const result = new Map<string, TrackCredit[]>()
@@ -38,7 +38,7 @@ export async function trackWorks(ids: string[]): Promise<Map<string, TrackWork[]
     with tagged as (
       select distinct on (f.recording_id) f.recording_id, rw.work_id, rw.movement_name, rw.movement_number, rw.movement_total
       from media_files f join recording_works rw on rw.file_id = f.id
-      where f.recording_id = any(${requested}) and f.missing_since is null
+      where f.recording_id = any(${requested}) and (f.missing_since is null or f.remote)
       order by f.recording_id, f.cached, f.added_at, f.id
     )
     select x.recording_id as "recordingId", w.id, w.mbid, w.title,
@@ -64,6 +64,6 @@ export async function trackWorks(ids: string[]): Promise<Map<string, TrackWork[]
 export const trackExplicit = (recordingId: ReturnType<typeof sql>, fallback: ReturnType<typeof sql>, albumId: ReturnType<typeof sql>) => sql`
   coalesce((
     select (f.tags ->> 'explicit')::boolean from media_files f
-    where f.recording_id = ${recordingId} and f.missing_since is null and f.tags ? 'explicit'
+    where f.recording_id = ${recordingId} and (f.missing_since is null or f.remote) and f.tags ? 'explicit'
     order by (f.album_id = ${albumId}) is true desc, f.cached, f.added_at, f.id limit 1
   ), ${fallback})`

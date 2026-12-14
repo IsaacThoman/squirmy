@@ -32,6 +32,7 @@ import { removeOrphans } from '../library/cleanup.js'
 import { lockUpserts } from './apply.js'
 import { closeReview } from './match.js'
 import { mergeAlbum, resolveMerged } from './merge.js'
+import { heldFiles } from '../catalog/availability.js'
 
 export type Placement = {
   fileId: string
@@ -227,7 +228,7 @@ export async function placeFiles(tx: Transaction, input: PlaceInput): Promise<Pl
   const extras = (input.extraFileIds ?? []).filter((id) => !wanted.has(id))
   const ids = [...wanted.keys(), ...extras]
   const rows = ids.length === 0 ? [] : await tx.select().from(mediaFiles)
-    .where(and(inArray(mediaFiles.id, ids), isNull(mediaFiles.missingSince), eq(mediaFiles.matchLocked, false))).orderBy(asc(mediaFiles.relPath)).for('update')
+    .where(and(inArray(mediaFiles.id, ids), heldFiles, eq(mediaFiles.matchLocked, false))).orderBy(asc(mediaFiles.relPath)).for('update')
   const now = new Date()
   const changed: FileRow[] = []
   const placedRecordings: string[] = []
@@ -272,7 +273,7 @@ export async function placeFiles(tx: Transaction, input: PlaceInput): Promise<Pl
     // a file nobody recognized stays open for an admin to look at.
     for (const file of groups.values()) {
       const [waiting] = await tx.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
-        eq(mediaFiles.rootId, file.rootId), eq(mediaFiles.groupKey, file.groupKey!), sql`${mediaFiles.matchStatus} <> 'matched'`, isNull(mediaFiles.missingSince),
+        eq(mediaFiles.rootId, file.rootId), eq(mediaFiles.groupKey, file.groupKey!), sql`${mediaFiles.matchStatus} <> 'matched'`, heldFiles,
       )).limit(1)
       if (!waiting) await closeReview(tx, file.rootId, file.groupKey!, 'resolved', null)
     }

@@ -26,10 +26,10 @@ const IdParams = z.object({ id: Id })
 
 type ReviewRow = typeof matchReviews.$inferSelect & { albumId: string | null }
 
-/** The album most of the group's present files are linked to. */
+/** The album most of the group's files (present, or holdings) are linked to. */
 const groupAlbum = sql<string | null>`(
   select f.album_id from media_files f
-  where f.root_id = match_reviews.root_id and f.group_key = match_reviews.group_key and f.missing_since is null and f.album_id is not null
+  where f.root_id = match_reviews.root_id and f.group_key = match_reviews.group_key and (f.missing_since is null or f.remote) and f.album_id is not null
   group by f.album_id order by count(*) desc limit 1)`
 
 /**
@@ -40,7 +40,7 @@ const groupAlbum = sql<string | null>`(
 const notCacheOnly = sql`(not exists (
   select 1 from media_files f where f.root_id = match_reviews.root_id and f.group_key = match_reviews.group_key and f.missing_since is null and f.cached
 ) or exists (
-  select 1 from media_files f where f.root_id = match_reviews.root_id and f.group_key = match_reviews.group_key and f.missing_since is null and not f.cached
+  select 1 from media_files f where f.root_id = match_reviews.root_id and f.group_key = match_reviews.group_key and f.collected
 ))`
 
 function toReview(row: ReviewRow): MatchReview {

@@ -14,6 +14,7 @@ const provider: AcquisitionProvider = {
   id: id(1), name: 'Shelf', baseUrl: 'http://shelf.lan:4801', enabled: true, coverage: 'assume_available', priority: 0,
   capabilities: { protocol: 1, name: 'Shelf service', coverage: 'assume_available', kinds: ['recording', 'album'], formats: ['flac'], maxConcurrent: 2 },
   lastOkAt: '2026-11-20T10:00:00.000Z', lastError: null, failingSince: null, unavailableTracks: 0, managed: null, settings: null,
+  collection: { supported: false, enabled: false, state: 'off', items: 0, lastSyncedAt: null, error: null },
 }
 const policy: AcquisitionPolicy = { subsonicOnDemand: false, subsonicStreamWaitSeconds: 30, preferLossless: true, fetchDolbyAtmos: false, maxFileBytes: 500 * 1024 ** 2, storageQuotaBytes: 0, keepSavedMusic: true, cachePinsEnabled: false, timeoutSeconds: 900, targetRootId: null, deliveryBaseUrl: null }
 const job: AcquisitionJob = {
@@ -49,7 +50,7 @@ function renderProviders(overrides: Partial<Parameters<typeof ProvidersAdmin>[0]
   const props = {
     providers: [provider], policy, usage: emptyUsage, managedRoots: [managed], jobs: [job], jobStatus: null, onJobStatusChange: vi.fn(),
     onCreate: vi.fn(async () => provider), onUpdate: vi.fn(async () => provider), onDelete: vi.fn(async () => ({ ok: true })),
-    onTest: vi.fn(async () => provider), onClearMisses: vi.fn(async () => ({ cleared: 0, provider })),
+    onTest: vi.fn(async () => provider), onSyncHoldings: vi.fn(async () => provider), onClearMisses: vi.fn(async () => ({ cleared: 0, provider })),
     onClearCache: vi.fn(async () => ({ deletedFiles: 0, deletedBytes: 0, usage: emptyUsage })),
     onSavePolicy: vi.fn(async () => policy),
     serverSettings: defaultServerSettings,
@@ -732,6 +733,99 @@ describe('a provider the desktop app runs', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Delete Music folder?' })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete provider' }))
     expect(props.onDelete).toHaveBeenCalledWith(managedProvider.id)
+  })
+})
+
+describe('a provider whose music is part of the collection', () => {
+  const holds = { ...provider.capabilities!, holdings: { revision: 'r1' } }
+  const off: AcquisitionProvider = { ...provider, capabilities: holds, collection: { ...provider.collection, supported: true } }
+  const collecting = (collection: Partial<AcquisitionProvider['collection']>, rest: Partial<AcquisitionProvider> = {}): AcquisitionProvider =>
+    ({ ...off, ...rest, collection: { ...off.collection, enabled: true, state: 'synced', items: 1204, lastSyncedAt: new Date(Date.now() - 5 * 60_000).toISOString(), ...collection } })
+  const option = () => within(screen.getByRole('listitem', { name: 'Shelf' })).getByRole('switch', { name: 'Include in collection' })
+
+  it('offers nothing new for a provider that cannot list what it holds', () => {
+    renderProviders()
+    expect(screen.queryByText('Include in collection')).not.toBeInTheDocument()
+  })
+
+  it('says what including does, and turns it on at once', async () => {
+    const props = renderProviders({ providers: [off] })
+    const card = screen.getByRole('listitem', { name: 'Shelf' })
+    expect(within(card).getByText('Everything it holds appears in the collection and is fetched when played.')).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+    await userEvent.click(option())
+    expect(props.onUpdate).toHaveBeenCalledWith(provider.id, { includeInCollection: true })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('says under the option why it could not be turned on', async () => {
+    renderProviders({ providers: [off], onUpdate: vi.fn(async () => { throw new ApiError(409, 'provider_has_no_holdings', 'This provider cannot list what it holds, so it cannot be part of the collection') }) })
+    await userEvent.click(option())
+    expect(await within(screen.getByRole('listitem', { name: 'Shelf' })).findByText(/cannot list what it holds/)).toBeInTheDocument()
+  })
+
+  it('shows how many tracks are in, when it last synced, and syncs again', async () => {
+    const props = renderProviders({ providers: [collecting({})] })
+    const card = screen.getByRole('listitem', { name: 'Shelf' })
+    expect(option()).toBeChecked()
+    expect(within(card).getByText('1,204 tracks · synced 5 minutes ago')).toBeInTheDocument()
+    await userEvent.click(within(card).getByRole('button', { name: 'Sync now' }))
+    expect(props.onSyncHoldings).toHaveBeenCalledWith(provider.id)
+  })
+
+  it('shows a sync running with its count so far, and no second sync', () => {
+    renderProviders({ providers: [collecting({ state: 'syncing', items: 240, lastSyncedAt: null })] })
+    const card = screen.getByRole('listitem', { name: 'Shelf' })
+    expect(within(card).getByText('Syncing… 240 tracks so far')).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+  })
+
+  it('says why the last sync failed, keeps what it had, and can sync again', async () => {
+    const props = renderProviders({ providers: [collecting({ state: 'error', error: 'connect ECONNREFUSED' })] })
+    const card = screen.getByRole('listitem', { name: 'Shelf' })
+    expect(within(card).getByText('1,204 tracks · synced 5 minutes ago')).toBeInTheDocument()
+    expect(within(card).getByText('Sync failed: connect ECONNREFUSED')).toBeInTheDocument()
+    await userEvent.click(within(card).getByRole('button', { name: 'Sync now' }))
+    expect(props.onSyncHoldings).toHaveBeenCalled()
+  })
+
+  it('says a provider turned off keeps its music listed but does not play it', () => {
+    renderProviders({ providers: [collecting({}, { enabled: false })] })
+    const card = screen.getByRole('listitem', { name: 'Shelf' })
+    expect(within(card).getByText('1,204 tracks. They do not play while it is turned off.')).toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+  })
+
+  it('asks before turning it off, in plain words, and turns it off only when confirmed', async () => {
+    const props = renderProviders({ providers: [collecting({})] })
+    await userEvent.click(option())
+    let dialog = await screen.findByRole('dialog', { name: 'Remove Shelf from the collection?' })
+    expect(dialog).toHaveTextContent('Its music leaves the collection. Songs already fetched stay in the cache until it makes room for newer songs.')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(props.onUpdate).not.toHaveBeenCalled()
+    await userEvent.click(option())
+    dialog = await screen.findByRole('dialog', { name: 'Remove Shelf from the collection?' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove from collection' }))
+    expect(props.onUpdate).toHaveBeenCalledWith(provider.id, { includeInCollection: false })
+  })
+
+  it('shows its music being taken out after it was turned off', () => {
+    renderProviders({ providers: [collecting({ enabled: false, state: 'removing', lastSyncedAt: null })] })
+    expect(option()).not.toBeChecked()
+    expect(within(screen.getByRole('listitem', { name: 'Shelf' })).getByText('Removing 1,204 tracks from the collection…')).toBeInTheDocument()
+  })
+
+  it('still offers to turn it off for a provider that stopped listing what it holds', () => {
+    renderProviders({ providers: [collecting({ supported: false, state: 'error', error: 'The provider no longer lists what it holds' }, { capabilities: provider.capabilities })] })
+    expect(option()).toBeChecked()
+    expect(screen.getByText('Sync failed: The provider no longer lists what it holds')).toBeInTheDocument()
+  })
+
+  it('says deleting a provider in the collection takes its music out', async () => {
+    renderProviders({ providers: [collecting({})] })
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Shelf' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete provider…' }))
+    expect(await screen.findByRole('dialog', { name: 'Delete Shelf?' })).toHaveTextContent('The server stops asking it for music, and its music leaves the collection.')
   })
 })
 

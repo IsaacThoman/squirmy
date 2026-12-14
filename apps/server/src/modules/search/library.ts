@@ -18,7 +18,7 @@
 import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { recordingOwned } from '../catalog/availability.js'
+import { recordingHeld } from '../catalog/availability.js'
 import { albumIsMember, artistIsMember, recordingIsMember } from '../catalog/library.js'
 import { searchFacetConditions } from './facets.js'
 import { searchIndexValidity } from './indexes.js'
@@ -77,9 +77,9 @@ export function nameSimilarity(key: string, column: SQL): SQL {
  */
 export function artistOwned(alias: string): SQL {
   return sql.raw(`exists (
-    select 1 from recording_artists ra join media_files f on f.recording_id = ra.recording_id and f.missing_since is null where ra.artist_id = ${alias}.id
+    select 1 from recording_artists ra join media_files f on f.recording_id = ra.recording_id and (f.missing_since is null or f.remote) where ra.artist_id = ${alias}.id
     union all
-    select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and f.missing_since is null where aa.artist_id = ${alias}.id)`)
+    select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and (f.missing_since is null or f.remote) where aa.artist_id = ${alias}.id)`)
 }
 
 /**
@@ -103,7 +103,7 @@ function inGenre(kind: LibraryKind, alias: string, genre: string | undefined): S
   if (kind === 'album') return albumHasGenre(alias, genre)
   if (kind === 'artist') return sql`exists (select 1 from album_artists ga_aa join albums ga on ga.id = ga_aa.album_id where ga_aa.artist_id = ${id} and ${albumHasGenre('ga', genre)})`
   return sql`(
-    exists (select 1 from media_files gf join albums ga on ga.id = gf.album_id where gf.recording_id = ${id} and gf.missing_since is null and ${albumHasGenre('ga', genre)})
+    exists (select 1 from media_files gf join albums ga on ga.id = gf.album_id where gf.recording_id = ${id} and (gf.missing_since is null or gf.remote) and ${albumHasGenre('ga', genre)})
     or exists (select 1 from release_tracks grt join releases grl on grl.id = grt.release_id join albums ga on ga.id = grl.album_id
       where grt.recording_id = ${id} and ${albumHasGenre('ga', genre)}))`
 }
@@ -154,8 +154,8 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
   const likeType = kind === 'album' ? 'album' : 'recording'
   const member = kind === 'album' ? albumIsMember('t.id', userId) : recordingIsMember('t.id', userId)
   const present = kind === 'album'
-    ? sql`exists (select 1 from media_files f where f.album_id = t.id and f.missing_since is null)`
-    : recordingOwned('t.id')
+    ? sql`exists (select 1 from media_files f where f.album_id = t.id and (f.missing_since is null or f.remote))`
+    : recordingHeld('t.id')
   const eligible = sql`t.merged_into_id is null and ${scope === 'library' ? member : present} ${facet}`
   const playedBy = sql.raw(kind === 'album' ? 'album_id' : 'recording_id')
   const list = readings(key)
@@ -168,7 +168,7 @@ export function libraryQuery(kind: LibraryKind, userId: string, key: string, lim
         from albums al cross join lateral (
           select rt.recording_id from releases re join release_tracks rt on rt.release_id = re.id where re.album_id = al.id
           union
-          select f.recording_id from media_files f where f.album_id = al.id and f.missing_since is null and f.recording_id is not null
+          select f.recording_id from media_files f where f.album_id = al.id and (f.missing_since is null or f.remote) and f.recording_id is not null
           union
           select h.id from recordings h where h.album_hint_id = al.id
         ) credited join recordings t on t.id = credited.recording_id

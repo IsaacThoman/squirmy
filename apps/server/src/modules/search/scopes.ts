@@ -2,7 +2,7 @@ import { playlistVisibleTo } from '../userdata/playlist-access.js'
 import type { CreditSearchResult, PlaylistSummary, SearchFacets, TrackCredit } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { recordingOwned } from '../catalog/availability.js'
+import { recordingHeld } from '../catalog/availability.js'
 import { recordingIsMember } from '../catalog/library.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { playlistSummaries } from '../userdata/playlists.js'
@@ -35,7 +35,7 @@ export async function searchCredits(
   const unicodeIndexed = !hasUnicode(key) || (await searchIndexValidity(['artists_name_key_unicode'])).get('artists_name_key_unicode')
   const fuzzy = unicodeIndexed ? fuzzyName(key, sql`a.name_key`) : sql`false`
   const similarity = nameSimilarity(key, sql`a.name_key`)
-  const eligible = scope === 'server' ? recordingOwned('t.id') : recordingIsMember('t.id', userId)
+  const eligible = scope === 'server' ? recordingHeld('t.id') : recordingIsMember('t.id', userId)
   const rows = await db.execute<{ id: string; matched: TrackCredit[] }>(sql`
     with matched_artists as (
       select a.id, a.name, a.name_key from artists a
@@ -48,7 +48,7 @@ export async function searchCredits(
         a.id as artist_id, a.name, c.role,
         (case when a.name_key = ${key} then 2 when starts_with(a.name_key, ${key}) then 1 else 0 end) + ${similarity} as score
       from matched_artists a join recording_credits c on c.artist_id = a.id and c.role in ('composer', 'producer')
-      left join media_files f on f.id = c.file_id and f.missing_since is null
+      left join media_files f on f.id = c.file_id and (f.missing_since is null or f.remote)
     ), distinct_credits as (
       select distinct recording_id, artist_id, name, role, score from matches
     )

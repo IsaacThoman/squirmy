@@ -1,4 +1,5 @@
 import { acquireAndWait } from '../acquisition/coverage.js'
+import { collectionProviderIds, holdingSource, remoteRecordings } from '../acquisition/holdings.js'
 import { requestTrack } from '../acquisition/jobs.js'
 import { getAcquisitionPolicy } from '../acquisition/policy.js'
 import { activeProviders } from '../acquisition/providers.js'
@@ -19,6 +20,31 @@ export async function onDemandPolicy(user: SubsonicUser) {
   return policy.subsonicOnDemand && (await activeProviders()).length ? policy : null
 }
 
+/**
+ * The `media_files.source` values of the holdings Subsonic shows: those of the providers
+ * whose holdings count as part of the collection, while streams may wait for a fetch
+ * (`subsonicOnDemand`). They are shown to everyone, since everyone who can play the
+ * collection can play a holding. With the setting off a client would list songs it cannot
+ * start, so none are shown.
+ */
+export async function shownHoldingSources(): Promise<string[]> {
+  const providers = await collectionProviderIds()
+  if (providers.length === 0) return []
+  return (await getAcquisitionPolicy()).subsonicOnDemand ? providers.map(holdingSource) : []
+}
+
+/**
+ * The policy under which a stream of this song may wait for a fetch: the user may have
+ * music fetched, or the song is one a provider holds for the collection.
+ */
+export async function waitPolicy(user: SubsonicUser, recordingId: string) {
+  const policy = await onDemandPolicy(user)
+  if (policy) return policy
+  const all = await getAcquisitionPolicy()
+  if (!all.subsonicOnDemand) return null
+  return (await remoteRecordings([recordingId])).has(recordingId) ? all : null
+}
+
 const waiting = new Map<string, number>()
 let total = 0
 
@@ -29,9 +55,9 @@ export async function playableFile(context: Context, id: string, prefetch = fals
   let selection = await selectFile(id, options)
   let album: string | null = null
   if (!selection) {
-    const policy = await onDemandPolicy(user)
-    if (!policy) throw notFound('Song')
     const currentId = (await resolveOne('recordings', id)) ?? id
+    const policy = await waitPolicy(user, currentId)
+    if (!policy) throw notFound('Song')
     if (await recordingBlockedFor(user.id, currentId)) throw notAuthorized()
     const count = waiting.get(user.id) ?? 0
     if (count >= 6 || total >= 24) throw new SubsonicError(ErrorCode.generic, 'Too many songs preparing')
@@ -65,7 +91,9 @@ export async function playableFile(context: Context, id: string, prefetch = fals
 export function prefetchAlbum(context: Context, id: string, album: string | null) {
   if (context.request.method === 'HEAD' || /^bytes=0-1$/i.test(context.request.headers.range?.trim() ?? '')) return
   async function queue() {
-    if (!await onDemandPolicy(context.user)) return
+    // Anyone's next songs are fetched ahead when a provider holds them; other music only for a user who may have it fetched.
+    const fetches = !!await onDemandPolicy(context.user)
+    if (!fetches && (await shownHoldingSources()).length === 0) return
     const albumId = album ?? (await trackSummaries(context.user.id, [{ id }]))[0]?.album?.id
     if (!albumId) return
     const shown = await shownVersion(context.user.id, albumId)
@@ -79,7 +107,8 @@ export function prefetchAlbum(context: Context, id: string, album: string | null
       blockedRecordingsFor(context.user.id, next),
     ])
     for (const recording of next) {
-      if (availability.get(recording) === 'on_demand' && !explicitBlocked.has(recording) && !blocked.has(recording)) {
+      const state = availability.get(recording)
+      if ((state === 'remote' || (fetches && state === 'on_demand')) && !explicitBlocked.has(recording) && !blocked.has(recording)) {
         await requestTrack(context.user.id, recording, albumId, 'prefetch')
           .catch((err: unknown) => context.request.log.debug({ err }, 'Subsonic track prefetch skipped'))
       }

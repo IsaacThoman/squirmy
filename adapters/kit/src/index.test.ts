@@ -2,9 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { PassThrough } from 'node:stream'
+import type { ProviderHolding } from '@squirmy/contracts'
 import {
-  adapterEnvironment, checkSettings, createProviderServer, ProviderBusyError, ProviderSettingsError, stopOnShutdown, textKey, titleKey, watchShutdown,
-  type ProviderServer, type SettingValues,
+  adapterEnvironment, checkSettings, createProviderServer, HoldingsLedger, LISTING_EXPIRED, ListingExpiredError, ProviderBusyError, ProviderSettingsError,
+  stopOnShutdown, textKey, titleKey, watchShutdown,
+  type HoldingsPage, type ProviderServer, type SettingValues,
 } from './index.js'
 
 describe('provider kit', () => {
@@ -271,5 +273,173 @@ describe('provider kit', () => {
     expect(titleKey('Song (Live)')).toBe('song live')
     expect(titleKey('Song (2019 Mix)')).toBe('song 2019 mix')
     expect(titleKey('(Remastered)')).toBe('remastered')
+  })
+})
+
+describe('holdings', () => {
+  const item = (id: string, version = '1'): ProviderHolding => ({
+    id, version, offerId: `file:${id}`, path: `Artist/Album/${id}.flac`, durationMs: 1000, format: 'flac', lossless: true, tags: { title: id },
+  })
+  const everything = (ledger: HoldingsLedger, since: string | null, limit: number) => {
+    const pages: HoldingsPage[] = []
+    let cursor: string | null = null
+    do {
+      const page = ledger.list({ cursor, since, limit })
+      pages.push(page)
+      cursor = page.next
+    } while (cursor)
+    return pages
+  }
+  const ids = (pages: readonly HoldingsPage[]) => pages.flatMap((page) => page.items.map((entry) => entry.id))
+
+  it('pages everything in id order and hands out a checkpoint', () => {
+    const ledger = new HoldingsLedger()
+    expect(ledger.list({ cursor: null, since: null, limit: 10 })).toMatchObject({ items: [], removed: [], next: null, full: true })
+    const before = ledger.revision
+    expect(ledger.replace(['c', 'a', 'e', 'b', 'd'].map((id) => item(id)))).toBe(true)
+    expect(ledger.revision).not.toBe(before)
+    expect(ledger.size).toBe(5)
+
+    const pages = everything(ledger, null, 2)
+    expect(pages.map((page) => page.items.map((entry) => entry.id))).toEqual([['a', 'b'], ['c', 'd'], ['e']])
+    expect(pages.every((page) => page.full)).toBe(true)
+    expect(pages.at(-1)).toMatchObject({ next: null, checkpoint: ledger.revision })
+    // The same list again changes nothing, so the server has no reason to list again.
+    const revision = ledger.revision
+    expect(ledger.replace(['a', 'b', 'c', 'd', 'e'].map((id) => item(id)))).toBe(false)
+    expect(ledger.revision).toBe(revision)
+  })
+
+  it('answers what changed since a checkpoint: items added or changed, and ids removed', () => {
+    const ledger = new HoldingsLedger()
+    ledger.replace(['a', 'b', 'c', 'd'].map((id) => item(id)))
+    const checkpoint = everything(ledger, null, 10).at(-1)!.checkpoint!
+    expect(ledger.list({ cursor: null, since: checkpoint, limit: 10 })).toEqual({ items: [], removed: [], next: null, checkpoint, full: false })
+
+    ledger.replace([item('a'), item('b', '2'), item('e'), item('f')])
+    const pages = everything(ledger, checkpoint, 2)
+    expect(pages.every((page) => !page.full)).toBe(true)
+    // Removals come first, so the server knows what left before it sees what arrived.
+    expect(pages.map((page) => ({ removed: page.removed, items: page.items.map((entry) => entry.id) }))).toEqual([
+      { removed: ['c', 'd'], items: [] }, { removed: [], items: ['b', 'e'] }, { removed: [], items: ['f'] },
+    ])
+    expect(pages.find((page) => page.items.some((entry) => entry.id === 'b'))!.items[0]!.version).toBe('2')
+    const next = pages.at(-1)!.checkpoint!
+    expect(ledger.list({ cursor: null, since: next, limit: 10 })).toMatchObject({ items: [], removed: [], full: false })
+    // An item that came back is listed again and no longer counts as removed.
+    ledger.replace([item('a'), item('b', '2'), item('c'), item('e'), item('f')])
+    expect(ledger.list({ cursor: null, since: next, limit: 10 })).toMatchObject({ removed: [], items: [{ id: 'c' }], full: false })
+  })
+
+  it('gives everything for a checkpoint it does not know or can no longer answer', () => {
+    const ledger = new HoldingsLedger({ maxRemoved: 2 })
+    ledger.replace(['a', 'b', 'c', 'd', 'e'].map((id) => item(id)))
+    const checkpoint = ledger.list({ cursor: null, since: null, limit: 10 }).checkpoint!
+    // Another run of the provider handed this one out.
+    expect(new HoldingsLedger().list({ cursor: null, since: checkpoint, limit: 10 })).toMatchObject({ full: true })
+    expect(ledger.list({ cursor: null, since: 'nonsense', limit: 10 })).toMatchObject({ full: true })
+    // More was removed since than it remembers: the removals cannot all be named.
+    ledger.replace([item('e')])
+    const pages = everything(ledger, checkpoint, 10)
+    expect(pages[0]).toMatchObject({ full: true, removed: [] })
+    expect(ids(pages)).toEqual(['e'])
+  })
+
+  it('keeps a listing consistent while the list changes under it, and refuses a cursor from another run', () => {
+    const ledger = new HoldingsLedger()
+    ledger.replace(['a', 'b', 'c', 'd'].map((id) => item(id)))
+    const first = ledger.list({ cursor: null, since: null, limit: 2 })
+    ledger.replace([item('a'), item('aa'), item('b'), item('d'), item('z')])
+    const second = ledger.list({ cursor: first.next, since: null, limit: 10 })
+    // `c` left and `z` came ahead of the cursor; `aa` came behind it.
+    expect([...first.items, ...second.items].map((entry) => entry.id)).toEqual(['a', 'b', 'd', 'z'])
+    // The checkpoint is the listing's start, so what changed meanwhile is told next time.
+    expect(second.checkpoint).toBe(first.checkpoint)
+    expect(ledger.list({ cursor: null, since: second.checkpoint!, limit: 10 })).toMatchObject({ full: false, removed: ['c'], items: [{ id: 'aa' }, { id: 'z' }] })
+    expect(() => new HoldingsLedger().list({ cursor: first.next, since: null, limit: 2 })).toThrow(ListingExpiredError)
+    expect(() => ledger.list({ cursor: 'not a cursor', since: null, limit: 2 })).toThrow(ListingExpiredError)
+  })
+
+  describe('over HTTP', () => {
+    const secret = 'kit-holdings-secret'
+    const ledger = new HoldingsLedger()
+    let provider: ProviderServer
+    let base = ''
+    let busy = false
+    const call = (route: string, body?: unknown) => fetch(`${base}${route}`, {
+      method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${secret}` }, body: body === undefined ? undefined : JSON.stringify(body),
+    })
+
+    beforeAll(async () => {
+      ledger.replace([item('a'), { ...item('b'), artwork: { id: 'cover-1' } }])
+      provider = createProviderServer({
+        secret,
+        capabilities: { name: 'Shelf', coverage: 'must_resolve', kinds: ['recording'], formats: ['flac'], maxConcurrent: 1 },
+        holdings: {
+          get revision() {
+            return ledger.revision
+          },
+          list(request) {
+            if (busy) throw new ProviderBusyError('Still reading', 7)
+            return ledger.list(request)
+          },
+          artwork: (id) => (id === 'cover-1' ? { contentType: 'image/png', data: new Uint8Array([1, 2, 3]) } : null),
+        },
+        resolve: () => [],
+        fetch: async () => ({ files: [] }),
+        onError: () => {},
+      })
+      base = await provider.listen()
+    })
+    afterAll(() => provider.close())
+
+    it('declares a revision and lists page by page', async () => {
+      expect(await (await call('/capabilities')).json()).toMatchObject({ protocol: 1, holdings: { revision: ledger.revision } })
+      const first = await (await call('/holdings', { limit: 1 })).json() as HoldingsPage
+      expect(first).toMatchObject({ items: [{ id: 'a', offerId: 'file:a' }], removed: [], full: true })
+      expect(first.next).toEqual(expect.any(String))
+      const second = await (await call('/holdings', { cursor: first.next, limit: 1 })).json() as HoldingsPage
+      expect(second).toMatchObject({ items: [{ id: 'b', artwork: { id: 'cover-1' } }], next: null, checkpoint: ledger.revision })
+      expect(await (await call('/holdings', { since: second.checkpoint })).json()).toEqual({ items: [], removed: [], next: null, checkpoint: second.checkpoint, full: false })
+    })
+
+    it('refuses a bad request, a cursor it cannot continue, and says when it is busy', async () => {
+      expect((await call('/holdings', { limit: 100_000 })).status).toBe(400)
+      const expired = await call('/holdings', { cursor: 'gone' })
+      expect(expired.status).toBe(409)
+      expect(await expired.json()).toEqual({ error: LISTING_EXPIRED })
+      busy = true
+      const waiting = await call('/holdings', {})
+      busy = false
+      expect(waiting.status).toBe(429)
+      expect(waiting.headers.get('retry-after')).toBe('7')
+    })
+
+    it('serves the artwork an item names', async () => {
+      const image = await call('/holdings/artwork/cover-1')
+      expect(image.status).toBe(200)
+      expect(image.headers.get('content-type')).toBe('image/png')
+      expect([...new Uint8Array(await image.arrayBuffer())]).toEqual([1, 2, 3])
+      expect((await call('/holdings/artwork/unknown')).status).toBe(404)
+    })
+
+    it('does not list while it has no settings', async () => {
+      const waiting = createProviderServer({
+        secret,
+        capabilities: { name: 'Shelf', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 1 },
+        settings: { fields: [{ key: 'folder', label: 'Folder', type: 'folder', required: true }], apply: () => {} },
+        holdings: ledger,
+        resolve: () => [],
+        fetch: async () => ({ files: [] }),
+      })
+      const url = await waiting.listen()
+      try {
+        const answer = await fetch(`${url}/holdings`, { method: 'POST', headers: { authorization: `Bearer ${secret}` }, body: '{}' })
+        expect(answer.status).toBe(503)
+        expect(await answer.json()).toEqual({ error: 'not_configured' })
+      } finally {
+        await waiting.close()
+      }
+    })
   })
 })

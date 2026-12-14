@@ -16,7 +16,8 @@ import { db } from '../../database/client.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { signIn } from '../../test/api.js'
 import { useTestDatabase } from '../../test/database.js'
-import { seedLargeLibrary } from '../../test/library-seed.js'
+import { seedHoldings, seedLargeLibrary } from '../../test/library-seed.js'
+import { invalidateProviders } from '../acquisition/providers.js'
 import { libraryItemsQuery } from './library-items.js'
 import { libraryAlbumsQuery, libraryArtistsQuery, libraryGenresQuery, libraryShape, libraryShapeQuery, libraryTracksQuery } from './library.js'
 
@@ -33,7 +34,11 @@ async function explain(query: SQL) {
   return Math.min(...times)
 }
 
-describe.skipIf(!process.env.SQUIRMY_PERF)('catalog performance', () => {
+/**
+ * Every case runs twice: on the library alone, and with a provider's holdings next to it
+ * (50,000 remote rows on 5,000 more albums), which are collection members without a file.
+ */
+describe.skipIf(!process.env.SQUIRMY_PERF).each([{ holdings: 0 }, { holdings: 5_000 }])('catalog performance with $holdings held albums', ({ holdings }) => {
   useTestDatabase()
   let app: FastifyInstance
   let user: Awaited<ReturnType<typeof signIn>>
@@ -47,6 +52,10 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('catalog performance', () => {
     await updateServerSettings({ wantlistEnabled: true })
     const started = performance.now()
     await seedLargeLibrary({ albums: ALBUMS, tracksPerAlbum: TRACKS_PER_ALBUM, artists: 2_000, unownedEvery: 10, userId: user.id, plays: 50_000, likes: 2_000 })
+    if (holdings > 0) {
+      await seedHoldings({ albums: holdings, tracksPerAlbum: 10 })
+      invalidateProviders()
+    }
     // Saves next to the collection: albums without files, and tracks of them.
     await db.execute(sql`
       insert into likes (user_id, entity_type, entity_id, created_at)

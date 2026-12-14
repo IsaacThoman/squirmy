@@ -13,7 +13,7 @@
 import type { LyricSearchResult, SearchFacets } from '@squirmy/contracts'
 import { sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
-import { recordingOwned } from '../catalog/availability.js'
+import { recordingHeld } from '../catalog/availability.js'
 import { recordingIsMember } from '../catalog/library.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { searchFacetConditions } from './facets.js'
@@ -143,7 +143,7 @@ type Candidate = { id: string; density: number; positions: Record<string, number
  */
 export function lyricCandidates(userId: string, query: string, { scope, facets }: Pick<LyricOptions, 'scope' | 'facets'>) {
   const terms = sql`plainto_tsquery('simple', ${query})`
-  const eligible = scope === 'server' ? recordingOwned('t.id') : recordingIsMember('t.id', userId)
+  const eligible = scope === 'server' ? recordingHeld('t.id') : recordingIsMember('t.id', userId)
   return sql`
     with candidates as materialized (
       select t.id, l.search_vector as document

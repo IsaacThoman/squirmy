@@ -211,6 +211,8 @@ function stateFor(state: DownloadState, availability: TrackSummary['availability
   switch (availability) {
     case 'server': return state === 'fetching' || state === 'unavailable' ? 'queued' : state;
     case 'none': return state === 'fetching' ? 'unavailable' : state;
+    // A provider's holding: the server fetches it for anyone who asks.
+    case 'remote': return state === 'queued' ? 'fetching' : state;
     case 'on_demand':
       if (state === 'fetching' && !canFetch) return 'unavailable';
       return state === 'queued' && canFetch ? 'fetching' : state;

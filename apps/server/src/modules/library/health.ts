@@ -30,9 +30,12 @@ export async function listFileHealth(cursor?: string, issues = false): Promise<H
   }
 }
 
+/** A holding has no file here to decode: its provider keeps it. */
+const onDisk = eq(mediaFiles.remote, false)
+
 export async function requestHealthCheck(id: string) {
   const [row] = await db.update(mediaFiles).set({ healthRequestedAt: new Date() })
-    .where(and(eq(mediaFiles.id, id), collectionFile)).returning({ id: mediaFiles.id })
+    .where(and(eq(mediaFiles.id, id), collectionFile, onDisk)).returning({ id: mediaFiles.id })
   if (!row) throw notFound('No such library file')
   await enqueue(jobName, {}, { singletonKey: jobName, priority: -20 })
 }
@@ -87,7 +90,7 @@ export async function scrubFiles() {
     const until = Date.now() + 45_000
     const rows = await db.select({ file: mediaFiles, root: libraryRoots.path }).from(mediaFiles)
       .innerJoin(libraryRoots, fileJoins.root)
-      .where(and(collectionFile, or(isNotNull(mediaFiles.healthRequestedAt), fileHealthIntervalDays > 0
+      .where(and(collectionFile, onDisk, or(isNotNull(mediaFiles.healthRequestedAt), fileHealthIntervalDays > 0
         ? and(eq(libraryRoots.enabled, true), sql`${checked} < ${cutoff.toISOString()}::timestamptz`)
         : undefined)))
       .orderBy(desc(isNotNull(mediaFiles.healthRequestedAt)), asc(mediaFiles.healthRequestedAt), asc(checked), mediaFiles.id)

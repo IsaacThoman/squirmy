@@ -61,6 +61,10 @@ describe('songs the server does not have yet', () => {
     expect(withTrack(row('a', 'unavailable', 'on_demand'), track('a', 'on_demand'), true).state).toBe('unavailable');
     expect(withTrack(row('a', 'queued'), track('a', 'on_demand'), true).state).toBe('fetching');
     expect(withTrack(row('a', 'queued'), track('a', 'on_demand'), false).state).toBe('queued');
+    // A provider's holding is fetched for anyone, and its row waits for the file like any other.
+    expect(withTrack(row('a', 'queued'), track('a', 'remote'), false).state).toBe('fetching');
+    expect(withTrack(row('a', 'fetching', 'remote'), track('a', 'remote'), false).state).toBe('fetching');
+    expect(withTrack(row('a', 'fetching', 'remote'), track('a', 'server'), false).state).toBe('queued');
     expect(withTrack(row('a', 'done', 'server', 'a.flac'), track('a', 'on_demand'), true).state).toBe('done');
     const same = row('a', 'fetching', 'on_demand');
     expect(withTrack(same, track('a', 'on_demand'), true)).toBe(same);

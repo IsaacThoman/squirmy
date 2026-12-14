@@ -28,7 +28,7 @@ import { newId } from '../../lib/ids.js'
 import { dropCatalogStubReads, type CatalogStubChanges } from '../../lib/read-cache.js'
 import { creditKey, matchKey } from '../../lib/text.js'
 import { remoteImage } from '../artwork/index.js'
-import { recordingOwned } from '../catalog/availability.js'
+import { recordingHeld } from '../catalog/availability.js'
 import { mergeAlbum, mergeRecording } from '../matching/merge.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { placeholderArtist, uuidArray } from '../catalog/sql.js'
@@ -146,8 +146,8 @@ async function insertStubs(tx: Transaction, table: StubTable, rows: { id: string
 
 /** Owned when a present file links to the album or recording. */
 const owns = {
-  albums: (alias: string) => sql.raw(`exists (select 1 from media_files f where f.album_id = ${alias}.id and f.missing_since is null)`),
-  recordings: (alias: string) => recordingOwned(`${alias}.id`),
+  albums: (alias: string) => sql.raw(`exists (select 1 from media_files f where f.album_id = ${alias}.id and (f.missing_since is null or f.remote))`),
+  recordings: (alias: string) => recordingHeld(`${alias}.id`),
 }
 
 /**

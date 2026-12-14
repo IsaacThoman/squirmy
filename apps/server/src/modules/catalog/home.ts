@@ -73,7 +73,7 @@ export async function home(userId: string, { tz }: HomeQuery = {}): Promise<Home
   const playable = (track: TrackSummary) =>
     !track.blocked
     && !track.artists.some((artist) => blockedArtists.has(artist.id))
-    && (track.availability === 'server' || (track.availability === 'on_demand' && requester))
+    && (track.availability === 'server' || track.availability === 'remote' || (track.availability === 'on_demand' && requester))
     && (allowsExplicit || track.explicit !== true)
   const [jump, because, becauseSeed, topArtists, rediscover, mostPlayed, playlists, customMixes, recentlyAdded, newReleases, wanted, daypart] = await Promise.all([
     jumpBackIn(userId, requester),

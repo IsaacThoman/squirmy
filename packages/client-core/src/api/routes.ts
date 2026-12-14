@@ -251,6 +251,7 @@ export const apiRoutes = {
   'acquisition.restartProvider': 'POST /admin/acquisition/providers/:id/restart',
   'acquisition.catalog': 'GET /admin/acquisition/catalog',
   'acquisition.clearProviderMisses': 'POST /admin/acquisition/providers/:id/clear-misses',
+  'acquisition.syncProviderHoldings': 'POST /admin/acquisition/providers/:id/sync-holdings',
   'acquisition.policy': 'GET /admin/acquisition/policy',
   'acquisition.updatePolicy': 'PATCH /admin/acquisition/policy',
   'acquisition.clearCache': 'POST /admin/acquisition/cache/clear',

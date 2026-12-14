@@ -7,14 +7,15 @@ import type { FastifyInstance, InjectOptions } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, assets, customMixes, likes, mixes, playlistItems, playlists, plays, ratings, recordings, users, wants } from '../../database/schema.js'
+import { acquisitionProviders, albums, assets, customMixes, libraryRoots, likes, mediaFiles, mixes, playlistItems, playlists, plays, ratings, recordings, users, wants } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { invalidate, publishChanges } from '../../realtime/index.js'
 import { body, errorCode, signIn } from '../../test/api.js'
-import { createAsset, createFile, createPlay } from '../../test/catalog.js'
+import { createAsset, createFile, createHolding, createHoldingProvider, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot } from '../../test/factories.js'
+import { invalidateProviders } from '../acquisition/providers.js'
 import { setRating } from './likes.js'
 import { refreshWants } from './wants.js'
 
@@ -475,6 +476,27 @@ describe('userdata', () => {
 
       expect(errorCode(await call(wanter, { method: 'PUT', url: `/me/wants/artist/${owned.artist.id}` }), 400)).toBe('invalid_request')
       expect(errorCode(await call(wanter, { method: 'PUT', url: `/me/wants/album/${newId()}` }), 404)).toBe('album_not_found')
+    })
+
+    it('fulfils wants a provider\'s holdings cover, since they play for everyone', async () => {
+      const wanter = await signIn()
+      const album = await createAlbum()
+      const single = await createAlbum({ tracks: [{ title: 'Held single' }] })
+      const track = single.tracks[0]!.recordingId
+      const provider = await createHoldingProvider()
+      invalidateProviders()
+      try {
+        for (const one of album.tracks) await createHolding({ provider, recordingId: one.recordingId, albumId: album.albumId })
+        await createHolding({ provider, recordingId: track, albumId: single.albumId })
+        body(await call(wanter, { method: 'PUT', url: `/me/wants/album/${album.albumId}` }), Ok)
+        body(await call(wanter, { method: 'PUT', url: `/me/wants/track/${track}` }), Ok)
+        expect((await wantsOf(wanter)).items.map(describeItem)).toEqual([['track', track, true], ['album', album.albumId, true]])
+      } finally {
+        await db.delete(mediaFiles).where(eq(mediaFiles.rootId, provider.rootId))
+        await db.delete(libraryRoots).where(eq(libraryRoots.id, provider.rootId))
+        await db.delete(acquisitionProviders).where(eq(acquisitionProviders.id, provider.id))
+        invalidateProviders()
+      }
     })
 
     it('follows merges when wanting', async () => {

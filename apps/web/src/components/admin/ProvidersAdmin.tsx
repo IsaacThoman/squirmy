@@ -5,8 +5,8 @@ import {
   type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type ClearAcquisitionCacheScope, type LibraryRoot,
   type ProviderPeerKey, type ProviderServerSettings,
 } from '@squirmy/contracts'
-import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleStop, HardDrive, History, KeyRound, MoreHorizontal, Pencil, PlugZap, Plus, Power, RefreshCw, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleStop, HardDrive, History, KeyRound, Library, MoreHorizontal, Pencil, PlugZap, Plus, Power, RefreshCcw, RefreshCw, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { z } from 'zod'
 import { errorMessage, errorsFromApi, errorsFromIssues, useFormSubmit, type FormErrors } from '@/api/errors'
@@ -52,6 +52,8 @@ type ProvidersAdminProps = {
   catalog?: AcquisitionCatalogItem[]
   /** Restarts the process of a provider the desktop app runs; resolves to the provider afterwards. */
   onRestart?: (providerId: string) => Promise<AcquisitionProvider>
+  /** Reads everything a provider in the collection holds again ("Sync now"); resolves to the provider afterwards. */
+  onSyncHoldings: (providerId: string) => Promise<AcquisitionProvider>
   /** Asks the provider again for every track it could not supply ("Retry unavailable tracks"). */
   onClearMisses: (providerId: string) => Promise<{ cleared: number; provider: AcquisitionProvider }>
   /** Deletes cached provider deliveries matching the chosen scope. */
@@ -71,12 +73,12 @@ type MoreJobs = { load: () => void; loading: boolean; failed: boolean }
 
 const NO_CATALOG: AcquisitionCatalogItem[] = []
 
-type ProviderDialog = { kind: 'add' } | { kind: 'edit' | 'delete'; provider: AcquisitionProvider }
+type ProviderDialog = { kind: 'add' } | { kind: 'edit' | 'delete' | 'leave-collection'; provider: AcquisitionProvider }
 
 const coverageLabels = { assume_available: 'Offers everything', must_resolve: 'Checks each track' } as const
 
 /** Acquisition providers: the services that can supply missing music, how they are used, and what they were asked for. */
-export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, catalog = NO_CATALOG, onRestart, onClearMisses, onClearCache, onSavePolicy, serverSettings, peerKeys, onSaveServerSettings, onCreatePeerKey, onDeletePeerKey, failures }: ProvidersAdminProps) {
+export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, catalog = NO_CATALOG, onRestart, onSyncHoldings, onClearMisses, onClearCache, onSavePolicy, serverSettings, peerKeys, onSaveServerSettings, onCreatePeerKey, onDeletePeerKey, failures }: ProvidersAdminProps) {
   const [dialog, setDialog] = useState<ProviderDialog | null>(null)
   const close = (open: boolean) => { if (!open) setDialog(null) }
   // A provider added shows in the list; the note says whether it answered.
@@ -117,6 +119,9 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
                   onToggle={enabled => onUpdate(provider.id, { enabled })}
                   onTest={() => onTest(provider.id)}
                   onRestart={onRestart && (() => onRestart(provider.id))}
+                  onIncludeInCollection={() => onUpdate(provider.id, { includeInCollection: true })}
+                  onLeaveCollection={() => setDialog({ kind: 'leave-collection', provider })}
+                  onSyncHoldings={() => onSyncHoldings(provider.id)}
                   onClearMisses={() => onClearMisses(provider.id)}
                   onEdit={() => setDialog({ kind: 'edit', provider })}
                   onDelete={() => setDialog({ kind: 'delete', provider })}
@@ -150,9 +155,17 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
         open={dialog?.kind === 'delete'}
         onOpenChange={close}
         title={dialog?.kind === 'delete' ? `Delete ${dialog.provider.name}?` : ''}
-        description="The server stops asking it for music. Music it already supplied stays in the cache until it makes room for newer songs."
+        description={`The server stops asking it for music${dialog?.kind === 'delete' && dialog.provider.collection.enabled ? ', and its music leaves the collection' : ''}. Music it already supplied stays in the cache until it makes room for newer songs.`}
         confirmLabel="Delete provider"
         onConfirm={() => dialog?.kind === 'delete' ? onDelete(dialog.provider.id) : Promise.resolve()}
+      />
+      <ConfirmDialog
+        open={dialog?.kind === 'leave-collection'}
+        onOpenChange={close}
+        title={dialog?.kind === 'leave-collection' ? `Remove ${dialog.provider.name} from the collection?` : ''}
+        description="Its music leaves the collection. Songs already fetched stay in the cache until it makes room for newer songs."
+        confirmLabel="Remove from collection"
+        onConfirm={() => dialog?.kind === 'leave-collection' ? onUpdate(dialog.provider.id, { includeInCollection: false }) : Promise.resolve()}
       />
     </div>
   )
@@ -165,12 +178,16 @@ type ProviderRowProps = {
   onToggle: (enabled: boolean) => Promise<unknown>
   onTest: () => Promise<AcquisitionProvider>
   onRestart?: () => Promise<AcquisitionProvider>
+  onIncludeInCollection: () => Promise<unknown>
+  /** Asks first: turning the option off takes the provider's music out of the collection. */
+  onLeaveCollection: () => void
+  onSyncHoldings: () => Promise<AcquisitionProvider>
   onClearMisses: () => Promise<{ cleared: number; provider: AcquisitionProvider }>
   onEdit: () => void
   onDelete: () => void
 }
 
-function ProviderRow({ provider, onToggle, onTest, onRestart, onClearMisses, onEdit, onDelete }: ProviderRowProps) {
+function ProviderRow({ provider, onToggle, onTest, onRestart, onIncludeInCollection, onLeaveCollection, onSyncHoldings, onClearMisses, onEdit, onDelete }: ProviderRowProps) {
   const [testing, setTesting] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [retrying, setRetrying] = useState(false)
@@ -294,6 +311,9 @@ function ProviderRow({ provider, onToggle, onTest, onRestart, onClearMisses, onE
           <span>{result.ok ? `Connected. It calls itself “${result.provider.capabilities?.name}”.` : `Could not connect: ${result.message}`}</span>
         </div>
       )}
+      {(provider.collection.supported || provider.collection.enabled) && (
+        <CollectionOption provider={provider} onInclude={onIncludeInCollection} onLeave={onLeaveCollection} onSync={onSyncHoldings} />
+      )}
       {capabilities && (
         <dl className="grid grid-cols-2 gap-x-6 gap-y-2 rounded-lg bg-muted/50 px-3 py-2.5 sm:ml-12 sm:grid-cols-4">
           <Capability label="Reports itself as" value={capabilities.version ? `${capabilities.name} ${capabilities.version}` : capabilities.name} />
@@ -303,6 +323,56 @@ function ProviderRow({ provider, onToggle, onTest, onRestart, onClearMisses, onE
         </dl>
       )}
     </li>
+  )
+}
+
+/**
+ * "Include in collection" for a provider that can list what it holds, and while it is on, how
+ * far its music is in. Turning it on saves at once; turning it off asks first (`onLeave`).
+ */
+function CollectionOption({ provider, onInclude, onLeave, onSync }: { provider: AcquisitionProvider; onInclude: () => Promise<unknown>; onLeave: () => void; onSync: () => Promise<unknown> }) {
+  const labelId = useId()
+  const [syncing, setSyncing] = useState(false)
+  const { note, run } = useNote()
+  const { enabled, state, items, lastSyncedAt, error } = provider.collection
+  const sync = async () => {
+    setSyncing(true)
+    await run(onSync)
+    setSyncing(false)
+  }
+  // A provider turned off neither syncs nor plays: what it holds stays listed until it is back.
+  const paused = enabled && !provider.enabled && state !== 'removing'
+  const busy = !paused && (state === 'syncing' || state === 'removing')
+  const tracks = plural(items, 'track')
+  let status: ReactNode = 'Everything it holds appears in the collection and is fetched when played.'
+  if (state === 'removing') status = `Removing ${tracks} from the collection…`
+  else if (paused) status = items > 0 ? `${tracks}. They do not play while it is turned off.` : 'Syncs once it is turned on.'
+  // The first sync counts up; a later one starts from what the last one found.
+  else if (state === 'syncing') status = items === 0 ? 'Syncing…' : lastSyncedAt ? `${tracks} · syncing…` : `Syncing… ${tracks} so far`
+  else if (enabled) status = [tracks, lastSyncedAt && `synced ${formatRelative(lastSyncedAt)}`].filter(Boolean).join(' · ')
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm sm:ml-12">
+      <Library aria-hidden className="size-4 shrink-0 self-start mt-0.5 text-muted-foreground" />
+      <div className="min-w-0 flex-[1_1_14rem]">
+        <p id={labelId} className="font-medium">Include in collection</p>
+        <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground tabular">
+          {busy && <Spinner label={null} className="size-3 text-current" />}
+          <span role={busy ? 'status' : undefined}>{status}</span>
+        </p>
+        {enabled && state === 'error' && error && <p className="mt-0.5 break-words text-xs text-destructive">Sync failed: {error}</p>}
+        <InlineNote note={note} className="mt-1" />
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-3">
+        {enabled && provider.enabled && (state === 'synced' || state === 'error') && (
+          <Button size="sm" variant="outline" pending={syncing} onClick={() => void sync()}>{!syncing && <RefreshCcw />}Sync now</Button>
+        )}
+        <Switch
+          aria-labelledby={labelId}
+          checked={enabled}
+          onCheckedChange={next => (next ? void run(onInclude) : onLeave())}
+        />
+      </div>
+    </div>
   )
 }
 

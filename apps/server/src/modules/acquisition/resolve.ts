@@ -25,6 +25,7 @@ import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { ownedRecordings } from './catalog.js'
 import { busyWaitSeconds, ProviderCallError, resolveItems, type ProviderTrace } from './client.js'
+import { listedHoldings } from './holdings.js'
 import { currentMisses, expireMisses, recordMisses } from './misses.js'
 import { activeProviders, noteProviderError, supportsDolbyAtmos, type ActiveProvider } from './providers.js'
 import { offerMatchesTier } from './tiers.js'
@@ -62,12 +63,19 @@ export function usableOffers(offers: readonly ProviderOffer[], now = Date.now())
 }
 
 /**
- * Of the given unowned recordings, those some active provider covers: every one without a
+ * Of the given unowned recordings, those some active provider covers: every one with a
+ * covered holding, every one without a
  * recent miss for an `assume_available` provider, those with a recent positive resolve for
  * a `must_resolve` provider. Recordings a `must_resolve` provider has not answered for yet
  * are queued for resolving.
  */
-export async function coveredRecordings(providers: readonly ActiveProvider[], ids: readonly string[]): Promise<Set<string>> {
+export async function coveredRecordings(providers: readonly ActiveProvider[], allIds: readonly string[]): Promise<Set<string>> {
+  // A covered holding needs no answer from anyone: its provider listed it. No miss counts
+  // against it and nothing is resolved for it (holdings.ts).
+  const listed = await listedHoldings(allIds, providers.filter((provider) => provider.collection).map((provider) => provider.id))
+  const held = new Set(listed.filter((row) => !row.waiting).map((row) => row.id))
+  const ids = held.size === 0 ? allIds : allIds.filter((id) => !held.has(id))
+  if (ids.length === 0) return held
   const mustResolve = providers.filter((provider) => provider.coverage === 'must_resolve')
   const now = Date.now()
   const [misses, offers] = await Promise.all([
@@ -80,13 +88,15 @@ export async function coveredRecordings(providers: readonly ActiveProvider[], id
     )),
   ])
   const missed = new Set(misses.map((row) => `${row.providerId}:${row.id}`))
+  // During backoff, skip only the provider that listed the file. Others may still cover it.
+  const waiting = new Set(listed.filter((row) => row.waiting).map((row) => `${row.providerId}:${row.id}`))
   const offered = new Set(offers.map((row) => `${row.providerId}:${row.id}`))
-  const covered = new Set<string>()
+  const covered = new Set<string>(held)
   for (const provider of providers) {
     const unresolved: string[] = []
     for (const id of ids) {
       const key = `${provider.id}:${id}`
-      if (missed.has(key)) continue
+      if (missed.has(key) || waiting.has(key)) continue
       if (provider.coverage === 'assume_available' || offered.has(key)) covered.add(id)
       else unresolved.push(id)
     }
@@ -248,10 +258,13 @@ async function withRecordingResolve<T>(provider: ActiveProvider, work: () => Pro
 /** Rechecks the database in the worker, including jobs enqueued before another batch answered. */
 async function resolveUncached(provider: ActiveProvider, targets: Map<string, string | null>, ttl: number, requestedId?: string, timeoutMs?: number, trace?: ProviderTrace) {
   const ids = [...targets.keys()]
-  const [owned, misses, offers] = await Promise.all([
-    ownedRecordings(ids.filter((id) => id !== requestedId)), currentMisses(ids), cachedOffers([provider.id], ids, ttl),
+  const speculative = ids.filter((id) => id !== requestedId)
+  const [owned, misses, offers, listed] = await Promise.all([
+    ownedRecordings(speculative), currentMisses(ids), cachedOffers([provider.id], ids, ttl),
+    provider.collection ? listedHoldings(speculative, [provider.id]) : [],
   ])
   const answered = new Set(misses.filter((miss) => miss.providerId === provider.id).map((miss) => miss.id))
+  for (const row of listed) answered.add(row.id)
   for (const row of offers) if (usableOffers(row.offers).some((offer) => !offer.spatial)) answered.add(row.recordingId)
   for (const id of ids) if (owned.has(id) || answered.has(id)) targets.delete(id)
   return resolveRecordings(provider, targets, { timeoutMs, trace })
@@ -423,7 +436,7 @@ export async function announceAvailability(ids: readonly string[]) {
   const albums = await db.execute<{ id: string }>(sql`
     select distinct rel.album_id as id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = any(${uuidArray(recordingIds)})
     union
-    select album_id from media_files where recording_id = any(${uuidArray(recordingIds)}) and album_id is not null and missing_since is null
+    select album_id from media_files where recording_id = any(${uuidArray(recordingIds)}) and album_id is not null and (missing_since is null or remote)
     union
     select album_hint_id from recordings where id = any(${uuidArray(recordingIds)}) and album_hint_id is not null`)
   const [tracks, albumInfo] = await Promise.all([trackAvailability(recordingIds), albumAvailability(albums.map((album) => album.id))])

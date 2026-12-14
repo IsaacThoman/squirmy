@@ -107,14 +107,15 @@ const sourced = sql.raw('exists (select 1 from releases sourced where sourced.al
 /**
  * SQL condition: the album (alias `a`) is more than a row ingest built from a delivery's
  * tags. Such a row has no MusicBrainz id, is not a search stub, carries no external id, has
- * no track list from a source and holds no file that was not delivered by a provider. A
+ * no track list from a source and holds no file that was not delivered by a provider (a
+ * holding is such a file: its album is part of the collection). A
  * delivered file is known by its source, or by its import's folder until the import has
  * marked it.
  */
 const real = sql.raw(`(a.mbid is not null or a.detail_level = 0
   or exists (select 1 from external_ids known where known.entity_type = 'album' and known.entity_id = a.id)
   or exists (select 1 from releases sourced where sourced.album_id = a.id and (sourced.mbid is not null or sourced.fetched_at is not null))
-  or exists (select 1 from media_files own where own.album_id = a.id and own.missing_since is null and not starts_with(own.source, 'provider:')
+  or exists (select 1 from media_files own where own.album_id = a.id and (own.missing_since is null or own.remote) and not starts_with(own.source, 'provider:')
     and not exists (select 1 from imports delivery where delivery.kind = 'acquisition' and delivery.target_root_id = own.root_id
       and starts_with(own.rel_path, '${INCOMING_FOLDER}/' || delivery.id::text || '/'))))`)
 

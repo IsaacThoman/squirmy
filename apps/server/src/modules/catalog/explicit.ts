@@ -93,7 +93,7 @@ export async function cleanVersions(ids: readonly string[]): Promise<Map<string,
       ${prefixes}::text[], ${durations}::int[]) v(id, artist_id, prefix, duration_ms)
     cross join lateral (
       select c.id, c.title, c.popularity,
-        exists (select 1 from media_files f where f.recording_id = c.id and f.missing_since is null) as owned
+        exists (select 1 from media_files f where f.recording_id = c.id and (f.missing_since is null or f.remote)) as owned
       from recordings c
       where c.primary_artist_id = v.artist_id and c.id <> v.id and c.merged_into_id is null
         and c.title_key collate "C" like v.prefix collate "C"
