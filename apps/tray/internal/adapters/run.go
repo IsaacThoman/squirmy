@@ -36,7 +36,8 @@ func (c *child) setLastLine(line string) {
 }
 
 // exitReason describes an exit, with the last thing the adapter printed: that line
-// is usually the adapter saying what was wrong.
+// is usually the adapter saying what was wrong. An adapter ended by a signal said
+// nothing about it, so its last line (often its start-up line) would read as a cause.
 func (c *child) exitReason(when string) string {
 	// The output reader may be a moment behind the exit.
 	select {
@@ -44,16 +45,19 @@ func (c *child) exitReason(when string) string {
 	case <-time.After(500 * time.Millisecond):
 	}
 	status := "exit status 0"
+	signalled := false
 	if err := c.p.Wait(); err != nil {
 		status = err.Error()
+		var exit *exec.ExitError
+		signalled = errors.As(err, &exit) && exit.ExitCode() == -1
 	}
 	c.mu.Lock()
 	last := c.lastLine
 	c.mu.Unlock()
-	if last == "" {
-		return fmt.Sprintf("the adapter exited %s (%s)", when, status)
+	if last == "" || signalled {
+		return fmt.Sprintf("The adapter exited %s (%s)", when, status)
 	}
-	return fmt.Sprintf("the adapter exited %s (%s): %s", when, status, last)
+	return fmt.Sprintf("The adapter exited %s (%s): %s", when, status, last)
 }
 
 // permanentError is a start failure that trying again cannot fix.
