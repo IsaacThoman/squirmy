@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { createProviderServer, ProviderBusyError, textKey, titleKey, type ProviderServer } from './index.js'
+import { PassThrough } from 'node:stream'
+import {
+  adapterEnvironment, checkSettings, createProviderServer, ProviderBusyError, ProviderSettingsError, stopOnShutdown, textKey, titleKey, watchShutdown,
+  type ProviderServer, type SettingValues,
+} from './index.js'
 
 describe('provider kit', () => {
   let provider: ProviderServer
@@ -117,6 +121,143 @@ describe('provider kit', () => {
       await busyProvider.close()
       server.close()
     }
+  })
+
+  it('declares no settings and refuses PUT /settings when it has none', async () => {
+    expect(provider.configured).toBe(true)
+    const response = await fetch(`${base}/settings`, { method: 'PUT', headers: { authorization: 'Bearer kit-secret-value' }, body: JSON.stringify({ values: {} }) })
+    expect(response.status).toBe(404)
+  })
+
+  describe('with settings', () => {
+    let configurable: ProviderServer
+    let url = ''
+    const applied: SettingValues[] = []
+    const resolveBody = JSON.stringify({ items: [{ ref: '1', kind: 'recording', recording: { mbid: null, isrcs: [], title: 'T', artist: 'A', durationMs: null, album: null } }] })
+    const acquireBody = JSON.stringify({ jobId: '01937f0e-0000-7000-8000-000000000999', offerId: 'x', delivery: { uploadUrl: 'http://127.0.0.1:9/files', completeUrl: 'http://127.0.0.1:9/complete', token: 't' } })
+    const send = (method: string, route: string, body?: string, secret = 'kit-secret-value') => fetch(`${url}${route}`, { method, headers: { authorization: `Bearer ${secret}` }, body })
+    const put = (values: Record<string, unknown>) => send('PUT', '/settings', JSON.stringify({ values }))
+
+    beforeAll(async () => {
+      configurable = createProviderServer({
+        secret: 'kit-secret-value',
+        capabilities: { name: 'Configurable', coverage: 'must_resolve', kinds: ['recording'], formats: [], maxConcurrent: 1 },
+        settings: {
+          fields: [
+            { key: 'folder', label: 'Folder', type: 'folder', required: true },
+            { key: 'token', label: 'Token', type: 'secret' },
+            { key: 'minutes', label: 'Every', type: 'number', default: 60, min: 0, max: 100, unit: 'minutes' },
+            { key: 'quality', label: 'Quality', type: 'select', options: [{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }] },
+            { key: 'verbose', label: 'Verbose', type: 'boolean', default: false },
+          ],
+          apply(values) {
+            if (values.folder === '/missing') throw new ProviderSettingsError('The folder does not exist', { folder: 'This folder does not exist' })
+            applied.push(values)
+          },
+        },
+        resolve: () => [],
+        fetch: async () => ({ files: [] }),
+        onError: () => {},
+      })
+      url = await configurable.listen()
+    })
+    afterAll(() => configurable.close())
+
+    it('starts not configured: it describes its fields and answers 503 not_configured', async () => {
+      const capabilities = await (await send('GET', '/capabilities')).json() as { settings: { configured: boolean; fields: { key: string; required: boolean }[] } }
+      expect(capabilities.settings.configured).toBe(false)
+      expect(capabilities.settings.fields.map((field) => [field.key, field.required])).toEqual([['folder', true], ['token', false], ['minutes', false], ['quality', false], ['verbose', false]])
+      for (const [route, body] of [['/resolve', resolveBody], ['/acquire', acquireBody]] as const) {
+        const response = await send('POST', route, body)
+        expect(response.status).toBe(503)
+        expect(await response.json()).toEqual({ error: 'not_configured' })
+      }
+      expect(configurable.jobs.size).toBe(0)
+      expect((await send('PUT', '/settings', JSON.stringify({ values: {} }), 'wrong-secret-value')).status).toBe(401)
+    })
+
+    it('rejects values that do not fit the fields, naming each field, and stays not configured', async () => {
+      const response = await put({ token: 5, minutes: 500, quality: 'medium', verbose: 'yes', other: 1 })
+      expect(response.status).toBe(422)
+      expect(await response.json()).toEqual({
+        error: 'Some settings are not valid',
+        fields: {
+          folder: 'This is required', token: 'This must be text', minutes: 'This must be at most 100', quality: 'This is not one of the choices',
+          verbose: 'This must be on or off', other: 'This is not one of the settings',
+        },
+      })
+      expect((await put({ folder: '' })).status).toBe(422)
+      expect((await put({ folder: '/music', minutes: '5' })).status).toBe(422)
+      expect((await send('PUT', '/settings', JSON.stringify({ folder: '/music' }))).status).toBe(400)
+      const refused = await put({ folder: '/missing' })
+      expect(refused.status).toBe(422)
+      expect(await refused.json()).toEqual({ error: 'The folder does not exist', fields: { folder: 'This folder does not exist' } })
+      expect(applied).toEqual([])
+      expect(configurable.configured).toBe(false)
+    })
+
+    it('takes accepted values with defaults filled in, replacing the earlier ones, and then serves', async () => {
+      const response = await put({ folder: '/music', token: 'abc', quality: 'low' })
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ configured: true })
+      expect(applied.at(-1)).toEqual({ folder: '/music', token: 'abc', minutes: 60, quality: 'low', verbose: false })
+      expect((await (await send('GET', '/capabilities')).json() as { settings: { configured: boolean } }).settings.configured).toBe(true)
+      expect((await send('POST', '/resolve', resolveBody)).status).toBe(200)
+
+      expect((await put({ folder: '/other', minutes: 0, token: null })).status).toBe(200)
+      expect(applied.at(-1)).toEqual({ folder: '/other', token: null, minutes: 0, quality: null, verbose: false })
+      // A rejected save leaves the provider with what it had.
+      expect((await put({ folder: '/missing' })).status).toBe(422)
+      expect(configurable.configured).toBe(true)
+      expect(applied).toHaveLength(2)
+    })
+  })
+
+  it('checks setting values on their own', () => {
+    expect(checkSettings([{ key: 'name', label: 'Name', type: 'text', required: false, default: 'Shelf' }], {})).toEqual({ name: 'Shelf' })
+    expect(() => checkSettings([{ key: 'name', label: 'Name', type: 'text', required: true }], { name: null })).toThrow(ProviderSettingsError)
+  })
+
+  it('reads how the desktop app runs an adapter from the environment', () => {
+    expect(adapterEnvironment({ SQUIRMY_ADAPTER_MANAGED: '1', SQUIRMY_ADAPTER_SECRET: 'abc', PORT: '51000', HOST: '127.0.0.1' })).toEqual({ managed: true, secret: 'abc', port: 51000, host: '127.0.0.1' })
+    // Run by hand, a stray secret variable is not used.
+    expect(adapterEnvironment({ SQUIRMY_ADAPTER_SECRET: 'abc' })).toEqual({ managed: false, secret: undefined, port: undefined, host: undefined })
+  })
+
+  it('shuts down once when stdin says shutdown or closes', async () => {
+    const said = new PassThrough()
+    let count = 0
+    watchShutdown(said, () => { count += 1 })
+    said.write('hello\nshut')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(count).toBe(0)
+    said.write('down\r\nshutdown\n')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(count).toBe(1)
+    said.end()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(count).toBe(1)
+
+    const closed = new PassThrough()
+    let ended = 0
+    watchShutdown(closed, () => { ended += 1 })
+    closed.end()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(ended).toBe(1)
+  })
+
+  it('closes the provider and exits when a managed adapter loses stdin, and ignores stdin otherwise', async () => {
+    const input = new PassThrough()
+    const done = new Promise<number>((resolve) => stopOnShutdown(async () => {}, { managed: true, input, exit: resolve }))
+    input.end()
+    expect(await done).toBe(0)
+
+    const unmanaged = new PassThrough()
+    let exited = false
+    stopOnShutdown(async () => {}, { input: unmanaged, exit: () => { exited = true } })
+    unmanaged.end()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(exited).toBe(false)
   })
 
   it('compares text without case, accents or punctuation', () => {
