@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { AcquireResponse, AlbumDetail, PlaybackDescriptor, TrackSummary, type ProviderHolding, type ProviderResolveItem, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
+import { AcquireResponse, AlbumDetail, type EntityChange, PlaybackDescriptor, TrackSummary, type ProviderHolding, type ProviderResolveItem, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
 import { createProviderServer, type DeliveryFile, type ProviderServer } from '@squirmy/provider-kit'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -33,7 +33,7 @@ import { sessionsModule } from '../sessions/index.js'
 import { deleteCachedFile } from './evict.js'
 import { OUTAGE_REASON } from './health.js'
 import { acquisitionModule } from './index.js'
-import { configureAcquisition } from './jobs.js'
+import { announceHoldingRetry, configureAcquisition } from './jobs.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { invalidateProviders } from './providers.js'
 
@@ -57,7 +57,7 @@ async function eventually(check: () => void | Promise<void>, timeoutMs = 60_000)
 }
 
 type User = Awaited<ReturnType<typeof signIn>>
-type Device = { client: SessionClient; engine: FakeEngine; socket: SquirmySocket; events: ServerEvent[] }
+type Device = { client: SessionClient; engine: FakeEngine; socket: SquirmySocket; events: ServerEvent[]; changes: EntityChange[] }
 
 describe('playing a holding', () => {
   useTestDatabase()
@@ -146,6 +146,8 @@ describe('playing a holding', () => {
     const socket: SquirmySocket = connect(url, { path: '/socket.io', transports: ['websocket'], reconnection: false, auth: { token } })
     const events: ServerEvent[] = []
     socket.on('event', (event) => events.push(event))
+    const changes: EntityChange[] = []
+    socket.on('changes', ({ changes: received }) => changes.push(...received))
     const engine = new FakeEngine()
     const client = new SessionClient({
       transport: createSocketTransport(socket),
@@ -159,7 +161,7 @@ describe('playing a holding', () => {
       reportIntervalMs: 3_600_000,
     })
     client.start()
-    const created = { client, engine, socket, events }
+    const created = { client, engine, socket, events, changes }
     devices.push(created)
     await eventually(() => expect(client.getSnapshot().connection).toBe('online'), 5000)
     return created
@@ -295,8 +297,19 @@ describe('playing a holding', () => {
     expect((await summaryOf(track.recordingId)).availability).toBe('none')
     expect((await listLibraryTracks(member.id, { limit: 200, sort: 'recent' })).items.map((item) => item.id)).toContain(track.recordingId)
 
+    // When the wait is over, every client is told the track plays again.
+    const [queued] = await db.execute<{ startAfter: Date }>(sql`
+      select start_after as "startAfter" from pgboss.job where name = 'acquisition.holding-retry' and data->>'fileId' = ${track.fileId}`)
+    expect(new Date(queued!.startAfter).getTime()).toBeGreaterThan(Date.now() + 9 * 60_000)
+    await announceHoldingRetry({ fileId: track.fileId })
+    const announced = () => phone.changes.flatMap((change) => change.kind === 'availability' ? change.tracks.filter((one) => one.id === track.recordingId).map((one) => one.availability) : [])
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    // Not while it waits.
+    expect(announced().at(-1)).not.toBe('remote')
     await db.update(acquisitionHoldings).set({ retryAfter: new Date(Date.now() - 1000) }).where(eq(acquisitionHoldings.fileId, track.fileId))
     expect((await summaryOf(track.recordingId)).availability).toBe('remote')
+    await announceHoldingRetry({ fileId: track.fileId })
+    await eventually(() => expect(announced().at(-1)).toBe('remote'), 5000)
     failing = false
     play(phone, track.recordingId, track.albumId)
     await eventually(async () => expect(await jobsFor(track.recordingId)).toHaveLength(2))

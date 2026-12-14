@@ -52,7 +52,7 @@ import { albumWithTracks, ownedRecordings, providerAlbumQuery } from './catalog.
 import { acquire, busyWaitSeconds, jobStatus, ProviderCallError, resolveItems, saysBusy, type ProviderTrace } from './client.js'
 import { announceOutcome, stillWorking } from './outcomes.js'
 import { discardUnrequested, evictWhenOver } from './evict.js'
-import { backOffHolding, coveredHoldings } from './holdings.js'
+import { backOffHolding, coveredHoldings, HOLDING_RETRY_MS } from './holdings.js'
 import { placeDelivery } from './place.js'
 import { deliveryUrls, getAcquisitionPolicy } from './policy.js'
 import { noteProviderDelivered, noteProviderFailure, recordProviderFailure } from './health.js'
@@ -149,6 +149,22 @@ type Ending = {
   cause?: EntryFailure
 }
 
+export type HoldingRetryJob = { fileId: string }
+
+/**
+ * The `acquisition.holding-retry` job, queued when a failed fetch left a holding alone for a
+ * while: tells every client its track plays again. Nothing to say when the holding is gone
+ * or failed again since (that failure queued a job of its own).
+ */
+export async function announceHoldingRetry({ fileId }: HoldingRetryJob): Promise<void> {
+  const [holding] = await db.execute<{ recordingId: string | null; waiting: boolean }>(sql`
+    select f.recording_id as "recordingId", coalesce(h.retry_after > now(), false) as waiting
+    from acquisition_holdings h join media_files f on f.id = h.file_id
+    where h.file_id = ${fileId}`)
+  if (!holding?.recordingId || holding.waiting) return
+  await announceAvailability([holding.recordingId])
+}
+
 /**
  * Ends a job once: frees its idempotency key, fails an import still receiving, records
  * misses, and tells the sessions which recordings are ready and which failed (those not
@@ -182,7 +198,7 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     if (targetTier) {
       await announceOutcome({ ready }, tx)
       const notReady = row.recordingIds.filter((id) => !ready.includes(id))
-      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady, staleHolding: false }
+      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady, staleHolding: false, backedOff: false }
     }
     // What the provider could not supply. A holding earns no miss for it: its provider
     // listed it, so it is asked again after a short wait rather than hidden for a day.
@@ -199,19 +215,21 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     const failed = unresolved.filter((id) => !existingFallback.has(id))
     const cause = health.outage || ending.outage ? 'outage' : ending.cause
     let staleHolding = false
+    let backedOff = false
     if (row.holdingFileId && ending.status !== 'completed' && cause !== 'outage') {
       staleHolding = ending.status === 'rejected' || lacking.length > 0
       await backOffHolding(tx, row.holdingFileId)
+      backedOff = true
     }
     if (cause) await announceOutcome({ ready: readyWithFallback, failed, cause }, tx)
     else {
       await announceOutcome({ ready: readyWithFallback, failed: failed.filter((id) => lacking.includes(id)), cause: 'unavailable' }, tx)
       await announceOutcome({ failed: failed.filter((id) => !lacking.includes(id)), cause: 'error' }, tx)
     }
-    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[], staleHolding }
+    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[], staleHolding, backedOff }
   })
   if (!ended) return null
-  const { row, ready, missed, failed, restored, tierFallback, staleHolding } = ended
+  const { row, ready, missed, failed, restored, tierFallback, staleHolding, backedOff } = ended
   const targetTier = requestedTier(row)
   if (targetTier && ending.providerFailure) await noteProviderError(row.providerId, ending.providerFailure).catch(report)
   if (row.importId && ending.status !== 'completed') {
@@ -232,6 +250,11 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
   // writes the item anew when its version changed or removes it when it is gone. An item
   // listed as before keeps its wait.
   if (staleHolding) await requestHoldingsSync(row.providerId).catch(report)
+  // Its track was just announced as not playable; once the wait is over it is again, and
+  // nothing else would say so.
+  if (backedOff && row.holdingFileId) {
+    await enqueue('acquisition.holding-retry', { fileId: row.holdingFileId } satisfies HoldingRetryJob, { startAfter: Math.ceil(HOLDING_RETRY_MS / 1000) + 1 }).catch(report)
+  }
   if (targetTier && row.albumId) await invalidate('all', [queryKeys.album(row.albumId)])
   // Its slot is free: the job first in line takes it now rather than at its next poll.
   await wakeWaiting(row.providerId).catch(report)
