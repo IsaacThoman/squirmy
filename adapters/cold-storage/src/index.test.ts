@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, mkdtemp, rename, rm, unlink } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, rename, rm, unlink } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -420,6 +420,22 @@ describe('cold storage holdings', () => {
     expect(moved.id).not.toBe(loose.id)
     expect(moved.contentId).toBe(loose.contentId)
     expect(await list({ since: delta.checkpoint })).toMatchObject({ items: [], removed: [], full: false })
+  })
+
+  it('keeps the files of a folder inside that cannot be read for now', async () => {
+    const before = await list()
+    const shore = path.join(folder, 'Low Tide/Shore')
+    const held = before.items.filter((item) => item.path.startsWith('Low Tide/Shore/')).map((item) => item.id).sort()
+    expect(held.length).toBeGreaterThan(0)
+    await chmod(shore, 0o000)
+    try {
+      await provider.index.scan()
+      expect(await revision()).toBe(before.checkpoint)
+      expect(await list({ since: before.checkpoint })).toMatchObject({ items: [], removed: [] })
+      expect(provider.index.all().filter((file) => file.relPath.startsWith('Low Tide/Shore/')).map((file) => file.id).sort()).toEqual(held)
+    } finally {
+      await chmod(shore, 0o755)
+    }
   })
 
   it('keeps what it listed, and answers busy, while the folder is gone or comes up empty', async () => {

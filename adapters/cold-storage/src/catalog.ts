@@ -14,6 +14,7 @@
  * Among several matching files the closest length wins, then lossless, then the higher bitrate.
  */
 import { createHash } from 'node:crypto'
+import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ProviderAlbumQuery, ProviderHoldingTags, ProviderRecordingQuery } from '@squirmy/contracts'
@@ -126,15 +127,42 @@ async function readFile(absolute: string, relPath: string, size: number, mtimeMs
   }
 }
 
-async function* walk(root: string, relDir = ''): AsyncGenerator<{ absolute: string; relPath: string }> {
-  // A folder inside that cannot be read is skipped. The root itself not being there is the
-  // caller's to notice (`ColdIndex.readable`): its files are not gone, the disk is.
-  const entries = await readdir(path.join(root, relDir), { withFileTypes: true }).catch(() => [])
+/** An error that says the path is not there, as opposed to one that says it cannot be read now. */
+const isGone = (error: unknown) => {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+/**
+ * Yields the audio files under `root`. A folder inside that cannot be read for any reason
+ * other than not being there is put in `unreadable`: its files are not gone, it only cannot
+ * be read now (EACCES, EIO, a share that dropped). The root itself not being there is the
+ * caller's to notice (`ColdIndex.readable`).
+ */
+async function* walk(root: string, unreadable: string[], relDir = ''): AsyncGenerator<{ absolute: string; relPath: string }> {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(path.join(root, relDir), { withFileTypes: true })
+  } catch (error) {
+    if (!isGone(error)) unreadable.push(relDir)
+    return
+  }
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
     const relPath = relDir ? `${relDir}/${entry.name}` : entry.name
-    if (entry.isDirectory()) yield* walk(root, relPath)
+    if (entry.isDirectory()) yield* walk(root, unreadable, relPath)
     else if (entry.isFile() && audioExtensions.has(path.extname(entry.name).toLowerCase())) yield { absolute: path.join(root, relPath), relPath }
+  }
+}
+
+/** The root's device and inode, or null when it cannot be read: a disk swapped or unmounted under the walk changes them. */
+async function rootIdentity(root: string): Promise<string | null> {
+  try {
+    await readdir(root)
+    const info = await stat(root)
+    return `${info.dev}:${info.ino}`
+  } catch {
+    return null
   }
 }
 
@@ -223,14 +251,22 @@ export class ColdIndex {
   }
 
   private async scanFolder(): Promise<ScanResult> {
-    this.rootReadable = await readdir(this.root).then(() => true, () => false)
+    const identity = await rootIdentity(this.root)
+    this.rootReadable = identity !== null
     const files = new Map(this.files)
     const seen = new Set<string>()
+    const unreadable: string[] = []
     let read = 0
-    for await (const { absolute, relPath } of walk(this.root)) {
-      const info = await stat(absolute).catch(() => null)
-      if (!info) continue
+    for await (const { absolute, relPath } of walk(this.root, unreadable)) {
       const id = hash(relPath)
+      let info: Awaited<ReturnType<typeof stat>>
+      try {
+        info = await stat(absolute)
+      } catch (error) {
+        // Not there any more is gone; cannot be read now keeps what the last scan read.
+        if (!isGone(error)) seen.add(id)
+        continue
+      }
       seen.add(id)
       const known = files.get(id)
       if (known && known.size === info.size && known.mtimeMs === info.mtimeMs) continue
@@ -239,7 +275,14 @@ export class ColdIndex {
       if (file) files.set(id, file)
       else files.delete(id)
     }
-    for (const id of files.keys()) if (!seen.has(id)) files.delete(id)
+    // A disk ejected or a share dropped partway makes every folder after it read as missing:
+    // nothing this walk found or did not find can be trusted then, so the last scan stands.
+    if (identity !== null && await rootIdentity(this.root) !== identity) {
+      this.rootReadable = false
+      return { files: this.files.size, read: 0 }
+    }
+    const kept = (relPath: string) => unreadable.some((dir) => dir === '' || relPath.startsWith(`${dir}/`))
+    for (const [id, file] of files) if (!seen.has(id) && !kept(file.relPath)) files.delete(id)
     if (read > 0 || files.size !== this.files.size) {
       // While I/O is in flight, resolve and fetch keep using the last complete scan.
       const lookup = lookups(files.values())
