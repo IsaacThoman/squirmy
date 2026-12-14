@@ -52,7 +52,9 @@ const inside = (parent: string, child: string) => {
 export async function insertRoot(input: { name: string; path: string; mode: LibraryRootMode; watch: boolean; template?: string | null }): Promise<RootRow> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('squirmy:library-roots'))`)
-    for (const existing of await tx.select({ id: libraryRoots.id, path: libraryRoots.path }).from(libraryRoots)) {
+    // The stand-in root of a provider's holdings is no folder: resolved as one it would seem
+    // to be in the working directory.
+    for (const existing of await tx.select({ id: libraryRoots.id, path: libraryRoots.path }).from(libraryRoots).where(folderRoot)) {
       // The id lets a client that added the folder before treat it as already added.
       if (existing.path === input.path) throw new AppError(409, 'duplicate_root', 'That folder is already a library root', { rootId: existing.id })
       if (inside(existing.path, input.path) || inside(input.path, existing.path)) {

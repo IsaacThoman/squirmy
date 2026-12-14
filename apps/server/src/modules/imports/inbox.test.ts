@@ -6,10 +6,11 @@ import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { imports } from '../../database/schema.js'
+import { imports, libraryRoots } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { makeTone } from '../../test/audio.js'
+import { createHoldingProvider } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { insertRoot } from '../library/roots.js'
 import { startInbox, stopInbox } from './inbox.js'
@@ -68,6 +69,14 @@ describe('inbox', () => {
     expect(await checkImportSettings({ inboxPath: `${inbox}/` })).toEqual({ inboxPath: inbox })
     // A folder in the platform's temp folder is a fine inbox.
     expect(await checkInboxPath(inbox)).toBe(inbox)
+    // The stand-in root of a provider's holdings is no folder, so nothing can be inside or around it.
+    const holder = await createHoldingProvider()
+    try {
+      const around = await realpath(path.dirname(process.cwd()))
+      expect(await checkInboxPath(around)).toBe(around)
+    } finally {
+      await db.delete(libraryRoots).where(eq(libraryRoots.id, holder.rootId))
+    }
   })
 
   it('refuses the file system root, the home folder and system folders', async () => {
