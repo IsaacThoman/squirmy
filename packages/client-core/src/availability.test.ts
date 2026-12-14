@@ -2,7 +2,7 @@ import type { AlbumSummary, TrackAvailability } from '@squirmy/contracts'
 import { describe, expect, it } from 'vitest'
 import {
   albumNote, albumPresentation, ARTIST_BLOCKED_LABEL, artistAvailabilityNote, artistBlocked, artistReleaseCounts, blockedLabel, canFetch, EXPLICIT_OFF_LABEL,
-  explicitBlocked, isArtistBlocked, isPlayable, isTrackBlocked, librarySave, playableIfUnblocked, TRACK_BLOCKED_LABEL, trackBlockLabel, UNAVAILABLE_LABEL,
+  explicitBlocked, isArtistBlocked, isPlayable, isTrackBlocked, librarySave, playableIfUnblocked, startsPreparing, TRACK_BLOCKED_LABEL, trackBlockLabel, UNAVAILABLE_LABEL,
   unavailableLabel, type Viewer,
 } from './availability.js'
 
@@ -27,6 +27,8 @@ describe('isPlayable', () => {
     // availability, requester, non-requester
     ['server', true, true],
     ['on_demand', true, false],
+    // A provider's holding: the operator has the file, so who may fetch does not matter.
+    ['remote', true, true],
     ['none', false, false],
   ]
   it.each(cells)('%s: requester %s, non-requester %s', (availability, requester, other) => {
@@ -34,6 +36,12 @@ describe('isPlayable', () => {
     expect(isPlayable({ availability }, admin)).toBe(requester)
     expect(isPlayable({ availability }, member)).toBe(other)
     expect(isPlayable({ availability }, null)).toBe(other)
+  })
+})
+
+describe('startsPreparing', () => {
+  it('is true of tracks the server fetches when they are played', () => {
+    expect((['server', 'on_demand', 'remote', 'none'] as const).map((availability) => startsPreparing({ availability }))).toEqual([false, true, true, false])
   })
 })
 

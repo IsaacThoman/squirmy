@@ -2,9 +2,10 @@
  * The one place that decides availability (docs/architecture.md, "Availability").
  *
  * - A recording is owned when a present media file (`missing_since` is null) links to it.
- * - An unowned recording is `on_demand` when the acquisition seam says a provider can
- *   supply it, else `none`.
- * - An album counts owned recordings on its track list (`albumTrackList` in pages.ts): its
+ * - An unowned recording is `remote` when a provider keeps it as a covered holding
+ *   (acquisition/holdings.ts): it plays for everyone, fetched when played. Otherwise it is
+ *   `on_demand` when the acquisition seam says a provider can supply it, else `none`.
+ * - An album counts recordings that play for everyone (owned, or `remote`) on its track list (`albumTrackList` in pages.ts): its
  *   canonical release, plus owned recordings of files of that edition that the release
  *   does not list (a file of another edition the server holds counts on that edition). All is `full`, some is `partial`. With none owned it is `on_demand` when
  *   any track is (decision 6: dimmed only when nothing on it plays; one track a provider
@@ -27,6 +28,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { mediaFiles } from '../../database/schema.js'
 import { albumCoveredWithoutTracks, onDemandRecordings } from '../acquisition/coverage.js'
+import { collectionProviderIds, holdingCovers, remoteRecordings } from '../acquisition/holdings.js'
 import { uuidArray } from './sql.js'
 
 /** SQL condition: a present file links to the recording id expression. */
@@ -218,15 +220,17 @@ export async function trackAvailability(recordingIds: readonly string[]): Promis
     where recording_id = any(${uuidArray(ids)}) and missing_since is null`)
   const ownedIds = new Set(owned.map((row) => row.id))
   const unowned = ids.filter((id) => !ownedIds.has(id))
-  const onDemand = unowned.length > 0 ? await onDemandRecordings(unowned) : new Set<string>()
-  return new Map(ids.map((id) => [id, ownedIds.has(id) ? 'server' : onDemand.has(id) ? 'on_demand' : 'none']))
+  const remote = unowned.length > 0 ? await remoteRecordings(unowned) : new Set<string>()
+  const rest = unowned.filter((id) => !remote.has(id))
+  const onDemand = rest.length > 0 ? await onDemandRecordings(rest) : new Set<string>()
+  return new Map(ids.map((id) => [id, ownedIds.has(id) ? 'server' : remote.has(id) ? 'remote' : onDemand.has(id) ? 'on_demand' : 'none']))
 }
 
 export type AlbumAvailabilityInfo = {
   availability: AlbumAvailability
   /** Tracks on the album's track list: the canonical release, then owned extras of that edition. */
   trackCount: number
-  /** Of those, the ones whose recording is owned. */
+  /** Of those, the ones that play for everyone: a present file, or a covered holding. */
   ownedTrackCount: number
 }
 
@@ -234,6 +238,9 @@ export type AlbumAvailabilityInfo = {
 export async function albumAvailability(albumIds: readonly string[]): Promise<Map<string, AlbumAvailabilityInfo>> {
   const ids = [...new Set(albumIds)]
   if (ids.length === 0) return new Map()
+  // A covered holding counts like a file: its track plays for everyone (acquisition/holdings.ts).
+  const providerIds = await collectionProviderIds()
+  const plays = (recording: string) => sql`(${recordingOwned(recording)} or ${holdingCovers(recording, providerIds)})`
   const rows = await db.execute<{ id: string; trackCount: number; ownedTrackCount: number; unowned: string[] }>(sql`
     select a.id,
       (count(t.id) + extras.count)::int as "trackCount",
@@ -241,12 +248,13 @@ export async function albumAvailability(albumIds: readonly string[]): Promise<Ma
       coalesce(array_agg(t.recording_id) filter (where not t.owned), '{}') as unowned
     from albums a
     left join lateral (
-      select rt.id, rt.recording_id, ${recordingOwned('rt.recording_id')} as owned
+      select rt.id, rt.recording_id, ${plays('rt.recording_id')} as owned
       from release_tracks rt where rt.release_id = ${canonicalRelease('a')}
     ) t on true
     cross join lateral (
       select count(distinct f.recording_id) as count from media_files f
-      where f.album_id = a.id and f.recording_id is not null and f.missing_since is null
+      where f.album_id = a.id and f.recording_id is not null
+        and (f.missing_since is null or (f.remote and ${holdingCovers('f.recording_id', providerIds)}))
         and not exists (
           select 1 from release_tracks listed
           where listed.release_id = ${canonicalRelease('a')} and listed.recording_id = f.recording_id

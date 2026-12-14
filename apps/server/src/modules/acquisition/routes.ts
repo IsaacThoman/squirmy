@@ -1,4 +1,5 @@
 import { timingSafeEqual } from 'node:crypto'
+import { canFetch } from '@squirmy/client-core'
 import {
   AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, queryKeys, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
   type AcquireResponse, type AcquisitionCatalog, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
@@ -224,7 +225,9 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     const user = requireUser(request)
     const query = AcquireQuery.parse(request.query)
     const trackId = IdParams.parse(request.params).id
-    const tier = requestedTier(query) ?? await pickedTierFor(user.id, trackId, query.albumId ?? null)
+    // A picked format is a fetch of its own, for a user who may fetch. Anyone else asks for
+    // the track as it is, which a provider's holding answers (jobs.ts).
+    const tier = requestedTier(query) ?? (canFetch(user) ? await pickedTierFor(user.id, trackId, query.albumId ?? null) : null)
     const job = await requestTrack(user.id, trackId, query.albumId ?? null, query.origin ?? 'library', undefined, tier)
     reply.code(202)
     return { items: await jobsById([job.id]) }
@@ -237,7 +240,7 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     // asks for the files itself). This used to save the album for the default origin, so any
     // caller that only meant to fetch put albums in the user's library unasked.
     const query = AcquireQuery.parse(request.query)
-    const tier = requestedTier(query) ?? await albumPickedTier(user.id, albumId)
+    const tier = requestedTier(query) ?? (canFetch(user) ? await albumPickedTier(user.id, albumId) : null)
     const jobs = await requestAlbum(user.id, albumId, query.origin ?? 'library', tier)
     reply.code(202)
     return { items: await jobsById(jobs.map((job) => job.id)) }

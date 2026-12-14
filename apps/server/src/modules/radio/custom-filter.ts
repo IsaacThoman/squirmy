@@ -78,7 +78,7 @@ export async function filterMixCandidates(
     if (!playable(track, options.requester, options.allowsExplicit)) continue
     if (track.blocked) continue
     if (track.artists.some((artist) => blockedArtists.has(artist.id))) continue
-    if (filters.availability === 'owned' && track.availability !== 'server') continue
+    if (filters.availability === 'owned' && track.availability !== 'server' && track.availability !== 'remote') continue
     if (filters.likedOnly && !track.liked) continue
     if (filters.minRating != null && (track.rating == null || track.rating < filters.minRating)) continue
     if (filters.durationMinSec != null && (track.durationMs <= 0 || track.durationMs < filters.durationMinSec * 1000)) continue

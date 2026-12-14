@@ -78,8 +78,9 @@ export function canFetch(user: Viewer | null | undefined): boolean {
 }
 
 /**
- * The single rule every surface uses: a file on the server plays for everyone, `on_demand`
- * plays for a requester, and nothing else plays; a song the viewer blocked, or one by an
+ * The single rule every surface uses: a file on the server plays for everyone, and so does
+ * one a provider keeps as part of the collection (`remote`); `on_demand` plays for a
+ * requester, and nothing else plays; a song the viewer blocked, or one by an
  * artist they blocked (`isTrackBlocked`), or an explicit song for someone who has explicit
  * content off (`explicitBlocked`) never plays. A playable track looks the same wherever its
  * file is.
@@ -92,6 +93,14 @@ export function isPlayable(
 }
 
 /**
+ * Whether a queue entry for the track starts out `preparing`: the server has no file yet and
+ * fetches one when it is played (`on_demand`, and `remote` for a provider's holding).
+ */
+export function startsPreparing(track: Pick<TrackSummary, 'availability'>): boolean {
+  return track.availability === 'on_demand' || track.availability === 'remote'
+}
+
+/**
  * `isPlayable` apart from blocks: a blocked song this is true of still goes into a queue,
  * marked blocked, so it shows there grayed out and is skipped.
  */
@@ -100,7 +109,7 @@ export function playableIfUnblocked(
   viewer: Viewer | null | undefined,
 ): boolean {
   if (explicitBlocked(track, viewer)) return false
-  return track.availability === 'server' || (track.availability === 'on_demand' && canFetch(viewer))
+  return track.availability === 'server' || track.availability === 'remote' || (track.availability === 'on_demand' && canFetch(viewer))
 }
 
 /**

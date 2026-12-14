@@ -1,4 +1,4 @@
-import { blockedLabel, followsJam, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { blockedLabel, followsJam, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, startsPreparing, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   DeviceInfo, PlaybackContext, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
@@ -151,7 +151,7 @@ export function seedOf(track: TrackSummary, blocked = false, prepare = false): Q
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: prepare || track.availability === 'on_demand' ? 'preparing' : 'ready',
+    state: prepare || startsPreparing(track) ? 'preparing' : 'ready',
     ...(blocked ? { blocked: true } : {}),
   };
 }

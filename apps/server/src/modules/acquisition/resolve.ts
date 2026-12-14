@@ -25,6 +25,7 @@ import { resolveMerged } from '../catalog/redirects.js'
 import { uuidArray } from '../catalog/sql.js'
 import { ownedRecordings } from './catalog.js'
 import { busyWaitSeconds, ProviderCallError, resolveItems, type ProviderTrace } from './client.js'
+import { remoteRecordings } from './holdings.js'
 import { currentMisses, expireMisses, recordMisses } from './misses.js'
 import { activeProviders, noteProviderError, supportsDolbyAtmos, type ActiveProvider } from './providers.js'
 import { offerMatchesTier } from './tiers.js'
@@ -62,12 +63,18 @@ export function usableOffers(offers: readonly ProviderOffer[], now = Date.now())
 }
 
 /**
- * Of the given unowned recordings, those some active provider covers: every one without a
+ * Of the given unowned recordings, those some active provider covers: every one with a
+ * covered holding, every one without a
  * recent miss for an `assume_available` provider, those with a recent positive resolve for
  * a `must_resolve` provider. Recordings a `must_resolve` provider has not answered for yet
  * are queued for resolving.
  */
-export async function coveredRecordings(providers: readonly ActiveProvider[], ids: readonly string[]): Promise<Set<string>> {
+export async function coveredRecordings(providers: readonly ActiveProvider[], allIds: readonly string[]): Promise<Set<string>> {
+  // A covered holding needs no answer from anyone: its provider listed it. No miss counts
+  // against it and nothing is resolved for it (holdings.ts).
+  const held = await remoteRecordings(allIds)
+  const ids = held.size === 0 ? allIds : allIds.filter((id) => !held.has(id))
+  if (ids.length === 0) return held
   const mustResolve = providers.filter((provider) => provider.coverage === 'must_resolve')
   const now = Date.now()
   const [misses, offers] = await Promise.all([
@@ -81,7 +88,7 @@ export async function coveredRecordings(providers: readonly ActiveProvider[], id
   ])
   const missed = new Set(misses.map((row) => `${row.providerId}:${row.id}`))
   const offered = new Set(offers.map((row) => `${row.providerId}:${row.id}`))
-  const covered = new Set<string>()
+  const covered = new Set<string>(held)
   for (const provider of providers) {
     const unresolved: string[] = []
     for (const id of ids) {

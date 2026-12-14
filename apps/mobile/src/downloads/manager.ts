@@ -1,4 +1,4 @@
-import { ApiError, type Viewer } from '@squirmy/client-core';
+import { ApiError, startsPreparing, type Viewer } from '@squirmy/client-core';
 import type {
   AcquireQuery, AcquireResponse, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
@@ -444,7 +444,7 @@ export class DownloadManager {
     if (this.afterLoad(() => this.addCollection(meta, tracks))) return;
     const { canFetch } = this.ports.options;
     const wanted = tracks.filter(track => track.availability === 'server' || this.isDownloaded(track.id)
-      || (canFetch && track.availability === 'on_demand'));
+      || track.availability === 'remote' || (canFetch && track.availability === 'on_demand'));
     const previous = this.collections.get(meta.id);
     const row: CollectionRow = {
       album: null, playlist: null, ...previous, ...meta, trackIds: unique(tracks.map(track => track.id)),
@@ -510,8 +510,10 @@ export class DownloadManager {
       if (row.state === 'failed') return [{ ...row, state: 'queued', attempts: 0, retryAt: null, error: null }];
       if (row.state !== 'unavailable') return [];
       // Someone who may not ask has only what the server has; the next sync queues it once it does.
-      if (!canFetch && row.track.availability !== 'server') return [];
-      return [{ ...row, state: canFetch ? 'fetching' : 'queued', attempts: 0, retryAt: null, error: null }];
+      // A provider's holding (`remote`) is fetched for anyone.
+      const asks = canFetch || row.track.availability === 'remote';
+      if (!asks && row.track.availability !== 'server') return [];
+      return [{ ...row, state: asks ? 'fetching' : 'queued', attempts: 0, retryAt: null, error: null }];
     }));
     this.pump();
   }
@@ -620,7 +622,7 @@ export class DownloadManager {
         continue;
       }
       changed.push({
-        trackId: track.id, albumId: track.album?.id ?? null, state: track.availability === 'on_demand' ? 'fetching' : 'queued', quality,
+        trackId: track.id, albumId: track.album?.id ?? null, state: startsPreparing(track) ? 'fetching' : 'queued', quality,
         file: null, art: null, bytes: null, descriptor: null, track, attempts: 0, retryAt: null, error: null, gone: false,
         addedAt: this.now, doneAt: null, checkedAt: null,
       });

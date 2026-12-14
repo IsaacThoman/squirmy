@@ -18,6 +18,16 @@
  *    provider could swap the audio of a track everyone plays by tagging a file with the
  *    requested ISRC and the owned track's MusicBrainz id.
  *
+ * A holding job (holdings.ts) has a rule of its own, ahead of 2: the one audio file its
+ * provider delivers for the one recording asked is the file it listed, when its length is
+ * within {@link DURATION_TOLERANCE_MS} of the listing's. The holding was matched with its
+ * whole album in view, perhaps by an admin, so that match stands over the delivered file's
+ * tags, which may spell the title another way than the catalog does: the file is linked to
+ * the holding's recording, on the holding's album. Where the file comes from is what is
+ * trusted here, so the rule never applies to another provider's delivery, to a job for more
+ * than one recording, or to a delivery of more than one file. A file of another length is
+ * left to the rules above; when they do not accept it the job fails, without a miss.
+ *
  * A delivery whose audio the library already has counts through that library file: the
  * import deletes the delivered copy as a duplicate, and the file it kept (`copies`) is
  * checked in its place. Otherwise a second request for a song the server has under another
@@ -47,11 +57,14 @@ import { and, eq, gte, inArray, isNotNull, isNull, notInArray, or, sql } from 'd
 import { getConfig } from '../../config.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { db } from '../../database/client.js'
-import { libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
+import { acquisitionHoldings, imports, libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
+import { heldFiles } from '../catalog/availability.js'
 import { resolveMerged } from '../catalog/redirects.js'
 import { tierMatchesFile } from '../catalog/versions.js'
 import { incomingFolder } from '../imports/service.js'
 import { lockCatalog } from '../library/cleanup.js'
+import { placeFiles } from '../matching/index.js'
+import { announce } from '../matching/match.js'
 import { mergeRecording, resolveMerged as resolveMergedIn } from '../matching/merge.js'
 import { editionFreeKey } from '../search/keys.js'
 import { requestedTier, type TierRequest } from './tiers.js'
@@ -157,6 +170,38 @@ export function deliveredFiles(importId: string, early: boolean, targetTier?: Au
     .orderBy(mediaFiles.relPath)
 }
 
+/**
+ * The holding rule of the module comment: links the one file a holding job's provider
+ * delivered to the holding's recording and album, when it is not linked to that recording
+ * already. Under the catalog lock and only while everything still holds: the holding is
+ * there, at the job's provider, for the recording asked; the import brought one audio file;
+ * the file is present and its match was not fixed by hand. Returns whether it relinked.
+ */
+async function linkToHolding(
+  job: { holdingFileId: string; providerId: string; recordingId: string; importId: string },
+  delivered: typeof mediaFiles.$inferSelect,
+): Promise<boolean> {
+  const [delivery] = await db.select({ stats: imports.stats }).from(imports).where(eq(imports.id, job.importId))
+  if ((delivery?.stats?.audioFiles ?? 0) !== 1) return false
+  const placed = await db.transaction(async (tx) => {
+    await lockCatalog(tx)
+    const [holding] = await tx.select({ recordingId: mediaFiles.recordingId, albumId: mediaFiles.albumId, durationMs: mediaFiles.durationMs })
+      .from(mediaFiles).innerJoin(acquisitionHoldings, eq(acquisitionHoldings.fileId, mediaFiles.id))
+      .where(and(eq(mediaFiles.id, job.holdingFileId), eq(mediaFiles.remote, true), eq(acquisitionHoldings.providerId, job.providerId)))
+    if (!holding?.recordingId || !holding.albumId) return null
+    const requested = await resolveMergedIn(tx, recordings, job.recordingId)
+    if (await resolveMergedIn(tx, recordings, holding.recordingId) !== requested) return null
+    const [file] = await tx.select({ recordingId: mediaFiles.recordingId, durationMs: mediaFiles.durationMs }).from(mediaFiles)
+      .where(and(eq(mediaFiles.id, delivered.id), isNull(mediaFiles.missingSince), eq(mediaFiles.matchLocked, false), eq(mediaFiles.cached, true)))
+    if (!file?.recordingId || await resolveMergedIn(tx, recordings, file.recordingId) === requested) return null
+    if (Math.abs(file.durationMs - holding.durationMs) > DURATION_TOLERANCE_MS) return null
+    return placeFiles(tx, { albumId: holding.albumId, files: [{ fileId: delivered.id, recordingId: requested }] })
+  })
+  if (!placed || placed.changedFileIds.length === 0) return false
+  await announce(placed.albumIds, placed.artistIds, [job.recordingId]).catch(report)
+  return true
+}
+
 /** A file as `sameRecording` looks at it. */
 export function asDelivered(row: { file: typeof mediaFiles.$inferSelect; rootPath: string }, recordingId: string): DeliveredFile {
   const { file } = row
@@ -172,11 +217,19 @@ export function asDelivered(row: { file: typeof mediaFiles.$inferSelect; rootPat
  * With `early`, only files usable now count, as the module comment describes. `copies` are
  * the library files the import kept instead of delivered duplicates of them.
  */
-export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importId'> & TierRequest, { early = false, copies = [] as readonly string[] } = {}): Promise<string[]> {
+export async function verifyDelivery(
+  job: Pick<JobRow, 'recordingIds' | 'importId'> & Partial<Pick<JobRow, 'holdingFileId' | 'providerId'>> & TierRequest,
+  { early = false, copies = [] as readonly string[] } = {},
+): Promise<string[]> {
   const targetTier = requestedTier(job)
-  const stereoOnly = targetTier === null
+  // A holding is the file its provider keeps, whatever its channels.
+  const stereoOnly = targetTier === null && !job.holdingFileId
   if (!job.importId) return early ? [] : [...await ownedRecordings(job.recordingIds, targetTier, { stereoOnly })]
-  const delivered = await deliveredFiles(job.importId, early, targetTier)
+  let delivered = await deliveredFiles(job.importId, early, targetTier)
+  if (job.holdingFileId && job.providerId && job.recordingIds.length === 1 && delivered.length === 1
+    && await linkToHolding({ holdingFileId: job.holdingFileId, providerId: job.providerId, recordingId: job.recordingIds[0]!, importId: job.importId }, delivered[0]!.file)) {
+    delivered = await deliveredFiles(job.importId, early, targetTier)
+  }
   const kept = copies.length === 0 ? [] : await db.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles)
     .innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
     .where(and(inArray(mediaFiles.id, [...copies]), isNull(mediaFiles.missingSince), isNotNull(mediaFiles.recordingId), targetTier ? tierMatchesFile('media_files', targetTier) : undefined))
@@ -205,8 +258,9 @@ export async function verifyDelivery(job: Pick<JobRow, 'recordingIds' | 'importI
   /** Whether the server has files for the recording besides the ones this check looks at. */
   const hasOtherFiles = async (recordingId: string) => {
     if (!ownedElsewhere.has(recordingId)) {
+      // A holding counts: a track of the collection must not start playing another provider's audio.
       const [other] = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
-        eq(mediaFiles.recordingId, recordingId), isNull(mediaFiles.missingSince), notInArray(mediaFiles.id, considered),
+        eq(mediaFiles.recordingId, recordingId), heldFiles, notInArray(mediaFiles.id, considered),
       )).limit(1)
       ownedElsewhere.set(recordingId, Boolean(other))
     }

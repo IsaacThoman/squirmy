@@ -32,6 +32,8 @@ export type ActiveProvider = ProviderEndpoint & {
   capabilities: ProviderCapabilities
   /** Run by the desktop app on this machine: it delivers over loopback (policy.ts). */
   managed: boolean
+  /** The operator counts what it holds as part of the collection, and it can list it (holdings.ts). */
+  collection: boolean
 }
 
 const atmosFormats = new Set([...dolbyDigitalPlusCodecs, 'dolby_atmos', 'atmos'])
@@ -82,7 +84,13 @@ function canonical(value: unknown): unknown {
 export function providerIdentity(capabilities: ProviderCapabilities): string {
   // Whether it holds its settings right now is not part of what it is: a restart that
   // loses them must not look like a new build and clear its misses.
-  const declared = capabilities.settings ? { ...capabilities, settings: { fields: capabilities.settings.fields } } : capabilities
+  // Nor is what it holds: `holdings.revision` changes with every file added or removed, and
+  // a new identity would stop counting its misses each time.
+  const declared = {
+    ...capabilities,
+    ...(capabilities.settings ? { settings: { fields: capabilities.settings.fields } } : {}),
+    ...(capabilities.holdings ? { holdings: {} } : {}),
+  }
   const hash = createHash('sha256').update(JSON.stringify(canonical(declared))).digest('hex').slice(0, 16)
   return `${capabilities.version ?? 'unversioned'}#${hash}`
 }
@@ -130,6 +138,7 @@ export async function activeProviders(): Promise<ActiveProvider[]> {
       id: row.id, name: row.name, baseUrl: row.baseUrl, secret: openSecret(row.secretEncrypted), missEpoch: row.missEpoch,
       coverage: (row.coverageOverride as ProviderCoverage | null) ?? capabilities.data.coverage, priority: row.priority, capabilities: capabilities.data,
       managed: row.adapterId !== null,
+      collection: row.includeInCollection && capabilities.data.holdings !== undefined,
     }]
   })
   cache = { value, at: Date.now() }
