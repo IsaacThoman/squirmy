@@ -1384,6 +1384,20 @@ export const acquisitionProviders = pgTable('acquisition_providers', {
    * epoch count, so a fixed provider is asked again for what an older one could not supply.
    */
   missEpoch: integer('miss_epoch').notNull().default(0),
+  /**
+   * Set for a managed provider: the adapter the desktop app runs for it, under this row's id
+   * as its instance id. `baseUrl` and the secret then come from the desktop app. Null for a
+   * custom provider.
+   */
+  adapterId: text('adapter_id'),
+  /**
+   * The values the admin entered for the settings the provider declares, by field key,
+   * without `secret` fields. The provider holds them in memory only, so they are sent again
+   * whenever it says it is not configured. Null when none were saved.
+   */
+  settings: jsonb('settings').$type<Record<string, string | number | boolean>>(),
+  /** The `secret` fields' values: an encrypted JSON object by field key. Null when there are none. */
+  settingsSecretEncrypted: text('settings_secret_encrypted'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })

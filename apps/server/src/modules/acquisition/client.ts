@@ -6,16 +6,18 @@
  * failure or a provider's `last_error`; nothing a provider sends can throw anything else.
  */
 import {
-  ProviderAcquireResponse, ProviderCapabilities, ProviderJobStatus, ProviderResolveResponse,
-  type ProviderAcquireRequest, type ProviderResolveRequest,
+  PROVIDER_NOT_CONFIGURED, ProviderAcquireResponse, ProviderCapabilities, ProviderJobStatus, ProviderResolveResponse, ProviderSettingsRejection, ProviderSettingsResponse,
+  type ProviderAcquireRequest, type ProviderResolveRequest, type ProviderSettingValues,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import type { z } from 'zod'
 import { db } from '../../database/client.js'
-import { rateLimits } from '../../database/schema.js'
+import { acquisitionProviders, rateLimits } from '../../database/schema.js'
 import { AppError } from '../../lib/errors.js'
 import { userAgent } from '../../lib/http.js'
+import { movedEndpoint } from './managed.js'
 import { getInstanceId } from './server-settings.js'
+import { ProviderSettingsRejected, storedSettings } from './settings.js'
 
 /** Headers propagated between chained Squirmy instances to detect cycles and bound passthrough depth. */
 export const ORIGIN_CHAIN_HEADER = 'x-squirmy-origin-chain'
@@ -32,6 +34,16 @@ export class ProviderCallError extends AppError {
   constructor(message: string, readonly busy = false, readonly retryAfterSeconds: number | null = null) {
     super(502, 'provider_unavailable', message)
     this.name = 'ProviderCallError'
+  }
+}
+
+/** Nothing answered at the address, or it refused the secret: a managed provider may have moved. */
+class ProviderUnreachable extends ProviderCallError {}
+
+/** The provider answered 503 `not_configured`: it restarted and wants its settings again. */
+class ProviderNotConfigured extends ProviderCallError {
+  constructor() {
+    super('The provider is not configured')
   }
 }
 
@@ -68,12 +80,16 @@ function retryAfter(response: Response): number | null {
   return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000))
 }
 
-/** Where to reach a provider and how to sign in to it. */
-export type ProviderEndpoint = { baseUrl: string; secret: string }
+/**
+ * Where to reach a provider and how to sign in to it. With the provider's `id`, a call can
+ * recover from the two things that happen to a provider behind the server's back: it lost
+ * its settings in a restart, or (a managed one) the desktop app moved it.
+ */
+export type ProviderEndpoint = { baseUrl: string; secret: string; id?: string }
 
 const maxBodyBytes = 4 * 1024 * 1024
 const maxRedirects = 3
-const timeouts = { capabilities: 10_000, resolve: 15_000, acquire: 15_000, status: 10_000 }
+const timeouts = { capabilities: 10_000, resolve: 15_000, acquire: 15_000, status: 10_000, settings: 30_000 }
 
 /** Overrides the per-call timeouts (milliseconds) in tests. */
 export function configureProviderTimeouts(options: Partial<typeof timeouts>) {
@@ -107,12 +123,10 @@ async function traceHeaders(trace?: ProviderTrace): Promise<Record<string, strin
   }
 }
 
-async function call<Schema extends z.ZodType>(
-  endpoint: ProviderEndpoint,
-  path: string,
-  schema: Schema,
-  options: { method: 'GET' | 'POST'; body?: unknown; timeoutMs: number; trace?: ProviderTrace },
-): Promise<z.infer<Schema>> {
+type CallOptions = { method: 'GET' | 'POST' | 'PUT'; body?: unknown; timeoutMs: number; trace?: ProviderTrace }
+
+/** One request to a provider, as the file comment describes. */
+async function callOnce<Schema extends z.ZodType>(endpoint: ProviderEndpoint, path: string, schema: Schema, options: CallOptions): Promise<z.infer<Schema>> {
   let url = urlFor(endpoint.baseUrl, path)
   const origin = url.origin
   const signal = AbortSignal.timeout(options.timeoutMs)
@@ -142,7 +156,12 @@ async function call<Schema extends z.ZodType>(
         continue
       }
       const text = await readLimited(response)
-      if (response.status === 401 || response.status === 403) throw new ProviderCallError('The provider refused the shared secret')
+      if (response.status === 401 || response.status === 403) throw new ProviderUnreachable('The provider refused the shared secret')
+      if (response.status === 503 && errorOf(text) === PROVIDER_NOT_CONFIGURED) throw new ProviderNotConfigured()
+      if (response.status === 422 && path === '/settings') {
+        const rejection = ProviderSettingsRejection.safeParse(parseJson(text))
+        if (rejection.success) throw new ProviderSettingsRejected(rejection.data.error.slice(0, 300), rejection.data.fields)
+      }
       if (!response.ok) {
         const wait = retryAfter(response)
         // A bare 503 is often a proxy in front of a provider that is down: that is an outage.
@@ -160,9 +179,84 @@ async function call<Schema extends z.ZodType>(
       return parsed.data
     }
   } catch (error) {
-    if (error instanceof ProviderCallError) throw error
+    if (error instanceof AppError) throw error
     if (signal.aborted) throw new ProviderCallError(`${path} did not answer within ${options.timeoutMs / 1000} seconds`)
-    throw new ProviderCallError(`Could not reach the provider: ${(error as Error).message}`)
+    throw new ProviderUnreachable(`Could not reach the provider: ${(error as Error).message}`)
+  }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+/** The `error` of a provider's JSON error body, when it is a string. */
+function errorOf(text: string): string | null {
+  const body = parseJson(text) as { error?: unknown } | null
+  return typeof body?.error === 'string' ? body.error : null
+}
+
+/**
+ * `PUT /settings`: gives the provider every value, replacing what it held. Throws
+ * `ProviderSettingsRejected` (422, with the per-field messages) when it does not accept them.
+ */
+export async function putSettings(endpoint: ProviderEndpoint, values: ProviderSettingValues): Promise<void> {
+  await callOnce(endpoint, '/settings', ProviderSettingsResponse, { method: 'PUT', body: { values }, timeoutMs: timeouts.settings })
+}
+
+/**
+ * Sends a provider the settings stored for it. False when none are stored. Throws
+ * `ProviderSettingsRejected` when the provider no longer accepts them (the folder is gone,
+ * say), and `ProviderCallError` when it cannot be reached.
+ */
+export async function pushStoredSettings(endpoint: ProviderEndpoint & { id: string }): Promise<boolean> {
+  const [row] = await db.select({ settings: acquisitionProviders.settings, settingsSecretEncrypted: acquisitionProviders.settingsSecretEncrypted })
+    .from(acquisitionProviders).where(eq(acquisitionProviders.id, endpoint.id))
+  const values = row ? storedSettings(row) : null
+  if (!values) return false
+  await putSettings(endpoint, values)
+  return true
+}
+
+/**
+ * A provider that says it is not configured gets its settings and the call once more. When
+ * that does not help (nothing is stored, or it rejects what is), the call fails as `busy`:
+ * the provider is up and may be fine after the admin looks at it, so no track is counted as
+ * missing and no failing streak starts. The reason is kept as the provider's `last_error`.
+ */
+async function callConfigured<Schema extends z.ZodType>(endpoint: ProviderEndpoint, path: string, schema: Schema, options: CallOptions): Promise<z.infer<Schema>> {
+  try {
+    return await callOnce(endpoint, path, schema, options)
+  } catch (error) {
+    if (!(error instanceof ProviderNotConfigured)) throw error
+  }
+  const { id } = endpoint
+  let reason = 'The provider is waiting for its settings'
+  try {
+    if (id && await pushStoredSettings({ ...endpoint, id })) return await callOnce(endpoint, path, schema, options)
+  } catch (error) {
+    if (error instanceof ProviderSettingsRejected) reason = `The provider did not accept its settings: ${error.message}`
+    else if (!(error instanceof ProviderNotConfigured)) throw error
+  }
+  if (id) await db.update(acquisitionProviders).set({ lastError: reason.slice(0, 500), updatedAt: new Date() }).where(eq(acquisitionProviders.id, id))
+  throw new ProviderCallError(reason, true)
+}
+
+/**
+ * A call with both recoveries: settings sent again to a provider that lost them, and a
+ * managed provider looked up again at the desktop app when it is not where it was.
+ */
+async function call<Schema extends z.ZodType>(endpoint: ProviderEndpoint, path: string, schema: Schema, options: CallOptions): Promise<z.infer<Schema>> {
+  try {
+    return await callConfigured(endpoint, path, schema, options)
+  } catch (error) {
+    if (!(error instanceof ProviderUnreachable) || !endpoint.id) throw error
+    const moved = await movedEndpoint(endpoint.id, endpoint)
+    if (!moved) throw error
+    return callConfigured({ ...moved, id: endpoint.id }, path, schema, options)
   }
 }
 

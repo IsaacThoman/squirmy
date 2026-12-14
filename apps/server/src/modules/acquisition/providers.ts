@@ -1,21 +1,24 @@
 import { createHash } from 'node:crypto'
 import {
   Id, ProviderCapabilities, queryKeys,
-  type AcquisitionProvider, type AudioTier, type ClearProviderMissesResponse, type CreateAcquisitionProviderRequest, type ProviderCoverage, type UpdateAcquisitionProviderRequest,
+  type AcquisitionProvider, type AudioTier, type ClearProviderMissesResponse, type CreateAcquisitionProviderRequest, type CreateCustomProviderRequest,
+  type CreateManagedProviderRequest, type ManagedProviderStatus, type ProviderCoverage, type ProviderSettingValues, type UpdateAcquisitionProviderRequest,
 } from '@squirmy/contracts'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { acquisitionProviders } from '../../database/schema.js'
-import { decrypt, encrypt } from '../../lib/crypto.js'
-import { notFound } from '../../lib/errors.js'
+import { AppError, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { dropCachedReads } from '../../lib/read-cache.js'
 import { invalidate } from '../../realtime/index.js'
+import { isSupervised } from '../admin/host.js'
 import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
-import { fetchCapabilities, ProviderCallError, type ProviderEndpoint } from './client.js'
+import { fetchCapabilities, ProviderCallError, pushStoredSettings, putSettings, type ProviderEndpoint } from './client.js'
+import { adoptInstance, catalogAdapter, deleteInstance, ensureInstance, managedStatuses, restartInstance } from './managed.js'
 import { forgetMisses, unavailableCounts } from './misses.js'
 import { announceAvailability, forgetAsked } from './resolve.js'
+import { mergeSettings, openSecret, ProviderSettingsRejected, sealSecret, shownSettings } from './settings.js'
 
 type ProviderRow = typeof acquisitionProviders.$inferSelect
 
@@ -27,6 +30,8 @@ export type ActiveProvider = ProviderEndpoint & {
   missEpoch: number
   priority: number
   capabilities: ProviderCapabilities
+  /** Run by the desktop app on this machine: it delivers over loopback (policy.ts). */
+  managed: boolean
 }
 
 const atmosFormats = new Set([...dolbyDigitalPlusCodecs, 'dolby_atmos', 'atmos'])
@@ -45,7 +50,6 @@ export function providerSupportsTier(provider: ActiveProvider, tier: AudioTier):
   return formats.length === 0 || formats.some((format) => allowed.has(codecFamily({ codec: format, container: format, relPath: `.${format}` })))
 }
 
-const secretPurpose = 'acquisition-provider-secret'
 /** Different recordings that fail at a provider, with nothing delivered in between, before it is failing (health.ts). */
 export const FAILING_AFTER = 3
 /** Other processes see provider changes within this long. */
@@ -76,11 +80,14 @@ function canonical(value: unknown): unknown {
  * declares no version still changes identity when an update changes what it declares.
  */
 export function providerIdentity(capabilities: ProviderCapabilities): string {
-  const hash = createHash('sha256').update(JSON.stringify(canonical(capabilities))).digest('hex').slice(0, 16)
+  // Whether it holds its settings right now is not part of what it is: a restart that
+  // loses them must not look like a new build and clear its misses.
+  const declared = capabilities.settings ? { ...capabilities, settings: { fields: capabilities.settings.fields } } : capabilities
+  const hash = createHash('sha256').update(JSON.stringify(canonical(declared))).digest('hex').slice(0, 16)
   return `${capabilities.version ?? 'unversioned'}#${hash}`
 }
 
-export function toProvider(row: ProviderRow, unavailableTracks = 0): AcquisitionProvider {
+export function toProvider(row: ProviderRow, unavailableTracks = 0, managed: ManagedProviderStatus | null = null): AcquisitionProvider {
   const capabilities = ProviderCapabilities.safeParse(row.capabilities)
   return {
     id: row.id,
@@ -94,17 +101,22 @@ export function toProvider(row: ProviderRow, unavailableTracks = 0): Acquisition
     lastError: row.lastError,
     failingSince: isFailing(row) ? row.failingSince!.toISOString() : null,
     unavailableTracks,
+    managed,
+    settings: shownSettings(row, row.capabilities && capabilities.success ? capabilities.data : null),
   }
 }
 
 /** One provider as the admin API shows it, with its unavailable tracks counted. */
 async function shown(row: ProviderRow): Promise<AcquisitionProvider> {
-  return toProvider(row, (await unavailableCounts()).get(row.id) ?? 0)
+  const [counts, statuses] = await Promise.all([unavailableCounts(), managedStatuses([row])])
+  return toProvider(row, counts.get(row.id) ?? 0, statuses.get(row.id) ?? null)
 }
 
 /**
- * Enabled providers that have described themselves, highest priority first. Cached in
- * memory, so availability checks cost nothing when no provider is set up.
+ * Enabled providers that have described themselves, highest priority first. One that takes
+ * settings and said it has none it accepts is left out: it would answer nothing until an
+ * admin configures it. Cached in memory, so availability checks cost nothing when no
+ * provider is set up.
  */
 export async function activeProviders(): Promise<ActiveProvider[]> {
   if (cache && Date.now() - cache.at < cacheMs) return cache.value
@@ -113,10 +125,11 @@ export async function activeProviders(): Promise<ActiveProvider[]> {
     .orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id)
   const value = rows.flatMap((row): ActiveProvider[] => {
     const capabilities = ProviderCapabilities.safeParse(row.capabilities)
-    if (!capabilities.success) return []
+    if (!capabilities.success || capabilities.data.settings?.configured === false) return []
     return [{
-      id: row.id, name: row.name, baseUrl: row.baseUrl, secret: decrypt(secretPurpose, row.secretEncrypted), missEpoch: row.missEpoch,
+      id: row.id, name: row.name, baseUrl: row.baseUrl, secret: openSecret(row.secretEncrypted), missEpoch: row.missEpoch,
       coverage: (row.coverageOverride as ProviderCoverage | null) ?? capabilities.data.coverage, priority: row.priority, capabilities: capabilities.data,
+      managed: row.adapterId !== null,
     }]
   })
   cache = { value, at: Date.now() }
@@ -162,22 +175,51 @@ export async function listProviders(): Promise<AcquisitionProvider[]> {
     db.select().from(acquisitionProviders).orderBy(desc(acquisitionProviders.priority), acquisitionProviders.id),
     unavailableCounts(),
   ])
-  return rows.map((row) => toProvider(row, counts.get(row.id) ?? 0))
+  const statuses = await managedStatuses(rows)
+  return rows.map((row) => toProvider(row, counts.get(row.id) ?? 0, statuses.get(row.id) ?? null))
 }
 
 /** The provider and its decrypted secret, for calls to it. */
 export async function providerEndpoint(providerId: string): Promise<ProviderRow & ProviderEndpoint> {
   const row = await loadRow(providerId)
-  return { ...row, secret: decrypt(secretPurpose, row.secretEncrypted) }
+  return { ...row, secret: openSecret(row.secretEncrypted) }
 }
 
-/** Saves a provider and tests it right away; an unreachable one is kept with `lastError`. */
-export async function createProvider(input: CreateAcquisitionProviderRequest): Promise<AcquisitionProvider> {
+/** Saves a provider and tests it right away; an unreachable custom one is kept with `lastError`. */
+export function createProvider(input: CreateAcquisitionProviderRequest): Promise<AcquisitionProvider> {
+  return 'adapterId' in input ? createManagedProvider(input) : createCustomProvider(input)
+}
+
+async function createCustomProvider(input: CreateCustomProviderRequest): Promise<AcquisitionProvider> {
   const id = newId()
   await db.insert(acquisitionProviders).values({
-    id, name: input.name, baseUrl: input.baseUrl, secretEncrypted: encrypt(secretPurpose, input.secret),
+    id, name: input.name, baseUrl: input.baseUrl, secretEncrypted: sealSecret(input.secret),
     enabled: input.enabled, priority: input.priority,
   })
+  invalidateProviders()
+  return testProvider(id)
+}
+
+/**
+ * Has the desktop app start the adapter under the new provider's id, gives it the settings
+ * and saves the provider with the address and secret the desktop app chose. Settings the
+ * adapter rejects, or an adapter that does not start, leave neither a row nor a process.
+ */
+async function createManagedProvider(input: CreateManagedProviderRequest): Promise<AcquisitionProvider> {
+  const adapter = await catalogAdapter(input.adapterId)
+  const { values, columns } = mergeSettings(adapter.settings, input.settings, null)
+  const id = newId()
+  const instance = await ensureInstance(id, adapter.id)
+  try {
+    if (!instance.baseUrl || !instance.secret) throw new AppError(502, 'adapter_start_failed', instance.error || 'The adapter did not say where it listens.')
+    if (adapter.settings.length > 0) await putSettings({ baseUrl: instance.baseUrl, secret: instance.secret }, values)
+    await db.insert(acquisitionProviders).values({
+      id, name: input.name ?? adapter.name, baseUrl: instance.baseUrl, secretEncrypted: sealSecret(instance.secret), adapterId: adapter.id, ...columns,
+    })
+  } catch (error) {
+    await deleteInstance(id).catch(() => {})
+    throw error
+  }
   invalidateProviders()
   return testProvider(id)
 }
@@ -189,25 +231,60 @@ export async function createProvider(input: CreateAcquisitionProviderRequest): P
  */
 export async function updateProvider(providerId: string, patch: UpdateAcquisitionProviderRequest): Promise<AcquisitionProvider> {
   const before = await loadRow(providerId)
+  if (before.adapterId !== null && (patch.baseUrl !== undefined || patch.secret !== undefined)) {
+    throw conflict('The desktop app runs this provider and chooses its address and secret', 'provider_managed')
+  }
+  // Settings go to the provider first, at the address this same request may be changing:
+  // when it rejects them, nothing of the request is saved.
+  const settings = patch.settings === undefined ? null : await acceptedSettings(before, patch.settings, {
+    id: providerId, baseUrl: patch.baseUrl ?? before.baseUrl, secret: patch.secret ?? openSecret(before.secretEncrypted),
+  })
   const reconfigured = (patch.enabled === true && !before.enabled)
     || (patch.baseUrl !== undefined && patch.baseUrl !== before.baseUrl)
     || patch.secret !== undefined
+    || settings !== null
   const [row] = await db.update(acquisitionProviders).set({
     ...(patch.name === undefined ? {} : { name: patch.name }),
     ...(patch.baseUrl === undefined ? {} : { baseUrl: patch.baseUrl }),
-    ...(patch.secret === undefined ? {} : { secretEncrypted: encrypt(secretPurpose, patch.secret) }),
+    ...(patch.secret === undefined ? {} : { secretEncrypted: sealSecret(patch.secret) }),
     ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
     ...(patch.priority === undefined ? {} : { priority: patch.priority }),
     ...(patch.coverage === undefined ? {} : { coverageOverride: patch.coverage }),
+    ...settings,
     updatedAt: new Date(),
   }).where(eq(acquisitionProviders.id, providerId)).returning()
   if (reconfigured) await missesForgotten(providerId, await forgetMisses(db, providerId, { resetHealth: true }))
-  if (patch.baseUrl !== undefined || patch.secret !== undefined) {
+  if (patch.baseUrl !== undefined || patch.secret !== undefined || settings !== null) {
     invalidateProviders()
     return testProvider(providerId)
   }
   await broadcastProvidersChanged()
   return shown(reconfigured ? await loadRow(providerId) : row!)
+}
+
+/**
+ * Gives a provider new settings and returns the columns to store once it took them. The
+ * fields are the ones it declares now, so it has to answer: settings cannot be saved for a
+ * provider that is down. Throws `ProviderSettingsRejected` when it does not accept them.
+ */
+async function acceptedSettings(before: ProviderRow, given: ProviderSettingValues, endpoint: ProviderEndpoint) {
+  const capabilities = await fetchCapabilities(endpoint)
+  if (!capabilities.settings) throw conflict('This provider has no settings to save', 'provider_has_no_settings')
+  const { values, columns } = mergeSettings(capabilities.settings.fields, given, before)
+  await putSettings(endpoint, values)
+  return columns
+}
+
+/**
+ * Restarts a managed provider's process at the desktop app. The new process starts without
+ * settings, so the test that follows sends them again.
+ */
+export async function restartProvider(providerId: string): Promise<AcquisitionProvider> {
+  const row = await loadRow(providerId)
+  if (row.adapterId === null) throw conflict('Only a provider the desktop app runs can be restarted from here', 'provider_not_managed')
+  await adoptInstance(row, await restartInstance(providerId))
+  invalidateProviders()
+  return testProvider(providerId)
 }
 
 /**
@@ -233,9 +310,14 @@ export async function clearProviderMisses(providerId: string): Promise<ClearProv
   return { cleared: cleared.length, provider: await shown(await loadRow(providerId)) }
 }
 
-/** Deletes a provider with its jobs, offers and misses. */
+/**
+ * Deletes a provider with its jobs, offers and misses. A managed one's process is stopped
+ * and forgotten at the desktop app first, so a provider that could not be stopped is still
+ * listed. Under a server the desktop app no longer runs there is nothing to stop.
+ */
 export async function deleteProvider(providerId: string): Promise<void> {
-  await loadRow(providerId)
+  const row = await loadRow(providerId)
+  if (row.adapterId !== null && isSupervised()) await deleteInstance(providerId)
   await db.delete(acquisitionProviders).where(eq(acquisitionProviders.id, providerId))
   await broadcastProvidersChanged()
 }
@@ -268,16 +350,35 @@ async function storeCapabilities(
 }
 
 /**
+ * A provider's `capabilities`. One that says it is not configured (it restarted, or was
+ * never given its settings) is sent the stored settings and asked again, so the answer kept
+ * is the configured one. `settingsError` says why it is still not configured, when the
+ * stored settings are no longer accepted. Throws `ProviderCallError`.
+ */
+async function describeProvider(providerId: string): Promise<{ capabilities: ProviderCapabilities; settingsError: string | null }> {
+  const first = await fetchCapabilities(await providerEndpoint(providerId))
+  if (first.settings?.configured !== false) return { capabilities: first, settingsError: null }
+  // Read again: the call above may have found a managed provider at a new address.
+  const endpoint = await providerEndpoint(providerId)
+  try {
+    if (!await pushStoredSettings(endpoint)) return { capabilities: first, settingsError: null }
+  } catch (error) {
+    if (!(error instanceof ProviderSettingsRejected)) throw error
+    return { capabilities: first, settingsError: `The provider did not accept its settings: ${error.message}` }
+  }
+  return { capabilities: await fetchCapabilities(endpoint), settingsError: null }
+}
+
+/**
  * `GET {baseUrl}/capabilities`: stores the answer (`storeCapabilities`) with `last_ok_at`,
  * or the failure as `last_error`. An admin's coverage override is kept: it is the
  * operator's word on what this provider can fetch, whatever it says of itself. Never
  * throws for a provider's fault.
  */
 export async function testProvider(providerId: string): Promise<AcquisitionProvider> {
-  const row = await providerEndpoint(providerId)
   try {
-    const capabilities = await fetchCapabilities(row)
-    return shown(await storeCapabilities(providerId, capabilities, { lastOkAt: new Date(), lastError: null }, { broadcast: true }))
+    const { capabilities, settingsError } = await describeProvider(providerId)
+    return shown(await storeCapabilities(providerId, capabilities, { lastOkAt: new Date(), lastError: settingsError }, { broadcast: true }))
   } catch (error) {
     if (!(error instanceof ProviderCallError)) throw error
     const [updated] = await db.update(acquisitionProviders).set({ lastError: error.message, updatedAt: new Date() })
@@ -299,8 +400,10 @@ export async function checkProviders() {
   const rows = await db.select({ id: acquisitionProviders.id }).from(acquisitionProviders).where(eq(acquisitionProviders.enabled, true))
   for (const { id } of rows) {
     try {
-      await storeCapabilities(id, await fetchCapabilities(await providerEndpoint(id)))
-      await noteProviderAnswered(id)
+      const { capabilities, settingsError } = await describeProvider(id)
+      await storeCapabilities(id, capabilities)
+      if (settingsError) await noteProviderError(id, settingsError)
+      else await noteProviderAnswered(id)
     } catch (error) {
       if (!(error instanceof ProviderCallError)) {
         if (getConfig().LOG_LEVEL !== 'silent') console.error('[acquisition] Could not check a provider', error)
