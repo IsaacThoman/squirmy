@@ -1,6 +1,6 @@
 import type { DirectoryListing } from '@squirmy/contracts'
 import { ArrowUp, ChevronRight, Folder, FolderOpen } from 'lucide-react'
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
@@ -21,6 +21,13 @@ type FolderPickerProps = {
 /** Browses the server's directories. The folder on screen is the selection. */
 export function FolderPicker({ path, listing, error, onBrowse, onPickNative, pickingNative }: FolderPickerProps) {
   const [typed, setTyped] = useState<string | null>(null)
+  // A path longer than the field keeps its end in sight: the last folders are what tell paths apart.
+  const field = useRef<HTMLInputElement>(null)
+  const showEnd = () => {
+    const input = field.current
+    if (input && input !== document.activeElement) input.scrollLeft = input.scrollWidth
+  }
+  useLayoutEffect(showEnd, [path, typed])
   const go = () => {
     if (typed?.trim()) onBrowse(typed.trim())
     setTyped(null)
@@ -30,6 +37,7 @@ export function FolderPicker({ path, listing, error, onBrowse, onPickNative, pic
       <div className="flex items-center gap-1 border-b bg-muted/40 p-1">
         <IconButton label="Parent folder" size="sm" disabled={!listing?.parent} onClick={() => listing?.parent && onBrowse(listing.parent)}><ArrowUp /></IconButton>
         <input
+          ref={field}
           aria-label="Folder path"
           value={typed ?? path ?? ''}
           onChange={event => setTyped(event.target.value)}
@@ -38,7 +46,7 @@ export function FolderPicker({ path, listing, error, onBrowse, onPickNative, pic
             event.preventDefault()
             go()
           }}
-          onBlur={go}
+          onBlur={() => { go(); requestAnimationFrame(showEnd) }}
           spellCheck={false}
           autoCapitalize="none"
           className="h-8 min-w-0 flex-1 rounded-md bg-transparent px-2 font-mono text-base text-foreground outline-none focus-visible:bg-background focus-visible:ring-2 focus-visible:ring-ring md:text-xs"

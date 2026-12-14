@@ -74,19 +74,25 @@ Other calls:
 
 ## Managed providers
 
-When the desktop app runs the server, **Admin → Providers** also offers the adapters that ship with it. Pick one, fill in its settings, and the desktop app starts it for you on this computer. There is no service to add to a Compose file, no shared secret to make up and no delivery address to set.
+When the desktop app runs the server, **Admin → Providers** also offers the adapters that ship with it, and the desktop app starts the one you add on this computer. There is no service to add to a Compose file, no shared secret to make up and no delivery address to set.
+
+1. **Add provider** opens on a list: each adapter by name with a line about what it does, and **Custom provider** last, which is the address and shared secret form described above.
+2. Choose an adapter and fill in its settings. **Back** returns to the list.
+3. **Add provider**. The desktop app starts the adapter and the adapter reads its settings, which can take a few seconds; the dialog stays open until that has an answer. A setting the adapter refuses is said under its field, and nothing is added.
+
+A server the desktop app does not run has no list: **Add provider** goes straight to the address and shared secret form.
 
 One adapter ships today: **Music folder**, for music you own but keep off the library (the cold-storage provider of the [worked example](#worked-example-cold-storage)). Its settings:
 
 | Setting | |
 |---|---|
-| **Folder** | The folder with the music files, as a full path on the computer running Squirmy. It is only read. A folder that does not exist or cannot be read is refused. |
+| **Folder** | The folder with the music files, on the computer running Squirmy. Browse to it or type its path, as when adding a library folder: the folder on screen is the one used. In a browser on that computer, **Choose folder…** opens the system's folder dialog. It is only read. A folder that does not exist or cannot be read is refused. |
 | **Look for new files every** | Minutes between rescans. Default 60. With 0 the folder is read only when the settings are saved. |
 
 What is different about a managed provider:
 
-- **The desktop app runs it.** It starts and stops with the server, is restarted on its own when it crashes, and writes to the desktop app's log. Its card shows whether it is starting, running, stopped or in error, with the reason, and has a restart action.
-- **Its address and secret are not yours to set.** The desktop app chooses a free local port and generates the secret, and the server follows them when they change.
+- **The desktop app runs it.** It starts and stops with the server, is restarted on its own when it crashes, and writes to the desktop app's log. Its card says nothing about this while it runs. Otherwise it says **Starting…**, that it is stopped, or **Not running** with the reason, and the last two have a **Restart** button. **Restart** is also in the card's menu. The card follows the process within a few seconds while the page is open.
+- **Its address and secret are not yours to set.** The desktop app chooses a free local port and generates the secret, and the server follows them when they change. Its card shows no address, and **Edit…** has its name, its settings and its priority.
 - **It delivers locally.** Files go straight to the server on this computer, whatever **Policy → Delivery address** or `PUBLIC_URL` say. With the [relay](./relay.md) on, nothing is uploaded through it.
 - **Deleting it stops it.** Its process is stopped and the desktop app forgets its port and secret.
 
@@ -127,11 +133,14 @@ Subsonic apps see this music too while [on-demand playback](./subsonic.md#on-dem
 
 ## Provider settings
 
-A provider can declare settings of its own (a folder, an access token, a region), and then you enter them in Squirmy instead of configuring the provider where it runs. Every managed provider works this way. A custom provider does when it was written to: after you add it, its card says it is waiting for its settings, and it supplies nothing until you save them.
+A provider can declare settings of its own (a folder, an access token, a region), and then you enter them in Squirmy instead of configuring the provider where it runs. Every managed provider works this way. A custom provider does when it was written to: after you add it, its card says **Waiting for its settings**, with **Edit…** beside it, and it supplies nothing until you save them.
+
+The settings are in the provider's **Edit…** dialog, between its name and its priority. The form is drawn from what the provider declares: text, secrets, folders, numbers, switches and choices. A field left empty is unset.
 
 - **The provider checks what you save.** A value it cannot use (a folder that is not there, a token it does not accept) is refused with a message under the field, and nothing is saved. The provider has to be running to save its settings.
 - **Squirmy keeps the settings, not the provider.** They are stored in the database, secret values encrypted, and are part of a [backup](./backup.md). When the provider restarts, the server gives them to it again the next time it is used.
-- **Secret values are never shown again.** The form shows only that one is set. Leave it empty to keep it, or type a new one.
+- **Secret values are never shown again.** The field is empty and says a value is saved. Leave it empty to keep it, or type a new one.
+- **Saving can take a moment.** The provider reads the new values before it answers (a folder is read through), and the dialog stays open until it has. Settings you did not change are not sent again.
 - **Saving settings asks again for unavailable tracks**, as changing the address does: another folder may hold what the last one did not.
 - If a provider stops accepting its stored settings (the disk with the folder is unplugged), its card shows the reason as its last error. Fetches wait instead of failing, and no track is marked unavailable because of it. Fix the cause and press **Test connection**, or save the settings again.
 

@@ -15,6 +15,7 @@ import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
 import { acquisitionJobs, acquisitionMisses, acquisitionProviders, mediaFiles } from '../../database/schema.js'
 import { drainJobs, jobs, startJobs, stopJobs } from '../../jobs/index.js'
+import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { body, errorCode, signIn } from '../../test/api.js'
 import { makeTone } from '../../test/audio.js'
@@ -29,7 +30,7 @@ import { configureAcquisition } from './jobs.js'
 import { reconcileManaged } from './managed.js'
 import { updateAcquisitionPolicy } from './policy.js'
 import { checkProviders, invalidateProviders } from './providers.js'
-import { openSecret } from './settings.js'
+import { openSecret, sealSecret } from './settings.js'
 
 const trayToken = 'managed-test-tray-token'
 
@@ -42,7 +43,11 @@ type Instance = { instanceId: string; adapterId: string; provider: ColdStoragePr
  */
 async function fakeSupervisor() {
   const instances = new Map<string, Instance>()
-  const state = { catalog: [readManifest()] as unknown[], calls: [] as string[], failStart: false }
+  const state = {
+    catalog: [readManifest()] as unknown[], calls: [] as string[], failStart: false,
+    /** Runs before an instance is started, as if something else happened meanwhile. */
+    beforeStart: null as ((instanceId: string) => Promise<void>) | null,
+  }
 
   async function start(instanceId: string, adapterId: string, port = 0, secret = randomBytes(32).toString('hex')): Promise<Instance> {
     const provider = createColdStorage({ secret, log: () => {} })
@@ -71,8 +76,11 @@ async function fakeSupervisor() {
       if (request.method === 'PUT' && !restart) {
         const { adapterId } = await readBody(request)
         if (adapterId !== 'cold-storage') return fail(404, 'adapter_not_found', 'No such adapter')
+        if (!known) await state.beforeStart?.(id)
+        // Like the desktop app, which saves the instance first and keeps retrying it until deleted.
+        const instance = known ?? await start(id, adapterId)
         if (state.failStart) return fail(502, 'adapter_start_failed', 'The adapter exited at once')
-        return send(200, shown(known ?? await start(id, adapterId)))
+        return send(200, shown(instance))
       }
       if (request.method === 'POST' && restart) {
         if (!known) return fail(404, 'instance_not_found', 'No such instance')
@@ -350,6 +358,31 @@ describe('managed providers and provider settings', () => {
     supervised(false)
     expect((await listed())[0]!.managed).toMatchObject({ state: 'error', error: expect.stringContaining('no longer run by the desktop app') })
     supervised(true)
+  })
+
+  it('does not start the adapter of a provider deleted while another adapter was starting', async () => {
+    const ids = [newId(), newId()]
+    for (const id of ids) {
+      await db.insert(acquisitionProviders).values({ id, name: 'Later', baseUrl: 'http://127.0.0.1:9', secretEncrypted: sealSecret('unused'), adapterId: 'cold-storage' })
+    }
+    const deleted: string[] = []
+    supervisor.state.beforeStart = async (instanceId) => {
+      if (deleted.length > 0) return
+      // The admin deletes the other one while this one starts.
+      const other = ids.find((id) => id !== instanceId)!
+      deleted.push(other)
+      body(await call('DELETE', `/providers/${other}`), Ok)
+    }
+    try {
+      await reconcileManaged()
+    } finally {
+      supervisor.state.beforeStart = null
+    }
+    const kept = ids.find((id) => id !== deleted[0])!
+    expect(supervisor.instances.has(kept)).toBe(true)
+    expect(supervisor.instances.has(deleted[0]!)).toBe(false)
+    body(await call('DELETE', `/providers/${kept}`), Ok)
+    expect(supervisor.instances.has(kept)).toBe(false)
   })
 
   it('configures a custom provider that declares settings, and never returns its secret fields', async () => {

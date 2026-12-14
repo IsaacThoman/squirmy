@@ -182,11 +182,13 @@ type DialogFormProps = {
   pending: boolean
   submitLabel: string
   disabled?: boolean
+  /** Stands in for Cancel: Back, in a form that is a step of its dialog. */
+  cancel?: ReactNode
   children: ReactNode
 }
 
 /** A dialog's form: its fields, the failure that belongs to no field, then Cancel and submit. */
-export function DialogForm({ onSubmit, errors, pending, submitLabel, disabled, children }: DialogFormProps) {
+export function DialogForm({ onSubmit, errors, pending, submitLabel, disabled, cancel, children }: DialogFormProps) {
   const submit = (event: FormEvent) => {
     event.preventDefault()
     onSubmit()
@@ -196,7 +198,7 @@ export function DialogForm({ onSubmit, errors, pending, submitLabel, disabled, c
       {children}
       <FormError message={errors.form} />
       <DialogFooter>
-        <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>
+        {cancel ?? <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>}
         <Button type="submit" variant="primary" pending={pending} disabled={disabled}>{submitLabel}</Button>
       </DialogFooter>
     </form>
