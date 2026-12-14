@@ -591,6 +591,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
     },
     acquisition: {
       providers: vi.fn(async () => list([])),
+      catalog: vi.fn(async () => ({ items: [] })),
       policy: vi.fn(async () => policy),
       clearCache: vi.fn(async () => ({
         deletedFiles: 0, deletedBytes: 0,

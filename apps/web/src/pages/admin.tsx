@@ -46,6 +46,8 @@ const acquisitionJobsKey = [...acquisitionKey, 'jobs'] as const
 const usageKey = [...acquisitionKey, 'usage'] as const
 const providerServerKey = [...acquisitionKey, 'server'] as const
 const peerKeysKey = [...acquisitionKey, 'peer-keys'] as const
+/** How often the state of managed providers is read again while Providers is open. */
+const MANAGED_STATE_MS = 5000
 const JOBS_REFRESH_MS = 3000
 /** Requests come a page at a time, newest first; older ones load on asking. */
 const REQUESTS_PAGE = 100
@@ -371,7 +373,17 @@ export function AdminProvidersPage() {
   const roots = useRoots()
   const [params, setParams] = useSearchParams()
   const jobStatus = AcquisitionJobStatus.safeParse(params.get('status')).data ?? null
-  const providers = useQuery({ queryKey: providersKey, queryFn: () => api.acquisition.providers(), select: page => page.items })
+  const supervised = useSetupStatus().data?.supervised ?? false
+  const providers = useQuery({
+    queryKey: providersKey,
+    queryFn: () => api.acquisition.providers(),
+    select: page => page.items,
+    // The desktop app starts, stops and restarts a managed provider's process on its own, and
+    // no event says so: its state is asked again while the page is open.
+    refetchInterval: query => (query.state.data?.items.some(provider => provider.managed) ? MANAGED_STATE_MS : false),
+  })
+  // Only the desktop app has adapters to offer; any other server is not asked.
+  const catalog = useQuery({ queryKey: [...acquisitionKey, 'catalog'], queryFn: () => api.acquisition.catalog(), select: found => found.items, enabled: supervised })
   const policy = useQuery({ queryKey: policyKey, queryFn: () => api.acquisition.policy() })
   const usage = useQuery({ queryKey: usageKey, queryFn: () => api.admin.acquisitionUsage() })
   const serverSettings = useQuery({ queryKey: providerServerKey, queryFn: () => api.acquisition.serverSettings() })
@@ -404,6 +416,7 @@ export function AdminProvidersPage() {
   })
   const remove = useMutation({ mutationFn: api.acquisition.deleteProvider, onSuccess: refresh })
   const test = useMutation({ mutationFn: api.acquisition.testProvider, onSuccess: replace })
+  const restart = useMutation({ mutationFn: api.acquisition.restartProvider, onSuccess: replace })
   const clearMisses = useMutation({ mutationFn: api.acquisition.clearProviderMisses, onSuccess: ({ provider }) => replace(provider) })
   const clearCache = useMutation({
     mutationFn: (request: ClearAcquisitionCacheRequest) => api.acquisition.clearCache(request),
@@ -451,6 +464,8 @@ export function AdminProvidersPage() {
       onUpdate={(id, patch) => update.mutateAsync({ id, patch })}
       onDelete={id => remove.mutateAsync(id)}
       onTest={id => test.mutateAsync(id)}
+      catalog={catalog.data}
+      onRestart={id => restart.mutateAsync(id)}
       onClearMisses={id => clearMisses.mutateAsync(id)}
       onClearCache={request => clearCache.mutateAsync(request)}
       onSavePolicy={patch => savePolicy.mutateAsync(patch)}

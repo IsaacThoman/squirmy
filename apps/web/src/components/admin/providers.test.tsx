@@ -1,6 +1,6 @@
-import type { AcquisitionJob, AcquisitionPolicy, AcquisitionProvider, LibraryRoot, ProviderPeerKey, ProviderServerSettings, ServerSettings } from '@squirmy/contracts'
+import type { AcquisitionCatalogItem, AcquisitionJob, AcquisitionPolicy, AcquisitionProvider, LibraryRoot, ProviderPeerKey, ProviderServerSettings, ProviderSettingField, ServerSettings } from '@squirmy/contracts'
 import { ApiError } from '@squirmy/client-core'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { serverSettings } from '@/fixtures/server'
@@ -370,6 +370,368 @@ describe('providers admin', () => {
     await userEvent.clear(field)
     await userEvent.type(field, 'http://squirmy:4747{Enter}')
     expect(props.onSavePolicy).toHaveBeenCalledWith({ deliveryBaseUrl: 'http://squirmy:4747' })
+  })
+})
+
+const folderAdapter: AcquisitionCatalogItem = {
+  id: 'cold-storage', name: 'Music folder', summary: 'Plays music from a folder outside the library.',
+  settings: [
+    { key: 'folder', label: 'Folder', type: 'folder', required: true, help: 'The folder with the music files. It is only read.' },
+    { key: 'rescanMinutes', label: 'Look for new files every', type: 'number', required: false, default: 60, min: 0, max: 10080, unit: 'minutes' },
+  ],
+}
+const everyField: ProviderSettingField[] = [
+  { key: 'account', label: 'Account', type: 'text', required: true, placeholder: 'you@example.com' },
+  { key: 'token', label: 'Access token', type: 'secret', required: true, help: 'From the account page.' },
+  { key: 'folder', label: 'Folder', type: 'folder', required: true },
+  { key: 'limit', label: 'At most', type: 'number', required: false, default: 4, min: 1, max: 8, unit: 'at once' },
+  { key: 'lossless', label: 'Lossless only', type: 'boolean', required: false, default: true, help: 'Skips lossy files.' },
+  { key: 'region', label: 'Region', type: 'select', required: false, options: [{ value: 'eu', label: 'Europe' }, { value: 'us', label: 'United States' }] },
+]
+const everyFieldAdapter: AcquisitionCatalogItem = { id: 'everything', name: 'Everything', summary: 'One field of each type.', settings: everyField }
+const managedProvider: AcquisitionProvider = {
+  ...provider, id: id(20), name: 'Music folder', baseUrl: 'http://127.0.0.1:51734',
+  managed: { adapterId: 'cold-storage', state: 'running', error: null },
+  settings: { fields: folderAdapter.settings, values: { folder: '/srv/archive', rescanMinutes: 60 }, configured: true },
+}
+const refused = (fields: Record<string, string>, message = 'The settings were refused') => new ApiError(422, 'provider_settings_rejected', message, { fields })
+
+const openAdd = async () => {
+  await userEvent.click(screen.getAllByRole('button', { name: 'Add provider' })[0]!)
+  return screen.findByRole('dialog')
+}
+const openEdit = async (name: string) => {
+  await userEvent.click(screen.getByRole('button', { name: `More options for ${name}` }))
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit…' }))
+  return screen.findByRole('dialog')
+}
+
+describe('adding a provider with adapters to choose from', () => {
+  it('opens on the custom provider form when the server offers no adapters', async () => {
+    renderProviders({ providers: [], catalog: [] })
+    expect(screen.getByText('On-demand fetching is off. Add a provider by its address and the shared secret you gave it.')).toBeInTheDocument()
+    expect(screen.getByText(/^A provider is a separate service you run/)).toBeInTheDocument()
+    const dialog = await openAdd()
+    expect(within(dialog).getByRole('heading', { name: 'Add a provider' })).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Address')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Custom provider/ })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Back' })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+  })
+
+  it('lists the adapters and the custom provider, and goes back from either form', async () => {
+    renderProviders({ providers: [], catalog: [folderAdapter, everyFieldAdapter] })
+    let dialog = await openAdd()
+    expect(within(dialog).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'Music folderPlays music from a folder outside the library.',
+      'EverythingOne field of each type.',
+      'Custom providerA service you run, added by its address and shared secret.',
+    ])
+    await userEvent.click(within(dialog).getByRole('button', { name: /Custom provider/ }))
+    dialog = await screen.findByRole('dialog', { name: 'Add a custom provider' })
+    expect(within(dialog).getByLabelText('Shared secret')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Back' }))
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Music folder/ }))
+    dialog = await screen.findByRole('dialog', { name: 'Add Music folder' })
+    expect(within(dialog).getByText('Plays music from a folder outside the library.')).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('Address')).not.toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('Shared secret')).not.toBeInTheDocument()
+  })
+
+  it('adds a custom provider through the choice as before', async () => {
+    const props = renderProviders({ providers: [], catalog: [folderAdapter] })
+    const dialog = await openAdd()
+    await userEvent.click(within(dialog).getByRole('button', { name: /Custom provider/ }))
+    await userEvent.type(screen.getByLabelText('Name'), 'Shelf')
+    await userEvent.type(screen.getByLabelText('Address'), 'http://shelf.lan:4801')
+    await userEvent.type(screen.getByLabelText('Shared secret'), 'long enough secret')
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Add provider' }))
+    expect(props.onCreate).toHaveBeenCalledWith({ name: 'Shelf', baseUrl: 'http://shelf.lan:4801', secret: 'long enough secret', priority: 0, enabled: true })
+  })
+
+  it('adds an adapter with the folder on screen and its defaults', async () => {
+    const props = renderProviders({ providers: [], catalog: [folderAdapter], onCreate: vi.fn(async () => managedProvider) })
+    await userEvent.click(within(await openAdd()).getByRole('button', { name: /Music folder/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Music folder' })
+    expect(within(dialog).getByText('The folder with the music files. It is only read.')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Look for new files every')).toHaveValue(60)
+    expect(within(dialog).getByText('minutes')).toBeInTheDocument()
+    // The server's home folder is listed first; opening a folder makes it the one saved.
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Music' }))
+    await waitFor(() => expect(within(dialog).getByLabelText('Folder path')).toHaveValue('/home/alex/Music'))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(props.onCreate).toHaveBeenCalledWith({ adapterId: 'cold-storage', settings: { folder: '/home/alex/Music', rescanMinutes: 60 } })
+    expect(await screen.findByText('Added Music folder. Missing music can now play on demand.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('draws a control for each field type and sends what they hold', async () => {
+    const props = renderProviders({ providers: [], catalog: [everyFieldAdapter], onCreate: vi.fn(async () => managedProvider) })
+    await userEvent.click(within(await openAdd()).getByRole('button', { name: /Everything/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Everything' })
+    await waitFor(() => expect(within(dialog).getByLabelText('Folder path')).toHaveValue('/home/alex'))
+
+    // Required fields are checked before anything is asked of the server.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(within(dialog).getAllByText('Required')).toHaveLength(2)
+    expect(props.onCreate).not.toHaveBeenCalled()
+
+    expect(within(dialog).getByLabelText('Account')).toHaveAttribute('placeholder', 'you@example.com')
+    await userEvent.type(within(dialog).getByLabelText('Account'), ' alex ')
+    expect(within(dialog).getByLabelText('Access token')).toHaveAttribute('type', 'password')
+    expect(within(dialog).getByText('From the account page.')).toBeInTheDocument()
+    await userEvent.type(within(dialog).getByLabelText('Access token'), 'hunter2')
+
+    const limit = within(dialog).getByLabelText('At most')
+    expect(limit).toHaveValue(4)
+    await userEvent.clear(limit)
+    await userEvent.type(limit, '9')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(within(dialog).getByText('At most 8')).toBeInTheDocument()
+    await userEvent.clear(limit)
+    await userEvent.type(limit, '2')
+
+    const lossless = within(dialog).getByRole('switch', { name: 'Lossless only' })
+    expect(lossless).toBeChecked()
+    expect(within(dialog).getByText('Skips lossy files.')).toBeInTheDocument()
+    await userEvent.click(lossless)
+
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Region' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'United States' }))
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(props.onCreate).toHaveBeenCalledWith({
+      adapterId: 'everything',
+      settings: { account: 'alex', token: 'hunter2', folder: '/home/alex', limit: 2, lossless: false, region: 'us' },
+    })
+  })
+
+  it('leaves out what was left unset', async () => {
+    const props = renderProviders({ providers: [], catalog: [everyFieldAdapter], onCreate: vi.fn(async () => managedProvider) })
+    await userEvent.click(within(await openAdd()).getByRole('button', { name: /Everything/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Everything' })
+    await waitFor(() => expect(within(dialog).getByLabelText('Folder path')).toHaveValue('/home/alex'))
+    await userEvent.type(within(dialog).getByLabelText('Account'), 'alex')
+    await userEvent.type(within(dialog).getByLabelText('Access token'), 'hunter2')
+    await userEvent.clear(within(dialog).getByLabelText('At most'))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(props.onCreate).toHaveBeenCalledWith({ adapterId: 'everything', settings: { account: 'alex', token: 'hunter2', folder: '/home/alex', lossless: true } })
+  })
+
+  it('shows what the adapter refused under its field and keeps the dialog', async () => {
+    const onCreate = vi.fn(async () => { throw refused({ folder: 'This folder does not exist' }, 'The folder does not exist') })
+    renderProviders({ providers: [], catalog: [folderAdapter], onCreate })
+    await userEvent.click(within(await openAdd()).getByRole('button', { name: /Music folder/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Music folder' })
+    const path = within(dialog).getByLabelText('Folder path')
+    await waitFor(() => expect(path).toHaveValue('/home/alex'))
+    await userEvent.clear(path)
+    await userEvent.type(path, '/srv/nowhere{Enter}')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(onCreate).toHaveBeenCalledWith({ adapterId: 'cold-storage', settings: { folder: '/srv/nowhere', rescanMinutes: 60 } })
+    expect(await within(dialog).findByText('This folder does not exist')).toBeInTheDocument()
+    // The field says it; the summary is not repeated above the buttons.
+    expect(within(dialog).queryByText('The folder does not exist')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Added/)).not.toBeInTheDocument()
+    // Choosing another folder clears it.
+    await userEvent.clear(path)
+    await userEvent.type(path, '/srv/music{Enter}')
+    await waitFor(() => expect(within(dialog).queryByText('This folder does not exist')).not.toBeInTheDocument())
+  })
+
+  it('says a refusal that names no field, and any other failure, above the buttons', async () => {
+    const onCreate = vi.fn(async () => { throw refused({}, 'The disk is not mounted') })
+    renderProviders({ providers: [], catalog: [folderAdapter], onCreate })
+    await userEvent.click(within(await openAdd()).getByRole('button', { name: /Music folder/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Music folder' })
+    await waitFor(() => expect(within(dialog).getByLabelText('Folder path')).toHaveValue('/home/alex'))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The disk is not mounted')
+    onCreate.mockRejectedValueOnce(new ApiError(502, 'adapter_start_failed', 'The adapter did not start: it exited'))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The adapter did not start: it exited')
+  })
+
+  it('cannot be left while the adapter starts', async () => {
+    let finish!: (provider: AcquisitionProvider) => void
+    const onCreate = vi.fn(() => new Promise<AcquisitionProvider>(resolve => { finish = resolve }))
+    renderProviders({ providers: [], catalog: [folderAdapter], onCreate })
+    await userEvent.click(within(await openAdd()).getByRole('button', { name: /Music folder/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add Music folder' })
+    await waitFor(() => expect(within(dialog).getByLabelText('Folder path')).toHaveValue('/home/alex'))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Add provider' }))
+    expect(await within(dialog).findByText('Starting Music folder. This can take a few seconds.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Add provider' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Back' })).toBeDisabled()
+    expect(within(dialog).getByLabelText('Look for new files every')).toBeDisabled()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.getByRole('dialog', { name: 'Add Music folder' })).toBeInTheDocument()
+    finish(managedProvider)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+})
+
+describe('editing a provider with settings', () => {
+  const custom: AcquisitionProvider = {
+    ...provider,
+    settings: { fields: everyField, values: { account: 'alex', token: true, folder: '/srv/music', limit: 2, lossless: false, region: 'eu' }, configured: true },
+  }
+
+  it('offers no address or secret for a provider the desktop app runs, and leaves untouched settings alone', async () => {
+    const props = renderProviders({ providers: [managedProvider] })
+    const dialog = await openEdit('Music folder')
+    expect(within(dialog).queryByLabelText('Address')).not.toBeInTheDocument()
+    expect(within(dialog).queryByLabelText('Shared secret')).not.toBeInTheDocument()
+    await waitFor(() => expect(within(dialog).getByLabelText('Folder path')).toHaveValue('/srv/archive'))
+    await userEvent.clear(within(dialog).getByLabelText('Name'))
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Archive')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(props.onUpdate).toHaveBeenCalledWith(managedProvider.id, { name: 'Archive', priority: 0 })
+  })
+
+  it('saves a changed folder with every other value', async () => {
+    const props = renderProviders({ providers: [managedProvider] })
+    const dialog = await openEdit('Music folder')
+    const path = within(dialog).getByLabelText('Folder path')
+    await userEvent.clear(path)
+    await userEvent.type(path, '/srv/other{Enter}')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(props.onUpdate).toHaveBeenCalledWith(managedProvider.id, { name: 'Music folder', priority: 0, settings: { folder: '/srv/other', rescanMinutes: 60 } })
+  })
+
+  it('gives a custom provider the same form, and keeps a stored secret that was not typed over', async () => {
+    const props = renderProviders({ providers: [custom] })
+    const dialog = await openEdit('Shelf')
+    expect(within(dialog).getByLabelText('Address')).toHaveValue(custom.baseUrl)
+    const token = within(dialog).getByLabelText('Access token')
+    expect(token).toHaveValue('')
+    expect(token).toHaveAttribute('placeholder', '••••••••')
+    expect(within(dialog).getAllByText('Saved and never shown. Type a new one to replace it.')).toHaveLength(2)
+    expect(within(dialog).getByLabelText('Account')).toHaveValue('alex')
+    expect(within(dialog).getByLabelText('At most')).toHaveValue(2)
+    expect(within(dialog).getByRole('switch', { name: 'Lossless only' })).not.toBeChecked()
+    expect(within(dialog).getByRole('combobox', { name: 'Region' })).toHaveTextContent('Europe')
+
+    await userEvent.click(within(dialog).getByRole('switch', { name: 'Lossless only' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(props.onUpdate).toHaveBeenCalledWith(custom.id, {
+      name: 'Shelf', baseUrl: custom.baseUrl, priority: 0,
+      settings: { account: 'alex', folder: '/srv/music', limit: 2, lossless: true, region: 'eu' },
+    })
+  })
+
+  it('sends a secret that was typed, and unsets a choice set back to none', async () => {
+    const props = renderProviders({ providers: [custom] })
+    const dialog = await openEdit('Shelf')
+    await userEvent.type(within(dialog).getByLabelText('Access token'), 'a new token')
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'Region' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Not set' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(props.onUpdate).toHaveBeenCalledWith(custom.id, {
+      name: 'Shelf', baseUrl: custom.baseUrl, priority: 0,
+      settings: { account: 'alex', token: 'a new token', folder: '/srv/music', limit: 2, lossless: false },
+    })
+  })
+
+  it('shows a refused save under its fields and keeps the dialog', async () => {
+    const onUpdate = vi.fn(async () => { throw refused({ account: 'No such account', token: 'The token was not accepted' }) })
+    renderProviders({ providers: [custom], onUpdate })
+    const dialog = await openEdit('Shelf')
+    await userEvent.type(within(dialog).getByLabelText('Access token'), 'a wrong token')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(await within(dialog).findByText('No such account')).toBeInTheDocument()
+    expect(within(dialog).getByText('The token was not accepted')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Account')).toHaveAttribute('aria-invalid', 'true')
+    expect(within(dialog).queryByText('The settings were refused')).not.toBeInTheDocument()
+  })
+
+  it('says a provider waits for its settings, leads to the form, and saves them as they stand', async () => {
+    const waiting: AcquisitionProvider = { ...managedProvider, settings: { ...managedProvider.settings!, configured: false } }
+    const props = renderProviders({ providers: [waiting] })
+    const card = screen.getByRole('listitem', { name: 'Music folder' })
+    expect(within(card).getByText('Waiting for its settings. It supplies nothing until they are saved.')).toBeInTheDocument()
+    await userEvent.click(within(card).getByRole('button', { name: 'Edit…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Music folder' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    expect(props.onUpdate).toHaveBeenCalledWith(waiting.id, { name: 'Music folder', priority: 0, settings: { folder: '/srv/archive', rescanMinutes: 60 } })
+  })
+})
+
+describe('a provider the desktop app runs', () => {
+  const inState = (state: 'starting' | 'running' | 'stopped' | 'error', error: string | null = null): AcquisitionProvider => ({ ...managedProvider, managed: { adapterId: 'cold-storage', state, error } })
+
+  it('shows no address, and nothing about its state while it runs', () => {
+    renderProviders({ providers: [managedProvider, provider], onRestart: vi.fn(async () => managedProvider) })
+    const card = screen.getByRole('listitem', { name: 'Music folder' })
+    expect(within(card).queryByText(managedProvider.baseUrl)).not.toBeInTheDocument()
+    expect(within(card).queryByText(/Starting|Stopped|Not running|Waiting for its settings/)).not.toBeInTheDocument()
+    expect(within(card).getByText(/^Answered/)).toBeInTheDocument()
+    expect(within(card).getByRole('switch', { name: 'Enable Music folder' })).toBeChecked()
+    expect(within(card).getByText('Shelf service')).toBeInTheDocument()
+    // A custom provider keeps its address and has nothing to restart.
+    const other = screen.getByRole('listitem', { name: 'Shelf' })
+    expect(within(other).getByText(provider.baseUrl)).toBeInTheDocument()
+  })
+
+  it('offers restart in its menu only', async () => {
+    const onRestart = vi.fn(async () => managedProvider)
+    renderProviders({ providers: [managedProvider, provider], onRestart })
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Shelf' }))
+    expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Restart' })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Music folder' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Restart' }))
+    expect(onRestart).toHaveBeenCalledWith(managedProvider.id)
+    expect(await within(screen.getByRole('listitem', { name: 'Music folder' })).findByText('Restarted Music folder.')).toBeInTheDocument()
+  })
+
+  it('says it is starting', () => {
+    renderProviders({ providers: [inState('starting')] })
+    const card = screen.getByRole('listitem', { name: 'Music folder' })
+    expect(within(card).getByText('Starting…')).toBeInTheDocument()
+    expect(within(card).queryByText(/^Answered/)).not.toBeInTheDocument()
+  })
+
+  it('says it is stopped and restarts it from there', async () => {
+    const onRestart = vi.fn(async () => managedProvider)
+    renderProviders({ providers: [inState('stopped')], onRestart })
+    const card = screen.getByRole('listitem', { name: 'Music folder' })
+    expect(within(card).getByText('Stopped. It supplies nothing until it is started again.')).toBeInTheDocument()
+    await userEvent.click(within(card).getByRole('button', { name: 'Restart' }))
+    expect(onRestart).toHaveBeenCalledWith(managedProvider.id)
+  })
+
+  it('says why it is not running, and why a restart failed', async () => {
+    const onRestart = vi.fn(async () => { throw new ApiError(502, 'adapter_start_failed', 'The adapter did not start: exit status 1') })
+    renderProviders({ providers: [inState('error', 'It exited five times in a row: exit status 1')], onRestart })
+    const card = screen.getByRole('listitem', { name: 'Music folder' })
+    const alert = within(card).getByRole('alert')
+    expect(alert).toHaveTextContent('Not running')
+    expect(alert).toHaveTextContent('It exited five times in a row: exit status 1')
+    await userEvent.click(within(alert).getByRole('button', { name: 'Restart' }))
+    expect(await within(card).findByText('The adapter did not start: exit status 1')).toBeInTheDocument()
+  })
+
+  it('shows it restarting until the desktop app answers', async () => {
+    let finish!: (provider: AcquisitionProvider) => void
+    renderProviders({ providers: [inState('stopped')], onRestart: vi.fn(() => new Promise<AcquisitionProvider>(resolve => { finish = resolve })) })
+    const card = screen.getByRole('listitem', { name: 'Music folder' })
+    await userEvent.click(within(card).getByRole('button', { name: 'Restart' }))
+    expect(await within(card).findByText('Restarting…')).toBeInTheDocument()
+    expect(within(card).queryByText(/^Stopped/)).not.toBeInTheDocument()
+    finish(managedProvider)
+    await waitFor(() => expect(within(card).queryByText('Restarting…')).not.toBeInTheDocument())
+  })
+
+  it('deletes with the same confirmation', async () => {
+    const props = renderProviders({ providers: [managedProvider] })
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Music folder' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete provider…' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Music folder?' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete provider' }))
+    expect(props.onDelete).toHaveBeenCalledWith(managedProvider.id)
   })
 })
 
