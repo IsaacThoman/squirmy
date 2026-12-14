@@ -201,7 +201,7 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     let staleHolding = false
     if (row.holdingFileId && ending.status !== 'completed' && cause !== 'outage') {
       staleHolding = ending.status === 'rejected' || lacking.length > 0
-      await backOffHolding(tx, row.holdingFileId, { stale: staleHolding })
+      await backOffHolding(tx, row.holdingFileId)
     }
     if (cause) await announceOutcome({ ready: readyWithFallback, failed, cause }, tx)
     else {
@@ -228,9 +228,10 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
   // error stays as it was.
   await announceAvailability([...ready, ...missed, ...failed, ...restored])
   await announce(row)
-  // The provider did not deliver what it listed: its listing is read again in full, which
-  // writes the item anew or removes it.
-  if (staleHolding) await requestHoldingsSync(row.providerId, { full: true }).catch(report)
+  // The provider did not deliver what it listed: what changed in its listing is read, which
+  // writes the item anew when its version changed or removes it when it is gone. An item
+  // listed as before keeps its wait.
+  if (staleHolding) await requestHoldingsSync(row.providerId).catch(report)
   if (targetTier && row.albumId) await invalidate('all', [queryKeys.album(row.albumId)])
   // Its slot is free: the job first in line takes it now rather than at its next poll.
   await wakeWaiting(row.providerId).catch(report)

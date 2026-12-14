@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { AcquireResponse, AlbumDetail, PlaybackDescriptor, TrackSummary, type ProviderResolveItem, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
+import { AcquireResponse, AlbumDetail, PlaybackDescriptor, TrackSummary, type ProviderHolding, type ProviderResolveItem, type QueueEntry, type ServerEvent } from '@squirmy/contracts'
 import { createProviderServer, type DeliveryFile, type ProviderServer } from '@squirmy/provider-kit'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
@@ -77,6 +77,8 @@ describe('playing a holding', () => {
   const resolved: ProviderResolveItem[] = []
   const fetched: string[] = []
   let failing = false
+  /** What the provider lists at `POST /holdings`. */
+  let listing: ProviderHolding[] = []
 
   beforeAll(async () => {
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
@@ -99,7 +101,7 @@ describe('playing a holding', () => {
       secret,
       onError: () => {},
       capabilities: { name: 'Archive', coverage: 'must_resolve', kinds: ['recording'], formats: ['flac'], maxConcurrent: 2 },
-      holdings: { revision: '1', list: () => ({ items: [], next: null, full: true }) },
+      holdings: { revision: '1', list: () => ({ items: listing, next: null, full: true }) },
       resolve(item) {
         resolved.push(item)
         return []
@@ -287,8 +289,8 @@ describe('playing a holding', () => {
     expect(await missesOf(track.recordingId)).toEqual([])
     const after = await holdingOf(track.fileId)
     expect(after.retryAfter!.getTime()).toBeGreaterThan(Date.now() + 5 * 60_000)
-    // The provider said the job failed: what it listed may be out of date.
-    expect(after.version).toBeNull()
+    // Nothing says what it listed changed: the version stays, so the next listing leaves the wait alone.
+    expect(after.version).toBe('1')
     // Still in the collection, but nothing plays it until the wait is over.
     expect((await summaryOf(track.recordingId)).availability).toBe('none')
     expect((await listLibraryTracks(member.id, { limit: 200, sort: 'recent' })).items.map((item) => item.id)).toContain(track.recordingId)
@@ -337,15 +339,27 @@ describe('playing a holding', () => {
     expect((await summaryOf(track.recordingId)).title).toBe('Proper Title')
   })
 
-  it('fails a delivery of another length under another title, without a miss, and forgets the listed version', async () => {
+  it('fails a delivery of another length under another title, without a miss, and waits while the listing still says the same', async () => {
     const track = await held('Listed Short', { tagged: 'Something Else Entirely', fileSeconds: 12 })
+    const [file] = await db.update(mediaFiles).set({ matchStatus: 'matched', matchConfidence: 1 }).where(eq(mediaFiles.id, track.fileId)).returning()
+    // The provider still lists the item as it did, at the same version.
+    listing = [{
+      id: track.itemId, version: '1', offerId: track.itemId, path: file!.relPath, bytes: file!.size, durationMs: file!.durationMs!, format: 'flac', lossless: true,
+      tags: { title: 'Listed Short' },
+    }]
     const asked = await app.inject({ method: 'POST', url: `/api/v1/tracks/${track.recordingId}/acquire`, headers: member.headers })
     expect(asked.statusCode, asked.body).toBe(202)
     await settle(track.recordingId)
 
     expect((await jobsFor(track.recordingId))[0]).toMatchObject({ status: 'failed', error: 'The delivered files are not what was asked for' })
     expect(await missesOf(track.recordingId)).toEqual([])
-    expect(await holdingOf(track.fileId)).toMatchObject({ version: null })
+    await drainJobs()
+    // The sync the failure queued read the listing and changed nothing: the wait holds, and the match stays.
+    const holding = await holdingOf(track.fileId)
+    expect(holding).toMatchObject({ version: '1' })
+    expect(holding.retryAfter!.getTime()).toBeGreaterThan(Date.now() + 5 * 60_000)
+    expect((await db.select().from(mediaFiles).where(eq(mediaFiles.id, track.fileId)))[0]).toMatchObject({ matchStatus: 'matched' })
+    expect((await summaryOf(track.recordingId)).availability).toBe('none')
     // What came is not kept as cache under another name.
     expect(await cachedOf(track.recordingId)).toEqual([])
     expect((await db.select().from(mediaFiles).where(eq(mediaFiles.id, track.fileId)))).toHaveLength(1)

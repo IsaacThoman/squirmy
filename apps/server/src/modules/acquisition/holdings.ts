@@ -89,15 +89,11 @@ export async function remoteRecordings(recordingIds: readonly string[]): Promise
 
 /**
  * A fetch of a holding failed for a reason that is not an outage: it is left alone for
- * {@link HOLDING_RETRY_MS}, so its track is not asked for over and over. With `stale` the
- * provider did not deliver what it listed (it declined, sent nothing usable, or sent another
- * recording), so the stored version is forgotten too and the next listing writes the item
- * again whatever version it reports.
+ * {@link HOLDING_RETRY_MS}, so its track is not asked for over and over. Its version stays:
+ * only a listing that reports another version writes the item again and ends the wait.
  */
-export async function backOffHolding(executor: Executor, fileId: string, { stale = false } = {}): Promise<void> {
+export async function backOffHolding(executor: Executor, fileId: string): Promise<void> {
   await executor.execute(sql`
-    update acquisition_holdings set
-      retry_after = now() + ${`${HOLDING_RETRY_MS} milliseconds`}::interval,
-      version = case when ${stale} then null else version end
+    update acquisition_holdings set retry_after = now() + ${`${HOLDING_RETRY_MS} milliseconds`}::interval
     where file_id = ${fileId}`)
 }
