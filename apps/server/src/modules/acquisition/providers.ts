@@ -210,7 +210,9 @@ const HOLDINGS_SYNC_EVERY_MS = 24 * 60 * 60_000
  * or running. `full` asks for everything rather than what changed since the last sync.
  */
 export async function requestHoldingsSync(providerId: string, { full = false, change = false } = {}): Promise<void> {
-  if (full) await db.update(acquisitionProviders).set({ holdingsCheckpoint: null }).where(eq(acquisitionProviders.id, providerId))
+  // A run that was interrupted is not continued either: it would resume as the changes-only
+  // listing it began as. One still under way notices the cleared checkpoint when it ends.
+  if (full) await db.update(acquisitionProviders).set({ holdingsCheckpoint: null, holdingsCursor: null, holdingsRunning: false }).where(eq(acquisitionProviders.id, providerId))
   // The option changed: a job of its own, since one that is running may already be past the point of noticing.
   await enqueue('acquisition.holdings-sync', { providerId }, change ? {} : { singletonKey: providerId })
 }

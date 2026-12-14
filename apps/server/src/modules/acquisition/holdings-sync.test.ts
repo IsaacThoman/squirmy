@@ -276,6 +276,29 @@ describe('holdings sync', () => {
     expect(await state()).toMatchObject({ holdingsRunning: false, holdingsError: null })
   })
 
+  it('reads everything when asked to while a changes-only listing was interrupted', async () => {
+    ledger.replace([...ledger.list({ cursor: null, since: null, limit: 500 }).items, held('Sixth', 1), held('Sixth', 2), held('Sixth', 3)])
+    let failures = 1
+    list = (request) => {
+      if (request.cursor !== null && failures > 0) {
+        failures -= 1
+        throw new Error('The provider fell over')
+      }
+      return ledger.list({ ...request, limit: 2 })
+    }
+    await sync()
+    expect(requests[0]!.since).not.toBeNull()
+    expect(await state()).toMatchObject({ holdingsRunning: true, holdingsFull: false })
+
+    // The admin's "Sync now", or a holding its provider did not deliver.
+    requests.length = 0
+    await requestHoldingsSync(provider.id, { full: true })
+    await drainJobs({ timeoutMs: 60_000 })
+    expect(requests).toContainEqual(expect.objectContaining({ cursor: null, since: null }))
+    expect(await state()).toMatchObject({ holdingsRunning: false, holdingsError: null })
+    expect((await rows()).map((row) => row.relPath)).toContain('Sixth/03.flac')
+  })
+
   it('keeps the row and its match when an item with a content id moves', async () => {
     ledger.replace([held('Moves', 1, { contentId: 'sha:one' }), held('Moves', 2, { contentId: 'sha:two' })])
     await sync()
