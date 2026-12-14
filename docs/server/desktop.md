@@ -115,10 +115,10 @@ Library roots and the import inbox folder are configured directly in **Admin →
 
 ### Managed providers
 
-The desktop app ships Squirmy's own [acquisition provider](./acquisition.md) adapters and can run them for you. When you add one of them in **Admin → Providers**, there is no separate service to deploy and no address or shared secret to enter: `squirmy-tray` starts the adapter as its own process, reachable only from this computer, and Squirmy connects to it.
+The desktop app ships Squirmy's own [acquisition provider](./acquisition.md) adapters and can run them for you. **Add provider** in **Admin → Providers** lists them above **Custom provider**. When you add one of them, there is no separate service to deploy and no address or shared secret to enter: `squirmy-tray` starts the adapter as its own process, reachable only from this computer, and Squirmy connects to it.
 
 - Managed providers start and stop with Squirmy. Restarting the server alone leaves them running.
-- If one crashes, the tray starts it again after 1, 2, 4, 8 and 16 seconds without touching the server or the database. After repeated crashes it stays stopped and its card in **Admin → Providers** shows the reason. Restart it from there once the cause is fixed.
+- If one crashes, the tray starts it again after 1, 2, 4, 8 and 16 seconds without touching the server or the database. While it is being started again its card in **Admin → Providers** says **Starting…**. After repeated crashes it stays stopped and the card says **Not running** with the reason. Press **Restart** there once the cause is fixed.
 - What a provider prints is in **Admin → Logs** under `adapter:<name>`, for example `adapter:cold-storage`.
 - A runtime update also updates the adapters, and running providers are restarted on the new version.
 
