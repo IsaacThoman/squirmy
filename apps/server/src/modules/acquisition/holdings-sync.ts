@@ -453,12 +453,17 @@ async function removeWhenOff(providerId: string): Promise<void> {
  * Files it delivered are ordinary cached files and stay until the cache evicts them.
  */
 export async function removeHoldings(providerId: string): Promise<number> {
+  const [root] = await db.select({ id: libraryRoots.id }).from(libraryRoots)
+    .where(and(eq(libraryRoots.path, holdingRootPath(providerId)), eq(libraryRoots.kind, 'provider')))
+  // Every holding hangs from the stand-in root, which goes with the last of them.
+  if (!root) return 0
   let removed = 0
   for (;;) {
     const batch = await db.transaction(async (tx) => {
       await lockCatalog(tx)
+      // By root, which an index leads with; nothing indexes `source`, so it alone would read every file each batch.
       const rows = await tx.select({ id: mediaFiles.id, albumId: mediaFiles.albumId, releaseId: mediaFiles.releaseId, recordingId: mediaFiles.recordingId })
-        .from(mediaFiles).where(eq(mediaFiles.source, holdingSource(providerId))).limit(REMOVAL_BATCH)
+        .from(mediaFiles).where(and(eq(mediaFiles.rootId, root.id), eq(mediaFiles.source, holdingSource(providerId)))).limit(REMOVAL_BATCH)
       if (rows.length > 0) {
         await tx.delete(mediaFiles).where(inArray(mediaFiles.id, rows.map((row) => row.id)))
         await removeOrphans(tx, {
@@ -466,7 +471,7 @@ export async function removeHoldings(providerId: string): Promise<number> {
         })
       }
       if (rows.length < REMOVAL_BATCH) {
-        await tx.delete(libraryRoots).where(and(eq(libraryRoots.path, holdingRootPath(providerId)), eq(libraryRoots.kind, 'provider')))
+        await tx.delete(libraryRoots).where(eq(libraryRoots.id, root.id))
       }
       return rows.length
     })
