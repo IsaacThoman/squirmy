@@ -24,7 +24,7 @@ import {
 import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
 import { listCatalog } from './managed.js'
-import { clearProviderMisses, createProvider, deleteProvider, listProviders, restartProvider, testProvider, updateProvider } from './providers.js'
+import { clearProviderMisses, createProvider, deleteProvider, listProviders, restartProvider, syncProviderHoldings, testProvider, updateProvider } from './providers.js'
 import { requestedTier } from './tiers.js'
 import { providerServerRoutes } from './server-routes.js'
 
@@ -181,6 +181,11 @@ export async function acquisitionRoutes(app: FastifyInstance) {
   app.post('/admin/acquisition/providers/:id/clear-misses', async (request): Promise<ClearProviderMissesResponse> => {
     requireAdmin(request)
     return clearProviderMisses(IdParams.parse(request.params).id)
+  })
+
+  app.post('/admin/acquisition/providers/:id/sync-holdings', async (request): Promise<AcquisitionProvider> => {
+    requireAdmin(request)
+    return syncProviderHoldings(IdParams.parse(request.params).id)
   })
 
   app.get('/admin/acquisition/policy', async (request): Promise<AcquisitionPolicy> => {

@@ -368,7 +368,7 @@ async function syncOnce(providerId: string): Promise<boolean> {
  * next provider check queues the sync again.
  */
 export async function runHoldingsSync({ providerId }: HoldingsSyncJob): Promise<void> {
-  await withSessionLock(`squirmy.acquisition:holdings:${providerId}`, async () => {
+  const held = await withSessionLock(`squirmy.acquisition:holdings:${providerId}`, async () => {
     try {
       for (let pass = 0; pass < 3; pass += 1) if (!await syncOnce(providerId)) break
     } catch (error) {
@@ -380,8 +380,22 @@ export async function runHoldingsSync({ providerId }: HoldingsSyncJob): Promise<
       if (error instanceof ProviderCallError) return
       if (getConfig().LOG_LEVEL !== 'silent') console.error('[acquisition] The holdings sync failed', error)
       throw error
+    } finally {
+      await removeWhenOff(providerId)
     }
   })
+  // Another worker is on this provider. It may be past noticing what this job was queued for
+  // (the option going off), so the job comes back rather than counting on it.
+  if (!held.locked) await enqueue('acquisition.holdings-sync', { providerId }, { singletonKey: `${providerId}:again`, startAfter: 5 })
+}
+
+/** With the option off (or the provider gone) nothing it holds is part of the collection. */
+async function removeWhenOff(providerId: string): Promise<void> {
+  const [row] = await db.select({ on: acquisitionProviders.includeInCollection }).from(acquisitionProviders).where(eq(acquisitionProviders.id, providerId))
+  if (row?.on) return
+  const removed = await removeHoldings(providerId)
+  if (removed === 0) return
+  await invalidate('all', [queryKeys.library(), queryKeys.home(), ['album'], ['artist'], ['track'], queryKeys.search(), queryKeys.admin()])
 }
 
 /**

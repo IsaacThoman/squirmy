@@ -843,6 +843,12 @@ export function createApiClient(options: ApiClientOptions) {
       /** "Retry unavailable tracks": the provider's misses stop counting, so its tracks are asked for again. */
       clearProviderMisses: (providerId: string) =>
         send('POST', `/admin/acquisition/providers/${id(providerId)}/clear-misses`, ClearProviderMissesResponse),
+      /**
+       * "Sync now" for a provider whose holdings are part of the collection: its whole listing
+       * is read again. Answers at once with `collection.state` `syncing`; 409
+       * `provider_not_in_collection` when the option is off.
+       */
+      syncProviderHoldings: (providerId: string) => send('POST', `/admin/acquisition/providers/${id(providerId)}/sync-holdings`, AcquisitionProvider),
       policy: () => get('/admin/acquisition/policy', AcquisitionPolicy),
       updatePolicy: (body: UpdateAcquisitionPolicy) => send('PATCH', '/admin/acquisition/policy', AcquisitionPolicy, body),
       /** Deletes cached provider deliveries by scope so they free space or re-fetch under the current policy. */

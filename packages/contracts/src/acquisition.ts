@@ -406,6 +406,31 @@ export const AcquisitionProviderSettings = z.object({
 })
 export type AcquisitionProviderSettings = z.infer<typeof AcquisitionProviderSettings>
 
+/**
+ * Where a provider's holdings stand as part of the collection. `off`: the option is off.
+ * `syncing`: its listing is being read, or is about to be for the first time. `synced`: the
+ * collection has what the last listing said. `error`: the last sync did not finish, or was
+ * not believed (`error` says why); what was there before is kept. `removing`: the option
+ * was turned off and its holdings are being taken out.
+ */
+export const ProviderCollectionState = z.enum(['off', 'syncing', 'synced', 'error', 'removing'])
+export type ProviderCollectionState = z.infer<typeof ProviderCollectionState>
+
+/** "Include in collection" for one provider: what it holds counts as part of the server's collection. */
+export const AcquisitionProviderCollection = z.object({
+  /** The provider can list what it holds (`capabilities.holdings`); the option can only be on when it can. */
+  supported: z.boolean(),
+  /** The admin's choice. */
+  enabled: z.boolean(),
+  state: ProviderCollectionState,
+  /** Files of the provider that are in the collection now. */
+  items: z.number().int().nonnegative(),
+  /** When a listing was last read to its end. */
+  lastSyncedAt: IsoDateTime.nullable(),
+  error: z.string().nullable(),
+})
+export type AcquisitionProviderCollection = z.infer<typeof AcquisitionProviderCollection>
+
 export const AcquisitionProvider = z.object({
   id: Id,
   name: z.string(),
@@ -432,6 +457,7 @@ export const AcquisitionProvider = z.object({
   managed: ManagedProviderStatus.nullable(),
   /** Set for a provider that declares settings; null otherwise. */
   settings: AcquisitionProviderSettings.nullable(),
+  collection: AcquisitionProviderCollection,
 })
 export type AcquisitionProvider = z.infer<typeof AcquisitionProvider>
 
@@ -528,6 +554,12 @@ export const UpdateAcquisitionProviderRequest = z.object({
    * nothing changes.
    */
   settings: ProviderSettingValues,
+  /**
+   * Counts what the provider holds as part of the collection (`collection` on the provider).
+   * Turning it on needs a provider that lists its holdings (409 `provider_has_no_holdings`
+   * otherwise) and starts a sync; turning it off takes its holdings out of the collection.
+   */
+  includeInCollection: z.boolean(),
 }).partial()
 export type UpdateAcquisitionProviderRequest = z.infer<typeof UpdateAcquisitionProviderRequest>
 
