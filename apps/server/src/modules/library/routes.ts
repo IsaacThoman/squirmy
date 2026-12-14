@@ -26,8 +26,9 @@ async function getRoot(id: string): Promise<LibraryRoot> {
 /**
  * Counts of the collection: files someone brought, and a provider's holdings where the
  * operator counts them. Holdings are tracks, albums and artists of the collection but not
- * files or bytes on this server (`remote` says how many), and never `missing`. Provider
- * deliveries are cache and are counted on the acquisition page instead
+ * files or bytes on this server (`remote` says how many), and never `missing`. The match
+ * states count the same files as `files`, which the admin page shows them as a share of.
+ * Provider deliveries are cache and are counted on the acquisition page instead
  * (`GET /admin/acquisition/usage`).
  */
 async function libraryStats(): Promise<LibraryStats> {
@@ -38,10 +39,10 @@ async function libraryStats(): Promise<LibraryStats> {
       coalesce(sum(duration_ms) filter (where collected), 0)::float8 as "durationMs",
       count(distinct recording_id) filter (where collected)::int as tracks,
       count(distinct album_id) filter (where collected)::int as albums,
-      count(*) filter (where collected and match_status = 'matched')::int as matched,
-      count(*) filter (where collected and match_status = 'unmatched')::int as unmatched,
-      count(*) filter (where collected and match_status = 'review')::int as "inReview",
-      count(*) filter (where collected and match_status = 'pending')::int as pending,
+      count(*) filter (where missing_since is null and match_status = 'matched')::int as matched,
+      count(*) filter (where missing_since is null and match_status = 'unmatched')::int as unmatched,
+      count(*) filter (where missing_since is null and match_status = 'review')::int as "inReview",
+      count(*) filter (where missing_since is null and match_status = 'pending')::int as pending,
       count(*) filter (where missing_since is not null and not remote)::int as missing,
       count(*) filter (where remote)::int as remote
     from media_files where not cached`)

@@ -165,6 +165,8 @@ describe('holding rows', () => {
       const { headers } = await signIn({ role: 'admin' })
       const stats = (await app.inject({ method: 'GET', url: '/api/v1/admin/library/stats', headers })).json()
       expect(stats).toMatchObject({ files: 1, bytes: 1_000_000, tracks: 3, albums: 2, missing: 0, remote: 2 })
+      // Identification is of the files it counts, which is what the admin page divides by.
+      expect(stats.matched + stats.unmatched + stats.inReview + stats.pending).toBe(stats.files)
     } finally {
       await app.close()
     }
