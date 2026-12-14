@@ -47,6 +47,7 @@ import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
 import { onDemandRecordings } from '../acquisition/coverage.js'
+import { remoteRecordings } from '../acquisition/holdings.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { explicitAllowed, explicitRecordings } from '../catalog/explicit.js'
 import { uuidArray } from '../catalog/sql.js'
@@ -151,6 +152,11 @@ type Seed = { id: string; artistIds: string[]; primaryArtistId: string | null; a
 
 type Candidate = Seed & {
   owned: boolean
+  /**
+   * A file of it is on this server now. An owned track that is not is a provider's holding:
+   * it is in the collection and plays for everyone, but has to be fetched first.
+   */
+  present: boolean
   related: boolean
   durationMs: number
   liked: boolean
@@ -380,6 +386,7 @@ async function features(userId: string, ids: readonly string[], owned: boolean):
       coalesce(al.genres, '{}') || coalesce(ar.genres, '{}') as genres,
       coalesce(r.duration_ms, f.duration_ms, 0) as "durationMs",
       coalesce(r.popularity, 0)::float8 as popularity,
+      ${owned ? sql`coalesce((select true from media_files p where p.recording_id = r.id and p.missing_since is null limit 1), false)` : sql`false`} as present,
       exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'recording' and l.entity_id = r.id) as liked,
       exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'artist' and l.entity_id = r.primary_artist_id) as "likedArtist",
       exists (select 1 from likes l where l.user_id = ${userId} and l.entity_type = 'album' and l.entity_id = al.id) as "likedAlbum",
@@ -581,6 +588,10 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     if (!owned) {
       const available = await onDemandRecordings(rows.map((candidate) => candidate.id))
       rows = rows.filter((candidate) => available.has(candidate.id))
+    } else if (rows.some((candidate) => !candidate.present)) {
+      // A holding plays only while it is covered: its provider is up and no fetch just failed.
+      const covered = await remoteRecordings(rows.filter((candidate) => !candidate.present).map((candidate) => candidate.id))
+      rows = rows.filter((candidate) => candidate.present || covered.has(candidate.id))
     }
     return rows.map((candidate) => ({ ...candidate, owned, coListened: near.get(candidate.id) ?? 0 }))
   }))
@@ -602,7 +613,8 @@ export async function suggest(request: SuggestRequest, options: SuggestOptions =
     trackId: candidate.id,
     albumId: candidate.albumId,
     durationMs: candidate.durationMs,
-    state: candidate.owned ? 'ready' : 'preparing',
+    // A holding is fetched like a track on demand, so the session asks for it ahead of time.
+    state: candidate.present ? 'ready' : 'preparing',
     ...(blocked.has(candidate.id) ? { blocked: true } : {}),
   }))
 }

@@ -1,10 +1,10 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, externalIds, likes, plays, recordingArtists, recordings } from '../../database/schema.js'
+import { acquisitionHoldings, albums, externalIds, likes, mediaFiles, plays, recordingArtists, recordings } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
-import { createPlay } from '../../test/catalog.js'
+import { createHolding, createHoldingProvider, createPlay } from '../../test/catalog.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createArtist, createUser } from '../../test/factories.js'
 import { useHttpFixtures } from '../../test/http.js'
@@ -335,6 +335,34 @@ describe('radio', () => {
       // On-demand candidates come from the artist, similar-artist and liked pools only.
       const result = await run(user.id, { seeds: [owned.tracks[0]!.recordingId] })
       expect(result.map((item) => item.trackId)).toEqual(expect.arrayContaining(led))
+    })
+
+    it('suggests a provider\'s holdings to every user as tracks to fetch, and only while they are covered', async () => {
+      const artist = await createArtist({ name: 'Held lead' })
+      const owned = await createAlbum({ artist, owned: true, tracks: [{ title: 'Held 1' }] })
+      const held = await createAlbum({ artist, tracks: [{ title: 'Held 2' }, { title: 'Held 3' }] })
+      for (const album of [owned, held]) {
+        tracks.push(...album.tracks.map((track) => ({ recordingId: track.recordingId, albumId: album.albumId, artistId: artist.id, genre: 'None', owned: album === owned })))
+      }
+      const provider = await createHoldingProvider()
+      const files = []
+      for (const track of held.tracks) files.push(await createHolding({ provider, recordingId: track.recordingId, albumId: held.albumId }))
+      const heldIds = held.tracks.map((track) => track.recordingId)
+      try {
+        for (const user of [await createUser(), await createUser({ canAcquire: true })]) {
+          const result = await run(user.id, { seeds: [owned.tracks[0]!.recordingId] })
+          // Nothing of them is on this server: the session has them fetched before they play.
+          const suggested = result.filter((item) => heldIds.includes(item.trackId))
+          expect(suggested.map((item) => item.trackId).toSorted()).toEqual(heldIds.toSorted())
+          expect(suggested.every((item) => item.state === 'preparing')).toBe(true)
+        }
+        // A holding whose fetch just failed is not suggested until it is covered again.
+        await db.update(acquisitionHoldings).set({ retryAfter: new Date(Date.now() + 60_000) }).where(inArray(acquisitionHoldings.fileId, files))
+        const later = await run((await createUser()).id, { seeds: [owned.tracks[0]!.recordingId] })
+        expect(later.filter((item) => heldIds.includes(item.trackId))).toEqual([])
+      } finally {
+        await db.delete(mediaFiles).where(inArray(mediaFiles.id, files))
+      }
     })
   })
 

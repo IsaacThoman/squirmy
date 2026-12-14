@@ -723,7 +723,6 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
       { random: ctx.random },
     )
     suggested.forEach((seed, index) => {
-      if (ctx.ownedOnly && seed.state !== 'ready') return
       candidates.push({
         recordingId: seed.trackId,
         albumId: seed.albumId ?? null,
