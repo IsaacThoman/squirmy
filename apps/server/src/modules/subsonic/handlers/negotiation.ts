@@ -13,7 +13,7 @@ import {
 } from '../../streaming/profiles.js'
 import { expectId } from '../ids.js'
 import { invalidParameter, notFound, sent, type Context, type Handler } from '../protocol.js'
-import { onDemandPolicy, playableFile, prefetchAlbum } from '../on-demand.js'
+import { playableFile, prefetchAlbum, waitPolicy } from '../on-demand.js'
 import { resolve } from './browsing.js'
 
 const identifier = z.string().trim().min(1).max(128)
@@ -213,7 +213,7 @@ async function getTranscodeStream(context: Context): Promise<typeof sent> {
   if (!file) {
     // A token survives cache eviction while a delivery of the same recording still
     // satisfies the negotiated profile.
-    if (!await onDemandPolicy(user)) throw notFound('Song')
+    if (!await waitPolicy(user, recordingId)) throw notFound('Song')
     const replacement = await playableFile(context, recordingId)
     if (!replacement) return sent
     if (sourceKey(replacement) !== source) throw invalidParameter('transcodeParams')

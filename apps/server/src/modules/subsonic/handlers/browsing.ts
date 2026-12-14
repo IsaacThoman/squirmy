@@ -196,7 +196,7 @@ async function albumInfo({ user, params, baseUrl }: Context): Promise<Payload> {
   const [row] = await db.execute<{ description: string | null; mbid: string | null; artworkId: string | null }>(album
     ? sql`select description, mbid, ${servableArt('artwork_asset_id')} as "artworkId" from albums where id = ${album}`
     : sql`select a.description, a.mbid, ${servableArt('a.artwork_asset_id')} as "artworkId" from media_files f join albums a on a.id = f.album_id
-        where f.recording_id = ${id} and f.missing_since is null order by f.added_at desc limit 1`)
+        where f.recording_id = ${id} and ${presentFiles('f')} order by f.added_at desc limit 1`)
   if (!row) throw notFound('Album')
   return {
     notes: row.description ?? undefined,

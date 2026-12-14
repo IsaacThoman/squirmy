@@ -12,7 +12,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createUser } from '../../test/factories.js'
-import { seedLargeLibrary } from '../../test/library-seed.js'
+import { seedHoldings, seedLargeLibrary } from '../../test/library-seed.js'
+import { updateAcquisitionPolicy } from '../acquisition/policy.js'
+import { invalidateProviders } from '../acquisition/providers.js'
 import { createAppPassword } from '../auth/service.js'
 import { subsonicClient, type SubsonicClient } from '../../test/subsonic-client.js'
 
@@ -111,4 +113,44 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('subsonic performance', () => {
     })
     await time('getStarred2 (2,000 starred songs)', 'getStarred2', {}, () => {})
   }, 300_000)
+
+  it('lists a provider’s 50,000 holdings with the files on disk as quickly', async () => {
+    // Last, since it changes what every list holds: 5,000 held albums, shown once streams may wait for a fetch.
+    const held = await seedHoldings({ albums: 5_000, tracksPerAlbum: 10 })
+    invalidateProviders()
+    await updateAcquisitionPolicy({ subsonicOnDemand: true })
+    for (const type of ['newest', 'alphabeticalByName', 'alphabeticalByArtist', 'random']) {
+      await time(`holdings: getAlbumList2 type=${type} size=500`, 'getAlbumList2', { type, size: 500 }, (body) => {
+        expect(body.albumList2.album).toHaveLength(500)
+      })
+    }
+    await time('holdings: getAlbumList2 type=alphabeticalByName size=500 offset=4500', 'getAlbumList2', { type: 'alphabeticalByName', size: 500, offset: 4_500 }, (body) => {
+      expect(body.albumList2.album).toHaveLength(500)
+    })
+    for (const offset of [0, 20_000]) {
+      await time(`holdings: search3 query="" songCount=500 songOffset=${offset}`, 'search3', { query: '', songCount: 500, songOffset: offset, artistCount: 0, albumCount: 0 }, (body) => {
+        expect(body.searchResult3.song).toHaveLength(500)
+      })
+    }
+    await time('holdings: search3 query="held track 1a"', 'search3', { query: 'held track 1a' }, () => {})
+    await time('holdings: getArtists', 'getArtists', {}, (body) => {
+      expect(body.artists.index.flatMap((index: { artist: unknown[] }) => index.artist).length).toBeGreaterThanOrEqual(500)
+    })
+    await time('holdings: getGenres', 'getGenres', {}, () => {})
+    await time('holdings: getRandomSongs size=500', 'getRandomSongs', { size: 500 }, (body) => {
+      expect(body.randomSongs.song).toHaveLength(500)
+    })
+    // Every held song is in a full sync, once each.
+    const seen = new Set<string>()
+    let total = 0
+    for (let offset = 0; ; offset += 500) {
+      const body = await client.json('search3', { query: 'held track', songCount: 500, songOffset: offset, artistCount: 0, albumCount: 0 })
+      if (body.searchResult3.song === undefined || body.searchResult3.song.length === 0) break
+      total += body.searchResult3.song.length
+      for (const song of body.searchResult3.song) seen.add(song.id)
+      if (offset > held.tracks) break
+    }
+    expect(total).toBe(seen.size)
+    expect(seen.size).toBeGreaterThan(0)
+  }, 600_000)
 })
