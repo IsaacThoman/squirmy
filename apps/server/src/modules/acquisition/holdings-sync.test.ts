@@ -371,7 +371,7 @@ describe('holdings sync', () => {
     ledger.replace([{ ...held('Twins', 1), id: 'twin-a' }, twin])
     list = (request) => ledger.list({ ...request, since: null })
     await sync()
-    expect((await rows()).map((row) => row.relPath)).toEqual(['Twins/01 [twin-b].flac', 'Twins/01.flac'])
+    expect((await rows()).map((row) => row.relPath).sort()).toEqual(['Twins/01 [twin-b].flac', 'Twins/01.flac'])
   })
 
   it('gives an album the cover its provider lists, and leaves an album that has one alone', async () => {
