@@ -5,7 +5,8 @@
  * when that release has a MusicBrainz id, else the album's display release (its canonical
  * release): a track list built from tags, a store or deliveries shows the album as it is
  * shown, and is not an edition of its own. A *version* is an edition and a quality tier the
- * server holds present files of. Users pick which version of an album, or of one song,
+ * server holds files of: present ones, or a provider's holdings (`heldFile`), which are in
+ * the collection and play for everyone. Users pick which version of an album, or of one song,
  * plays by default (`version_picks`); the file choice of every playback path reads the
  * picks through `filePreferences` or `pickedFirst`.
  */
@@ -18,7 +19,7 @@ import { activeProviders } from '../acquisition/providers.js'
 import { syncVersionPick } from '../sessions/service.js'
 import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
 import { fetchMissingOf } from '../userdata/library.js'
-import { canonicalRelease, canonicalReleaseText } from './availability.js'
+import { canonicalRelease, canonicalReleaseText, heldFile } from './availability.js'
 import { resolveOne } from './redirects.js'
 import { uuidArray } from './sql.js'
 
@@ -165,7 +166,7 @@ export async function albumVersions(albumId: string): Promise<AlbumVersions> {
     db.execute<{ displayReleaseId: string | null }>(sql`select ${canonicalRelease('a')} as "displayReleaseId" from albums a where a.id = ${albumId}`),
     db.execute<HeldFile>(sql`
       select ${heldFileColumns}, ${editionOf('f')} as edition, ${tierOf('f')} as tier
-      from media_files f where f.album_id = ${albumId} and f.missing_since is null
+      from media_files f where f.album_id = ${albumId} and ${heldFile('f')}
       order by f.rel_path collate "C"`),
   ])
   const groups = new Map<string, { edition: string; tier: AudioTier; files: HeldFile[] }>()
@@ -232,7 +233,7 @@ export async function shownVersion(userId: string, albumId: string, options: { c
 }
 
 export type ShownVersionWithFiles = ShownVersion & {
-  /** Present recording ids on the chosen edition, ordered by `rel_path collate "C", recording_id`. */
+  /** Held recording ids (present or a holding) on the chosen edition, ordered by `rel_path collate "C", recording_id`. */
   editionRecordings: string[]
 }
 
@@ -253,7 +254,7 @@ export async function shownVersions(userId: string, albumIds: readonly string[])
       select ${heldFileColumns}, own.id as "ownEdition", ${tierOf('f')} as tier
       from media_files f
       left join releases own on own.id = f.release_id and own.mbid is not null and own.album_id = f.album_id
-      where f.album_id = any(${idArray}) and f.missing_since is null
+      where f.album_id = any(${idArray}) and ${heldFile('f')}
       order by f.album_id, f.rel_path collate "C", f.recording_id`),
     db.execute<{ albumId: string; releaseId: string; tier: AudioTier }>(sql`
       select entity_id as "albumId", release_id as "releaseId", tier from version_picks
@@ -333,7 +334,7 @@ export async function trackVersions(userId: string, recordingId: string, albumId
   const files = await db.execute<HeldFile & { albumTitle: string }>(sql`
     select ${heldFileColumns}, ${editionOf('f')} as edition, ${tierOf('f')} as tier, a.title as "albumTitle"
     from media_files f join albums a on a.id = f.album_id
-    where f.recording_id = ${recordingId} and f.missing_since is null
+    where f.recording_id = ${recordingId} and ${heldFile('f')}
     order by (f.album_id = ${albumId ?? null}::uuid) is true desc, f.lossless desc, f.bitrate desc nulls last, f.added_at desc, f.id`)
   const groups = new Map<string, HeldFile & { albumTitle: string }>()
   for (const file of files) {

@@ -1,11 +1,13 @@
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import type { AlbumDetail } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
-import { albums, mediaFiles, recordings } from '../../database/schema.js'
+import { albums, mediaFiles, recordings, releases, releaseTracks } from '../../database/schema.js'
 import { startJobs, stopJobs } from '../../jobs/index.js'
+import { newId } from '../../lib/ids.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { buildApp } from '../../app.js'
 import { signIn } from '../../test/api.js'
@@ -14,7 +16,9 @@ import { createFile, createHolding, createHoldingProvider } from '../../test/cat
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createLibraryRoot, createUser } from '../../test/factories.js'
 import { listLibraryAlbums, listLibraryArtists, listLibraryTracks } from '../catalog/library.js'
+import { syncAlbumDetail, syncAlbumDetails } from '../catalog/pages.js'
 import { albumSummaries, trackSummaries } from '../catalog/summaries.js'
+import { albumVersions } from '../catalog/versions.js'
 import { analyzeFile } from '../library/analyze.js'
 import { listDuplicates } from '../library/duplicates.js'
 import { groupKeyFor } from '../library/grouping.js'
@@ -28,6 +32,7 @@ import { sweep as enrichmentSweep } from '../enrichment/sweep.js'
 import { groupFiles } from '../matching/match.js'
 import { searchLibrary } from '../search/library.js'
 import { selectFile } from '../streaming/select.js'
+import { invalidateProviders } from './providers.js'
 
 /**
  * Holdings as rows: `media_files` with `source = 'holding:<provider>'` and `missing_since`
@@ -147,6 +152,37 @@ describe('holding rows', () => {
     const [outside] = await trackSummaries(other.id, [{ id: album.tracks[0]!.recordingId }])
     expect(outside).toMatchObject({ inLibrary: false })
     expect((await albumSummaries([album.albumId]))[0]).toMatchObject({ id: album.albumId })
+  })
+
+  it('lists a held edition as a version, and its tracks on the album page and in sync alike', async () => {
+    const provider = await createHoldingProvider()
+    invalidateProviders()
+    const { id: userId } = await createUser()
+    const recordingsOf = (detail: AlbumDetail) => detail.discs.flatMap((disc) => disc.tracks.map((track) => track.id))
+
+    // A track a holding of the shown edition has that its release does not list.
+    const plain = await createAlbum({ tracks: [{ title: 'Listed' }] })
+    const extra = (await createAlbum({ tracks: [{ title: 'Unlisted' }] })).tracks[0]!.recordingId
+    await createHolding({ provider, recordingId: plain.tracks[0]!.recordingId, albumId: plain.albumId })
+    await createHolding({ provider, recordingId: extra, albumId: plain.albumId })
+    const page = await syncAlbumDetail(userId, plain.albumId)
+    expect(recordingsOf(page)).toEqual([plain.tracks[0]!.recordingId, extra])
+    expect(recordingsOf((await syncAlbumDetails(userId, [plain.albumId]))[0]!)).toEqual(recordingsOf(page))
+
+    // Holdings of a deluxe edition that is not the album's display release.
+    const album = await createAlbum({ tracks: [{ title: 'One' }, { title: 'Two' }] })
+    const bonus = (await createAlbum({ tracks: [{ title: 'Bonus' }] })).tracks[0]!.recordingId
+    const deluxe = newId()
+    await db.insert(releases).values({ id: deluxe, albumId: album.albumId, title: 'Deluxe', mbid: '7a1d2c3e-0000-4000-8000-0000000000d1', trackCount: 3, detailLevel: 2 })
+    for (const [index, recordingId] of [...album.tracks.map((track) => track.recordingId), bonus].entries()) {
+      await db.insert(releaseTracks).values({ id: newId(), releaseId: deluxe, position: index + 1, recordingId, title: `Track ${index + 1}` })
+      const fileId = await createHolding({ provider, recordingId, albumId: album.albumId })
+      await db.update(mediaFiles).set({ releaseId: deluxe }).where(eq(mediaFiles.id, fileId))
+    }
+    expect((await albumVersions(album.albumId)).versions.map((version) => version.id)).toEqual([expect.stringMatching(new RegExp(`^${deluxe}:`))])
+    const deluxePage = await syncAlbumDetail(userId, album.albumId)
+    expect(recordingsOf(deluxePage)).toEqual([...album.tracks.map((track) => track.recordingId), bonus])
+    expect(recordingsOf((await syncAlbumDetails(userId, [album.albumId]))[0]!)).toEqual(recordingsOf(deluxePage))
   })
 
   it('counts as tracks and albums of the library, not as files, bytes or missing', async () => {
