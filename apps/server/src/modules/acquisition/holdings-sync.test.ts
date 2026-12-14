@@ -332,6 +332,31 @@ describe('holdings sync', () => {
     ])
   })
 
+  it('in a full listing, does not take a copy listed before its original for the original moved', async () => {
+    const original = held('Kept', 1, { contentId: 'sha:kept' })
+    ledger.replace([...ledger.list({ cursor: null, since: null, limit: 500 }).items, original])
+    await sync()
+    const [before] = (await rows()).filter((row) => row.itemId === original.id)
+    await db.update(mediaFiles).set({ matchStatus: 'matched', matchLocked: true }).where(eq(mediaFiles.id, before!.id))
+
+    // A copy with the same content, at a path the listing reaches first, one item per page.
+    const copy = { ...original, id: 'A copy/01.flac', path: 'A copy/01.flac', offerId: 'file:A copy/01.flac' }
+    ledger.replace([...ledger.list({ cursor: null, since: null, limit: 500 }).items, copy])
+    list = (request) => ledger.list({ ...request, since: null, limit: 1 })
+    await sync()
+    const after = await rows()
+    expect(after.find((row) => row.itemId === original.id)).toMatchObject({ id: before!.id, relPath: original.path, recordingId: before!.recordingId })
+    const copied = after.find((row) => row.itemId === copy.id)
+    expect(copied!.id).not.toBe(before!.id)
+    const [file] = await db.select().from(mediaFiles).where(eq(mediaFiles.id, before!.id))
+    expect(file).toMatchObject({ matchStatus: 'matched', matchLocked: true })
+
+    // Gone again, so the next tests start from what they expect.
+    ledger.replace(ledger.list({ cursor: null, since: null, limit: 500 }).items.filter((item) => item.id !== original.id && item.id !== copy.id))
+    list = (request) => ledger.list(request)
+    await sync()
+  })
+
   it('treats an item without a content id that moved as removed and added', async () => {
     const before = await rows()
     ledger.replace([{ ...held('Moves', 2), id: 'Other/02.flac', path: 'Other/02.flac' }, ...ledger.list({ cursor: null, since: null, limit: 500 }).items.filter((item) => item.id !== 'Moves/02.flac')])

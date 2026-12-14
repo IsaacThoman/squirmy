@@ -1460,6 +1460,11 @@ export const acquisitionHoldings = pgTable('acquisition_holdings', {
   artworkRef: text('artwork_ref'),
   /** The sync run that last listed it. */
   seenRun: integer('seen_run').notNull().default(0),
+  /**
+   * The sync run that created its row. A full listing reconnects a moved item only once it
+   * has ended, to a row this run created, since only then is it known which rows went away.
+   */
+  addedRun: integer('added_run'),
   /** After a failed fetch: not covered again before this. */
   retryAfter: at('retry_after'),
 }, (t) => [

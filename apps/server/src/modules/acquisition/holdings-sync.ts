@@ -18,7 +18,10 @@
  * everything again. Turning the option off is how an operator removes them all.
  *
  * An item with a `contentId` that appears under a new id while its old id is going away is
- * the same file moved: its row is kept and pointed at the new id, so its match stays.
+ * the same file moved: its row is kept and pointed at the new id, so its match stays. In a
+ * changes-only listing the old id is named as removed, so this happens page by page. In a
+ * full listing an id not listed yet may still come on a later page (a copy of a file is
+ * listed before the file), so moves are reconnected only once the listing has ended.
  */
 import path from 'node:path'
 import { PROVIDER_HOLDINGS_PAGE, ProviderCapabilities, queryKeys, type ProviderHolding, type ProviderHoldingsResponse, type ProviderOffer } from '@squirmy/contracts'
@@ -151,22 +154,21 @@ function freePath(item: ProviderHolding, taken: Set<string>): string {
 type Known = { fileId: string; itemId: string; version: string | null; contentId: string | null; relPath: string; groupKey: string | null; matchLocked: boolean }
 
 /**
- * Holdings a new item may be the moved copy of: those going away if the run ended now, by
- * content id. Only a content id with exactly one such holding and one new item counts.
+ * In a changes-only listing, holdings a new item may be the moved copy of: those the listing
+ * named as removed, by content id. Only a content id with exactly one such holding and one
+ * new item counts. A full listing reconnects moves when it ends (`reconnectMoves`).
  */
 async function movedFrom(tx: Transaction, run: Run, added: ProviderHolding[], listed: readonly string[]): Promise<Map<string, Known>> {
+  if (run.full) return new Map()
   const counts = new Map<string, number>()
   for (const item of added) if (item.contentId) counts.set(item.contentId, (counts.get(item.contentId) ?? 0) + 1)
   const contentIds = [...counts].filter(([, count]) => count === 1).map(([id]) => id)
   if (contentIds.length === 0) return new Map()
-  const going = run.full
-    ? sql`${acquisitionHoldings.seenRun} <> ${run.run}`
-    : sql`${acquisitionHoldings.seenRun} = ${REMOVED}`
   const rows = await tx.select({
     fileId: acquisitionHoldings.fileId, itemId: acquisitionHoldings.itemId, version: acquisitionHoldings.version, contentId: acquisitionHoldings.contentId,
     relPath: mediaFiles.relPath, groupKey: mediaFiles.groupKey, matchLocked: mediaFiles.matchLocked,
   }).from(acquisitionHoldings).innerJoin(mediaFiles, eq(mediaFiles.id, acquisitionHoldings.fileId))
-    .where(and(eq(acquisitionHoldings.providerId, run.providerId), inArray(acquisitionHoldings.contentId, contentIds), going))
+    .where(and(eq(acquisitionHoldings.providerId, run.providerId), inArray(acquisitionHoldings.contentId, contentIds), eq(acquisitionHoldings.seenRun, REMOVED)))
   const listedIds = new Set(listed)
   const byContent = new Map<string, Known[]>()
   for (const row of rows) {
@@ -260,7 +262,7 @@ async function applyPage(run: Run, page: ProviderHoldingsResponse): Promise<bool
         // When the operator got the file, as far as the provider knows; never in the future.
         addedAt: columns.mtime < now ? columns.mtime : now,
       })))
-      await tx.insert(acquisitionHoldings).values(rows.map(({ id, item }) => ({ fileId: id, providerId: run.providerId, ...holdingColumns(item, run.run) })))
+      await tx.insert(acquisitionHoldings).values(rows.map(({ id, item }) => ({ fileId: id, providerId: run.providerId, ...holdingColumns(item, run.run), addedRun: run.run })))
     }
 
     const full = run.full ?? page.full
@@ -290,6 +292,7 @@ async function finish(run: Run, checkpoint: string | null): Promise<number | nul
     }).where(and(eq(acquisitionProviders.id, run.providerId), eq(acquisitionProviders.holdingsRun, run.run)))
     return null
   }
+  if (run.full) await reconnectMoves(run)
 
   let removed = 0
   for (;;) {
@@ -323,6 +326,53 @@ async function finish(run: Run, checkpoint: string | null): Promise<number | nul
       : sql`case when ${acquisitionProviders.holdingsCheckpoint} is not distinct from ${run.since} then ${checkpoint} else null end`,
   }).where(and(eq(acquisitionProviders.id, run.providerId), eq(acquisitionProviders.holdingsRun, run.run)))
   return removed
+}
+
+/**
+ * After a full listing: a holding it did not list, whose content id is that of exactly one
+ * item this run added (and of no other unlisted holding), moved. Its row keeps its match and
+ * takes the new item's place; the row the run made for that item goes.
+ */
+async function reconnectMoves(run: Run): Promise<void> {
+  for (;;) {
+    const count = await db.transaction(async (tx) => {
+      await lockCatalog(tx)
+      const [provider] = await tx.select({ run: acquisitionProviders.holdingsRun }).from(acquisitionProviders).where(eq(acquisitionProviders.id, run.providerId)).for('update')
+      if (provider?.run !== run.run) throw new SyncSuperseded()
+      const pairs = await tx.execute<{ going: string; fresh: string }>(sql`
+        select (array_agg(distinct g.file_id))[1] as going, (array_agg(distinct n.file_id))[1] as fresh
+        from acquisition_holdings g
+        join acquisition_holdings n on n.provider_id = g.provider_id and n.content_id = g.content_id and n.added_run = ${run.run}
+        where g.provider_id = ${run.providerId} and g.content_id is not null and g.seen_run <> ${run.run}
+        group by g.content_id
+        having count(distinct g.file_id) = 1 and count(distinct n.file_id) = 1
+        limit ${REMOVAL_BATCH}`)
+      const groups = new Set<string>()
+      for (const { going, fresh } of pairs) {
+        const [file] = await tx.select().from(mediaFiles).where(eq(mediaFiles.id, fresh))
+        const [holding] = await tx.select().from(acquisitionHoldings).where(eq(acquisitionHoldings.fileId, fresh))
+        const [old] = await tx.select({ groupKey: mediaFiles.groupKey }).from(mediaFiles).where(eq(mediaFiles.id, going))
+        if (!file || !holding || !old) continue
+        // The new row goes first, so its path and item id are free for the old one.
+        await tx.delete(mediaFiles).where(eq(mediaFiles.id, fresh))
+        await removeOrphans(tx, { albumIds: [file.albumId], releaseIds: [file.releaseId], recordingIds: [file.recordingId] })
+        await tx.update(mediaFiles).set({
+          relPath: file.relPath, size: file.size, mtime: file.mtime, container: file.container, codec: file.codec, lossless: file.lossless,
+          bitrate: file.bitrate, sampleRate: file.sampleRate, bitDepth: file.bitDepth, channels: file.channels, durationMs: file.durationMs,
+          tags: file.tags, groupKey: file.groupKey, tagVersion: file.tagVersion, probeError: null, updatedAt: new Date(),
+        }).where(eq(mediaFiles.id, going))
+        await tx.update(acquisitionHoldings).set({
+          itemId: holding.itemId, version: holding.version, contentId: holding.contentId, offer: holding.offer, artworkRef: holding.artworkRef,
+          seenRun: run.run, retryAfter: null,
+        }).where(eq(acquisitionHoldings.fileId, going))
+        if (file.groupKey) groups.add(file.groupKey)
+        if (old.groupKey) groups.add(old.groupKey)
+      }
+      for (const groupKey of groups) await enqueue('library.ingest', { rootId: run.rootId, groupKey }, { singletonKey: groupKey, tx })
+      return pairs.length
+    })
+    if (count < REMOVAL_BATCH) return
+  }
 }
 
 /** One run. Returns whether another is owed straight away. */
