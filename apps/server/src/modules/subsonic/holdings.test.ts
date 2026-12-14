@@ -1,12 +1,12 @@
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { acquisitionJobs, acquisitionProviders } from '../../database/schema.js'
+import { acquisitionJobs, acquisitionProviders, mediaFiles } from '../../database/schema.js'
 import { startJobs } from '../../jobs/index.js'
 import { updateServerSettings } from '../../lib/settings.js'
 import { createHolding, createHoldingProvider } from '../../test/catalog.js'
@@ -97,6 +97,23 @@ describe('Subsonic and provider holdings', () => {
     expect(artists.find((artist: { id: string }) => artist.id === `ar-${held.artist.id}`)).toMatchObject({ albumCount: 1 })
     const random = (await client.call('getRandomSongs', { size: 500 }, { varies: true })).randomSongs.song.map((song: { title: string }) => song.title)
     expect(random.toSorted()).toEqual(['Away', 'Far One', 'Far Two', 'Here', 'Near'])
+  })
+
+  it('describes a song on the album asked for by its holding there, not by a file on another album', async () => {
+    const compilation = await createAlbum({ title: 'Greatest Hits', owned: [0], tracks: [{ title: 'Shared', durationMs: 12_000 }] })
+    const original = await createAlbum({ title: 'Original', tracks: [{ title: 'Opener', durationMs: 11_000 }] })
+    const shared = compilation.tracks[0]!.recordingId
+    const holding = await createHolding({ provider, recordingId: shared, albumId: original.albumId, relPath: 'Original/02 Shared.flac', durationMs: 12_000 })
+    try {
+      const songs = (await client.call('getAlbum', { id: `al-${original.albumId}` })).album.song as { id: string; album: string; albumId: string; parent: string; path: string }[]
+      expect(songs.find((song) => song.id === `tr-${shared}`)).toMatchObject({
+        album: 'Original', albumId: `al-${original.albumId}`, parent: `al-${original.albumId}`, path: 'Original/02 Shared.flac',
+      })
+      // Asked for with no album, the file on disk describes it.
+      expect((await client.call('getSong', { id: `tr-${shared}` })).song).toMatchObject({ album: 'Greatest Hits', albumId: `al-${compilation.albumId}` })
+    } finally {
+      await db.delete(mediaFiles).where(inArray(mediaFiles.id, [holding, compilation.tracks[0]!.fileId!]))
+    }
   })
 
   it('never shows the stand-in root of a provider as a music folder', async () => {
