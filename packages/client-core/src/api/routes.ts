@@ -248,6 +248,8 @@ export const apiRoutes = {
   'acquisition.updateProvider': 'PATCH /admin/acquisition/providers/:id',
   'acquisition.deleteProvider': 'DELETE /admin/acquisition/providers/:id',
   'acquisition.testProvider': 'POST /admin/acquisition/providers/:id/test',
+  'acquisition.restartProvider': 'POST /admin/acquisition/providers/:id/restart',
+  'acquisition.catalog': 'GET /admin/acquisition/catalog',
   'acquisition.clearProviderMisses': 'POST /admin/acquisition/providers/:id/clear-misses',
   'acquisition.policy': 'GET /admin/acquisition/policy',
   'acquisition.updatePolicy': 'PATCH /admin/acquisition/policy',

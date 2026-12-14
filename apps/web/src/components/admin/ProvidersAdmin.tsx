@@ -1,6 +1,6 @@
 import { audioTierLabel } from '@squirmy/client-core'
 import {
-  AcquisitionJobStatus, CreateAcquisitionProviderRequest, CreateProviderPeerKeyRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest, UpdateProviderServerSettings,
+  AcquisitionJobStatus, CreateAcquisitionProviderRequest, CreateCustomProviderRequest, CreateProviderPeerKeyRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest, UpdateProviderServerSettings,
   type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
   type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type ClearAcquisitionCacheScope, type LibraryRoot,
   type ProviderPeerKey, type ProviderServerSettings,
@@ -281,7 +281,8 @@ type ProviderFormProps = {
 function ProviderFormDialog({ open, provider, onOpenChange, onAdd, onSave }: ProviderFormProps) {
   const initial = provider ? { name: provider.name, baseUrl: provider.baseUrl, secret: '', priority: String(provider.priority) } : newProvider
   const [value, setValue] = useState(initial)
-  const adding = useFormSubmit(CreateAcquisitionProviderRequest, request => onAdd!(request))
+  // This form adds a custom provider; the union's errors would not name the field at fault.
+  const adding = useFormSubmit(CreateCustomProviderRequest, request => onAdd!(request))
   const editing = useFormSubmit(UpdateAcquisitionProviderRequest, patch => onSave!(patch))
   const form = provider ? editing : adding
   const close = (next: boolean) => {
