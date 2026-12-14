@@ -57,7 +57,7 @@ import { placeDelivery } from './place.js'
 import { deliveryUrls, getAcquisitionPolicy } from './policy.js'
 import { noteProviderDelivered, noteProviderFailure, recordProviderFailure } from './health.js'
 import { currentMisses } from './misses.js'
-import { activeProviders, noteProviderError, providerEndpoint, providerSupportsTier, type ActiveProvider } from './providers.js'
+import { activeProviders, noteProviderError, providerEndpoint, providerSupportsTier, requestHoldingsSync, type ActiveProvider } from './providers.js'
 import { repairDeliveries } from './repair.js'
 import { announceAvailability, expireCaches, recordingOffers, recordMisses, usableOffers, type RecordingTarget } from './resolve.js'
 import { isMultichannelOffer, jobTier, offerMatchesTier, offerQuality, requestedTier } from './tiers.js'
@@ -182,7 +182,7 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     if (targetTier) {
       await announceOutcome({ ready }, tx)
       const notReady = row.recordingIds.filter((id) => !ready.includes(id))
-      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady }
+      return { row, ready, missed: [], failed: [], restored: [], tierFallback: notReady, staleHolding: false }
     }
     // What the provider could not supply. A holding earns no miss for it: its provider
     // listed it, so it is asked again after a short wait rather than hidden for a day.
@@ -198,18 +198,20 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
     const readyWithFallback = [...ready, ...unresolved.filter((id) => existingFallback.has(id))]
     const failed = unresolved.filter((id) => !existingFallback.has(id))
     const cause = health.outage || ending.outage ? 'outage' : ending.cause
+    let staleHolding = false
     if (row.holdingFileId && ending.status !== 'completed' && cause !== 'outage') {
-      await backOffHolding(tx, row.holdingFileId, { stale: ending.status === 'rejected' || lacking.length > 0 })
+      staleHolding = ending.status === 'rejected' || lacking.length > 0
+      await backOffHolding(tx, row.holdingFileId, { stale: staleHolding })
     }
     if (cause) await announceOutcome({ ready: readyWithFallback, failed, cause }, tx)
     else {
       await announceOutcome({ ready: readyWithFallback, failed: failed.filter((id) => lacking.includes(id)), cause: 'unavailable' }, tx)
       await announceOutcome({ failed: failed.filter((id) => !lacking.includes(id)), cause: 'error' }, tx)
     }
-    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[] }
+    return { row, ready: readyWithFallback, missed, failed, restored: health.restored, tierFallback: [] as string[], staleHolding }
   })
   if (!ended) return null
-  const { row, ready, missed, failed, restored, tierFallback } = ended
+  const { row, ready, missed, failed, restored, tierFallback, staleHolding } = ended
   const targetTier = requestedTier(row)
   if (targetTier && ending.providerFailure) await noteProviderError(row.providerId, ending.providerFailure).catch(report)
   if (row.importId && ending.status !== 'completed') {
@@ -226,6 +228,9 @@ export async function finishJob(jobId: string, ending: Ending): Promise<JobRow |
   // error stays as it was.
   await announceAvailability([...ready, ...missed, ...failed, ...restored])
   await announce(row)
+  // The provider did not deliver what it listed: its listing is read again in full, which
+  // writes the item anew or removes it.
+  if (staleHolding) await requestHoldingsSync(row.providerId, { full: true }).catch(report)
   if (targetTier && row.albumId) await invalidate('all', [queryKeys.album(row.albumId)])
   // Its slot is free: the job first in line takes it now rather than at its next poll.
   await wakeWaiting(row.providerId).catch(report)

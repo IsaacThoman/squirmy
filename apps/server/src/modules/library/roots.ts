@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { LibraryRoot, LibraryRootMode, ScanStats } from '@squirmy/contracts'
-import { asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db, type Executor } from '../../database/client.js'
 import { libraryRoots } from '../../database/schema.js'
@@ -64,7 +64,14 @@ export async function insertRoot(input: { name: string; path: string; mode: Libr
   })
 }
 
-/** Roots with their live file counts and whether a scan is queued or running. */
+/**
+ * A folder on this server. The other kind is the stand-in root of a provider's holdings
+ * (acquisition/holdings-sync.ts), which is no folder: it is never listed, edited, scanned
+ * or deleted as one.
+ */
+export const folderRoot = eq(libraryRoots.kind, 'folder')
+
+/** Folder roots with their live file counts and whether a scan is queued or running. */
 export async function listRoots(executor: Executor = db, id?: string): Promise<LibraryRoot[]> {
   const rows = await executor.select({
     root: libraryRoots,
@@ -72,7 +79,7 @@ export async function listRoots(executor: Executor = db, id?: string): Promise<L
     fileCount: sql<number>`(select count(*) from media_files f where f.root_id = library_roots.id and f.missing_since is null)::int`,
     cachedFileCount: sql<number>`(select count(*) from media_files f where f.root_id = library_roots.id and f.missing_since is null and f.cached)::int`,
     scanning: sql<boolean>`exists (select 1 from pgboss.job j where j.name = 'library.scan' and j.singleton_key = library_roots.id::text and j.state in ('created', 'retry', 'active'))`,
-  }).from(libraryRoots).where(id ? eq(libraryRoots.id, id) : undefined).orderBy(asc(libraryRoots.name), asc(libraryRoots.createdAt))
+  }).from(libraryRoots).where(and(folderRoot, id ? eq(libraryRoots.id, id) : undefined)).orderBy(asc(libraryRoots.name), asc(libraryRoots.createdAt))
   return Promise.all(rows.map(async ({ root, fileCount, cachedFileCount, scanning }) => ({
     id: root.id,
     name: root.name,

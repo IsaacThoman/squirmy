@@ -81,6 +81,9 @@ export type ProviderSettingsRejection = z.infer<typeof ProviderSettingsRejection
 /** The `error` of the 503 a provider answers to `/resolve` and `/acquire` until it has settings it accepts. */
 export const PROVIDER_NOT_CONFIGURED = 'not_configured'
 
+/** The `error` of the 409 a provider answers to `/holdings` with a cursor it can no longer continue: the listing starts again. */
+export const PROVIDER_LISTING_EXPIRED = 'listing_expired'
+
 /** `GET {baseUrl}/capabilities` */
 export const ProviderCapabilities = z.object({
   protocol: z.literal(PROVIDER_PROTOCOL_VERSION),

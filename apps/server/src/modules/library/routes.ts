@@ -1,5 +1,5 @@
 import { CreateLibraryRootRequest, DuplicateQuery, HygienePageQuery, RemoveDuplicate, Id, queryKeys, UpdateLibraryRootRequest, type LibraryRoot, type LibraryRootList, type LibraryStats, type Ok, type ScanRootResponse } from '@squirmy/contracts'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { db } from '../../database/client.js'
@@ -12,7 +12,7 @@ import { lockCatalog, removeOrphans } from './cleanup.js'
 import { listDuplicates, listLowQuality, removeDuplicate } from './duplicates.js'
 import { listFileHealth, requestHealthCheck } from './health.js'
 import { invalidateSoon } from './progress.js'
-import { checkTemplate, insertRoot, listRoots, requestScan, resolveRootPath } from './roots.js'
+import { checkTemplate, folderRoot, insertRoot, listRoots, requestScan, resolveRootPath } from './roots.js'
 import { refreshWatchers } from './watch.js'
 
 const IdParams = z.object({ id: Id })
@@ -99,7 +99,7 @@ export async function libraryRoutes(app: FastifyInstance) {
     const { id } = IdParams.parse(request.params)
     const body = UpdateLibraryRootRequest.parse(request.body)
     checkTemplate(body.template)
-    const [before] = await db.select({ enabled: libraryRoots.enabled }).from(libraryRoots).where(eq(libraryRoots.id, id))
+    const [before] = await db.select({ enabled: libraryRoots.enabled }).from(libraryRoots).where(and(eq(libraryRoots.id, id), folderRoot))
     if (!before) throw notFound('No such library root')
     await db.update(libraryRoots).set({ ...body, updatedAt: new Date() }).where(eq(libraryRoots.id, id))
     if (!before.enabled && body.enabled) await requestScan(id)
@@ -113,7 +113,7 @@ export async function libraryRoutes(app: FastifyInstance) {
     const { id } = IdParams.parse(request.params)
     const deleted = await db.transaction(async (tx) => {
       await lockCatalog(tx)
-      const rows = await tx.delete(libraryRoots).where(eq(libraryRoots.id, id)).returning({ id: libraryRoots.id })
+      const rows = await tx.delete(libraryRoots).where(and(eq(libraryRoots.id, id), folderRoot)).returning({ id: libraryRoots.id })
       if (rows.length > 0) await removeOrphans(tx)
       return rows.length > 0
     })

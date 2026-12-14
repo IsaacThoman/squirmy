@@ -11,6 +11,7 @@ import { acquisitionProviders } from '../../database/schema.js'
 import { AppError, conflict, notFound } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { dropCachedReads } from '../../lib/read-cache.js'
+import { enqueue } from '../../jobs/index.js'
 import { invalidate } from '../../realtime/index.js'
 import { isSupervised } from '../admin/host.js'
 import { codecFamily, dolbyDigitalPlusCodecs } from '../streaming/profiles.js'
@@ -164,6 +165,25 @@ export function invalidateProviders() {
   cache = undefined
   // Which tracks are on demand follows the providers, and every cached page shows it.
   dropCachedReads('all', [['acquisition-providers']])
+}
+
+/** How long a provider's holdings go without a sync before one is queued anyway. */
+const HOLDINGS_SYNC_EVERY_MS = 24 * 60 * 60_000
+
+/**
+ * Queues a sync of what the provider holds (holdings-sync.ts); a no-op while one is queued
+ * or running. `full` asks for everything rather than what changed since the last sync.
+ */
+export async function requestHoldingsSync(providerId: string, { full = false } = {}): Promise<void> {
+  if (full) await db.update(acquisitionProviders).set({ holdingsCheckpoint: null }).where(eq(acquisitionProviders.id, providerId))
+  await enqueue('acquisition.holdings-sync', { providerId }, { singletonKey: providerId })
+}
+
+/** Whether a provider's holdings are due a sync: it reports another revision than the one synced, or a day went by. */
+function holdingsSyncDue(row: ProviderRow, capabilities: ProviderCapabilities): boolean {
+  if (!row.enabled || !row.includeInCollection || !capabilities.holdings || capabilities.settings?.configured === false) return false
+  if (row.holdingsRevision !== capabilities.holdings.revision) return true
+  return !row.holdingsSyncedAt || Date.now() - row.holdingsSyncedAt.getTime() > HOLDINGS_SYNC_EVERY_MS
 }
 
 /** Forgets the local provider cache and tells all clients and processes availability may have changed. */
@@ -410,7 +430,8 @@ export async function checkProviders() {
   for (const { id } of rows) {
     try {
       const { capabilities, settingsError } = await describeProvider(id)
-      await storeCapabilities(id, capabilities)
+      const row = await storeCapabilities(id, capabilities)
+      if (holdingsSyncDue(row, capabilities)) await requestHoldingsSync(id)
       if (settingsError) await noteProviderError(id, settingsError)
       else await noteProviderAnswered(id)
     } catch (error) {

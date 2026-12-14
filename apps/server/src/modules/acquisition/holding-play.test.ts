@@ -98,7 +98,8 @@ describe('playing a holding', () => {
     archive = createProviderServer({
       secret,
       onError: () => {},
-      capabilities: { name: 'Archive', coverage: 'must_resolve', kinds: ['recording'], formats: ['flac'], maxConcurrent: 2, holdings: { revision: '1' } },
+      capabilities: { name: 'Archive', coverage: 'must_resolve', kinds: ['recording'], formats: ['flac'], maxConcurrent: 2 },
+      holdings: { revision: '1', list: () => ({ items: [], next: null, full: true }) },
       resolve(item) {
         resolved.push(item)
         return []

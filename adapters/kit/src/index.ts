@@ -12,15 +12,22 @@
  * the kit then answers `PUT /settings`, checks the values against the declared fields, and
  * refuses `resolve` and `acquire` as not configured until the provider accepted some.
  * `adapterEnvironment` and `stopOnShutdown` cover being run by the desktop app.
+ *
+ * A provider whose files the operator owns can also declare `holdings`: the kit then
+ * answers `POST /holdings` (and `GET /holdings/artwork/{id}`), so the operator can count
+ * what it holds as part of the server's collection. `HoldingsLedger` does the paging and
+ * the "what changed since" bookkeeping for a provider that can list everything it has.
  */
-import { timingSafeEqual } from 'node:crypto'
-import { openAsBlob } from 'node:fs'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createReadStream, openAsBlob } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Readable } from 'node:stream'
 import {
-  PROVIDER_NOT_CONFIGURED, PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderResolveRequest, ProviderSettingFields, ProviderSettingsRequest,
-  type ProviderAcquireResponse, type ProviderCapabilities, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
+  PROVIDER_HOLDINGS_PAGE, PROVIDER_LISTING_EXPIRED, PROVIDER_NOT_CONFIGURED, PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderHoldingsRequest, ProviderHoldingsResponse,
+  ProviderResolveRequest, ProviderSettingFields, ProviderSettingsRequest,
+  type ProviderAcquireResponse, type ProviderCapabilities, type ProviderHolding, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
   type ProviderResolveResponse, type ProviderSettingField, type ProviderSettingsRejection, type ProviderSettingsResponse,
 } from '@squirmy/contracts'
 
@@ -47,6 +54,27 @@ export type ProviderSettings = {
 /** A field as written in code or `adapter.json`: `required` may be left out. */
 export type ProviderSettingFieldInput = Omit<ProviderSettingField, 'required'> & { required?: boolean }
 
+/** What a provider that lists its holdings supplies. `HoldingsLedger` has both `revision` and `list`. */
+export type ProviderHoldings = {
+  /** `capabilities.holdings.revision`: any text that changes whenever the list would. */
+  readonly revision: string
+  /**
+   * One page of the listing (docs/provider-protocol.md, "Holdings"). Throw
+   * `ListingExpiredError` for a cursor that can no longer be continued, and
+   * `ProviderBusyError` while the list is not ready.
+   */
+  list: (request: ProviderHoldingsRequest) => Promise<HoldingsPage> | HoldingsPage
+  /**
+   * The image behind an item's `artwork.id`, as a file on disk or as bytes; null when there
+   * is none. Leave out for a provider that lists no artwork.
+   */
+  artwork?: (id: string) => Promise<HoldingArtwork | null> | HoldingArtwork | null
+}
+
+/** A `POST /holdings` answer as a provider writes it: `removed` and `checkpoint` may be left out. */
+export type HoldingsPage = Omit<ProviderHoldingsResponse, 'removed' | 'checkpoint'> & { removed?: string[]; checkpoint?: string | null }
+export type HoldingArtwork = { contentType: string } & ({ path: string } | { data: Uint8Array })
+
 export type ProviderOptions = {
   /** The shared secret the server sends as a bearer token. */
   secret: string
@@ -54,7 +82,13 @@ export type ProviderOptions = {
    * What `GET /capabilities` answers. Set `version` to the provider's own version: when it
    * changes, the server asks again for the tracks an older version could not supply.
    */
-  capabilities: Omit<ProviderCapabilities, 'protocol' | 'settings'>
+  capabilities: Omit<ProviderCapabilities, 'protocol' | 'settings' | 'holdings'>
+  /**
+   * What the provider holds for the operator, when it can list it. Declares
+   * `capabilities.holdings` and answers `POST /holdings`. Every listed item's `offerId` must
+   * be one `fetch` accepts for as long as the item is listed.
+   */
+  holdings?: ProviderHoldings
   /**
    * Settings the admin enters on the server. Leave out for a provider configured where it
    * runs (environment variables, a file). With it the provider starts not configured.
@@ -114,6 +148,21 @@ export class ProviderBusyError extends Error {
     this.name = 'ProviderBusyError'
   }
 }
+
+/**
+ * Thrown from `holdings.list` for a `cursor` that cannot be continued (the provider
+ * restarted, or its list changed too much since). The kit answers 409 `listing_expired`
+ * and the server starts the listing again from the first page.
+ */
+export class ListingExpiredError extends Error {
+  constructor(message = 'This listing can no longer be continued') {
+    super(message)
+    this.name = 'ListingExpiredError'
+  }
+}
+
+/** The `error` of the 409 a provider answers to `POST /holdings` with a cursor it cannot continue. */
+export const LISTING_EXPIRED = PROVIDER_LISTING_EXPIRED
 
 /**
  * Thrown from `settings.apply` when the values cannot be used. `fields` says what is wrong
@@ -265,6 +314,7 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
     if (request.method === 'GET' && url.pathname === '/capabilities') {
       return send(response, 200, {
         protocol: PROVIDER_PROTOCOL_VERSION, ...options.capabilities, ...(fields ? { settings: { configured, fields } } : {}),
+        ...(options.holdings ? { holdings: { revision: options.holdings.revision } } : {}),
       } satisfies ProviderCapabilities)
     }
     if (request.method === 'PUT' && url.pathname === '/settings' && fields) {
@@ -279,8 +329,35 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       return send(response, 200, { configured: true } satisfies ProviderSettingsResponse)
     }
     // The server answers this by sending the settings it stores and asking once more.
-    if (!configured && request.method === 'POST' && (url.pathname === '/resolve' || url.pathname === '/acquire')) {
+    if (!configured && request.method === 'POST' && (url.pathname === '/resolve' || url.pathname === '/acquire' || url.pathname === '/holdings')) {
       return send(response, 503, { error: PROVIDER_NOT_CONFIGURED })
+    }
+    if (request.method === 'POST' && url.pathname === '/holdings' && options.holdings) {
+      const parsed = ProviderHoldingsRequest.safeParse(await readJson(request))
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid request')
+      try {
+        // Checked on the way out too: a listing the server would refuse is this provider's bug to see.
+        return send(response, 200, ProviderHoldingsResponse.parse(await options.holdings.list(parsed.data)))
+      } catch (error) {
+        if (error instanceof ListingExpiredError) return send(response, 409, { error: LISTING_EXPIRED })
+        if (!(error instanceof ProviderBusyError)) throw error
+        return send(response, 429, { error: error.message }, error.retryAfterSeconds === undefined ? {} : { 'retry-after': String(error.retryAfterSeconds) })
+      }
+    }
+    const art = request.method === 'GET' && options.holdings?.artwork ? /^\/holdings\/artwork\/([^/]+)$/.exec(url.pathname) : null
+    if (art) {
+      const image = await options.holdings!.artwork!(decodeURIComponent(art[1]!))
+      if (!image) throw new HttpError(404, 'No such artwork')
+      if ('data' in image) {
+        response.writeHead(200, { 'content-type': image.contentType, 'content-length': String(image.data.byteLength) })
+        response.end(image.data)
+        return
+      }
+      const info = await stat(image.path).catch(() => null)
+      if (!info?.isFile()) throw new HttpError(404, 'No such artwork')
+      response.writeHead(200, { 'content-type': image.contentType, 'content-length': String(info.size) })
+      createReadStream(image.path).on('error', () => response.destroy()).pipe(response)
+      return
     }
     if (request.method === 'POST' && url.pathname === '/resolve') {
       const parsed = ProviderResolveRequest.safeParse(await readJson(request))
@@ -354,6 +431,141 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       await Promise.allSettled([...jobs.values()].map((job) => job.done))
     },
   }
+}
+
+type LedgerCursor = { epoch: string; seq: number; since: number | null; phase: 'removed' | 'items'; after: string | null }
+
+const encodeCursor = (cursor: LedgerCursor) => Buffer.from(JSON.stringify([cursor.epoch, cursor.seq, cursor.since, cursor.phase, cursor.after])).toString('base64url')
+
+function decodeCursor(text: string): LedgerCursor | null {
+  try {
+    const [epoch, seq, since, phase, after] = JSON.parse(Buffer.from(text, 'base64url').toString('utf8')) as unknown[]
+    if (typeof epoch !== 'string' || typeof seq !== 'number' || (since !== null && typeof since !== 'number')) return null
+    if ((phase !== 'removed' && phase !== 'items') || (after !== null && typeof after !== 'string')) return null
+    return { epoch, seq, since, phase, after }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The listing side of holdings for a provider that can say everything it holds: give it
+ * the whole list whenever it may have changed (`replace`), and pass it as
+ * `ProviderOptions.holdings` (with `artwork` added when there is any).
+ *
+ * It keeps the items in memory with a counter that goes up with every change, so it can
+ * answer "what changed since" from a checkpoint it handed out: the items added or changed
+ * since, and the ids removed. A checkpoint from before a restart, or from further back than
+ * the removals it still remembers, gets everything instead (`full: true`). Pages are in id
+ * order, so an item that changes while the server is paging is either on a later page or
+ * in the next "what changed since".
+ */
+export class HoldingsLedger {
+  /** New with every start: checkpoints and cursors from another run of the provider are not understood. */
+  private readonly epoch = randomBytes(6).toString('hex')
+  private seq = 0
+  private readonly held = new Map<string, { item: ProviderHolding; seq: number }>()
+  private readonly gone = new Map<string, number>()
+  /** "What changed since" can be answered for checkpoints from this counter on. */
+  private floor = 0
+  private sorted: string[] | null = null
+
+  /** `maxRemoved`: how many removed ids are remembered for "what changed since" before older checkpoints get everything. */
+  constructor(private readonly options: { maxRemoved?: number } = {}) {}
+
+  get revision(): string {
+    return `${this.epoch}:${this.seq}`
+  }
+
+  get size(): number {
+    return this.held.size
+  }
+
+  /**
+   * Takes the whole list as it is now. An item counts as changed when its `version` differs.
+   * Returns whether anything changed.
+   */
+  replace(items: Iterable<ProviderHolding>): boolean {
+    const now = new Map<string, ProviderHolding>()
+    for (const item of items) now.set(item.id, item)
+    const seq = this.seq + 1
+    let changed = false
+    for (const [id, item] of now) {
+      if (this.held.get(id)?.item.version === item.version) continue
+      this.held.set(id, { item, seq })
+      this.gone.delete(id)
+      changed = true
+    }
+    for (const id of [...this.held.keys()]) {
+      if (now.has(id)) continue
+      this.held.delete(id)
+      this.gone.set(id, seq)
+      changed = true
+    }
+    if (!changed) return false
+    this.seq = seq
+    this.sorted = null
+    const keep = this.options.maxRemoved ?? 100_000
+    if (this.gone.size > keep) {
+      // Oldest first: a Map keeps insertion order, and a removal is always the newest entry.
+      for (const [id, removedAt] of this.gone) {
+        if (this.gone.size <= keep) break
+        this.gone.delete(id)
+        this.floor = Math.max(this.floor, removedAt)
+      }
+    }
+    return true
+  }
+
+  list = ({ cursor, since, limit }: ProviderHoldingsRequest): HoldingsPage => {
+    const size = Math.min(limit, PROVIDER_HOLDINGS_PAGE)
+    let at: LedgerCursor
+    if (cursor !== null) {
+      const known = decodeCursor(cursor)
+      if (!known || known.epoch !== this.epoch || (known.since !== null && known.since < this.floor)) throw new ListingExpiredError()
+      at = known
+    } else {
+      const [epoch, counter] = since?.split(':') ?? []
+      const from = epoch === this.epoch && counter !== undefined && /^\d+$/.test(counter) ? Number(counter) : null
+      const delta = from !== null && from >= this.floor && from <= this.seq
+      at = { epoch: this.epoch, seq: this.seq, since: delta ? from : null, phase: delta ? 'removed' : 'items', after: null }
+    }
+    const checkpoint = `${this.epoch}:${at.seq}`
+    const full = at.since === null
+    const removed: string[] = []
+    const items: ProviderHolding[] = []
+    const page = (next: LedgerCursor | null): HoldingsPage => ({ items, removed, next: next ? encodeCursor(next) : null, checkpoint, full })
+
+    if (at.phase === 'removed') {
+      const ids = [...this.gone].filter(([, removedAt]) => removedAt > at.since!).map(([id]) => id).sort()
+      const rest = at.after === null ? ids : ids.filter((id) => id > at.after!)
+      removed.push(...rest.slice(0, size))
+      if (rest.length > size) return page({ ...at, after: removed.at(-1)! })
+      at = { ...at, phase: 'items', after: null }
+    }
+    this.sorted ??= [...this.held.keys()].sort()
+    let index = at.after === null ? 0 : firstAfter(this.sorted, at.after)
+    const room = size - removed.length
+    for (; index < this.sorted.length && items.length < room; index += 1) {
+      const entry = this.held.get(this.sorted[index]!)!
+      if (full || entry.seq > at.since!) items.push(entry.item)
+    }
+    // Nothing fit beside the removals: the items start on the next page.
+    if (room === 0 && index < this.sorted.length) return page(at)
+    return page(index < this.sorted.length ? { ...at, after: this.sorted[index - 1]! } : null)
+  }
+}
+
+/** Index of the first entry of a sorted list that is greater than `value`. */
+function firstAfter(sorted: readonly string[], value: string): number {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (sorted[middle]! <= value) low = middle + 1
+    else high = middle
+  }
+  return low
 }
 
 /**

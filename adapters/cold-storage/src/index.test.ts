@@ -1,11 +1,11 @@
 import { execFile, spawn } from 'node:child_process'
-import { access, mkdir, mkdtemp, rm, unlink } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rename, rm, unlink } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import type { ProviderRecordingQuery } from '@squirmy/contracts'
+import { ProviderHoldingsResponse, type ProviderRecordingQuery } from '@squirmy/contracts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { createColdStorage, readManifest, type ColdStorageProvider } from './index.js'
@@ -136,6 +136,7 @@ describe('cold storage', () => {
     expect((await call('/capabilities', undefined, 'wrong-secret')).status).toBe(401)
     expect(await (await call('/capabilities')).json()).toEqual({
       protocol: 1, name: 'Cold storage', coverage: 'must_resolve', kinds: ['recording', 'album'], formats: ['flac', 'mp3'], maxConcurrent: 2,
+      holdings: { revision: expect.any(String) },
     })
     expect((await call('/resolve', { items: [] })).status).toBe(400)
 
@@ -288,4 +289,161 @@ describe('cold storage', () => {
       child.kill('SIGKILL')
     }
   }, 30_000)
+})
+
+describe('cold storage holdings', () => {
+  const secret = 'cold-holdings-secret'
+  let folder = ''
+  let provider: ColdStorageProvider
+  let base = ''
+  const releaseMbid = '1c9d3f52-0000-4000-8000-00000000000a'
+
+  const call = (route: string, body?: unknown) => fetch(`${base}${route}`, {
+    method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${secret}` }, body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const list = async (body: Record<string, unknown> = {}) => {
+    const response = await call('/holdings', body)
+    expect(response.status, await response.clone().text()).toBe(200)
+    return ProviderHoldingsResponse.parse(await response.json())
+  }
+  const revision = async () => ((await (await call('/capabilities')).json()) as { holdings: { revision: string } }).holdings.revision
+
+  beforeAll(async () => {
+    folder = await mkdtemp(path.join(tmpdir(), 'squirmy-cold-holdings-'))
+    await tone(folder, 'Low Tide/Shore/01 Foam.flac', 3, {
+      title: 'Foam', artist: 'Low Tide', album_artist: 'Low Tide', album: 'Shore', track: '1/2', disc: '1/1', date: '2019-05-03', genre: 'Ambient',
+      ISRC: 'QZAAA2400002', MUSICBRAINZ_TRACKID: recordingMbid, MUSICBRAINZ_ALBUMID: releaseMbid, MUSICBRAINZ_RELEASEGROUPID: groupMbid,
+    })
+    await tone(folder, 'Low Tide/Shore/02 Kelp.flac', 4, { title: 'Kelp', artist: 'Low Tide', album_artist: 'Low Tide', album: 'Shore', track: '2/2' })
+    await tone(folder, 'Loose/untagged.mp3', 2, {})
+    await run(process.env.FFMPEG_PATH ?? 'ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=teal:s=16x16', '-frames:v', '1', path.join(folder, 'Low Tide/Shore/cover.png')])
+    provider = createColdStorage({ folder, secret })
+    await provider.index.scan()
+    base = await provider.listen()
+  }, 60_000)
+
+  afterAll(async () => {
+    await provider.close()
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  it('lists every file with its own tags, an offer that fetches it and a cover for its folder', async () => {
+    const all = await list()
+    expect(all).toMatchObject({ full: true, next: null, removed: [] })
+    expect(all.checkpoint).toBe(await revision())
+    const byPath = new Map(all.items.map((item) => [item.path, item]))
+    expect([...byPath.keys()].sort()).toEqual(['Loose/untagged.mp3', 'Low Tide/Shore/01 Foam.flac', 'Low Tide/Shore/02 Kelp.flac'])
+
+    const foam = byPath.get('Low Tide/Shore/01 Foam.flac')!
+    expect(foam).toMatchObject({
+      offerId: `file:${foam.id}`, format: 'flac', lossless: true, channels: 2, sampleRate: 44_100, bitrate: null,
+      tags: {
+        title: 'Foam', artist: 'Low Tide', albumArtist: 'Low Tide', album: 'Shore', track: 1, trackTotal: 2, disc: 1, date: '2019-05-03', year: 2019, genres: ['Ambient'],
+        isrcs: ['QZAAA2400002'], mbRecordingId: recordingMbid, mbReleaseId: releaseMbid, mbReleaseGroupId: groupMbid,
+      },
+    })
+    expect(Math.abs(foam.durationMs - 3000)).toBeLessThan(200)
+    expect(foam.bytes).toBeGreaterThan(0)
+    expect(Date.parse(foam.modifiedAt!)).toBeLessThanOrEqual(Date.now())
+    // Tracks of one folder share a cover; a file without tags says nothing it does not know.
+    expect(byPath.get('Low Tide/Shore/02 Kelp.flac')!.artwork).toEqual(foam.artwork)
+    expect(byPath.get('Loose/untagged.mp3')).toMatchObject({ format: 'mp3', lossless: false, tags: {} })
+    expect(byPath.get('Loose/untagged.mp3')!.bitrate).toBeGreaterThan(0)
+
+    // The offer is one `/acquire` takes: the same id `resolve` hands out for the file.
+    const resolved = await (await call('/resolve', { items: [{ ref: 'r', kind: 'recording', recording: query({ title: 'Foam', artist: 'Low Tide', durationMs: 3000 }) }] })).json() as { items: { offers: { offerId: string }[] }[] }
+    expect(resolved.items[0]!.offers[0]!.offerId).toBe(foam.offerId)
+  })
+
+  it('pages the listing', async () => {
+    const first = await list({ limit: 2 })
+    expect(first.items).toHaveLength(2)
+    const second = await list({ cursor: first.next, limit: 2 })
+    expect(second).toMatchObject({ next: null, full: true })
+    expect(new Set([...first.items, ...second.items].map((item) => item.path)).size).toBe(3)
+  })
+
+  it('serves the folder image, else the picture inside the first track', async () => {
+    const all = await list()
+    const shore = all.items.find((item) => item.path.endsWith('01 Foam.flac'))!
+    const image = await call(`/holdings/artwork/${encodeURIComponent(shore.artwork!.id)}`)
+    expect(image.status).toBe(200)
+    expect(image.headers.get('content-type')).toBe('image/png')
+    expect((await image.arrayBuffer()).byteLength).toBeGreaterThan(20)
+    // No image file and nothing embedded: there is no cover to give.
+    const loose = all.items.find((item) => item.path === 'Loose/untagged.mp3')!
+    expect((await call(`/holdings/artwork/${encodeURIComponent(loose.artwork!.id)}`)).status).toBe(404)
+
+    await mkdir(path.join(folder, 'Embedded'), { recursive: true })
+    await run(process.env.FFMPEG_PATH ?? 'ffmpeg', [
+      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=512:duration=2:sample_rate=44100', '-i', path.join(folder, 'Low Tide/Shore/cover.png'),
+      '-map', '0:a', '-map', '1:v', '-af', 'volume=-50dB', '-c:a', 'flac', '-c:v', 'copy', '-disposition:v', 'attached_pic', '-metadata', 'title=Inside', path.join(folder, 'Embedded/01 Inside.flac'),
+    ])
+    await provider.index.scan()
+    const inside = (await list()).items.find((item) => item.path === 'Embedded/01 Inside.flac')!
+    const embedded = await call(`/holdings/artwork/${encodeURIComponent(inside.artwork!.id)}`)
+    expect(embedded.status).toBe(200)
+    expect(embedded.headers.get('content-type')).toBe('image/png')
+    await rm(path.join(folder, 'Embedded'), { recursive: true })
+    await provider.index.scan()
+  })
+
+  it('says what changed since a checkpoint: a new file, a retagged one, a removed one and a moved one', async () => {
+    const before = await list()
+    const checkpoint = before.checkpoint!
+    expect(await list({ since: checkpoint })).toMatchObject({ items: [], removed: [], full: false })
+    const kelp = before.items.find((item) => item.path.endsWith('02 Kelp.flac'))!
+    const loose = before.items.find((item) => item.path === 'Loose/untagged.mp3')!
+
+    await tone(folder, 'Low Tide/Shore/03 Spray.flac', 2, { title: 'Spray', artist: 'Low Tide', album: 'Shore', track: '3' })
+    await tone(folder, 'Low Tide/Shore/02 Kelp.flac', 5, { title: 'Kelp (Long)', artist: 'Low Tide', album_artist: 'Low Tide', album: 'Shore', track: '2/2' })
+    await mkdir(path.join(folder, 'Sorted'), { recursive: true })
+    await rename(path.join(folder, 'Loose/untagged.mp3'), path.join(folder, 'Sorted/untagged.mp3'))
+    await unlink(path.join(folder, 'Low Tide/Shore/01 Foam.flac'))
+    // Nothing is told until the folder is read again, and then the revision says so.
+    expect(await revision()).toBe(checkpoint)
+    await provider.index.scan()
+    expect(await revision()).not.toBe(checkpoint)
+
+    const delta = await list({ since: checkpoint })
+    expect(delta.full).toBe(false)
+    expect(delta.items.map((item) => item.path).sort()).toEqual(['Low Tide/Shore/02 Kelp.flac', 'Low Tide/Shore/03 Spray.flac', 'Sorted/untagged.mp3'])
+    const foam = before.items.find((item) => item.path.endsWith('01 Foam.flac'))!
+    expect([...delta.removed].sort()).toEqual([foam.id, loose.id].sort())
+    // Replaced in place: the same item, a new version and other tags.
+    const longer = delta.items.find((item) => item.path.endsWith('02 Kelp.flac'))!
+    expect(longer.id).toBe(kelp.id)
+    expect(longer.version).not.toBe(kelp.version)
+    expect(longer.tags.title).toBe('Kelp (Long)')
+    // Moved: another item, the same content.
+    const moved = delta.items.find((item) => item.path === 'Sorted/untagged.mp3')!
+    expect(moved.id).not.toBe(loose.id)
+    expect(moved.contentId).toBe(loose.contentId)
+    expect(await list({ since: delta.checkpoint })).toMatchObject({ items: [], removed: [], full: false })
+  })
+
+  it('keeps what it listed, and answers busy, while the folder is gone or comes up empty', async () => {
+    const before = await list()
+    expect(before.items.length).toBeGreaterThan(0)
+    const away = `${folder}-away`
+    await rename(folder, away)
+    try {
+      await provider.index.scan()
+      const gone = await call('/holdings', {})
+      expect(gone.status).toBe(429)
+      expect(await revision()).toBe(before.checkpoint)
+      // The mount point is there but the disk is not: an empty folder is not an emptied library.
+      await mkdir(folder)
+      await provider.index.scan()
+      expect((await call('/holdings', {})).status).toBe(429)
+      expect(await revision()).toBe(before.checkpoint)
+      await rm(folder, { recursive: true })
+    } finally {
+      await rename(away, folder)
+    }
+    await provider.index.scan()
+    const back = await list({ since: before.checkpoint })
+    expect(back).toMatchObject({ full: false, removed: [] })
+    expect((await list()).items.map((item) => item.id).sort()).toEqual(before.items.map((item) => item.id).sort())
+  })
 })

@@ -16,9 +16,9 @@
 import { createHash } from 'node:crypto'
 import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { ProviderAlbumQuery, ProviderRecordingQuery } from '@squirmy/contracts'
+import type { ProviderAlbumQuery, ProviderHoldingTags, ProviderRecordingQuery } from '@squirmy/contracts'
 import { textKey, titleKey } from '@squirmy/provider-kit'
-import { parseFile } from 'music-metadata'
+import { parseFile, type ICommonTagsResult } from 'music-metadata'
 
 export const DURATION_TOLERANCE_MS = 3000
 const audioExtensions = new Set(['.flac', '.mp3', '.m4a', '.mp4', '.aac', '.ogg', '.oga', '.opus', '.wav', '.aif', '.aiff', '.wv', '.ape', '.alac'])
@@ -46,6 +46,9 @@ export type ColdFile = {
   sampleRate: number | null
   bitDepth: number | null
   bitrate: number | null
+  channels: number | null
+  /** What the file's own tags say, as the holdings listing carries it. */
+  tags: ProviderHoldingTags
 }
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 24)
@@ -66,6 +69,39 @@ export function albumId(file: Pick<ColdFile, 'releaseGroupMbid' | 'albumArtist' 
   return key ? hash(key) : null
 }
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const text = (value: string | null | undefined, max: number) => value?.trim().slice(0, max) || undefined
+const texts = (values: readonly string[] | undefined, max: number, most: number) => {
+  const list = (values ?? []).flatMap((value) => text(value, max) ?? []).slice(0, most)
+  return list.length > 0 ? list : undefined
+}
+const count = (value: number | null | undefined, max = 32_000) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max ? value : undefined)
+const mbid = (value: string | null | undefined) => {
+  const id = lower(value)
+  return id && uuid.test(id) ? id : undefined
+}
+const mbids = (values: readonly string[] | undefined) => {
+  const list = (values ?? []).flatMap((value) => mbid(value) ?? []).slice(0, 100)
+  return list.length > 0 ? list : undefined
+}
+
+/** The tags a holding is listed with: only what the file says, nothing guessed from its name. */
+function holdingTags(common: ICommonTagsResult): ProviderHoldingTags {
+  const tags: ProviderHoldingTags = {
+    title: text(common.title, 1000), artist: text(common.artist, 1000), artists: texts(common.artists, 1000, 100),
+    album: text(common.album, 1000), albumArtist: text(common.albumartist, 1000),
+    date: text(common.date, 40), year: count(common.year, 9999),
+    track: count(common.track.no), trackTotal: count(common.track.of), disc: count(common.disk.no), discTotal: count(common.disk.of),
+    genres: texts(common.genre, 200, 100), compilation: common.compilation === true ? true : undefined,
+    isrcs: texts(common.isrc, 40, 50), barcode: text(common.barcode, 40),
+    label: text(common.label?.[0], 500), catalogNumber: text(common.catalognumber?.[0], 200),
+    mbRecordingId: mbid(common.musicbrainz_recordingid), mbTrackId: mbid(common.musicbrainz_trackid),
+    mbReleaseId: mbid(common.musicbrainz_albumid), mbReleaseGroupId: mbid(common.musicbrainz_releasegroupid),
+    mbArtistIds: mbids(common.musicbrainz_artistid), mbAlbumArtistIds: mbids(common.musicbrainz_albumartistid),
+  }
+  return Object.fromEntries(Object.entries(tags).filter(([, value]) => value !== undefined))
+}
+
 /** Reads one file's tags. Null for files nothing can read. */
 async function readFile(absolute: string, relPath: string, size: number, mtimeMs: number): Promise<ColdFile | null> {
   try {
@@ -82,6 +118,8 @@ async function readFile(absolute: string, relPath: string, size: number, mtimeMs
       format: path.extname(relPath).slice(1).toLowerCase(), lossless: format.lossless ?? false,
       sampleRate: format.sampleRate ?? null, bitDepth: format.bitsPerSample ?? null,
       bitrate: format.bitrate ? Math.round(format.bitrate) : null,
+      channels: format.numberOfChannels ?? null,
+      tags: holdingTags(common),
     }
   } catch {
     return null
@@ -89,6 +127,8 @@ async function readFile(absolute: string, relPath: string, size: number, mtimeMs
 }
 
 async function* walk(root: string, relDir = ''): AsyncGenerator<{ absolute: string; relPath: string }> {
+  // A folder inside that cannot be read is skipped. The root itself not being there is the
+  // caller's to notice (`ColdIndex.readable`): its files are not gone, the disk is.
   const entries = await readdir(path.join(root, relDir), { withFileTypes: true }).catch(() => [])
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue
@@ -144,6 +184,8 @@ export class ColdIndex {
   private files = new Map<string, ColdFile>()
   private lookup = lookups([])
   private scanning: Promise<ScanResult> | null = null
+  private changes = 0
+  private rootReadable = true
 
   constructor(readonly root: string) {}
 
@@ -156,6 +198,21 @@ export class ColdIndex {
     return this.files.get(id)
   }
 
+  /** Goes up whenever a scan changed what is indexed. */
+  get generation(): number {
+    return this.changes
+  }
+
+  /** False when the last scan could not read the folder at all (a disk that is not attached). */
+  get readable(): boolean {
+    return this.rootReadable
+  }
+
+  /** The indexed files directly in one folder (a path inside the root, forward slashes), in track order. */
+  inFolder(relDir: string): ColdFile[] {
+    return albumOrder(this.all().filter((file) => path.posix.dirname(file.relPath) === relDir))
+  }
+
   /**
    * Walks the folder, reading tags of new and changed files and forgetting vanished ones.
    * Unchanged files (same size and modification time) are not read again.
@@ -166,6 +223,7 @@ export class ColdIndex {
   }
 
   private async scanFolder(): Promise<ScanResult> {
+    this.rootReadable = await readdir(this.root).then(() => true, () => false)
     const files = new Map(this.files)
     const seen = new Set<string>()
     let read = 0
@@ -187,6 +245,7 @@ export class ColdIndex {
       const lookup = lookups(files.values())
       this.files = files
       this.lookup = lookup
+      this.changes += 1
     }
     return { files: files.size, read }
   }
