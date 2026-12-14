@@ -1,7 +1,7 @@
-// Deletes every installed package the given workspace cannot reach through its
+// Deletes every installed package the given workspaces cannot reach through their
 // production dependencies.
 //
-//   node scripts/prune-node-modules.mjs apps/server
+//   node scripts/prune-node-modules.mjs apps/server [another/workspace ...]
 //
 // npm installs a workspace's dependencies together with packages that other workspaces
 // hoisted to the root (the whole React Native toolchain, in this repository). The Docker
@@ -9,9 +9,9 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'node:fs'
 import path from 'node:path'
 
-const workspace = process.argv[2]
-if (!workspace) {
-  console.error('Usage: prune-node-modules.mjs <workspace directory>')
+const workspaces = process.argv.slice(2)
+if (workspaces.length === 0) {
+  console.error('Usage: prune-node-modules.mjs <workspace directory> [more ...]')
   process.exit(1)
 }
 
@@ -41,7 +41,7 @@ function visit(directory) {
   }
 }
 
-visit(realpathSync(workspace))
+for (const workspace of workspaces) visit(realpathSync(workspace))
 
 let removed = 0
 
