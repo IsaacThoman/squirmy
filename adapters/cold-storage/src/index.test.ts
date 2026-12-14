@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, rm, unlink } from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { access, mkdir, mkdtemp, rm, unlink } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import type { ProviderRecordingQuery } from '@squirmy/contracts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createColdStorage, type ColdStorageProvider } from './index.js'
+import { fileURLToPath } from 'node:url'
+import { createColdStorage, readManifest, type ColdStorageProvider } from './index.js'
 
 const run = promisify(execFile)
 let pitch = 300
@@ -172,4 +173,119 @@ describe('cold storage', () => {
     expect(received).toMatchObject([{ url: '/complete', body: '{"status":"failed","error":"That file is no longer in cold storage"}' }])
     expect((await call('/jobs/unknown')).status).toBe(404)
   })
+
+  it('declares no settings when it was given its folder', async () => {
+    const capabilities = await (await call('/capabilities')).json() as Record<string, unknown>
+    expect(capabilities).toMatchObject({ name: 'Cold storage' })
+    expect(capabilities).not.toHaveProperty('settings')
+    expect((await fetch(`${base}/settings`, { method: 'PUT', headers: { authorization: 'Bearer cold-secret' }, body: JSON.stringify({ values: { folder } }) })).status).toBe(404)
+  })
+
+  describe('without a folder, as the desktop app runs it', () => {
+    let managed: ColdStorageProvider
+    let url = ''
+    let other = ''
+    const send = (method: string, route: string, body?: unknown) => fetch(`${url}${route}`, {
+      method, headers: { authorization: 'Bearer managed-secret' }, body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    const dusk = { items: [{ ref: 'a', kind: 'recording', recording: query({ isrcs: ['QZAAA2400001'], title: 'Dusk', artist: 'Calm Waters' }) }] }
+    const offers = async () => ((await (await send('POST', '/resolve', dusk)).json()) as { items: { offers: unknown[] }[] }).items[0]!.offers
+
+    beforeAll(async () => {
+      managed = createColdStorage({ secret: 'managed-secret', log: () => {} })
+      url = await managed.listen()
+      other = await mkdtemp(path.join(tmpdir(), 'squirmy-cold-other-'))
+      await tone(other, 'Elsewhere.flac', 2, { title: 'Elsewhere', artist: 'Far Away' })
+    }, 60_000)
+    afterAll(async () => {
+      await managed.close()
+      await rm(other, { recursive: true, force: true })
+    })
+
+    it('declares the settings of adapter.json and starts not configured', async () => {
+      const manifest = readManifest()
+      expect(manifest).toMatchObject({ id: 'cold-storage', entry: 'dist/main.js' })
+      expect(manifest.settings.map((field) => [field.key, field.type, field.required])).toEqual([['folder', 'folder', true], ['rescanMinutes', 'number', false]])
+      expect(await (await send('GET', '/capabilities')).json()).toMatchObject({
+        name: manifest.name, coverage: 'must_resolve', formats: [], settings: { configured: false, fields: manifest.settings },
+      })
+      expect((await send('POST', '/resolve', dusk)).status).toBe(503)
+      expect(() => managed.index).toThrow()
+    })
+
+    it('rejects a folder that is missing, is a file, or is not a full path, against the folder field', async () => {
+      for (const [value, message] of [
+        [path.join(folder, 'nowhere'), 'This folder does not exist'],
+        [path.join(folder, 'Mixed/Cafe.mp3'), 'This is a file, not a folder'],
+        ['music', 'Enter the full path of the folder'],
+      ] as const) {
+        const response = await send('PUT', '/settings', { values: { folder: value } })
+        expect(response.status).toBe(422)
+        expect(((await response.json()) as { fields: Record<string, string> }).fields).toEqual({ folder: message })
+      }
+      expect((await send('PUT', '/settings', { values: { folder, rescanMinutes: -1 } })).status).toBe(422)
+      expect(managed.configured).toBe(false)
+    })
+
+    it('scans the folder when the settings are saved, and scans another folder when it changes', async () => {
+      expect(await (await send('PUT', '/settings', { values: { folder } })).json()).toEqual({ configured: true })
+      expect(managed.index.all()).toHaveLength(5)
+      expect(await (await send('GET', '/capabilities')).json()).toMatchObject({ formats: ['flac', 'mp3'], settings: { configured: true } })
+      expect(await offers()).toHaveLength(1)
+
+      expect((await send('PUT', '/settings', { values: { folder: other, rescanMinutes: 0 } })).status).toBe(200)
+      expect(managed.index.all().map((file) => file.title)).toEqual(['Elsewhere'])
+      expect(await offers()).toEqual([])
+
+      // A rejected save keeps the folder in use.
+      expect((await send('PUT', '/settings', { values: { folder: path.join(other, 'nowhere') } })).status).toBe(422)
+      expect(managed.index.root).toBe(other)
+    })
+
+    it('answers busy, not "nothing", while a large folder is still being read', async () => {
+      const slow = createColdStorage({ secret: 'managed-secret', log: () => {}, scanWaitMs: 0 })
+      const slowUrl = await slow.listen()
+      try {
+        const headers = { authorization: 'Bearer managed-secret' }
+        expect((await fetch(`${slowUrl}/settings`, { method: 'PUT', headers, body: JSON.stringify({ values: { folder } }) })).status).toBe(200)
+        const early = await fetch(`${slowUrl}/resolve`, { method: 'POST', headers, body: JSON.stringify(dusk) })
+        expect(early.status).toBe(429)
+        await slow.index.scan()
+        await new Promise((resolve) => setImmediate(resolve))
+        expect((await fetch(`${slowUrl}/resolve`, { method: 'POST', headers, body: JSON.stringify(dusk) })).status).toBe(200)
+      } finally {
+        await slow.close()
+      }
+    })
+  })
+
+  it('runs under the desktop app: secret from the environment, no folder, and a clean exit when stdin closes', async () => {
+    const main = fileURLToPath(new URL('../dist/main.js', import.meta.url))
+    await access(main)
+    const port = await new Promise<number>((resolve) => {
+      const probe = createServer().listen(0, '127.0.0.1', () => {
+        const { port } = probe.address() as AddressInfo
+        probe.close(() => resolve(port))
+      })
+    })
+    const child = spawn(process.execPath, [main], {
+      // COLD_STORAGE_DIR is set to show that a managed adapter ignores it.
+      env: { PATH: process.env.PATH, PORT: String(port), HOST: '127.0.0.1', SQUIRMY_ADAPTER_SECRET: 'managed-process-secret', SQUIRMY_ADAPTER_MANAGED: '1', NODE_ENV: 'production', COLD_STORAGE_DIR: folder },
+      stdio: ['pipe', 'ignore', 'inherit'],
+    })
+    const exited = new Promise<number | null>((resolve) => child.once('exit', resolve))
+    try {
+      let capabilities: { settings?: { configured: boolean } } | undefined
+      for (let attempt = 0; attempt < 100 && !capabilities; attempt += 1) {
+        const response = await fetch(`http://127.0.0.1:${port}/capabilities`, { headers: { authorization: 'Bearer managed-process-secret' } }).catch(() => null)
+        if (response?.ok) capabilities = await response.json() as typeof capabilities
+        else await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+      expect(capabilities?.settings?.configured).toBe(false)
+      child.stdin.end()
+      expect(await exited).toBe(0)
+    } finally {
+      child.kill('SIGKILL')
+    }
+  }, 30_000)
 })

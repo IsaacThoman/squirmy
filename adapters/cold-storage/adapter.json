@@ -1,0 +1,25 @@
+{
+  "id": "cold-storage",
+  "name": "Music folder",
+  "summary": "Plays music from a folder outside the library. A file is copied in when someone plays it.",
+  "entry": "dist/main.js",
+  "settings": [
+    {
+      "key": "folder",
+      "label": "Folder",
+      "type": "folder",
+      "required": true,
+      "help": "The folder with the music files. It is only read."
+    },
+    {
+      "key": "rescanMinutes",
+      "label": "Look for new files every",
+      "type": "number",
+      "default": 60,
+      "min": 0,
+      "max": 10080,
+      "unit": "minutes",
+      "help": "0 looks only when the settings are saved."
+    }
+  ]
+}
