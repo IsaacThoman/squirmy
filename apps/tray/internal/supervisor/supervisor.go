@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/adapters"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/autostart"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/backup"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
@@ -83,6 +84,8 @@ type Options struct {
 	SkipAutoStart  bool
 	SkipSleepSync  bool
 	HTTPClient     *http.Client
+	// AdapterCommand overrides how a managed adapter process is built. Tests use it.
+	AdapterCommand func(node string, m adapters.Manifest) *exec.Cmd
 }
 
 // Supervisor orchestrates Postgres, the Squirmy Node server, and the Relay client.
@@ -91,6 +94,7 @@ type Supervisor struct {
 	appVersion     string
 	logs           *LogStore
 	pg             *postgres.Manager
+	adapters       *adapters.Manager
 	sleepInhibitor *power.SleepInhibitor
 	wakeWatcher    *power.WakeWatcher
 	cmdFactory     CommandFactory
@@ -177,6 +181,13 @@ func New(opts Options) (*Supervisor, error) {
 		func(line string) { s.logs.Append("postgres", line) },
 	)
 
+	s.adapters = adapters.New(adapters.Options{
+		StateFile: opts.Paths.AdaptersFile,
+		Log:       s.logs.Append,
+		Command:   opts.AdapterCommand,
+	})
+	s.adapters.SetRuntime(bundle.Node, bundle.AdaptersDir)
+
 	id, err := relay.LoadOrCreateIdentity(opts.Paths.RelayKeyFile)
 	if err != nil {
 		s.logs.Append("tray", fmt.Sprintf("warning: failed to load relay identity: %v", err))
@@ -212,13 +223,17 @@ func (s *Supervisor) StartBackgroundServices(ctx context.Context) {
 	s.wakeWatcher.Start(ctx)
 }
 
-// Close shuts down background watchers, sleep inhibitor, server, relay, postgres, and logs.
+// Close shuts down background watchers, sleep inhibitor, server, relay, adapters, postgres, and logs.
 func (s *Supervisor) Close(ctx context.Context) {
 	s.wakeWatcher.Stop()
 	_ = s.Stop(ctx)
+	s.adapters.Close()
 	s.sleepInhibitor.Close()
 	s.logs.Close()
 }
+
+// Adapters returns the manager of managed adapter processes.
+func (s *Supervisor) Adapters() *adapters.Manager { return s.adapters }
 
 // Logs returns the rolling LogStore.
 func (s *Supervisor) Logs() *LogStore { return s.logs }
@@ -404,6 +419,11 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 		dsn = s.pg.DSN()
 	}
 
+	// Managed adapters come up beside the server, on their own. This returns at once
+	// and nothing below depends on it. It is called on every start, so a runtime
+	// switch moves them to the new runtime's adapter code.
+	s.adapters.StartAll(bundle.Node, bundle.AdaptersDir)
+
 	s.setState(StateStartingServer, "")
 	if err := s.spawnServerAndWaitReady(ctx, cfg, bundle, dsn, pg); err != nil {
 		s.logs.Append("tray", fmt.Sprintf("server startup failed: %v", err))
@@ -439,7 +459,8 @@ func (s *Supervisor) startLocked(ctx context.Context) error {
 	return nil
 }
 
-// Stop gracefully stops relay -> Node (via stdin shutdown pipe, 22s timeout) -> embedded Postgres.
+// Stop gracefully stops relay -> Node (via stdin shutdown pipe, 22s timeout) -> managed
+// adapters -> embedded Postgres.
 func (s *Supervisor) Stop(ctx context.Context) error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -460,7 +481,9 @@ func (s *Supervisor) stopLocked(ctx context.Context, stopPG bool) error {
 	s.stopRelay(ctx)
 	s.stopServerProcess()
 
+	// Like Postgres, adapters stay up across a restart of the server alone.
 	if stopPG {
+		s.adapters.StopAll()
 		if err := s.pg.Stop(ctx); err != nil {
 			s.logs.Append("tray", fmt.Sprintf("postgres stop warning: %v", err))
 		}
@@ -1110,6 +1133,7 @@ func (s *Supervisor) BackupOptions() backup.Options {
 	return backup.Options{
 		ServerDataDir: s.paths.ServerData,
 		BackupsDir:    s.paths.BackupsDir,
+		AdaptersFile:  s.paths.AdaptersFile,
 		AppVersion:    s.appVersion,
 		PGDumpPath:    bundle.PGDump,
 		PGRestorePath: bundle.PGRestore,
@@ -1148,10 +1172,20 @@ func (s *Supervisor) RunRestore(ctx context.Context, stageDir string) error {
 	defer s.opMu.Unlock()
 
 	opts := s.BackupOptions()
-	opts.StopServer = func(ctx context.Context) error { return s.stopLocked(ctx, false) }
-	opts.StartServer = s.startLocked
+	// The restore replaces the adapter instances file together with the database that
+	// refers to those instances, so the adapters stop first and are read again after.
+	opts.StopServer = func(ctx context.Context) error {
+		err := s.stopLocked(ctx, false)
+		s.adapters.StopAll()
+		return err
+	}
+	opts.StartServer = func(ctx context.Context) error {
+		s.adapters.Reload()
+		return s.startLocked(ctx)
+	}
 	err := backup.ApplyStagedRestore(ctx, stageDir, opts)
 	if errors.Is(err, backup.ErrLeftStopped) {
+		s.adapters.Reload()
 		s.setState(StateError, err.Error())
 	}
 	return err
