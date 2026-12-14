@@ -51,13 +51,13 @@ const TRENDING_WAIT_MS = 4000
 const shuffle = (column: string, salt: number) => sql.raw(`uuid_hash_extended(${column}, ${salt})`)
 
 function hasPresentFile(recordingExpr: string): SQL {
-  return sql.raw(`coalesce((select true from media_files f where f.recording_id = ${recordingExpr} and f.missing_since is null limit 1), false)`)
+  return sql.raw(`coalesce((select true from media_files f where f.recording_id = ${recordingExpr} and (f.missing_since is null or f.remote) limit 1), false)`)
 }
 
 /** Album id for a recording: present file's album, else release track's album, else stub hint. */
 function bestAlbumOf(recordingAlias: string): SQL {
   return sql.raw(`coalesce(
-    (select mf.album_id from media_files mf where mf.recording_id = ${recordingAlias}.id and mf.missing_since is null and mf.album_id is not null order by mf.added_at, mf.id limit 1),
+    (select mf.album_id from media_files mf where mf.recording_id = ${recordingAlias}.id and (mf.missing_since is null or mf.remote) and mf.album_id is not null order by mf.added_at, mf.id limit 1),
     (select rel.album_id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = ${recordingAlias}.id order by rel.album_id limit 1),
     ${recordingAlias}.album_hint_id)`)
 }
@@ -85,7 +85,7 @@ async function keepPlayable(candidates: SourceCandidate[], ownedOnly: boolean): 
   const ids = [...new Set(candidates.map((c) => c.recordingId))]
   const ownedRows = await db.execute<{ id: string }>(sql`
     select distinct recording_id as id from media_files
-    where recording_id = any(${uuidArray(ids)}) and missing_since is null`)
+    where recording_id = any(${uuidArray(ids)}) and (missing_since is null or remote)`)
   const owned = new Set(ownedRows.map((row) => row.id))
   if (ownedOnly) return candidates.filter((c) => owned.has(c.recordingId))
   const unowned = ids.filter((id) => !owned.has(id))
@@ -448,7 +448,7 @@ async function resolveReleases(source: MixReleasesSource, ctx: SourceContext): P
       union all
       select f.album_id, f.recording_id as id, 100000000 as place
       from media_files f
-      where f.album_id = any(${uuidArray(albumIds)}) and f.recording_id is not null and f.missing_since is null
+      where f.album_id = any(${uuidArray(albumIds)}) and f.recording_id is not null and (f.missing_since is null or f.remote)
     )
     select r.id, l.album_id as "albumId", min(l.place)::int as place, r.popularity
     from listed l join recordings r on r.id = l.id and r.merged_into_id is null
@@ -663,7 +663,7 @@ async function resolveSeeds(source: MixSeedsSource, ctx: SourceContext): Promise
             union all
             select f.album_id, f.recording_id as id, 100000000 as place
             from media_files f
-            where f.album_id = any(${uuidArray(albumIds)}) and f.recording_id is not null and f.missing_since is null
+            where f.album_id = any(${uuidArray(albumIds)}) and f.recording_id is not null and (f.missing_since is null or f.remote)
           )
           select r.id, l.album_id as "albumId", min(l.place)::int as place
           from listed l join recordings r on r.id = l.id and r.merged_into_id is null

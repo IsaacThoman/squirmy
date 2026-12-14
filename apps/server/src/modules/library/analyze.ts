@@ -45,7 +45,9 @@ export async function analyzeFile({ fileId }: AnalyzeJob) {
     if (!current || current.missingSince) return null
     const twins = await tx.select({ file: mediaFiles, rootPath: libraryRoots.path }).from(mediaFiles)
       .innerJoin(libraryRoots, eq(libraryRoots.id, mediaFiles.rootId))
-      .where(and(eq(mediaFiles.audioHash, hash), ne(mediaFiles.id, fileId)))
+      // Never a holding: it is missing by design, and a delivered file taking over its row
+      // would turn the holding into the cache file and drop it from its provider's listing.
+      .where(and(eq(mediaFiles.audioHash, hash), ne(mediaFiles.id, fileId), eq(mediaFiles.remote, false)))
       .orderBy(sql`${mediaFiles.missingSince} is null`, desc(mediaFiles.missingSince))
     let original: typeof mediaFiles.$inferSelect | undefined
     for (const twin of twins) {

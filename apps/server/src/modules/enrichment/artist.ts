@@ -66,7 +66,7 @@ function fresh(artist: ArtistRow, now: number): boolean {
 export async function artistIsStub(artistId: string): Promise<boolean> {
   const [row] = await db.execute<{ stub: boolean }>(sql`
     select a.detail_level = 0 and not exists (
-      select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and f.missing_since is null where aa.artist_id = a.id
+      select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and (f.missing_since is null or f.remote) where aa.artist_id = a.id
     ) as stub
     from artists a where a.id = ${artistId}`)
   return Boolean(row?.stub)

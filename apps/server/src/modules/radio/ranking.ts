@@ -186,7 +186,7 @@ const genreKey = (genre: string) => genre.trim().toLowerCase()
 /** The album a recording is shown with: an owned file's album, else one it appears on. */
 export function albumOf(recording: string): SQL {
   return sql.raw(`coalesce(
-    (select mf.album_id from media_files mf where mf.recording_id = ${recording} and mf.missing_since is null and mf.album_id is not null order by mf.added_at, mf.id limit 1),
+    (select mf.album_id from media_files mf where mf.recording_id = ${recording} and (mf.missing_since is null or mf.remote) and mf.album_id is not null order by mf.added_at, mf.id limit 1),
     (select rel.album_id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = ${recording} order by rel.album_id limit 1))`)
 }
 
@@ -306,7 +306,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
   // A scalar subquery with a limit is probed per row through the index; an `exists` here
   // tends to become a hash join over every file.
   const ownership = (column: string) => sql.raw(`${owned ? '' : 'not '}coalesce((
-    select true from media_files f where f.recording_id = ${column} and f.missing_since is null limit 1), false)`)
+    select true from media_files f where f.recording_id = ${column} and (f.missing_since is null or f.remote) limit 1), false)`)
   const seedIds = uuidArray(profile.seeds.map((seed) => seed.id))
   const genres = sql`${`{${[...new Set(profile.seeds.flatMap((seed) => seed.genres))].map((genre) => JSON.stringify(genre)).join(',')}}`}::text[]`
   const [fromYear, toYear] = profile.years.length ? [Math.min(...profile.years) - 3, Math.max(...profile.years) + 3] : [0, -1]
@@ -341,7 +341,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
               from albums a left join artists ar on ar.id = a.primary_artist_id
               where a.merged_into_id is null
                 and exists (
-                  select 1 from media_files mf where mf.album_id = a.id and mf.missing_since is null and mf.recording_id is not null
+                  select 1 from media_files mf where mf.album_id = a.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
                 )
             ) typed
           ) ranked
@@ -349,7 +349,7 @@ async function gather(userId: string, profile: Profile, owned: boolean, salt: nu
           limit 75
         ) pick
         cross join lateral (
-          select mf.recording_id from media_files mf where mf.album_id = pick.id and mf.missing_since is null and mf.recording_id is not null
+          select mf.recording_id from media_files mf where mf.album_id = pick.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
           order by ${shuffle('mf.recording_id')} limit 4
         ) file`,
       // Tracks the user played within half an hour of playing a seed, by on how many days.
@@ -395,7 +395,7 @@ async function features(userId: string, ids: readonly string[], owned: boolean):
     join recordings r on r.id = c.id and r.merged_into_id is null
     left join lateral (
       select mf.id, mf.album_id, mf.duration_ms from media_files mf
-      where mf.recording_id = r.id and mf.missing_since is null order by mf.album_id is null, mf.added_at, mf.id limit 1
+      where mf.recording_id = r.id and (mf.missing_since is null or mf.remote) order by mf.album_id is null, mf.added_at, mf.id limit 1
     ) f on true
     left join albums al on al.id = coalesce(f.album_id, ${albumOf('r.id')})
     left join artists ar on ar.id = r.primary_artist_id

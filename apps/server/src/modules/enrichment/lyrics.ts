@@ -25,7 +25,7 @@ export async function fetchLyrics(id: string): Promise<void> {
     select r.title, r.artist_credit as artist, l.source, l.fetched_at as "fetchedAt",
       coalesce(r.duration_ms, (select max(f.duration_ms) from media_files f where f.recording_id = r.id)) as "durationMs",
       coalesce(
-        (select a.title from media_files f join albums a on a.id = f.album_id where f.recording_id = r.id and f.missing_since is null order by f.id limit 1),
+        (select a.title from media_files f join albums a on a.id = f.album_id where f.recording_id = r.id and (f.missing_since is null or f.remote) order by f.id limit 1),
         (select a.title from release_tracks rt join releases rl on rl.id = rt.release_id join albums a on a.id = rl.album_id where rt.recording_id = r.id order by rt.id limit 1)
       ) as album
     from recordings r left join lyrics l on l.recording_id = r.id

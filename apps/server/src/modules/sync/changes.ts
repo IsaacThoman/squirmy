@@ -85,7 +85,7 @@ async function albumContexts(userId: string, ids: string[], alreadyRead: string[
       where rt.recording_id in (select id from candidates)
       union
       select f.album_id from media_files f where f.recording_id in (select id from candidates)
-        and f.missing_since is null and f.album_id is not null
+        and (f.missing_since is null or f.remote) and f.album_id is not null
     )
     select a.id from appearances a where ${albumIsMember('a.id', userId)}
       and not (a.id = any(${uuidArray(alreadyRead)})) order by a.id`)

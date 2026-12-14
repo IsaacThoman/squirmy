@@ -14,6 +14,7 @@ import { lockCatalog, removeOrphans } from './cleanup.js'
 import { albumFolder, creditText, planGroup, type Credit, type GroupPlan, type TrackPlan } from './grouping.js'
 import { readFileLyrics, storeLyrics } from './lyrics.js'
 import { invalidateSoon } from './progress.js'
+import { heldFiles } from '../catalog/availability.js'
 
 export type IngestJob = { rootId: string; groupKey: string }
 
@@ -51,7 +52,7 @@ export async function ingestGroup({ rootId, groupKey }: IngestJob) {
   const outcome = await db.transaction(async (tx) => {
     await lockCatalog(tx)
     const files = await tx.select().from(mediaFiles)
-      .where(and(eq(mediaFiles.rootId, rootId), eq(mediaFiles.groupKey, groupKey), isNull(mediaFiles.missingSince), gte(mediaFiles.probeStage, 1)))
+      .where(and(eq(mediaFiles.rootId, rootId), eq(mediaFiles.groupKey, groupKey), heldFiles, gte(mediaFiles.probeStage, 1)))
       .orderBy(asc(mediaFiles.relPath))
     if (files.length === 0) return null
     const plan = planGroup(files)
@@ -78,7 +79,10 @@ export async function ingestGroup({ rootId, groupKey }: IngestJob) {
   if (outcome.newAlbum) {
     await emitWebhook('library.album_added', { albumId: outcome.albumId, ...outcome.newAlbum }, null, outcome.albumId)
   }
-  await attachFileExtras(root.path, outcome.albumId, outcome.files, outcome.recordings)
+  // A holding has no folder or file here to read art and lyrics from: its cover comes from
+  // its provider or from enrichment once it is matched. A group is all holdings or none,
+  // since a provider's holdings have a root of their own.
+  if (!outcome.files.every((file) => file.remote)) await attachFileExtras(root.path, outcome.albumId, outcome.files, outcome.recordings)
   // Files a provider delivered are in no library (acquisition announces the saves they
   // reach). Files of an import are not known to be either until the import marks them, and
   // a finished upload announces the lists itself.
@@ -504,7 +508,7 @@ class GroupWriter {
     const { album, release } = await this.albumAndRelease(plan)
     if (this.files.some(file => !file.cached)) {
       const [owned] = await tx.select({ id: mediaFiles.id }).from(mediaFiles)
-        .where(and(eq(mediaFiles.albumId, album.id), isNull(mediaFiles.missingSince), eq(mediaFiles.cached, false))).limit(1)
+        .where(and(eq(mediaFiles.albumId, album.id), eq(mediaFiles.collected, true))).limit(1)
       if (!owned) this.newAlbum = { title: album.title, artist: album.artistCredit }
     }
     // Releases fetched from MusicBrainz keep their own track list; files are fitted to it.

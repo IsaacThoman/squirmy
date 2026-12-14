@@ -39,7 +39,7 @@ export async function becauseYouListened(userId: string, day: string): Promise<B
         and not exists (select 1 from blocked_artists ba where ba.user_id = ${userId} and ba.artist_id = s.id)
         and exists (
         select 1 from album_artists aa join media_files mf on mf.album_id = aa.album_id
-        where aa.artist_id = s.id and mf.missing_since is null and mf.recording_id is not null
+        where aa.artist_id = s.id and (mf.missing_since is null or mf.remote) and mf.recording_id is not null
       )
       order by s.n limit ${MAX_ARTISTS}`)
     if (withMusic.length >= MIN_ARTISTS) return { artistId: seed, artistIds: withMusic.map((row) => row.id) }

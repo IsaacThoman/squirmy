@@ -12,7 +12,7 @@ import { enqueue } from '../../jobs/index.js'
 import { newId } from '../../lib/ids.js'
 import { getServerSettings } from '../../lib/settings.js'
 import { invalidate, publish, publishChanges } from '../../realtime/index.js'
-import { holdsCollection, saversOf } from '../catalog/availability.js'
+import { heldFiles, holdsCollection, saversOf } from '../catalog/availability.js'
 import { lockCatalog } from '../library/cleanup.js'
 import { acoustid, musicbrainz } from '../metadata/index.js'
 import type { MbRelease, MbReleaseSummary } from '../metadata/musicbrainz.js'
@@ -244,6 +244,8 @@ async function fromFingerprints(evidence: GroupEvidence, files: GroupFile[], fou
   if (!root) return
   const best: string[] = []
   for (const [index, file] of files.entries()) {
+    // A holding has no audio on this server to fingerprint.
+    if (file.remote) continue
     let print = file.fingerprint ? { fingerprint: file.fingerprint, durationSec: Math.round(file.durationMs / 1000) } : null
     // A file fpcalc cannot decode simply has no fingerprint.
     print ??= await acoustid.fingerprint(path.join(root.path, file.relPath)).catch(() => null)
@@ -304,12 +306,12 @@ export async function albumCandidates(evidence: GroupEvidence, files: GroupFile[
   return rank([...found.values()])
 }
 
-/** The present files of a group, optionally only those automatic matching may change. */
+/** The files of a group the library has (holdings included), optionally only those automatic matching may change. */
 export async function groupFiles(executor: typeof db | Transaction, rootId: string, groupKey: string, unlockedOnly: boolean): Promise<GroupFile[]> {
   return executor.select().from(mediaFiles).where(and(
     eq(mediaFiles.rootId, rootId),
     eq(mediaFiles.groupKey, groupKey),
-    isNull(mediaFiles.missingSince),
+    heldFiles,
     gte(mediaFiles.probeStage, 1),
     unlockedOnly ? eq(mediaFiles.matchLocked, false) : undefined,
   )).orderBy(mediaFiles.relPath)
@@ -376,7 +378,7 @@ export async function matchGroup(rootId: string, groupKey: string): Promise<void
     if (!matched) return
     const [late] = await db.select({ id: mediaFiles.id }).from(mediaFiles).where(and(
       eq(mediaFiles.rootId, rootId), eq(mediaFiles.groupKey, groupKey), eq(mediaFiles.matchStatus, 'pending'), eq(mediaFiles.matchLocked, false),
-      isNull(mediaFiles.missingSince), gte(mediaFiles.probeStage, 1), notInArray(mediaFiles.id, matched),
+      heldFiles, gte(mediaFiles.probeStage, 1), notInArray(mediaFiles.id, matched),
     )).limit(1)
     if (!late) return
   }
@@ -453,7 +455,7 @@ export async function sweep(batch = 100): Promise<number> {
     .where(and(
       eq(mediaFiles.matchStatus, 'pending'),
       eq(mediaFiles.matchLocked, false),
-      isNull(mediaFiles.missingSince),
+      heldFiles,
       gte(mediaFiles.probeStage, 1),
       sql`${mediaFiles.groupKey} is not null and ${mediaFiles.recordingId} is not null`,
       sql`not (${heldByImport})`,

@@ -125,7 +125,7 @@ async function albumSeed(userId: string, albumId: string): Promise<Seed> {
         from albums a join release_tracks rt on rt.release_id = ${canonicalRelease('a')} where a.id = ${albumId}
         union all
         select f.recording_id, 100000000 from media_files f
-        where f.album_id = ${albumId} and f.recording_id is not null and f.missing_since is null
+        where f.album_id = ${albumId} and f.recording_id is not null and (f.missing_since is null or f.remote)
       )
       select l.id from listed l join recordings r on r.id = l.id and r.merged_into_id is null
       group by l.id, r.popularity

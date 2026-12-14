@@ -213,7 +213,7 @@ async function keepsCanonical(albumId: string, executor: Executor = db): Promise
   const [row] = await executor.execute<{ keeps: boolean }>(sql`
     select exists (select 1 from albums a join releases rl on rl.id = a.canonical_release_id
       where a.id = ${albumId} and rl.mbid is not null)
-      and exists (select 1 from media_files f where f.album_id = ${albumId} and f.missing_since is null and not f.cached) as keeps`)
+      and exists (select 1 from media_files f where f.album_id = ${albumId} and f.collected) as keeps`)
   return Boolean(row?.keeps)
 }
 

@@ -11,6 +11,7 @@ import {
 } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { creditKey, matchKey } from '../../lib/text.js'
+import { heldFiles } from '../catalog/availability.js'
 
 type LocalFile = Pick<typeof mediaFiles.$inferSelect, 'id' | 'rootId' | 'groupKey' | 'relPath' | 'durationMs' | 'tags'>
 
@@ -115,7 +116,7 @@ export async function buildLocalRows(tx: Executor, files: LocalFile[]): Promise<
 
 /** Files linked to an album, read for building local rows. */
 export async function filesOfAlbum(tx: Executor, albumId: string) {
-  return tx.select().from(mediaFiles).where(and(eq(mediaFiles.albumId, albumId), isNull(mediaFiles.missingSince)))
+  return tx.select().from(mediaFiles).where(and(eq(mediaFiles.albumId, albumId), heldFiles))
 }
 
 /** Deletes local-only releases no file points at any more; their tracks go with them. */

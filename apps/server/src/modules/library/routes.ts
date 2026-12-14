@@ -24,28 +24,32 @@ async function getRoot(id: string): Promise<LibraryRoot> {
 }
 
 /**
- * Counts of the collection: files someone brought. Provider deliveries are cache and are
- * counted on the acquisition page instead (`GET /admin/acquisition/usage`).
+ * Counts of the collection: files someone brought, and a provider's holdings where the
+ * operator counts them. Holdings are tracks, albums and artists of the collection but not
+ * files or bytes on this server (`remote` says how many), and never `missing`. Provider
+ * deliveries are cache and are counted on the acquisition page instead
+ * (`GET /admin/acquisition/usage`).
  */
 async function libraryStats(): Promise<LibraryStats> {
   const [files] = await db.execute<Omit<LibraryStats, 'artists'>>(sql`
     select
       count(*) filter (where missing_since is null)::int as files,
       coalesce(sum(size) filter (where missing_since is null), 0)::float8 as bytes,
-      coalesce(sum(duration_ms) filter (where missing_since is null), 0)::float8 as "durationMs",
-      count(distinct recording_id) filter (where missing_since is null)::int as tracks,
-      count(distinct album_id) filter (where missing_since is null)::int as albums,
-      count(*) filter (where missing_since is null and match_status = 'matched')::int as matched,
-      count(*) filter (where missing_since is null and match_status = 'unmatched')::int as unmatched,
-      count(*) filter (where missing_since is null and match_status = 'review')::int as "inReview",
-      count(*) filter (where missing_since is null and match_status = 'pending')::int as pending,
-      count(*) filter (where missing_since is not null)::int as missing
+      coalesce(sum(duration_ms) filter (where collected), 0)::float8 as "durationMs",
+      count(distinct recording_id) filter (where collected)::int as tracks,
+      count(distinct album_id) filter (where collected)::int as albums,
+      count(*) filter (where collected and match_status = 'matched')::int as matched,
+      count(*) filter (where collected and match_status = 'unmatched')::int as unmatched,
+      count(*) filter (where collected and match_status = 'review')::int as "inReview",
+      count(*) filter (where collected and match_status = 'pending')::int as pending,
+      count(*) filter (where missing_since is not null and not remote)::int as missing,
+      count(*) filter (where remote)::int as remote
     from media_files where not cached`)
   const [credited] = await db.execute<{ artists: number }>(sql`
     select count(*)::int as artists from (
-      select aa.artist_id from album_artists aa where aa.album_id in (select album_id from media_files where missing_since is null and not cached)
+      select aa.artist_id from album_artists aa where aa.album_id in (select album_id from media_files where collected)
       union
-      select ra.artist_id from recording_artists ra where ra.recording_id in (select recording_id from media_files where missing_since is null and not cached)
+      select ra.artist_id from recording_artists ra where ra.recording_id in (select recording_id from media_files where collected)
     ) owned`)
   return { artists: credited?.artists ?? 0, ...files!, sonic: await sonicProgress() }
 }

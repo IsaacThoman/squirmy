@@ -103,7 +103,7 @@ export async function albums(userId: string, ids: readonly string[], options: Al
   if (unique.length === 0) return []
   const membership = options.reach === 'server'
     ? sql`exists (
-        select 1 from media_files collected where collected.album_id = a.id and collected.missing_since is null and not collected.cached
+        select 1 from media_files collected where collected.album_id = a.id and collected.collected
         union all
         select 1 from likes saved where saved.user_id = ${userId} and saved.entity_type = 'album' and saved.entity_id = a.id
       )`

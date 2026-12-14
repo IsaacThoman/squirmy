@@ -35,9 +35,9 @@ export async function externalIdOf(provider: string, type: EntityType, entityId:
 /** SQL condition: the row has a present file, directly or, for an artist, through an album it is credited on. */
 function hasFiles(type: EntityType, id: string) {
   switch (type) {
-    case 'recording': return sql`exists (select 1 from media_files f where f.recording_id = ${id} and f.missing_since is null)`
-    case 'album': return sql`exists (select 1 from media_files f where f.album_id = ${id} and f.missing_since is null)`
-    case 'artist': return sql`exists (select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and f.missing_since is null where aa.artist_id = ${id})`
+    case 'recording': return sql`exists (select 1 from media_files f where f.recording_id = ${id} and (f.missing_since is null or f.remote))`
+    case 'album': return sql`exists (select 1 from media_files f where f.album_id = ${id} and (f.missing_since is null or f.remote))`
+    case 'artist': return sql`exists (select 1 from album_artists aa join media_files f on f.album_id = aa.album_id and (f.missing_since is null or f.remote) where aa.artist_id = ${id})`
   }
 }
 

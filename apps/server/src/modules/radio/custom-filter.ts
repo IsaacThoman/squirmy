@@ -124,7 +124,7 @@ export async function filterMixCandidates(
         bool_or(mf.lossless) as "hasLossless",
         max(mf.added_at) as "addedAt"
       from media_files mf
-      where mf.recording_id = any(${uuidArray(trackIds)}) and mf.missing_since is null
+      where mf.recording_id = any(${uuidArray(trackIds)}) and (mf.missing_since is null or mf.remote)
       group by mf.recording_id`),
     needSonic ? sonicPoints(trackIds) : Promise.resolve(new Map<string, SonicPoint>()),
   ])

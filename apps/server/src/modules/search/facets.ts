@@ -14,7 +14,7 @@ export function searchFacetConditions(kind: LibraryKind, alias: 'a' | 't', userI
   if (!quality && decade === undefined) return heart
   const year = (expression: SQL) => decade === undefined ? sql`true` : sql`${expression} >= ${decade} and ${expression} < ${decade + 10}`
   const source = quality === 'hi-res' ? sql`f.lossless and (f.bit_depth > 16 or f.sample_rate > 48000)` : sql`f.lossless`
-  const matchingFile = sql`f.missing_since is null and ${source}`
+  const matchingFile = sql`(f.missing_since is null or f.remote) and ${source}`
 
   if (kind === 'album') {
     const file = quality ? sql`exists (select 1 from media_files f where f.album_id = ${id} and ${matchingFile})` : sql`true`
@@ -40,7 +40,7 @@ export function searchFacetConditions(kind: LibraryKind, alias: 'a' | 't', userI
   }
   return sql`${heart} and exists (
     select 1 from (
-      select f.album_id from media_files f where f.recording_id = ${id} and f.missing_since is null
+      select f.album_id from media_files f where f.recording_id = ${id} and (f.missing_since is null or f.remote)
       union all
       select r.album_id from release_tracks rt join releases r on r.id = rt.release_id where rt.recording_id = ${id}
       union all

@@ -15,7 +15,8 @@
  *
  * Library membership is separate from availability and lives here too (`inLibraryAlbum`,
  * `inLibraryRecording`): a user's library is what that user saved with the heart (`likes`),
- * plus the server's collection (present files no provider delivered) for a user who turned
+ * plus the server's collection (present files no provider delivered, and a provider's
+ * holdings when the operator counts them) for a user who turned
  * on `libraryIncludesServerMusic` (`collectionCounts`). Without a user the same helpers
  * answer for the collection alone: the server's music, which `/collection/*` lists. A file
  * fetched for playing is cache, so it makes a track `server` without putting anything in a
@@ -24,6 +25,7 @@
 import { INCOMING_FOLDER, type AlbumAvailability, type TrackAvailability } from '@squirmy/contracts'
 import { sql, type SQL } from 'drizzle-orm'
 import { db } from '../../database/client.js'
+import { mediaFiles } from '../../database/schema.js'
 import { albumCoveredWithoutTracks, onDemandRecordings } from '../acquisition/coverage.js'
 import { uuidArray } from './sql.js'
 
@@ -32,10 +34,36 @@ export function recordingOwned(recordingId: string): SQL {
   return sql.raw(`exists (select 1 from media_files owned_file where owned_file.recording_id = ${recordingId} and owned_file.missing_since is null)`)
 }
 
-/** SQL condition: the file (alias) is part of the collection: present and not delivered by a provider. */
-export function collectionFile(alias: string): SQL {
-  return sql.raw(`(${alias}.missing_since is null and not ${alias}.cached)`)
+/**
+ * SQL condition: the library has a file of the recording id expression, on this server's
+ * disk or as a holding. What search's "on this server" reach and the catalog's "we have
+ * this" orderings ask; whether it plays right now is `recordingOwned`.
+ */
+export function recordingHeld(recordingId: string): SQL {
+  return sql.raw(`exists (select 1 from media_files held_file where held_file.recording_id = ${recordingId} and (held_file.missing_since is null or held_file.remote))`)
 }
+
+/**
+ * SQL condition: the file (alias) is part of the collection: present and not delivered by a
+ * provider, or a holding (a file a provider keeps for the operator, `media_files.remote`).
+ * `collected` is generated from exactly that, and the membership indexes are partial on it.
+ */
+export function collectionFile(alias: string): SQL {
+  return sql.raw(`${alias}.collected`)
+}
+
+/**
+ * SQL condition: the library has the file (alias), on this server's disk or as a holding.
+ * For what follows the library's contents without reading audio: matching, enrichment,
+ * search's library group, sync. Anything that opens a file asks `missing_since is null`
+ * instead, which a holding never satisfies.
+ */
+export function heldFile(alias: string): SQL {
+  return sql.raw(`(${alias}.missing_since is null or ${alias}.remote)`)
+}
+
+/** `heldFile` for a query on the `media_files` table itself. */
+export const heldFiles: SQL = sql`(${mediaFiles.missingSince} is null or ${mediaFiles.remote})`
 
 /**
  * SQL condition: the server's collection counts toward the user's library, because they
@@ -165,7 +193,7 @@ function savedAlbumHolds(recording: string, userId: string): SQL {
   return sql`exists (
     select 1 from media_files present join likes album_saved
       on album_saved.user_id = ${userId} and album_saved.entity_type = 'album' and album_saved.entity_id = present.album_id
-    where present.recording_id = ${sql.raw(recording)} and present.missing_since is null)`
+    where present.recording_id = ${sql.raw(recording)} and ${heldFile('present')})`
 }
 
 /**

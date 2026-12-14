@@ -115,7 +115,7 @@ export function albumTrackListQuery(albumId: SQL, editionId?: string | null): SQ
     ),
     extras as (
       select f.recording_id, min(f.rel_path collate "C") as first_path from media_files f
-      where f.album_id = ${albumId} and f.recording_id is not null and f.missing_since is null
+      where f.album_id = ${albumId} and f.recording_id is not null and (f.missing_since is null or f.remote)
         and f.recording_id not in (select recording_id from canonical)
         and ${editionOf('f')} = (select id from shown)
       group by f.recording_id
@@ -162,7 +162,7 @@ export async function albumVersionIds(albumId: string): Promise<string[]> {
   const rows = await db.execute<VersionRow>(sql`
     select a.id, a.title, g.title as "releaseTitle", a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes",
       a.mbid is not null as "hasMbid", a.detail_level as "detailLevel", a.year, a.artwork_asset_id is not null as "hasArtwork",
-      exists (select 1 from media_files f where f.album_id = a.id and f.missing_since is null) as owned, true as led, true as "soleCredit",
+      exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) as owned, true as led, true as "soleCredit",
       coalesce(a.edition_of_id, a.id) = ${self.group} as "sameGroup",
       coalesce((select rl.track_count from releases rl where rl.id = ${canonicalRelease('a')}), 0) as "trackCount"
     from albums a left join albums g on g.id = a.edition_of_id
@@ -483,7 +483,7 @@ export async function discography(artistId: string): Promise<{ rows: Discography
     select a.id, a.title, (select g.title from albums g where g.id = a.edition_of_id) as "releaseTitle",
       a.type, a.type_guessed as "typeGuessed", a.secondary_types as "secondaryTypes", a.mbid is not null as "hasMbid",
       a.detail_level as "detailLevel", a.year, a.artwork_asset_id is not null as "hasArtwork",
-      exists (select 1 from media_files f where f.album_id = a.id and f.missing_since is null) as owned,
+      exists (select 1 from media_files f where f.album_id = a.id and (f.missing_since is null or f.remote)) as owned,
       a.primary_artist_id = ${artistId} or exists (
         select 1 from album_artists lead where lead.album_id = a.id and lead.position = 0 and lead.artist_id = ${artistId}) as led,
       not exists (select 1 from album_artists other where other.album_id = a.id and other.artist_id <> ${artistId}) as "soleCredit"
@@ -585,7 +585,7 @@ async function composedOrProducedIds(artistId: string): Promise<string[]> {
       union all
       select f.recording_id, rc.role from recording_credits rc
       join media_files f on f.id = rc.file_id
-      where rc.artist_id = ${artistId} and f.recording_id is not null and f.missing_since is null
+      where rc.artist_id = ${artistId} and f.recording_id is not null and (f.missing_since is null or f.remote)
     )
     select r.id from recordings r
     join (
@@ -594,7 +594,7 @@ async function composedOrProducedIds(artistId: string): Promise<string[]> {
     ) c on c.recording_id = r.id
     where r.merged_into_id is null and r.primary_artist_id is distinct from ${artistId}
       and not exists (select 1 from recording_artists ra where ra.recording_id = r.id and ra.artist_id = ${artistId})
-    order by exists (select 1 from media_files f where f.recording_id = r.id and f.missing_since is null) desc,
+    order by exists (select 1 from media_files f where f.recording_id = r.id and (f.missing_since is null or f.remote)) desc,
       r.title_key, r.id
     limit ${ARTIST_SECTION_PREVIEW}`)
   return rows.map(({ id }) => id)
