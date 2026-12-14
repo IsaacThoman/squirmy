@@ -97,7 +97,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('subsonic in a catalog of stubs', () 
         expect(body.searchResult3.song).toHaveLength(500)
       })
     }
-    await time('holdings: search3 query="held track 1a"', 'search3', { query: 'held track 1a' }, () => {})
+    await time('holdings: search3 query="1a held"', 'search3', { query: '1a held' }, () => {})
     await time('holdings: getArtists', 'getArtists', {}, (body) => {
       expect(body.artists.index.flatMap((index: { artist: unknown[] }) => index.artist).length).toBeGreaterThanOrEqual(500)
     })
@@ -109,7 +109,7 @@ describe.skipIf(!process.env.SQUIRMY_PERF)('subsonic in a catalog of stubs', () 
     const seen = new Set<string>()
     let total = 0
     for (let offset = 0; ; offset += 500) {
-      const body = await client.json('search3', { query: 'held track', songCount: 500, songOffset: offset, artistCount: 0, albumCount: 0 })
+      const body = await client.json('search3', { query: 'held', songCount: 500, songOffset: offset, artistCount: 0, albumCount: 0 })
       if (body.searchResult3.song === undefined || body.searchResult3.song.length === 0) break
       total += body.searchResult3.song.length
       for (const song of body.searchResult3.song) seen.add(song.id)

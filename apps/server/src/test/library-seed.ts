@@ -182,7 +182,9 @@ export type SeededHoldings = { providerId: string; rootId: string; albums: numbe
  * Seeds what an archive provider holds for the collection: `albums` new albums of
  * `tracksPerAlbum` tracks whose only files are holdings (remote rows, nothing on disk), the
  * shape a holdings sync and its ingest leave. Creates the provider, with the option on, and
- * its stand-in root. Set-based, like the other seeds; run it after them.
+ * its stand-in root. Set-based, like the other seeds; run it after them. Names are the other
+ * seeds' with ` Held` after them, so in title order they mix with the rest of the catalog as
+ * real music would, rather than standing in one block that every sorted walk has to cross.
  */
 export async function seedHoldings({ albums, tracksPerAlbum }: { albums: number; tracksPerAlbum: number }): Promise<SeededHoldings> {
   const providerId = newId()
@@ -196,13 +198,13 @@ export async function seedHoldings({ albums, tracksPerAlbum }: { albums: number;
     await tx.insert(libraryRoots).values({ id: rootId, name: 'Archive', path: source, kind: 'provider', mode: 'read_only', enabled: false, watch: false })
     await tx.execute(sql`
       create temp table held_artists on commit drop as
-      select i, gen_random_uuid() as id, 'Held Artist ' || md5('held' || i) as name from generate_series(1, ${Math.max(1, Math.ceil(albums / 10))}) i`)
+      select i, gen_random_uuid() as id, 'Artist ' || md5('held' || i) || ' Held' as name from generate_series(1, ${Math.max(1, Math.ceil(albums / 10))}) i`)
     await tx.execute(sql`
       insert into artists (id, name, sort_name, name_key, detail_level) select id, name, name, lower(name), 1 from held_artists`)
     await tx.execute(sql`
       create temp table held_albums on commit drop as
       select i, gen_random_uuid() as id, gen_random_uuid() as release_id, 1 + i % (select count(*) from held_artists) as artist_i,
-        'Held Album ' || md5('held album' || i) as title, 1960 + i % 66 as year,
+        'Album ' || md5('held album' || i) || ' Held' as title, 1960 + i % 66 as year,
         array[(${sql.raw(`array[${genres.map((genre) => `'${genre}'`).join(',')}]`)})[1 + i % ${genres.length}]] as genres
       from generate_series(1, ${albums}) i`)
     await tx.execute(sql`
@@ -218,7 +220,7 @@ export async function seedHoldings({ albums, tracksPerAlbum }: { albums: number;
     await tx.execute(sql`
       create temp table held_tracks on commit drop as
       select al.i as album_i, al.id as album_id, al.release_id, al.artist_i, t as position, gen_random_uuid() as file_id,
-        gen_random_uuid() as recording_id, gen_random_uuid() as release_track_id, 'Held Track ' || md5('held' || al.i || '-' || t) as title
+        gen_random_uuid() as recording_id, gen_random_uuid() as release_track_id, 'Track ' || md5('held' || al.i || '-' || t) || ' Held' as title
       from held_albums al cross join generate_series(1, ${tracksPerAlbum}) t`)
     await tx.execute(sql`
       insert into recordings (id, title, artist_credit, primary_artist_id, duration_ms, title_key, match_key, popularity)
