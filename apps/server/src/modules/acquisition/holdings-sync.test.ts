@@ -1,6 +1,7 @@
 import type { ProviderHolding, ProviderHoldingsRequest } from '@squirmy/contracts'
 import { createProviderServer, HoldingsLedger, ListingExpiredError, ProviderBusyError, type HoldingsPage, type ProviderServer } from '@squirmy/provider-kit'
 import { eq, sql } from 'drizzle-orm'
+import sharp from 'sharp'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { db } from '../../database/client.js'
 import { acquisitionHoldings, acquisitionProviders, albums, libraryRoots, mediaFiles, recordings } from '../../database/schema.js'
@@ -41,6 +42,8 @@ describe('holdings sync', () => {
   let provider: { id: string; rootId: string }
   let list: (request: ProviderHoldingsRequest) => Promise<HoldingsPage> | HoldingsPage
   const requests: ProviderHoldingsRequest[] = []
+  const covers = new Map<string, Uint8Array>()
+  const artworkAsked: string[] = []
 
   beforeAll(async () => {
     await updateServerSettings({ musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
@@ -58,6 +61,11 @@ describe('holdings sync', () => {
         list: (request) => {
           requests.push(request)
           return list(request)
+        },
+        artwork: (id) => {
+          artworkAsked.push(id)
+          const data = covers.get(id)
+          return data ? { contentType: 'image/jpeg', data } : null
         },
       },
       resolve: () => [],
@@ -316,6 +324,36 @@ describe('holdings sync', () => {
     list = (request) => ledger.list({ ...request, since: null })
     await sync()
     expect((await rows()).map((row) => row.relPath)).toEqual(['Twins/01 [twin-b].flac', 'Twins/01.flac'])
+  })
+
+  it('gives an album the cover its provider lists, and leaves an album that has one alone', async () => {
+    covers.set('cover:art', await sharp({ create: { width: 64, height: 64, channels: 3, background: '#335577' } }).jpeg().toBuffer())
+    covers.set('cover:junk', new TextEncoder().encode('not an image'))
+    const others = ledger.list({ cursor: null, since: null, limit: 500 }).items
+    ledger.replace([
+      ...others,
+      held('Art', 1, { artwork: { id: 'cover:art' } }), held('Art', 2, { artwork: { id: 'cover:art' } }),
+      held('Junk', 1, { artwork: { id: 'cover:junk' } }), held('Gone', 1, { artwork: { id: 'cover:gone' } }),
+    ])
+    list = (request) => ledger.list(request)
+    await sync()
+
+    const art = async (title: string) => (await db.select({ id: albums.id, artworkAssetId: albums.artworkAssetId }).from(albums).where(eq(albums.title, title)))[0]!
+    const cover = (await art('Art')).artworkAssetId
+    expect(cover).not.toBeNull()
+    expect((await art('Junk')).artworkAssetId).toBeNull()
+    expect((await art('Gone')).artworkAssetId).toBeNull()
+    expect(artworkAsked.toSorted()).toEqual(['cover:art', 'cover:gone', 'cover:junk'])
+
+    // A retag brings the album through its ingest again: the cover it has is kept and not fetched again.
+    artworkAsked.length = 0
+    ledger.replace(ledger.list({ cursor: null, since: null, limit: 500 }).items.map((item) => item.path === 'Art/01.flac' ? { ...item, version: '2', tags: { ...item.tags, title: 'Retitled' } } : item))
+    await sync()
+    expect((await art('Art')).artworkAssetId).toBe(cover)
+    expect(artworkAsked).toEqual([])
+
+    ledger.replace(others)
+    await sync()
   })
 
   it('does not count the revision as part of what the provider is', () => {

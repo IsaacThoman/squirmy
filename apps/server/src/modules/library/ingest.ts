@@ -83,6 +83,8 @@ export async function ingestGroup({ rootId, groupKey }: IngestJob) {
   // its provider or from enrichment once it is matched. A group is all holdings or none,
   // since a provider's holdings have a root of their own.
   if (!outcome.files.every((file) => file.remote)) await attachFileExtras(root.path, outcome.albumId, outcome.files, outcome.recordings)
+  // Owned by the acquisition module, which asks the provider for the cover it listed.
+  else await enqueue('acquisition.holding-artwork', { albumId: outcome.albumId }, { singletonKey: outcome.albumId })
   // Files a provider delivered are in no library (acquisition announces the saves they
   // reach). Files of an import are not known to be either until the import marks them, and
   // a finished upload announces the lists itself.

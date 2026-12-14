@@ -26,7 +26,8 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db, type Transaction } from '../../database/client.js'
 import { withSessionLock } from '../../database/locks.js'
-import { acquisitionHoldings, acquisitionProviders, libraryRoots, mediaFiles, type FileTags } from '../../database/schema.js'
+import { acquisitionHoldings, acquisitionProviders, albums, libraryRoots, mediaFiles, type FileTags } from '../../database/schema.js'
+import { AppError } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
 import { enqueue } from '../../jobs/index.js'
 import { invalidate } from '../../realtime/index.js'
@@ -35,8 +36,9 @@ import { groupKeyFor } from '../library/grouping.js'
 import { TAG_VERSION } from '../library/probe.js'
 import { invalidateSoon } from '../library/progress.js'
 import { containerFromExtension, normalizeCodec, normalizeDate, yearOf } from '../library/tags.js'
+import { assignAlbumArtwork, storeImage } from '../artwork/store.js'
 import { invalidateLibraryMedianGain } from '../loudness/normalization.js'
-import { listHoldings, ProviderCallError, ProviderListingExpired } from './client.js'
+import { fetchHoldingArtwork, listHoldings, ProviderCallError, ProviderListingExpired } from './client.js'
 import { holdingSource } from './holdings.js'
 import { invalidateProviders, providerEndpoint } from './providers.js'
 
@@ -409,4 +411,39 @@ export async function removeHoldings(providerId: string): Promise<number> {
   }
   if (removed > 0) invalidateLibraryMedianGain()
   return removed
+}
+
+export type HoldingArtworkJob = { albumId: string }
+
+/**
+ * The `acquisition.holding-artwork` job, queued by the ingest of an album group that is all
+ * holdings: gives an album without artwork the cover its provider lists for its items. There
+ * is no folder or file here to read one from. An album that has artwork keeps it, and
+ * enrichment may still find a better one once the album is matched.
+ */
+export async function fetchHoldingCover({ albumId }: HoldingArtworkJob): Promise<void> {
+  const [album] = await db.select({ artworkAssetId: albums.artworkAssetId, artworkLocked: albums.artworkLocked }).from(albums).where(eq(albums.id, albumId))
+  if (!album || album.artworkAssetId || album.artworkLocked) return
+  const refs = await db.execute<{ providerId: string; ref: string }>(sql`
+    select h.provider_id as "providerId", h.artwork_ref as ref
+    from media_files f join acquisition_holdings h on h.file_id = f.id
+    join acquisition_providers p on p.id = h.provider_id and p.enabled and p.include_in_collection
+    where f.album_id = ${albumId} and f.remote and h.artwork_ref is not null
+    group by h.provider_id, h.artwork_ref
+    order by count(*) desc, min(f.rel_path)
+    limit 3`)
+  for (const { providerId, ref } of refs) {
+    const bytes = await fetchHoldingArtwork(await providerEndpoint(providerId), ref)
+    if (!bytes) continue
+    // Not an image, or one too small or too large to keep: the next one may be fine.
+    const asset = await storeImage(bytes, { kind: 'cover', source: holdingSource(providerId) }).catch((error: unknown) => {
+      if (error instanceof AppError) return null
+      throw error
+    })
+    if (!asset) continue
+    if (await assignAlbumArtwork(albumId, asset.id, { onlyIfEmpty: true })) {
+      invalidateSoon([queryKeys.album(albumId), queryKeys.library(), queryKeys.home()])
+    }
+    return
+  }
 }
