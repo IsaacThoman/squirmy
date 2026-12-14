@@ -113,6 +113,16 @@ describe('holding rows', () => {
     expect((await listDuplicates('recordings')).items).toEqual([])
     const health = await listFileHealth()
     expect(health.items.map((item) => item.id)).not.toContain(holding)
+    // Asked for by its id, it is not looked for on disk: its stand-in root is no folder.
+    const app = await buildApp()
+    try {
+      const { headers } = await signIn()
+      const response = await app.inject({ url: `/api/v1/stream/${holding}`, headers })
+      expect(response.statusCode).toBe(404)
+      expect(response.json()).toMatchObject({ error: { code: 'not_available' } })
+    } finally {
+      await app.close()
+    }
   })
 
   it('is in the collection for a user who includes it and for the server, and for nobody else', async () => {

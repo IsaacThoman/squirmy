@@ -430,7 +430,7 @@ export async function announceAvailability(ids: readonly string[]) {
   const albums = await db.execute<{ id: string }>(sql`
     select distinct rel.album_id as id from release_tracks rt join releases rel on rel.id = rt.release_id where rt.recording_id = any(${uuidArray(recordingIds)})
     union
-    select album_id from media_files where recording_id = any(${uuidArray(recordingIds)}) and album_id is not null and missing_since is null
+    select album_id from media_files where recording_id = any(${uuidArray(recordingIds)}) and album_id is not null and (missing_since is null or remote)
     union
     select album_hint_id from recordings where id = any(${uuidArray(recordingIds)}) and album_hint_id is not null`)
   const [tracks, albumInfo] = await Promise.all([trackAvailability(recordingIds), albumAvailability(albums.map((album) => album.id))])
