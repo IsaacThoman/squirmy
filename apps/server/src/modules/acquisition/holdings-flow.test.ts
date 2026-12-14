@@ -211,6 +211,8 @@ describe('a folder provider as part of the collection', () => {
   it('plays a held track for a member who may not fetch, evicts it, and plays it again', async () => {
     const foam = (await memberTracks()).find((track) => track.title === 'Foam')!
     const phone = await device(member)
+    // Autoplay would suggest the other held tracks, which the session then fetches ahead of time too.
+    phone.client.dispatch({ type: 'setAutoplay', value: false })
     const play = () => phone.client.dispatch({ type: 'playTracks', tracks: [{ trackId: foam.id, albumId: foam.album!.id, durationMs: 0 }], seed: 1 })
     play()
     await eventually(() => expect(phone.client.getSnapshot().session.current).toMatchObject({ trackId: foam.id, state: 'preparing' }), 5000)
