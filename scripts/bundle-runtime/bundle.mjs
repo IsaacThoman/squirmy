@@ -610,12 +610,133 @@ function pruneArgon2Prebuilds(appDir, targetInfo) {
   }
 }
 
+const ADAPTER_ID = /^[a-z][a-z0-9-]{0,39}$/
+
+/**
+ * The adapters the tray can run, and the packages in adapters/ they are built on.
+ *
+ * An adapter is managed when its folder has an adapter.json (docs/tray-and-relay.md).
+ * Those ship in the runtime; the rest of adapters/ ships only where a managed adapter
+ * depends on it, the way the provider kit does. A manifest the tray would refuse
+ * fails the build here instead of shipping.
+ *
+ * `packages` lists every folder to ship, dependencies before the packages that use
+ * them, which is also the order to build them in.
+ */
+export function findManagedAdapters(repoRoot) {
+  const adaptersDir = path.join(repoRoot, 'adapters')
+  if (!existsSync(adaptersDir)) return { managed: [], packages: [] }
+
+  const byName = new Map()
+  for (const entry of readdirSync(adaptersDir, { withFileTypes: true })) {
+    const dir = path.join(adaptersDir, entry.name)
+    const manifestPath = path.join(dir, 'package.json')
+    if (!entry.isDirectory() || !existsSync(manifestPath)) continue
+    const pkg = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    byName.set(pkg.name, { folder: entry.name, dir, name: pkg.name, dependencies: Object.keys(pkg.dependencies ?? {}) })
+  }
+
+  const managed = []
+  for (const pkg of [...byName.values()].sort((a, b) => a.folder.localeCompare(b.folder))) {
+    const adapterJson = path.join(pkg.dir, 'adapter.json')
+    if (!existsSync(adapterJson)) continue
+    const where = `adapters/${pkg.folder}/adapter.json`
+    let manifest
+    try {
+      manifest = JSON.parse(readFileSync(adapterJson, 'utf8'))
+    } catch (err) {
+      throw new Error(`${where} is not valid JSON: ${err.message}`, { cause: err })
+    }
+    if (typeof manifest.id !== 'string' || !ADAPTER_ID.test(manifest.id)) {
+      throw new Error(`${where}: id must match ${ADAPTER_ID}`)
+    }
+    if (managed.some((other) => other.id === manifest.id)) {
+      throw new Error(`${where}: adapter id "${manifest.id}" is used twice`)
+    }
+    const entry = typeof manifest.entry === 'string' ? manifest.entry : ''
+    const inside = path.relative(pkg.dir, path.resolve(pkg.dir, entry))
+    if (!entry || path.isAbsolute(entry) || inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) {
+      throw new Error(`${where}: entry must be a file inside the adapter folder`)
+    }
+    managed.push({ ...pkg, id: manifest.id, entry })
+  }
+
+  const packages = []
+  const visit = (pkg) => {
+    if (packages.includes(pkg)) return
+    for (const dependency of pkg.dependencies) {
+      const local = byName.get(dependency)
+      if (local) visit(local)
+    }
+    packages.push(pkg)
+  }
+  for (const adapter of managed) visit(byName.get(adapter.name))
+  return { managed, packages }
+}
+
+/** Node's own lookup: the nearest node_modules folder, walking up from `from`. */
+function resolvesFrom(from, name) {
+  for (let directory = from; ; directory = path.dirname(directory)) {
+    if (existsSync(path.join(directory, 'node_modules', name, 'package.json'))) return true
+    if (path.dirname(directory) === directory) return false
+  }
+}
+
+/**
+ * Checks each staged adapter the way the tray will use it: the manifest and entry are
+ * there, and every dependency resolves from the adapter's folder. This runs for every
+ * target, including the ones this machine cannot execute.
+ */
+export function verifyStagedAdapters(appDir, adapters) {
+  for (const pkg of adapters.packages) {
+    const dir = path.join(appDir, 'adapters', pkg.folder)
+    for (const dependency of pkg.dependencies) {
+      if (!resolvesFrom(dir, dependency)) {
+        throw new Error(`Bundled adapters/${pkg.folder} cannot resolve its dependency ${dependency}`)
+      }
+    }
+  }
+  for (const adapter of adapters.managed) {
+    const dir = path.join(appDir, 'adapters', adapter.folder)
+    for (const file of ['adapter.json', 'package.json', adapter.entry]) {
+      if (!existsSync(path.join(dir, file))) {
+        throw new Error(`Bundled adapter ${adapter.id} is missing ${file}`)
+      }
+    }
+  }
+}
+
+/**
+ * Removes links whose target is gone: the command shims in node_modules/.bin of the
+ * packages pruned above. The release archive is packed with links followed, which a
+ * dangling link cannot be, and the updater refuses an archive that contains a link.
+ */
+export function removeDanglingLinks(dir) {
+  let removed = 0
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isSymbolicLink()) {
+      if (!existsSync(full)) {
+        rmSync(full, { force: true })
+        removed += 1
+      }
+    } else if (entry.isDirectory()) {
+      removed += removeDanglingLinks(full)
+    }
+  }
+  return removed
+}
+
 function stageApp({ target, targetInfo, outDir, skipBuild }) {
+  const adapters = findManagedAdapters(REPO_ROOT)
   if (!skipBuild) {
-    console.log('Building workspace packages, server, and web app...')
+    console.log('Building workspace packages, server, web app, and managed adapters...')
     runNpm(['run', 'build:packages'])
     runNpm(['run', 'build', '-w', '@squirmy/server'])
     runNpm(['run', 'build', '-w', '@squirmy/web'])
+    for (const pkg of adapters.packages) {
+      runNpm(['run', 'build', '-w', pkg.name])
+    }
   }
 
   const requiredOutputs = [
@@ -623,6 +744,8 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
     path.join(REPO_ROOT, 'packages', 'client-core', 'dist'),
     path.join(REPO_ROOT, 'apps', 'server', 'dist', 'index.js'),
     path.join(REPO_ROOT, 'apps', 'web', 'dist', 'index.html'),
+    ...adapters.packages.map((pkg) => path.join(pkg.dir, 'dist')),
+    ...adapters.managed.map((adapter) => path.join(adapter.dir, adapter.entry)),
   ]
   for (const required of requiredOutputs) {
     if (!existsSync(required)) {
@@ -642,6 +765,7 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
     'apps/server/package.json',
     'apps/web/package.json',
     'apps/mobile/package.json',
+    ...adapters.packages.map((pkg) => `adapters/${pkg.folder}/package.json`),
   ]
   for (const rel of manifestFiles) {
     const src = path.join(REPO_ROOT, rel)
@@ -651,7 +775,9 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
     copyFileSync(src, dest)
   }
 
-  // Install pruned production server dependencies for the target platform.
+  // Install pruned production dependencies of the server and the managed adapters for
+  // the target platform. An adapter runs from app/adapters/<folder>, so Node finds
+  // its dependencies, the provider kit among them, in app/node_modules.
   const npmArgs = [
     'ci',
     '--ignore-scripts',
@@ -665,8 +791,11 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
     npmArgs.push(`--libc=${targetInfo.npmLibc}`)
   }
   npmArgs.push('-w', '@squirmy/server')
+  for (const adapter of adapters.managed) {
+    npmArgs.push('-w', adapter.name)
+  }
 
-  console.log(`Installing production server dependencies for ${target}...`)
+  console.log(`Installing production server and adapter dependencies for ${target}...`)
   runNpm(npmArgs, { cwd: appDir })
 
   // If building natively and argon2 lacks a matching prebuild, compile it explicitly.
@@ -679,8 +808,12 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
   }
   pruneArgon2Prebuilds(appDir, targetInfo)
 
-  console.log('Pruning non-server packages from node_modules...')
-  run(process.execPath, [PRUNE_SCRIPT, 'apps/server'], { cwd: appDir })
+  console.log('Pruning packages the server and adapters do not use from node_modules...')
+  run(process.execPath, [PRUNE_SCRIPT, 'apps/server', ...adapters.managed.map((adapter) => `adapters/${adapter.folder}`)], {
+    cwd: appDir,
+  })
+
+  removeDanglingLinks(path.join(appDir, 'node_modules'))
 
   // Copy compiled artifacts and Drizzle migrations.
   cpSync(path.join(REPO_ROOT, 'packages', 'contracts', 'dist'), path.join(appDir, 'packages', 'contracts', 'dist'), {
@@ -705,11 +838,39 @@ function stageApp({ target, targetInfo, outDir, skipBuild }) {
     force: true,
   })
 
+  // Managed adapters and the packages in adapters/ they are built on: compiled output
+  // beside the package.json staged above, plus the manifest the tray looks for. Nothing
+  // else from adapters/ is staged, so an adapter without a manifest is not shipped.
+  for (const pkg of adapters.packages) {
+    const dest = path.join(appDir, 'adapters', pkg.folder)
+    cpSync(path.join(pkg.dir, 'dist'), path.join(dest, 'dist'), { recursive: true, force: true })
+  }
+  for (const adapter of adapters.managed) {
+    copyFileSync(path.join(adapter.dir, 'adapter.json'), path.join(appDir, 'adapters', adapter.folder, 'adapter.json'))
+  }
+  // npm also leaves folders behind for the workspaces in adapters/ that are not
+  // staged, and links each adapter into node_modules under its own name, which
+  // nothing imports and which would be packed as a second copy.
+  const stagedAdapters = path.join(appDir, 'adapters')
+  if (existsSync(stagedAdapters)) {
+    const shipped = new Set(adapters.packages.map((pkg) => pkg.folder))
+    for (const folder of readdirSync(stagedAdapters)) {
+      if (!shipped.has(folder)) rmSync(path.join(stagedAdapters, folder), { recursive: true, force: true })
+    }
+    if (shipped.size === 0) rmSync(stagedAdapters, { recursive: true, force: true })
+  }
+  for (const adapter of adapters.managed) {
+    rmSync(path.join(appDir, 'node_modules', ...adapter.name.split('/')), { recursive: true, force: true })
+  }
+  verifyStagedAdapters(appDir, adapters)
+  if (adapters.managed.length > 0) {
+    console.log(`Bundled managed adapters: ${adapters.managed.map((adapter) => adapter.id).join(', ')}`)
+  }
+
   // Remove staging-only manifests and unused workspace stubs that are not part of the runtime app.
   rmSync(path.join(appDir, 'package-lock.json'), { force: true })
   rmSync(path.join(appDir, 'apps', 'mobile'), { recursive: true, force: true })
   rmSync(path.join(appDir, 'apps', 'web', 'package.json'), { force: true })
-  rmSync(path.join(appDir, 'adapters'), { recursive: true, force: true })
 }
 
 function stageLicenses(outDir, versions) {
@@ -749,9 +910,10 @@ This runtime bundle redistributes the following third-party software:
    License: MIT License / LGPL-2.1-or-later
    Homepage: https://acoustid.org/chromaprint
 
-5. Node.js Server Dependencies (app/node_modules)
+5. Node.js Dependencies of the Server and the Bundled Adapters (app/node_modules)
    License texts for bundled npm packages are preserved inside their respective
-   package directories under app/node_modules/.
+   package directories under app/node_modules/. The adapters under app/adapters/
+   are part of Squirmy and carry its license.
 `
   writeFileSync(path.join(licensesDir, 'THIRD-PARTY-NOTICES.txt'), notices, 'utf8')
 }
