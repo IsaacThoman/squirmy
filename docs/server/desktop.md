@@ -7,7 +7,7 @@ Run Squirmy on macOS, Windows or Linux without Docker. The desktop app installs 
 - **FFmpeg** (`ffmpeg` and `ffprobe`) for tag probing, loudness measurement, sonic analysis and transcoding
 - **Chromaprint (`fpcalc`)** for AcoustID audio fingerprinting
 
-When you quit the tray app, Squirmy stops cleanly in order: the relay tunnel (if enabled), the Node server, and then PostgreSQL.
+When you quit the tray app, Squirmy stops cleanly in order: the relay tunnel (if enabled), the Node server, any [managed providers](#managed-providers), and then PostgreSQL.
 
 ## Installing
 
@@ -113,6 +113,17 @@ All day-2 desktop and server controls live natively inside Squirmy's Admin UI (p
 
 Library roots and the import inbox folder are configured directly in **Admin → Library** and **Admin → Server settings**.
 
+### Managed providers
+
+The desktop app ships Squirmy's own [acquisition provider](./acquisition.md) adapters and can run them for you. **Add provider** in **Admin → Providers** lists them above **Custom provider**. When you add one of them, there is no separate service to deploy and no address or shared secret to enter: `squirmy-tray` starts the adapter as its own process, reachable only from this computer, and Squirmy connects to it.
+
+- Managed providers start and stop with Squirmy. Restarting the server alone leaves them running.
+- If one crashes, the tray starts it again after 1, 2, 4, 8 and 16 seconds without touching the server or the database. While it is being started again its card in **Admin → Providers** says **Starting…**. After repeated crashes it stays stopped and the card says **Not running** with the reason. Press **Restart** there once the cause is fixed.
+- What a provider prints is in **Admin → Logs** under `adapter:<name>`, for example `adapter:cold-storage`.
+- A runtime update also updates the adapters, and running providers are restarted on the new version.
+
+A provider you run yourself (in Docker or on another machine) is still added by its URL and secret, as described in [Acquisition providers](./acquisition.md#connecting-a-provider).
+
 ### Localhost-only guard on native desktop actions
 
 Actions that open native OS dialogs or file-manager windows on the host computer (**Choose folder…**, **Open data folder** and **Open logs folder**) and **Restore backup** are only allowed when you access Squirmy from the host machine itself (`127.0.0.1` or `::1`). Calling them from another device on your LAN or through a relay returns `403 local_only`; remote admins can still browse server directories with Squirmy's built-in folder picker.
@@ -153,6 +164,7 @@ server-data/          Squirmy SQUIRMY_DATA_DIR (secret.key, assets/, art/, trans
 backups/              local .tar.gz backups created from Admin → Backups
 runtime/              downloaded runtime updates (<version>/) and active-version pointer
 relay-identity.pem    Ed25519 private key (PEM, 0600) for authenticating with a relay
+adapters.json         managed providers the tray runs: id, adapter, shared secret and port (0600)
 squirmy-tray.lock     single-instance lock file
 setup-complete        written once the first admin exists; until then the server stays on loopback
 control.json          active loopback supervisor URL and token while running (0600, removed on exit)
@@ -171,7 +183,7 @@ In Squirmy, open **Admin → Backups**:
 
 The authenticated local tray API also accepts `DELETE /api/backups/<name>` to remove a saved archive. Symbolic links are refused.
 
-Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
+Each backup archive contains `metadata.json`, `db.dump` (a `pg_dump --format=custom --no-owner --no-privileges` dump), `secret.key` and `assets/` (from the server's data folder), and `adapters.json` when there are [managed providers](#managed-providers). Derived caches (`art/`, `transcodes/`, `previews/`) and music files are excluded.
 
 To restore, open **Admin → Backups** on the computer running Squirmy, upload a `.tar.gz` archive and confirm **Restore backup**. Restoring runs the archive's database commands with full rights over the embedded database, so it is not offered to other devices or through the relay. Only one restore runs at a time, and a start, restart or update asked for meanwhile waits until it finishes.
 
@@ -181,7 +193,7 @@ The supervisor checks the archive and returns success to the UI. It then stops t
 2. It drops every schema in the database and replays the dump in a single transaction, so the database restore either completes or leaves the database exactly as it was.
 3. Only then does it swap the new `secret.key` and `assets/` in for the old ones.
 
-If that last swap fails, Squirmy stays stopped rather than run a restored database with the old key. Both sets of files are kept in a `restore-failed-<time>` folder in the server's data folder. Otherwise Squirmy starts again and applies any migrations newer than the backup. **Admin → Logs** (Tray) says whether the restore completed.
+If that last swap fails, Squirmy stays stopped rather than run a restored database with the old key. Both sets of files are kept in a `restore-failed-<time>` folder in the server's data folder. Otherwise the tray puts back the archive's `adapters.json`, so the managed providers running afterwards are the ones the restored database knows (an archive without the file leaves none), and Squirmy starts again and applies any migrations newer than the backup. **Admin → Logs** (Tray) says whether the restore completed.
 
 ### Migrating between the desktop app and Docker
 
@@ -205,9 +217,9 @@ Verified updates extract into `<data-dir>/runtime/<version>/`, update `<data-dir
 
 ## Logs and diagnostics
 
-All four components (`tray`, `server`, `postgres`, `relay`) stream into a 2,000-entry in-memory ring buffer and a rotating log file (`squirmy-tray.log`, rotated to `squirmy-tray.log.1` at 10 MiB).
+All four components (`tray`, `server`, `postgres`, `relay`) and each managed provider (`adapter:<name>`) stream into a 2,000-entry in-memory ring buffer and a rotating log file (`squirmy-tray.log`, rotated to `squirmy-tray.log.1` at 10 MiB).
 
-In **Admin → Logs** (or from the Boot & Recovery page if the server failed to start), click **Download diagnostics** to download a `.tar.gz` bundle containing sanitized status, configuration and recent logs. Passwords in PostgreSQL URLs, bearer tokens, API keys and secrets are redacted automatically before export.
+In **Admin → Logs** (or from the Boot & Recovery page if the server failed to start), click **Download diagnostics** to download a `.tar.gz` bundle containing sanitized status, configuration and recent logs. Passwords in PostgreSQL URLs, bearer tokens, API keys and secrets are redacted automatically before export. A managed provider's shared secret is removed from its output before it is logged at all.
 
 ## Start at Login and Prevent Sleep
 

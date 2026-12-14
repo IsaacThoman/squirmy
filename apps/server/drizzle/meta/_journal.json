@@ -449,6 +449,13 @@
       "when": 1796843609217,
       "tag": "0063_perf_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1797237150956,
+      "tag": "0064_managed_providers",
+      "breakpoints": true
     }
   ]
 }

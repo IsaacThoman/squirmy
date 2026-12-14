@@ -10,7 +10,26 @@ It indexes the tags of every audio file under one folder and answers the server'
 
 Files are read again only when their size or modification time changes, so rescans are cheap.
 
+It can be run two ways: by Squirmy's desktop app, which needs no setup here, or by hand as a service.
+
+## Under the desktop app
+
+When the desktop app runs Squirmy, add **Music folder** in **Admin → Providers** and choose the folder. The desktop app starts this provider, picks its port and secret, and Squirmy sends it the settings. See [Managed providers](../../docs/server/acquisition.md#managed-providers).
+
+`adapter.json` is what the desktop app reads: the name and summary it shows, the script to run, and the settings, which are the same ones this provider declares to the server.
+
+| Setting | Default | |
+|---|---|---|
+| `folder` | | Folder of audio files, as a full path. Required. Read only. A folder that does not exist or cannot be read is refused. |
+| `rescanMinutes` | `60` | How often to look for new files; `0` only when the settings are saved. |
+
+Saving the settings scans the folder, and saving another folder scans that one. The save waits up to five seconds for the scan; while a larger folder is still being read for the first time, requests are answered as busy, so Squirmy asks again instead of taking the tracks to be missing.
+
+Started this way (`SQUIRMY_ADAPTER_MANAGED=1`) the provider takes its secret from `SQUIRMY_ADAPTER_SECRET`, ignores the `COLD_STORAGE_*` variables below, and stops when its stdin closes.
+
 ## Configuration
+
+Run by hand, it is configured by environment variables and declares no settings to the server.
 
 | Variable | Default | |
 |---|---|---|

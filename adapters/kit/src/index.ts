@@ -7,21 +7,45 @@
  * The provider supplies `resolve` (what it can offer for an item) and `fetch` (the files for
  * an offer it made). Nothing else is needed. Either may throw `ProviderBusyError` when its
  * source is rate limiting it, so the server asks again later instead of graying the tracks.
+ *
+ * A provider that wants to be set up from the server's admin page also declares `settings`:
+ * the kit then answers `PUT /settings`, checks the values against the declared fields, and
+ * refuses `resolve` and `acquire` as not configured until the provider accepted some.
+ * `adapterEnvironment` and `stopOnShutdown` cover being run by the desktop app.
  */
 import { timingSafeEqual } from 'node:crypto'
 import { openAsBlob } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import type { Readable } from 'node:stream'
 import {
-  PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderResolveRequest,
+  PROVIDER_NOT_CONFIGURED, PROVIDER_PROTOCOL_VERSION, ProviderAcquireRequest, ProviderResolveRequest, ProviderSettingFields, ProviderSettingsRequest,
   type ProviderAcquireResponse, type ProviderCapabilities, type ProviderJobStatus, type ProviderOffer, type ProviderResolveItem,
-  type ProviderResolveResponse,
+  type ProviderResolveResponse, type ProviderSettingField, type ProviderSettingsRejection, type ProviderSettingsResponse,
 } from '@squirmy/contracts'
 
 export { PROVIDER_PROTOCOL_VERSION }
 
 /** One file to deliver: where it is on disk, and the path it gets inside the server's import. */
 export type DeliveryFile = { path: string; name: string }
+
+/** Setting values after the kit checked them: one entry per declared field, null when unset and without a default. */
+export type SettingValues = Record<string, string | number | boolean | null>
+
+export type ProviderSettings = {
+  /** The fields, as `capabilities.settings.fields` and the adapter's `adapter.json` list them. */
+  fields: readonly ProviderSettingFieldInput[]
+  /**
+   * Takes new values into use. They already fit the fields: required ones are present,
+   * numbers are within bounds, defaults are filled in. Throw `ProviderSettingsError` for
+   * anything else that is wrong with them (a folder that is not there, a sign-in that
+   * fails); the provider then keeps what it had. Calls never overlap.
+   */
+  apply: (values: SettingValues) => Promise<void> | void
+}
+
+/** A field as written in code or `adapter.json`: `required` may be left out. */
+export type ProviderSettingFieldInput = Omit<ProviderSettingField, 'required'> & { required?: boolean }
 
 export type ProviderOptions = {
   /** The shared secret the server sends as a bearer token. */
@@ -30,7 +54,12 @@ export type ProviderOptions = {
    * What `GET /capabilities` answers. Set `version` to the provider's own version: when it
    * changes, the server asks again for the tracks an older version could not supply.
    */
-  capabilities: Omit<ProviderCapabilities, 'protocol'>
+  capabilities: Omit<ProviderCapabilities, 'protocol' | 'settings'>
+  /**
+   * Settings the admin enters on the server. Leave out for a provider configured where it
+   * runs (environment variables, a file). With it the provider starts not configured.
+   */
+  settings?: ProviderSettings
   /** Offers for one requested item; an empty list means it cannot be supplied. */
   resolve: (item: ProviderResolveItem) => Promise<ProviderOffer[]> | ProviderOffer[]
   /**
@@ -67,6 +96,8 @@ export type ProviderServer = {
   /** Starts listening and returns the base URL. Port 0 picks a free port. */
   listen: (port?: number, host?: string) => Promise<string>
   close: () => Promise<void>
+  /** False only for a provider with `settings` that has not accepted any yet. */
+  readonly configured: boolean
 }
 
 const maxBodyBytes = 1024 * 1024
@@ -84,10 +115,52 @@ export class ProviderBusyError extends Error {
   }
 }
 
+/**
+ * Thrown from `settings.apply` when the values cannot be used. `fields` says what is wrong
+ * with which field, by key; the admin page shows each message under its input.
+ */
+export class ProviderSettingsError extends Error {
+  constructor(message: string, readonly fields: Record<string, string> = {}) {
+    super(message)
+    this.name = 'ProviderSettingsError'
+  }
+}
+
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
   }
+}
+
+/**
+ * Checks values against the declared fields and fills in defaults. An empty string counts
+ * as unset. Throws `ProviderSettingsError` naming every field that does not fit.
+ */
+export function checkSettings(fields: readonly ProviderSettingField[], given: Record<string, unknown>): SettingValues {
+  const errors: Record<string, string> = {}
+  const values: SettingValues = {}
+  const known = new Set(fields.map((field) => field.key))
+  for (const key of Object.keys(given)) if (!known.has(key)) errors[key] = 'This is not one of the settings'
+  for (const field of fields) {
+    const raw = given[field.key]
+    const value = raw === undefined || raw === null || raw === '' ? field.default ?? null : raw
+    values[field.key] = value as SettingValues[string]
+    if (value === null) {
+      if (field.required) errors[field.key] = 'This is required'
+    } else if (field.type === 'number') {
+      if (typeof value !== 'number' || !Number.isFinite(value)) errors[field.key] = 'This must be a number'
+      else if (field.min !== undefined && value < field.min) errors[field.key] = `This must be at least ${field.min}`
+      else if (field.max !== undefined && value > field.max) errors[field.key] = `This must be at most ${field.max}`
+    } else if (field.type === 'boolean') {
+      if (typeof value !== 'boolean') errors[field.key] = 'This must be on or off'
+    } else if (typeof value !== 'string') {
+      errors[field.key] = 'This must be text'
+    } else if (field.type === 'select' && !field.options?.some((option) => option.value === value)) {
+      errors[field.key] = 'This is not one of the choices'
+    }
+  }
+  if (Object.keys(errors).length > 0) throw new ProviderSettingsError('Some settings are not valid', errors)
+  return values
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
@@ -153,6 +226,20 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
   const jobs = new Map<string, ProviderJob>()
   const closing = new AbortController()
   const onError = options.onError ?? ((error: unknown) => console.error('[provider]', error))
+  // Parsed once, so a mistake in the declared fields fails when the provider is created.
+  const fields = options.settings ? ProviderSettingFields.parse(options.settings.fields) : null
+  let configured = fields === null
+  let applying: Promise<unknown> = Promise.resolve()
+
+  /** `PUT /settings`: one at a time, so `apply` never runs twice at once. */
+  function applySettings(given: Record<string, unknown>): Promise<void> {
+    const next = applying.then(async () => {
+      await options.settings!.apply(checkSettings(fields!, given))
+      configured = true
+    })
+    applying = next.catch(() => {})
+    return next
+  }
 
   async function run(job: ProviderJob) {
     let fetched: Awaited<ReturnType<ProviderOptions['fetch']>> | undefined
@@ -176,7 +263,24 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
     const url = new URL(request.url ?? '/', 'http://provider')
     if (!authorized(request, options.secret)) throw new HttpError(401, 'Unauthorized')
     if (request.method === 'GET' && url.pathname === '/capabilities') {
-      return send(response, 200, { protocol: PROVIDER_PROTOCOL_VERSION, ...options.capabilities } satisfies ProviderCapabilities)
+      return send(response, 200, {
+        protocol: PROVIDER_PROTOCOL_VERSION, ...options.capabilities, ...(fields ? { settings: { configured, fields } } : {}),
+      } satisfies ProviderCapabilities)
+    }
+    if (request.method === 'PUT' && url.pathname === '/settings' && fields) {
+      const parsed = ProviderSettingsRequest.safeParse(await readJson(request))
+      if (!parsed.success) throw new HttpError(400, parsed.error.issues[0]?.message ?? 'Invalid request')
+      try {
+        await applySettings(parsed.data.values)
+      } catch (error) {
+        if (!(error instanceof ProviderSettingsError)) throw error
+        return send(response, 422, { error: error.message, fields: error.fields } satisfies ProviderSettingsRejection)
+      }
+      return send(response, 200, { configured: true } satisfies ProviderSettingsResponse)
+    }
+    // The server answers this by sending the settings it stores and asking once more.
+    if (!configured && request.method === 'POST' && (url.pathname === '/resolve' || url.pathname === '/acquire')) {
+      return send(response, 503, { error: PROVIDER_NOT_CONFIGURED })
     }
     if (request.method === 'POST' && url.pathname === '/resolve') {
       const parsed = ProviderResolveRequest.safeParse(await readJson(request))
@@ -231,6 +335,9 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
   return {
     server,
     jobs,
+    get configured() {
+      return configured
+    },
     listen: (port = 0, host = '127.0.0.1') => new Promise((resolve, reject) => {
       server.once('error', reject)
       server.listen(port, host, () => {
@@ -247,6 +354,73 @@ export function createProviderServer(options: ProviderOptions): ProviderServer {
       await Promise.allSettled([...jobs.values()].map((job) => job.done))
     },
   }
+}
+
+/**
+ * How the adapter is being run. The desktop app sets `SQUIRMY_ADAPTER_MANAGED=1`, hands
+ * over the shared secret in `SQUIRMY_ADAPTER_SECRET` and chooses `PORT` and `HOST`; the
+ * adapter then takes its settings only from `PUT /settings`. Run by hand, `managed` is
+ * false and the adapter reads its own variables.
+ */
+export function adapterEnvironment(env: NodeJS.ProcessEnv = process.env): { managed: boolean; secret: string | undefined; port: number | undefined; host: string | undefined } {
+  const managed = env.SQUIRMY_ADAPTER_MANAGED === '1'
+  return { managed, secret: managed ? env.SQUIRMY_ADAPTER_SECRET : undefined, port: env.PORT ? Number(env.PORT) : undefined, host: env.HOST || undefined }
+}
+
+/**
+ * Calls `onShutdown` once when the input closes or a line `shutdown` arrives on it. The
+ * desktop app holds a managed adapter's stdin open and stops it this way, because Windows
+ * has no SIGTERM for console children, and a closed pipe also means the desktop app is gone.
+ * Returns a function that stops watching.
+ */
+export function watchShutdown(input: Readable, onShutdown: () => void): () => void {
+  let triggered = false
+  let pending = ''
+  const cleanup = () => {
+    input.off('data', onData)
+    input.off('end', trigger)
+    input.off('close', trigger)
+    input.pause()
+  }
+  const trigger = () => {
+    if (triggered) return
+    triggered = true
+    cleanup()
+    onShutdown()
+  }
+  const onData = (chunk: Buffer | string) => {
+    const lines = (pending + chunk.toString()).split('\n')
+    // Only "shutdown" matters, so a long partial line never needs keeping.
+    pending = (lines.pop() ?? '').slice(0, 64)
+    if (lines.some((line) => line.replace(/\r$/, '') === 'shutdown')) trigger()
+  }
+  if (input.readableEnded || input.destroyed) {
+    trigger()
+    return cleanup
+  }
+  input.on('data', onData)
+  input.on('end', trigger)
+  input.on('close', trigger)
+  input.resume()
+  return cleanup
+}
+
+/**
+ * Stops the adapter cleanly: `close` runs once, then the process exits. Always on SIGTERM
+ * and SIGINT; when `managed`, also when stdin closes or says `shutdown` (`watchShutdown`).
+ * Stdin is left alone otherwise, since a service started by hand often has none.
+ */
+export function stopOnShutdown(close: () => Promise<void>, options: { managed?: boolean; input?: Readable; exit?: (code: number) => void } = {}) {
+  const exit = options.exit ?? ((code: number) => process.exit(code))
+  let stopping = false
+  const stop = () => {
+    if (stopping) return
+    stopping = true
+    void close().then(() => exit(0), () => exit(1))
+  }
+  process.once('SIGTERM', stop)
+  process.once('SIGINT', stop)
+  if (options.managed) watchShutdown(options.input ?? process.stdin, stop)
 }
 
 /** Lowercase, no diacritics, punctuation as spaces, single spaces: for comparing titles and names. */

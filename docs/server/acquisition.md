@@ -1,8 +1,8 @@
 # Acquisition providers
 
-An acquisition provider is a separate service, run by you next to Squirmy, that can supply audio files for music the server does not have yet. With one connected, tracks it can supply stop being gray: playing one fetches the file in the background, imports it like any other music, and starts playback when it arrives.
+An acquisition provider is a separate service that can supply audio files for music the server does not have yet. You run it next to Squirmy, or, under the [desktop app](./desktop.md), Squirmy runs one of the adapters that ship with it. With one connected, tracks it can supply stop being gray: playing one fetches the file in the background, imports it like any other music, and starts playback when it arrives.
 
-This page explains how to connect one, the coverage modes, the policy settings, what users see, and how deliveries are checked, with the bundled cold-storage provider as a worked example.
+This page explains how to connect one, managed providers, the coverage modes, the policy settings, what users see, and how deliveries are checked, with the bundled cold-storage provider as a worked example.
 
 ## Before you start
 
@@ -19,6 +19,8 @@ In **Admin → Providers**:
 1. **Add provider**, with a name, its base URL and the shared secret you configured on the provider (at least 8 characters). The server asks it for its capabilities right away; the card shows what it reports (its name, single songs or whole albums, formats, how many requests at once) and when it last answered, or its last error. The server asks every enabled provider again every five minutes, so these stay current; a provider that stops answering then shows its error, but is not marked **Failing** for that alone. When fetches of three different tracks fail in a row with nothing delivered in between (its sign-in to its source ran out, say), the card is marked **Failing** and says since when, with the last error; the first track it delivers after that clears it. **Test connection** asks again. When some tracks are unavailable because it could not supply them, the card says how many, with **Retry unavailable tracks (N)** (see [Tracks a provider could not supply](#tracks-a-provider-could-not-supply)). The secret is never shown again; editing leaves it alone unless you type a new one.
 2. **Tell the provider where to deliver**, under **Policy → Delivery address**, when it reaches the server at another address than the server’s public or local address (see below).
 3. **Allow people to fetch.** Admins always can. For members, turn on **Can fetch missing music** in **Admin → Users**.
+
+A provider you run yourself and connect this way is a **custom provider**. Under the desktop app there is a shorter way for the adapters it ships: see [Managed providers](#managed-providers).
 
 The switch on a provider's card turns it off and on, and its menu edits or deletes it. **Cache** shows what fetched music takes: **Cached** (size and number of files, with how many are lossy), **Kept** (files that are never deleted by eviction because someone queued them, played them in the last day, or pinned them when cache pins are enabled. With **Keep saved music in cache** on, this also includes saved songs, saved albums and playlist tracks), **Can make room** (the rest, least recently played first), and the **Limit** with how much of it is used, plus **Clear cache…** to delete lossy or all cached files on demand. **Requests**, at the bottom, lists every fetch with who asked, what for, the provider, the state and the error, as they happen, newest first; filter it by state. It shows 100 at a time, and **Show older requests** under the list loads the next 100.
 
@@ -59,13 +61,70 @@ Other calls:
 | `GET /api/v1/admin/acquisition/providers` | Lists providers with their capabilities, last success, last error and `unavailableTracks`. |
 | `POST /api/v1/admin/acquisition/providers/:id/test` | Asks for capabilities again. |
 | `POST /api/v1/admin/acquisition/providers/:id/clear-misses` | **Retry unavailable tracks**: answers `{ cleared, provider }`, with how many tracks it had made unavailable. |
-| `PATCH /api/v1/admin/acquisition/providers/:id` | Changes `name`, `baseUrl`, `secret`, `enabled`, `priority` or `coverage` (see [Coverage modes](#coverage-modes)). With several providers, higher priority is tried first. |
-| `DELETE /api/v1/admin/acquisition/providers/:id` | Removes it. |
+| `PATCH /api/v1/admin/acquisition/providers/:id` | Changes `name`, `baseUrl`, `secret`, `enabled`, `priority`, `coverage` (see [Coverage modes](#coverage-modes)) or `settings` (see [Provider settings](#provider-settings)). With several providers, higher priority is tried first. |
+| `DELETE /api/v1/admin/acquisition/providers/:id` | Removes it. A managed provider's process is stopped first. |
+| `GET /api/v1/admin/acquisition/catalog` | The adapters this server can run as [managed providers](#managed-providers). Empty unless the desktop app runs the server. |
+| `POST /api/v1/admin/acquisition/providers/:id/restart` | Restarts a managed provider's process. |
 | `GET /api/v1/admin/acquisition/jobs` | Every fetch: who asked, for what, why (`origin`), which provider, status and error. |
 | `GET /api/v1/admin/acquisition/usage` | The fetched-music cache: `cachedFiles`, `cachedBytes`, `pinnedFiles`, `pinnedBytes`, `lossyFiles`, `lossyBytes`, `lossyPinnedFiles`, `lossyPinnedBytes` and `limitBytes` (see [The cache](#the-cache)). |
 | `POST /api/v1/admin/acquisition/cache/clear` | Clears cached files by `scope` (`"lossy"` or `"all"`) and `includePinned` (`true` or `false`), returning `{ deletedFiles, deletedBytes, usage }`. |
 | `GET/PATCH /api/v1/admin/acquisition/server` | Configures sharing this Squirmy instance as a protocol v1 acquisition provider for other Squirmy servers (off by default). |
 | `GET/POST /api/v1/admin/acquisition/server/keys`, `DELETE /api/v1/admin/acquisition/server/keys/:id` | Creates, lists, and revokes named peer keys used as the shared secret by downstream Squirmy instances. |
+
+## Managed providers
+
+When the desktop app runs the server, **Admin → Providers** also offers the adapters that ship with it, and the desktop app starts the one you add on this computer. There is no service to add to a Compose file, no shared secret to make up and no delivery address to set.
+
+1. **Add provider** opens on a list: each adapter by name with a line about what it does, and **Custom provider** last, which is the address and shared secret form described above.
+2. Choose an adapter and fill in its settings. **Back** returns to the list.
+3. **Add provider**. The desktop app starts the adapter and the adapter reads its settings, which can take a few seconds; the dialog stays open until that has an answer. A setting the adapter refuses is said under its field, and nothing is added.
+
+A server the desktop app does not run has no list: **Add provider** goes straight to the address and shared secret form.
+
+One adapter ships today: **Music folder**, for music you own but keep off the library (the cold-storage provider of the [worked example](#worked-example-cold-storage)). Its settings:
+
+| Setting | |
+|---|---|
+| **Folder** | The folder with the music files, on the computer running Squirmy. Browse to it or type its path, as when adding a library folder: the folder on screen is the one used. In a browser on that computer, **Choose folder…** opens the system's folder dialog. It is only read. A folder that does not exist or cannot be read is refused. |
+| **Look for new files every** | Minutes between rescans. Default 60. With 0 the folder is read only when the settings are saved. |
+
+What is different about a managed provider:
+
+- **The desktop app runs it.** It starts and stops with the server, is restarted on its own when it crashes, and writes to the desktop app's log. Its card says nothing about this while it runs. Otherwise it says **Starting…**, that it is stopped, or **Not running** with the reason, and the last two have a **Restart** button. **Restart** is also in the card's menu. The card follows the process within a few seconds while the page is open.
+- **Its address and secret are not yours to set.** The desktop app chooses a free local port and generates the secret, and the server follows them when they change. Its card shows no address, and **Edit…** has its name, its settings and its priority.
+- **It delivers locally.** Files go straight to the server on this computer, whatever **Policy → Delivery address** or `PUBLIC_URL` say. With the [relay](./relay.md) on, nothing is uploaded through it.
+- **Deleting it stops it.** Its process is stopped and the desktop app forgets its port and secret.
+
+Everything else on this page applies to it as to any provider: coverage, priority, the policy, the cache, who may fetch.
+
+The list of adapters is fixed: it is the adapters in Squirmy's own repository, built into the desktop app. Nothing can be added to it at runtime, and the server never runs adapter code inside itself. Managed providers are not available under Docker; there, run the adapter as a service (see the worked example).
+
+If a later version of the desktop app no longer ships an adapter, its provider is kept, with an error on its card saying so. The same happens when the database is moved to a server the desktop app does not run. Delete it, or connect the adapter as a custom provider instead.
+
+Through the API, `GET /api/v1/admin/acquisition/catalog` lists the adapters with their settings, and a provider is created with the adapter's id instead of an address and a secret:
+
+```sh
+curl -s -X POST $SERVER/api/v1/admin/acquisition/providers \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"adapterId":"cold-storage","settings":{"folder":"/Volumes/archive/music"}}'
+```
+
+The answer has `managed` (`adapterId`, `state`, `error`) and `settings`. When the adapter does not accept the settings the answer is 422 `provider_settings_rejected` with a message per field in `error.details.fields`, and nothing is created. `name` is optional and defaults to the adapter's.
+
+## Provider settings
+
+A provider can declare settings of its own (a folder, an access token, a region), and then you enter them in Squirmy instead of configuring the provider where it runs. Every managed provider works this way. A custom provider does when it was written to: after you add it, its card says **Waiting for its settings**, with **Edit…** beside it, and it supplies nothing until you save them.
+
+The settings are in the provider's **Edit…** dialog, between its name and its priority. The form is drawn from what the provider declares: text, secrets, folders, numbers, switches and choices. A field left empty is unset.
+
+- **The provider checks what you save.** A value it cannot use (a folder that is not there, a token it does not accept) is refused with a message under the field, and nothing is saved. The provider has to be running to save its settings.
+- **Squirmy keeps the settings, not the provider.** They are stored in the database, secret values encrypted, and are part of a [backup](./backup.md). When the provider restarts, the server gives them to it again the next time it is used.
+- **Secret values are never shown again.** The field is empty and says a value is saved. Leave it empty to keep it, or type a new one.
+- **Saving can take a moment.** The provider reads the new values before it answers (a folder is read through), and the dialog stays open until it has. Settings you did not change are not sent again.
+- **Saving settings asks again for unavailable tracks**, as changing the address does: another folder may hold what the last one did not.
+- If a provider stops accepting its stored settings (the disk with the folder is unplugged), its card shows the reason as its last error. Fetches wait instead of failing, and no track is marked unavailable because of it. Fix the cause and press **Test connection**, or save the settings again.
+
+Through the API, a provider's `settings` has the `fields` it declares, the stored `values` and whether it is `configured`. A secret field appears in `values` as `true` when it has a value and is absent otherwise. Save with `PATCH /api/v1/admin/acquisition/providers/:id` and `{ "settings": { … } }`: the values replace the stored ones, so a key left out or `null` is unset, except that a secret field left out keeps its value and `null` removes it.
 
 ## Coverage modes
 
@@ -79,7 +138,7 @@ A provider says how it covers music, which decides what turns from gray to playa
 A track a provider could not supply (it found nothing, refused, or delivered the wrong thing) is unavailable from it for a day. That day ends early when the provider changes, because the cause may be gone:
 
 - it reports another version (or, if it reports none, other capabilities). The server asks every enabled provider every five minutes, so updating a provider is enough;
-- you turn it off and on again, or give it a new address or secret;
+- you turn it off and on again, give it a new address or secret, or save its settings;
 - you press **Retry unavailable tracks (N)** on its card. Use this when you fixed something the provider cannot report, such as its source's settings.
 
 Then its tracks can be checked again when someone opens an album or prepares them for playback. The old records stay, for the history, until they expire.
@@ -108,7 +167,7 @@ Under **Admin → Providers → Policy**, or `GET` and `PATCH /api/v1/admin/acqu
 | `cachePinsEnabled` | `false` | **Allow pinning music in cache** on screen. Lets people explicitly pin albums, songs or playlists (**Keep in server cache**) so eviction never deletes their cached files. Stored pins are kept if you turn it back off. |
 | `timeoutSeconds` | `900` | A job that has not delivered by then fails. 30 to 86,400. |
 | `targetRootId` | `null` | **Keep in** on screen. The managed folder whose `_Fetched/` holds the cache. `null` uses the same folder as uploads (`importRootId`, else the only managed folder). |
-| `deliveryBaseUrl` | `null` | The origin of the delivery URLs handed to providers. |
+| `deliveryBaseUrl` | `null` | The origin of the delivery URLs handed to providers. Not used for managed providers, which deliver on this computer. |
 
 ## The cache
 
@@ -204,10 +263,12 @@ The cold-storage provider is for music you own but keep off the server's library
 
 Its other settings: `COLD_STORAGE_NAME` (default `Cold storage`), `COLD_STORAGE_RESCAN_MINUTES` (default `60`; `0` never rescans), `COLD_STORAGE_MAX_CONCURRENT` (default `2`), `PORT` (default `4800`). See [its README](https://github.com/IsaacThoman/squirmy/blob/dev/adapters/cold-storage/README.md).
 
+Under the desktop app, skip all of this: add **Music folder** from the adapters it offers and choose the folder (see [Managed providers](#managed-providers)). It is this same provider.
+
 This flow was tested end to end with the provider and the server running directly on one machine (an album moved out of the library turned "on demand", was fetched and imported); the Compose setup above has not been run.
 
 To try the feature without an archive, run the [mock provider](https://github.com/IsaacThoman/squirmy/blob/dev/adapters/mock/README.md), which answers every request with a quiet test tone of the right length.
 
 ## Writing your own
 
-A provider is a small HTTP service with three calls: `GET /capabilities`, `POST /resolve` (what can you supply?) and `POST /acquire` (fetch this one), and it delivers by uploading to the URL it was given. `@squirmy/provider-kit` in `adapters/kit` implements everything except "what do you have" and "fetch it". The [provider protocol](../provider-protocol.md) specifies every message.
+A provider is a small HTTP service with three calls: `GET /capabilities`, `POST /resolve` (what can you supply?) and `POST /acquire` (fetch this one), and it delivers by uploading to the URL it was given. `@squirmy/provider-kit` in `adapters/kit` implements everything except "what do you have" and "fetch it". A provider can also declare [settings](#provider-settings) so that it is configured from Squirmy's admin page. The [provider protocol](../provider-protocol.md) specifies every message.

@@ -1,15 +1,15 @@
-import { audioTierLabel } from '@squirmy/client-core'
+import { audioTierLabel, providerSettingErrors } from '@squirmy/client-core'
 import {
-  AcquisitionJobStatus, CreateAcquisitionProviderRequest, CreateProviderPeerKeyRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest, UpdateProviderServerSettings,
-  type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
+  AcquisitionJobStatus, CreateAcquisitionProviderRequest, CreateCustomProviderRequest, CreateManagedProviderRequest, CreateProviderPeerKeyRequest, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest, UpdateProviderServerSettings,
+  type AcquisitionCatalogItem, type AcquisitionJob, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage,
   type ClearAcquisitionCacheRequest, type ClearAcquisitionCacheResponse, type ClearAcquisitionCacheScope, type LibraryRoot,
   type ProviderPeerKey, type ProviderServerSettings,
 } from '@squirmy/contracts'
-import { CircleAlert, CircleCheck, CircleSlash, HardDrive, History, KeyRound, MoreHorizontal, Pencil, PlugZap, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleStop, HardDrive, History, KeyRound, MoreHorizontal, Pencil, PlugZap, Plus, Power, RefreshCw, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { z } from 'zod'
-import { errorMessage, useFormSubmit } from '@/api/errors'
+import { errorMessage, errorsFromApi, errorsFromIssues, useFormSubmit, type FormErrors } from '@/api/errors'
 import { Button } from '@/components/ui/button'
 import { CopyField } from '@/components/ui/copy-field'
 import { ConfirmDialog, Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
@@ -26,6 +26,8 @@ import { AdminHeader, DialogForm, Stat } from './AdminLayout'
 import { DraftField, type SavePatch } from './DraftField'
 import { useNote } from './note'
 import { cardClass, InlineNote, OptionGroup, Panel, SettingRow } from './Panel'
+import { settingsDraft, settingsValues } from './provider-settings'
+import { ProviderSettingsFields } from './ProviderSettingsForm'
 
 type ProvidersAdminProps = {
   /** Undefined while loading. */
@@ -46,6 +48,10 @@ type ProvidersAdminProps = {
   onDelete: (providerId: string) => Promise<unknown>
   /** Asks the provider for its capabilities; resolves to the provider as it answered. */
   onTest: (providerId: string) => Promise<AcquisitionProvider>
+  /** The adapters the desktop app can run for this server. Empty or undefined everywhere else, where only custom providers are added. */
+  catalog?: AcquisitionCatalogItem[]
+  /** Restarts the process of a provider the desktop app runs; resolves to the provider afterwards. */
+  onRestart?: (providerId: string) => Promise<AcquisitionProvider>
   /** Asks the provider again for every track it could not supply ("Retry unavailable tracks"). */
   onClearMisses: (providerId: string) => Promise<{ cleared: number; provider: AcquisitionProvider }>
   /** Deletes cached provider deliveries matching the chosen scope. */
@@ -63,12 +69,14 @@ type ProvidersAdminProps = {
 
 type MoreJobs = { load: () => void; loading: boolean; failed: boolean }
 
+const NO_CATALOG: AcquisitionCatalogItem[] = []
+
 type ProviderDialog = { kind: 'add' } | { kind: 'edit' | 'delete'; provider: AcquisitionProvider }
 
 const coverageLabels = { assume_available: 'Offers everything', must_resolve: 'Checks each track' } as const
 
 /** Acquisition providers: the services that can supply missing music, how they are used, and what they were asked for. */
-export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, onClearMisses, onClearCache, onSavePolicy, serverSettings, peerKeys, onSaveServerSettings, onCreatePeerKey, onDeletePeerKey, failures }: ProvidersAdminProps) {
+export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, moreJobs, jobStatus, onJobStatusChange, onCreate, onUpdate, onDelete, onTest, catalog = NO_CATALOG, onRestart, onClearMisses, onClearCache, onSavePolicy, serverSettings, peerKeys, onSaveServerSettings, onCreatePeerKey, onDeletePeerKey, failures }: ProvidersAdminProps) {
   const [dialog, setDialog] = useState<ProviderDialog | null>(null)
   const close = (open: boolean) => { if (!open) setDialog(null) }
   // A provider added shows in the list; the note says whether it answered.
@@ -77,11 +85,12 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
     const provider = await onCreate(request)
     setNote({ tone: 'info', text: provider.lastError ? `Added ${provider.name}. It did not answer yet: ${provider.lastError}` : `Added ${provider.name}. Missing music can now play on demand.` })
   }
+  const builtIn = catalog.length > 0
   return (
     <div>
       <AdminHeader
         title="Providers"
-        description="A provider is a separate service you run that can supply music this server does not have. With one connected, missing songs play on demand. What it delivers is kept as a cache, apart from your own music: it is not added to anyone’s library, and the least recently played files make room once the cache reaches its limit. Until you add one, nothing is ever fetched."
+        description={`${builtIn ? 'A provider can supply music this server does not have: one built in, which the desktop app runs, or a separate service you run.' : 'A provider is a separate service you run that can supply music this server does not have.'} With one connected, missing songs play on demand. What it delivers is kept as a cache, apart from your own music: it is not added to anyone’s library, and the least recently played files make room once the cache reaches its limit. Until you add one, nothing is ever fetched.`}
       >
         <Button size="sm" variant="primary" onClick={() => setDialog({ kind: 'add' })}><Plus />Add provider</Button>
       </AdminHeader>
@@ -95,7 +104,7 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
               className={cn(cardClass, 'py-10')}
               icon={<PlugZap />}
               title="No providers"
-              description="On-demand fetching is off. Add a provider by its address and the shared secret you gave it."
+              description={builtIn ? 'On-demand fetching is off. Add a built-in provider, or one you run by its address and shared secret.' : 'On-demand fetching is off. Add a provider by its address and the shared secret you gave it.'}
               action={<Button variant="outline" onClick={() => setDialog({ kind: 'add' })}><Plus />Add provider</Button>}
             />
           )}
@@ -107,6 +116,7 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
                   provider={provider}
                   onToggle={enabled => onUpdate(provider.id, { enabled })}
                   onTest={() => onTest(provider.id)}
+                  onRestart={onRestart && (() => onRestart(provider.id))}
                   onClearMisses={() => onClearMisses(provider.id)}
                   onEdit={() => setDialog({ kind: 'edit', provider })}
                   onDelete={() => setDialog({ kind: 'delete', provider })}
@@ -134,8 +144,8 @@ export function ProvidersAdmin({ providers, policy, usage, managedRoots, jobs, m
         <JobsList jobs={jobs} more={moreJobs} status={jobStatus} onStatusChange={onJobStatusChange} failure={failures?.jobs} />
       </div>
 
-      <ProviderFormDialog open={dialog?.kind === 'add'} onOpenChange={close} onAdd={add} />
-      {dialog?.kind === 'edit' && <ProviderFormDialog open provider={dialog.provider} onOpenChange={close} onSave={patch => onUpdate(dialog.provider.id, patch)} />}
+      {dialog?.kind === 'add' && <AddProviderDialog catalog={catalog} onOpenChange={close} onAdd={add} />}
+      {dialog?.kind === 'edit' && <EditProviderDialog provider={dialog.provider} onOpenChange={close} onSave={patch => onUpdate(dialog.provider.id, patch)} />}
       <ConfirmDialog
         open={dialog?.kind === 'delete'}
         onOpenChange={close}
@@ -154,13 +164,15 @@ type ProviderRowProps = {
   provider: AcquisitionProvider
   onToggle: (enabled: boolean) => Promise<unknown>
   onTest: () => Promise<AcquisitionProvider>
+  onRestart?: () => Promise<AcquisitionProvider>
   onClearMisses: () => Promise<{ cleared: number; provider: AcquisitionProvider }>
   onEdit: () => void
   onDelete: () => void
 }
 
-function ProviderRow({ provider, onToggle, onTest, onClearMisses, onEdit, onDelete }: ProviderRowProps) {
+function ProviderRow({ provider, onToggle, onTest, onRestart, onClearMisses, onEdit, onDelete }: ProviderRowProps) {
   const [testing, setTesting] = useState(false)
+  const [restarting, setRestarting] = useState(false)
   const [retrying, setRetrying] = useState(false)
   // The switch and its badge show a provider turned on or off; the note says why one was refused,
   // and how many tracks a retry made playable again (they leave the count below).
@@ -184,6 +196,17 @@ function ProviderRow({ provider, onToggle, onTest, onClearMisses, onEdit, onDele
       setTesting(false)
     }
   }
+  // The desktop app runs a managed provider: its address and secret are not the admin's, and
+  // its process has a state of its own, said only when it is not simply running.
+  const managed = provider.managed
+  const restart = async () => {
+    if (!onRestart) return
+    setRestarting(true)
+    await run(onRestart, restarted => (restarted.managed?.state === 'running' ? `Restarted ${restarted.name}.` : null))
+    setRestarting(false)
+  }
+  const down = !restarting && (managed?.state === 'stopped' || managed?.state === 'error')
+  const starting = restarting || managed?.state === 'starting'
   const capabilities = provider.capabilities
   return (
     <li aria-label={provider.name} className="flex flex-col gap-3 px-4 py-3">
@@ -197,8 +220,9 @@ function ProviderRow({ provider, onToggle, onTest, onClearMisses, onEdit, onDele
             {provider.priority !== 0 && <Badge tone="outline" className="tabular">Priority {provider.priority}</Badge>}
             {provider.failingSince && <Badge tone="danger"><CircleAlert aria-hidden />Failing</Badge>}
           </div>
-          <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground" title={provider.baseUrl}>{provider.baseUrl}</p>
-          {!provider.failingSince && <p className={cn('mt-1 text-xs', provider.lastError ? 'text-destructive' : 'text-muted-foreground')}>
+          {!managed && <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground" title={provider.baseUrl}>{provider.baseUrl}</p>}
+          {starting && <p role="status" className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner label={null} className="size-3 text-current" />{restarting ? 'Restarting…' : 'Starting…'}</p>}
+          {!provider.failingSince && !starting && !down && <p className={cn('mt-1 text-xs', provider.lastError ? 'text-destructive' : 'text-muted-foreground')}>
             {provider.lastError
               ? `Last error: ${provider.lastError}`
               : provider.lastOkAt ? `Answered ${formatRelative(provider.lastOkAt)}` : 'Has not answered yet'}
@@ -212,14 +236,39 @@ function ProviderRow({ provider, onToggle, onTest, onClearMisses, onEdit, onDele
           <DropdownMenu
             entries={[
               { label: 'Test connection', icon: <RefreshCw />, onSelect: () => void test() },
+              ...(managed && onRestart ? [{ label: 'Restart', icon: <Power />, onSelect: () => void restart() }] : []),
               { label: 'Edit…', icon: <Pencil />, onSelect: onEdit },
-              { kind: 'separator' },
+              { kind: 'separator' as const },
               { label: 'Delete provider…', icon: <Trash2 />, danger: true, onSelect: onDelete },
             ]}
             trigger={<IconButton label={`More options for ${provider.name}`} size="sm"><MoreHorizontal /></IconButton>}
           />
         </div>
       </div>
+      {down && managed.state === 'error' && (
+        <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive sm:ml-12">
+          <CircleAlert aria-hidden className="size-4 shrink-0 self-start mt-0.5" />
+          <div className="min-w-0 flex-[1_1_14rem]">
+            <p className="font-medium">Not running</p>
+            {managed.error && <p className="mt-0.5 break-words">{managed.error}</p>}
+          </div>
+          {onRestart && <Button size="sm" variant="outline" className="text-foreground" onClick={() => void restart()}><Power />Restart</Button>}
+        </div>
+      )}
+      {down && managed.state === 'stopped' && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm sm:ml-12">
+          <CircleStop aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <p className="min-w-0 flex-[1_1_14rem] text-muted-foreground">Stopped. It supplies nothing until it is started again.</p>
+          {onRestart && <Button size="sm" variant="outline" onClick={() => void restart()}><Power />Restart</Button>}
+        </div>
+      )}
+      {!down && !starting && provider.settings?.configured === false && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2 text-sm sm:ml-12">
+          <SlidersHorizontal aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <p className="min-w-0 flex-[1_1_14rem] text-muted-foreground">Waiting for its settings. It supplies nothing until they are saved.</p>
+          <Button size="sm" variant="outline" onClick={onEdit}><Pencil />Edit…</Button>
+        </div>
+      )}
       {provider.failingSince && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive sm:ml-12">
           <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
@@ -268,35 +317,182 @@ function Capability({ label, value }: { label: string; value: string }) {
 
 const newProvider = { name: '', baseUrl: '', secret: '', priority: '0' }
 
-/** Adds a provider, or edits one. The secret is write-only: editing leaves it alone unless a new one is typed. */
-type ProviderFormProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  /** Editing this provider; adding one without it. */
-  provider?: AcquisitionProvider
-  onAdd?: (request: z.input<typeof CreateAcquisitionProviderRequest>) => Promise<unknown>
-  onSave?: (patch: UpdateAcquisitionProviderRequest) => Promise<unknown>
-}
+/** A dialog with a folder browser in it is as wide as the one that adds a library folder. */
+const widthFor = (fields: readonly { type: string }[] | undefined) => (fields?.some(field => field.type === 'folder') ? 'sm:max-w-lg' : undefined)
 
-function ProviderFormDialog({ open, provider, onOpenChange, onAdd, onSave }: ProviderFormProps) {
-  const initial = provider ? { name: provider.name, baseUrl: provider.baseUrl, secret: '', priority: String(provider.priority) } : newProvider
-  const [value, setValue] = useState(initial)
-  const adding = useFormSubmit(CreateAcquisitionProviderRequest, request => onAdd!(request))
-  const editing = useFormSubmit(UpdateAcquisitionProviderRequest, patch => onSave!(patch))
-  const form = provider ? editing : adding
-  const close = (next: boolean) => {
-    onOpenChange(next)
-    if (!next) {
-      setValue(initial)
-      form.reset()
+/**
+ * A form with a provider's settings in it. Like `useFormSubmit`, and what the provider refuses
+ * lands in `settingErrors` by field key; a refusal that names no field of the form, as any
+ * other failure, is `errors.form`. `check` sets what the form found wrong itself.
+ */
+function useSettingsSubmit<S extends z.ZodType>(schema: S, action: (data: z.output<S>) => Promise<unknown>, fields: readonly { key: string }[]) {
+  const [errors, setErrors] = useState<FormErrors>({})
+  const [settingErrors, setSettingErrors] = useState<Record<string, string>>({})
+  const [pending, setPending] = useState(false)
+  const submit = async (value: unknown): Promise<boolean> => {
+    setSettingErrors({})
+    const parsed = schema.safeParse(value)
+    if (!parsed.success) {
+      setErrors(errorsFromIssues(parsed.error.issues))
+      return false
+    }
+    setErrors({})
+    setPending(true)
+    try {
+      await action(parsed.data)
+      return true
+    } catch (error) {
+      const refused = providerSettingErrors(error)
+      const known = Object.fromEntries(Object.entries(refused ?? {}).filter(([key]) => fields.some(field => field.key === key)))
+      const named = Object.keys(known).length
+      setSettingErrors(known)
+      // The fields say it when they can; the provider's summary is not repeated above the buttons.
+      setErrors(!refused ? errorsFromApi(error) : named > 0 && named === Object.keys(refused).length ? {} : { form: errorMessage(error) })
+      return false
+    } finally {
+      setPending(false)
     }
   }
+  const reset = () => { setErrors({}); setSettingErrors({}) }
+  return { errors, settingErrors, pending, submit, check: (found: Record<string, string>) => { setErrors({}); setSettingErrors(found) }, clearSettings: () => setSettingErrors({}), reset }
+}
+
+const NO_FIELDS: readonly { key: string }[] = []
+
+type AddChoice = { kind: 'custom' } | { kind: 'adapter'; adapter: AcquisitionCatalogItem }
+
+type AddProviderProps = {
+  /** The adapters the desktop app can run. With none there is nothing to choose: the dialog is the custom provider's form. */
+  catalog: AcquisitionCatalogItem[]
+  onOpenChange: (open: boolean) => void
+  onAdd: (request: z.input<typeof CreateAcquisitionProviderRequest>) => Promise<unknown>
+}
+
+/** Adds a provider: a built-in one by its settings, or a custom one by its address and secret. */
+function AddProviderDialog({ catalog, onOpenChange, onAdd }: AddProviderProps) {
+  const choosing = catalog.length > 0
+  const [choice, setChoice] = useState<AddChoice | null>(choosing ? null : { kind: 'custom' })
+  const [value, setValue] = useState(newProvider)
+  const [draft, setDraft] = useState({})
+  // This form adds a custom provider; the union's errors would not name the field at fault.
+  const custom = useFormSubmit(CreateCustomProviderRequest, request => onAdd(request))
+  const adapter = choice?.kind === 'adapter' ? choice.adapter : null
+  const builtIn = useSettingsSubmit(CreateManagedProviderRequest, request => onAdd(request), adapter?.settings ?? NO_FIELDS)
+  const pending = custom.pending || builtIn.pending
+  // Adding a built-in provider starts its process, which takes seconds: the dialog stays until that has an answer.
+  const close = (next: boolean) => { if (!pending) onOpenChange(next) }
+  const choose = (next: AddChoice | null) => {
+    setChoice(next)
+    setDraft(next?.kind === 'adapter' ? settingsDraft(next.adapter.settings) : {})
+    custom.reset()
+    builtIn.reset()
+  }
+  const submitCustom = async () => {
+    const request = { name: value.name, baseUrl: value.baseUrl.trim(), priority: value.priority.trim() ? Number(value.priority) : 0, secret: value.secret }
+    if (await custom.submit(request)) onOpenChange(false)
+  }
+  const submitBuiltIn = async () => {
+    if (!adapter) return
+    const checked = settingsValues(adapter.settings, draft)
+    if (Object.keys(checked.errors).length > 0) return builtIn.check(checked.errors)
+    if (await builtIn.submit({ adapterId: adapter.id, settings: checked.values })) onOpenChange(false)
+  }
+  const back = choosing ? <Button variant="outline" disabled={pending} onClick={() => choose(null)}>Back</Button> : undefined
+  const field = (key: keyof typeof newProvider) => ({
+    id: `provider-${key}`,
+    value: value[key],
+    onChange: (event: { target: { value: string } }) => setValue({ ...value, [key]: event.target.value }),
+    'aria-invalid': !!custom.errors[key],
+  })
+  return (
+    <Dialog open onOpenChange={close}>
+      {!choice && (
+        <DialogContent title="Add a provider">
+          <ul className="divide-y overflow-hidden rounded-lg border">
+            {catalog.map(item => <AddChoiceRow key={item.id} name={item.name} summary={item.summary} onSelect={() => choose({ kind: 'adapter', adapter: item })} />)}
+            <AddChoiceRow name="Custom provider" summary="A service you run, added by its address and shared secret." onSelect={() => choose({ kind: 'custom' })} />
+          </ul>
+          <DialogFooter><DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose></DialogFooter>
+        </DialogContent>
+      )}
+      {choice?.kind === 'custom' && (
+        <DialogContent title={choosing ? 'Add a custom provider' : 'Add a provider'} description="The server asks it what it can do as soon as it is added.">
+          <DialogForm onSubmit={() => void submitCustom()} errors={custom.errors} pending={custom.pending} submitLabel="Add provider" cancel={back}>
+            <Field label="Name" htmlFor="provider-name" error={custom.errors.name}>
+              <Input {...field('name')} placeholder="Shelf" autoFocus />
+            </Field>
+            <Field label="Address" htmlFor="provider-baseUrl" error={custom.errors.baseUrl} hint="The provider’s base URL, as this server reaches it.">
+              <Input {...field('baseUrl')} inputMode="url" spellCheck={false} className="font-mono md:text-xs" placeholder="http://provider.lan:4801" />
+            </Field>
+            <Field label="Shared secret" htmlFor="provider-secret" error={custom.errors.secret} hint="At least 8 characters. Sent with every request; never shown again.">
+              <Input {...field('secret')} type="password" autoComplete="off" spellCheck={false} className="font-mono" />
+            </Field>
+            <Field label="Priority" htmlFor="provider-priority" error={custom.errors.priority} hint="With several providers, higher ones are asked first.">
+              <Input {...field('priority')} type="number" inputMode="numeric" className="w-28 tabular" />
+            </Field>
+          </DialogForm>
+        </DialogContent>
+      )}
+      {adapter && (
+        <DialogContent title={`Add ${adapter.name}`} description={adapter.summary || undefined} className={widthFor(adapter.settings)}>
+          <DialogForm onSubmit={() => void submitBuiltIn()} errors={builtIn.errors} pending={builtIn.pending} submitLabel="Add provider" cancel={back}>
+            <fieldset disabled={builtIn.pending} className="flex min-w-0 flex-col gap-4">
+              <ProviderSettingsFields
+                fields={adapter.settings} draft={draft} errors={builtIn.settingErrors} idPrefix="provider-setting"
+                onChange={next => { setDraft(next); builtIn.clearSettings() }}
+              />
+            </fieldset>
+            {builtIn.pending && <p role="status" className="text-sm text-muted-foreground">Starting {adapter.name}. This can take a few seconds.</p>}
+          </DialogForm>
+        </DialogContent>
+      )}
+    </Dialog>
+  )
+}
+
+/** One thing that can be added, in the list the add dialog opens on. */
+function AddChoiceRow({ name, summary, onSelect }: { name: string; summary: string; onSelect: () => void }) {
+  return (
+    <li>
+      <button type="button" onClick={onSelect} className="flex w-full items-center gap-3 px-3 py-2.5 text-left outline-none transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11">
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-medium">{name}</span>
+          {summary && <span className="mt-0.5 block text-xs text-muted-foreground">{summary}</span>}
+        </span>
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
+      </button>
+    </li>
+  )
+}
+
+type EditProviderProps = {
+  provider: AcquisitionProvider
+  onOpenChange: (open: boolean) => void
+  onSave: (patch: UpdateAcquisitionProviderRequest) => Promise<unknown>
+}
+
+/**
+ * Edits a provider. A custom one has its address and secret (write-only: left alone unless a
+ * new one is typed); one the desktop app runs has neither. Either has the settings it declares.
+ */
+function EditProviderDialog({ provider, onOpenChange, onSave }: EditProviderProps) {
+  const settings = provider.settings
+  const [value, setValue] = useState({ name: provider.name, baseUrl: provider.baseUrl, secret: '', priority: String(provider.priority) })
+  const [draft, setDraft] = useState(() => (settings ? settingsDraft(settings.fields, settings.values) : {}))
+  const [settingsChanged, setSettingsChanged] = useState(false)
+  const form = useSettingsSubmit(UpdateAcquisitionProviderRequest, onSave, settings?.fields ?? NO_FIELDS)
+  // Saving settings hands them to the provider, which may read a whole folder before it answers.
+  const close = (next: boolean) => { if (!form.pending) onOpenChange(next) }
   const submit = async () => {
+    // Settings are sent when they changed, or when the provider still waits for them: saving them makes it read them again.
+    const checked = settings && (settingsChanged || !settings.configured) ? settingsValues(settings.fields, draft, settings.values) : null
+    if (checked && Object.keys(checked.errors).length > 0) return form.check(checked.errors)
     const request = {
-      name: value.name, baseUrl: value.baseUrl.trim(), priority: value.priority.trim() ? Number(value.priority) : 0,
-      ...(provider && !value.secret ? {} : { secret: value.secret }),
+      name: value.name, priority: value.priority.trim() ? Number(value.priority) : 0,
+      ...(provider.managed ? {} : { baseUrl: value.baseUrl.trim(), ...(value.secret ? { secret: value.secret } : {}) }),
+      ...(checked ? { settings: checked.values } : {}),
     }
-    if (await form.submit(request)) close(false)
+    if (await form.submit(request)) onOpenChange(false)
   }
   const field = (key: keyof typeof newProvider) => ({
     id: `provider-${key}`,
@@ -305,21 +501,36 @@ function ProviderFormDialog({ open, provider, onOpenChange, onAdd, onSave }: Pro
     'aria-invalid': !!form.errors[key],
   })
   return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent title={provider ? `Edit ${provider.name}` : 'Add a provider'} description={provider ? undefined : 'The server asks it what it can do as soon as it is added.'}>
-        <DialogForm onSubmit={() => void submit()} errors={form.errors} pending={form.pending} submitLabel={provider ? 'Save' : 'Add provider'}>
-          <Field label="Name" htmlFor="provider-name" error={form.errors.name}>
-            <Input {...field('name')} placeholder="Shelf" autoFocus />
-          </Field>
-          <Field label="Address" htmlFor="provider-baseUrl" error={form.errors.baseUrl} hint="The provider’s base URL, as this server reaches it.">
-            <Input {...field('baseUrl')} inputMode="url" spellCheck={false} className="font-mono md:text-xs" placeholder="http://provider.lan:4801" />
-          </Field>
-          <Field label="Shared secret" htmlFor="provider-secret" error={form.errors.secret} hint={provider ? 'Saved and never shown. Type a new one to replace it.' : 'At least 8 characters. Sent with every request; never shown again.'}>
-            <Input {...field('secret')} type="password" autoComplete="off" spellCheck={false} className="font-mono" placeholder={provider ? '••••••••' : undefined} />
-          </Field>
-          <Field label="Priority" htmlFor="provider-priority" error={form.errors.priority} hint="With several providers, higher ones are asked first.">
-            <Input {...field('priority')} type="number" inputMode="numeric" className="w-28 tabular" />
-          </Field>
+    <Dialog open onOpenChange={close}>
+      <DialogContent title={`Edit ${provider.name}`} className={widthFor(settings?.fields)}>
+        <DialogForm
+          onSubmit={() => void submit()} errors={form.errors} pending={form.pending} submitLabel="Save"
+          cancel={<DialogClose asChild><Button variant="outline" disabled={form.pending}>Cancel</Button></DialogClose>}
+        >
+          <fieldset disabled={form.pending} className="flex min-w-0 flex-col gap-4">
+            <Field label="Name" htmlFor="provider-name" error={form.errors.name}>
+              <Input {...field('name')} placeholder="Shelf" autoFocus />
+            </Field>
+            {!provider.managed && (
+              <>
+                <Field label="Address" htmlFor="provider-baseUrl" error={form.errors.baseUrl} hint="The provider’s base URL, as this server reaches it.">
+                  <Input {...field('baseUrl')} inputMode="url" spellCheck={false} className="font-mono md:text-xs" placeholder="http://provider.lan:4801" />
+                </Field>
+                <Field label="Shared secret" htmlFor="provider-secret" error={form.errors.secret} hint="Saved and never shown. Type a new one to replace it.">
+                  <Input {...field('secret')} type="password" autoComplete="off" spellCheck={false} className="font-mono" placeholder="••••••••" />
+                </Field>
+              </>
+            )}
+            {settings && (
+              <ProviderSettingsFields
+                fields={settings.fields} stored={settings.values} draft={draft} errors={form.settingErrors} idPrefix="provider-setting"
+                onChange={next => { setDraft(next); setSettingsChanged(true); form.clearSettings() }}
+              />
+            )}
+            <Field label="Priority" htmlFor="provider-priority" error={form.errors.priority} hint="With several providers, higher ones are asked first.">
+              <Input {...field('priority')} type="number" inputMode="numeric" className="w-28 tabular" />
+            </Field>
+          </fieldset>
         </DialogForm>
       </DialogContent>
     </Dialog>

@@ -645,7 +645,7 @@ export async function startJob(jobId: string, attempt = 0, upcoming?: readonly R
 
   let response
   try {
-    response = await acquire(provider, { jobId, offerId: offer.offerId, delivery: { ...await deliveryUrls(jobId), token } }, job.peerChain ?? undefined)
+    response = await acquire(provider, { jobId, offerId: offer.offerId, delivery: { ...await deliveryUrls(jobId, provider), token } }, job.peerChain ?? undefined)
   } catch (error) {
     if (!(error instanceof ProviderCallError)) throw error
     if (error.busy) {

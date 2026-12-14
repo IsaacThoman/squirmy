@@ -25,6 +25,7 @@ import {
   AcquisitionJobList,
   type AcquisitionJobListQuery,
   AcquisitionPolicy,
+  AcquisitionCatalog,
   AcquisitionProvider,
   AcquisitionProviderList,
   AcquisitionUsage,
@@ -32,6 +33,7 @@ import {
   type CreateProviderPeerKeyRequest,
   ProviderPeerKey,
   ProviderPeerKeyList,
+  ProviderSettingsRejectedDetails,
   ProviderServerSettings,
   type UpdateProviderServerSettings,
   AlbumDetail,
@@ -330,6 +332,17 @@ export class ApiError extends Error {
   ) {
     super(message)
   }
+}
+
+/**
+ * The per-field messages of a save a provider rejected (`provider_settings_rejected`, from
+ * creating a managed provider or patching `settings`), by field key. Null for any other
+ * error. The error's `message` is the provider's summary.
+ */
+export function providerSettingErrors(error: unknown): Record<string, string> | null {
+  if (!(error instanceof ApiError) || error.code !== 'provider_settings_rejected') return null
+  const details = ProviderSettingsRejectedDetails.safeParse(error.details)
+  return details.success ? details.data.fields : {}
 }
 
 type Query = Record<string, string | number | boolean | null | undefined>
@@ -811,11 +824,20 @@ export function createApiClient(options: ApiClientOptions) {
     },
     acquisition: {
       providers: () => get('/admin/acquisition/providers', AcquisitionProviderList),
-      /** Calls the provider's `capabilities` straight away. The secret is never returned. */
+      /** The adapters the desktop app can run for this server. Empty when it is not run by the desktop app. */
+      catalog: () => get('/admin/acquisition/catalog', AcquisitionCatalog),
+      /**
+       * A custom provider (`baseUrl` and `secret`: its `capabilities` are called straight away,
+       * and the secret is never returned) or a managed one (`adapterId` and `settings`). Settings
+       * the provider rejects fail with 422 `provider_settings_rejected`; `providerSettingErrors`
+       * reads the per-field messages.
+       */
       createProvider: (body: Input<typeof CreateAcquisitionProviderRequest>) => send('POST', '/admin/acquisition/providers', AcquisitionProvider, body),
       updateProvider: (providerId: string, body: UpdateAcquisitionProviderRequest) =>
         send('PATCH', `/admin/acquisition/providers/${id(providerId)}`, AcquisitionProvider, body),
       deleteProvider: (providerId: string) => send('DELETE', `/admin/acquisition/providers/${id(providerId)}`, Ok),
+      /** Restarts a managed provider's process and gives it its settings again. */
+      restartProvider: (providerId: string) => send('POST', `/admin/acquisition/providers/${id(providerId)}/restart`, AcquisitionProvider),
       /** Calls `capabilities` again and records the answer or the error. */
       testProvider: (providerId: string) => send('POST', `/admin/acquisition/providers/${id(providerId)}/test`, AcquisitionProvider),
       /** "Retry unavailable tracks": the provider's misses stop counting, so its tracks are asked for again. */

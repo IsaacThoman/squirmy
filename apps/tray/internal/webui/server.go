@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/adapters"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/backup"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/browser"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
@@ -204,6 +205,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("/api/open/app", s.requireAuth(http.HandlerFunc(s.handleOpenApp)))
 	mux.Handle("/api/open/logs", s.requireAuth(http.HandlerFunc(s.handleOpenLogs)))
 	mux.Handle("/api/open/data", s.requireAuth(http.HandlerFunc(s.handleOpenData)))
+	mux.Handle("/api/adapters", s.requireAuth(http.HandlerFunc(s.handleAdapters)))
+	mux.Handle("/api/adapters/instances/", s.requireAuth(http.HandlerFunc(s.handleAdapterInstance)))
 }
 
 func (s *Server) securityMiddleware(next http.Handler) http.Handler {
@@ -853,7 +856,20 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if cfg.DatabaseURL != "" {
 		cfg.DatabaseURL = supervisor.Redact(cfg.DatabaseURL)
 	}
+	// Adapter instances without their secrets.
+	type adapterStatus struct {
+		InstanceID string         `json:"instanceId"`
+		AdapterID  string         `json:"adapterId"`
+		State      adapters.State `json:"state"`
+		BaseURL    string         `json:"baseUrl"`
+		Error      string         `json:"error"`
+	}
+	adapterStatuses := []adapterStatus{}
+	for _, inst := range s.sup.Adapters().List() {
+		adapterStatuses = append(adapterStatuses, adapterStatus{inst.InstanceID, inst.AdapterID, inst.State, inst.BaseURL, inst.Error})
+	}
 	diagInfo := map[string]any{
+		"adapters":    adapterStatuses,
 		"generatedAt": time.Now().UTC(),
 		"os":          goruntime.GOOS,
 		"arch":        goruntime.GOARCH,

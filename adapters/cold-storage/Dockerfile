@@ -26,6 +26,7 @@ COPY --from=build /app/adapters/kit/package.json adapters/kit/package.json
 COPY --from=build /app/adapters/kit/dist adapters/kit/dist
 COPY --from=build /app/adapters/cold-storage/package.json adapters/cold-storage/package.json
 COPY --from=build /app/adapters/cold-storage/dist adapters/cold-storage/dist
+COPY --from=build /app/adapters/cold-storage/adapter.json adapters/cold-storage/adapter.json
 USER node
 EXPOSE 4800
 CMD ["node", "adapters/cold-storage/dist/main.js"]

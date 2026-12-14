@@ -1,6 +1,7 @@
 import { enqueue, schedule } from '../../jobs/index.js'
 import type { ServerModule } from '../types.js'
 import { evictCache } from './evict.js'
+import { reconcileManagedAtStart } from './managed.js'
 import { finishDelivery, startJob, sweepJobs, type StartJob } from './jobs.js'
 import { startOutcomes, stopOutcomes } from './outcomes.js'
 import { repairDeliveries } from './repair.js'
@@ -45,6 +46,8 @@ export const acquisitionModule: ServerModule = {
     await schedule('acquisition.repair', '25 4 * * *')
   },
   async start({ role }) {
+    // Not awaited: the desktop app may still be starting adapters, and the server must not wait for them.
+    if (role !== 'worker') void reconcileManagedAtStart()
     if (role !== 'worker') await startOutcomes()
     if (role === 'api') return
     await enqueue('acquisition.sweep', {}, { singletonKey: 'sweep' })

@@ -1,6 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts'
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError, artworkUrl, createApiClient, type FetchLike, type FormDataLike, hostBackupDownloadUrl, hostDiagnosticsUrl, streamUrl, type XhrLike } from './client.js'
+import { ApiError, artworkUrl, createApiClient, type FetchLike, type FormDataLike, hostBackupDownloadUrl, hostDiagnosticsUrl, providerSettingErrors, streamUrl, type XhrLike } from './client.js'
 import { apiRoutes } from './routes.js'
 
 const id = '00000000-0000-4000-8000-000000000001'
@@ -122,6 +122,34 @@ describe('createApiClient', () => {
       `POST /api/v1/tracks/${id}/acquire?albumId=${id}&origin=library`,
       'GET /api/v1/imports?kind=acquisition',
     ])
+  })
+
+  it('reads the adapter catalog, creates and restarts a managed provider, and reads a rejected save by field', async () => {
+    const provider = {
+      id, name: 'Music folder', baseUrl: 'http://127.0.0.1:51734', enabled: true, coverage: 'must_resolve', priority: 0, capabilities: null,
+      lastOkAt: null, lastError: null, failingSince: null, unavailableTracks: 0,
+      managed: { adapterId: 'cold-storage', state: 'running', error: null },
+      settings: { fields: [{ key: 'folder', label: 'Folder', type: 'folder', required: true }], values: { folder: '/music' }, configured: true },
+    }
+    const fetch = respond(200, provider)
+    fetch.mockImplementationOnce(respond(200, { items: [{ id: 'cold-storage', name: 'Music folder', summary: 'From a folder.', settings: provider.settings.fields }] }))
+    const api = createApiClient({ baseUrl: '', fetch })
+    expect((await api.acquisition.catalog()).items[0]!.settings[0]!.key).toBe('folder')
+    expect((await api.acquisition.createProvider({ adapterId: 'cold-storage', settings: { folder: '/music' } })).managed?.state).toBe('running')
+    expect((await api.acquisition.restartProvider(id)).settings?.configured).toBe(true)
+    await api.acquisition.updateProvider(id, { settings: { folder: '/other' } })
+    expect(fetch.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
+      'GET /api/v1/admin/acquisition/catalog',
+      'POST /api/v1/admin/acquisition/providers',
+      `POST /api/v1/admin/acquisition/providers/${id}/restart`,
+      `PATCH /api/v1/admin/acquisition/providers/${id}`,
+    ])
+
+    const rejected = createApiClient({ baseUrl: '', fetch: respond(422, { error: { code: 'provider_settings_rejected', message: 'The folder does not exist', details: { fields: { folder: 'This folder does not exist' } } } }) })
+    const error = await rejected.acquisition.updateProvider(id, { settings: { folder: '/gone' } }).catch((caught: unknown) => caught)
+    expect(providerSettingErrors(error)).toEqual({ folder: 'This folder does not exist' })
+    expect((error as ApiError).message).toBe('The folder does not exist')
+    expect(providerSettingErrors(new ApiError(502, 'provider_unavailable', 'Down'))).toBeNull()
   })
 
   it('pages library sync, reads changes and hydrates track keys', async () => {

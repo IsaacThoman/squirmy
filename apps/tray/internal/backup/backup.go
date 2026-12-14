@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/IsaacThoman/squirmy/apps/tray/internal/config"
 	"github.com/IsaacThoman/squirmy/apps/tray/internal/proc"
 )
 
@@ -50,6 +51,9 @@ type Options struct {
 	PGDumpPath    string
 	PGRestorePath string
 	DatabaseURL   string
+	// AdaptersFile is the tray's record of managed adapter instances. The database
+	// refers to those instances by id, so the two are backed up and restored together.
+	AdaptersFile string
 
 	// Optional hooks for stopping/starting the server around restore and
 	// for overriding database dump/restore in tests.
@@ -200,6 +204,15 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 	}
 	meta.AssetCount = len(assets)
 
+	var adaptersData []byte
+	if opts.AdaptersFile != "" {
+		data, err := os.ReadFile(opts.AdaptersFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Metadata{}, fmt.Errorf("read adapter instances: %w", err)
+		}
+		adaptersData = data
+	}
+
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 
@@ -218,6 +231,11 @@ func WriteArchive(ctx context.Context, w io.Writer, opts Options) (Metadata, err
 	}
 	if meta.IncludesSecret {
 		if err := addFileToTar(tw, secretPath, "secret.key"); err != nil {
+			return Metadata{}, err
+		}
+	}
+	if adaptersData != nil {
+		if err := addBytesToTar(tw, adaptersArchiveName, adaptersData, 0o600, meta.CreatedAt); err != nil {
 			return Metadata{}, err
 		}
 	}
@@ -345,16 +363,45 @@ func applyStaged(ctx context.Context, stageDir string, opts Options) error {
 		}
 	}
 
-	if next == "" {
-		return nil
+	if next != "" {
+		if err := switchFiles(opts.ServerDataDir, next, prev); err != nil {
+			// Keep both generations where the owner can find them.
+			kept := filepath.Join(opts.ServerDataDir, fmt.Sprintf("restore-failed-%s", time.Now().UTC().Format("20060102-150405")))
+			_ = os.Rename(filepath.Dir(next), kept)
+			return fmt.Errorf("the database was restored but its key and artwork could not be put in place (%v); %w; the restored and previous files are in %s", err, ErrLeftStopped, kept)
+		}
 	}
-	if err := switchFiles(opts.ServerDataDir, next, prev); err != nil {
-		// Keep both generations where the owner can find them.
-		kept := filepath.Join(opts.ServerDataDir, fmt.Sprintf("restore-failed-%s", time.Now().UTC().Format("20060102-150405")))
-		_ = os.Rename(filepath.Dir(next), kept)
-		return fmt.Errorf("the database was restored but its key and artwork could not be put in place (%v); %w; the restored and previous files are in %s", err, ErrLeftStopped, kept)
+	if err := restoreAdaptersFile(stageDir, opts.AdaptersFile); err != nil {
+		// The server can run without it: it asks the tray for any instance it misses.
+		return fmt.Errorf("the backup was restored but its adapter instances could not be put in place: %w", err)
 	}
 	return nil
+}
+
+// adaptersArchiveName is the adapter instances file inside an archive.
+const adaptersArchiveName = "adapters.json"
+
+// restoreAdaptersFile makes the live instances file match the archive. An archive
+// without one comes from a database with no managed providers, so the instances
+// that exist now belong to nothing in it and are forgotten.
+func restoreAdaptersFile(stageDir, live string) error {
+	if live == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(stageDir, adaptersArchiveName))
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(live); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(live), 0o700); err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(live, data, 0o600)
 }
 
 // stageFiles copies the archive's secret.key and assets into dir and checks the copies.

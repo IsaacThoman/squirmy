@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import {
   AcquireQuery, AcquisitionJobListQuery, ClearAcquisitionCacheRequest, CreateAcquisitionProviderRequest, Id, ProviderDeliveryComplete, queryKeys, UpdateAcquisitionPolicy, UpdateAcquisitionProviderRequest,
-  type AcquireResponse, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
+  type AcquireResponse, type AcquisitionCatalog, type AcquisitionJob, type AcquisitionJobList, type AcquisitionJobStatus, type AcquisitionPolicy, type AcquisitionProvider, type AcquisitionUsage, type AlbumAcquirableFormats,
   type AcquisitionProviderList, type ClearAcquisitionCacheResponse, type ClearProviderMissesResponse, type ImportFileResult, type Ok, type ProviderUploadResponse,
 } from '@squirmy/contracts'
 import { and, desc, eq, inArray, lt, sql, type SQL } from 'drizzle-orm'
@@ -22,7 +22,8 @@ import {
 } from './jobs.js'
 import { cacheUsage, clearCache, evictWhenOver } from './evict.js'
 import { getAcquisitionPolicy, updateAcquisitionPolicy } from './policy.js'
-import { clearProviderMisses, createProvider, deleteProvider, listProviders, testProvider, updateProvider } from './providers.js'
+import { listCatalog } from './managed.js'
+import { clearProviderMisses, createProvider, deleteProvider, listProviders, restartProvider, testProvider, updateProvider } from './providers.js'
 import { requestedTier } from './tiers.js'
 import { providerServerRoutes } from './server-routes.js'
 
@@ -159,6 +160,16 @@ export async function acquisitionRoutes(app: FastifyInstance) {
     requireAdmin(request)
     await deleteProvider(IdParams.parse(request.params).id)
     return { ok: true }
+  })
+
+  app.get('/admin/acquisition/catalog', async (request): Promise<AcquisitionCatalog> => {
+    requireAdmin(request)
+    return { items: await listCatalog() }
+  })
+
+  app.post('/admin/acquisition/providers/:id/restart', async (request): Promise<AcquisitionProvider> => {
+    requireAdmin(request)
+    return restartProvider(IdParams.parse(request.params).id)
   })
 
   app.post('/admin/acquisition/providers/:id/test', async (request): Promise<AcquisitionProvider> => {
