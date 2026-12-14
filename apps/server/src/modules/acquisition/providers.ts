@@ -209,8 +209,10 @@ async function createManagedProvider(input: CreateManagedProviderRequest): Promi
   const adapter = await catalogAdapter(input.adapterId)
   const { values, columns } = mergeSettings(adapter.settings, input.settings, null)
   const id = newId()
-  const instance = await ensureInstance(id, adapter.id)
   try {
+    // Inside the try: the desktop app saves the instance before it starts it, and keeps
+    // retrying one that fails, so a start that fails or times out must delete it too.
+    const instance = await ensureInstance(id, adapter.id)
     if (!instance.baseUrl || !instance.secret) throw new AppError(502, 'adapter_start_failed', instance.error || 'The adapter did not say where it listens.')
     if (adapter.settings.length > 0) await putSettings({ baseUrl: instance.baseUrl, secret: instance.secret }, values)
     await db.insert(acquisitionProviders).values({

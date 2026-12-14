@@ -136,7 +136,16 @@ export async function reconcileManaged({ providerId, start = true, timeoutMs }: 
     if (!catalog.some((adapter) => adapter.id === row.adapterId)) continue
     try {
       let instance = instances.find((entry) => entry.instanceId === row.id)
-      if (start && (!instance || instance.state === 'stopped' || instance.state === 'error' || !instance.baseUrl)) instance = await ensureInstance(row.id, row.adapterId!)
+      if (start && (!instance || instance.state === 'stopped' || instance.state === 'error' || !instance.baseUrl)) {
+        // Starting an earlier adapter can take a while, and the admin may delete this provider
+        // meanwhile: a row read before that must not bring its process back at the desktop app.
+        if (!await stillExists(row.id)) continue
+        instance = await ensureInstance(row.id, row.adapterId!)
+        if (!await stillExists(row.id)) {
+          await deleteInstance(row.id)
+          continue
+        }
+      }
       if (instance && await adoptInstance(row, instance)) changed.push(row.id)
     } catch (error) {
       if (!(error instanceof AppError)) throw error
@@ -146,6 +155,11 @@ export async function reconcileManaged({ providerId, start = true, timeoutMs }: 
     }
   }
   return changed
+}
+
+async function stillExists(providerId: string): Promise<boolean> {
+  const [row] = await db.select({ id: acquisitionProviders.id }).from(acquisitionProviders).where(eq(acquisitionProviders.id, providerId))
+  return row !== undefined
 }
 
 /** Runs `reconcileManaged` for everything in the background at startup; a desktop app that does not answer is only logged. */
