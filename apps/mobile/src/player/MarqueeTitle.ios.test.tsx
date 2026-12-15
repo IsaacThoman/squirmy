@@ -63,6 +63,18 @@ it('scrolls only on overflow, one full copy and gap per pass, with a single acce
   expect(screen.getAllByText(title)).toHaveLength(1);
 });
 
+it('pauses at the start again when the mini-player resizes and the title still overflows', () => {
+  shown = false;
+  render(<MarqueeTitle title={title} mini visible />);
+  act(() => { viewport(layout(170)); label(layout(300)); });
+  act(() => viewport(layout(110)));
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(offset.set).toHaveBeenNthCalledWith(2, 0);
+  expect(repeat).toHaveBeenCalledTimes(2);
+  act(() => viewport(layout(170)));
+  expect(repeat).toHaveBeenCalledTimes(3);
+});
+
 it('waits for the player to open and resets when the artwork page leaves', () => {
   shown = false;
   const { rerender } = render(<MarqueeTitle title={title} visible />);

@@ -27,7 +27,7 @@ export function MarqueeTitle({ title, visible, mini = false, ...textProps }: Tit
   const label = <Text {...textProps} numberOfLines={1} onLayout={event => setNatural(event.nativeEvent.layout.width)}>{title}</Text>;
   return <View onLayout={event => setAvailable(event.nativeEvent.layout.width)}>
     {available > 0 && natural > available
-      ? <ScrollingLine distance={natural + gap} visible={visible} mini={mini}>
+      ? <ScrollingLine width={available} distance={natural + gap} visible={visible} mini={mini}>
         {label}
         <Text {...textProps} numberOfLines={1} accessible={false}>{title}</Text>
       </ScrollingLine>
@@ -35,8 +35,8 @@ export function MarqueeTitle({ title, visible, mini = false, ...textProps }: Tit
   </View>;
 }
 
-function ScrollingLine({ distance, visible, mini, children }: {
-  distance: number; visible: boolean; mini: boolean; children: ReactElement[];
+function ScrollingLine({ width, distance, visible, mini, children }: {
+  width: number; distance: number; visible: boolean; mini: boolean; children: ReactElement[];
 }) {
   const expanded = usePlayerShown();
   const shown = visible && (mini ? !expanded : expanded);
@@ -44,6 +44,8 @@ function ScrollingLine({ distance, visible, mini, children }: {
   const offset = useSharedValue(0);
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
 
+  // Both tab accessory sizes stay mounted. Restart on a width change so the one coming
+  // into view starts at the first letter, even when the title overflows both sizes.
   useEffect(() => {
     if (!shown || !active) return;
     // The second copy lands exactly where the first began, ready for the next pause.
@@ -53,7 +55,7 @@ function ScrollingLine({ distance, visible, mini, children }: {
       cancelAnimation(offset);
       offset.set(0);
     };
-  }, [active, distance, offset, shown]);
+  }, [active, distance, offset, shown, width]);
 
   // Fade into the gutter, keeping the first letter crisp at rest.
   const inset = mini ? miniTitleInset : fade;
