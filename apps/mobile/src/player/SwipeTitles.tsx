@@ -210,6 +210,7 @@ const sameNeighbours = (a: Neighbours, b: Neighbours) => a.previous === b.previo
  */
 export function SwipeTitles({
   swipe, current, previous, next, twoLines, statusShown, titleStyle, subtitleStyle, maxFontSizeMultiplier, onlyInView = false,
+  currentTitle, leadingInset = 0,
 }: {
   swipe?: SkipSwipe;
   current: TitleLine;
@@ -221,6 +222,9 @@ export function SwipeTitles({
   titleStyle: StyleProp<TextStyle>;
   subtitleStyle: StyleProp<TextStyle>;
   maxFontSizeMultiplier?: number;
+  /** The iOS marquee runs only on the current page, fading into the space beside the cover. */
+  currentTitle?: ReactNode;
+  leadingInset?: number;
   /**
    * Draw a neighbour's title only while the strip brings it into view. The iOS accessory changes
    * width as the tab bar minimizes, a frame or two before the strip hears of it, which uncovered
@@ -270,21 +274,23 @@ export function SwipeTitles({
   const fixedSubtitle = twoLines && (statusShown || pages.every(item => item.line.subtitle === current.subtitle));
   const hidden = styles.hidden;
   const lines = (line: TitleLine, subtitleShown: boolean, titleShown = true) => <>
-    <Text numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier} style={[titleStyle, !titleShown && hidden]}>{line.title || ' '}</Text>
+    {titleShown && line === current && currentTitle ? currentTitle
+      : <Text numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier} style={[titleStyle, !titleShown && hidden]}>{line.title || ' '}</Text>}
     {twoLines && <Text numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultiplier}
       style={[subtitleStyle, !subtitleShown && hidden]}>{line.subtitle || ' '}</Text>}
   </>;
 
+  const inset = { paddingLeft: leadingInset };
   const onLayout = (event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width));
 
   return <View style={styles.clip} onLayout={onLayout} pointerEvents="none"
     accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
     {/* Sizes the strip, and holds a subtitle that stays put. */}
-    <View style={styles.lines}>{lines(current, fixedSubtitle, false)}</View>
+    <View style={[styles.lines, inset]}>{lines(current, fixedSubtitle, false)}</View>
     <Animated.View style={[StyleSheet.absoluteFill, slide]}>
       {pages.map(({ slot, line }) => (
         <StripPage key={page + slot} index={page + slot} swipe={onlyInView && slot !== 0 ? swipe : undefined}
-          style={[styles.page, width > 0 ? { left: (page + slot) * width, width } : styles.fill]}>
+          style={[styles.page, inset, width > 0 ? { left: (page + slot) * width, width } : styles.fill]}>
           {lines(line, !fixedSubtitle)}
         </StripPage>
       ))}

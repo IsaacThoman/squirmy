@@ -3,7 +3,7 @@ import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type HostProps = { ignoreSafeArea?: string; children?: ReactNode };
+type HostProps = { style?: { width?: number }; ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
 type RecordedButton = { symbol: string; label: string; color?: string; selected?: boolean; onPress?: () => void };
 
@@ -21,17 +21,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@expo/ui/swift-ui', () => ({
   Host: (props: HostProps) => {
     recordedHosts.push(props);
-    return <div>{props.children}</div>;
+    return <div data-testid="button-host">{props.children}</div>;
   },
   HStack: ({ children, modifiers = [] }: { children?: ReactNode; modifiers?: Modifier[] }) => {
     recordedHStacks.push({ modifiers });
     return <div>{children}</div>;
   },
-  RNHostView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   frame: (params?: unknown) => ({ $type: 'frame', params }),
-  padding: (params?: unknown) => ({ $type: 'padding', params }),
 }));
 vi.mock('expo-symbols', () => ({ SymbolView: () => null }));
 vi.mock('react-native', () => ({
@@ -91,9 +89,10 @@ vi.mock('./usePlaybackStatus', () => ({
   playbackStatus: { report: mocks.report },
   useStatusLines: () => ({ line: null }),
 }));
+vi.mock('./MarqueeTitle.ios', () => ({ miniTitleInset: 9, MarqueeTitle: ({ title }: { title: string }) => <span>{title}</span> }));
 vi.mock('./SwipeTitles', () => ({
   skipActions: () => ({}),
-  SwipeTitles: () => null,
+  SwipeTitles: ({ currentTitle }: { currentTitle: ReactNode }) => currentTitle,
   useSkipNeighbours: () => ({ previous: null, next: null }),
 }));
 
@@ -125,6 +124,15 @@ describe('MiniPlayerContent (iOS)', () => {
     render(<MiniPlayerContent native compact />);
     expect(recordedHosts).toHaveLength(1);
     expect(recordedHosts[0]?.ignoreSafeArea).toBe('all');
+  });
+
+  it('keeps the title outside the fixed button frame as the tab bar minimizes', () => {
+    const { getByText, rerender } = render(<MiniPlayerContent native />);
+    expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
+    expect(recordedHosts[0]?.style?.width).toBe(84);
+    rerender(<MiniPlayerContent native compact />);
+    expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
+    expect(recordedHosts.at(-1)?.style?.width).toBe(40);
   });
 
   it('uses the cover/glass liked token in dark mode to match Now Playing, the queue and collection pages', () => {
