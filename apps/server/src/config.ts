@@ -18,6 +18,20 @@ const Env = z.object({
   SQUIRMY_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
   /** Built web app to serve. Empty disables static serving (the Vite dev server proxies instead). */
   SQUIRMY_WEB_DIST: z.string().optional(),
+  /** Exact origins from which the web client may load an external music library. */
+  SQUIRMY_MUSIC_ORIGINS: z.string().default('').transform((value, context) => {
+    const origins = new Set<string>()
+    for (const raw of value.split(',').map(entry => entry.trim()).filter(Boolean)) {
+      const url = URL.parse(raw)
+      if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.pathname !== '/'
+        || url.search || url.hash || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/i.test(url.hostname)) {
+        context.addIssue({ code: 'custom', message: 'Expected comma-separated HTTP or HTTPS origins without paths or wildcards.' })
+        return z.NEVER
+      }
+      origins.add(url.origin)
+    }
+    return [...origins]
+  }),
   /** Publish the direct HTTP port to Apple TVs on the local network via Bonjour. */
   SQUIRMY_LAN_DISCOVERY: z.enum(['true', 'false', '1', '0', '']).optional().transform(value => value === 'true' || value === '1'),
   /** Set by a desktop supervisor that owns stdin; EOF or a `shutdown` line stops the server cleanly. */

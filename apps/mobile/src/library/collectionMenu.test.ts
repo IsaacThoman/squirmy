@@ -117,5 +117,16 @@ describe('collectionActions', () => {
       expect(collectionActions(album, online, { ...runners(), full: full() }).map(action => action.title)).toEqual([...albumEntries, 'Go to artist', 'Share']);
       expect(collectionActions(liked, { offline: true, viewer: null }, run)).toEqual([]);
     });
+
+    it('gates sharing, similar songs, playlists and pins by server capability', () => {
+      const run = { ...runners(), full: full() };
+      const artist = artistCollection({ id: 'r1', mbid: null, name: 'Radiohead', image: null, inLibrary: true, blocked: false }, (page, id) => `/${page}/${id}`);
+      expect(collectionActions({ ...album, pinned: false }, { ...online, sharing: false, similarAlbum: true, playlists: true, pins: true }, run).map(a => a.title))
+        .toEqual([...albumEntries, 'Go to artist', 'Pin to top']);
+      expect(collectionActions(album, { ...online, sharing: false, similarAlbum: false, playlists: false }, run).map(a => a.title))
+        .toEqual([...playing, 'Go to artist']);
+      expect(collectionActions(artist, { ...online, sharing: false, similarArtist: false }, run).map(a => a.title))
+        .toEqual(playing);
+    });
   });
 });

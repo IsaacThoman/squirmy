@@ -12,6 +12,7 @@ const harness = vi.hoisted(() => ({
     state: {} as Record<string, unknown>,
     unsaved: false,
     signIn: vi.fn(),
+    quickConnect: vi.fn(),
     signInWithCode: vi.fn(),
     signInWithSso: vi.fn(),
     signInWithPasskey: vi.fn(),
@@ -138,5 +139,53 @@ describe('PendingScreen Android system Back', () => {
     act(() => { harness.backHandlers[0]!(); });
     expect(screen.getByRole('heading', { name: 'Waiting for Approval' })).toBeTruthy();
     expect(harness.backHandlers).toHaveLength(0);
+  });
+});
+
+describe('external account sign-in', () => {
+  it('allows a Jellyfin user with no password to sign in', async () => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'jellyfin' } };
+    wrap(<SignInScreen />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    await waitFor(() => expect(harness.account.signIn).toHaveBeenCalledWith('alice', ''));
+  });
+
+  it('allows an unfiltered Subsonic library when the server exposes multiple folders', async () => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'subsonic' } };
+    const select = vi.fn();
+    harness.account.signIn.mockResolvedValueOnce({ choose: { libraries: [{ id: '1', name: 'Records' }, { id: '2', name: 'Concerts' }], select } });
+    wrap(<SignInScreen />);
+    expect((screen.getByRole('button', { name: 'Sign In' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    fireEvent.click(await screen.findByText('All Music Folders'));
+    expect(select).toHaveBeenCalledWith();
+  });
+
+  it('keeps a Subsonic API key out of username login and offers the available libraries', async () => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'subsonic' } };
+    const select = vi.fn();
+    harness.account.signIn.mockResolvedValueOnce({ choose: { libraries: [{ id: '1', name: 'Records' }, { id: '2', name: 'Concerts' }], select } });
+    wrap(<SignInScreen />);
+    fireEvent.click(screen.getByText('Use an API Key'));
+    expect(screen.queryByLabelText('Username')).toBeNull();
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'opaque' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    fireEvent.click(await screen.findByText('Concerts'));
+    expect(harness.account.signIn).toHaveBeenCalledWith('', 'opaque', true);
+    expect(select).toHaveBeenCalledWith('2');
+  });
+
+  it('can leave Jellyfin Quick Connect without sending a password or continuing to poll', async () => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'jellyfin' } };
+    const poll = vi.fn();
+    harness.account.quickConnect.mockResolvedValueOnce({ code: '123456', poll });
+    wrap(<SignInScreen />);
+    fireEvent.click(screen.getByText('Use Quick Connect'));
+    await screen.findByText('123456');
+    fireEvent.click(screen.getByText('Back to Sign In'));
+    expect(screen.getByLabelText('Password')).toBeDefined();
+    expect(harness.account.signIn).not.toHaveBeenCalled();
+    expect(poll).not.toHaveBeenCalled();
   });
 });

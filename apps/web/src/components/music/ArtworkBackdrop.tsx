@@ -65,7 +65,7 @@ export function ArtworkBackdrop({ artwork, appearance, turning, empty = 'page', 
       {layers.map((layer, index) => {
         const top = fading && index === layers.length - 1
         return layer
-          ? <Layer key={`${layer.id}:${appearance}`} artwork={layer} appearance={appearance} turning={turns} fading={top} />
+          ? <Layer key={layer.id} artwork={layer} appearance={appearance} turning={turns} fading={top} />
           : <div key="none" className={cn('backdrop-layer', top && 'backdrop-fade', empty === 'page' && 'bg-background')} style={empty === 'flat' ? { backgroundColor: backdropFlat(null, appearance) } : undefined} />
       })}
     </div>

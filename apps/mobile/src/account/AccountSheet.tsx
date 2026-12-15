@@ -13,6 +13,7 @@ import { displayAddress, serverHost, serverVersion, shownServerVersion } from '.
 import { unsavedSignIn } from './AccountProvider';
 import { AccountPagesSheet } from './AccountPages';
 import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
+import { protocolNames, type Server } from './server';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 import { materialGalleryEnabled } from '../dev/gallery';
@@ -27,7 +28,10 @@ export function AccountSheet() {
   const colors = useColors();
   const sheet = useAccountSheet();
   const { router, state, unsaved, others, keptSongs } = sheet;
-  const showUploads = useShowsUploads(true);
+  const external = state.status === 'signedIn' ? state.server.external : undefined;
+  const isExternal = Boolean(external);
+  const canDownload = !external || external.canDownload;
+  const showUploads = useShowsUploads(!isExternal);
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const name = user.displayName ?? user.username;
@@ -40,7 +44,7 @@ export function AccountSheet() {
             background(colors.muted), clipShape('circle')]}>{initial(name)}</Text>
           <VStack alignment="leading" spacing={2}>
             <Text modifiers={[font({ textStyle: 'title3', weight: 'semibold' }), lineLimit(1)]}>{name}</Text>
-            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1)]}>{server.name}</Text>
+            <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1)]}>{serverSummary(server)}</Text>
             {/* On one line, shrunk then shortened in the middle: wrapped, SwiftUI hyphenates a host name. */}
             <Text modifiers={[font({ textStyle: 'subheadline' }), foregroundStyle(colors.muted), lineLimit(1), minimumScaleFactor(0.7),
               truncationMode('middle')]}>{Platform.isTV ? displayAddress(server.url) : serverHost(server.url)}</Text>
@@ -52,23 +56,44 @@ export function AccountSheet() {
       {/* The other accounts saved on this phone, to open without signing in again. */}
       <SheetRows>
         {others.map(account => <SheetRow key={account.key} title={accountTitle(account)} icon="person.crop.circle"
-          subtitle={account.signedIn ? account.server.name : `${account.server.name} · Signed Out`}
+          subtitle={account.signedIn ? serverSummary(account.server) : `${serverSummary(account.server)} · Signed Out`}
           onPress={sheet.switchTo(account.key)} />)}
         <SheetRow title="Add Account" icon="person.crop.circle.badge.plus" onPress={sheet.addAccount} />
       </SheetRows>
       <Section>
         <SheetLink page="settings" title="Settings" icon="gearshape" />
-        <SheetLink page="downloads" title="Downloads" icon="arrow.down.circle" value={keptSongs} />
+        {(canDownload || sheet.kept) && <SheetLink page="downloads" title="Downloads" icon="arrow.down.circle" value={keptSongs} />}
         {showUploads && <SheetLink page="uploads" title="Your Uploads" icon="square.and.arrow.up" />}
-        <SheetLink page="pair" title="Sign In a Device" icon="appletv" />
+        {!isExternal && <SheetLink page="pair" title="Sign In a Device" icon="appletv" />}
         {__DEV__ && <SheetRow title="Engine Test Bench" icon="waveform" onPress={() => router.push('/dev/engine')} />}
         {materialGalleryEnabled && <SheetRow title="Material Gallery" icon="square.grid.2x2" onPress={() => router.push('/dev/material')} />}
       </Section>
       <Section><SignOutRow prompt={sheet.signOutPrompt()} /></Section>
-      {!Platform.isTV && <ListeningNow />}
-      <SheetNote mark>{`${appLine()}\nServer ${(Platform.isTV ? serverVersion : shownServerVersion)(server.version).toLowerCase()}`}</SheetNote>
+      {!Platform.isTV && !isExternal && <ListeningNow />}
+      <SheetNote mark>{versionNote(server)}</SheetNote>
     </SheetPage>
   </AccountPagesSheet>;
+}
+
+/** Server name with protocol and selected library for external servers, for the card and switcher. */
+function serverSummary(server: Server): string {
+  const external = server.external;
+  if (!external) return server.name;
+  const protocol = protocolNames[external.kind];
+  const library = external.libraryId ? external.libraries?.find(item => item.id === external.libraryId)?.name : undefined;
+  return [
+    server.name,
+    server.name.toLowerCase() === protocol.toLowerCase() ? null : protocol,
+    library,
+  ].filter(Boolean).join(' · ');
+}
+
+function versionNote(server: Server): string {
+  const formatVersion = Platform.isTV ? serverVersion : shownServerVersion;
+  if (!server.external) return `${appLine()}\nServer ${formatVersion(server.version).toLowerCase()}`;
+  const label = protocolNames[server.external.kind];
+  const version = server.version.trim();
+  return version ? `${appLine()}\n${label} ${formatVersion(version).toLowerCase()}` : `${appLine()}\n${label}`;
 }
 
 /** The first letter of a name, for its monogram. */

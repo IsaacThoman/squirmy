@@ -4,6 +4,7 @@ import {
   Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Volume2, VolumeX, Maximize2,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
+import { useIsExternal } from '@/auth/external'
 import { isPlayable } from '@/lib/catalog'
 import { isApple } from '@/lib/platform'
 import { useLibrary } from '@/player/library-context'
@@ -32,6 +33,7 @@ const settingsSections: { section: SettingsSection; label: string; keywords?: st
  */
 export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   const { state, controls } = usePlayer()
+  const isExternal = useIsExternal()
   const library = useLibrary()
   const navigate = useNavigate()
   const rights = useJamRights()
@@ -42,7 +44,8 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   const deviceId = state.activeDeviceId ?? state.thisDeviceId
   const nextRepeat = state.repeat === 'off' ? 'Repeat all' : state.repeat === 'all' ? 'Repeat one' : 'Turn off repeat'
   // Devices that playback can move to: the shared session's, other than the one playing.
-  const targets = state.detached ? [] : listedDevices(state.devices, state.thisDeviceId).filter(device => !device.detached && device.id !== deviceId)
+  const targets = state.singleDevice || state.detached ? [] : listedDevices(state.devices, state.thisDeviceId).filter(device => !device.detached && device.id !== deviceId)
+  const visibleSettings = isExternal ? settingsSections.filter(({ section }) => section === 'playback' || section === 'appearance' || section === 'account') : settingsSections
 
   const commands: PaletteCommand[] = [
     { id: 'play-pause', label: state.playing ? 'Pause' : 'Play', icon: state.playing ? Pause : Play, keywords: ['resume', 'stop', 'toggle playback'], shortcut: 'Space', disabled: none, run: controls.togglePlay },
@@ -87,10 +90,10 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     ...targets.map(device => ({ id: `device:${device.id}`, label: `Play on ${labelDevice(state, device).name}`, icon: MonitorSpeaker, keywords: ['switch device', 'transfer', 'speaker'], run: () => controls.transfer(device.id) })),
     { id: 'clear-queue', label: 'Clear queue', icon: ListX, keywords: ['empty up next'], disabled: !state.manual.length, run: controls.clearQueue },
     { id: 'new-playlist', label: 'New playlist', icon: ListPlus, keywords: ['create playlist'], run: () => library.newPlaylist() },
-    { id: 'new-mix', label: 'New mix', icon: AudioLines, keywords: ['create mix', 'custom mix'], run: () => library.newMix() },
+    ...(!isExternal ? [{ id: 'new-mix', label: 'New mix', icon: AudioLines, keywords: ['create mix', 'custom mix'], run: () => library.newMix() }] : []),
     { id: 'sidebar', label: 'Fold or unfold the sidebar', icon: PanelLeft, keywords: ['collapse', 'expand', 'toggle sidebar'], shortcut: `${mod}B`, run: shell.toggleSidebar },
     { id: 'settings', label: 'Open settings', icon: Settings, keywords: ['preferences', 'options'], shortcut: `${mod},`, run: () => shell.openSettings() },
-    ...settingsSections.map(({ section, label, keywords = [] }) => ({ id: `settings:${section}`, label: `${label} settings`, icon: Settings, keywords: ['preferences', ...keywords], run: () => shell.openSettings(section) })),
+    ...visibleSettings.map(({ section, label, keywords = [] }) => ({ id: `settings:${section}`, label: `${label} settings`, icon: Settings, keywords: ['preferences', ...keywords], run: () => shell.openSettings(section) })),
     { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, keywords: ['keys', 'help', 'hotkeys'], shortcut: '?', run: shell.showShortcuts },
   ]
   // In someone's jam the host controls what plays, so the palette leaves out what the player dims.

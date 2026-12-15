@@ -10,6 +10,7 @@ describe('playlistInfoLabel', () => {
   it('names a collaborative playlist for what it is', () => {
     expect(playlistInfoLabel(playlist())).toBe('Playlist');
     expect(playlistInfoLabel(playlist({ collaborative: true }))).toBe('Collaborative Playlist');
+    expect(playlistInfoLabel(playlist({ collaborative: true }), { collaborative: false })).toBe('Playlist');
   });
 });
 

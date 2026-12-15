@@ -12,6 +12,7 @@ import { announce } from '../inlineFeedback';
 import { haptics, IconButton, ListItem, Text, useM3Colors } from '../material';
 import { supportedCodecs } from '../player/engine';
 import { deviceNoun } from '../thisDevice';
+import { useAccount } from './AccountProvider';
 import { SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
 import { useSettingsScreen } from './settings';
 
@@ -25,8 +26,10 @@ import { useSettingsScreen } from './settings';
 export function AudioFormatScreen() {
   const router = useRouter();
   const colors = useM3Colors();
+  const { state } = useAccount();
   const { settings, update, errors } = useSettingsScreen();
   const viewer = useViewer();
+  if (state.status === 'signedIn' && state.server.external) return null;
   const rules = audioFormatRules(settings);
   const capable = atmosCapable(supportedCodecs());
   const device = deviceNoun();

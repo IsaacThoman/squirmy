@@ -1,6 +1,7 @@
 import { formatBytes, GIGABYTE, plural, UNAVAILABLE_LABEL } from '@squirmy/client-core';
 import type { StreamQuality } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
+import { useAccount } from '../account/AccountProvider';
 import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { albumCollection, likedCollection, playlistCollection, type Collection } from '../library/shared';
 import { usePageLinks } from '../library/links';
@@ -22,7 +23,7 @@ export const capOptions: readonly { value: number | null; label: string }[] = [
   ...[1, 2, 5, 10, 25, 50].map(size => ({ value: size * GIGABYTE, label: `${size} GB` })),
 ];
 
-export const downloadQualityNote = 'Original keeps each file as it is when this device can play it. High is Opus at 192 kbps, or AAC at 256 kbps where Opus can’t play. Data Saver takes the least space. A change applies to new downloads.';
+const downloadQualityNote = 'Original keeps each file as it is when this device can play it. High is Opus at 192 kbps, or AAC at 256 kbps where Opus can’t play. Data Saver takes the least space. A change applies to new downloads.';
 export const wifiNote = 'Downloads wait for Wi-Fi instead of using cellular data.';
 export const capNote = 'New downloads wait once this much is used.';
 
@@ -45,6 +46,9 @@ function count(total: number) {
 export function useDownloadsScreen() {
   const manager = useDownloadManager();
   const summary = useDownloadsSummary();
+  const { state } = useAccount();
+  const external = state.status === 'signedIn' ? state.server.external : undefined;
+  const canDownload = external?.canDownload !== false;
   const actions = useDownloadActions();
   const settings = useUserSettings().data;
   const update = useUpdateSettings();
@@ -96,7 +100,9 @@ export function useDownloadsScreen() {
     }];
   });
 
-  const status = !summary ? null : summary.failed && !summary.pending
+  const status = !summary ? null : !canDownload
+    ? { text: 'This account can’t download new music. You can still play or remove saved songs.', retry: false }
+    : summary.failed && !summary.pending
     ? { text: `${count(summary.failed)} couldn’t be downloaded`, retry: true }
     : summary.pending ? {
       text: summary.wait === 'wifi' ? `${count(summary.pending)} waiting for Wi-Fi`
@@ -119,7 +125,9 @@ export function useDownloadsScreen() {
     albums: items(['album']),
     playlists: items(['liked', 'playlist']),
     songs,
-    settings,
+    canDownload,
+    settings: canDownload ? settings : undefined,
+    qualityNote: external ? 'Original keeps the source file when possible. High requests up to 320 kbps and Data Saver up to 192 kbps. A change applies to new downloads.' : downloadQualityNote,
     setQuality: (downloadQuality: StreamQuality) => update.mutate({ downloadQuality }),
     setWifiOnly: (downloadOnWifiOnly: boolean) => update.mutate({ downloadOnWifiOnly }),
     cap: actions.cap,

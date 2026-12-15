@@ -1,4 +1,6 @@
 import { createMockProvider } from '@squirmy/adapter-mock'
+import { createExternalClient, loginExternal, type FetchLike } from '@squirmy/client-core'
+import { randomUUID } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -35,12 +37,14 @@ describe('on-demand Subsonic search', () => {
   let client: SubsonicClient
   let rootId: string
   let ownedId: string
+  let credentials: { username: string; password: string }
 
   beforeAll(async () => {
     app = await buildApp()
     await updateServerSettings({ musicBrainzEnabled: false })
     const fan = await createUser({ canAcquire: true, explicitRestricted: true, settings: { libraryIncludesServerMusic: true } })
     const password = await createAppPassword(fan.id, 'Search')
+    credentials = { username: fan.username, password: password.secret! }
     client = subsonicClient(app, { username: fan.username, secret: password.secret! })
     await db.insert(acquisitionProviders).values({
       id: providerId, name: 'Test provider', baseUrl: 'http://provider.invalid', secretEncrypted: encrypt('acquisition-provider-secret', 'test-secret'),
@@ -85,6 +89,36 @@ describe('on-demand Subsonic search', () => {
     expect(page.album[0].id).toBe(first.album[1].id)
     const legacy = (await client.call('search2', { ...query, songCount: 3, albumCount: 0 })).searchResult2
     expect(legacy.song.map((song: { id: string }) => song.id)).toEqual(expected.slice(0, 3).map((song: { id: string }) => song.id))
+  })
+
+  it('lets the phone search on demand while keeping Library scoped to its selected folder', async () => {
+    const provider = fixture()
+    const fetch: FetchLike = async (url, init) => {
+      const { pathname, search } = new URL(url)
+      const response = await app.inject({
+        method: init.method === 'POST' ? 'POST' : 'GET', url: pathname + search,
+        headers: init.headers, payload: init.body,
+      })
+      return { ok: response.statusCode === 200, status: response.statusCode, statusText: response.statusMessage, text: async () => response.body }
+    }
+    const connection = { baseUrl: 'https://music.test', fetch, randomUUID, deviceId: 'phone' }
+    const auth = await loginExternal('subsonic', { ...connection, ...credentials })
+    const libraryId = folderId(rootId)
+    expect(auth.account.libraries?.some(folder => folder.id === String(libraryId))).toBe(true)
+    const saved = new Map<string, string>()
+    const api = createExternalClient({
+      ...connection, ...auth, account: { ...auth.account, libraryId: String(libraryId) },
+      storage: { get: key => saved.get(key) ?? null, set: (key, value) => { saved.set(key, value) } },
+    })
+    const local = await api.search.library({ q: 'signal', limit: 20 })
+    expect(local.tracks.map(track => track.title)).toEqual(['Signal 0'])
+    expect(provider).not.toHaveBeenCalled()
+    const results = await api.search.find({ q: 'signal', limit: 20, scope: 'server' })
+    expect(provider).toHaveBeenCalled()
+    expect(results.library.tracks.map(track => track.title)).toContain('Signal 2')
+    const page = await api.search.find({ q: 'signal', scope: 'server', type: 'track', limit: 5, offset: 20 })
+    expect(page.library.tracks).toHaveLength(5)
+    expect(page.library.tracks.some(track => results.library.tracks.some(other => other.id === track.id))).toBe(false)
   })
 
   it('keeps sync and folder searches local and falls back to local matches if catalog search fails', async () => {

@@ -3,7 +3,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AudioFormatPage, NormalizationPage, SettingsPage } from './SettingsPage';
+import type { ExternalAccount } from '@squirmy/client-core';
+import { accountPage } from './AccountPages';
+import { AudioFormatScreen as IosAudioFormatScreen } from './AudioFormatScreen.ios';
+import { AudioFormatPage, NormalizationPage, PasskeysPage, SettingsPage, WatchPage } from './SettingsPage';
 import { PasskeysSection as IosPasskeysSection } from './PasskeysSection.ios';
 import { PasskeysSection as AndroidPasskeysSection } from './PasskeysSection';
 
@@ -12,11 +15,18 @@ type Props = { children?: ReactNode; [key: string]: unknown };
 const harness = vi.hoisted(() => ({
   passkeysAvailable: false,
   supportsPasskeys: false,
+  external: undefined as ExternalAccount | undefined,
+  equalizerAvailable: false,
+  crossfadeAvailable: false,
+  backdropStyleAvailable: false,
+  tabBarMinimizeAvailable: false,
+  mediaSuggestionsAvailable: false,
+  watchPaired: false,
   settingsScreen: {
     isAdmin: false,
     settings: null as Record<string, unknown> | null,
     settingsFailure: null as { connection: boolean; description: string; retry: (() => void) | null } | null,
-    scrobblingFailure: null,
+    scrobblingFailure: null as { connection: boolean; description: string; retry: (() => void) | null } | null,
     update: vi.fn(),
     setLibraryIncludesServerMusic: vi.fn(),
     setShareActivity: vi.fn(),
@@ -25,8 +35,8 @@ const harness = vi.hoisted(() => ({
     explicitRestricted: false,
     allowExplicit: true,
     setAllowExplicit: vi.fn(),
-    listenBrainz: undefined,
-    lastFm: undefined,
+    listenBrainz: undefined as Record<string, unknown> | undefined,
+    lastFm: undefined as Record<string, unknown> | undefined,
     scrobbleEnabled: () => false,
     setScrobbling: vi.fn(),
     connectListenBrainz: vi.fn(),
@@ -90,14 +100,20 @@ vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }));
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 vi.mock('expo-linking', () => ({ createURL: () => 'squirmy://settings' }));
 vi.mock('../thisDevice', () => ({ deviceNoun: () => 'iPhone' }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ back: vi.fn(), canGoBack: () => true, replace: vi.fn() }) }));
+vi.mock('../closeSheet', () => ({ closeSheet: vi.fn() }));
 vi.mock('../backdropStyle', () => ({
-  backdropBlurLabel: 'Blur', backdropStyleAvailable: () => false, backdropStyleNote: () => '',
+  backdropBlurLabel: 'Blur', backdropStyleAvailable: () => harness.backdropStyleAvailable, backdropStyleNote: () => '',
   backdropVibrantLabel: 'Vibrant', setBackdropStyle: vi.fn(), useBackdropStyle: () => ({ blur: false, vibrant: false }),
 }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => ({ role: 'member', canAcquire: false }) }));
+vi.mock('../downloads/DownloadsPage', () => ({ DownloadsPage: () => <div>DownloadsPage</div> }));
+vi.mock('./DeleteAccountPage', () => ({ DeleteAccountPage: () => <div>DeleteAccountPage</div> }));
+vi.mock('./PairTvSheet', () => ({ PairingSteps: () => <div>PairingSteps</div>, pairingTitle: 'Sign In a Device' }));
+vi.mock('./UploadsPage', () => ({ UploadsPage: () => <div>UploadsPage</div>, UploadAlbumPage: () => <div>UploadAlbumPage</div> }));
 vi.mock('../native/Controls', () => ({ plainButton: {}, Symbol: () => null }));
 vi.mock('../playback', () => ({
-  useCrossfadeAvailable: () => false, useEqualizerAvailable: () => false, useNormalizationBoosts: () => true,
+  useCrossfadeAvailable: () => harness.crossfadeAvailable, useEqualizerAvailable: () => harness.equalizerAvailable, useNormalizationBoosts: () => true,
 }));
 vi.mock('../player/engine', () => ({ supportedCodecs: () => new Set<string>() }));
 vi.mock('../player/engine/output', () => ({
@@ -108,25 +124,31 @@ vi.mock('../player/engine/output', () => ({
 vi.mock('../player/queueHeaders', () => ({
   queueHeaderOptions: [], setQueueHeaderMode: vi.fn(), useQueueHeaderMode: () => 'top',
 }));
-vi.mock('../SheetUI', () => ({ SheetPickerRow: () => null }));
+vi.mock('../SheetUI', () => ({ SheetPickerRow: ({ label }: { label: string }) => <div>{label}</div> }));
 vi.mock('../SheetStack', () => ({
   SheetLink: ({ title }: { title: string }) => <button type="button">{title}</button>,
   SheetPage: ({ title, children }: { title: string; children?: ReactNode }) => <div role="region" aria-label={title}>{children}</div>,
   SheetRowLabel: ({ title }: { title: string }) => <span>{title}</span>,
+  SheetStack: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  useSheetNavigation: () => ({ pop: vi.fn() }),
 }));
-vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => null }));
+vi.mock('../streamingCache/StorageSection', () => ({ StorageSection: () => <div>StorageSection</div> }));
 vi.mock('../surfaces/mediaSuggestions', () => ({
-  mediaSuggestionsAvailable: () => false, mediaSuggestionsLabel: '', mediaSuggestionsNote: '', setMediaSuggestions: vi.fn(), useMediaSuggestions: () => false,
+  mediaSuggestionsAvailable: () => harness.mediaSuggestionsAvailable, mediaSuggestionsLabel: 'Media Suggestions', mediaSuggestionsNote: '', setMediaSuggestions: vi.fn(), useMediaSuggestions: () => false,
 }));
 vi.mock('../tabBarMinimize', () => ({
-  setTabBarMinimizes: vi.fn(), tabBarMinimizeAvailable: () => false, tabBarMinimizeLabel: '', tabBarMinimizeNote: '', useTabBarMinimizes: () => false,
+  setTabBarMinimizes: vi.fn(), tabBarMinimizeAvailable: () => harness.tabBarMinimizeAvailable, tabBarMinimizeLabel: 'Minimize Tab Bar', tabBarMinimizeNote: '', useTabBarMinimizes: () => false,
 }));
 vi.mock('../theme', () => ({ useColors: () => ({ accent: '#8B74F2', muted: '#888', danger: '#f00', text: '#fff' }) }));
-vi.mock('../watch/WatchSection', () => ({ WatchSection: () => null }));
-vi.mock('../watch/store', () => ({ useWatchSnapshot: () => null }));
+vi.mock('../watch/WatchSection', () => ({ WatchSection: () => <div>WatchSection</div> }));
+vi.mock('../watch/store', () => ({ useWatchSnapshot: () => harness.watchPaired ? { paired: true } : null }));
 vi.mock('./AccountProvider', () => ({
   useAccount: () => ({
-    state: { status: 'signedIn', server: { url: 'https://music.example.com', passkeysAvailable: harness.passkeysAvailable } },
+    state: {
+      status: 'signedIn',
+      user: { id: 'u1', username: 'alice', displayName: 'Alice', role: 'admin', canUpload: true },
+      server: { url: 'https://music.example.com', passkeysAvailable: harness.passkeysAvailable, external: harness.external },
+    },
   }),
   useSignedInApi: () => ({ auth: { security: vi.fn(), deletePasskey: vi.fn(), renamePasskey: vi.fn(), startPasskey: vi.fn(), addPasskey: vi.fn() } }),
 }));
@@ -170,8 +192,19 @@ function wrap(node: ReactNode) {
 beforeEach(() => {
   harness.passkeysAvailable = false;
   harness.supportsPasskeys = false;
+  harness.external = undefined;
+  harness.equalizerAvailable = false;
+  harness.crossfadeAvailable = false;
+  harness.backdropStyleAvailable = false;
+  harness.tabBarMinimizeAvailable = false;
+  harness.mediaSuggestionsAvailable = false;
+  harness.watchPaired = false;
+  harness.settingsScreen.isAdmin = false;
   harness.settingsScreen.settings = null;
   harness.settingsScreen.settingsFailure = null;
+  harness.settingsScreen.scrobblingFailure = null;
+  harness.settingsScreen.listenBrainz = undefined;
+  harness.settingsScreen.lastFm = undefined;
   harness.settingsScreen.errors = {};
   harness.securityQuery = {
     data: undefined, isPending: false, isLoading: false, isError: false, fetchStatus: 'idle', error: null, refetch: vi.fn(),
@@ -238,5 +271,160 @@ describe('PasskeysSection offline paused state', () => {
     expect(screen.getByText('Couldn’t load passkeys. Check your connection to the server.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+});
+
+const fullSettings = {
+  normalization: 'auto',
+  normalizationTarget: -18,
+  qualityWifi: 'original',
+  qualityCellular: 'high',
+  adaptiveQuality: true,
+  showRatings: false,
+  libraryIncludesServerMusic: false,
+  shareActivity: false,
+  shareNowPlaying: false,
+};
+
+const subsonicAccount: ExternalAccount = {
+  kind: 'subsonic',
+  username: 'alice',
+  userId: 'u1',
+  serverName: 'Navidrome',
+  version: '1.16.1',
+  deviceId: 'dev1',
+  canDownload: true,
+};
+
+const jellyfinAccount: ExternalAccount = {
+  kind: 'jellyfin',
+  username: 'alice',
+  userId: 'u1',
+  serverName: 'Jellyfin',
+  version: '10.10.3',
+  deviceId: 'dev1',
+  canDownload: false,
+};
+
+describe('SettingsPage & AccountPages external account gating (iOS)', () => {
+  function enableAllFeatures() {
+    harness.passkeysAvailable = true;
+    harness.supportsPasskeys = true;
+    harness.equalizerAvailable = true;
+    harness.crossfadeAvailable = true;
+    harness.backdropStyleAvailable = true;
+    harness.tabBarMinimizeAvailable = true;
+    harness.mediaSuggestionsAvailable = true;
+    harness.watchPaired = true;
+    harness.settingsScreen.isAdmin = true;
+    harness.settingsScreen.settings = fullSettings;
+    harness.settingsScreen.scrobblingFailure = { connection: false, description: 'Scrobble error', retry: null };
+    harness.settingsScreen.listenBrainz = { target: 'listenbrainz', available: true, connected: false, enabled: false, needsAttention: false, lastError: null };
+    harness.settingsScreen.lastFm = { target: 'lastfm', available: false, connected: false, enabled: false, needsAttention: false, lastError: null };
+  }
+
+  it('shows all Squirmy settings for a native Squirmy server', () => {
+    enableAllFeatures();
+    wrap(<SettingsPage />);
+    expect(screen.getByRole('button', { name: 'Audio Format' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Equalizer' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Crossfade' })).toBeTruthy();
+    expect(screen.getByText('Adaptive Quality')).toBeTruthy();
+    expect(screen.getByText('Star Ratings')).toBeTruthy();
+    expect(screen.getByText('All Server Music')).toBeTruthy();
+    expect(screen.getByText('Explicit Content')).toBeTruthy();
+    expect(screen.getByText('Listening Activity')).toBeTruthy();
+    expect(screen.getByText('Now Playing in Other Apps')).toBeTruthy();
+    expect(screen.getByText('Couldn’t load scrobbling')).toBeTruthy();
+    expect(screen.getByLabelText('ListenBrainz')).toBeTruthy();
+    expect(screen.getByText('Blur')).toBeTruthy();
+    expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
+    expect(screen.getByText('Media Suggestions')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Passkeys' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Storage' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Apple Watch' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Delete Account' })).toBeTruthy();
+  });
+
+  it('gates Squirmy-only settings on Subsonic while keeping local audio, quality, appearance, storage and Star Ratings', () => {
+    enableAllFeatures();
+    harness.external = subsonicAccount;
+    wrap(<SettingsPage />);
+
+    // Kept on Subsonic
+    expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Equalizer' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Crossfade' })).toBeTruthy();
+    expect(screen.getByText('Wi-Fi')).toBeTruthy();
+    expect(screen.getByText('Cellular')).toBeTruthy();
+    expect(screen.getByText('Adaptive Quality')).toBeTruthy();
+    expect(screen.getByText('Star Ratings')).toBeTruthy();
+    expect(screen.getByText('Blur')).toBeTruthy();
+    expect(screen.getByText('Minimize Tab Bar')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Storage' })).toBeTruthy();
+
+    // Hidden on Subsonic
+    expect(screen.queryByRole('button', { name: 'Audio Format' })).toBeNull();
+    expect(screen.queryByText('All Server Music')).toBeNull();
+    expect(screen.queryByText('Explicit Content')).toBeNull();
+    expect(screen.queryByText('Listening Activity')).toBeNull();
+    expect(screen.queryByText('Now Playing in Other Apps')).toBeNull();
+    expect(screen.queryByText('Couldn’t load scrobbling')).toBeNull();
+    expect(screen.queryByLabelText('ListenBrainz')).toBeNull();
+    expect(screen.queryByText(/Last\.fm scrobbling/)).toBeNull();
+    expect(screen.queryByText('Media Suggestions')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Passkeys' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apple Watch' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete Account' })).toBeNull();
+  });
+
+  it('hides Star Ratings and the Library section on Jellyfin', () => {
+    enableAllFeatures();
+    harness.external = jellyfinAccount;
+    wrap(<SettingsPage />);
+
+    expect(screen.getByRole('button', { name: 'Volume Normalization' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Storage' })).toBeTruthy();
+    expect(screen.queryByText('Star Ratings')).toBeNull();
+    expect(screen.queryByLabelText('Library')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Audio Format' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete Account' })).toBeNull();
+  });
+
+  it('hides Squirmy-only subpages but allows managing existing downloads without download permission', () => {
+    harness.settingsScreen.settings = fullSettings;
+    harness.external = subsonicAccount;
+
+    for (const page of ['settings/audio-format', 'settings/passkeys', 'settings/watch', 'delete-account', 'uploads', 'uploads/a1', 'pair']) {
+      const rendered = wrap(accountPage(page));
+      expect(rendered.container.textContent).toBe('');
+      rendered.unmount();
+    }
+
+    const allowedDownloads = wrap(accountPage('downloads'));
+    expect(screen.getByText('DownloadsPage')).toBeTruthy();
+    allowedDownloads.unmount();
+
+    const formatPage = wrap(<AudioFormatPage />);
+    expect(formatPage.container.textContent).toBe('');
+    formatPage.unmount();
+
+    const formatScreen = wrap(<IosAudioFormatScreen />);
+    expect(formatScreen.container.textContent).toBe('');
+    formatScreen.unmount();
+
+    const passkeys = wrap(<PasskeysPage />);
+    expect(passkeys.container.textContent).toBe('');
+    passkeys.unmount();
+
+    const watch = wrap(<WatchPage />);
+    expect(watch.container.textContent).toBe('');
+    watch.unmount();
+
+    harness.external = jellyfinAccount;
+    const savedDownloads = wrap(accountPage('downloads'));
+    expect(screen.getByText('DownloadsPage')).toBeTruthy();
+    savedDownloads.unmount();
   });
 });

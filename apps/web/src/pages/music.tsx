@@ -20,6 +20,7 @@ import { errorMessage } from '@/api/errors'
 import { recipeFromMix } from '@/lib/mix-recipe'
 import { useApi } from '@/api/services'
 import { useMergedSearch, useSearchPages } from '@/api/use-search'
+import { useExternalSession, useIsExternal } from '@/auth/external'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
 import { CollectionSkeleton } from '@/components/music/Skeletons'
 import { ConfirmDialog } from '@/components/ui/dialog'
@@ -99,6 +100,7 @@ function LoadedMix({ query }: { query: UseQueryResult<MixDetail> }) {
  * mix; a custom mix is refreshed, edited, kept as a playlist or deleted from here.
  */
 function MixPageView({ mix }: { mix: MixDetail }) {
+  const isExternal = useIsExternal()
   const controls = usePlayerControls()
   const library = useLibrary()
   const viewer = useViewer()
@@ -107,7 +109,7 @@ function MixPageView({ mix }: { mix: MixDetail }) {
   const [refreshFailure, setRefreshFailure] = useState<string>()
   const [runsOpen, setRunsOpen] = useState(false)
   const playable = mix.tracks.filter(track => isPlayable(track, viewer))
-  const toggleSaved = () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
+  const toggleSaved = isExternal ? undefined : () => library.setSaved({ type: 'mix', id: mix.id, title: mix.name }, !mix.liked)
   // Said above the songs rather than anywhere else, until the next try.
   const refresh = () => {
     setRefreshFailure(undefined)
@@ -127,9 +129,9 @@ function MixPageView({ mix }: { mix: MixDetail }) {
           onEnqueue: placement => controls.enqueue(playable, placement),
           playlists: library.playlists,
           onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, mix.tracks) : library.newPlaylist(mix.tracks)),
-          liked: mix.liked,
+          liked: toggleSaved ? mix.liked : undefined,
           onToggleSaved: toggleSaved,
-          onCustomize: () => library.newMix(recipeFromMix(mix)),
+          onCustomize: isExternal ? undefined : () => library.newMix(recipeFromMix(mix)),
           custom: mix.custom
             ? {
                 onRefresh: refresh,
@@ -288,6 +290,8 @@ export function PlaylistPage() {
 
 function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; onDeleting: (deleting: boolean) => void }) {
   const api = useApi()
+  const external = useExternalSession()
+  const isExternal = !!external
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const user = useCurrentUser()
@@ -353,6 +357,12 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
       if (pendingDrops.current > 0) return
       if (seq === dropSeq.current) save(detail)
       else void refetch()
+      if (isExternal) {
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+        ])
+      }
     },
     onError: (_error, { title }) => {
       pendingDrops.current = Math.max(0, pendingDrops.current - 1)
@@ -362,7 +372,11 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
 
   const owned = playlist.ownerId === user.id
   const extraMenu: MenuEntry[] = []
-  if (playlist.customCover !== undefined) {
+  if (isExternal) {
+    if (playlist.items.length > 1 && owned) {
+      extraMenu.push({ label: 'Remove duplicates…', icon: <Layers />, onSelect: () => setDialog('dedupe') })
+    }
+  } else if (playlist.customCover !== undefined) {
     if (owned) {
       extraMenu.push({ label: 'Collaborators…', icon: <Users />, onSelect: () => setDialog('collaborators') })
       extraMenu.push(
@@ -426,14 +440,23 @@ function EditablePlaylist({ playlist, onDeleting }: { playlist: PlaylistDetail; 
           })
           pendingDrops.current += 1
           const seq = ++dropSeq.current
-          // One at a time: each answer is the playlist after its removal, so the last is the playlist after all of them.
           let latest: PlaylistDetail | undefined
           try {
-            for (const item of items) latest = await api.userdata.removePlaylistItem(playlist.id, item.itemId)
+            // Subsonic assigns fresh item IDs after each change. Send all selected
+            // occurrences in one operation against the same playlist revision.
+            const removeMany = external?.api.external.removePlaylistItems
+            if (removeMany) latest = await removeMany(playlist.id, [...gone])
+            else {
+              for (const item of items) latest = await api.userdata.removePlaylistItem(playlist.id, item.itemId)
+            }
             pendingDrops.current = Math.max(0, pendingDrops.current - 1)
             if (pendingDrops.current === 0) {
               if (latest && seq === dropSeq.current) save(latest)
               else if (latest) void refetch()
+              if (isExternal) {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.playlists() })
+                void queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() })
+              }
             }
           } catch {
             pendingDrops.current = Math.max(0, pendingDrops.current - 1)
@@ -501,12 +524,15 @@ export function WantlistPage() {
 }
 
 const filterOf = (value: string | null): SearchFilter => (searchFilters as readonly string[]).includes(value ?? '') ? value as SearchFilter : 'all'
+const EXTERNAL_SEARCH_FILTERS: readonly SearchFilter[] = ['all', 'track', 'album', 'artist', 'playlist']
+const EXTERNAL_LIBRARY_FILTERS: readonly LibraryFilterName[] = ['all', 'playlists', 'albums', 'artists', 'songs']
 
 /**
  * `/search?q=…&type=…`: what is typed and the filter live in the URL, so Back returns to the
  * same results (the answers are cached) at the same place (the shell restores the scroll).
  */
 export function SearchPage() {
+  const isExternal = useIsExternal()
   const navigate = useNavigate()
   const user = useCurrentUser()
   const library = useLibrary()
@@ -517,11 +543,12 @@ export function SearchPage() {
   // Null until known, so the page's guidance does not flash before the genres arrive; none if they did not load.
   const genres = useMemo(() => genreList.data?.items.map(genre => genre.name) ?? (genreList.isError ? [] : null), [genreList.data, genreList.isError])
   const query = params.get('q') ?? ''
-  const filter = filterOf(params.get('type'))
+  const rawFilter = filterOf(params.get('type'))
+  const filter: SearchFilter = isExternal && !EXTERNAL_SEARCH_FILTERS.includes(rawFilter) ? 'all' : rawFilter
   const [typed, setTyped] = useUrlDraft(query)
   const term = typed.trim()
   const parsed = SearchFacets.safeParse(Object.fromEntries(params))
-  const facets = parsed.success ? parsed.data : {}
+  const facets = isExternal ? {} : (parsed.success ? parsed.data : {})
   const all = useMergedSearch(typed, { active: filter === 'all', playlists: library.ownPlaylists, facets })
   const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' ? {} : facets)
   const recents = useRecentSearches(user.id)
@@ -579,9 +606,10 @@ export function SearchPage() {
         show(q, filter)
       }}
       filter={filter}
+      filters={isExternal ? EXTERNAL_SEARCH_FILTERS : undefined}
       onFilterChange={next => show(typed, next)}
-      facets={facets}
-      onFacetsChange={next => show(typed, filter, next)}
+      facets={isExternal ? undefined : facets}
+      onFacetsChange={isExternal ? undefined : next => show(typed, filter, next)}
       list={list}
       recents={recents.list}
       onRemoveRecent={recents.remove}
@@ -635,9 +663,11 @@ function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = 
 
 /** `/library`: All, unless the address names another filter. */
 export function LibraryPage() {
+  const isExternal = useIsExternal()
   const [params] = useSearchParams()
   const filter = params.get('filter')
-  return <CombinedLibrary filter={isLibraryFilter(filter) ? filter : 'all'} />
+  const valid = isLibraryFilter(filter) ? filter : 'all'
+  return <CombinedLibrary filter={isExternal && valid === 'mixes' ? 'all' : valid} />
 }
 
 /** How many songs after the one played go into the queue with it. */
@@ -668,6 +698,8 @@ function itemText(item: LibraryItem): string[] {
  * character filters what is loaded.
  */
 function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
+  const external = useExternalSession()
+  const isExternal = !!external
   const user = useCurrentUser()
   const library = useLibrary()
   const controls = usePlayerControls()
@@ -675,7 +707,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const [params, setParams] = useSearchParams()
   const [layout, setLayout] = useState(readLibraryLayout)
   const [query, setQuery] = useState('')
-  const folders = usePlaylistFolders().data
+  const folders = usePlaylistFolders(!isExternal).data
   const selectedFolder = filter === 'playlists' ? folders?.find(folder => folder.id === params.get('folder')) : undefined
   const folderIds = useMemo(() => new Set(folders?.map(folder => folder.id)), [folders])
   const chosen = params.get('sort')
@@ -683,7 +715,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const genre = params.get('genre') ?? undefined
 
   const showsPlaylists = filter === 'all' || filter === 'playlists'
-  const showsMixes = filter === 'all' || filter === 'mixes'
+  const showsMixes = !isExternal && (filter === 'all' || filter === 'mixes')
   const showsAlbums = filter === 'all' || filter === 'albums'
   // All is one list from the server, in the sort's order; a search of it adds the albums and artists found.
   const all = useLibraryList('items', { sort, genre }, filter === 'all')
@@ -693,7 +725,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const songs = useLibraryList('tracks', { sort, genre }, filter === 'songs')
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
-  const wantsMixes = filter === 'mixes' || (filter === 'all' && searchesServer(query))
+  const wantsMixes = !isExternal && (filter === 'mixes' || (filter === 'all' && searchesServer(query)))
   const likedMixList = useLikedMixes(wantsMixes)
   const customMixList = useCustomMixes(wantsMixes)
   // The user's own mixes first, then those saved from Home or Similar songs; a mix in both shows once.
@@ -795,6 +827,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const pinItem = async (item: LibraryItem, pinned: boolean) => {
     const [kind, id] = pinTarget(item)
     await (pinned ? api.userdata.pin(kind, id) : api.userdata.unpin(kind, id))
+    if (pinned) external?.api.external.rememberPin?.({ ...item, pinned, playedAt: null })
     await queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() })
   }
 
@@ -807,6 +840,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   return (
     <LibraryView
       filter={filter}
+      filters={isExternal ? EXTERNAL_LIBRARY_FILTERS : undefined}
       filterHref={name => libraryHref(name, params)}
       sort={sort}
       sorts={sortsFor(filter)}

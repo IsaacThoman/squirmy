@@ -1,6 +1,6 @@
 import { ApiError, blockedLabel, EXPLICIT_OFF_LABEL, explicitBlocked, isTrackBlocked, formatBytes, GIGABYTE, isPlayable, plural, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
-  AcquisitionJob, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistSummary, StreamQuality, TrackSummary,
+  AcquisitionJob, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, PlaylistSummary, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 
 /**
@@ -60,8 +60,8 @@ export type CollectionRow = {
   subtitle: string;
   artworks: readonly Artwork[];
   /** The collection as last seen, so its page opens with no connection. */
-  album: Omit<AlbumDetail, 'discs'> | null;
-  playlist: PlaylistSummary | null;
+  album: (Omit<AlbumDetail, 'discs'> & { discHeaders?: { disc: number; title: string | null; count: number }[] }) | null;
+  playlist: (PlaylistSummary & { itemIds?: string[] }) | null;
   /**
    * All of its tracks in order, also those that will not download (the server has no file
    * and will not get one for this user), so its status counts every song.
@@ -74,6 +74,15 @@ export type CollectionRow = {
   addedAt: number;
   syncedAt: number | null;
 };
+
+/** Keep the disc boundaries and playlist entry ids alongside the shared recording rows. */
+export function albumSnapshot({ discs, ...album }: AlbumDetail): NonNullable<CollectionRow['album']> {
+  return { ...album, discHeaders: discs.map(({ disc, title, tracks }) => ({ disc, title, count: tracks.length })) };
+}
+
+export function playlistSnapshot({ items, ...playlist }: PlaylistDetail): NonNullable<CollectionRow['playlist']> {
+  return { ...playlist, itemIds: items.map(item => item.itemId) };
+}
 
 /** Why queued downloads are not running. */
 export type WaitReason = 'offline' | 'wifi' | 'storage';
@@ -225,6 +234,13 @@ export function sizeMatches(written: number | null, expected: readonly (number |
   return expected.every(size => size === null || size === undefined || size < 0 || size === written);
 }
 
+/** Recognize JSON, XML and HTML before accepting a download, without restricting audio formats. */
+export function isErrorDocument(prefix: Uint8Array): boolean {
+  const bom = prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf;
+  const start = String.fromCharCode(...prefix.subarray(bom ? 3 : 0)).trimStart();
+  return start.startsWith('<') || start.startsWith('{') || start.startsWith('[');
+}
+
 /**
  * Whether a stored file was transcoded only because the device didn't advertise its source codec
  * when it was kept (e.g. a Dolby Atmos E-AC-3 file cached before native Dolby passthrough), when
@@ -314,13 +330,15 @@ export function collectionDownload(collection: CollectionRow, rows: ReadonlyMap<
   let queued = 0;
   let partial = 0;
   let bytes = 0;
+  const counted = new Set<string>();
   for (const id of collection.trackIds) {
     const row = rows.get(id);
     // No row: the server has no file of the song and would not get one for this user.
     if (!row) unavailable += 1;
     else if (row.file) {
       done += 1;
-      bytes += row.bytes ?? 0;
+      if (!counted.has(id)) bytes += row.bytes ?? 0;
+      counted.add(id);
     } else if (row.state === 'failed') failed += 1;
     else if (row.state === 'unavailable') {
       unavailable += 1;

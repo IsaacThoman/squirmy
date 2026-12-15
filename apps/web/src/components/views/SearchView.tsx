@@ -63,6 +63,8 @@ type SearchViewProps = {
   query: string
   onQueryChange: (query: string) => void
   filter: SearchFilter
+  /** Subset of filter chips to offer; defaults to every filter. */
+  filters?: readonly SearchFilter[]
   onFilterChange: (filter: SearchFilter) => void
   facets?: SearchFacets
   onFacetsChange?: (facets: SearchFacets) => void
@@ -94,7 +96,7 @@ const rowControls = (root: HTMLElement | null) => [...(root?.querySelectorAll<HT
  * recently viewed results and genres, or says what to do.
  */
 export function SearchView(props: SearchViewProps) {
-  const { query, onQueryChange, filter, onFilterChange, facets, onFacetsChange, list, recents, onRemoveRecent, onClearRecents, genres, onBrowseGenre, onChoose } = props
+  const { query, onQueryChange, filter, filters, onFilterChange, facets, onFacetsChange, list, recents, onRemoveRecent, onClearRecents, genres, onBrowseGenre, onChoose } = props
   const term = query.trim()
   const fieldId = useId()
   const rows = useRef<HTMLDivElement>(null)
@@ -150,7 +152,7 @@ export function SearchView(props: SearchViewProps) {
           {term ? (
             <>
               <div className="flex flex-col gap-3">
-                <Filters value={filter} onChange={onFilterChange} />
+                <Filters value={filter} filters={filters} onChange={onFilterChange} />
                 {filter !== 'playlist' && facets && onFacetsChange && <FacetControls value={facets} onChange={onFacetsChange} />}
               </div>
               <Results term={term} filter={filter} list={list} onChoose={onChoose} />
@@ -185,10 +187,10 @@ export function SearchView(props: SearchViewProps) {
   )
 }
 
-function Filters({ value, onChange }: { value: SearchFilter; onChange: (filter: SearchFilter) => void }) {
+function Filters({ value, filters = Object.keys(filterLabels) as SearchFilter[], onChange }: { value: SearchFilter; filters?: readonly SearchFilter[]; onChange: (filter: SearchFilter) => void }) {
   return (
     <div role="group" aria-label="Show" className="scrollbar-none -mx-1 -my-1 flex gap-1.5 overflow-x-auto px-1 py-1">
-      {(Object.keys(filterLabels) as SearchFilter[]).map(filter => (
+      {filters.map(filter => (
         <button
           key={filter}
           type="button"
@@ -295,6 +297,7 @@ function Results({ term, filter, list, onChoose }: ResultsProps) {
           playlists: actions.playlists,
           canShare: actions.canShare,
           canDownloadFile: actions.canDownloadFile,
+          canBlock: actions.canBlock,
           offline,
           ratings: actions.ratings,
           act: action => actions.onAction(action, track, songIndex!),

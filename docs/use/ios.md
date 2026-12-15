@@ -1,6 +1,6 @@
 # The iOS app
 
-The iOS app connects to your Squirmy server, browses and searches the library, and plays it as part of your shared playback session. This page covers getting the app, connecting it, what it does, and what is not finished.
+The iOS app plays music from Squirmy, OpenSubsonic and Jellyfin servers. With Squirmy, it also joins your shared playback session. This page covers getting the app, connecting it, what it does, and what is not finished.
 
 ## Getting the app
 
@@ -42,6 +42,10 @@ Then pick one:
 For working on the app itself, the [README](https://github.com/IsaacThoman/squirmy#mobile-app) describes the **Squirmy Dev** development build, which installs next to the regular app and loads code from Metro.
 
 ## Connecting to your server
+
+Choose **Subsonic** for Navidrome or another OpenSubsonic server, or **Jellyfin** for a Jellyfin music library. See [Playing from other music servers](../other-music-servers.md) for sign-in, downloads, lyrics and the features available on each server.
+
+For a Squirmy server, leave **Squirmy** selected.
 
 1. On first launch, **Connect to your server** asks for its address. Type it as you would in a browser: `music.example.com`, or `http://192.168.1.20:4747` on your home network. Without `http://` or `https://`, the app tries HTTPS first and then HTTP.
 2. Choose **Continue**. The first time it reaches a server on your local network, iOS asks to allow Local Network access; allow it.

@@ -15,6 +15,25 @@ import { useTestDatabase } from './test/database.js'
 describe('server kernel', () => {
   useTestDatabase()
 
+  it('limits external music origins to media, images and connections', async () => {
+    const previous = process.env.SQUIRMY_MUSIC_ORIGINS
+    process.env.SQUIRMY_MUSIC_ORIGINS = 'https://music.example.com'
+    resetConfig()
+    const app = await buildApp()
+    try {
+      const policy = (await app.inject({ url: '/health' })).headers['content-security-policy']
+      expect(policy).toContain("img-src 'self' data: https://music.example.com;")
+      expect(policy).toContain("media-src 'self' blob: https://music.example.com;")
+      expect(policy).toContain("connect-src 'self' https://music.example.com;")
+      expect(policy).toContain("script-src 'self';")
+    } finally {
+      await app.close()
+      if (previous === undefined) delete process.env.SQUIRMY_MUSIC_ORIGINS
+      else process.env.SQUIRMY_MUSIC_ORIGINS = previous
+      resetConfig()
+    }
+  })
+
   it('answers the health and readiness checks', async () => {
     const app = await buildApp()
     const response = await app.inject({ method: 'GET', url: '/health' })

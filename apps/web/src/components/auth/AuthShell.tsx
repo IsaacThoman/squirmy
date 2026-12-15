@@ -1,4 +1,4 @@
-import { RotateCw, ServerCrash } from 'lucide-react'
+import { RotateCw, Server, ServerCrash } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Logo } from '@/components/layout/Logo'
 import { Button } from '@/components/ui/button'
@@ -48,7 +48,7 @@ export function SplashView() {
   )
 }
 
-export function UnreachableView({ message, onRetry }: { message: string; onRetry: () => void }) {
+export function UnreachableView({ message, onRetry, onExternal }: { message: string; onRetry: () => void; onExternal?: () => void }) {
   return (
     <AuthFrame title="Can’t reach the server" description={message}>
       <div className="flex flex-col gap-4">
@@ -57,6 +57,7 @@ export function UnreachableView({ message, onRetry }: { message: string; onRetry
           <span>Check that the server is running and that this device can reach it.</span>
         </div>
         <Button variant="primary" className="w-full" onClick={onRetry}><RotateCw />Try again</Button>
+        {onExternal && <Button variant="outline" className="w-full" onClick={onExternal}><Server />Other music servers</Button>}
       </div>
     </AuthFrame>
   )

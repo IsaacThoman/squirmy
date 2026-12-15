@@ -45,6 +45,17 @@ export function pinTarget(item: Collection): [LibraryPinKind, string] | null {
   }
 }
 
+export type CollectionMenuContext = {
+  offline: boolean;
+  viewer: Viewer | null | undefined;
+  sharing?: boolean;
+  similarAlbum?: boolean;
+  similarArtist?: boolean;
+  playlists?: boolean;
+  customMixes?: boolean;
+  pins?: boolean;
+};
+
 /**
  * The menu of a tile: an album has its page's menu (`albumActions`) but for saving, as its
  * row in Search does; anything else opens (Android, the TV). On iOS (`full`) every kind has its
@@ -53,18 +64,18 @@ export function pinTarget(item: Collection): [LibraryPinKind, string] | null {
  * state. In the Library, where it is known whether an item is pinned, Pin or Unpin ends the
  * menu. Offline only what opens a page is offered, which on iOS is no menu at all.
  */
-export function collectionActions(item: Collection, context: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
+export function collectionActions(item: Collection, context: CollectionMenuContext, run: CollectionRunners): RowAction[] {
   const actions = ownActions(item, context, run);
-  if (item.pinned === undefined || context.offline || !pinTarget(item)) return actions;
+  if (context.pins === false || item.pinned === undefined || context.offline || !pinTarget(item)) return actions;
   const pinned = item.pinned;
   return [...actions, pinned
     ? { title: 'Unpin', icon: 'pin.slash', onPress: () => run.pin(item, false) }
     : { title: 'Pin to top', icon: 'pin', onPress: () => run.pin(item, true) }];
 }
 
-function ownActions(item: Collection, context: { offline: boolean; viewer: Viewer | null | undefined }, run: CollectionRunners): RowAction[] {
+function ownActions(item: Collection, context: CollectionMenuContext, run: CollectionRunners): RowAction[] {
   if (run.full) return fullActions(item, context, run, run.full);
-  const { offline, viewer } = context;
+  const { offline, viewer, similarAlbum = true, similarArtist = true, playlists = true, customMixes = true } = context;
   const open = { title: 'Open', icon: 'music.note.list', onPress: () => run.open(item.href) };
   if (item.kind === 'album') {
     const { similarSongsHref } = item;
@@ -73,8 +84,8 @@ function ownActions(item: Collection, context: { offline: boolean; viewer: Viewe
     const entries = albumActions({ plays, offline, artists, named: item.otherArtists }, {
       play: shuffle => run.playAlbum(item.key, shuffle),
       enqueue: placement => run.enqueueAlbum(item, placement),
-      openSimilar: similarSongsHref ? () => run.open(similarSongsHref) : undefined,
-      addToPlaylist: () => run.addAlbumToPlaylist(item.key),
+      openSimilar: similarAlbum && similarSongsHref ? () => run.open(similarSongsHref) : undefined,
+      addToPlaylist: playlists ? () => run.addAlbumToPlaylist(item.key) : undefined,
       goToArtist: index => run.open(artists[index]!.href),
     });
     return entries.length ? entries : [open];
@@ -85,20 +96,20 @@ function ownActions(item: Collection, context: { offline: boolean; viewer: Viewe
       { title: 'Play', icon: 'play.fill', onPress: () => mix.play(item, false), quick: true },
       { title: 'Shuffle', icon: 'shuffle', onPress: () => mix.play(item, true), quick: true },
       open,
-      ...mixActions(item, { offline }, mix.actions(item)),
+      ...customMixes ? mixActions(item, { offline }, mix.actions(item)) : [],
     ];
   }
-  if (item.kind === 'artist' && !offline && !item.dim && item.similarSongsHref) {
+  if (item.kind === 'artist' && !offline && !item.dim && similarArtist && item.similarSongsHref) {
     return [open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];
   }
   return [open];
 }
 
 /** iOS: a tile's menu as its page's ⋯ (`CollectionRunners.full`). */
-function fullActions(item: Collection, { offline, viewer }: { offline: boolean; viewer: Viewer | null | undefined },
+function fullActions(item: Collection, { offline, viewer, sharing = true, similarAlbum = true, similarArtist = true, playlists = true, customMixes = true }: CollectionMenuContext,
   run: CollectionRunners, full: NonNullable<CollectionRunners['full']>): RowAction[] {
   if (offline) return [];
-  const share = full.share(item);
+  const share = sharing ? full.share(item) : null;
   const plays = (shuffle: boolean) => full.play(item, shuffle);
   const queues = (placement: 'next' | 'last') => full.enqueue(item, placement);
   if (item.kind === 'album') {
@@ -108,14 +119,14 @@ function fullActions(item: Collection, { offline, viewer }: { offline: boolean; 
     return [...albumActions({ plays, offline, artists, named: item.otherArtists }, {
       play: shuffle => run.playAlbum(item.key, shuffle),
       enqueue: placement => run.enqueueAlbum(item, placement),
-      openSimilar: similarSongsHref ? () => run.open(similarSongsHref) : undefined,
-      addToPlaylist: () => run.addAlbumToPlaylist(item.key),
+      openSimilar: similarAlbum && similarSongsHref ? () => run.open(similarSongsHref) : undefined,
+      addToPlaylist: playlists ? () => run.addAlbumToPlaylist(item.key) : undefined,
       goToArtist: index => run.open(artists[index]!.href),
     }), ...share ? [share] : []];
   }
   if (item.dim) return [];
-  const similar: RowAction[] = item.kind === 'artist' && item.similarSongsHref
+  const similar: RowAction[] = item.kind === 'artist' && similarArtist && item.similarSongsHref
     ? [{ title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }] : [];
-  const own = item.kind === 'mix' && run.mix ? mixActions(item, { offline, titleCase: true }, run.mix.actions(item)) : [];
+  const own = item.kind === 'mix' && run.mix && customMixes ? mixActions(item, { offline, titleCase: true }, run.mix.actions(item)) : [];
   return [...playActions(true, { play: plays, enqueue: queues }), ...similar, ...share ? [share] : [], ...own];
 }

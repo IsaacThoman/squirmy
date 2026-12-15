@@ -9,7 +9,7 @@ import { Button, CircularProgress, IconButton, ListItem, Text, gutter, list, sha
 import { useStreamingCache } from '../streamingCache/context';
 import type { CacheSummary } from '../streamingCache/manager';
 import {
-  capNote, capOptions, downloadQualityNote, downloadQualityOptions, useDownloadsScreen, wifiNote, type DownloadItem,
+  capNote, capOptions, downloadQualityOptions, useDownloadsScreen, wifiNote, type DownloadItem,
 } from './screen';
 import { storageBar } from './storageBar';
 
@@ -41,13 +41,13 @@ export function DownloadsScreen() {
       <Note error={screen.status.retry}>{screen.status.text}</Note>
       {screen.status.retry && <Button label="Try again" variant="tonal" icon="arrow.clockwise" onPress={screen.retry} style={styles.retry} />}
     </View>}
-    {empty && <SettingsEmpty icon="arrow.down.circle" title="Nothing downloaded yet"
+    {empty && screen.canDownload && <SettingsEmpty icon="arrow.down.circle" title="Nothing downloaded yet"
       description={`Tap the download button on an album, a playlist or Liked Songs, or choose Download in a song’s menu, to keep it on this ${screen.device} and play it without a connection.`} />}
     <Items title="Albums" items={screen.albums} onOpen={open} />
     <Items title="Playlists" items={screen.playlists} onOpen={open} />
     <Items title="Songs" items={screen.songs} onOpen={open} />
     {settings && <SettingsSection title="Settings" footer={screen.cap ? capNote : null}>
-      <ChoiceItem headline="Download quality" value={settings.downloadQuality} options={downloadQualityOptions} note={downloadQualityNote}
+      <ChoiceItem headline="Download quality" value={settings.downloadQuality} options={downloadQualityOptions} note={screen.qualityNote}
         onChange={screen.setQuality} />
       <SwitchItem headline="Wi-Fi only" supporting={wifiNote} value={settings.downloadOnWifiOnly} onChange={screen.setWifiOnly} />
       <ChoiceItem headline="Storage limit" value={screen.cap ?? 0} options={capChoices} note={capNote} onChange={value => screen.setCap(value || null)} />

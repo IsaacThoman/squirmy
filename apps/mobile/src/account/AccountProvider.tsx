@@ -1,11 +1,14 @@
 import { getPasskey } from '../../modules/passkeys';
 import AppIntents from '../../modules/app-intents';
 import NativeAudio from '../../modules/audio-engine';
-import { ApiError, createApiClient } from '@squirmy/client-core';
+import {
+  ApiError, createApiClient, createExternalClient, externalUser, loginExternal, registerExternalArtwork, startJellyfinConnect,
+  type ExternalAccount, type ExternalAuth, type ExternalBackend, type ExternalLibrary,
+} from '@squirmy/client-core';
 import { queryKeys, TwoFactorChallenge, type DeleteAccountRequest } from '@squirmy/contracts';
 import { focusManager, QueryClient, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
+  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import Constants from 'expo-constants';
 import { AppState, Keyboard, Platform } from 'react-native';
@@ -22,10 +25,11 @@ import { announce } from '../inlineFeedback';
 import { accountKey, type AccountChoice, type AccountStore } from './accounts';
 import { hasSession, reduceAuth, ssoRedirectResult, type AuthEvent, type AuthState } from './auth';
 import { clientName, fetchWithTimeout, serverFrom, type Server } from './server';
-import { clientDevice, createAccountStore, keychain, rememberUsername } from './storage';
+import { clientDevice, createAccountStore, externalStorage, forgetExternalStorage, keychain, randomUUID, rememberUsername } from './storage';
 import { deviceNoun } from '../thisDevice';
 
-export type Api = ReturnType<typeof createApiClient>;
+export type Api = ReturnType<typeof createApiClient> & { external?: ExternalBackend };
+export type LibraryChoice = { libraries: ExternalLibrary[]; select: (id?: string) => Promise<void>; cancel: () => void };
 
 const requestTimeoutMs = 15_000;
 /** Said on the account sheet (and sign-in) while the keychain refuses to keep the session. */
@@ -52,8 +56,15 @@ export function createQueryClient() {
   return queryClient;
 }
 
-function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUnauthorized?: () => void, reach?: HttpReach): Api {
+function apiFor(serverUrl: string, token: string | null, timeoutMs: number, onUnauthorized?: () => void, reach?: HttpReach, external?: ExternalAccount): Api {
   const fetch = fetchWithTimeout(timeoutMs);
+  if (external && token) {
+    const key = accountKey(serverUrl, externalUser(serverUrl, external).id);
+    return createExternalClient({
+      baseUrl: serverUrl, account: external, token, randomUUID, storage: externalStorage(key), onUnauthorized,
+      fetch: reach ? reach.watch(fetch) : fetch,
+    });
+  }
   return createApiClient({
     baseUrl: serverUrl,
     getToken: () => token,
@@ -92,7 +103,8 @@ type AccountContextValue = {
    * wants a code from an authenticator app: `signInWithCode` finishes then.
    */
   acceptTvSession: (response: import('@squirmy/contracts').AuthResponse) => Promise<void>;
-  signIn: (username: string, password: string) => Promise<{ twoFactor: string } | void>;
+  signIn: (username: string, password: string, apiKey?: boolean) => Promise<{ twoFactor?: string; choose?: LibraryChoice } | void>;
+  quickConnect: () => Promise<{ code: string; poll: (signal: AbortSignal) => Promise<{ choose?: LibraryChoice } | null> }>;
   signInWithCode: (challenge: string, code: string) => Promise<void>;
   /**
    * Signs in at the server's single sign-on provider in the system's sign-in sheet. Resolves
@@ -206,17 +218,33 @@ export function AccountProvider({ children }: PropsWithChildren) {
 
   // Keyed on the URL, not the server object: a rename or update must not replace the client,
   // since playback and downloads are built on it.
-  const api = useMemo(() => serverUrl === null ? null : apiFor(serverUrl, token, requestTimeoutMs, token ? () => {
+  const external = server?.external;
+  const waitingForExternal = Boolean(server?.protocol && !token);
+  const api = useMemo(() => serverUrl === null || waitingForExternal ? null : apiFor(serverUrl, token, requestTimeoutMs, token ? () => {
     // The server no longer takes this token: it is dropped, and the account waits for its sign-in.
     const key = currentRef.current;
-    if (key && store.token(key) === token) store.signOut(key);
+    // Two libraries can share a Subsonic password. A late response belongs to its original account.
+    if (!key || key !== current || store.token(key) !== token) return;
+    store.signOut(key);
     release();
     dispatch({ type: 'unauthorized', token });
-  } : undefined, reach), [reach, release, serverUrl, store, token]);
+  } : undefined, reach, external), [current, external, reach, release, serverUrl, store, token, waitingForExternal]);
+
+  // Cached album pages may render immediately, before the first network response.
+  const [artworkFor, setArtworkFor] = useState<Api | null>(null);
+  useLayoutEffect(() => {
+    if (!api?.external || !serverUrl) {
+      setArtworkFor(null);
+      return;
+    }
+    const release = registerExternalArtwork(serverUrl, api.external);
+    setArtworkFor(api);
+    return release;
+  }, [api, serverUrl]);
 
   // Keeps the user fresh and notices a revoked session (a 401 signs out through `onUnauthorized`).
   const me = useQuery({
-    queryKey: ['me', server?.url, token],
+    queryKey: ['me', server?.url, external ? current : token],
     queryFn: () => api!.auth.me(),
     enabled: Boolean(token && api),
     refetchInterval: 5 * 60_000,
@@ -230,10 +258,10 @@ export function AccountProvider({ children }: PropsWithChildren) {
   const status = useQuery({
     queryKey: [...queryKeys.setupStatus(), server?.url],
     queryFn: () => api!.auth.setupStatus(),
-    enabled: Boolean(api),
+    enabled: Boolean(api && !server?.protocol),
   });
   useEffect(() => {
-    if (status.data && server) dispatch({ type: 'serverLoaded', server: serverFrom(server.url, status.data) });
+    if (status.data && server && !server.protocol) dispatch({ type: 'serverLoaded', server: serverFrom(server.url, status.data) });
   }, [server, status.data]);
 
   const value = useMemo<AccountContextValue>(() => {
@@ -246,6 +274,40 @@ export function AccountProvider({ children }: PropsWithChildren) {
       queryClient.clear();
       pagesRead.current = null;
       if (server) await restoreCache(queryClient, accountKey(server.url, user.id));
+    };
+    // A second Jellyfin login on the same DeviceId revokes the first library's token.
+    const jellyfinDeviceId = () => server?.external?.deviceId ?? randomUUID();
+    const finishExternal = async (auth: ExternalAuth, signal?: AbortSignal) => {
+      if (!server?.protocol) return;
+      let cancelled = false;
+      let opening = false;
+      const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        if (auth.account.kind === 'jellyfin') {
+          void apiFor(server.url, auth.token, requestTimeoutMs, undefined, undefined, auth.account).auth.logout().catch(() => undefined);
+        }
+      };
+      if (signal?.aborted) return cancel();
+      const libraries = auth.account.libraries ?? [];
+      const select = async (libraryId?: string, check?: AbortSignal) => {
+        if (opening || cancelled) return;
+        opening = true;
+        const library = libraries.find(item => item.id === libraryId);
+        const external = { ...auth.account, libraryId: library?.id };
+        const user = externalUser(server.url, external);
+        const name = external.serverName;
+        rememberUsername(server.url, user.username);
+        await open(user);
+        if (cancelled || check?.aborted) return cancel();
+        dispatch({
+          type: 'signedIn', token: auth.token, user,
+          server: { ...server, name, version: external.version, external },
+        });
+      };
+      const saved = server.external?.userId === auth.account.userId ? server.external.libraryId : undefined;
+      if (libraries.length > 1 && !libraries.some(item => item.id === saved)) return { choose: { libraries, select, cancel } };
+      return select(saved ?? auth.account.libraryId ?? libraries[0]?.id, signal);
     };
     const switchTo = async (key: string) => {
       const account = store.account(key);
@@ -277,7 +339,30 @@ export function AccountProvider({ children }: PropsWithChildren) {
         await open(response.user);
         dispatch({ type: 'signedIn', token: response.token, user: response.user });
       },
-      signIn: async (username, password) => {
+      quickConnect: async () => {
+        if (server?.protocol !== 'jellyfin') throw new Error('Choose a Jellyfin server first.');
+        const session = await startJellyfinConnect({
+          baseUrl: server.url, deviceId: jellyfinDeviceId(),
+          fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
+        });
+        return {
+          code: session.code,
+          poll: async signal => {
+            const auth = await session.poll();
+            if (!auth) return null;
+            return (await finishExternal(auth, signal)) ?? {};
+          },
+        };
+      },
+      signIn: async (username, password, apiKey = false) => {
+        if (server?.protocol) {
+          const deviceId = server.protocol === 'jellyfin' ? jellyfinDeviceId() : (await clientDevice()).id;
+          const auth = await loginExternal(server.protocol, {
+            baseUrl: server.url, username: username.trim(), password, apiKey, deviceId,
+            fetch: fetchWithTimeout(requestTimeoutMs), randomUUID,
+          });
+          return finishExternal(auth);
+        }
         let response;
         try {
           response = await api!.auth.login({ username: username.trim(), password, device: await clientDevice() });
@@ -357,7 +442,8 @@ export function AccountProvider({ children }: PropsWithChildren) {
         const account = store.account(key);
         if (!account || key === current) return;
         const saved = store.token(key);
-        if (saved) void apiFor(account.server.url, saved, requestTimeoutMs).auth.logout().catch(() => undefined);
+        if (saved) void apiFor(account.server.url, saved, requestTimeoutMs, undefined, undefined, account.server.external).auth.logout().catch(() => undefined);
+        if (account.server.external) forgetExternalStorage(key);
         store.remove(key);
         removeCache(key);
         NativeAudio?.clearCache?.(`${key}:`);
@@ -368,7 +454,7 @@ export function AccountProvider({ children }: PropsWithChildren) {
     };
   }, [accounts, api, current, queryClient, reach, release, returnTo, server, setAddingFrom, state, store, token, unsaved]);
 
-  return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
+  return <AccountContext.Provider value={value}>{api?.external && artworkFor !== api ? null : children}</AccountContext.Provider>;
 }
 
 /** The provider's error code from a single sign-on that came back without signing in. */

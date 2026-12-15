@@ -3,13 +3,16 @@ import { queryKeys, type SetupStatus, type User } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { createContext, useContext } from 'react'
 import { useApi } from '@/api/services'
+import { useIsExternal } from './external-context'
 
 export const setupStatusKey = queryKeys.setupStatus()
+export const externalSetupStatusKey = [...setupStatusKey, 'external'] as const
 const isAuthKey = (key: readonly unknown[]) => key.length === 1 && (key[0] === setupStatusKey[0] || key[0] === queryKeys.me()[0])
 
 export function useSetupStatus() {
   const api = useApi()
-  return useQuery({ queryKey: setupStatusKey, queryFn: () => api.auth.setupStatus() })
+  const queryKey = useIsExternal() ? externalSetupStatusKey : setupStatusKey
+  return useQuery({ queryKey, queryFn: () => api.auth.setupStatus() })
 }
 
 /** Whether the server has the wantlist on. Off (the default), the app shows no trace of it. */
@@ -66,10 +69,12 @@ export function setSigningOut(value: boolean) {
 export function useMe() {
   const api = useApi()
   const client = useQueryClient()
+  const external = useIsExternal()
   return useQuery({
     queryKey: queryKeys.me(),
-    queryFn: async () => {
-      if (signOutPending()) {
+    queryFn: async ({ signal }) => {
+      // Only the Squirmy API can revoke a pending native session cookie.
+      if (!external && signOutPending()) {
         await finishSignOut(api)
         return null
       }
@@ -77,7 +82,8 @@ export function useMe() {
         if (!(error instanceof ApiError && error.status === 401)) throw error
         // Signed in until now, so the server ended the session (signed out elsewhere, the
         // password changed, the account disabled; the socket closing is what asks): sign-in says so.
-        if (!signingOut) signedOut(client)
+        // A cancelled account check can still finish after switching servers.
+        if (!signingOut && !signal.aborted) signedOut(client)
         return null
       })
     },
@@ -105,9 +111,14 @@ export function useSignInNotice(): string | null {
  * `notice` when given.
  */
 export function setSignedInUser(client: QueryClient, user: User | null, notice?: SignInNotice) {
-  client.removeQueries({ predicate: query => !isAuthKey(query.queryKey) })
   if (user) setSignOutPending(false)
-  else if (notice) client.setQueryData(signInNoticeKey, notice)
+  setCachedUser(client, user, notice)
+}
+
+/** Switch the visible account without changing the status of Squirmy's session cookie. */
+export function setCachedUser(client: QueryClient, user: User | null, notice?: SignInNotice) {
+  client.removeQueries({ predicate: query => !isAuthKey(query.queryKey) })
+  if (!user && notice) client.setQueryData(signInNoticeKey, notice)
   client.setQueryData(queryKeys.me(), user)
 }
 

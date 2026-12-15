@@ -5,6 +5,7 @@ import { useCollectionDownload, useDownloadActions, useViewer } from '../downloa
 import { downloadStatus, markProgress, type CollectionDownload } from '../downloads/model';
 import type { AlbumNavProps } from './AlbumButtons';
 import type { DetailLine } from './AlbumMetadata';
+import { useCapabilities } from './capabilities';
 import { tapFeedback } from './shared';
 import { showAlert } from '../dialog';
 
@@ -22,6 +23,7 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
   const actions = useDownloadActions();
   const viewer = useViewer();
   const { offline } = useRealtime();
+  const { canDownload } = useCapabilities();
   const startable = typeof tracks === 'boolean' ? tracks : Boolean(tracks?.some(track => isPlayable(track, viewer)));
   const remove = (cancel: boolean) => {
     tapFeedback();
@@ -33,7 +35,7 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
   };
   let nav: AlbumNavProps | false = false;
   if (!download) {
-    if (startable && !offline) nav = { icon: 'arrow.down.circle', label: `Download ${title}`, onPress: () => { tapFeedback(); start(); } };
+    if (startable && !offline && canDownload) nav = { icon: 'arrow.down.circle', label: `Download ${title}`, onPress: () => { tapFeedback(); start(); } };
   } else if (download.state === 'done') {
     nav = { icon: 'arrow.down.circle.fill', label: `Downloaded. Remove ${title} from this device`, selected: true, onPress: () => remove(false) };
   } else if (download.state === 'incomplete') {
@@ -43,7 +45,7 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
       selected: true, onPress: () => remove(false),
     };
   } else if (download.state === 'failed') {
-    nav = removeOnFailure
+    nav = removeOnFailure || !canDownload
       ? { icon: 'exclamationmark.circle', label: `Remove ${title} from this device`, failed: true, onPress: () => remove(false) }
       : { icon: 'exclamationmark.circle', label: `Retry downloading ${title}`, failed: true, onPress: () => { tapFeedback(); actions.retry(); } };
   } else if (download.state === 'downloading') {
@@ -51,17 +53,17 @@ export function useDownloadControl(collectionId: string, title: string, tracks: 
   } else {
     nav = { icon: 'arrow.down.circle.dotted', label: `Waiting to download ${title}. Stop download`, onPress: () => remove(true) };
   }
-  return { nav, line: download ? downloadLine(download, actions.retry) : false };
+  return { nav, line: download ? downloadLine(download, canDownload ? actions.retry : undefined) : false };
 }
 
 /** The status as one of the page's lines: how far a download is, and Retry for what failed. */
-function downloadLine(download: CollectionDownload, onRetry: () => void): DetailLine {
+function downloadLine(download: CollectionDownload, onRetry?: () => void): DetailLine {
   if (download.total === 0) return { text: 'No songs available to download' };
   const { text: status, retry } = downloadStatus(download);
   // The column beside the cover is narrow: "1 not available" wraps as a whole, not after its count.
-  const text = status.replace(/(\d+) not available/, '$1 not available');
+  const text = status.replace(/(\d+) not available/, '$1\u00a0not\u00a0available');
   return {
     text: download.state === 'downloading' ? `${text} · ${Math.round(markProgress(download.progress) * 100)}%` : text,
-    action: retry ? { label: 'Retry', onPress: onRetry } : undefined,
+    action: retry && onRetry ? { label: 'Retry', onPress: onRetry } : undefined,
   };
 }

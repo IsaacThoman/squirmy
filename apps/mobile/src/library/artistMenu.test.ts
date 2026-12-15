@@ -27,4 +27,12 @@ describe('artistMenu', () => {
     expect(artistMenu({ ...loaded, offline: true }, runners())).toEqual([]);
     expect(artistMenu({ ...loaded, placeholder: true }, runners()).map(entry => entry.title)).toEqual(['Block artist']);
   });
+
+  it('hides Share, Block artist and optional Similar songs when unsupported', () => {
+    expect(artistMenu({ ...loaded, share: false, blocks: false, similar: true }, runners()).map(entry => entry.title))
+      .toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue', 'Similar songs']);
+    expect(artistMenu({ ...loaded, share: false, blocks: false, similar: false }, runners()).map(entry => entry.title))
+      .toEqual(['Play', 'Shuffle', 'Play next', 'Add to queue']);
+    expect(artistMenu({ ...loaded, placeholder: true, share: false, blocks: false }, runners())).toEqual([]);
+  });
 });

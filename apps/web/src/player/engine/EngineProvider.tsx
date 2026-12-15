@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAudioSettings, subscribeAudioSettings } from '../audio-settings'
 import { createBrowserEngine } from './choose'
+import { CrossfadeEngine } from './crossfade-engine'
 import { EngineContext } from './engine-context'
 import { eqGains } from './equalizer'
 import { supportsOutputDevice } from './output'
 import type { BrowserEngine } from './types'
+import { WebPlayerEngine } from './web-engine'
 
 /** What counts as a user gesture for starting audio. */
 const GESTURES = ['pointerdown', 'keydown'] as const
@@ -14,12 +16,27 @@ declare global {
   interface Window { squirmyPageEngine?: BrowserEngine }
 }
 
-/** One audio engine per page. Nothing plays until something drives it. */
-export function EngineProvider({ children }: { children: ReactNode }) {
-  const [standard] = useState(createBrowserEngine)
+function createElementEngine(): BrowserEngine {
+  return new CrossfadeEngine({ createEngine: options => new WebPlayerEngine(options) })
+}
+
+/** One audio engine per page (or an element-only engine for external servers). Nothing plays until something drives it. */
+export function EngineProvider({ children, elementOnly = false }: { children: ReactNode; elementOnly?: boolean }) {
+  const [standard] = useState(() => elementOnly ? createElementEngine() : createBrowserEngine())
   const [replacement, replace] = useState<BrowserEngine | null>(null)
   const slot = useMemo(() => ({ engine: replacement ?? standard, replace }), [replacement, standard])
   const engine = slot.engine
+  const mounted = useRef(false)
+  useEffect(() => {
+    if (!elementOnly) return
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      // StrictMode replays effects on the same instance. Disposing removes the
+      // element listeners permanently, so wait until that replay has finished.
+      queueMicrotask(() => { if (!mounted.current) standard.dispose() })
+    }
+  }, [elementOnly, standard])
   useEffect(() => {
     if (!import.meta.env.DEV) return
     window.squirmyPageEngine = engine

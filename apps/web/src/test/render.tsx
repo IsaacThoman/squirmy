@@ -4,6 +4,7 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { createQueryClient } from '@/api/query-client'
 import { ServicesContext, type Services } from '@/api/services'
+import { ExternalSessionProvider } from '@/auth/external'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { FixtureProviders } from '@/fixtures/FixtureProviders'
 import { EngineProvider } from '@/player/engine/EngineProvider'
@@ -19,13 +20,15 @@ export function renderWithApp(ui: ReactElement, route = '/', services: Services 
   const result = render(
     <ServicesContext value={services}>
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[route]}>
-          <TooltipProvider>
-            <EngineProvider>
-              <FixtureProviders>{ui}</FixtureProviders>
-            </EngineProvider>
-          </TooltipProvider>
-        </MemoryRouter>
+        <ExternalSessionProvider>
+          <MemoryRouter initialEntries={[route]}>
+            <TooltipProvider>
+              <EngineProvider>
+                <FixtureProviders>{ui}</FixtureProviders>
+              </EngineProvider>
+            </TooltipProvider>
+          </MemoryRouter>
+        </ExternalSessionProvider>
       </QueryClientProvider>
     </ServicesContext>,
   )

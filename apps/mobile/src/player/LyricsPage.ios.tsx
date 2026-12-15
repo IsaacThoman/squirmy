@@ -171,7 +171,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   useEffect(() => () => onControlsHidden?.(false), [onControlsHidden]);
 
   const scroll = useAnimatedRef<Animated.ScrollView>();
-  const offset = useScrollOffset(scroll);
+  const offset = useScrollOffset(lines.length ? scroll : null);
   const wave: Wave = { shift: useSharedValue(0), clock: useSharedValue(waveDuration) };
   const lineBoxes = useRef<LineBox[]>([]);
   const [viewport, setViewport] = useState(0);

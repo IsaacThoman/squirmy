@@ -23,7 +23,14 @@ const SEEK_STEP_SECONDS = 10
 
 /** One artwork entry per served rendition, so the system picks the size it shows. */
 export function mediaArtwork(url: (size: ArtSize) => string): MediaImage[] {
-  return ART_SIZES.map(size => ({ src: url(size), sizes: `${size}x${size}`, type: 'image/webp' }))
+  return ART_SIZES.flatMap(size => {
+    const src = url(size)
+    if (!src) return []
+    let pathname = src
+    try { pathname = new URL(src, 'http://localhost').pathname } catch { /* keep raw */ }
+    const isWebp = pathname.endsWith('.webp') || /^\/(?:api\/v1\/)?art\//.test(pathname)
+    return [{ src, sizes: `${size}x${size}`, ...(isWebp ? { type: 'image/webp' } : {}) }]
+  })
 }
 
 /** The Media Session position state in seconds, or null while the duration is unknown. */

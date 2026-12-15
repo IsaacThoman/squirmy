@@ -14,6 +14,7 @@ import { homeQuery, itemsOf, useLikedMixes, useLikedTracks, usePlaylists } from 
 import { useApi } from '@/api/services'
 import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
+import { useIsExternal } from '@/auth/external'
 import { useCurrentUser, useWantlistEnabled } from '@/auth/session'
 import { AppShell, type SearchDialogState, type SettingsDialogState } from '@/components/layout/AppShell'
 import { ErrorBoundary, ErrorMessage } from '@/components/layout/ErrorBoundary'
@@ -46,11 +47,12 @@ const renderSettings = (state: SettingsDialogState) => <SettingsDialogMount {...
 
 export function ShellPage() {
   const user = useCurrentUser()
+  const isExternal = useIsExternal()
   const logout = useLogout()
   const controls = usePlayerControls()
   const { playPlaylist, playLoaded } = usePlayCollections()
   const playlists = usePlaylists().data?.items ?? noPlaylists
-  const folders = usePlaylistFolders().data
+  const folders = usePlaylistFolders(!isExternal).data
   const moveFolder = useMovePlaylistToFolder()
   const [playlistDialog, setPlaylistDialog] = useState<'folder' | 'import' | null>(null)
   const liked = useLikedTracks()
@@ -62,8 +64,8 @@ export function ShellPage() {
   const openFolderDialog = useEventCallback(() => setPlaylistDialog('folder'))
   const openImportDialog = useEventCallback(() => setPlaylistDialog('import'))
   const folderProps = useMemo(() => (
-    folders ? { items: folders, onMove: moveFolder, onCreate: openFolderDialog, onImport: openImportDialog } : undefined
-  ), [folders, moveFolder, openFolderDialog, openImportDialog])
+    !isExternal && folders ? { items: folders, onMove: moveFolder, onCreate: openFolderDialog, onImport: openImportDialog } : undefined
+  ), [isExternal, folders, moveFolder, openFolderDialog, openImportDialog])
 
   useEffect(() => {
     // The first ⌘, then opens at once; without it a slow connection shows nothing until the download ends.
@@ -123,6 +125,7 @@ function SettingsDialogMount(state: SettingsDialogState) {
 /** Mounted only while the dialog is open, so each search starts with nothing typed and nothing found. */
 function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) {
   const api = useApi()
+  const isExternal = useIsExternal()
   const navigate = useNavigate()
   const wantlistEnabled = useWantlistEnabled()
   const user = useCurrentUser()
@@ -136,15 +139,16 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
   const close = () => onOpenChange(false)
   const commands = usePaletteCommands(shell)
   // Today's mixes (Home's Made for you) plus any mixes the user saved to their library.
-  const home = useQuery({ ...homeQuery(api), staleTime: Infinity })
-  const savedMixes = useLikedMixes()
+  const home = useQuery({ ...homeQuery(api), staleTime: Infinity, enabled: !isExternal })
+  const savedMixes = useLikedMixes(!isExternal)
   const mixes = useMemo(() => {
+    if (isExternal) return []
     const made = (home.data?.sections ?? []).flatMap(section => (
       section.kind === 'items' && section.id === 'made-for-you' ? section.items.flatMap(item => item.kind === 'mix' ? [item.mix] : []) : []
     ))
     const seen = new Set(made.map(mix => mix.id))
     return [...made, ...(savedMixes.data?.items ?? []).filter(mix => !seen.has(mix.id))]
-  }, [home.data, savedMixes.data])
+  }, [isExternal, home.data, savedMixes.data])
   const destinations = useMemo<SearchDestination[]>(() => [
     { label: 'Home', to: '/', icon: House },
     { label: 'Search and browse genres', to: '/search', icon: Search },
@@ -153,13 +157,13 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
     { label: 'Artists', to: '/library?filter=artists', icon: MicVocal },
     { label: 'Songs', to: '/library?filter=songs', icon: Music2 },
     { label: 'Playlists', to: '/library?filter=playlists', icon: ListMusic },
-    { label: 'Mixes', to: '/library?filter=mixes', icon: Sparkles },
+    ...(!isExternal ? [{ label: 'Mixes', to: '/library?filter=mixes', icon: Sparkles }] : []),
     { label: 'Liked Songs', to: '/liked', icon: Heart },
     ...mixes.map(mix => ({ label: mix.name, to: `/mix/${mix.id}`, icon: Sparkles })),
     ...(wantlistEnabled ? [{ label: 'Wantlist', to: '/wantlist', icon: Bookmark }] : []),
-    ...(canUploadMusic(user) ? [{ label: 'Add music', to: '/imports', icon: Upload }] : []),
-    ...(user.role === 'admin' ? [{ label: 'Admin panel', to: '/admin', icon: ShieldCheck }] : []),
-  ], [user, wantlistEnabled, mixes])
+    ...(!isExternal && canUploadMusic(user) ? [{ label: 'Add music', to: '/imports', icon: Upload }] : []),
+    ...(!isExternal && user.role === 'admin' ? [{ label: 'Admin panel', to: '/admin', icon: ShieldCheck }] : []),
+  ], [isExternal, user, wantlistEnabled, mixes])
 
   // The page a highlighted row opens starts loading once the highlight rests on it.
   const client = useQueryClient()
