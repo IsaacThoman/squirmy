@@ -1,4 +1,4 @@
-import type { SavedSession, SessionClient, TrackStore } from '@squirmy/client-core';
+import type { ExternalPlay, SavedSession, SessionClient, TrackStore } from '@squirmy/client-core';
 import type { SessionQueue, SessionState, TrackSummary } from '@squirmy/contracts';
 import { accountItem } from '../data/accountStorage';
 import { joinSaved, SAVED_FORMAT, sameQueue, splitSaved, type SavedQueue, type SavedStateItem } from './sessionHalves';
@@ -9,6 +9,7 @@ const keptBehind = 20;
 
 const stateItem = (account: string) => accountItem<SavedStateItem>('session', account);
 const queueItem = (account: string) => accountItem<SavedQueue>('sessionQueue', account);
+export const pendingPlaysItem = (account: string) => accountItem<ExternalPlay[]>('plays', account);
 
 /** The session as the last run left it, with the summaries its entries need to show offline. */
 export function loadSession(account: string): { session: SavedSession; tracks: TrackSummary[] } | null {
@@ -18,19 +19,19 @@ export function loadSession(account: string): { session: SavedSession; tracks: T
 /**
  * Returns a function that saves the session. The state half is small and written every
  * time; the queue half (thousands of entries on a long queue) only when it changed, or when
- * more of its summaries have loaded since. Both are written off the JS thread.
+ * a summary loaded or changed (including a heart). Both are written off the JS thread.
  */
 export function sessionSaver(account: string, client: SessionClient, tracks: TrackStore): () => void {
   let savedQueue: SessionQueue | null = null;
-  let savedTracks = -1;
+  let savedTracks: TrackSummary[] = [];
   return () => {
     const { state, queue } = splitSaved(client.save());
     const snapshot = client.getSnapshot();
     const summaries = summariesOf(snapshot.session, snapshot.queue, tracks);
-    if (!sameQueue(savedQueue, queue) || summaries.length !== savedTracks) {
+    if (!sameQueue(savedQueue, queue) || summaries.length !== savedTracks.length || summaries.some((track, i) => track !== savedTracks[i])) {
       queueItem(account).writeAsync({ format: SAVED_FORMAT, queue, tracks: summaries });
       savedQueue = queue;
-      savedTracks = summaries.length;
+      savedTracks = summaries;
     }
     stateItem(account).writeAsync({ format: SAVED_FORMAT, session: state });
   };

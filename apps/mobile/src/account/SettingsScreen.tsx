@@ -16,6 +16,7 @@ import {
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { audioFormatRules, audioFormatSummary } from '../audioFormats';
 import { StorageSection } from '../streamingCache/StorageSection';
+import { useAccount } from './AccountProvider';
 import { PasskeysSection } from './PasskeysSection';
 import { serviceNames } from './scrobbling';
 import { ActionItem, ChoiceItem, Note, SectionLoading, SettingsPage, SettingsSection, SwitchItem } from './SettingsList';
@@ -51,8 +52,12 @@ const deleteAccountNote = 'Deletes your likes, playlists, listening history and 
  */
 export function SettingsScreen() {
   const router = useRouter();
+  const { state } = useAccount();
   const screen = useSettingsScreen();
   const { settings, update } = screen;
+  const external = state.status === 'signedIn' ? state.server.external : undefined;
+  const isExternal = Boolean(external);
+  const showRatings = !isExternal || external?.kind === 'subsonic';
   const lastFm = screen.lastFm;
   const boosts = useNormalizationBoosts();
   const equalizerAvailable = useEqualizerAvailable();
@@ -67,8 +72,8 @@ export function SettingsScreen() {
     {settings ? <>
       <SettingsSection title="Playback" error={screen.errors.playback}>
         {/* The account's order of formats, first one named, each fetched on demand or not: on its own page. */}
-        <ListItem headline="Audio format" supporting={audioFormatSummary(audioFormatRules(settings))}
-          accessibilityLabel={`Audio format, ${audioFormatSummary(audioFormatRules(settings))}`} onPress={() => router.push('/audio-format')} />
+        {!isExternal && <ListItem headline="Audio format" supporting={audioFormatSummary(audioFormatRules(settings))}
+          accessibilityLabel={`Audio format, ${audioFormatSummary(audioFormatRules(settings))}`} onPress={() => router.push('/audio-format')} />}
         <ChoiceItem headline="Volume normalization" value={settings.normalization} options={normalizationOptions}
           note={normalizationNote(boosts)} onChange={normalization => update({ normalization })} />
         {/* Only normalization has a target: with it off, songs play as they are. */}
@@ -90,44 +95,46 @@ export function SettingsScreen() {
         <SwitchItem headline={adaptiveQualityLabel} supporting={copy.adaptiveQuality} value={settings.adaptiveQuality}
           onChange={adaptiveQuality => update({ adaptiveQuality })} />
       </SettingsSection>
-      <SettingsSection title="Library" error={screen.errors.library} footer={copy.libraryFooter}>
-        <SwitchItem headline={copy.serverMusic.label} supporting={copy.serverMusic.supporting} value={settings.libraryIncludesServerMusic}
-          onChange={screen.setLibraryIncludesServerMusic} />
+      {showRatings && <SettingsSection title="Library" error={screen.errors.library} footer={isExternal ? null : copy.libraryFooter}>
+        {!isExternal && <SwitchItem headline={copy.serverMusic.label} supporting={copy.serverMusic.supporting} value={settings.libraryIncludesServerMusic}
+          onChange={screen.setLibraryIncludesServerMusic} />}
         <SwitchItem headline={ratingsLabel} supporting={copy.ratings} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
         {/* Shown off and inert while an admin keeps explicit content off for the account. */}
-        <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? copy.explicitRestricted : copy.explicit}
-          value={screen.allowExplicit} disabled={screen.explicitRestricted} onChange={screen.setAllowExplicit} />
-      </SettingsSection>
+        {!isExternal && <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? copy.explicitRestricted : copy.explicit}
+          value={screen.allowExplicit} disabled={screen.explicitRestricted} onChange={screen.setAllowExplicit} />}
+      </SettingsSection>}
     </> : screen.settingsFailure
       ? <SettingsSection title="Settings" error={screen.settingsFailure.description}>
         {screen.settingsFailure.retry && <ActionItem headline="Try again" icon="arrow.clockwise" onPress={screen.settingsFailure.retry} />}
       </SettingsSection>
       : <SectionLoading label="Loading settings" />}
-    <PasskeysSection />
+    {!isExternal && <PasskeysSection />}
     <StorageSection />
-    {settings && <SettingsSection title="Privacy" error={screen.errors.privacy}>
+    {settings && !isExternal && <SettingsSection title="Privacy" error={screen.errors.privacy}>
       <SwitchItem headline={shareActivityLabel} supporting={copy.shareActivity} value={settings.shareActivity} onChange={screen.setShareActivity} />
       <SwitchItem headline={copy.shareNowPlaying.label} supporting={copy.shareNowPlaying.supporting} value={settings.shareNowPlaying ?? false}
         onChange={screen.setShareNowPlaying} />
     </SettingsSection>}
-    {/* Settings' own failure says it already; the connections have one only when they fail alone. */}
-    {screen.scrobblingFailure && !screen.settingsFailure && <SettingsSection title="Scrobbling" error={screen.scrobblingFailure.description}>
-      {screen.scrobblingFailure.retry && <ActionItem headline="Try again" icon="arrow.clockwise" onPress={screen.scrobblingFailure.retry} />}
-    </SettingsSection>}
-    {screen.listenBrainz && <ListenBrainzSection service={screen.listenBrainz} enabled={screen.scrobbleEnabled(screen.listenBrainz)}
-      busy={screen.connectingListenBrainz} error={screen.errors.listenbrainz} onConnect={screen.connectListenBrainz}
-      onToggle={enabled => screen.setScrobbling('listenbrainz', enabled)} onDisconnect={() => screen.disconnect('listenbrainz')} />}
-    {/* Without the server's Last.fm key there is nothing to connect; only an admin can add one. */}
-    {lastFm?.available && <SettingsSection title="Last.fm" footer={scrobbleFooter(lastFm, screen.scrobbleEnabled(lastFm))} error={screen.errors.lastfm}>
-      <ServiceStatus service={lastFm} enabled={screen.scrobbleEnabled(lastFm)} onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />
-      {lastFm.connected && !lastFm.needsAttention
-        ? <ActionItem headline="Disconnect" icon="xmark" destructive onPress={() => screen.disconnect('lastfm')} />
-        : <ActionItem headline={lastFm.connected ? 'Connect again' : 'Connect'} icon="arrow.up.forward.square" onPress={screen.connectLastFm} />}
-    </SettingsSection>}
-    {lastFm && !lastFm.available && screen.isAdmin && <SettingsSection title="Last.fm" footer={lastFmAdminNote} />}
-    <SettingsSection title="Account" footer={deleteAccountNote}>
+    {!isExternal && <>
+      {/* Settings' own failure says it already; the connections have one only when they fail alone. */}
+      {screen.scrobblingFailure && !screen.settingsFailure && <SettingsSection title="Scrobbling" error={screen.scrobblingFailure.description}>
+        {screen.scrobblingFailure.retry && <ActionItem headline="Try again" icon="arrow.clockwise" onPress={screen.scrobblingFailure.retry} />}
+      </SettingsSection>}
+      {screen.listenBrainz && <ListenBrainzSection service={screen.listenBrainz} enabled={screen.scrobbleEnabled(screen.listenBrainz)}
+        busy={screen.connectingListenBrainz} error={screen.errors.listenbrainz} onConnect={screen.connectListenBrainz}
+        onToggle={enabled => screen.setScrobbling('listenbrainz', enabled)} onDisconnect={() => screen.disconnect('listenbrainz')} />}
+      {/* Without the server's Last.fm key there is nothing to connect; only an admin can add one. */}
+      {lastFm?.available && <SettingsSection title="Last.fm" footer={scrobbleFooter(lastFm, screen.scrobbleEnabled(lastFm))} error={screen.errors.lastfm}>
+        <ServiceStatus service={lastFm} enabled={screen.scrobbleEnabled(lastFm)} onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />
+        {lastFm.connected && !lastFm.needsAttention
+          ? <ActionItem headline="Disconnect" icon="xmark" destructive onPress={() => screen.disconnect('lastfm')} />
+          : <ActionItem headline={lastFm.connected ? 'Connect again' : 'Connect'} icon="arrow.up.forward.square" onPress={screen.connectLastFm} />}
+      </SettingsSection>}
+      {lastFm && !lastFm.available && screen.isAdmin && <SettingsSection title="Last.fm" footer={lastFmAdminNote} />}
+    </>}
+    {!isExternal && <SettingsSection title="Account" footer={deleteAccountNote}>
       <ActionItem headline="Delete account…" icon="trash" destructive onPress={() => router.push('/delete-account')} />
-    </SettingsSection>
+    </SettingsSection>}
   </SettingsPage>;
 }
 

@@ -51,12 +51,12 @@ export function useResultMenus() {
         ...save,
         ...(save.length ? [{ kind: 'separator' as const }] : []),
         { label: 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) },
-        {
+        ...(library.canBlock ? [{
           label: blocked ? 'Unblock artist' : 'Block artist',
           icon: <Ban />,
           onSelect: () => library.setArtistBlocked({ id: artist.id, name: artist.name }, !blocked),
           done: blocked ? 'Artist unblocked' : 'Artist blocked',
-        },
+        }] : []),
       ]
     }
     if (item.type === 'playlist') {
@@ -98,7 +98,7 @@ export function useResultMenus() {
       want: library.wantlistEnabled && !plays && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
       onGoToArtist: artist => navigate(`/artist/${artist.id}`),
       blockedArtistIds: viewer?.blockedArtistIds,
-      onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
+      onToggleBlockArtist: library.canBlock ? (artist, blocked) => library.setArtistBlocked(artist, blocked) : undefined,
       onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
     })
   }

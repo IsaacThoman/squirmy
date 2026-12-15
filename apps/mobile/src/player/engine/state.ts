@@ -57,5 +57,10 @@ export function playbackErrorMessage(native: string): string {
   if (is(['-1100', '-1011'], /not found|\b(403|404|410)\b/i)) return 'The server couldn’t find this track.';
   if (is(['-1200', '-1202'], /certificate|secure connection/i)) return 'The server’s certificate isn’t trusted.';
   if (/cannot open|format|unsupported|decode/i.test(native)) return 'This track’s file can’t be played.';
-  return native || 'This track couldn’t be played.';
+  return redactMediaUrls(native) || 'This track couldn’t be played.';
+}
+
+/** A media URL can include a server token or a Subsonic credential. */
+export function redactMediaUrls(message: string): string {
+  return message.replace(/https?:\/\/[^\s]+/gi, '[media URL]');
 }

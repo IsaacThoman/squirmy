@@ -37,6 +37,9 @@ const harness = vi.hoisted(() => ({
     },
   },
   trackFile: undefined as SignalPath['source'] | undefined,
+  external: undefined as 'subsonic' | 'jellyfin' | undefined,
+  sonic: vi.fn(() => ({ data: undefined })),
+  versions: vi.fn(() => ({ data: undefined })),
   offline: false,
   playlistsList: [] as PlaylistSummary[],
   playlistActions: {
@@ -59,7 +62,10 @@ vi.mock('react-native', () => ({
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn(() => Promise.resolve()) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }) }));
 vi.mock('./account/AccountProvider', () => ({
-  useAccount: () => ({ state: { status: 'signedIn', user: { id: 'u1', username: 'user' } } }),
+  useAccount: () => ({ state: {
+    status: 'signedIn', user: { id: 'u1', username: 'user' },
+    server: { external: harness.external && { kind: harness.external, canDownload: true } },
+  } }),
 }));
 vi.mock('./closeSheet', () => ({ closeSheet: harness.closeSheet }));
 vi.mock('./data/library', () => ({
@@ -76,8 +82,8 @@ vi.mock('./data/queries', () => ({
   useTrackFile: (_trackId: unknown, _albumId: unknown, options?: { enabled?: boolean }) => ({
     data: options?.enabled === false ? undefined : harness.trackFile,
   }),
-  useTrackSonic: () => ({ data: undefined }),
-  useTrackVersions: () => ({ data: undefined }),
+  useTrackSonic: harness.sonic,
+  useTrackVersions: harness.versions,
 }));
 vi.mock('./library/shared', () => ({
   CollectionCover: () => null,
@@ -179,6 +185,9 @@ beforeEach(() => {
   harness.renderedNotes.length = 0;
   harness.offline = false;
   harness.trackFile = undefined;
+  harness.external = undefined;
+  harness.sonic.mockClear();
+  harness.versions.mockClear();
   harness.song = sampleTrack;
   harness.playlistsList = [samplePlaylist('pl-1', 'Favorites'), samplePlaylist('pl-2', 'Road Trip')];
   harness.playlistActions.has.mockReset().mockReturnValue(false);
@@ -213,6 +222,15 @@ describe('SessionSheets', () => {
     render(<TrackInfoSheet />);
     expect(harness.renderedFacts.map(section => section.title)).toEqual(['Playing on', 'File']);
     expect(harness.renderedNotes).toContain('Playback details appear once the song plays.');
+    expect(harness.versions).toHaveBeenCalled();
+  });
+
+  it.each(['subsonic', 'jellyfin'] as const)('queries supported analysis and skips version lookups on %s', async kind => {
+    harness.external = kind;
+    const { TrackInfoSheet } = await import('./SessionSheets');
+    render(<TrackInfoSheet />);
+    expect(harness.sonic).toHaveBeenCalledWith(kind === 'subsonic' ? sampleTrack.id : undefined);
+    expect(harness.versions).not.toHaveBeenCalled();
   });
 
   it('prompts Add Anyway when server skips a duplicate on iOS and keeps sheet open on Don’t Add', async () => {

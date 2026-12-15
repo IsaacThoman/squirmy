@@ -9,7 +9,15 @@ export type HomeEmpty = { icon: string; title: string; description: string; find
  * told where music comes from. Web's Add a music folder is an admin page this app does not
  * have, so for an admin it is a sentence instead.
  */
-export function homeEmpty({ canFindMusic, isAdmin, scan }: { canFindMusic: boolean; isAdmin: boolean; scan: ScanProgress | null }): HomeEmpty {
+export function homeEmpty({ canFindMusic, isAdmin, scan, external = false }: {
+  canFindMusic: boolean; isAdmin: boolean; scan: ScanProgress | null; external?: boolean;
+}): HomeEmpty {
+  if (external) {
+    return {
+      icon: 'music.note.house', title: 'Nothing here yet', findMusic: false,
+      description: 'Browse your library or play something to see it here.',
+    };
+  }
   if (scan) {
     return {
       icon: 'arrow.triangle.2.circlepath', title: 'Your music is on its way', findMusic: false,

@@ -1,10 +1,11 @@
 import { mergeSearch, searchPollMs, playlistScore, type ApiClient, type SearchItem, type Viewer } from '@squirmy/client-core';
 import type { PlaylistSummary, SearchKind, TrackSummary } from '@squirmy/contracts';
+import type { Api } from '../account/AccountProvider';
 import type { PlayOptions, PlaybackActions } from '../playback';
 import type { MediaIntent } from './bridge';
 
 export type MediaContext = {
-  api: ApiClient;
+  api: Api;
   viewer: Viewer | null;
   offline: boolean;
   actions: Pick<PlaybackActions, 'playHere' | 'resumeHere'>;
@@ -50,7 +51,7 @@ async function findMedia(intent: MediaIntent, context: MediaContext): Promise<Se
   } else {
     const type: SearchKind | undefined = intent.mediaType === 'track' || intent.mediaType === 'artist' || intent.mediaType === 'album'
       ? intent.mediaType : undefined;
-    const params = { q: query, type, limit: 12 };
+    const params = { q: query, type, limit: 12, ...api.external ? { scope: 'server' as const } : {} };
     const usable = (item: SearchItem | null) => item && (!type || item.type === type)
       && (item.type !== 'track' || canPlay(item.track));
     let answer = await api.search.find(params, { signal }).catch(() => undefined);

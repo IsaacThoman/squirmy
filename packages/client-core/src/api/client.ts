@@ -239,6 +239,7 @@ export type FetchLike = (url: string, init: {
   headers: Record<string, string>
   body?: string
   credentials: 'include' | 'omit'
+  redirect?: 'error'
   signal?: AbortSignalLike
 }) => Promise<{ ok: boolean; status: number; statusText: string; text(): Promise<string> }>
 
@@ -874,15 +875,50 @@ export function createApiClient(options: ApiClientOptions) {
 /** What `createApiClient` returns. */
 export type ApiClient = ReturnType<typeof createApiClient>
 
-/**
- * URL of an artwork rendition, or null without artwork. `size` is the display size in
- * pixels (multiply by the pixel ratio first); the smallest served size at least that
- * large is chosen, or the largest. The route needs no auth. The extension lets a CDN in
- * front of the server cache renditions (Cloudflare caches by extension).
- */
+type ArtworkBackend = { artwork(id: string, size: number): string }
+const externalArtwork = new Map<string, ArtworkBackend>()
+
+/** Applications register only the active account. URLs with credentials never enter catalog rows. */
+export function registerExternalArtwork(baseUrl: string, backend: ArtworkBackend): () => void {
+  const root = trimSlash(baseUrl)
+  // A salted Subsonic URL would otherwise change at every render. The cache belongs to
+  // this registration only, including when two accounts share the same server address.
+  const covers = new Map<string, string>()
+  const resolver: ArtworkBackend = {
+    artwork(id, size) {
+      const key = id + ':' + size
+      const cached = covers.get(key)
+      if (cached) return cached
+      const url = backend.artwork(id, size)
+      if (covers.size >= 2048) covers.delete(covers.keys().next().value!)
+      covers.set(key, url)
+      return url
+    },
+  }
+  externalArtwork.set(root, resolver)
+  return () => {
+    covers.clear()
+    if (externalArtwork.get(root) === resolver) externalArtwork.delete(root)
+  }
+}
+
+/** Safe to share with widgets, shortcuts and other consumers outside the app. */
+export function publicArtworkUrl(baseUrl: string, artwork: Artwork | null | undefined, size: number): string | null {
+  return artwork?.id[14] === '8' ? null : artworkUrl(baseUrl, artwork, size)
+}
+
+/** Native artwork is public. External renditions can contain session credentials. */
 export function artworkUrl(baseUrl: string, artwork: Artwork | null | undefined, size: number): string | null {
   if (!artwork) return null
   const served = ART_SIZES.find(candidate => candidate >= size) ?? ART_SIZES[ART_SIZES.length - 1]
+  // Only external artwork uses the account-specific UUIDv8 namespace.
+  if (artwork.id[14] === '8') {
+    try {
+      return externalArtwork.get(trimSlash(baseUrl))?.artwork(artwork.id, served!) ?? null
+    } catch {
+      return null
+    }
+  }
   return `${trimSlash(baseUrl)}${API_PREFIX}/art/${encodeURIComponent(artwork.id)}/${served}.webp`
 }
 

@@ -1,6 +1,6 @@
 import type { FetchLike } from '@squirmy/client-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ConnectError, findServer, preferredResult, reachedRoot } from './server';
+import { ConnectError, externalServer, findServer, preferredResult, reachedRoot } from './server';
 
 /** `redirectedTo` is the root the answer finally came from; `afterMs` delays it, and `hang` never answers. */
 type Answer = { status: number; body: unknown; redirectedTo?: string; afterMs?: number } | 'unreachable' | 'hang';
@@ -188,5 +188,20 @@ describe('preferredResult', () => {
   it('resolves to undefined once every attempt has failed', async () => {
     await expect(preferredResult([Promise.resolve('failed'), Promise.resolve('also failed')], good, 1500)).resolves.toBeUndefined();
     await expect(preferredResult([], good, 1500)).resolves.toBeUndefined();
+  });
+});
+
+describe('external music server addresses', () => {
+  it('keeps a reverse proxy prefix and removes pasted client suffixes', () => {
+    expect(externalServer('music.example.com/nav/rest/', 'subsonic')).toMatchObject({
+      url: 'https://music.example.com/nav', protocol: 'subsonic', newAccounts: 'off',
+    });
+    expect(externalServer('http://[::1]:8096/jellyfin/web/index.html#!/home.html', 'jellyfin').url)
+      .toBe('http://[::1]:8096/jellyfin');
+  });
+
+  it('rejects embedded credentials and strips query secrets', () => {
+    expect(() => externalServer('https://user:secret@music.example.com', 'subsonic')).toThrow(ConnectError);
+    expect(externalServer('https://music.example.com/?api_key=secret', 'jellyfin').url).toBe('https://music.example.com');
   });
 });

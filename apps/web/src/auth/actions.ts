@@ -5,6 +5,7 @@ import { forgetPersistedCache, resumePersisting } from '@/api/persist'
 import { useApi } from '@/api/services'
 import { loadFailure } from '@/components/ui/load-failure'
 import type { DeleteAccountProps } from '@/components/settings/DeleteAccountDialog'
+import { useExternalActions, useIsExternal } from './external'
 import { setSignedInUser, setSigningOut, setSignOutPending } from './session'
 
 /**
@@ -18,6 +19,8 @@ import { setSignedInUser, setSigningOut, setSignOutPending } from './session'
 export function useLogout(): () => void {
   const api = useApi()
   const queryClient = useQueryClient()
+  const external = useIsExternal()
+  const { disconnect } = useExternalActions()
   const { mutate } = useMutation({
     mutationFn: async () => {
       setSigningOut(true)
@@ -35,7 +38,13 @@ export function useLogout(): () => void {
     },
     onError: () => setSigningOut(false),
   })
-  return () => mutate()
+  return () => {
+    if (external) {
+      void disconnect()
+      return
+    }
+    mutate()
+  }
 }
 
 /**

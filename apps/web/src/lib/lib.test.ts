@@ -52,6 +52,7 @@ describe('lyrics', () => {
 
     it('says none once the server did, and offline without a downloaded copy', () => {
       expect(playerLyrics({ ...base, answer: null }).status).toBe('none')
+      expect(playerLyrics({ ...base, answer: { ...found, plain: null, lines: [] } })).toEqual({ lyrics: null, status: 'none' })
       expect(playerLyrics({ ...base, hasLyrics: false }).status).toBe('none')
       expect(playerLyrics({ ...base, hasLyrics: true, offline: true }).status).toBe('none')
     })

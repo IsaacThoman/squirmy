@@ -204,6 +204,31 @@ describe('trackActions', () => {
     expect(ids(track(), state(), { playlist }).at(-1)).toBe('remove');
     expect(ids(track(), state({ offline: true }), { playlist })).not.toContain('remove');
   });
+
+  it('respects external capability flags for downloads, blocks, ratings, sharing, playlists and similar songs', () => {
+    // Subsonic with downloads enabled: keeps ratings, downloads, playlists, similar songs; hides share, wantlist, blocks.
+    expect(ids(track(), state({
+      wantlist: false, sharing: false, ratings: true, canDownload: true, blocks: false, similarSongs: true, playlists: true,
+    }))).toEqual(['play', 'next', 'last', 'like', 'rating', 'download', 'playlist', 'similarSongs', 'album', 'artist']);
+
+    // Jellyfin with downloads disabled: omits ratings, download, share, wantlist, blocks.
+    expect(ids(track(), state({
+      wantlist: false, sharing: false, ratings: false, canDownload: false, blocks: false, similarSongs: true, playlists: true,
+    }))).toEqual(['play', 'next', 'last', 'like', 'playlist', 'similarSongs', 'album', 'artist']);
+
+    // When canDownload is false, an existing failed download offers removal instead of retry.
+    expect(ids(track(), state({
+      canDownload: false, download: { state: 'failed', error: 'forbidden' }, onItsOwn: true,
+    }))).toContain('removeDownload');
+    expect(ids(track(), state({
+      canDownload: false, download: { state: 'failed', error: 'forbidden' }, onItsOwn: true,
+    }))).not.toContain('retryDownload');
+
+    // Optional capabilities can be hidden individually.
+    expect(ids(track(), state({ similarSongs: false, playlists: false, blocks: false }))).toEqual([
+      'play', 'next', 'last', 'like', 'download', 'album', 'artist',
+    ]);
+  });
 });
 
 describe('trackLinks', () => {

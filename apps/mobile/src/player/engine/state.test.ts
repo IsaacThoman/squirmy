@@ -39,5 +39,6 @@ describe('playbackErrorMessage', () => {
     expect(playbackErrorMessage('The requested URL was not found on this server.')).toMatch(/find this track/);
     expect(playbackErrorMessage('The request timed out.')).toMatch(/too long/);
     expect(playbackErrorMessage('Something new')).toBe('Something new');
+    expect(playbackErrorMessage('Failed at https://music.test/stream?ApiKey=secret')).toBe('Failed at [media URL]');
   });
 });

@@ -17,7 +17,7 @@ import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
 import { DownloadManager, type CollectionContent, type DownloadSource } from './manager';
 import {
-  albumCollectionId, canPlay, collectionMark, likedId, markKey, playlistCollectionId, savedLimit, tileDownloadId,
+  albumCollectionId, albumSnapshot, canPlay, collectionMark, likedId, markKey, playlistCollectionId, playlistSnapshot, savedLimit, tileDownloadId,
   type CollectionDownload, type CollectionKind, type DownloadMark, type TrackDownload,
 } from './model';
 import { useShownSubscription } from '../screenVisibility';
@@ -104,11 +104,13 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   const tracks = useTrackStore();
   const { offline, socket, onInvalidate } = useRealtime();
   const [manager, setManager] = useState<DownloadManager | null>(null);
-  const online = Boolean(socket) && !offline;
   const apiRef = useRef(api);
   apiRef.current = api;
   const { state } = useAccount();
   const user = state.status === 'signedIn' ? state.user : null;
+  const signedIn = state.status === 'signedIn';
+  const allowed = signedIn && state.server.external?.canDownload !== false;
+  const online = allowed && Boolean(socket || api?.external) && !offline;
   const role = user?.role;
   const canAcquire = user?.canAcquire;
   // Signed out, nothing is kept back.
@@ -124,10 +126,11 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
   // Built once per account: rebuilding would cancel the downloads in flight and start them over.
   // Another account's downloads stay on the device, in the same folder, and wait for it to be opened again.
   useEffect(() => {
-    if (Platform.isTV || !apiRef.current || !account) return;
+    if (!signedIn || Platform.isTV || !apiRef.current || !account) return;
     const network = downloadNetwork();
     const next = new DownloadManager({
-      index: downloadIndex(account), files: downloadFiles(), network, source: source(() => {
+      canDownload: allowed,
+      index: downloadIndex(account), files: downloadFiles({ external: Boolean(apiRef.current.external) }), network, source: source(() => {
         if (!apiRef.current) throw new Error('Signed out');
         return apiRef.current;
       }, serverUrl),
@@ -151,7 +154,7 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       network.dispose();
       setManager(null);
     };
-  }, [account, serverUrl, tracks]);
+  }, [account, allowed, serverUrl, signedIn, tracks]);
 
   useEffect(() => {
     if (settings) manager?.setOptions({ quality: settings.downloadQuality, wifiOnly: settings.downloadOnWifiOnly });
@@ -195,7 +198,9 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     const arrived = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let arrivalTimer: ReturnType<typeof setTimeout> | undefined;
-    const stop = onInvalidate((keys, { own }) => {
+    const stop = onInvalidate((keys, { own, favorite }) => {
+      if (favorite) manager.keepFavorite(favorite.trackId, favorite.liked);
+      if (!manager.canDownload) return;
       for (const [root, id] of keys) {
         // The server invalidates a song when it has it, or when it could not get it.
         if (root === 'track' && typeof id === 'string' && manager.awaits(id)) arrived.add(id);
@@ -364,23 +369,16 @@ export function useCanPlay(track: (Pick<TrackSummary, 'id' | 'availability'> & {
 export function useDownloadedAlbum(id: string): AlbumDetail | null {
   const manager = useDownloadManager();
   const version = useFilesVersion(manager);
-  return useMemo(() => {
-    const row = manager?.collectionRow(albumCollectionId(id));
-    if (!manager || !row?.album) return null;
-    return { ...row.album, discs: [{ disc: 1, title: null, tracks: manager.collectionTracks(row.id) }] };
-  }, [id, manager, version]);
+  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(albumCollectionId(id)));
+  return useMemo(() => row && manager ? manager.downloadedAlbum(row.id) : null, [row, manager, version]);
 }
 
-/** A playlist as last downloaded. Its items are keyed by track, so it is shown read-only. */
+/** A playlist as last downloaded. Offline edits still need the server's current order. */
 export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
   const manager = useDownloadManager();
   const version = useFilesVersion(manager);
-  return useMemo(() => {
-    const row = manager?.collectionRow(playlistCollectionId(id));
-    if (!manager || !row?.playlist) return null;
-    const { updatedAt } = row.playlist;
-    return { ...row.playlist, rules: null, items: manager.collectionTracks(row.id).map(track => ({ itemId: track.id, addedAt: updatedAt, track })) };
-  }, [id, manager, version]);
+  const row = useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collectionRow(playlistCollectionId(id)));
+  return useMemo(() => row && manager ? manager.downloadedPlaylist(row.id) : null, [row, manager, version]);
 }
 
 /**
@@ -432,18 +430,16 @@ export function useDownloadActions() {
   }, [manager]);
   return useMemo(() => ({
     album: (album: AlbumDetail) => {
-      const { discs, ...summary } = album;
       manager?.addCollection({
         id: albumCollectionId(album.id), kind: 'album', title: album.title, subtitle: album.artistCredit,
-        artworks: album.artwork ? [album.artwork] : [], album: summary,
-      }, discs.flatMap(disc => disc.tracks));
+        artworks: album.artwork ? [album.artwork] : [], album: albumSnapshot(album),
+      }, album.discs.flatMap(disc => disc.tracks));
     },
     playlist: (playlist: PlaylistDetail) => {
-      const { items, ...summary } = playlist;
       manager?.addCollection({
         id: playlistCollectionId(playlist.id), kind: 'playlist', title: playlist.name, subtitle: `Playlist · ${playlist.ownerName}`,
-        artworks: playlist.artworks, playlist: summary,
-      }, items.map(item => item.track));
+        artworks: playlist.artworks, playlist: playlistSnapshot(playlist),
+      }, playlist.items.map(item => item.track));
     },
     /** Starts with the liked songs loaded so far; the rest are read from the server. */
     liked: (tracks: readonly TrackSummary[]) => {

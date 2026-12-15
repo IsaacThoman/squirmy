@@ -41,6 +41,8 @@ public class NowPlayingModule: Module {
   private var artworkUrl: URL?
   private var artwork: MPMediaItemArtwork?
   private var artworkTask: URLSessionDataTask?
+  // External artwork URLs may contain a Subsonic API key. Keep them out of the shared disk cache.
+  private let artworkSession = URLSession(configuration: .ephemeral)
   private var artworkRequestId = 0
   private var lastClockElapsed: Double?
   private var lastClockRate: Double?
@@ -237,6 +239,7 @@ public class NowPlayingModule: Module {
     }.runOnQueue(.main)
 
     OnDestroy {
+      self.artworkSession.invalidateAndCancel()
       self.observers.forEach { NotificationCenter.default.removeObserver($0) }
       self.observers.removeAll()
       DispatchQueue.main.async {
@@ -459,30 +462,45 @@ public class NowPlayingModule: Module {
 
   private func loadArtwork(_ url: URL) {
     artworkTask?.cancel()
+    artworkTask = nil
     artworkRequestId += 1
     let requestId = artworkRequestId
     artworkUrl = url
     artwork = nil
-    let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-      let image = data.flatMap { UIImage(data: $0) }
-      DispatchQueue.main.async {
-        guard let self, self.artworkRequestId == requestId, self.artworkUrl == url else {
-          return
-        }
-        self.artworkTask = nil
-        guard let image else {
-          self.artworkUrl = nil
-          return
-        }
-        let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-        self.artwork = artwork
-        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
-          return
-        }
-        self.projectElapsed(into: &info)
-        info[MPMediaItemPropertyArtwork] = artwork
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    let apply: @MainActor (UIImage?) -> Void = { [weak self] image in
+      guard let self, self.artworkRequestId == requestId, self.artworkUrl == url else {
+        return
       }
+      self.artworkTask = nil
+      guard let image else {
+        self.artworkUrl = nil
+        return
+      }
+      let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+      self.artwork = artwork
+      guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
+        return
+      }
+      self.projectElapsed(into: &info)
+      info[MPMediaItemPropertyArtwork] = artwork
+      MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+    let finish: @Sendable (Data?) -> Void = { data in
+      let image = data.flatMap { UIImage(data: $0) }
+      DispatchQueue.main.async { apply(image) }
+    }
+    if url.isFileURL {
+      DispatchQueue.global(qos: .utility).async {
+        finish(try? Data(contentsOf: url))
+      }
+      return
+    }
+    let task = artworkSession.dataTask(with: url) { data, response, _ in
+      guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+        finish(nil)
+        return
+      }
+      finish(data)
     }
     artworkTask = task
     task.resume()

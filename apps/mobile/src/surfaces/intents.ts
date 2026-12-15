@@ -4,7 +4,7 @@
  * only what plays for this listener is offered or started. Plain logic over `IntentDeps`, so
  * it is tested without React Native; `SystemSurfaces` gives it the app's clients.
  */
-import { albumPresentation, artworkUrl, mergeSearch, searchPollMs, type SearchItem, type Viewer } from '@squirmy/client-core';
+import { albumPresentation, publicArtworkUrl, mergeSearch, searchPollMs, type SearchItem, type Viewer } from '@squirmy/client-core';
 import type { Artwork, HomeResponse, PlaybackContext, TrackSummary } from '@squirmy/contracts';
 import type { IntentItem, MediaSuggestionItem } from '../../modules/app-intents';
 import type { Api } from '../account/AccountProvider';
@@ -172,7 +172,7 @@ export async function search(query: string, deps: IntentDeps): Promise<IntentIte
   const q = query.trim().slice(0, 200);
   if (!q) return [];
   const api = online(deps);
-  const params = { q, limit: searchLimit };
+  const params = { q, limit: searchLimit, ...api.external ? { scope: 'server' as const } : {} };
   const first = await api.search.find(params).catch(() => undefined);
   if (!first) throw new IntentRefusal(intentText.offline);
   let answer = first;
@@ -208,7 +208,7 @@ function plays(item: SearchItem, deps: IntentDeps): boolean {
 
 export function intentItem(item: SearchItem, serverUrl: string): IntentItem {
   const art = (artwork: Artwork | null | undefined) => {
-    const url = artworkUrl(serverUrl, artwork, artworkSize);
+    const url = publicArtworkUrl(serverUrl, artwork, artworkSize);
     return url ? { artworkUrl: url } : {};
   };
   switch (item.type) {
@@ -272,7 +272,7 @@ export function donationFor(context: PlaybackContext | null | undefined, extra?:
     ?? (base.kind === 'album' && extra.track?.artistCredit ? extra.track.artistCredit : undefined);
   const art = match?.artwork ?? match?.artworks?.[0] ?? extra.track?.album?.artwork;
   const source = art
-    ? (extra.keptArtwork?.(art.id) ?? (extra.serverUrl ? artworkUrl(extra.serverUrl, art, artworkSize) : null))
+    ? (extra.keptArtwork?.(art.id) ?? (extra.serverUrl ? publicArtworkUrl(extra.serverUrl, art, artworkSize) : null))
     : null;
   return {
     ...base,

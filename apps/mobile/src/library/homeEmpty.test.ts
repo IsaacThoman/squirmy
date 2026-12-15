@@ -24,4 +24,11 @@ describe('homeEmpty', () => {
       description: 'Scanning: 1,200 files of 4,500 read. Albums appear here as soon as they are ready.',
     });
   });
+
+  it('uses generic copy without Squirmy Admin guidance for external servers', () => {
+    const state = homeEmpty({ canFindMusic: false, isAdmin: false, scan: null, external: true });
+    expect(state).toMatchObject({ title: 'Nothing here yet', findMusic: false });
+    expect(state.description).not.toContain('Admin');
+    expect(state.description).not.toContain('Squirmy');
+  });
 });

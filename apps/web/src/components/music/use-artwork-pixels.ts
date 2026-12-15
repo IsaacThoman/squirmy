@@ -1,56 +1,77 @@
 import { backdropPixels } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
 import { useEffect, useMemo, useState } from 'react'
-import { thumbHashToRGBA } from 'thumbhash'
-import type { ArtUrlBuilder } from '@/lib/artwork'
+import { rgbaToThumbHash, thumbHashToAverageRGBA, thumbHashToRGBA } from 'thumbhash'
+import { useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
+import { rgbToHex } from '@/lib/color'
 import type { ThemeAppearance } from '@/lib/color-themes'
 
-/** The side of the picture the colors are drawn from, in pixels, for a cover without a ThumbHash. */
 const drawnSide = 24
 
 /**
- * A cover's backdrop at a few dozen pixels (client-core's `backdropPixels`: twice as colorful,
- * held in `appearance`'s band of brightness): its ThumbHash, which is already a blur of the
- * cover, or for a cover without one, the cover drawn that small. Null until drawn.
+ * OpenSubsonic and Jellyfin supply the cover, without Squirmy's color and ThumbHash.
+ * Only the page or player using its colors samples the small rendition. An appearance
+ * change can reuse the unmodified hash, and an unmounted page retains no image URLs.
  */
-export function useArtworkPixels(artwork: Artwork, artUrl: ArtUrlBuilder, appearance: ThemeAppearance): ImageData | null {
-  const [drawn, setDrawn] = useState<{ key: string; pixels: ImageData } | null>(null)
-  const hash = artwork.thumbhash
-  const key = `${artwork.id}:${appearance}`
-  const fromHash = useMemo(() => {
-    if (!hash || typeof ImageData === 'undefined') return null
-    try {
-      const { w, h, rgba } = thumbHashToRGBA(Uint8Array.from(atob(hash), char => char.charCodeAt(0)))
-      const pixels = new Uint8ClampedArray(rgba)
-      backdropPixels(pixels, appearance)
-      return new ImageData(pixels, w, h)
-    } catch {
-      return null
-    }
-  }, [hash, appearance])
-  const needsDrawing = !fromHash && drawn?.key !== key
+function useSampledHash(artwork: Artwork | null, artUrl: ArtUrlBuilder) {
+  const [drawn, setDrawn] = useState<{ id: string; hash: Uint8Array } | null>(null)
+  const id = artwork?.id
+  const source = artwork && drawn?.id !== id ? artUrl(artwork, 96) : ''
   useEffect(() => {
-    if (!needsDrawing) return
-    let live = true
+    if (!id || !source) return
     const image = new Image()
+    // A cover can display in an <img> but taint a canvas. Opt into CORS before
+    // setting src so a server that allows the web app's origin can supply pixels.
+    image.crossOrigin = 'anonymous'
+    image.referrerPolicy = 'no-referrer'
     image.decoding = 'async'
     image.onload = () => {
-      if (!live) return
       const canvas = document.createElement('canvas')
       canvas.width = canvas.height = drawnSide
       const context = canvas.getContext('2d', { willReadFrequently: true })
       if (!context) return
-      context.drawImage(image, 0, 0, drawnSide, drawnSide)
       try {
+        context.drawImage(image, 0, 0, drawnSide, drawnSide)
         const pixels = context.getImageData(0, 0, drawnSide, drawnSide)
-        backdropPixels(pixels.data, appearance)
-        setDrawn({ key, pixels })
+        setDrawn({ id, hash: rgbaToThumbHash(drawnSide, drawnSide, pixels.data) })
       } catch {
-        // An image from another origin cannot be read back; the cover's color stands in.
+        // Keep the flat layer if the browser disallows pixel access.
       }
     }
-    image.src = artUrl(artwork, 96)
-    return () => { live = false }
-  }, [needsDrawing, artwork, artUrl, appearance, key])
-  return fromHash ?? (drawn?.key === key ? drawn.pixels : null)
+    image.src = source
+    return () => { image.onload = null }
+  }, [source, id])
+  return drawn && drawn.id === id ? drawn.hash : null
+}
+
+/** The artist header takes the server's color when available. */
+export function useArtworkTint(artwork: Artwork | null) {
+  const hash = useSampledHash(artwork?.color ? null : artwork, useArtUrl())
+  if (!hash) return artwork?.color
+  const { r, g, b, a } = thumbHashToAverageRGBA(hash)
+  if (!a) return null
+  return rgbToHex([r, g, b])
+}
+
+function backdrop(hash: Uint8Array, appearance: ThemeAppearance) {
+  const { w, h, rgba } = thumbHashToRGBA(hash)
+  const pixels = new Uint8ClampedArray(rgba)
+  backdropPixels(pixels, appearance)
+  return new ImageData(pixels, w, h)
+}
+
+/** A cover's blurred colors in the band where the artwork palette reads. Null until drawn. */
+export function useArtworkPixels(artwork: Artwork, artUrl: ArtUrlBuilder, appearance: ThemeAppearance): ImageData | null {
+  const hash = artwork.thumbhash
+  const fromHash = useMemo(() => {
+    if (!hash || typeof ImageData === 'undefined') return null
+    try {
+      return backdrop(Uint8Array.from(atob(hash), char => char.charCodeAt(0)), appearance)
+    } catch {
+      return null
+    }
+  }, [hash, appearance])
+  const sampled = useSampledHash(fromHash ? null : artwork, artUrl)
+  return useMemo(() => fromHash ?? (sampled && typeof ImageData !== 'undefined' ? backdrop(sampled, appearance) : null),
+    [fromHash, sampled, appearance])
 }

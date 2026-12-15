@@ -42,13 +42,15 @@ export function TrackInfoDialog({ player, open, onOpenChange }: { player: Player
                 {item.track.album && <p className="truncate text-sm text-muted-foreground">{item.track.album.title}</p>}
               </div>
             </div>
-            {device && <InfoSection title="Playing on" rows={[{ label: 'Device', value: device }]} />}
-            <VersionsSection
-              trackId={item.track.id}
-              albumId={item.entry.albumId ?? item.track.album?.id ?? null}
-              playing={signal?.trackId === item.track.id ? signal.source?.versionId ?? null : null}
-              onPicked={() => player.controls.forgetPlayback(item.track.id)}
-            />
+            {device && !player.state.singleDevice && <InfoSection title="Playing on" rows={[{ label: 'Device', value: device }]} />}
+            {!player.state.singleDevice && (
+              <VersionsSection
+                trackId={item.track.id}
+                albumId={item.entry.albumId ?? item.track.album?.id ?? null}
+                playing={signal?.trackId === item.track.id ? signal.source?.versionId ?? null : null}
+                onPicked={() => player.controls.forgetPlayback(item.track.id)}
+              />
+            )}
             {signal
               ? signalSections(signal).map(section => <InfoSection key={section.title} {...section} />)
               : (

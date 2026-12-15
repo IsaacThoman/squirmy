@@ -219,11 +219,13 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
               </div>
               <div className="flex items-center gap-1">
                 <IconButton label="Full screen" onClick={onLeanBack} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
-                <DevicesPopover
-                  side="bottom"
-                  player={player}
-                  trigger={<IconButton label="Devices" className={cn('max-md:size-11 pointer-coarse:size-11', elsewhere || state.detached ? 'text-primary hover:text-primary' : 'text-foreground')}><MonitorSpeaker /></IconButton>}
-                />
+                {!state.singleDevice && (
+                  <DevicesPopover
+                    side="bottom"
+                    player={player}
+                    trigger={<IconButton label="Devices" className={cn('max-md:size-11 pointer-coarse:size-11', elsewhere || state.detached ? 'text-primary hover:text-primary' : 'text-foreground')}><MonitorSpeaker /></IconButton>}
+                  />
+                )}
               </div>
             </div>
 

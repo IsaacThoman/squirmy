@@ -1,6 +1,6 @@
 import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { useEffect } from 'react'
-import { doubleSize, rememberLoadedArt, useArtUrl } from '@/lib/artwork'
+import { doubleSize, externalArtSource, rememberLoadedArt, useArtUrl } from '@/lib/artwork'
 import type { PlayerState } from '@/player/player-context'
 
 /** The renditions the player draws a cover at: the bar's and mini-player's, and Now Playing's while it is open. */
@@ -24,12 +24,22 @@ export function usePreloadNextArtwork(state: Pick<PlayerState, 'current' | 'manu
   const id = artwork?.id ?? null
   // The same candidates as `Cover`'s, so the browser picks (and caches) the one it will show; one string, so only a change loads again.
   const sets = artwork
-    ? [barSize, ...(nowPlayingOpen ? [nowPlayingSize] : [])].map(size => `${artUrl(artwork, size)} 1x, ${artUrl(artwork, doubleSize(size))} 2x`).join('\n')
+    ? [barSize, ...(nowPlayingOpen ? [nowPlayingSize] : [])].flatMap(size => {
+      const src = artUrl(artwork, size)
+      // External artwork can be unresolved during logout or offline restoration.
+      if (!src) return []
+      const large = artUrl(artwork, doubleSize(size))
+      return large ? [`${src} 1x, ${large} 2x`] : [`${src} 1x`]
+    }).join('\n')
     : ''
   useEffect(() => {
     if (!id || !sets) return
     const images = sets.split('\n').map((srcset) => {
       const image = new Image()
+      if (externalArtSource(srcset)) {
+        image.crossOrigin = 'anonymous'
+        image.referrerPolicy = 'no-referrer'
+      }
       image.decoding = 'async'
       image.onload = () => rememberLoadedArt(id, image.currentSrc)
       image.srcset = srcset

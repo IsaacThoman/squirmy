@@ -29,6 +29,13 @@ function setup() {
 const request = { id: 'request', resolve: false, expiresAt: Number.MAX_SAFE_INTEGER };
 
 describe('Siri media playback', () => {
+  it('requests server-wide results for external accounts', async () => {
+    const { context, find } = setup();
+    Object.assign(context.api, { external: {} });
+    await resolveMedia({ ...request, query: track.title, mediaType: 'track' }, context);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ scope: 'server' }), { signal: context.signal });
+  });
+
   it('uses the existing search and starts a playable match on the phone', async () => {
     const { context, find, playHere } = setup();
     await expect(playMedia({ ...request, query: 'Night Drive', mediaType: 'track' }, context)).resolves.toBe(true);

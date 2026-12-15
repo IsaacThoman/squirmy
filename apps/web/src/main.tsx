@@ -8,6 +8,7 @@ import { restoreBeforeRender, startPersisting } from '@/api/persist'
 import { homeQuery } from '@/api/queries'
 import { createQueryClient } from '@/api/query-client'
 import { createServices, ServicesContext } from '@/api/services'
+import { ExternalSessionProvider } from '@/auth/external'
 import { ErrorBoundary } from '@/components/layout/ErrorBoundary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { startAppearance } from '@/lib/appearance'
@@ -37,16 +38,18 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ServicesContext value={services}>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <TooltipProvider delayDuration={500} skipDelayDuration={200}>
-            <EngineProvider>
-              {/* The last resort: the shell has its own for pages, so this catches sign-in, setup and the shell itself. */}
-              <ErrorBoundary className="min-h-dvh justify-center">
-                <AppRoutes />
-              </ErrorBoundary>
-            </EngineProvider>
-          </TooltipProvider>
-        </BrowserRouter>
+        <ExternalSessionProvider>
+          <BrowserRouter>
+            <TooltipProvider delayDuration={500} skipDelayDuration={200}>
+              <EngineProvider>
+                {/* The last resort: the shell has its own for pages, so this catches sign-in, setup and the shell itself. */}
+                <ErrorBoundary className="min-h-dvh justify-center">
+                  <AppRoutes />
+                </ErrorBoundary>
+              </EngineProvider>
+            </TooltipProvider>
+          </BrowserRouter>
+        </ExternalSessionProvider>
       </QueryClientProvider>
     </ServicesContext>
   </StrictMode>,

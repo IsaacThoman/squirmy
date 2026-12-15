@@ -11,13 +11,15 @@ import { failedStep } from '@/api/errors'
 import { patchEntity } from '@/api/patch'
 import { mixQuery, playlistQuery, useCachePins, useCustomMixMutations, usePlaylists, useUserSettings, useWants } from '@/api/queries'
 import { useApi } from '@/api/services'
+import { useExternalSession } from '@/auth/external'
+import { createExternalMediaFetch } from '@/auth/external-url'
 import { setupStatusKey, useCachePinsEnabled, useCurrentUser, useFileDownloads, useSharingEnabled, useWantlistEnabled } from '@/auth/session'
 import type { RepeatedAdd } from '@/components/layout/AlreadyInPlaylistDialog'
 import { LazyDialog } from '@/components/layout/LazyDialog'
 import type { ShareTarget } from '@/components/share/ShareDialog'
 import type { MixBuilderTarget } from '@/components/layout/MixBuilderDialog'
 import { ConfirmDialog } from '@/components/ui/dialog'
-import { downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
+import { downloadExternalTrackFile, downloadTrackFile as fetchTrackFile } from '@/lib/file-download'
 import { plural } from '@/lib/format'
 import { LibraryContext, LibraryFailures, LibraryFailuresContext, type CachePinTarget, type LibraryActions, type LibraryTarget, type WantTarget } from './library-context'
 
@@ -88,6 +90,7 @@ const songs = (tracks: TrackSummary[]) => (tracks.length === 1 ? tracks[0].title
  */
 export function LibraryProvider({ children }: { children: ReactNode }) {
   const api = useApi()
+  const external = useExternalSession()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const user = useCurrentUser()
@@ -100,7 +103,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const wants = useWants(wantlistEnabled).data
   const cachePins = useCachePins(cachePinsEnabled).data
   const allPlaylists = usePlaylists().data
-  const showRatings = useUserSettings().data?.showRatings ?? false
+  const userShowRatings = useUserSettings().data?.showRatings ?? false
+  const showRatings = external ? external.account.kind === 'subsonic' && userShowRatings : userShowRatings
+  const canBlock = external === null
   const [draft, setDraft] = useState<{ tracks: TrackSummary[] } | null>(null)
   const [mixDraft, setMixDraft] = useState<MixBuilderTarget | null>(null)
   const [deleting, setDeleting] = useState<Pick<MixSummary, 'id' | 'name'> | null>(null)
@@ -140,6 +145,14 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         saved ? `Couldn’t save “${target.title}” to your library. Try again.` : `Couldn’t remove “${target.title}” from your library. Try again.`,
       )
     },
+    onSuccess: () => {
+      if (!external) return
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.likes() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.library() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
+      ])
+    },
   })
 
   const want = useMutation({
@@ -172,7 +185,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     mutationFn: ({ playlist, tracks, skipDuplicates }: { playlist: Pick<PlaylistSummary, 'id' | 'name'>; tracks: TrackSummary[]; skipDuplicates?: boolean }) =>
       api.userdata.addPlaylistItems(playlist.id, { tracks: playlistTracks(tracks), skipDuplicates }),
     // The place that added them says it did, or that it did not (the menu entry, the sidebar row, the dialog).
-    onSuccess: detail => { queryClient.setQueryData(queryKeys.playlist(detail.id), detail) },
+    onSuccess: detail => {
+      queryClient.setQueryData(queryKeys.playlist(detail.id), detail)
+      if (external) {
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.playlists() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }),
+        ])
+      }
+    },
   })
 
   // The playlist the open New playlist dialog has made. When its songs fail to go in, the dialog
@@ -333,12 +354,16 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
 
   const downloadTrackFile = useCallback(async (track: TrackSummary) => {
     try {
-      await fetchTrackFile(track)
+      if (external) {
+        await downloadExternalTrackFile(external.api, track, createExternalMediaFetch(external.baseUrl))
+      } else {
+        await fetchTrackFile(track)
+      }
     } catch (error) {
-      void queryClient.invalidateQueries({ queryKey: setupStatusKey })
+      if (!external) void queryClient.invalidateQueries({ queryKey: setupStatusKey })
       throw error
     }
-  }, [queryClient])
+  }, [external, queryClient])
 
   const actions = useMemo<LibraryActions>(() => ({
     wantlistEnabled,
@@ -361,9 +386,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     deleteMix: setDeleting,
     showRatings,
     setRating: (track, rating) => handled(setRating({ track, rating }).then(() => {})),
+    canBlock,
     setArtistBlocked: (artist, blocked) => handled(setArtistBlocked({ artist, blocked }).then(() => {})),
     setTrackBlocked: (track, blocked) => handled(setTrackBlocked({ track, blocked }).then(() => {})),
-  }), [wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, setCachePinned, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, canDownloadFiles, downloadTrackFile, editMix, showRatings, setRating, setArtistBlocked, setTrackBlocked])
+  }), [wantlistEnabled, wantedIds, cachePinsEnabled, isCachePinned, setCachePinned, playlists, ownPlaylists, setSaved, setWanted, addToPlaylist, openDraft, sharingEnabled, canDownloadFiles, downloadTrackFile, editMix, showRatings, setRating, canBlock, setArtistBlocked, setTrackBlocked])
 
   return (
     <LibraryContext value={actions}>

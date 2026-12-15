@@ -10,6 +10,12 @@ export type ArtistMenuState = {
   playable: boolean;
   /** The artist's top songs, which the quick row plays and queues. */
   topSongs: number;
+  /** Whether Similar songs is supported by this server. */
+  similar?: boolean;
+  /** Whether sharing is supported by this server. */
+  share?: boolean;
+  /** Whether blocking artists is supported by this server. */
+  blocks?: boolean;
 };
 
 export type ArtistMenuRunners = {
@@ -30,14 +36,17 @@ export type ArtistMenuRunners = {
  */
 export function artistMenu(state: ArtistMenuState, run: ArtistMenuRunners): RowAction[] {
   if (state.offline) return [];
-  const similar: RowAction[] = !state.placeholder && state.playable
+  const allowSimilar = state.similar !== false;
+  const allowShare = state.share !== false;
+  const allowBlocks = state.blocks !== false;
+  const similar: RowAction[] = allowSimilar && !state.placeholder && state.playable
     ? [{ title: 'Similar songs', icon: 'waveform', onPress: run.similarSongs }] : [];
   const block: RowAction = { title: state.blocked ? 'Unblock artist' : 'Block artist', icon: 'nosign', onPress: run.toggleBlocked };
   return [
     ...playActions(!state.placeholder && state.playable && state.topSongs > 0, run),
     ...similar,
-    ...!state.placeholder ? [{ title: 'Share', icon: 'square.and.arrow.up', onPress: run.share }] : [],
+    ...allowShare && !state.placeholder ? [{ title: 'Share', icon: 'square.and.arrow.up', onPress: run.share }] : [],
     // Block is drawn red, after a divider, as every destructive action; unblocking is not.
-    state.blocked ? block : { ...block, destructive: true },
+    ...allowBlocks ? [state.blocked ? block : { ...block, destructive: true }] : [],
   ];
 }

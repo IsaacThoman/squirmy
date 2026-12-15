@@ -29,7 +29,7 @@ export function LibraryStoreProvider({ children }: PropsWithChildren) {
   const { state, api } = useAccount();
   const queryClient = useQueryClient();
   const { socket, onInvalidate, onChanges } = useRealtime();
-  const account = state.status === 'signedIn' ? accountKey(state.server.url, state.user.id) : null;
+  const account = state.status === 'signedIn' && !state.server.external ? accountKey(state.server.url, state.user.id) : null;
   // The client changes with the token; the store stays the account's.
   const apiRef = useRef<Api | null>(api);
   apiRef.current = state.status === 'signedIn' ? api : null;

@@ -23,6 +23,7 @@ import { analysisRows, trackInfoNote, trackInfoSections, trackVersionRows, versi
 import { logRenderError } from '../ScreenError';
 import { Cover, Icon } from '../ui';
 import { repeatedAddPrompt } from './albumActions';
+import { useCapabilities } from './capabilities';
 import { playlistAddFailure } from './failures';
 import { usePageLinks } from './links';
 import { CollectionCover, matches } from './shared';
@@ -366,12 +367,14 @@ export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
   const { bottom } = useSafeAreaInsets();
   const { track, signal, output, session, current } = usePlaybackState();
   const { offline } = useRealtime();
+  const capabilities = useCapabilities();
   const where = { signal, output: session.activeDeviceId ? output : null };
   const reported = trackInfoSections(where);
   const file = useTrackFile(track?.id, current?.albumId, { enabled: !signal && !offline }).data;
   const sections = signal || !file ? reported : [...reported, fileSection(file)];
   const note = trackInfoNote(where);
-  const analysis = analysisRows(useTrackSonic(track?.id).data);
+  const sonic = useTrackSonic(capabilities.sonicAnalysis ? track?.id : undefined);
+  const analysis = capabilities.sonicAnalysis ? analysisRows(sonic.data) : [];
   return <Sheet title="Track info" control={control}>
     <SheetHeader artwork={track?.album?.artwork} headline="Track info" title={track?.title ?? 'Not playing'}
       subtitle={track ? [track.artistCredit, track.album?.title].filter(Boolean).join(' · ') : undefined} />
@@ -380,7 +383,7 @@ export const TrackInfoSheet = inOpenerScheme(function TrackInfoSheet() {
       {sections.map(section => <Facts key={section.title} title={section.title} rows={section.rows} />)}
       {note && <Note>{note}</Note>}
       {analysis.length > 0 && <Facts title="Analysis" rows={analysis} />}
-      {current && <TrackVersionsSection open={control.open} trackId={current.trackId} albumId={current.albumId ?? null}
+      {current && capabilities.formatPicker && <TrackVersionsSection open={control.open} trackId={current.trackId} albumId={current.albumId ?? null}
         playing={signal?.trackId === current.trackId ? signal.source.versionId ?? undefined : undefined} />}
     </ScrollView>
   </Sheet>;
@@ -605,6 +608,7 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
   const router = useRouter();
   const colors = useM3Colors();
   const link = usePageLinks();
+  const capabilities = useCapabilities();
   const { songs } = useSongsToAdd(trackId, albumId);
   // Songs were chosen to start the playlist with, whether or not they have loaded yet.
   const withSongs = Boolean(trackId || albumId);
@@ -675,7 +679,7 @@ export const NamePlaylistSheet = inOpenerScheme(function NamePlaylistSheet({ mod
       </View>
     </View>
     {/* Made from the Library, the list can be a mix instead: songs the server picks, made again on a schedule. */}
-    {mode === 'create' && !withSongs && <>
+    {mode === 'create' && !withSongs && capabilities.customMixes && <>
       <Divider />
       <ListItem headline="New mix" supporting="Songs picked for you, refreshed on a schedule"
         leading={{ icon: 'waveform', color: colors.onSurfaceVariant }}

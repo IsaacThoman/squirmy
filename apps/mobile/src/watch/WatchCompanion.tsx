@@ -37,7 +37,7 @@ function Companion({ native }: { native: Native }) {
   useEffect(() => void clientDevice().then(setDevice, () => undefined), []);
 
   // The account the phone uses, sent again whenever it changes; not while it is restoring.
-  const signedIn = state.status === 'signedIn' ? state : null;
+  const signedIn = state.status === 'signedIn' && !state.server.external ? state : null;
   const account = signedIn && { serverUrl: signedIn.server.url, userId: signedIn.user.id, username: signedIn.user.username, displayName: signedIn.user.displayName };
   const context = device && state.status !== 'restoring' ? JSON.stringify(phoneContext(account || null, device)) : null;
   useEffect(() => {
@@ -46,7 +46,7 @@ function Companion({ native }: { native: Native }) {
 
   // Accounts that were signed in and no longer are: a watch signed in through the phone signs out too.
   const known = useRef<ReadonlySet<string> | null>(null);
-  const signedInKeys = accounts.filter(choice => choice.signedIn).map(choice => choice.key).sort().join('\n');
+  const signedInKeys = accounts.filter(choice => choice.signedIn && !choice.server.external).map(choice => choice.key).sort().join('\n');
   useEffect(() => {
     if (state.status === 'restoring') return;
     const now = new Set(signedInKeys ? signedInKeys.split('\n') : []);
@@ -75,7 +75,7 @@ function Companion({ native }: { native: Native }) {
       void answerWatch(message, {
         signedIn: async () => {
           await waiters.until(() => live.current.state.status !== 'restoring', startWaitMs);
-          return live.current.state.status === 'signedIn' && live.current.api !== null;
+          return live.current.state.status === 'signedIn' && !live.current.state.server.external && live.current.api !== null;
         },
         lookup: code => live.current.api!.auth.lookupTvPairing({ code }),
         approve: (pairing, code) => live.current.api!.auth.approveTvPairing({ id: pairing, code }),

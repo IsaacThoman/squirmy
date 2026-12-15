@@ -14,6 +14,7 @@ import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-
 import { scheduleOnRN } from 'react-native-worklets';
 import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from '@squirmy/client-core';
 import { useArtworkImage } from './data/artwork';
+import { useArtworkPreview } from './data/artworkPreview';
 import { heartColor } from './library/heart';
 import { OfflineMark } from './library/MaterialTab';
 import { trackLinks } from './library/trackActionList';
@@ -175,7 +176,7 @@ function NowPlaying() {
   const actions = usePlaybackActions();
   const hostControls = useHostControls();
   const slowLoading = useSlowLoading();
-  const artwork = track?.album?.artwork;
+  const artwork = useArtworkPreview(track?.album?.artwork);
   const artworkImage = useArtworkImage(artwork, 440);
   const pageColors = useArtworkScheme(artwork) ?? appColors;
   // Sheets opened from Now Playing (a song's details, its credits) take its colours.

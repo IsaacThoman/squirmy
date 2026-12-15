@@ -76,7 +76,7 @@ vi.mock('./library/collectionActions', () => ({
 }));
 vi.mock('./data/library', () => ({ useLibraryActions: () => ({ setLiked: vi.fn() }), useLikeFailures: () => new Set() }));
 vi.mock('./downloads/DownloadsProvider', () => ({ useViewer: () => ({ canAcquire: false, offline: false, downloaded: new Set(), blockedArtists: new Set(), blockedTracks: new Set() }) }));
-vi.mock('./account/AccountProvider', () => ({}));
+vi.mock('./account/AccountProvider', () => ({ useAccount: () => ({ state: { status: 'signedIn', server: {} } }) }));
 vi.mock('./library/HomeList', () => ({}));
 vi.mock('./library/LibraryList', () => ({}));
 vi.mock('./library/AlbumButtons', () => ({}));

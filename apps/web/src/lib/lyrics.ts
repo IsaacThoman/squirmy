@@ -13,6 +13,9 @@ export { parseLrc, wordProgress } from '@squirmy/client-core'
  * @param answer the server's: null when it said there are none (a 404), undefined before it.
  * @param kept the downloaded copy's, if any.
  */
+const hasLyricContent = (lyrics: Lyrics | null | undefined): lyrics is Lyrics =>
+  Boolean(lyrics && !lyrics.pending && (lyrics.instrumental || Boolean(lyrics.plain) || lyrics.lines.length > 0))
+
 export function playerLyrics({ hasLyrics, answer, kept, offline, failed }: {
   hasLyrics: boolean | null | undefined
   answer: Lyrics | null | undefined
@@ -20,10 +23,10 @@ export function playerLyrics({ hasLyrics, answer, kept, offline, failed }: {
   offline: boolean
   failed: boolean
 }): { lyrics: Lyrics | null; status: 'none' | 'loading' | 'failed' | 'ready' } {
-  const lyrics = answer && !answer.pending ? answer : kept ?? null
+  const lyrics = hasLyricContent(answer) ? answer : hasLyricContent(kept) ? kept : null
   if (lyrics) return { lyrics, status: 'ready' }
-  if (offline || lyricsAnswer(hasLyrics, answer) === 'none') return { lyrics, status: 'none' }
-  return { lyrics, status: failed ? 'failed' : 'loading' }
+  if (offline || (answer && !answer.pending) || lyricsAnswer(hasLyrics, answer) === 'none') return { lyrics: null, status: 'none' }
+  return { lyrics: null, status: failed ? 'failed' : 'loading' }
 }
 
 /** The timed lines of a track's lyrics, as the server read them, with word times; none without synced lyrics. */
