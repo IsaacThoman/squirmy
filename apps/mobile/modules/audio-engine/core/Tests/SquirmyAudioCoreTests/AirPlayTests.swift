@@ -32,6 +32,68 @@ final class AirPlayTests: XCTestCase {
     XCTAssertEqual(harness.output.starved, 0)
   }
 
+  func testAddingASpeakerPrerollsTheNewGroupFromThePlayhead() throws {
+    let file = try makeFile("a", seconds: 36)
+    let harness = Harness(rate: rate)
+    harness.output.latency = Int(frames(2))
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, latency: 2)
+    harness.engine.load(harness.item("a", file), autoplay: false)
+    harness.settle()
+    harness.engine.play()
+    harness.settle()
+    advance(harness, by: 317)
+    let position = harness.status.positionMs
+
+    // The new group has none of the old receiver's lead. Only the session reports a
+    // change: no renderer flush or format notification, and the same rate and latency.
+    harness.engine.queue.sync {
+      harness.output.flush()
+      harness.output.hasSufficientMediaDataForReliablePlaybackStart = false
+    }
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, latency: 2, change: .outputsChanged)
+    harness.settle()
+    XCTAssertEqual(harness.status.positionMs, position)
+    XCTAssertEqual(harness.status.state, .buffering)
+    XCTAssertEqual(harness.output.rate, 0)
+    assertLead(harness, rendered: 12, decoded: 12)
+
+    harness.engine.queue.sync { harness.output.hasSufficientMediaDataForReliablePlaybackStart = true }
+    harness.engine.tickNow()
+    harness.run(seconds: 1)
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertEqual(harness.output.starved, 0)
+    let heard = harness.output.heard
+    XCTAssertEqual(heard.count, (317 + Int(frames(1))) * 2)
+    XCTAssertTrue(heard.elementsEqual(decodeFile(file).prefix(heard.count)))
+  }
+
+  func testRemovingOneSpeakerKeepsPlayingButLosingTheLastOnePauses() throws {
+    let harness = try start(airPlay: true)
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, change: .oldDeviceUnavailable)
+    harness.settle()
+    XCTAssertEqual(harness.output.rate, 1)
+    XCTAssertFalse(harness.events.contains { if case .interrupted = $0 { return true } else { return false } })
+
+    harness.engine.routeChanged(airPlay: false, sampleRate: rate, change: .oldDeviceUnavailable)
+    harness.settle()
+    XCTAssertEqual(harness.status.state, .paused)
+    XCTAssertEqual(harness.output.rate, 0)
+  }
+
+  func testAirPlayRefreshLeavesTheLeadAloneAndRegroupingRespectsPause() throws {
+    let harness = try start(airPlay: true)
+    let flushes = harness.output.fullFlushes
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, latency: 2)
+    harness.settle()
+    XCTAssertEqual(harness.output.fullFlushes, flushes)
+
+    harness.engine.pause()
+    harness.engine.routeChanged(airPlay: true, sampleRate: rate, change: .outputsChanged)
+    harness.settle()
+    XCTAssertEqual(harness.status.state, .paused)
+    XCTAssertEqual(harness.output.rate, 0)
+  }
+
   func testSpeedChangesPreserveThePlayheadAndUseNormalSpeedOnAirPlay() throws {
     let harness = try start(airPlay: false)
     advance(harness, by: 1000)

@@ -76,6 +76,10 @@ enum EngineEvent {
 
 /// Where the sound goes, as the audio session describes it.
 struct OutputRoute: Equatable {
+  enum Change {
+    case refresh, outputsChanged, oldDeviceUnavailable
+  }
+
   var airPlay: Bool
   var sampleRate: Double
   /// Seconds between the output taking a frame and the frame being heard: the route's latency
@@ -451,14 +455,22 @@ final class Engine {
 
   func interruptionBegan() { perform(ordered: true) { self.doInterruptionBegan() } }
   func interruptionEnded(shouldResume: Bool) { perform(ordered: true) { self.doInterruptionEnded(shouldResume) } }
-  /// The output went away (headphones unplugged): paused for good, as in every iOS player.
-  func outputLost() { perform(ordered: true) { self.doOutputLost() } }
   /// The route changed. AirPlay receivers buffer, so the engine renders further ahead there,
   /// and every route's latency is added to how far ahead it keeps the output.
-  func routeChanged(airPlay: Bool, sampleRate: Double, latency: Double = 0) {
+  func routeChanged(airPlay: Bool, sampleRate: Double, latency: Double = 0, change: OutputRoute.Change = .refresh) {
     perform(ordered: true) {
-      self.updateRoute(OutputRoute(airPlay: airPlay, sampleRate: sampleRate, latency: latency))
-      self.tick()
+      let regrouping = self.airPlay && airPlay && change != .refresh
+      if change == .oldDeviceUnavailable && !regrouping { self.doOutputLost() }
+      let reset = self.updateRoute(OutputRoute(airPlay: airPlay, sampleRate: sampleRate, latency: latency))
+      // The group can change without a renderer flush or a format change. Give the new
+      // receivers the buffered audio starting at the frame being heard, not the end of the lead.
+      let playhead = Int64(self.output.currentFrame())
+      if regrouping, !reset, self.current != nil, self.enqueued > playhead {
+        self.log("AirPlay group changed, requeuing from frame \(playhead)")
+        self.recoverOutput(from: playhead)
+      } else {
+        self.tick()
+      }
     }
   }
   /// The media services were reset: a new output, carrying on where it was.
