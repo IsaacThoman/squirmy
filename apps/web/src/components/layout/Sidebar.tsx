@@ -6,6 +6,8 @@ import { Link, NavLink, useNavigate } from 'react-router'
 import { useCustomMixes, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { errorMessage } from '@/api/errors'
+import { useExternalSession } from '@/auth/external'
+import { externalServerLabel } from '@/auth/external-url'
 import { LikedCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { Equalizer } from '@/components/music/Equalizer'
 import { Kbd, Spinner } from '@/components/ui/feedback'
@@ -103,10 +105,11 @@ const SidebarView = memo(function SidebarView({
   user, playlists, folders, likedCount, collapsed, mobile, mobileOpen, transitions = true, onToggle, onNavigate, onOpenSettings, onPlayPlaylist, onPlayLiked, onLogout, playing,
 }: SidebarProps & { playing: PlayingCollection | null }) {
   const library = useLibrary()
+  const external = useExternalSession()
   const navigate = useNavigate()
   const downloads = useOfflineDownloads()
   // The user's own mixes, made from the same + as playlists, are listed with them after Liked Songs.
-  const mixes = useCustomMixes().data?.items
+  const mixes = useCustomMixes(!external).data?.items
   const { playMix } = usePlayCollections()
   const onPlayMix = useCallback((mix: MixSummary) => void playMix(mix), [playMix])
   const [closed, setClosed] = useState<Set<string>>(() => new Set())
@@ -133,12 +136,12 @@ const SidebarView = memo(function SidebarView({
   const addToPlaylist = useCallback((playlist: PlaylistSummary, tracks: TrackSummary[]) => library.addToPlaylist(playlist, tracks), [library])
   const newEntries = useMemo<MenuEntry[]>(() => [
     { label: 'Playlist', icon: <ListMusic />, onSelect: () => library.newPlaylist() },
-    { label: 'Mix', icon: <AudioLines />, onSelect: () => library.newMix() },
+    ...(!external ? [{ label: 'Mix', icon: <AudioLines />, onSelect: () => library.newMix() }] : []),
     ...(folders ? [
       { label: 'Playlist folder', icon: <Folder />, onSelect: folders.onCreate },
       { label: 'Import playlist…', icon: <Import />, onSelect: folders.onImport },
     ] : []),
-  ], [folders, library])
+  ], [external, folders, library])
   const likedEntries = useMemo<MenuEntry[]>(() => [{ label: 'Play', icon: <Play />, onSelect: onPlayLiked }], [onPlayLiked])
 
   // Labels fade out a little before the sidebar finishes folding, and in after it opens.
@@ -197,10 +200,10 @@ const SidebarView = memo(function SidebarView({
   }, [collapsed])
 
   const accountEntries: MenuEntry[] = [
-    { kind: 'label', label: `${name} · ${user.role === 'admin' ? 'Admin' : 'Member'}` },
+    { kind: 'label', label: `${name} · ${external ? externalServerLabel(external.account.kind) : (user.role === 'admin' ? 'Admin' : 'Member')}` },
     { label: 'Settings', icon: <Settings />, onSelect: onOpenSettings, shortcut: `${modKey},` },
-    ...(canUploadMusic(user) ? [{ label: 'Your uploads', icon: <FolderUp />, onSelect: () => { onNavigate(); void navigate('/uploads') } }] : []),
-    ...(user.role === 'admin' ? [{ label: 'Admin panel', icon: <ShieldCheck />, onSelect: () => { onNavigate(); void navigate('/admin') } }] : []),
+    ...(!external && canUploadMusic(user) ? [{ label: 'Your uploads', icon: <FolderUp />, onSelect: () => { onNavigate(); void navigate('/uploads') } }] : []),
+    ...(!external && user.role === 'admin' ? [{ label: 'Admin panel', icon: <ShieldCheck />, onSelect: () => { onNavigate(); void navigate('/admin') } }] : []),
     { kind: 'separator' },
     { label: 'Log out', icon: <LogOut />, onSelect: onLogout, danger: true },
   ]
@@ -253,9 +256,9 @@ const SidebarView = memo(function SidebarView({
           {navItem('/library', 'Library', Library)}
           {downloads && navItem('/downloads', 'Downloads', Download)}
           {library.wantlistEnabled && navItem('/wantlist', 'Wantlist', Bookmark)}
-          {canUploadMusic(user) && navItem('/imports', 'Add music', Upload)}
+          {!external && canUploadMusic(user) && navItem('/imports', 'Add music', Upload)}
         </nav>
-        {!collapsed && (!mobile || mobileOpen) && <ListeningNow user={user} />}
+        {!external && !collapsed && (!mobile || mobileOpen) && <ListeningNow user={user} />}
 
         {/*
           * Folded, Liked Songs and the playlists stay as a column of covers under a rule, each named
@@ -267,15 +270,21 @@ const SidebarView = memo(function SidebarView({
           <div aria-hidden={collapsed} inert={collapsed} className={cn('transition-opacity ease-[cubic-bezier(0.4,0,0.2,1)]', collapsed && 'h-0 overflow-hidden', contentTransition)}>
             <div className="flex items-center px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
               <Link to="/library?filter=playlists" onClick={onNavigate} className="rounded-sm underline-offset-2 outline-none pointer-coarse:flex pointer-coarse:h-11 pointer-coarse:items-center hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline">Playlists</Link>
-              <DropdownMenu
-                align="end"
-                entries={newEntries}
-                trigger={(
-                  <button type="button" aria-label="New playlist or mix" className="relative -my-0.5 ml-auto flex size-6 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-sidebar-accent">
-                    <Plus aria-hidden className="size-3.5" />
-                  </button>
-                )}
-              />
+              {external ? (
+                <button type="button" aria-label="New playlist" onClick={() => library.newPlaylist()} className="relative -my-0.5 ml-auto flex size-6 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                  <Plus aria-hidden className="size-3.5" />
+                </button>
+              ) : (
+                <DropdownMenu
+                  align="end"
+                  entries={newEntries}
+                  trigger={(
+                    <button type="button" aria-label="New playlist or mix" className="relative -my-0.5 ml-auto flex size-6 items-center justify-center rounded-md pointer-coarse:after:absolute pointer-coarse:after:-inset-2.5 text-muted-foreground outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-sidebar-accent">
+                      <Plus aria-hidden className="size-3.5" />
+                    </button>
+                  )}
+                />
+              )}
             </div>
           </div>
           <ul role="list" aria-label="Playlists" className="space-y-0.5">
@@ -327,7 +336,7 @@ const SidebarView = memo(function SidebarView({
               </span>
               <span className={cn('min-w-0 flex-1 whitespace-nowrap pr-2', textTransition)}>
                 <span dir="auto" className="block truncate text-sm font-medium">{name}</span>
-                <span className="block truncate text-xs text-muted-foreground">@{user.username}</span>
+                <span className="block truncate text-xs text-muted-foreground">{external ? external.account.serverName : `@${user.username}`}</span>
               </span>
             </button>
           )}

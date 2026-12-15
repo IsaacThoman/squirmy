@@ -168,6 +168,7 @@ function useFixtureLibrary(): LibraryActions {
     deleteMix: () => {},
     showRatings: false,
     setRating: async () => {},
+    canBlock: true,
     setArtistBlocked: async () => {},
     setTrackBlocked: async () => {},
   }), [wanted, cachePinned])

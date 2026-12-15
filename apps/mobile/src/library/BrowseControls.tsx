@@ -2,6 +2,7 @@ import type { AlbumNavProps } from './AlbumButtons';
 import type { Artwork } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import type { PagePreview } from '../data/handoff';
+import { useArtworkPreview } from '../data/artworkPreview';
 import { useImperativeHandle, useRef, useState, type ComponentRef, type ReactElement, type Ref } from 'react';
 import { Pressable, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import Animated from 'react-native-reanimated';
@@ -304,7 +305,8 @@ function GenreCard({ href, onPress, ...card }: GenreCardProps) {
  * The card itself, the source of its page's container transform: the page's header band is
  * the card's colour, so the card grows into it (`CollectionGridPage`'s `band`).
  */
-function GenreButton({ title, width, cover, artwork, dim, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
+function GenreButton({ title, width, cover, artwork: original, dim, onPress }: Omit<GenreCardProps, 'href' | 'onPress'> & { onPress?: () => void }) {
+  const artwork = useArtworkPreview(original);
   const { dark } = useM3Scheme();
   // Offline, the card's colour greys and its cover fades, at the same tone, so the white name on
   // it keeps its contrast rather than fading with the card.

@@ -6,6 +6,7 @@ import { errorMessage } from '@/api/errors'
 import { useBlockedArtists, useScrobbling, useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
+import { useExternalSession } from '@/auth/external'
 import { useCurrentUser, useSetupStatus, useSharingEnabled } from '@/auth/session'
 import type { SettingsDialogState } from '@/components/layout/AppShell'
 import type { SecuritySettingsProps } from '@/components/settings/SecuritySettings'
@@ -95,7 +96,7 @@ function refusedIn(patch: UpdateUserSettings): 'scrobbling' | 'library' | 'playb
 }
 
 /** The user's playback settings, saved as they change. */
-function useSettingsUpdate() {
+function useSettingsUpdate(isExternal: boolean) {
   const api = useApi()
   const queryClient = useQueryClient()
   return useMutation({
@@ -107,6 +108,7 @@ function useSettingsUpdate() {
     },
     onSuccess: (settings, patch) => {
       queryClient.setQueryData(queryKeys.settings(), settings)
+      if (isExternal) return
       // A service's switch is a setting, and the scrobbling status reports it. The library's
       // switch changes what is in the library everywhere; the server says so too, and this
       // browser does not wait for it.
@@ -140,6 +142,9 @@ function useScrobbleConnections() {
 /** The settings dialog with the signed-in user's settings, connections and app passwords. */
 export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, onSectionChange }: SettingsDialogState) {
   const api = useApi()
+  const external = useExternalSession()
+  const isExternal = external !== null
+  const nativeOpen = open && !isExternal
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const user = useCurrentUser()
@@ -149,19 +154,19 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
   const engine = useEngine()
   const status = useSetupStatus().data
   const settings = useUserSettings()
-  const scrobbling = useScrobbling()
-  const blockedArtists = useBlockedArtists(open)
-  const update = useSettingsUpdate()
+  const scrobbling = useScrobbling(nativeOpen)
+  const blockedArtists = useBlockedArtists(nativeOpen)
+  const update = useSettingsUpdate(isExternal)
   const connections = useScrobbleConnections()
   const [name, setName] = useState(browserName)
-  const passwords = useQuery({ queryKey: appPasswordsKey, queryFn: () => api.auth.appPasswords(), enabled: open })
-  const security = useSecuritySettings(open, sso)
+  const passwords = useQuery({ queryKey: appPasswordsKey, queryFn: () => api.auth.appPasswords(), enabled: nativeOpen })
+  const security = useSecuritySettings(nativeOpen, sso)
   const refreshPasswords = () => queryClient.invalidateQueries({ queryKey: appPasswordsKey })
   const createPassword = useMutation({ mutationFn: api.auth.createAppPassword, onSuccess: refreshPasswords })
   // The revoked password leaves the list; the confirmation says a failure.
   const revokePassword = useMutation({ mutationFn: api.auth.deleteAppPassword, onSuccess: refreshPasswords })
   const sharingEnabled = useSharingEnabled()
-  const shares = useQuery({ queryKey: queryKeys.shares(), queryFn: () => api.share.list({ limit: 200 }), enabled: open })
+  const shares = useQuery({ queryKey: queryKeys.shares(), queryFn: () => api.share.list({ limit: 200 }), enabled: nativeOpen })
   // The server tells the user's other screens; this one refreshes now.
   const revokeShare = useMutation({ mutationFn: (id: string) => api.share.revoke(id), onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.shares() }) })
   // Said in the Account section once the dialog that changed it closes.
@@ -177,7 +182,8 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
     : {}
   const lastFmStart = connections.lastFm.isError ? `Couldn’t start connecting to Last.fm. ${errorMessage(connections.lastFm.error)}` : undefined
   const [deleting, setDeleting] = useState(false)
-  const deletion = useAccountDeletion(open && deleting)
+  const deletion = useAccountDeletion(nativeOpen && deleting)
+  const externalLibraryName = external?.account.libraries?.find(item => item.id === external.account.libraryId)?.name
   // What the dialog said goes with it: opened again, it starts afresh.
   const change = (next: boolean) => {
     if (!next) {
@@ -194,8 +200,14 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
       section={section}
       onSectionChange={onSectionChange}
       user={user}
-      serverName={status?.serverName ?? 'Squirmy'}
-      version={status?.version ?? ''}
+      external={external ? {
+        kind: external.account.kind,
+        baseUrl: external.baseUrl,
+        libraryName: externalLibraryName,
+        canRate: external.account.kind === 'subsonic',
+      } : undefined}
+      serverName={external?.account.serverName ?? status?.serverName ?? 'Squirmy'}
+      version={external?.account.version ?? status?.version ?? ''}
       settings={settings.data}
       onSettingsChange={patch => update.mutate(patch)}
       boosts={engine?.canBoost ?? false}
@@ -218,13 +230,13 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
       onRevokeShareLink={id => revokeShare.mutateAsync(id)}
       onChangePassword={request => changePassword.mutateAsync(request)}
       security={security}
-      onRename={user.role === 'admin' ? displayName => rename.mutateAsync(displayName) : undefined}
+      onRename={!isExternal && user.role === 'admin' ? displayName => rename.mutateAsync(displayName) : undefined}
       onLogout={logout}
-      deleteAccount={{ open: deleting, onOpenChange: setDeleting, ...deletion }}
-      onOpenAdmin={user.role === 'admin' ? () => { onOpenChange(false); void navigate('/admin') } : undefined}
-      onOpenUploads={canUploadMusic(user) ? () => { onOpenChange(false); void navigate('/uploads') } : undefined}
+      deleteAccount={isExternal ? undefined : { open: deleting, onOpenChange: setDeleting, ...deletion }}
+      onOpenAdmin={!isExternal && user.role === 'admin' ? () => { onOpenChange(false); void navigate('/admin') } : undefined}
+      onOpenUploads={!isExternal && canUploadMusic(user) ? () => { onOpenChange(false); void navigate('/uploads') } : undefined}
       blockedArtists={blockedArtists.data?.items}
-      onUnblockArtist={artist => library.setArtistBlocked(artist, false)}
+      onUnblockArtist={isExternal ? undefined : artist => library.setArtistBlocked(artist, false)}
       onOpenArtist={artistId => { onOpenChange(false); void navigate(`/artist/${artistId}`) }}
       failures={{
         settings: loadFailure(settings, 'Your playback settings did not load'),

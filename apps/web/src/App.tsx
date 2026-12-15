@@ -1,6 +1,6 @@
 import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router'
-import { AdminOnly, Bootstrap, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
+import { AdminOnly, Bootstrap, NativeOnly, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
 import { SplashView } from '@/components/auth/AuthShell'
 import { Page, PageTitle } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
@@ -91,7 +91,7 @@ export function AppRoutes() {
             <Route path="/login" element={<FullScreenLoading><LoginPage /></FullScreenLoading>} />
             <Route path="/signup" element={<FullScreenLoading><SignupPage /></FullScreenLoading>} />
           </Route>
-          <Route path="/pair" element={<FullScreenLoading><PairPage /></FullScreenLoading>} />
+          <Route path="/pair" element={<NativeOnly><FullScreenLoading><PairPage /></FullScreenLoading></NativeOnly>} />
           <Route element={<SignedInOnly pending={<FullScreenLoading><PendingPage /></FullScreenLoading>} />}>
             <Route element={<ShellPage />}>
               <Route index element={<HomeRoute />} />
@@ -107,21 +107,21 @@ export function AppRoutes() {
               <Route path="collection" element={<CollectionPage />} />
               <Route path="liked" element={<LikedPage />} />
               <Route path="home/:section" element={<HomeSongsPage />} />
-              <Route path="wantlist" element={<WantlistPage />} />
+              <Route path="wantlist" element={<NativeOnly><WantlistPage /></NativeOnly>} />
               <Route path="album/:id" element={<AlbumPage />} />
               <Route path="artist/:id" element={<ArtistPage />} />
               <Route path="artist/:id/releases/:section" element={<ArtistReleasesPage />} />
               <Route path="playlist/:id" element={<PlaylistPage />} />
-              <Route path="jam/:id" element={<Loading><JoinJamPage /></Loading>} />
-              <Route path="mix/:id" element={<MixPage />} />
+              <Route path="jam/:id" element={<NativeOnly><Loading><JoinJamPage /></Loading></NativeOnly>} />
+              <Route path="mix/:id" element={<NativeOnly><MixPage /></NativeOnly>} />
               <Route path="similar/track/:id" element={<SimilarMixPage type="track" />} />
               <Route path="similar/album/:id" element={<SimilarMixPage type="album" />} />
               <Route path="similar/artist/:id" element={<SimilarMixPage type="artist" />} />
               <Route path="settings" element={<SettingsRoute />} />
               <Route path="settings/:section" element={<SettingsRoute />} />
-              <Route path="imports" element={<Loading><ImportsPage /></Loading>} />
-              <Route path="imports/:id" element={<Loading><ImportPage /></Loading>} />
-              <Route path="uploads" element={<Loading><UploadsPage /></Loading>} />
+              <Route path="imports" element={<NativeOnly><Loading><ImportsPage /></Loading></NativeOnly>} />
+              <Route path="imports/:id" element={<NativeOnly><Loading><ImportPage /></Loading></NativeOnly>} />
+              <Route path="uploads" element={<NativeOnly><Loading><UploadsPage /></Loading></NativeOnly>} />
               <Route path="admin" element={<AdminOnly />}>
                 <Route element={<Loading><AdminLayout /></Loading>}>
                   <Route index element={<Navigate to="/admin/library" replace />} />

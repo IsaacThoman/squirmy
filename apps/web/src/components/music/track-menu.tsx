@@ -42,6 +42,8 @@ export type TrackMenuOptions = {
    * Everything, when left out.
    */
   rights?: Pick<JamRights, 'transport' | 'add' | 'reorder'>
+  /** Whether this server supports blocking songs and artists. Defaults to true. */
+  canBlock?: boolean
   /** Artists blocked by the viewer, to offer Block / Unblock artist (and to tell a blocked song). */
   blockedArtistIds?: readonly string[]
   /**
@@ -62,7 +64,7 @@ export function trackCreditEntries(track: TrackSummary, navigate: TrackMenuOptio
  * A song's menu, the same wherever a song is listed (track lists, search results): on a touch
  * screen its whole title and credit, then play next, queue, playlists, similar songs, saving it (the heart), the Wantlist, its album and artists.
  */
-export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, canDownloadFile = false, offline = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
+export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cachePinned, playlists, ratings, act, navigate, canShare = false, canDownloadFile = false, canBlock = true, offline = false, extraMenu, reorder, onAlbumPage = false, queued, rights, blockedArtistIds, continueHere }: TrackMenuOptions): MenuEntry[] {
   const unqueueable = unavailable || rights?.add === false
   const unmovable = queued && rights?.reorder === false
   const playNext: MenuEntry[] = unmovable || (queued && queued.index === 0) ? [] : [{ label: 'Play next', icon: <ListStart />, onSelect: () => act('play-next'), done: 'Playing next', disabled: unqueueable }]
@@ -117,8 +119,7 @@ export function trackMenuEntries(track: TrackSummary, { unavailable, wanted, cac
     { kind: 'separator' },
     ...(track.album && !onAlbumPage ? [{ label: 'Go to album', icon: <Disc3 />, onSelect: () => navigate(`/album/${track.album!.id}`) }] : []),
     ...track.artists.map(artist => ({ label: track.artists.length > 1 ? `Go to ${artist.name}` : 'Go to artist', icon: <MicVocal />, onSelect: () => navigate(`/artist/${artist.id}`) })),
-    blockSong,
-    ...blockEntries,
+    ...(canBlock ? [blockSong, ...blockEntries] : []),
     ...(credits.length ? [{ kind: 'submenu' as const, label: 'Credits', icon: <Users />, items: credits }] : []),
     ...(canDownloadFile && track.availability === 'server' && !unavailable ? [{ label: 'Download file', icon: <FileDown />, onSelect: () => act('download-file'), done: 'Download started', disabled: offline }] : []),
     ...(extraMenu ?? []),

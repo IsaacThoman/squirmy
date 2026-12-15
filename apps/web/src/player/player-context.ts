@@ -74,6 +74,8 @@ export type PlayerState = {
   canJam?: boolean
   /** Someone asked this user to join their jam, until it is answered or dismissed. */
   jamInvite?: JamInvite | null
+  /** Local single-device session (OpenSubsonic / Jellyfin): no multi-device Connect or Listen Together. */
+  singleDevice?: boolean
 }
 
 export type JamInvite = { jamId: string; hostName: string }

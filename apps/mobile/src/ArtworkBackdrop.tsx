@@ -7,6 +7,7 @@ import { backdropColor } from '@squirmy/client-core';
 import { backdropImage, contrastBackdropColor, pageBackdrop } from './backdrop';
 import { backdropStyleAvailable, useBackdropStyle } from './backdropStyle';
 import { fallbackTint } from './data/color';
+import { useArtworkPreview } from './data/artworkPreview';
 import { useAccessibilityLook, useAppearance } from './theme';
 
 /** The cover's colours fade from one cover's to the next's over this long, as Now Playing moves on. */
@@ -33,8 +34,9 @@ export function useBackdrop(artwork: Artwork | null | undefined, dark = false) {
   const style = useBackdropStyle();
   const oneHue = followsStyle && !style.blur;
   const vibrant = followsStyle && style.blur && style.vibrant;
-  const tint = artwork?.color ?? fallbackTint;
-  const thumbhash = artwork?.thumbhash;
+  const preview = useArtworkPreview(artwork);
+  const tint = preview?.color ?? fallbackTint;
+  const thumbhash = preview?.thumbhash;
   return useMemo(() => {
     if (oneHue) {
       const page = pageBackdrop({ color: tint, thumbhash }, appearance, contrast);

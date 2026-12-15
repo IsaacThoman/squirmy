@@ -7,8 +7,10 @@ import { errorMessage } from '@/api/errors'
 import { useFolderListing, useNativeFolderPicker } from '@/api/folders'
 import { useApi } from '@/api/services'
 import { useAccountDeletion, useLogout } from '@/auth/actions'
+import { useExternalActions } from '@/auth/external'
 import { safeNext, setSetupDone, setSignedInUser, useCurrentUser, useMe, useSetupStatus, useSignInNotice } from '@/auth/session'
 import { LoginView, PendingView, SetupAccountView, SetupDoneView, SetupLibraryView, SignupView, TwoFactorView } from '@/components/auth/AuthViews'
+import { ExternalLoginView } from '@/components/auth/ExternalLoginView'
 import { DeleteAccountDialog } from '@/components/settings/DeleteAccountDialog'
 import { webDevice } from '@/lib/device'
 import { browserSupportsPasskeys, getPasskey, passkeyCancelled } from '@/lib/passkeys'
@@ -27,6 +29,8 @@ export function LoginPage() {
   const { data: status } = useSetupStatus()
   const signedIn = useSignedIn()
   const notice = useSignInNotice()
+  const { connect: connectExternal } = useExternalActions()
+  const [externalMode, setExternalMode] = useState(false)
   // Set when the password was right and the account wants a code as well.
   const [challenge, setChallenge] = useState<string | null>(null)
   const login = useMutation({ mutationFn: api.auth.login, onSuccess: response => signedIn(response.user), meta: { inline: true } })
@@ -52,6 +56,15 @@ export function LoginPage() {
       setChallenge(details.challenge)
     }
   }
+  if (externalMode) {
+    return (
+      <ExternalLoginView
+        version={status!.version}
+        onConnected={(baseUrl, auth) => connectExternal(baseUrl, auth)}
+        onBack={() => setExternalMode(false)}
+      />
+    )
+  }
   if (challenge) {
     return (
       <TwoFactorView
@@ -73,6 +86,7 @@ export function LoginPage() {
       sso={status!.ssoName ? { name: status!.ssoName, onStart: () => startSso(safeNext(params.get('next'))) } : undefined}
       passwordLogin={status!.passwordLoginEnabled}
       ssoError={ssoError ? ssoMessage(ssoError) : null}
+      onExternal={() => setExternalMode(true)}
     />
   )
 }

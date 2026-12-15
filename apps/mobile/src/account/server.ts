@@ -1,4 +1,4 @@
-import { ApiError, createApiClient, type FetchLike } from '@squirmy/client-core';
+import { ApiError, createApiClient, type ExternalAccount, type ExternalKind, type FetchLike } from '@squirmy/client-core';
 import type { NewAccounts, SetupStatus } from '@squirmy/contracts';
 import { displayAddress, parseServerAddress } from './address';
 
@@ -8,6 +8,9 @@ import { displayAddress, parseServerAddress } from './address';
  * server's admin turned the wantlist on; while it is off the app never shows it.
  */
 export type Server = {
+  /** Chosen at Connect. Only a successful sign-in fills in the remote account. */
+  protocol?: ExternalKind;
+  external?: ExternalAccount;
   url: string; name: string; version: string; newAccounts: NewAccounts; pendingMessage: string; wantlistEnabled: boolean;
   /** The server's single sign-on provider, for "Sign in with …". */
   ssoName?: string;
@@ -178,4 +181,19 @@ function describe(error: unknown, url: string): ConnectError {
   }
   // Any other answer, including one that is not the setup status, is a different server.
   return new ConnectError('notSquirmy', `${address} doesn’t look like a Squirmy server.`);
+}
+
+export const protocolNames = { subsonic: 'OpenSubsonic', jellyfin: 'Jellyfin' } as const;
+
+/** Keep reverse proxy prefixes, use HTTPS unless explicitly told otherwise, and never probe a different protocol with credentials. */
+export function externalServer(address: string, protocol: ExternalKind): Server {
+  const input = parseServerAddress(address);
+  if (!input.ok) throw new ConnectError('invalid', input.message);
+  const root = input.candidates[0]!;
+  const url = protocol === 'subsonic' ? root.replace(/\/rest(?:\.view)?$/i, '')
+    : root.replace(/\/web(?:\/index\.html)?$/i, '');
+  return {
+    url, protocol, name: protocolNames[protocol], version: '', newAccounts: 'off',
+    pendingMessage: '', wantlistEnabled: false, sharingEnabled: false,
+  };
 }

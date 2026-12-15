@@ -11,6 +11,7 @@ import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { GridSkeleton } from '@/components/music/Skeletons'
 import { TrackList } from '@/components/music/TrackList'
+import { useArtworkTint } from '@/components/music/use-artwork-pixels'
 import { VirtualGrid } from '@/components/music/VirtualGrid'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState, Spinner } from '@/components/ui/feedback'
@@ -94,12 +95,12 @@ export function ArtistView({ artist, onPlayAlbum }: { artist: ArtistDetail; onPl
                   disabled: !playable,
                   onSelect: () => navigate(`/similar/artist/${artist.id}`),
                 },
-                {
+                ...(library.canBlock ? [{
                   label: blocked ? 'Unblock artist' : 'Block artist',
                   icon: <Ban />,
                   onSelect: toggleBlocked,
                   done: blocked ? 'Artist unblocked' : 'Artist blocked',
-                },
+                }] : []),
               ]}
               trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
             />
@@ -213,11 +214,12 @@ function ArtistAbout({ artist }: { artist: ArtistDetail }) {
  * summary leaves it out. The disambiguation leads the line, so two artists of one name can be told apart.
  */
 export function ArtistHeader({ artist, blocked = false, line, actions }: { artist: ArtistSummary & { disambiguation?: string | null }; blocked?: boolean; line?: string; actions?: ReactNode }) {
+  const tint = useArtworkTint(artist.image)
   return (
     <CollectionHeader
       kind={blocked ? 'Artist · Blocked' : artist.inLibrary ? 'Artist · In your library' : 'Artist'}
       title={artist.name}
-      tint={artist.image?.color}
+      tint={tint}
       art={artist.image ? <Cover artwork={artist.image} round dimmed={blocked} size={600} alt={artist.name} /> : <Monogram name={artist.name} className={cn('text-6xl', blocked && 'opacity-55')} />}
       meta={[artist.disambiguation, line]}
       actions={actions}

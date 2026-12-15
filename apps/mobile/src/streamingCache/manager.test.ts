@@ -107,6 +107,7 @@ class FakeFetch {
 }
 
 class FakeFiles implements CacheFiles {
+  verifyAudio?: (name: string) => Promise<void>;
   readonly disk = new Map<string, number>();
   readonly fetches: FakeFetch[] = [];
   free = 10 * 1000 ** 3;
@@ -683,6 +684,18 @@ describe('StreamingCache', () => {
     expect(tries()).toBe(4);
   });
 
+  it('discards a successful transfer containing a server error instead of audio', async () => {
+    const { cache, index, files, settle } = await setup();
+    files.verifyAudio = vi.fn().mockRejectedValue(new Error('No audio'));
+    cache.setOutlook(outlook('active', 1, 2));
+    await settle();
+    files.fetches[0]!.complete();
+    await settle();
+    expect(files.verifyAudio).toHaveBeenCalledWith('file-1.flac');
+    expect(index.row(2)).toBeUndefined();
+    expect(files.disk.has('file-1.flac')).toBe(false);
+  });
+
   it('discards a file that arrived short', async () => {
     const { cache, index, files, settle } = await setup();
     cache.setOutlook(outlook('active', 1, 2));
@@ -806,6 +819,20 @@ describe('StreamingCache', () => {
 });
 
 describe('StreamingCache with the native engine', () => {
+  it('rejects server error documents in both engine playback and prefetch files', async () => {
+    const { cache, index, files, streams, settle, play } = await setup({ native: true });
+    files.verifyAudio = vi.fn().mockRejectedValue(new Error('No audio'));
+    cache.setOutlook(outlook('active', 1, 2));
+    play(1);
+    await settle();
+    streams.complete(keyOf(1));
+    streams.complete(keyOf(2));
+    await settle();
+    expect(files.verifyAudio).toHaveBeenCalledTimes(2);
+    expect(files.disk.size).toBe(0);
+    expect(index.tracks()).toEqual([]);
+  });
+
   it('keeps the stream the engine plays instead of fetching it again, and fetches ahead through the engine', async () => {
     const { cache, index, files, source, streams, settle, play } = await setup({ native: true });
     cache.setOutlook(outlook('active', 1, 2, 3, 4));

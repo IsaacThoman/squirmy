@@ -59,6 +59,8 @@ export type LibraryViewProps = {
    */
   server?: boolean
   filter: LibraryFilterName
+  /** Subset of filter chips to offer; defaults to all library (or server) filters. */
+  filters?: readonly LibraryFilterName[]
   /** Where each filter chip goes: the filter, with the sort kept. */
   filterHref: (filter: LibraryFilterName) => string
   /** The order shown, and the ones this filter offers (none for artists and playlists). */
@@ -151,7 +153,8 @@ export function LibraryView(props: LibraryViewProps) {
   const { playlistsFailure, searchFailure, listFailure } = props
   const narrow = useMediaQuery(NARROW_QUERY)
   const server = props.server ?? false
-  const chips = (server ? SERVER_FILTERS : LIBRARY_FILTERS).map(name => (
+  const visibleFilters = props.filters ?? (server ? SERVER_FILTERS : LIBRARY_FILTERS)
+  const chips = visibleFilters.map(name => (
     <Link key={name} to={filterHref(name)} aria-current={name === filter ? 'page' : undefined} className={pillClass}>{filterLabels[name]}</Link>
   ))
   // The list failed. Under All, what did load (Liked Songs, the playlists) still shows above the message.

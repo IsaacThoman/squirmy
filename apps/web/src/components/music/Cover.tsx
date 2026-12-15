@@ -1,7 +1,7 @@
 import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { Music2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { doubleSize, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
+import { doubleSize, externalArtSource, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
 import { cn } from '@/lib/utils'
 import { useCrossfade } from './use-crossfade'
 
@@ -35,7 +35,11 @@ type CoverProps = {
 export function Cover({ artwork, size = 300, alt = '', round, artUrl, className, dimmed, crossfade }: CoverProps) {
   const defaultUrl = useArtUrl()
   const url = artUrl ?? defaultUrl
-  const placeholder = artwork ? loadedArtUrl(artwork.id) ?? (artwork.thumbhash ? thumbhashUrl(artwork.thumbhash) : undefined) : undefined
+  const src = artwork ? url(artwork, size) : ''
+  // A CSS background would request a credentialed image again without the
+  // <img>'s CORS and referrer policy. Keep its local ThumbHash placeholder only.
+  const warmed = artwork && src && !externalArtSource(src) ? loadedArtUrl(artwork.id) : undefined
+  const placeholder = warmed ?? (artwork?.thumbhash ? thumbhashUrl(artwork.thumbhash) : undefined)
   return (
     <div
       className={cn(
@@ -52,8 +56,8 @@ export function Cover({ artwork, size = 300, alt = '', round, artUrl, className,
     >
       {crossfade
         ? <CrossfadeImages artwork={artwork} size={size} url={url} alt={alt} />
-        : artwork
-          ? <CoverImage key={artwork.id} artworkId={artwork.id} src={url(artwork, size)} srcSet={srcSet(url, artwork, size)} alt={alt} />
+        : artwork && src
+          ? <CoverImage key={artwork.id} artworkId={artwork.id} src={src} srcSet={srcSet(url, artwork, size)} alt={alt} />
           : <Fallback />}
       {/* A hairline that keeps pale artwork apart from the page; it follows whatever corners the cover has. */}
       <div aria-hidden data-edge className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-foreground/10" />
@@ -68,12 +72,14 @@ function CrossfadeImages({ artwork, size, url, alt }: { artwork: Artwork | null;
   const { layers, fading, shown } = useCrossfade(artwork, crossfadeMs)
   return layers.map((layer, index) => {
     const top = index === layers.length - 1
-    if (!layer) return <Fallback key="none" />
+    if (!layer) return <Fallback key="none" onShown={top ? () => shown(null) : undefined} />
+    const src = url(layer, size)
+    if (!src) return <Fallback key={layer.id} onShown={top ? () => shown(layer.id) : undefined} />
     return (
       <CoverImage
         key={layer.id}
         artworkId={layer.id}
-        src={url(layer, size)}
+        src={src}
         srcSet={srcSet(url, layer, size)}
         alt={top ? alt : ''}
         slow={fading && top}
@@ -84,6 +90,9 @@ function CrossfadeImages({ artwork, size, url, alt }: { artwork: Artwork | null;
 }
 
 function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId: string; src: string; srcSet: string; alt: string; slow?: boolean; onShown?: () => void }) {
+  const [displayOnly, setDisplayOnly] = useState(false)
+  const external = externalArtSource(src)
+  const cors = external && !displayOnly
   // Non-crossfading covers whose rendition already loaded paint immediately, skipping a commit-time state flip.
   const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>(() => (!slow && !onShown && isArtUrlLoaded(artworkId, src) ? 'loaded' : 'loading'))
   const shown = useCallback((image: HTMLImageElement) => {
@@ -97,7 +106,10 @@ function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId:
   if (status === 'failed') return <Fallback onShown={onShown} />
   return (
     <img
+      key={cors ? 'cors' : 'display'}
       ref={onRef}
+      crossOrigin={cors ? 'anonymous' : undefined}
+      referrerPolicy={external ? 'no-referrer' : undefined}
       src={src}
       srcSet={srcSet}
       alt={alt}
@@ -105,7 +117,12 @@ function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId:
       decoding="async"
       draggable={false}
       onLoad={event => { if (status === 'loading') shown(event.currentTarget) }}
-      onError={() => setStatus('failed')}
+      onError={() => {
+        // Some servers enable CORS on the API but serve covers separately.
+        // Those images can still be displayed, even though we can't sample them.
+        if (cors) setDisplayOnly(true)
+        else setStatus('failed')
+      }}
       className={cn('absolute inset-0 size-full object-cover transition-opacity', slow ? 'duration-[360ms] ease-out' : 'duration-200', status === 'loaded' ? 'opacity-100' : 'opacity-0')}
     />
   )

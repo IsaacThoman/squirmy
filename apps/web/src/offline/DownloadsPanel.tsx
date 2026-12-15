@@ -60,7 +60,14 @@ export function DownloadsPanel({ onPlay }: { onPlay?: () => void }) {
         )}
       </div>
       <FormError message={error ?? undefined} />
-      {!tracks.length && !collections.length && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Download className="size-4" aria-hidden /> Use a song, album or playlist menu to download it.</p>}
+      {!tracks.length && !collections.length && (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Download className="size-4" aria-hidden />
+          {downloads.canDownload
+            ? 'Use a song, album or playlist menu to download it.'
+            : 'This account does not have permission to download music from this server.'}
+        </p>
+      )}
       {!!collections.length && (
         <section aria-label="Downloaded albums and playlists">
           <h3 className="mb-2 text-sm font-semibold">Albums and playlists</h3>

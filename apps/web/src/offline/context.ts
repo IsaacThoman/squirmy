@@ -5,6 +5,7 @@ import { downloadedTrack, emptyDownloads, type DownloadTarget, type OfflineDownl
 export type OfflineDownloads = {
   store: OfflineDownloadStore
   download: (target: DownloadTarget, load: () => TrackSummary[] | Promise<TrackSummary[]>) => Promise<void>
+  canDownload: boolean
   error: string | null
 }
 

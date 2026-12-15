@@ -1,6 +1,7 @@
-import { streamUrl, type ApiClient } from '@squirmy/client-core'
+import { streamUrl, type ApiClient, type ExternalStorage } from '@squirmy/client-core'
 import { AlbumSummary, PlaylistSummary, TrackSummary, type Lyrics, type PlaybackDescriptor, type PlaybackQuery } from '@squirmy/contracts'
 import { ActionError } from '@/api/errors'
+import { restoreIds, savedIds, type SavedIds } from '@/auth/external-storage'
 
 export const OFFLINE_AUDIO_CACHE = 'squirmy-offline-audio-v1'
 export const OFFLINE_META_DATABASE = 'squirmy-offline-meta-v1'
@@ -17,9 +18,10 @@ export type OfflineTrack = {
   lyrics: Lyrics | null
   bytes: number
   cacheKey: string
+  remoteIds?: SavedIds
 }
 
-export type DownloadGroup = { target: DownloadTarget; keys: string[] }
+export type DownloadGroup = { target: DownloadTarget; keys: string[]; remoteIds?: SavedIds }
 export type DownloadIndex = { tracks: Record<string, OfflineTrack>; groups: Record<string, DownloadGroup> }
 export const emptyDownloads: DownloadIndex = { tracks: {}, groups: {} }
 
@@ -139,10 +141,12 @@ export class OfflineDownloadStore {
   private readonly prefix: string
   private readonly account: string
   private readonly storage: DownloadStorage
+  private readonly external?: ExternalStorage
 
-  constructor(account: string, storage = browserDownloadStorage(account)) {
+  constructor(account: string, storage = browserDownloadStorage(account), external?: ExternalStorage) {
     this.account = account
     this.storage = storage
+    this.external = external
     this.prefix = '/.squirmy-offline-audio/' + encodeURIComponent(account) + '/'
   }
 
@@ -165,8 +169,19 @@ export class OfflineDownloadStore {
     return result
   }
 
+  private async read() {
+    const index = await this.storage.read()
+    // Hydrate before publishing, so covers, actions and play reports work on the
+    // very first render even if the user hasn't browsed this album in this tab.
+    if (this.external) {
+      for (const item of Object.values(index.groups)) restoreIds(this.external, item.remoteIds)
+      for (const item of Object.values(index.tracks)) restoreIds(this.external, item.remoteIds)
+    }
+    return index
+  }
+
   refresh = async () => {
-    this.index = await this.storage.read()
+    this.index = await this.read()
     this.publish()
   }
 
@@ -179,7 +194,7 @@ export class OfflineDownloadStore {
   /** Reconcile evicted bytes and clean up bytes left by an interrupted write or removal. */
   initialize() {
     return this.run(async () => {
-      const index = await this.storage.read()
+      const index = await this.read()
       this.index = index
       const cache = await this.storage.openCache()
       const tracked = new Set(Object.values(index.tracks).map(track => track.cacheKey))
@@ -205,6 +220,7 @@ export class OfflineDownloadStore {
     api: ApiClient,
     query: Partial<PlaybackQuery>,
     signal: AbortSignal,
+    fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = fetch,
   ): Promise<void> {
     const key = downloadKey(target)
     const title = target.kind === 'playlist' ? target.summary.name : target.summary.title
@@ -221,10 +237,23 @@ export class OfflineDownloadStore {
         const summary = target.kind === 'album' ? { ...target, summary: AlbumSummary.parse(target.summary) }
           : target.kind === 'playlist' ? { ...target, summary: PlaylistSummary.parse(target.summary) }
             : { ...target, summary: TrackSummary.parse(target.summary) }
-        const group = { target: summary, keys: candidates.map(keyOf) }
+        const group = {
+          target: summary, keys: candidates.map(keyOf),
+          ...(this.external && target.kind !== 'track' && { remoteIds: savedIds(this.external, summary.summary) }),
+        }
+        // Refresh the metadata of older downloads without fetching their audio again.
+        const tracks = this.external ? { ...this.index.tracks } : this.index.tracks
+        if (this.external) {
+          for (const [trackKey] of unique) {
+            const saved = tracks[trackKey]
+            if (saved && !saved.remoteIds?.[saved.track.id]) {
+              tracks[trackKey] = { ...saved, remoteIds: savedIds(this.external, saved.track) }
+            }
+          }
+        }
         // Keep the ordered snapshot (including repeated playlist songs). Successful files are
         // committed individually, so interruption or a full disk leaves what finished playable.
-        await this.prune({ ...this.index.groups, [key]: group }, this.index.tracks, cache)
+        await this.prune({ ...this.index.groups, [key]: group }, tracks, cache)
         let done = 0
         let failed = 0
         this.progress = { key, title, done, total: unique.length }
@@ -238,20 +267,28 @@ export class OfflineDownloadStore {
               const descriptor = await api.streaming.playback(track.id, {
                 ...query, albumId: track.album?.id, download: true, intent: 'download',
               })
-              const response = await fetch(streamUrl('', descriptor), { signal })
+              const response = await fetchImpl(streamUrl('', descriptor), { signal })
               if (response.status !== 200) throw new Error('Expected a complete audio response')
               const blob = await response.blob()
-              if (!blob.size || !blob.type.startsWith('audio/') || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
+              const mime = blob.type.split(';')[0]!.trim().toLowerCase()
+              const validAudio = mime.startsWith('audio/') || mime === 'application/ogg'
+                || ((mime === '' || mime === 'application/octet-stream') && descriptor.mime.startsWith('audio/'))
+              if (!blob.size || !validAudio || (descriptor.bytes != null && descriptor.bytes !== blob.size)) {
                 throw new Error('Incomplete audio download')
               }
+              const contentType = mime.startsWith('audio/') || mime === 'application/ogg' ? blob.type : descriptor.mime
               // Lyrics still being looked up are kept as none: the copy is taken now.
               const fetched = track.hasLyrics === false ? null : await api.catalog.lyrics(track.id).catch(() => null)
-              const lyrics = fetched?.pending ? null : fetched
+              const lyrics = fetched && !fetched.pending && (fetched.instrumental || Boolean(fetched.plain) || fetched.lines.length > 0) ? fetched : null
               signal.throwIfAborted()
               const cacheKey = this.prefix + crypto.randomUUID()
-              await cache.put(cacheKey, new Response(blob))
+              await cache.put(cacheKey, new Response(blob, contentType ? { headers: { 'content-type': contentType } } : undefined))
               try {
-                const item = { track: TrackSummary.parse(track), descriptor: { ...descriptor, url: '' }, bytes: blob.size, lyrics, cacheKey }
+                const parsed = TrackSummary.parse(track)
+                const item = {
+                  track: parsed, descriptor: { ...descriptor, url: '' }, bytes: blob.size, lyrics, cacheKey,
+                  ...(this.external && { remoteIds: savedIds(this.external, parsed) }),
+                }
                 await this.save({ ...this.index, tracks: { ...this.index.tracks, [trackKey]: item } })
               } catch (error) {
                 await cache.delete(cacheKey).catch(() => {})

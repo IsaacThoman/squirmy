@@ -4,6 +4,7 @@ import { Platform, Share } from 'react-native';
 import { useServerUrl, useSharingEnabled, useSignedInApi, type Api } from '../account/AccountProvider';
 import { useRealtime } from '../data/realtime';
 import { showAlert } from '../dialog';
+import { useCapabilities } from './capabilities';
 import { shareExpiryChoices, sheetChoice } from './shareChoices';
 import { requestShareLink } from './shareLinkRequest';
 
@@ -70,9 +71,11 @@ export function shareLink(api: Api, serverUrl: string, target: ShareLinkTarget, 
 export function useShareItem() {
   const api = useSignedInApi();
   const serverUrl = useServerUrl();
-  const sharing = useSharingEnabled();
+  const capabilities = useCapabilities();
+  const sharing = useSharingEnabled() && capabilities.sharing;
   const { offline } = useRealtime();
   return (target: ShareLinkTarget, text: string) => {
+    if (!capabilities.sharing) return;
     if (api && sharing && !offline) return shareLink(api, serverUrl, target);
     void Share.share({ message: text }).catch(() => showAlert('Sharing unavailable'));
   };
@@ -87,7 +90,8 @@ export function useShareItem() {
 export function useShareChoices() {
   const api = useSignedInApi();
   const serverUrl = useServerUrl();
-  const sharing = useSharingEnabled();
+  const capabilities = useCapabilities();
+  const sharing = useSharingEnabled() && capabilities.sharing;
   const { offline } = useRealtime();
   return (target: ShareLinkTarget): { title: string; icon: string; onPress: () => void }[] | undefined => {
     if (Platform.OS !== 'ios' || Platform.isTV || !api || !sharing || offline) return undefined;

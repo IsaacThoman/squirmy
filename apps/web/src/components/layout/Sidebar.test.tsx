@@ -69,6 +69,7 @@ function renderSidebar({ route = '/', playingFrom, wantlistEnabled = true, toggl
     deleteMix: vi.fn<LibraryActions['deleteMix']>(),
     showRatings: false,
     setRating: vi.fn<LibraryActions['setRating']>(async () => {}),
+    canBlock: true,
     setArtistBlocked: vi.fn<LibraryActions['setArtistBlocked']>(async () => {}),
     setTrackBlocked: vi.fn<LibraryActions['setTrackBlocked']>(async () => {}),
   } satisfies LibraryActions

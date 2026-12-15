@@ -3,9 +3,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { useApi } from './services'
 
-export function usePlaylistFolders() {
+export function usePlaylistFolders(enabled = true) {
   const api = useApi()
-  return useQuery({ queryKey: queryKeys.playlistFolders(), queryFn: () => api.userdata.playlistFolders(), retry: false })
+  return useQuery({ queryKey: queryKeys.playlistFolders(), queryFn: () => api.userdata.playlistFolders(), enabled, retry: false })
 }
 
 export function useMovePlaylistToFolder() {

@@ -1,10 +1,11 @@
 import { ApiError, startsPreparing, type Viewer } from '@squirmy/client-core';
+import { redactMediaUrls } from '../player/engine/state';
 import type {
   AcquireQuery, AcquireResponse, AlbumDetail, Artwork, Lyrics, PlaybackDescriptor, PlaylistDetail, StreamQuality, TrackSummary,
 } from '@squirmy/contracts';
 import {
-  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, checkIntervalMs, collectionDownload, concurrency, dueFetches,
-  extensionFor, fetchGapMs, fetchPauseMs, isCodecStale, nextToStart, reconcile, sizeMatches, songsId, trackDownload, unreferenced, waitReason,
+  acquireOutcome, afterAcquire, afterFailure, albumCollectionId, albumSnapshot, checkIntervalMs, collectionDownload, concurrency, dueFetches,
+  extensionFor, fetchGapMs, fetchPauseMs, isCodecStale, nextToStart, playlistSnapshot, reconcile, sizeMatches, songsId, trackDownload, unreferenced, waitReason,
   withTrack, type AcquireOutcome, type CollectionDownload, type CollectionKind, type CollectionRow, type DownloadRow,
   type NetworkKind, type TrackDownload, type WaitReason,
 } from './model';
@@ -36,6 +37,8 @@ export type Transfer = {
 
 /** The downloads folder. */
 export type DownloadFiles = {
+  /** Reject a non-audio response saved by an external media server or its reverse proxy. */
+  verifyAudio?(name: string): Promise<void>;
   /** A paused transfer of `url` into `name`; `total` is -1 when the server sends no length. */
   transfer(url: string, name: string, onProgress: (written: number, total: number) => void): Transfer;
   /** Fetches a small file, such as a cover, in one go. */
@@ -180,10 +183,16 @@ export class DownloadManager {
     network: DownloadNetwork;
     source: DownloadSource;
     options: DownloadOptions;
+    /** Revoked permission leaves saved files playable and removable on this device. */
+    canDownload?: boolean;
     /** The codecs this device currently decodes natively, so codec-transcoded downloads refresh after upgrades. */
     codecs?: () => ReadonlySet<string>;
     now?: () => number;
   }) {}
+
+  get canDownload(): boolean {
+    return this.ports.canDownload !== false;
+  }
 
   private get now() {
     return this.ports.now?.() ?? Date.now();
@@ -241,7 +250,7 @@ export class DownloadManager {
 
   /** Whether the server can be reached. Nothing starts without it. */
   setOnline(online: boolean): void {
-    if (online === this.online) return;
+    if (!this.canDownload || online === this.online) return;
     this.online = online;
     this.changed();
     this.pump();
@@ -301,7 +310,9 @@ export class DownloadManager {
     const wait = this.wait();
     const cached = this.trackCache.get(trackId);
     if (cached && cached.row === row && cached.progress === progress && cached.wait === wait) return cached.value;
-    const value = trackDownload(row, progress, wait);
+    const value: TrackDownload | undefined = !this.canDownload && row && !row.file
+      ? { state: 'failed', error: 'This account can’t download new music.', unavailable: true }
+      : trackDownload(row, progress, wait);
     this.trackCache.set(trackId, { row, progress, wait, value });
     return value;
   }
@@ -318,6 +329,12 @@ export class DownloadManager {
     }
     const row = this.collections.get(id);
     const fresh = row && collectionDownload(row, this.rows, this.progress, this.wait());
+    // Keep the queue intact for restored permission, without promising a retry now.
+    if (fresh && !this.canDownload && fresh.state !== 'done') {
+      fresh.state = 'incomplete';
+      fresh.wait = null;
+      fresh.retryable = false;
+    }
     const value = cached?.value && fresh && shallowEqual(cached.value, fresh) ? cached.value : fresh;
     const running = row ? row.trackIds.filter(trackId => {
       const track = this.rows.get(trackId);
@@ -334,6 +351,32 @@ export class DownloadManager {
   /** Downloaded tracks of a collection, in its order, as last seen. */
   collectionTracks(id: string): TrackSummary[] {
     return (this.collections.get(id)?.trackIds ?? []).flatMap(trackId => this.rows.get(trackId)?.track ?? []);
+  }
+
+  /** Slice before dropping missing recordings so a missing song cannot shift the next disc. */
+  downloadedAlbum(id: string): AlbumDetail | null {
+    const row = this.collections.get(id);
+    if (!row?.album) return null;
+    const { discHeaders, ...album } = row.album;
+    const headers = discHeaders ?? [{ disc: 1, title: null, count: row.trackIds.length }];
+    let offset = 0;
+    const discs = headers.map(({ disc, title, count }) => {
+      const ids = row.trackIds.slice(offset, offset + count);
+      offset += count;
+      return { disc, title, tracks: ids.flatMap(trackId => this.rows.get(trackId)?.track ?? []) };
+    });
+    return { ...album, discs };
+  }
+
+  downloadedPlaylist(id: string): PlaylistDetail | null {
+    const row = this.collections.get(id);
+    if (!row?.playlist) return null;
+    const { itemIds, ...playlist } = row.playlist;
+    const items = row.trackIds.flatMap((trackId, index) => {
+      const track = this.rows.get(trackId)?.track;
+      return track ? [{ itemId: itemIds?.[index] ?? trackId, addedAt: playlist.updatedAt, track }] : [];
+    });
+    return { ...playlist, items };
   }
 
   /** Every downloaded track, for hydrating queue rows with no connection. */
@@ -441,16 +484,17 @@ export class DownloadManager {
    * Every track is listed, so the rest count as not available rather than vanish.
    */
   addCollection(meta: CollectionMeta, tracks: readonly TrackSummary[]): void {
-    if (this.afterLoad(() => this.addCollection(meta, tracks))) return;
+    if (!this.canDownload || this.afterLoad(() => this.addCollection(meta, tracks))) return;
     const { canFetch } = this.ports.options;
     const wanted = tracks.filter(track => track.availability === 'server' || this.isDownloaded(track.id)
       || track.availability === 'remote' || (canFetch && track.availability === 'on_demand'));
     const previous = this.collections.get(meta.id);
     const row: CollectionRow = {
-      album: null, playlist: null, ...previous, ...meta, trackIds: unique(tracks.map(track => track.id)),
+      album: null, playlist: null, ...previous, ...meta, trackIds: tracks.map(track => track.id),
       art: previous?.art ?? [], gone: false, addedAt: previous?.addedAt ?? this.now, syncedAt: this.now,
     };
-    this.ensureRows(wanted);
+    // Repeated playlist entries share one file. Keep every occurrence in playback order.
+    this.ensureRows([...new Map(wanted.map(track => [track.id, track])).values()]);
     this.putCollection(row);
     void this.fetchCollectionArt(row);
     this.dropUnreferenced();
@@ -459,7 +503,7 @@ export class DownloadManager {
 
   /** Downloads one track on its own. */
   addTrack(track: TrackSummary): void {
-    if (this.afterLoad(() => this.addTrack(track))) return;
+    if (!this.canDownload || this.afterLoad(() => this.addTrack(track))) return;
     const songs = this.collections.get(songsId);
     this.ensureRows([track]);
     this.putCollection({
@@ -504,7 +548,7 @@ export class DownloadManager {
 
   /** Queues failed downloads again, and asks the server again for the songs it could not get. */
   retry(): void {
-    if (this.afterLoad(() => this.retry())) return;
+    if (!this.canDownload || this.afterLoad(() => this.retry())) return;
     const { canFetch } = this.ports.options;
     this.put([...this.rows.values()].flatMap((row): DownloadRow[] => {
       if (row.state === 'failed') return [{ ...row, state: 'queued', attempts: 0, retryAt: null, error: null }];
@@ -516,6 +560,13 @@ export class DownloadManager {
       return [{ ...row, state: asks ? 'fetching' : 'queued', attempts: 0, retryAt: null, error: null }];
     }));
     this.pump();
+  }
+
+  /** A saved song can rehydrate the player before any of the server's pages load. */
+  keepFavorite(trackId: string, liked: boolean): void {
+    if (this.afterLoad(() => this.keepFavorite(trackId, liked))) return;
+    const row = this.rows.get(trackId);
+    if (row && row.track.liked !== liked) this.put([{ ...row, track: { ...row.track, liked } }]);
   }
 
   /** The server is getting the track for this device: an `invalidate` of it may mean it has it now. */
@@ -569,7 +620,7 @@ export class DownloadManager {
    * offline playback and are re-downloaded only when the server now serves a different file or profile.
    */
   recheck(trackIds?: readonly string[]): void {
-    if (this.afterLoad(() => this.recheck(trackIds))) return;
+    if (!this.canDownload || this.afterLoad(() => this.recheck(trackIds))) return;
     const filter = trackIds ? new Set(trackIds) : null;
     const stale = [...this.rows.values()].flatMap(row => {
       if (!row.file || row.gone || (filter && !filter.has(row.trackId))) return [];
@@ -854,23 +905,36 @@ export class DownloadManager {
   }
 
   private async finish(trackId: string, job: Job, written: number | null): Promise<void> {
-    if (job.cancelled) {
-      if (written !== null && job.name) this.ports.files.remove(job.name);
-      return;
-    }
     if (written === null) {
+      if (job.cancelled) return;
       job.paused = true;
       this.setState(trackId, 'queued');
       this.pump();
       return;
     }
-    const descriptor = job.descriptor!;
-    if (!sizeMatches(written, [job.total, descriptor.transcoded ? null : descriptor.bytes])) {
+    try {
+      await this.commitDownload(trackId, job, written);
+    } finally {
+      // iOS waits for acknowledgment even if the completed transfer failed validation.
+      job.transfer?.finish();
+    }
+  }
+
+  private async commitDownload(trackId: string, job: Job, written: number): Promise<void> {
+    if (job.cancelled) {
       this.ports.files.remove(job.name!);
-      throw new Error('The download was incomplete.');
+      return;
+    }
+    const descriptor = job.descriptor!;
+    try {
+      if (!sizeMatches(written, [job.total, descriptor.transcoded ? null : descriptor.bytes])) throw new Error('The download was incomplete.');
+      if (this.ports.files.verifyAudio) await this.ports.files.verifyAudio(job.name!);
+    } catch (error) {
+      this.ports.files.remove(job.name!);
+      throw error;
     }
     const row = this.rows.get(trackId);
-    if (!row) {
+    if (!row || job.cancelled) {
       this.ports.files.remove(job.name!);
       return;
     }
@@ -888,7 +952,6 @@ export class DownloadManager {
       retryAt: null, error: null, gone: false, doneAt: this.now, checkedAt: this.now,
     }]);
     if (current.file && current.file !== job.name) this.ports.files.remove(current.file);
-    job.transfer?.finish();
     this.filesChanged();
     this.pump();
     if (current.lyrics === undefined) void this.fetchLyrics(trackId);
@@ -935,7 +998,7 @@ export class DownloadManager {
     const row = this.rows.get(trackId);
     if (row) {
       const missing = error instanceof ApiError && error.status === 404;
-      const message = missing ? 'This song is no longer on the server.' : error instanceof Error ? error.message : 'The download failed.';
+      const message = missing ? 'This song is no longer on the server.' : error instanceof Error ? redactMediaUrls(error.message) : 'The download failed.';
       this.put([{ ...afterFailure(row, message, this.now, missing), gone: missing || row.gone }]);
     }
     this.pump();
@@ -993,8 +1056,8 @@ export class DownloadManager {
     const current = latest();
     if (!current) return;
     const meta: Partial<CollectionRow> = album
-      ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: withoutDiscs(album) }
-      : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: withoutItems(playlist) } : {};
+      ? { title: album.title, subtitle: album.artistCredit, artworks: album.artwork ? [album.artwork] : [], album: albumSnapshot(album) }
+      : playlist ? { title: playlist.name, artworks: playlist.artworks, playlist: playlistSnapshot(playlist) } : {};
     this.addCollection({ ...current, ...meta }, tracks);
   }
 
@@ -1094,14 +1157,6 @@ function artName(artworkId: string): string {
 
 function unique(ids: readonly string[]): string[] {
   return [...new Set(ids)];
-}
-
-function withoutDiscs({ discs: _discs, ...album }: AlbumDetail): Omit<AlbumDetail, 'discs'> {
-  return album;
-}
-
-function withoutItems({ items: _items, ...playlist }: PlaylistDetail): CollectionRow['playlist'] {
-  return playlist;
 }
 
 /** A collection's progress with the songs it is downloading at `progress`, as `collectionDownload` sums it. */
