@@ -50,6 +50,7 @@ import {
   metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
   titleLines, titleScaleCap, type Rhythm,
 } from './player/layout';
+import { MarqueeTitle } from './player/MarqueeTitle.ios';
 import { titleAndCredit } from './player/titleCredit';
 import { useAudioRoute } from './player/useAudioRoute';
 import type { LyricAlternate } from '@squirmy/client-core';
@@ -486,10 +487,11 @@ function NowPlaying() {
     <>
       <View style={styles.trackCopy}>
         <TrackLinksMenu track={track} accessibilityLabel={[title, statusLabel ?? subtitle].filter(Boolean).join(', ')}>
-          {/* One line, as Apple Music sets it (a featured artist has gone to the artist line); from
-              xxLarge on it wraps rather than truncate (`titleLines`), and `metadataHeight` keeps room. */}
-          <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
-            style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>
+          {!compact && lines === 1
+            ? <MarqueeTitle key={currentId} title={title} visible={artworkPage} maxFontSizeMultiplier={titleCap}
+              style={[styles.trackTitle, large && styles.largeTitle]} />
+            : <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
+              style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>}
           {/* A status keeps two lines, its detail on the second. */}
           {status
             ? <Text numberOfLines={compact ? 1 : 2} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
