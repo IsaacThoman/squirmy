@@ -16,6 +16,7 @@ import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover } from '../ui';
 import { miniCoverSize, usePlayerTransition } from './transition';
 import type { MiniPlayerContentProps } from './MiniPlayerContent';
+import { spokenStatus } from './playbackStatus';
 import { useStatusLines } from './usePlaybackStatus';
 import { MarqueeTitle, miniTitleInset } from './MarqueeTitle.ios';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
@@ -37,10 +38,9 @@ const twoLineFontScale = 1.15;
 /** The font scales of xLarge and of the first accessibility size: the caps above. */
 const twoLineLimit = 1.118;
 const oneLineLimit = 1.786;
-const titlesEnd = 4;
-/** The trailing buttons' symbols and widths: the destination and the heart a step smaller than play or pause. */
+/** Keep the destination and heart symbols smaller than Play, with the same touch area. */
 const sideSymbol = 19;
-const sideWidth = 40;
+const buttonWidth = 44;
 /** The destination's symbol is fitted to this square, which matches the SwiftUI heart's size beside it. */
 const destinationSymbol = 21;
 
@@ -59,11 +59,11 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   const title = track?.title ?? (current ? '' : 'Not Playing');
   // What playback has to say comes first, for its few seconds or for as long as the pause it explains.
   const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : track?.artistCredit ?? '';
+  const openerLabel = ['Open Now Playing', title, track?.artistCredit, status ? spokenStatus(status) : loading === 'slow' ? STILL_LOADING_LABEL : ''].filter(Boolean).join(', ');
   const { fontScale } = useWindowDimensions();
   // With nothing playing there is no artist: "Not Playing" alone, centred, rather than over an empty line.
   const twoLines = !compact && (status !== null || (current !== null && fontScale < twoLineFontScale));
   const showHeart = !compact && current !== null;
-  const playWidth = compact ? 40 : 44;
   const titleStyle = [styles.title, { color: colors.text }];
   const limit = twoLines || compact ? twoLineLimit : oneLineLimit;
   const size = miniCoverSize(compact, native);
@@ -82,7 +82,7 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
         SwiftUI could keep its old width as the accessory resized, drawing across the buttons. */}
     <Animated.View style={[styles.row, compact && styles.inline, visibility]}>
       <Pressable accessibilityRole="button"
-        accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
+        accessibilityLabel={openerLabel}
         {...skipActions(swipe, onOpen, previous !== null, next !== null)}
         onPress={onOpen} style={styles.opener}>
         {cover}
@@ -95,11 +95,11 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
       </Pressable>
       {!compact && <Destination onDevices={preview ? undefined : onDevices} preview={preview} />}
       {/* The keyboard must not shift the buttons inside the tab accessory. */}
-      <Host ignoreSafeArea="all" style={{ width: playWidth + (showHeart ? sideWidth : 0), height: 44 }}>
+      <Host ignoreSafeArea="all" style={{ width: showHeart ? 2 * buttonWidth : buttonWidth, height: 44 }}>
         <HStack spacing={0} modifiers={[frame({ maxHeight: Infinity })]}>
           {showHeart && <Heart preview={preview} />}
           <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
-            busy={loading !== 'none'} size={compact ? 19 : 21} width={playWidth} onPress={preview ? undefined : actions.playPause} />
+            busy={loading !== 'none'} size={compact ? 19 : 21} width={buttonWidth} onPress={preview ? undefined : actions.playPause} />
         </HStack>
       </Host>
     </Animated.View>
@@ -139,19 +139,19 @@ function Heart({ preview }: { preview: boolean }) {
   const artworkColors = useArtworkColors();
   const track = useCurrentTrack();
   const { heart, toggle } = useCurrentTrackHeart();
-  return <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected} size={sideSymbol} width={sideWidth}
+  return <IconButton symbol={heart.icon} label={heart.label} selected={heart.selected} size={sideSymbol} width={buttonWidth}
     color={heart.selected && !heart.failed ? artworkColors.liked : heartColor(heart, colors, colors.text)}
     onPress={preview || !track ? undefined : toggle} />;
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  row: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 6 },
-  inline: { paddingLeft: 10, paddingRight: 4 },
-  destination: { width: sideWidth, height: 44, alignItems: 'center', justifyContent: 'center' },
+  row: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4 },
+  inline: { paddingLeft: 10 },
+  destination: { width: buttonWidth, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.35 },
   symbol: { width: destinationSymbol, height: destinationSymbol },
-  opener: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44, overflow: 'hidden', paddingRight: titlesEnd },
+  opener: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44, overflow: 'hidden' },
   // SwiftUI's subheadline and caption, which grow with the system text size as these do.
   title: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   subtitle: { fontSize: 12, lineHeight: 16 },

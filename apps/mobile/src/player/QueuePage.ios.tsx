@@ -32,7 +32,7 @@ import { useNowPlayingMenu } from './useNowPlayingMenu';
 import { STILL_LOADING_LABEL } from './loading';
 import { useQueueHeaderMode } from './queueHeaders';
 import {
-  isUpcoming, queueAcross, queueDropTarget, queueItemEntry, queueListSnapshot, queueMoveNotice, queuePartEntries, queuePosition, queueStep,
+  isUpcoming, queueAcross, queueDropTarget, queueHistoryPrompt, queueItemEntry, queueListSnapshot, queueMoveNotice, queuePartEntries, queuePosition, queueStep,
   upcomingLists, type QueuePart, type QueueSwipe, type QueueTarget,
 } from './queueList';
 import type { QueueProps } from './QueuePage';
@@ -195,7 +195,7 @@ export default function QueuePage({ selected = true, nowPlaying = false, nowPlay
       case 'select': return select(event.item, event.id);
       case 'header':
         if (event.item === 'heading:history') {
-          Alert.alert('Clear listening history?', undefined, [
+          Alert.alert(`${queueHistoryPrompt.label}?`, queueHistoryPrompt.detail, [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Clear history', style: 'destructive', onPress: actions.clearHistory },
           ]);

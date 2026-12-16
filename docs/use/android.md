@@ -4,13 +4,29 @@ Squirmy for Android connects to the same server and playback session as the web 
 
 ## Finding and playing music
 
-On the connection screen, **Subsonic** and **Jellyfin** open an existing music library directly. See [Playing from other music servers](../other-music-servers.md).
+On the connection screen, **OpenSubsonic**, **Jellyfin**, **Plex** and **Emby** open an existing music library directly. See [Playing from other music servers](../other-music-servers.md).
 
-**Home** shows your mixes and recent listening. **Library** holds your saved music and playlists. It remembers the category you selected the next time you open the app. **Search** looks through the server and its catalog. Tap a song to play it. Tap the mini-player to open Now Playing for the queue, lyrics and playback controls. You can also pause, seek or skip from Android’s media notification or lock screen. After a phone restart, Android can offer the last song in its media controls. Tap **Play** on the card to resume from the saved position.
+**Home** shows your mixes and recent listening. To find music outside your library, tap **See all** beside **New on this server** and use **Find on this server**. The **Search** tab also looks through the wider catalog. Tap **Everything** to choose a filter. A song you tap in Search plays on its own.
 
-Use **Playback device** to move the session to another device or control the one already playing. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
+In **Library**, tap **Playlists**, **Mixes**, **Albums**, **Artists** or **Songs** to narrow the list. Tap the selected filter again to see everything. The app remembers your choice. Tap the magnifying glass for **Find in your library**. It searches the selected category and, inside a playlist folder, just that folder. After the keyboard closes, **Back** closes the search, then the folder.
 
-With TalkBack, activate the mini-player to hear the Now Playing heading and song. In a song’s options, keep swiping forward at the last visible row to expand the sheet, or use **Expand for more actions** on the song title. To reorder the queue, focus a song and choose **Move up** or **Move down** from its accessibility actions; at either end of its list they carry it into the list above or below. TalkBack announces its new position.
+In **Mixes**, search both **Your mixes** and today’s **Made for you** suggestions. Open a suggestion and tap the heart to save it to Library, where you can pin it. The mix keeps refreshing and appears only once in **Mixes**, under **Made for you**.
+
+Tap a song in **Library → Songs** to start there. Online, with the search field empty, Squirmy loads up to 300 songs starting with your pick, even past the rows you’ve scrolled through. With a search active, playback follows the matching songs.
+
+While online, hold a cover in Home or Library for **Play**, **Shuffle**, **Play next** and **Add to queue**. For an artist these use their top songs. **Play next** puts your selection first in **Next in queue**. **Add to queue** puts it last in that section, ahead of the rest of the album or playlist.
+
+## Now Playing and the queue
+
+Tap the mini-player for the queue, lyrics and playback controls. With larger text, the full player makes room for up to two lines each of song title and artist when the screen is tall enough. Tap the device name to open **Playback device** and move playback or adjust the playing device’s volume. In the account menu, **Sign in a device…** lets you approve a code from an Apple TV, Apple Watch or Squirmy speaker.
+
+You can also pause, seek or skip from Android’s media notification or lock screen. After a phone restart, Android can offer the last song in its media controls. Tap **Play** on the card to resume from the saved position.
+
+You can add up to 5,000 songs at once. **Next in queue** and **Next from** hold up to 10,000 songs together. If an addition won’t fit, the player says so and leaves the queue unchanged. **Clear** beside **History** asks for confirmation. Clearing queue history can’t be undone and leaves **Recently Played** intact.
+
+Choose **Playback device → Listen together** to [listen with others](../server/playback.md#listening-together). Only the host controls playback, reorders the queue and changes **Autoplay**. If the host sets **Who can add songs** to **Everyone**, tapping a song adds it to the shared queue. You can remove your own additions from **Next in queue**.
+
+TalkBack reads the song, artist and any playback message when you focus the mini-player. In a song’s options, keep swiping forward at the last visible row to expand the sheet, or use **Expand for more actions** on the song title. To reorder the queue, focus a song and choose **Move up** or **Move down** from its accessibility actions. At either end of its list they carry it into the list above or below. TalkBack announces its new position.
 
 ## Listening together
 
@@ -26,9 +42,21 @@ To join, scan the code or open the link in a browser. The remote works without i
 
 On an album with several copies or formats on offer, choose **Audio format** in ⋮ to pick the one it plays, or **Automatic** for your order.
 
+Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a profile you saved on the web or [on iPhone](./ios.md#equalizer). The profile follows your Squirmy account. Your selection stays on this phone.
+
 ## Listening offline
 
-Tap the download button on an album, playlist or Liked Songs, or choose **Download** in a song’s menu. **Account → Downloads** shows what is saved, how much space it uses and any downloads in progress. Set **Download quality**, **Wi-Fi only** and the **Storage limit** there. Open a saved download to play it when the server is out of reach.
+Tap the download button on an album, playlist or Liked Songs, or choose **Download** in a song’s menu. **Account → Downloads** shows what is saved, how much space it uses and any downloads in progress. Set **Download quality**, **Wi-Fi only** and the **Storage limit** there. Library and Search show download status beside the subtitle. An exclamation mark means songs are missing. Open the album or playlist for details.
+
+Even after you reopen the app offline, **Library → Songs** lists songs from the library stored on your phone and completed downloads. **Available offline first** puts playable songs at the top. **Title** and **Artist** sort within those groups. When you reconnect, the server’s ordering returns.
+
+Offline, Library puts playable collections first. Even one downloaded or cached song can keep a playlist or mix playable. Collections that need a connection say **Unavailable**. Open an album or playlist with a complete song list to see how many can play now. The **playable now** count includes both downloads and temporary copies. If only some songs can play, tap **Show** beside the count to see just those songs. Tap **Show all** to restore the original view. Filtering leaves your queue alone. For music you want to keep, use **Download**. The streaming cache makes room for new songs automatically.
+
+Tap **Offline** in the app bar to check what the song labels mean or go straight to **Downloads**. If you pause offline, Squirmy can save your place when you reconnect. A newer seek, song change or transfer to another device takes priority. With an older server, playback may resume from the last position the server knew.
+
+Tapping the current song in Search restarts it, keeps the queue, and closes the keyboard. The query stays in the field.
+
+**Offline search** finds names in your downloads, cached songs, synced library and pages already loaded in the app. In Search and Library, **Downloaded** means you saved the song for offline use. **Cached** means it plays now, but the phone may reclaim that space. **Not downloaded** means the song needs a connection. For a playlist, a count such as **1 of 24 playable** tells you how much is ready. **Songs on device** means at least one song can play. Open the playlist for the full count. A playlist marked **Can’t play offline** can still open if the phone has its song list. Searching **Lyrics** or **Credits** needs the server. Tap **Search everything** to try the same words as a name.
 
 Choose **Add account** in the account menu to use another account on this server or a different one. Switch back from the same menu to use that account’s downloads.
 

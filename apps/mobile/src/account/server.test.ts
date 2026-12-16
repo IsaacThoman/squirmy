@@ -193,6 +193,10 @@ describe('preferredResult', () => {
 
 describe('external music server addresses', () => {
   it('keeps a reverse proxy prefix and removes pasted client suffixes', () => {
+    expect(externalServer('http://localhost:32400/web/index.html#!/home', 'plex')).toMatchObject({
+      url: 'http://localhost:32400', protocol: 'plex', name: 'Plex',
+    });
+    expect(externalServer('music.example.com/emby/web/', 'emby').url).toBe('https://music.example.com/emby');
     expect(externalServer('music.example.com/nav/rest/', 'subsonic')).toMatchObject({
       url: 'https://music.example.com/nav', protocol: 'subsonic', newAccounts: 'off',
     });

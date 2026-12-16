@@ -1,11 +1,13 @@
 import type { Artwork } from '@squirmy/contracts'
-import { BookmarkCheck, BookmarkPlus } from 'lucide-react'
-import type { CSSProperties, ReactNode } from 'react'
+import { BookmarkCheck, BookmarkPlus, ChevronDown } from 'lucide-react'
+import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { IconButton } from '@/components/ui/icon-button'
 import { usePageBackdrop } from '@/components/layout/page-backdrop'
 import { headerTints } from '@/lib/color-themes'
 import { cn } from '@/lib/utils'
 import { useLibraryFailure } from '@/player/library-context'
+import { Button } from '@/components/ui/button'
+import { CollectionFrame } from './CollectionFrame'
 import { SaveHeart } from './LibrarySave'
 
 type CollectionHeaderProps = {
@@ -31,12 +33,10 @@ type CollectionHeaderProps = {
 }
 
 /**
- * The top of an album, artist or playlist page: the artwork, and beside it from tablet width
- * (above it on a phone) the title, what it is by, a line or two about it and its buttons, which
- * end level with the artwork. An artist's is tinted with its artwork's color; an album's, a
- * playlist's, a mix's and Liked Songs' put the whole page on the cover's colors, with text in
- * white (black in light appearance) as on iOS. These pages have no header bar, so on phones it
- * starts below the button that opens the sidebar.
+ * Artwork beside the collection name on every screen. A phone has the actions above it,
+ * opposite the sidebar and Back buttons, with long descriptions spanning the whole width.
+ * An artist tints the header. Albums, playlists, mixes and Liked Songs put the whole page
+ * on the cover's colors, with text in white (black in light appearance) as on iOS.
  */
 export function CollectionHeader({ kind, title, art, byline, meta, details, description, tint, backdrop, actions }: CollectionHeaderProps) {
   usePageBackdrop(backdrop)
@@ -45,34 +45,31 @@ export function CollectionHeader({ kind, title, art, byline, meta, details, desc
   const secondary = tints ? 'text-tint-muted-foreground' : 'text-muted-foreground'
   const style = tints ? { '--tint': tints.light, '--tint-dark': tints.dark } as CSSProperties : undefined
   return (
-    <header
-      className={cn('px-(--gutter) pb-6 pt-[calc(3rem+var(--breadcrumb-space,0px))] md:pb-8 md:pt-[calc(2.5rem+var(--breadcrumb-space,0px))]', tints && 'album-tint')}
-      style={style}
-    >
-      <div className="flex flex-col items-center gap-5 text-center md:flex-row md:items-end md:gap-7 md:text-left">
-        {/* Covers here, a playlist's mosaic too, take a big cover's corners (`--radius-cover-lg`). */}
-        <div className="w-[min(56vw,13rem)] shrink-0 [--cover-radius:12px] md:w-48 lg:w-56 [&>*]:shadow-cover">{art}</div>
-        {/* A name with no spaces (a long unbroken title) breaks anywhere rather than run past the edge. */}
-        <div className="flex min-w-0 max-w-full flex-col items-center gap-1.5 wrap-anywhere md:items-start">
-          {kind && <span className={cn('text-[11px] font-medium uppercase tracking-wider', secondary)}>{kind}</span>}
-          {/* A very long title steps down a size, so it does not run to four lines. */}
-          <h1 dir="auto" className={cn('text-balance font-semibold tracking-tight', title.length > 40 ? 'text-2xl lg:text-3xl' : 'text-3xl lg:text-4xl')}>{title}</h1>
-          {/* Each link in the byline (an album's artists) is pressed as 44 px on a touch screen; the lines around it are words. */}
-          {byline && <div className="text-base font-medium md:text-lg [&_a]:relative [&_a]:touch-target">{byline}</div>}
-          {meta?.some(Boolean) && <p className={cn('text-sm', secondary)}>{meta.filter(Boolean).join(' · ')}</p>}
-          {details}
-          {description && <p className={cn('max-w-2xl text-pretty text-sm', secondary)}>{description}</p>}
-          {/* On a touch screen the 44 px targets of the 40 px buttons keep a gap between them. */}
-          {actions && <div className="-ml-2 mt-3 flex items-center justify-center gap-1 pointer-coarse:gap-2 max-md:ml-0 md:justify-start">{actions}</div>}
-        </div>
+    <CollectionFrame art={art} actions={actions} className={tints ? 'album-tint' : undefined} style={style}>
+      <div className="flex min-w-0 flex-col items-start gap-1 md:gap-1.5 short-landscape:flex-row short-landscape:flex-wrap short-landscape:items-baseline short-landscape:gap-x-3! short-landscape:gap-y-1!">
+        {kind && <span className={cn('text-[11px] font-medium uppercase tracking-wider', secondary)}>{kind}</span>}
+        <h1 dir="auto" className={cn('text-balance font-bold tracking-tight md:font-semibold short-landscape:basis-full short-landscape:text-xl! short-landscape:leading-tight!', title.length > 40 ? 'text-lg leading-tight md:text-2xl lg:text-3xl' : 'text-xl leading-tight min-[375px]:text-2xl md:text-3xl lg:text-4xl')}>{title}</h1>
+        {byline && <div className="text-base font-medium md:text-lg [&_a]:relative [&_a]:touch-target">{byline}</div>}
+        {meta?.some(Boolean) && <p className={cn('text-sm', secondary)}>{meta.filter(Boolean).join(' · ')}</p>}
+        {details}
       </div>
-    </header>
+      {description && <p className={cn('col-span-2 max-w-2xl text-pretty text-sm', secondary)}>{description}</p>}
+    </CollectionFrame>
   )
 }
 
 /** A short line in small spaced capitals under a header's title, as "11 SONGS · 41 MIN". */
 export function HeaderCaps({ children }: { children: ReactNode }) {
   return <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{children}</p>
+}
+
+/** One action menu, as on the phone. Make it clear where to start or shuffle the collection. */
+export function CollectionMenuButton(props: ComponentProps<'button'>) {
+  return (
+    <Button type="button" size="sm" className="rounded-full bg-accent/80 text-[13px] text-foreground hover:bg-accent" {...props}>
+      Play &amp; more <ChevronDown aria-hidden className="size-4" />
+    </Button>
+  )
 }
 
 type PlayActionsProps = {

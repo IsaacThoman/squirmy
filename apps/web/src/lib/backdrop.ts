@@ -50,7 +50,6 @@ export function artworkVariables(appearance: ThemeAppearance, flat: string): Rec
     // A slider's track and a field's edge: the quieter text, 3:1 over any backdrop as the theme's input is on its page.
     '--input': palette.quiet,
     '--ring': palette.text,
-    '--faded-foreground': palette.fadedTitle,
     // The action color is the text's here, so a pressed toggle (lyrics, the queue) is filled as well.
     '--pressed-fill': palette.chip,
     // The format pill (`FormatPill`): its fill and label, from the shared palette.

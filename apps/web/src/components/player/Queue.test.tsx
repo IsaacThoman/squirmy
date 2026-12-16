@@ -44,6 +44,14 @@ describe('SortableQueue', () => {
     expect(screen.getByText('Amber moved to position 1 of 3')).toBeInTheDocument()
   })
 
+  it('can remove the exact entry from its menu when the narrow queue hides the shortcut', async () => {
+    const { onRemove, onPlay } = renderQueue()
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Amber' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove from queue' }))
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('e1')
+    expect(onPlay).not.toHaveBeenCalled()
+  })
+
   it('does not move past either end', () => {
     const { onMove } = renderQueue()
     fireEvent.keyDown(screen.getByRole('button', { name: 'Play Soft Signal' }), { key: 'ArrowUp' })
@@ -204,7 +212,16 @@ describe('QueueContent', () => {
   it('has Autoplay among the toggles', () => {
     render(queueState({}))
     expect(screen.getByRole('button', { name: 'Autoplay', pressed: false })).toBeInTheDocument()
+    expect(screen.getByText('Turn on Autoplay to keep listening.')).toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: 'Autoplay' })).toBeNull()
+  })
+
+  it('gives Now Playing the upcoming list without repeating its current song', () => {
+    const [first, current, next] = items
+    render(queueState({ history: [first], current, queue: [next] }), { modes: false })
+    expect(screen.queryByRole('region', { name: 'Now playing' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'History' })).toBeEnabled()
+    expect(screen.getByText(next.track.title)).toBeVisible()
   })
 
   it('keeps the switch beside the Autoplay heading without the toggles', () => {

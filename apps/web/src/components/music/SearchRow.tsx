@@ -29,7 +29,9 @@ type SearchRowBodyProps = {
   /** The song is the current one: its title takes the accent color. */
   current?: boolean
   explicit?: boolean
-  /** Said to screen readers after the title, such as "Not available". */
+  /** The reason for dimming, also in the row control's accessible name. */
+  reason?: string
+  /** Said to screen readers after the title. */
   note?: string
   /** The detail line's id, for the row's control to be described by it. */
   detailId?: string
@@ -40,7 +42,7 @@ type SearchRowBodyProps = {
  * The inside of a result row: artwork, then the title over "Kind · Artist". The search
  * dialog and the search page both draw their rows with it, so the two read the same.
  */
-export function SearchRowBody({ art, title, detail, strong = true, dimmed, current, explicit, note, detailId, snippet }: SearchRowBodyProps) {
+export function SearchRowBody({ art, title, detail, strong = true, dimmed, current, explicit, note, detailId, snippet, reason }: SearchRowBodyProps) {
   return (
     <>
       {art}
@@ -51,7 +53,7 @@ export function SearchRowBody({ art, title, detail, strong = true, dimmed, curre
           {note && <span className="sr-only">({note})</span>}
         </span>
         <span id={detailId} className="text-xs text-muted-foreground">
-          {detail && <span dir="auto" className="block truncate">{detail}</span>}
+          {detail && <span dir="auto" className="block truncate">{reason && <span aria-hidden>{reason} · </span>}{detail}</span>}
           {snippet && <span dir="auto" className="block truncate">{snippet}</span>}
         </span>
       </span>

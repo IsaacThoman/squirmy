@@ -21,6 +21,7 @@ describe('queuePageItems', () => {
       'heading:history', 'history:h1', 'heading:manual', 'manual:m1', 'manual:m2', 'heading:upNext', 'upNext:q1', 'autoplay', 'autoplay:a1',
     ]);
     expect(queuePageItems(input).home).toBe(2);
+    expect(queuePageItems(input).items[0]).toMatchObject({ title: 'History', action: 'clearHistory' });
   });
 
   it('shows what was played in this cycle under Previous, out of the history', () => {

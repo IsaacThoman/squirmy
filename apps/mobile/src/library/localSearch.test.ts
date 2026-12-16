@@ -127,6 +127,12 @@ describe('localLibrary', () => {
     artists: kept.artists.map(item => item.name), playlists: kept.playlists.map(item => item.name),
   });
 
+  it('finds playable cached files outside saved pages without treating a stream as a download', () => {
+    const files = { ...downloads, streams: [track('Listened', 'Me'), track('Saved', 'Me', { inLibrary: true })] };
+    expect(titles(localLibrary([], files, 'all')).tracks).toEqual(['Kept tone', 'Listened', 'Saved']);
+    expect(titles(localLibrary([], files, 'library')).tracks).toEqual(['Kept tone', 'Saved']);
+  });
+
   it('reads the downloads first, then every list and page the cache holds', () => {
     expect(titles(localLibrary(queries, downloads, 'all'))).toEqual({
       tracks: ['Kept tone', 'Liked tone', 'Played tone', 'Top tone'],
@@ -134,6 +140,24 @@ describe('localLibrary', () => {
       artists: ['Fixture'],
       playlists: ['Mix'],
     });
+  });
+
+  it('finds the synced device Library with an empty query cache and keeps unsaved playlist songs out of Library search', () => {
+    const stored = {
+      currentTrack: (row: TrackSummary) => row,
+      items: [
+        { kind: 'album' as const, album: album('Listed', 'Fixture'), pinned: true, playedAt: null },
+        { kind: 'artist' as const, artist: artist('Fixture'), pinned: false, playedAt: null },
+        { kind: 'playlist' as const, playlist: playlist('Night drive'), pinned: false, playedAt: null },
+      ],
+      tracks: [track('Saved tone', 'Fixture', { inLibrary: true }), track('In a playlist', 'Fixture', { inLibrary: false })],
+    };
+    const all = localLibrary([], downloads, 'all', stored);
+    expect(titles(all)).toEqual({
+      albums: ['Listed'], artists: ['Fixture'], playlists: ['Night drive'], tracks: ['Kept tone', 'Saved tone', 'In a playlist'],
+    });
+    expect(titles(localLibrary([], downloads, 'library', stored)).tracks).toEqual(['Kept tone', 'Saved tone']);
+    expect(keys(localSearch('listed', all, { plays: everything }))).toEqual(['album:album-Listed']);
   });
 
   it('searches a cache that holds the playlist folders without failing', () => {

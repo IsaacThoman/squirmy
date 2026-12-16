@@ -60,7 +60,7 @@ export function AudioFormatSettings({
                   <div className="text-xs text-muted-foreground">{tierDescriptions[rule.tier]}</div>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <label htmlFor={switchId} className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                   <span>Acquire on demand</span>
                   <Switch
@@ -72,7 +72,7 @@ export function AudioFormatSettings({
                 </label>
                 <div className="flex items-center gap-0.5 border-l pl-2">
                   <IconButton
-                    size="sm"
+                    size="sm" className="pointer-coarse:size-11"
                     label={`Move ${label} up`}
                     disabled={index === 0}
                     onClick={() => move(index, -1)}
@@ -80,7 +80,7 @@ export function AudioFormatSettings({
                     <ChevronUp />
                   </IconButton>
                   <IconButton
-                    size="sm"
+                    size="sm" className="pointer-coarse:size-11"
                     label={`Move ${label} down`}
                     disabled={index === rules.length - 1}
                     onClick={() => move(index, 1)}

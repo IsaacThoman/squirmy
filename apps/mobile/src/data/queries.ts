@@ -1,4 +1,4 @@
-import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type CallOptions, type Viewer } from '@squirmy/client-core';
+import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type ArtistSongKind, type CallOptions, type Viewer } from '@squirmy/client-core';
 import {
   queryKeys, type AlbumDetail, type AlbumSummary, type DetailQuery, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
@@ -138,6 +138,7 @@ export function useMix(id: string, enabled = true) {
     enabled: active,
     initialData: stored,
     initialDataUpdatedAt: store?.freshAt(),
+    refetchOnMount: query => query.state.data?.artistSongs ? 'always' : true,
   });
   const tracks = query.data?.tracks;
   usePrimeStored(tracks && tracks === stored?.tracks ? tracks : undefined);
@@ -427,6 +428,12 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
   return query;
 }
 
+export function useArtistSongs(id: string, kind: ArtistSongKind, enabled = true) {
+  const prime = usePrime();
+  return useApiQuery(queryKeys.artistSongs(id, kind),
+    async api => prime(await api.catalog.artistSongs(id, kind), result => result.tracks), { enabled });
+}
+
 export function usePlaylistFolders(enabled: boolean) {
   return useApiQuery(queryKeys.playlistFolders(), api => api.userdata.playlistFolders(), { enabled });
 }
@@ -671,7 +678,7 @@ export function useSearchPages(text: string, kind: SearchResultKind | null) {
   const api = useSignedInApi();
   const prime = usePrime();
   const queryKey = [...queryKeys.search(), 'combined-pages', kind, q];
-  const active = Boolean(api && q && kind);
+  const active = Boolean(api && text.trim() && q && kind);
   useScreenQueries(...active ? [queryKey] : []);
   const query = useInfiniteQuery({
     queryKey,
@@ -700,20 +707,20 @@ export const libraryMatchLimit = 50;
 export const libraryMatchMinLength = 2;
 
 /**
- * Albums, artists and songs with a file on the server (or saved) matching `text`, searched on
- * the server once typing pauses, best matches first. Disabled below `libraryMatchMinLength`
- * characters. The Library keeps to its own of them, On this server shows them all (`shownMatches`).
+ * Library and On this server ask for different sets of matches even for identical text.
+ * Keep their cached answers separate too: filtering a Library answer can't recover songs
+ * and albums the server didn't return.
  */
-export function useLibraryMatches(text: string) {
+export function useLibraryMatches(text: string, scope: 'library' | 'server') {
   const q = useDebounced(text.trim(), searchDelayMs);
   const api = useSignedInApi();
   const prime = usePrime();
-  const queryKey = [...queryKeys.search(), 'library', q, libraryMatchLimit];
+  const queryKey = [...queryKeys.search(), 'library', scope, q, libraryMatchLimit];
   const active = Boolean(api) && [...q].length >= libraryMatchMinLength;
   useScreenQueries(...active ? [queryKey] : []);
   const query = useQuery({
     queryKey,
-    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
+    queryFn: async ({ signal }) => prime(unlessDropped(await api!.search.library({ q, scope, limit: libraryMatchLimit }, { signal }), signal), results => results.tracks),
     enabled: active,
     placeholderData: keepPreviousData,
     staleTime: 60_000,

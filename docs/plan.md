@@ -182,7 +182,7 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 - A native audio engine (`modules/audio-engine`, Core Audio on iOS/tvOS and Media3 on Android) follows the session, plays gaplessly with EQ, crossfade and a true-peak limiter, and drives lock-screen controls.
 - A real devices sheet.
 - Offline downloads: files through `expo-file-system`, an index in `expo-sqlite`, and a Wi-Fi-only option.
-- Android keeps compiling through the existing fallbacks but is not a focus. Subsonic clients cover it.
+- Android shares the Expo client, library and playback session with iOS. Its [Material 3 controls](./android-design.md), Media3 playback and system Back navigation follow Android conventions.
 
 **Apple TV**
 
@@ -199,8 +199,8 @@ Purchasing (priced offers, caps, budgets) is deferred. The protocol reserves an 
 
 **Web**
 
-- Layout: a sidebar that folds to icons and is a drawer on phones, the main view, a player bar along the bottom, a queue panel beside the page.
-- Library: a combined view with sorting, a grid or list, and search within it. Filter chips narrow the view to playlists, albums, artists or songs.
+- On wide screens a collapsible sidebar and a queue panel frame the main view above the player bar. Phones keep Home, Library and Search below the mini-player, with other destinations in a drawer.
+- Library: a combined view with sorting, a grid or list, and search within it. Filter chips narrow the view to playlists, mixes, albums, artists or songs.
 - On this server: all of the server's music in the Library's view (albums, artists, songs), from Home's Recently added.
 - Search: a search page, and a quick search dialog from any page.
 - Settings in a dialog. Appearance is light, dark or the system's, with a choice of color themes, kept per browser.

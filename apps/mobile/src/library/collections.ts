@@ -25,6 +25,8 @@ export type Collection = {
   round?: boolean;
   /** Nothing on it plays for this viewer, or not downloaded while offline: drawn gray, cover and title alike. */
   dim?: boolean;
+  /** A playlist or mix the server says has no songs yet. It can still be opened and edited. */
+  empty?: boolean;
   /** An album's availability, which `useCollectionDim` reads with the viewer's rights. */
   availability?: AlbumSummary['availability'];
   /** An album's credited artists, for its menu's "Go to artist". */
@@ -85,7 +87,7 @@ export function artistCollection(artist: ArtistSummary, link: Link): Collection 
 export function playlistCollection(playlist: PlaylistSummary, link: Link): Collection {
   return {
     key: playlist.id, kind: 'playlist', title: playlist.name, subtitle: `Playlist · ${playlist.ownerName}`, href: link('playlist', playlist.id),
-    artworks: playlist.artworks, special: 'playlist', preview: { kind: 'playlist', summary: playlist },
+    artworks: playlist.artworks, special: 'playlist', preview: { kind: 'playlist', summary: playlist }, ...playlist.trackCount === 0 && { empty: true },
   };
 }
 
@@ -97,7 +99,7 @@ export function likedCollection(link: Link): Collection {
 export function mixCollection(mix: MixSummary, link: Link): Collection {
   return {
     key: mix.id, kind: 'mix', title: mix.name, subtitle: mixSubtitle(mix), href: link('songs', `mix~${mix.id}`),
-    artworks: mix.artworks, special: 'mix', ...mix.custom && { custom: true },
+    artworks: mix.artworks, special: 'mix', ...mix.custom && { custom: true }, ...mix.trackCount === 0 && { empty: true },
   };
 }
 

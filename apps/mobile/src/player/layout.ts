@@ -1,9 +1,8 @@
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 
 /**
- * From xxLarge on (font scale 1.235) Now Playing's title wraps onto a second line rather than
- * truncate, and the artist with it; below that each is one line, as in Apple Music. At the
- * accessibility sizes it takes three.
+ * From xxLarge on (font scale 1.235) Now Playing's title wraps onto a second line.
+ * At the accessibility sizes it takes three.
  */
 export const titleWrapFontScale = 1.2;
 
@@ -13,7 +12,7 @@ export const titleWrapFontScale = 1.2;
  */
 export const accessibilityTitleScale = 2;
 
-/** How many lines Now Playing's title (and artist) take at this text size. */
+/** How many lines Now Playing's title takes at this text size. */
 export function titleLines(fontScale: number): number {
   return isAccessibilitySize(fontScale) ? 3 : fontScale >= titleWrapFontScale ? 2 : 1;
 }
@@ -25,14 +24,23 @@ export function titleScaleCap(fontScale: number): number {
 
 /**
  * The height of Now Playing's title and artist at the system text size: the title's lines in
- * Title 3 (25 pt each) and two of the artist line, the same size (25 pt each), which a playback status
+ * Title 3 (25 pt each) and at least two of the artist line, the same size (25 pt each), which a playback status
  * ("Skipped …" and why) takes, all growing up to their cap (`titleScaleCap`). The artwork is
  * sized to leave this free whatever lines they take, so it stays put from one song to the next,
  * and gets smaller at the accessibility sizes, where the words need the room.
  */
-export function metadataHeight(fontScale: number) {
+export function metadataHeight(fontScale: number, creditLines: 2 | 3 = 2) {
   const scale = Math.min(fontScale, titleScaleCap(fontScale));
-  return Math.ceil(titleLines(fontScale) * 25 * scale + 1 + 2 * 25 * scale);
+  return Math.ceil((titleLines(fontScale) + creditLines) * 25 * scale + 1);
+}
+
+/**
+ * The full iPhone player has two lines reserved for playback status. Let the credit
+ * use them too. At accessibility sizes, allow as many lines as the title when that
+ * still leaves a 144 pt cover. Keep the budget independent of the current track.
+ */
+export function artistLines(fontScale: number, room: number): 2 | 3 {
+  return isAccessibilitySize(fontScale) && room >= metadataHeight(fontScale, 3) + 144 ? 3 : 2;
 }
 
 /** The screen heights Now Playing's spacing is drawn for: an iPhone SE's, and a 6.1-inch iPhone's (as Apple Music's). */

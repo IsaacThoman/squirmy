@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { album, albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, playlistSummaries, searchFixtures, summary } from '@/fixtures/catalog'
+import { album, albumDetail, libraryAlbums, libraryArtists, libraryTracks, mixSummaries, personalHome, playlistSummaries, searchFixtures, summary } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { draggedMusic, endTrackDrag } from '@/lib/drag'
 import { dataTransfer } from '@/test/data-transfer'
@@ -82,7 +82,7 @@ describe('Library', () => {
     expect(filters().getByRole('link', { name: 'Albums' })).toHaveAttribute('href', '/library?filter=albums')
   })
 
-  it('shows every chip on a phone, wrapping under the header rather than scrolling out of sight', async () => {
+  it('keeps all filters together in one scrollable row below the phone header', async () => {
     vi.stubGlobal('matchMedia', (media: string) => ({
       media, matches: media === '(width < 768px)', addEventListener() {}, removeEventListener() {},
     }))
@@ -91,7 +91,7 @@ describe('Library', () => {
       await main().findByRole('list', { name: 'Library' })
       const nav = screen.getByRole('navigation', { name: 'Library filters' })
       expect(nav.closest('header')).toBeNull()
-      expect(nav).toHaveClass('flex-wrap')
+      expect(nav).toHaveClass('overflow-x-auto')
       expect(filters().getAllByRole('link').map(link => link.textContent)).toEqual(['All', 'Playlists', 'Mixes', 'Albums', 'Artists', 'Songs'])
     } finally {
       vi.unstubAllGlobals()
@@ -379,6 +379,55 @@ describe('Library', () => {
   })
 
   describe('search', () => {
+    it('keeps the server’s matches separate from personal saves, including after going Back', async () => {
+      const fake = fakeServices()
+      fake.api.search.library.mockImplementation(async params =>
+        searchFixtures('scope' in params && params.scope === 'server' ? params.q : 'zzzz').library)
+      const { api } = await renderLibrary('/collection?q=blue', fake)
+      const serverField = await screen.findByRole('searchbox', { name: 'Find on this server' })
+      expect(serverField).toHaveValue('blue')
+      await userEvent.click(await main().findByRole('link', { name: 'Blue Hour' }))
+      expect(api.search.library).toHaveBeenCalledWith({ q: 'blue', limit: 50, scope: 'server', type: 'album' }, expect.anything())
+      await screen.findByRole('heading', { name: 'Blue Hour' })
+      await userEvent.click(await screen.findByRole('button', { name: 'Back to On this server' }))
+      expect(await screen.findByRole('searchbox', { name: 'Find on this server' })).toHaveValue('blue')
+      expect(titles(await main().findByRole('list', { name: 'Albums' }))).toEqual(['Blue Hour'])
+      await userEvent.click(screen.getByRole('link', { name: 'Library' }))
+      await userEvent.click(filters().getByRole('link', { name: 'Albums' }))
+      await userEvent.type(search(), 'blue')
+      expect(await screen.findByRole('heading', { name: 'Nothing found' })).toBeInTheDocument()
+      expect(api.search.library).toHaveBeenLastCalledWith({ q: 'blue', limit: 50 }, expect.anything())
+      expect(api.search.find).not.toHaveBeenCalled()
+    })
+
+    it('keeps a typed query across filter changes and a trip to an album, then clears it from the address', async () => {
+      await renderLibrary('/library?genre=Dream+Pop&sort=title')
+      await userEvent.type(await screen.findByRole('searchbox', { name: 'Find in your library' }), 'blue hour')
+      await userEvent.click(filters().getByRole('link', { name: 'Albums' }))
+      expect(where().searchParams.get('q')).toBe('blue hour')
+      await userEvent.click(await main().findByRole('link', { name: 'Blue Hour' }))
+      await screen.findByRole('heading', { name: 'Blue Hour' })
+      await userEvent.click(await screen.findByRole('button', { name: 'Back to Library' }))
+      expect(await screen.findByRole('searchbox', { name: 'Find in your library' })).toHaveValue('blue hour')
+      expect(chosenFilter()).toEqual(['Albums'])
+      expect(where().searchParams.get('sort')).toBe('title')
+      expect(where().searchParams.get('genre')).toBe('Dream Pop')
+      await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+      expect(where().searchParams.has('q')).toBe(false)
+    })
+
+    it('makes old results inert until the server answers a new query', async () => {
+      const { api } = await renderLibrary('/library?filter=albums&q=blue')
+      const previous = await main().findByRole('link', { name: 'Blue Hour' })
+      api.search.library.mockReturnValue(new Promise<never>(() => {}))
+      await userEvent.type(search(), 'z')
+      expect(previous.closest('[inert]')).not.toBeNull()
+      await waitFor(() => expect(api.search.library).toHaveBeenLastCalledWith({ q: 'bluez', limit: 50 }, expect.anything()))
+      expect(previous.closest('[inert]')).not.toBeNull()
+      await userEvent.keyboard('{Backspace}')
+      await waitFor(() => expect(main().getByRole('link', { name: 'Blue Hour' }).closest('[inert]')).toBeNull())
+    })
+
     it('filters what is loaded on one character, without asking the server', async () => {
       const { api } = await renderLibrary('/library?filter=artists')
       await main().findByRole('list', { name: 'Artists' })
@@ -444,6 +493,21 @@ describe('Library', () => {
       await userEvent.type(screen.getByRole('searchbox', { name: 'Find in your library' }), 'liked')
       expect(titles(main().getByRole('list', { name: 'Playlists' }))).toEqual(['Liked Songs'])
       expect(api.search.library).not.toHaveBeenCalled()
+    })
+
+    it('clears the query when entering and leaving a playlist folder', async () => {
+      const fake = fakeServices()
+      const folder = { id: '00000000-0000-4000-8900-000000000001', name: 'Road trips' }
+      Object.assign(fake.api.userdata, { playlistFolders: async () => [folder] })
+      await renderLibrary('/library?filter=playlists&q=liked', fake)
+      await userEvent.click(await main().findByRole('button', { name: folder.name }))
+      expect(search()).toHaveValue('')
+      expect(where().searchParams.has('q')).toBe(false)
+      expect(where().searchParams.get('folder')).toBe(folder.id)
+      await userEvent.type(search(), 'after')
+      await userEvent.click(main().getByRole('button', { name: 'All folders' }))
+      expect(search()).toHaveValue('')
+      expect(where().search).toBe('?filter=playlists')
     })
   })
 
@@ -570,6 +634,13 @@ describe('Library', () => {
   })
 
   describe('empty', () => {
+    it('explains how to save an artist independently of albums', async () => {
+      const fake = fakeServices()
+      fake.api.catalog.artists.mockResolvedValue({ items: [], nextCursor: null })
+      await renderLibrary('/library?filter=artists', fake)
+      expect(await screen.findByText('Save an artist from their page to see them here.')).toBeInTheDocument()
+    })
+
     it('says no albums are saved yet, with no invitation', async () => {
       const fake = fakeServices()
       fake.api.catalog.albums.mockResolvedValue({ items: [], nextCursor: null })
@@ -627,6 +698,53 @@ describe('loading more', () => {
 })
 
 describe('saved mixes in Library', () => {
+  it.each([false, true])('retries failed suggestions without reporting an empty library or hiding personal mixes (saved: %s)', async saved => {
+    const fake = fakeServices()
+    const mine = { ...mixSummaries[0]!, id: 'my-mix', name: 'Sunday coffee', liked: true }
+    fake.api.userdata.likes.mockImplementation(async (type = 'track') => (
+      { items: saved && type === 'mix' ? [mine] : [], nextCursor: null } as never
+    ))
+    fake.api.catalog.home.mockRejectedValue(refused('Suggestions unavailable'))
+    await renderLibrary('/library?filter=mixes', fake)
+    const failure = await main().findByRole('alert')
+    expect(failure).toHaveTextContent('Made for you didn’t load')
+    expect(main().queryByText('No mixes yet')).toBeNull()
+    if (saved) expect(titles(main().getByRole('list', { name: 'Mixes' }))).toEqual([mine.name])
+    fake.api.catalog.home.mockResolvedValue(personalHome)
+    await userEvent.click(within(failure).getByRole('button', { name: 'Try again' }))
+    expect(titles(await main().findByRole('list', { name: 'Made for you' }))).toEqual(mixSummaries.map(mix => mix.name))
+    expect(main().queryByRole('alert')).toBeNull()
+  })
+
+  it('groups daily mixes beside personal ones, showing a saved recommendation only once', async () => {
+    const fake = fakeServices()
+    fake.api.catalog.home.mockResolvedValue(personalHome)
+    const saved = { ...mixSummaries[0]!, liked: true }
+    const mine = { ...saved, id: 'my-mix', name: 'Sunday coffee' }
+    fake.api.userdata.likes.mockImplementation(async (type = 'track') => (
+      (type === 'mix' ? { items: [mine, saved], nextCursor: null } : { items: [], nextCursor: null }) as never
+    ))
+    await renderLibrary('/library?filter=mixes', fake)
+    const made = await main().findByRole('list', { name: 'Made for you' })
+    expect(titles(made)).toEqual(mixSummaries.map(mix => mix.name))
+    expect(titles(main().getByRole('list', { name: 'Mixes' }))).toEqual([mine.name])
+    expect(main().getByRole('heading', { name: 'Your mixes' })).toBeInTheDocument()
+    await userEvent.type(search(), 'coffee')
+    expect(main().queryByRole('list', { name: 'Made for you' })).toBeNull()
+    expect(titles(main().getByRole('list', { name: 'Mixes' }))).toEqual([mine.name])
+  })
+
+  it('offers daily mixes even when none are saved, without including them in All', async () => {
+    const fake = fakeServices()
+    fake.api.catalog.home.mockResolvedValue(personalHome)
+    await renderLibrary('/library?filter=mixes', fake)
+    expect(titles(await main().findByRole('list', { name: 'Made for you' }))).toEqual(mixSummaries.map(mix => mix.name))
+    expect(main().queryByText('No mixes yet')).toBeNull()
+    await userEvent.click(filters().getByRole('link', { name: 'All' }))
+    expect(titles(await main().findByRole('list', { name: 'Library' }))).not.toContain(mixSummaries[0]!.name)
+    expect(main().queryByRole('heading', { name: 'Made for you' })).toBeNull()
+  })
+
   it('lists saved mixes in All and under the Mixes filter, and pins them', async () => {
     const fake = fakeServices()
     const savedMix = { ...mixSummaries[0]!, liked: true }

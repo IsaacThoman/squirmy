@@ -7,6 +7,8 @@ function pageLabel(pathname: string): string | undefined {
     case '': return 'Home'
     case 'search': return 'Search'
     case 'library': return 'Library'
+    case 'collection': return 'On this server'
+    case 'downloads': return 'Downloads'
     case 'liked': return 'Liked Songs'
     case 'home': return homeSongsLabel(pathname)
     case 'wantlist': return 'Wantlist'
@@ -30,7 +32,7 @@ function homeSongsLabel(pathname: string): string | undefined {
 }
 
 /** Pages a breadcrumb leads back from: the ones opened from a list, Liked Songs and Home's song rows among the playlists. */
-const detailPages = ['/album/:id', '/artist/:id', '/playlist/:id', '/liked', '/home/:section', '/mix/:id', '/similar/track/:id', '/similar/album/:id']
+const detailPages = ['/album/:id', '/artist/:id', '/playlist/:id', '/liked', '/home/:section', '/mix/:id', '/similar/track/:id', '/similar/album/:id', '/similar/artist/:id']
 
 /**
  * Keep the source of each history entry so the breadcrumb can go back through the router.
@@ -60,9 +62,9 @@ export function BackBreadcrumb() {
   if (!detail || !label) return null
 
   return (
-    <nav data-back-breadcrumb aria-label="Back navigation" className="absolute left-(--gutter) top-2.5 z-10 max-md:left-13">
-      <button type="button" onClick={() => void navigate(-1)} className="relative -ml-1 inline-flex min-h-8 items-center gap-1 rounded-md pr-1.5 touch-target text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <ChevronLeft aria-hidden className="size-4" />Back to {label}
+    <nav data-back-breadcrumb aria-label="Back navigation" className="absolute left-(--gutter) top-2.5 z-10 max-md:left-13 max-md:right-56 short-landscape:right-56">
+      <button type="button" onClick={() => void navigate(-1)} className="relative -ml-1 inline-flex min-h-8 pointer-coarse:min-w-11 max-w-full items-center gap-1 rounded-md pr-1.5 touch-target text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <ChevronLeft aria-hidden className="size-4 shrink-0" /><span className="truncate max-[360px]:sr-only">Back<span className="max-[395px]:sr-only"> to {label}</span></span>
       </button>
     </nav>
   )

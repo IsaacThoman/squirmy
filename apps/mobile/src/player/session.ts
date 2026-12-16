@@ -145,13 +145,13 @@ export function isPlayable(track: Pick<TrackSummary, 'availability'>): boolean {
   return track.availability !== 'none';
 }
 
-/** The seed a track is queued with. On-demand tracks (or ones needing a picked format) start out preparing. */
-export function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSeed {
+/** The catalog decides readiness unless playing a local copy or waiting for a picked format. */
+export function seedOf(track: TrackSummary, blocked = false, state?: QueueSeed['state']): QueueSeed {
   return {
     trackId: track.id,
     albumId: track.album?.id ?? null,
     durationMs: track.durationMs,
-    state: prepare || startsPreparing(track) ? 'preparing' : 'ready',
+    state: state ?? (startsPreparing(track) ? 'preparing' : 'ready'),
     ...(blocked ? { blocked: true } : {}),
   };
 }
@@ -163,30 +163,37 @@ export function seedOf(track: TrackSummary, blocked = false, prepare = false): Q
  * blocked tracks (or ones by a blocked artist) that are otherwise playable stay in the list marked
  * `blocked: true` so they appear grayed out in the queue and are skipped, while `startIndex`
  * still lands on an unblocked track (or returns empty if none are unblocked).
+ * Bound a command after filtering. Keep the requested song, then as much as fits
+ * after it. If there is room, keep the preceding songs for Previous as well.
  */
 export function playableSeeds(
   tracks: readonly TrackSummary[],
   start = 0,
   playable: (track: TrackSummary) => boolean = isPlayable,
   keepBlocked?: (track: TrackSummary) => boolean,
-  prepare = false,
+  state?: QueueSeed['state'],
+  limit = Infinity,
 ): { seeds: QueueSeed[]; startIndex: number } {
   const seeds: QueueSeed[] = [];
   let startIndex = -1;
-  let hasUnblocked = false;
-  tracks.forEach((track, index) => {
+  let first = -1;
+  for (let index = 0; index < tracks.length; index++) {
+    const track = tracks[index]!;
     const can = playable(track);
     const blocked = !can && Boolean(keepBlocked?.(track));
-    if (!can && !blocked) return;
+    if (!can && !blocked) continue;
     if (can) {
-      hasUnblocked = true;
+      if (first < 0) first = seeds.length;
       if (startIndex < 0 && index >= start) startIndex = seeds.length;
     }
-    seeds.push(seedOf(track, blocked, prepare));
-  });
-  if (!hasUnblocked) return { seeds: [], startIndex: 0 };
-  if (startIndex < 0) startIndex = Math.max(0, seeds.findIndex(seed => !seed.blocked));
-  return { seeds, startIndex };
+    seeds.push(seedOf(track, blocked, state));
+    if (startIndex >= 0 && seeds.length - startIndex >= limit) break;
+  }
+  if (first < 0) return { seeds: [], startIndex: 0 };
+  if (startIndex < 0) startIndex = first;
+  if (seeds.length <= limit) return { seeds, startIndex };
+  const offset = Math.min(startIndex, seeds.length - limit);
+  return { seeds: seeds.slice(offset, offset + limit), startIndex: startIndex - offset };
 }
 
 const repeatCycle: Record<RepeatMode, RepeatMode> = { off: 'all', all: 'one', one: 'off' };

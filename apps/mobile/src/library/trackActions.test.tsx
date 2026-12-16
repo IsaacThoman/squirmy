@@ -9,6 +9,8 @@ import { track } from '../library-store/testRows';
 
 const mocks = vi.hoisted(() => ({
   rate: vi.fn(),
+  ratingFavorites: false,
+  invalidate: vi.fn(),
   report: vi.fn(),
   enqueue: vi.fn(),
   reportQueued: vi.fn(),
@@ -17,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../account/AccountProvider', () => ({
   useAccount: () => ({ state: { status: 'signedIn', server: {} } }),
-  useSignedInApi: () => ({ userdata: { rate: mocks.rate } }),
+  useSignedInApi: () => ({ external: { ratingFavorites: mocks.ratingFavorites }, userdata: { rate: mocks.rate } }),
   useServerUrl: () => 'http://localhost',
   useSharingEnabled: () => false,
   useWantlistEnabled: () => false,
@@ -39,7 +41,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ navigate: vi.fn(), push: vi.fn(), replace: vi.fn() }),
 }));
 vi.mock('../data/queries', () => ({ useRatingsEnabled: () => true }));
-vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
+vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false, emitExternalInvalidation: mocks.invalidate }) }));
 vi.mock('../downloads/DownloadsProvider', () => ({
   useCanPlay: () => true,
   useDownloadManager: () => null,
@@ -67,6 +69,33 @@ describe('useSetRating', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('updates Plex hearts at four stars and restores both fields after a failed rating', async () => {
+    mocks.ratingFavorites = true;
+    const client = new QueryClient();
+    const song = track('1', null, { rating: 2, liked: false });
+    mocks.store!.prime([song]);
+    let rate!: ReturnType<typeof useSetRating>;
+    function Probe() {
+      rate = useSetRating();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>));
+      mocks.rate.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(undefined);
+      await act(async () => rate(song, 4));
+      expect(mocks.store!.peek(song.id)).toMatchObject({ liked: true, rating: 4 });
+      expect(mocks.invalidate).toHaveBeenCalledWith([queryKeys.likes()], { trackId: song.id, liked: true });
+      await act(async () => rate(mocks.store!.peek(song.id)!, 3));
+      expect(mocks.store!.peek(song.id)).toMatchObject({ liked: true, rating: 4 });
+      await act(async () => rate(mocks.store!.peek(song.id)!, 3));
+      expect(mocks.store!.peek(song.id)).toMatchObject({ liked: false, rating: 3 });
+    } finally {
+      mocks.ratingFavorites = false;
+      act(() => root.unmount());
+    }
   });
 
   it('patches TrackStore immediately and ignores a stale failure after a newer rating', async () => {

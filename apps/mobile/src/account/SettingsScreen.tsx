@@ -10,7 +10,7 @@ import { Button, ButtonGroup, ListItem, M3Host, SectionHeader, TextField, fonts,
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel } from '../player/engine/crossfade';
 import {
-  automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
+  automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerChoices, chooseEqualizer, equalizerRangeDb, formatGain,
   maxPreampDb, type EqualizerSetting,
 } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
@@ -57,7 +57,7 @@ export function SettingsScreen() {
   const { settings, update } = screen;
   const external = state.status === 'signedIn' ? state.server.external : undefined;
   const isExternal = Boolean(external);
-  const showRatings = !isExternal || external?.kind === 'subsonic';
+  const showRatings = !isExternal || external?.kind === 'subsonic' || external?.kind === 'plex';
   const lastFm = screen.lastFm;
   const boosts = useNormalizationBoosts();
   const equalizerAvailable = useEqualizerAvailable();
@@ -79,9 +79,9 @@ export function SettingsScreen() {
         {/* Only normalization has a target: with it off, songs play as they are. */}
         {settings.normalization !== 'off' && <ChoiceItem headline="Target loudness" value={normalizationTarget(settings)} options={targetOptions}
           note={targetNote(boosts)} onChange={target => update({ normalizationTarget: target })} />}
-        {/* The device's own, so it changes at once and needs no account settings. */}
-        {equalizerAvailable && <ChoiceItem headline="Equalizer" value={equalizer.preset} options={equalizerOptions} note={equalizerNote}
-          onChange={preset => setEqualizer({ ...equalizer, preset })} />}
+        {/* The selected profile stays on this device. Its curve follows the account. */}
+        {equalizerAvailable && <ChoiceItem headline="Equalizer" value={equalizer.profileId ?? equalizer.preset} options={equalizerChoices(settings.equalizerProfiles)} note={equalizerNote}
+          onChange={value => setEqualizer(chooseEqualizer(equalizer, value))} />}
         {crossfadeAvailable && <ChoiceItem headline="Crossfade" value={crossfade} options={crossfadeOptions} note={crossfadeNote} onChange={setCrossfade} stops />}
         {smartAvailable && <SwitchItem headline={smartTransitionsLabel} supporting={copy.smartTransitions}
           value={smartTransitions} onChange={setSmartTransitions} />}
@@ -98,7 +98,7 @@ export function SettingsScreen() {
       {showRatings && <SettingsSection title="Library" error={screen.errors.library} footer={isExternal ? null : copy.libraryFooter}>
         {!isExternal && <SwitchItem headline={copy.serverMusic.label} supporting={copy.serverMusic.supporting} value={settings.libraryIncludesServerMusic}
           onChange={screen.setLibraryIncludesServerMusic} />}
-        <SwitchItem headline={ratingsLabel} supporting={copy.ratings} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
+        <SwitchItem headline={ratingsLabel} supporting={external?.kind === 'plex' ? 'Plex treats four or five stars as a favorite. Removing the heart clears the rating.' : copy.ratings} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
         {/* Shown off and inert while an admin keeps explicit content off for the account. */}
         {!isExternal && <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? copy.explicitRestricted : copy.explicit}
           value={screen.allowExplicit} disabled={screen.explicitRestricted} onChange={screen.setAllowExplicit} />}

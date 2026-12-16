@@ -1,6 +1,6 @@
-import { mergeSearch } from '@squirmy/client-core'
-import type { SearchResults, SearchTopResult, TrackSummary } from '@squirmy/contracts'
-import { act, screen, within } from '@testing-library/react'
+import { mergeSearch, type SearchItem } from '@squirmy/client-core'
+import type { SearchResults, SearchTopResult } from '@squirmy/contracts'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Bookmark, Disc3, House } from 'lucide-react'
 import { useEffect, useState, type ComponentProps } from 'react'
@@ -59,8 +59,7 @@ function Harness({ query: initial = '', onQueryChange, ...props }: Props) {
       results={null}
       loading={false}
       destinations={destinations}
-      canPlay={(candidate: TrackSummary) => candidate.availability === 'server'}
-      isDimmed={() => false}
+      reasonFor={item => item.type === 'track' && item.track.availability !== 'server' ? 'Not available' : undefined}
       onChoose={() => {}}
       {...props}
       query={query}
@@ -180,6 +179,41 @@ describe('SearchDialog', () => {
     expect(screen.getByRole('status', { name: 'Searching' })).toBeInTheDocument()
   })
 
+  it.each([
+    { state: 'pending', results: null, loading: true },
+    { state: 'empty', results: merged(answer({ artists: [], albums: [], tracks: [], provider: null })), loading: false },
+  ])('requires an explicit command choice while music results are $state', async ({ results, loading }) => {
+    const command = { id: 'clear', label: 'Clear queue', icon: Disc3, run: vi.fn() }
+    const { onChoose } = renderDialog({ query: 'clear', results, loading, commands: [command] })
+    expect(screen.getByRole('option', { selected: true })).toHaveAccessibleName('See all results for “clear”')
+    await userEvent.keyboard('{Enter}')
+    expect(onChoose).toHaveBeenLastCalledWith({ kind: 'all', query: 'clear' })
+    await userEvent.keyboard('{ArrowUp}{Enter}')
+    expect(onChoose).toHaveBeenLastCalledWith({ kind: 'command', command })
+  })
+
+  it('keeps stale results visible and skips them with pointer and keyboard', async () => {
+    const { field, onChoose } = renderDialog({ query: 'night', results: found, stale: true, loading: true })
+    const previous = options()[0]!
+    expect(previous).toBeDisabled()
+    await userEvent.click(previous)
+    expect(onChoose).not.toHaveBeenCalled()
+    expect(field).toHaveFocus()
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expectActive(field, inOrder.length - 1)
+    await userEvent.keyboard('{Enter}')
+    expect(onChoose).toHaveBeenCalledWith({ kind: 'all', query: 'night' })
+  })
+
+  it('leaves candidate selection and confirmation to the input method', () => {
+    const { field, onChoose, onOpenChange } = renderDialog({ query: 'night', results: found })
+    for (const key of ['ArrowDown', 'Enter', 'Escape']) fireEvent.keyDown(field, { key, isComposing: true })
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 229, isComposing: false })
+    expectActive(field, 0)
+    expect(onChoose).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
   it('says when the search failed and offers to try again, instead of searching forever', async () => {
     const onRetry = vi.fn()
     renderDialog({ query: 'radiohead', results: mergeSearch(null, null, requester), failed: true, onRetry })
@@ -291,8 +325,8 @@ describe('SearchDialog', () => {
   })
 
   it('asks the caller whether a song can play', async () => {
-    const canPlay = vi.fn((candidate: TrackSummary) => candidate.id === softSignalLive.id)
-    renderDialog({ query: 'night', results: found, canPlay })
+    const reasonFor = (item: SearchItem) => item.type === 'track' && item.track.id !== softSignalLive.id ? 'Not downloaded' : undefined
+    renderDialog({ query: 'night', results: found, reasonFor })
     await userEvent.hover(screen.getByRole('option', { name: /^Soft Signal/ }))
     expect(within(screen.getByRole('option', { name: /^Soft Signal/ })).getByText('Play')).toBeInTheDocument()
     await userEvent.hover(screen.getByRole('option', { name: /^Night Swimming/ }))

@@ -1,5 +1,6 @@
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
+import { trackMark } from '../downloads/model';
 import { songRows } from './rows';
 import { movedOrder, nearRows, nearView, playlistMoveIndex, songListItem, songListSnapshot, songRowId, songRowOfId, songRowsAhead, type SongRowState } from './songListItems';
 
@@ -33,6 +34,15 @@ describe('songListItem', () => {
     expect(songListItem(result!, idle).song.detail).toBe('Song · Artist');
   });
 
+  it('distinguishes saved downloads from temporary audio offline without repeating the spoken status', () => {
+    const [row] = songRows({ tracks: [track('a')], kind: 'Song' });
+    const cached = songListItem(row!, { ...idle, local: 'Cached' }).song;
+    expect(cached).toMatchObject({ detail: 'Cached · Artist', label: 'Play Song a by Artist, Cached' });
+    const saved = songListItem(row!, { ...idle, local: 'Downloaded', mark: { symbol: 'arrow.down.circle.fill', tone: 'accent' } }).song;
+    expect(saved).toMatchObject({ detail: 'Downloaded · Artist', label: 'Play Song a by Artist, Downloaded' });
+    expect(songListItem(row!, idle).song.detail).toBe('Song · Artist');
+  });
+
   it('draws a playlist’s row with its cover, who added it, and Remove first among its trailing swipes', () => {
     const playlist = { id: 'p', itemIds: ['i1'], editing: false, onMove: () => undefined, onRemove: () => undefined };
     const [row] = songRows({ tracks: [track('a', { explicit: true })], playlist, addedByNames: ['Sam'] });
@@ -45,7 +55,36 @@ describe('songListItem', () => {
     expect(song.leading).toEqual(['last']);
     expect(song.trailing).toEqual(['remove', 'next']);
     expect(song.heart).toEqual({ icon: 'heart.fill', label: 'Remove Song a from library', selected: true, tone: 'liked' });
-    expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit');
+    expect(song.label).toBe('Play Song a by Artist, added by Sam, Explicit, Downloaded');
+    expect(song.editLabel).toBe('Song a by Artist');
+  });
+
+  it('speaks a downloaded song’s mark even while it plays, without changing its visible credit', () => {
+    const [row] = songRows({ tracks: [track('a')] });
+    const mark = trackMark({ state: 'done', bytes: 1000, gone: false });
+    const { song } = songListItem(row!, { ...idle, current: 'playing', mark });
+    expect(song.label).toBe('Restart Song a by Artist, Downloaded');
+    expect(song.detail).toBe('Artist');
+    expect(song.mark).toEqual(mark);
+    expect(songListItem(row!, { ...idle, mark: trackMark(undefined) }).song.label).toBe('Play Song a by Artist');
+  });
+
+  it('speaks the progress shown by the ring and distinguishes waiting, failed and unavailable downloads', () => {
+    const [row] = songRows({ tracks: [track('a')] });
+    const label = (mark: SongRowState['mark']) => songListItem(row!, { ...idle, mark }).song.label;
+    expect(label(trackMark({ state: 'queued', wait: 'wifi' }))).toBe('Play Song a by Artist, Waiting to download');
+    expect(label(trackMark({ state: 'downloading', progress: 0 }))).toBe('Play Song a by Artist, Downloading 0%');
+    expect(label(trackMark({ state: 'downloading', progress: 0.62 }))).toBe('Play Song a by Artist, Downloading 60%');
+    expect(label(trackMark({ state: 'failed', error: 'x' }))).toBe('Play Song a by Artist, Download failed');
+    expect(label(trackMark({ state: 'failed', error: 'x', unavailable: true }))).toBe('Play Song a by Artist, Not available to download');
+  });
+
+  it('gives the reason a song cannot play even when it still has a download mark', () => {
+    const [row] = songRows({ tracks: [track('a')] });
+    const mark = trackMark({ state: 'done', bytes: 1000, gone: false });
+    for (const reason of ['Song blocked', 'Artist blocked', 'Explicit content is off', 'Not downloaded']) {
+      expect(songListItem(row!, { ...idle, playable: false, reason, mark }).song.label).toBe(`Song a by Artist, ${reason}`);
+    }
   });
 
   it('shows the song playing: bars or a spinner, its separator, no Play next, and what a press does', () => {

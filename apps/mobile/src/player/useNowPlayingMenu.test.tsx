@@ -19,7 +19,7 @@ vi.mock('../library/trackActions', () => ({
   }),
 }));
 
-afterEach(() => { shown = true; vi.useRealTimers(); });
+afterEach(() => { shown = true; push.mockClear(); jamRequest.mockClear(); vi.useRealTimers(); });
 
 describe('useNowPlayingMenu', () => {
   it('puts song actions in the top row, playback controls in the list, and Block or Unblock last', async () => {
@@ -27,7 +27,7 @@ describe('useNowPlayingMenu', () => {
     const sections = () => result.current.entries.map(section => section.children!.map(item => item.title));
     expect(sections()).toEqual([
       ['Save to Library', 'Download', 'Add to Playlist', 'Share'],
-      ['Go to Album', 'Go to Artist', 'Track Info', 'Similar Songs', 'Add to Queue', 'Listen Together', 'Playback Speed', 'Sleep Timer'],
+      ['Go to Album', 'Go to Artist', 'Track Info', 'Similar Songs', 'Add to Queue', 'Listen Together', 'Playback Devices', 'Playback Speed', 'Sleep Timer'],
       ['Block'],
     ]);
     const last = () => result.current.entries.at(-1)!.children![0]!;
@@ -55,6 +55,14 @@ describe('useNowPlayingMenu', () => {
     act(() => result.current.select('jam'));
     expect(push).toHaveBeenCalledTimes(2);
     expect(jamRequest).toHaveBeenCalledOnce();
+  });
+
+  it('opens Squirmy’s device picker without needing to hold the AirPlay button', async () => {
+    const { result } = await act(async () => renderHook(() => useNowPlayingMenu(song), { wrapper: Playback }));
+    const devices = result.current.entries.flatMap(section => section.children ?? []).find(item => item.title === 'Playback Devices');
+    expect(devices).toBeDefined();
+    result.current.select(devices!.id);
+    expect(push).toHaveBeenCalledExactlyOnceWith('/devices');
   });
 
   it('stops counting down while collapsed and catches up when reopened', async () => {

@@ -93,6 +93,7 @@ vi.mock('../src/player/engine', () => ({
   supportedCodecs: () => new Set(['flac', 'aac', 'mp3']),
 }));
 vi.mock('../src/player/engine/launchCheck', () => ({ runLaunchCheck: () => {} }));
+vi.mock('../src/data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: () => {} }) }));
 vi.mock('../src/player/engine/output', () => ({ followOutputSettings: unsubscribe }));
 vi.mock('../src/player/savedSession', () => ({ loadSession: () => null, sessionSaver: unsubscribe }));
 vi.mock('../src/carplay/bridge', () => ({ getCarPlayState: () => ({ connected: false }), subscribeCarPlay: unsubscribe }));

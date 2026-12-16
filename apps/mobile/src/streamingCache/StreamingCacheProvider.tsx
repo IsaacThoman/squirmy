@@ -8,6 +8,7 @@ import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { downloadNetwork } from '../downloads/files';
+import { useLibraryStore } from '../library-store/hooks';
 import { playbackRequest, supportedCodecs } from '../player/engine';
 import { StreamingCacheContext } from './context';
 import { cacheIndex } from './database';
@@ -43,12 +44,13 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
   const settings = useUserSettings().data;
   const tracks = useTrackStore();
   const downloads = useDownloadManager();
+  const library = useLibraryStore();
   const { offline, socket } = useRealtime();
   const [cache, setCache] = useState<StreamingCache | null>(null);
   const [limitBytes, setLimitBytes] = useState(storedLimit);
   // Read when a fetch runs: a renewed API client or track store must not restart the cache and its fetches.
-  const live = useRef({ api, tracks, downloads, serverUrl, settings });
-  live.current = { api, tracks, downloads, serverUrl, settings };
+  const live = useRef({ api, tracks, downloads, library, serverUrl, settings });
+  live.current = { api, tracks, downloads, library, serverUrl, settings };
 
   useEffect(() => {
     if (!account) return;
@@ -79,18 +81,24 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
         cellularQuality: live.current.settings?.qualityCellular ?? 'high',
       },
       downloaded: trackId => live.current.downloads?.isDownloaded(trackId) ?? false,
+      libraryBlocked: trackId => {
+        const index = live.current.library?.index;
+        return index?.loaded ? index.recording(trackId)?.blocked : undefined;
+      },
       codecs: supportedCodecs,
     });
     // The index is read off the JavaScript thread; until it is, the cache holds nothing and
     // playback waits for it (`ready`).
     next.start().catch(error => console.warn('[cache] couldn’t read the streaming cache’s index; it stays empty until the next launch', error));
+    const stopBlocks = tracks.onBlock((id, blocked) => next.setBlocked(id, blocked));
     setCache(next);
     return () => {
+      stopBlocks();
       next.dispose();
       network.dispose();
       setCache(null);
     };
-  }, [account]);
+  }, [account, tracks]);
 
   // A download of a track the cache holds in that very stream takes the file instead of fetching it.
   useEffect(() => {
@@ -104,7 +112,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     if (!cache) return;
     let current = true;
     void cache.ready.then(() => {
-      if (current) tracks.prime(cache.tracks());
+      if (current) tracks.prime(cache.tracks(), { onlyMissing: true });
     });
     return () => { current = false; };
   }, [cache, tracks]);

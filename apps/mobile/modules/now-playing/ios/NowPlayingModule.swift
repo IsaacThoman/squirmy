@@ -208,9 +208,9 @@ public class NowPlayingModule: Module {
       }
     }.runOnQueue(.main)
 
-    // Where the sound goes now, for the log: a song that will not start can depend on the output (AirPlay).
+    // Only the local EQ uses the port UID. The route log includes just the type and name.
     Function("currentOutputs") { () -> [[String: String]] in
-      AVAudioSession.sharedInstance().currentRoute.outputs.map { ["type": $0.portType.rawValue, "name": $0.portName] }
+      AVAudioSession.sharedInstance().currentRoute.outputs.map { ["type": $0.portType.rawValue, "name": $0.portName, "uid": $0.uid] }
     }
 
     // Whether this system has an SF Symbol: newer ones, such as `airpods.gen4`, draw nothing on an older iOS.

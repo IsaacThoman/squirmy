@@ -1,8 +1,10 @@
-import type { ResolvedPlayback } from '@squirmy/client-core';
+import { ApiError, type ResolvedPlayback } from '@squirmy/client-core';
 import type { PlaybackDescriptor, QueueEntry, StreamQuality } from '@squirmy/contracts';
 
 /** The places an entry can play from. */
 export type PlaybackSources = {
+  /** Restrictions can change after queueing, or while waiting for the server. */
+  fileAllowed?: (id: string) => boolean;
   /** The file of a download, which the user chose to keep. With `any`, includes a stale download awaiting refresh. */
   downloaded: (trackId: string, any?: boolean) => PlaybackDescriptor | null;
   /** A cached file at least as good as `quality`. With `any`, a lesser or stale one rather than none. */
@@ -26,12 +28,16 @@ export async function resolvePlayback(
   sources: PlaybackSources,
   offline = false,
 ): Promise<ResolvedPlayback> {
-  const local = sources.downloaded(entry.trackId, offline) ?? sources.cached(entry.trackId, quality, offline);
+  const file = (any: boolean) => sources.fileAllowed?.(entry.trackId) === false ? null
+    : sources.downloaded(entry.trackId, any) ?? sources.cached(entry.trackId, quality, any);
+  const local = file(offline);
   if (local) return local;
   try {
     return await sources.server(entry, quality);
   } catch (error) {
-    const fallback = sources.downloaded(entry.trackId, true) ?? sources.cached(entry.trackId, quality, true);
+    // An explicit refusal applies to the local copy too, even if it predates the restriction.
+    if (error instanceof ApiError && error.status === 403) throw error;
+    const fallback = file(true);
     if (fallback) return fallback;
     throw error;
   }

@@ -30,6 +30,7 @@ import {
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import type {
+  ArtistSongsQuery,
   AudioTier,
   CreditRole,
   CustomMixConfig,
@@ -1163,6 +1164,16 @@ export const mixes = pgTable('mixes', {
   tracks: jsonb('tracks').$type<{ id: string; albumId: string | null; durationMs: number }[]>().notNull(),
   generatedAt: at('generated_at').notNull().defaultNow(),
 }, (t) => [uniqueIndex('mixes_user_position').on(t.userId, t.position)])
+
+// A live artist mix stores only its identity. The listener's plays and likes stay authoritative.
+export const artistSongMixes = pgTable('artist_song_mixes', {
+  id: id(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  artistId: uuid('artist_id').notNull().references(() => artists.id, { onDelete: 'cascade' }),
+  kind: text('kind').$type<ArtistSongsQuery['kind']>().notNull(),
+}, t => [
+  uniqueIndex('artist_song_mixes_user_artist_kind').on(t.userId, t.artistId, t.kind),
+])
 
 /**
  * A user's Similar songs mixes (radio/similar-mixes.ts), one row per song or album they

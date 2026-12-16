@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  applyDolbyAtmosMode, DEFAULT_AUDIO_FORMATS, dolbyAtmosFromFormats, isDefaultStereoFormats, normalizeAudioFormats, parseUserSettings,
+  applyDolbyAtmosMode, changeEqualizerProfiles, DEFAULT_AUDIO_FORMATS, dolbyAtmosFromFormats, EqualizerProfileInput,
+  isDefaultStereoFormats, normalizeAudioFormats, parseUserSettings,
   ServerSettings, UpdateServerSettings, UpdateUserSettings, UserSettings,
 } from './settings.js'
 
@@ -18,13 +19,43 @@ describe('settings patches', () => {
     expect(UpdateUserSettings.safeParse({ adaptiveQuality: 'false' }).success).toBe(false)
   })
 
-  it('can change every stored setting', () => {
+  it('can change every stored setting except profiles with dedicated routes', () => {
     const derived = new Set(['listenBrainzTokenSet', 'acoustIdKeySet', 'fanartKeySet', 'lastFmKeySet', 'ssoClientSecretSet', 'ssoCallbackUrl'])
     const patchable = Object.keys(UpdateServerSettings.shape)
     for (const key of Object.keys(ServerSettings.shape)) {
       if (!derived.has(key)) expect(patchable, key).toContain(key)
     }
-    expect(Object.keys(UpdateUserSettings.shape).sort()).toEqual(Object.keys(UserSettings.shape).sort())
+    expect(Object.keys(UpdateUserSettings.shape).sort()).toEqual(Object.keys(UserSettings.shape).filter(key => key !== 'equalizerProfiles').sort())
+    expect(UpdateUserSettings.parse({ equalizerProfiles: [] })).toEqual({})
+  })
+
+  it('accepts ten finite EQ gains, an automatic or manual preamp and a single-line profile name', () => {
+    const profile = { name: '  Studio 🎧  ', bandsDb: [-12, 0, 0.5, 3, 12, -7, 0, 1, 2, 3], preampDb: null }
+    expect(EqualizerProfileInput.parse(profile)).toEqual({ ...profile, name: 'Studio 🎧' })
+    for (const preampDb of [-12, 0, 6]) expect(EqualizerProfileInput.parse({ ...profile, preampDb }).preampDb).toBe(preampDb)
+    for (const name of ['', ' ', 'a'.repeat(61), 'x\ny', 'x\0y', '\ud800']) {
+      expect(EqualizerProfileInput.safeParse({ ...profile, name }).success).toBe(false)
+    }
+    for (const preampDb of [undefined, -12.5, 6.5, NaN, Infinity, '0']) {
+      expect(EqualizerProfileInput.safeParse({ ...profile, preampDb }).success).toBe(false)
+    }
+    for (const gain of [-12.5, 12.5, '0', null, NaN, Infinity]) {
+      expect(EqualizerProfileInput.safeParse({ ...profile, bandsDb: [gain, ...profile.bandsDb.slice(1)] }).success).toBe(false)
+    }
+    for (const bandsDb of [profile.bandsDb.slice(1), [...profile.bandsDb, 0]]) {
+      expect(EqualizerProfileInput.safeParse({ ...profile, bandsDb }).success).toBe(false)
+    }
+  })
+
+  it('bounds the profile list without preventing edits or deletion at capacity', () => {
+    const input = { name: 'Home', bandsDb: Array<number>(10).fill(0), preampDb: null }
+    const profiles = Array.from({ length: 100 }, (_, i) => ({ ...input, id: String(i), name: String(i) }))
+    const newId = () => 'new'
+    expect(changeEqualizerProfiles(profiles, { kind: 'create', input }, newId)).toMatchObject({ code: 'too_many_equalizer_profiles' })
+    expect(changeEqualizerProfiles(profiles, { kind: 'update', id: '0', input }, newId)).toMatchObject({
+      equalizerProfiles: [{ ...input, id: '0' }, ...profiles.slice(1)],
+    })
+    expect(changeEqualizerProfiles(profiles, { kind: 'delete', id: '0' }, newId)).toEqual({ equalizerProfiles: profiles.slice(1) })
   })
 
   it('keeps the wantlist off unless an admin turns it on', () => {

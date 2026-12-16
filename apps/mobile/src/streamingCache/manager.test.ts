@@ -234,8 +234,9 @@ const outlook = (role: Outlook['role'], current: number | null, ...upcoming: (nu
   role, current: current === null ? null : entry(current), upcoming: upcoming.map(item => typeof item === 'number' ? entry(item) : item),
 });
 
-async function setup({ seed = [], settings = {}, account = 'a', online = true, files = new FakeFiles(), downloaded = () => false, native = false, codecs }: {
+async function setup({ seed = [], settings = {}, account = 'a', online = true, files = new FakeFiles(), downloaded = () => false, native = false, codecs, libraryBlocked }: {
   seed?: CacheRow[]; settings?: Partial<CacheSettings>; account?: string; online?: boolean; files?: FakeFiles; downloaded?: (trackId: string) => boolean;
+  libraryBlocked?: (id: string) => boolean | undefined;
   /** The native engine plays, and keeps what it streams. */
   native?: boolean;
   codecs?: () => ReadonlySet<string>;
@@ -247,7 +248,7 @@ async function setup({ seed = [], settings = {}, account = 'a', online = true, f
   const source = new FakeSource();
   const streams = new FakeStreams(files);
   const cache = new StreamingCache({
-    index, files, network, source, downloaded, settleMs: 0, streams: native ? streams : undefined, codecs,
+    index, files, network, source, downloaded, settleMs: 0, streams: native ? streams : undefined, codecs, libraryBlocked,
     settings: { limitBytes: 1_000_000, wifiQuality: 'original', cellularQuality: 'high', ...settings },
   });
   const changed: number[] = [];
@@ -286,6 +287,78 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('StreamingCache', () => {
+  it('applies a block to every quality without replacing the audio, changing accounts or announcing new files', async () => {
+    const seed = [row(1), row(1, { quality: 'high' }), row(2)];
+    const { cache, index, files, changed } = await setup({ seed, online: false });
+    const before = cache.getFilesVersion();
+    cache.setBlocked(id(1), true);
+    cache.setBlocked(id(1), true);
+    expect(cache.getFilesVersion()).toBe(before + 1);
+    expect(changed).toEqual([]);
+    expect(cache.savedTrack(id(1))?.blocked).toBe(true);
+    expect((await index.load()).map(item => item.track?.blocked)).toEqual([true, true, false]);
+    const second = await setup({ account: 'b', files, seed: [row(1, { file: 'other-account.flac' })], online: false });
+    expect(second.cache.savedTrack(id(1))?.blocked).toBe(false);
+    cache.setBlocked(id(1), false);
+    expect(await index.load()).toEqual(seed);
+    cache.dispose();
+    second.cache.dispose();
+  });
+
+  it('keeps a block without a summary through a restart and unblocks the same file', async () => {
+    const seed = [row(3, { track: null })];
+    const { cache, index, files, changed } = await setup({ seed, online: false });
+    const before = cache.getFilesVersion();
+    const original = cache.playback(id(3), 'original');
+    expect(original?.url).toBe(files.uri(seed[0]!.file));
+    cache.setBlocked(id(3), true);
+    cache.setBlocked(id(3), true);
+    expect(cache.playback(id(3), 'original')).toBeNull();
+    expect(cache.getFilesVersion()).toBe(before + 1);
+    expect(changed).toEqual([]);
+    cache.dispose();
+
+    const other = await setup({ account: 'b', files, seed: [row(3, { track: null, file: 'other.flac' })], online: false });
+    expect(other.cache.playback(id(3), 'original')?.url).toBe(files.uri('other.flac'));
+    other.cache.dispose();
+    const reopened = await setup({ files, online: false });
+    expect(reopened.cache.isBlocked(id(3))).toBe(true);
+    expect(reopened.cache.savedTrack(id(3))).toBeUndefined();
+    expect(reopened.cache.playback(id(3), 'original', true)).toBeNull();
+    expect(reopened.cache.confirm(id(3), 'original', descriptorFor(id(3), 'original'))).toBeNull();
+    reopened.cache.setBlocked(id(3), false);
+    expect(reopened.cache.isBlocked(id(3))).toBe(false);
+    expect(reopened.cache.playback(id(3), 'original')).toEqual(original);
+    expect(await index.load()).toEqual(seed);
+    expect(files.fetches).toEqual([]);
+  });
+
+  it('prefers the library’s current song block when it knows the recording', async () => {
+    let blocked: boolean | undefined;
+    const { cache } = await setup({ seed: [row(1, { track: null })], libraryBlocked: () => blocked });
+    blocked = true;
+    expect(cache.playback(id(1), 'original')).toBeNull();
+    cache.setBlocked(id(1), true);
+    blocked = false;
+    expect(cache.isBlocked(id(1))).toBe(false);
+    expect(cache.playback(id(1), 'original', true)?.url).toBe('file:///cache/seed-1-original.flac');
+    blocked = undefined;
+    expect(cache.isBlocked(id(1))).toBe(true);
+  });
+
+  it('remembers a block during a fetch even when the summary fails', async () => {
+    const { cache, source, settle, finish } = await setup();
+    source.track.mockRejectedValueOnce(new Error('offline'));
+    cache.setOutlook(outlook('idle', 1));
+    await settle();
+    cache.setBlocked(id(1), true);
+    await finish();
+    expect(cache.has(id(1))).toBe(true);
+    expect(cache.playback(id(1), 'original', true)).toBeNull();
+    cache.setBlocked(id(1), false);
+    expect(cache.playback(id(1), 'original')?.url).toBe('file:///cache/file-1.flac');
+  });
+
   it('fetches the next two entries, then the stream being played, and records each file', async () => {
     const { cache, index, files, source, changed, settle } = await setup();
     cache.setOutlook(outlook('active', 1, 2, 3, 4));
@@ -819,6 +892,37 @@ describe('StreamingCache', () => {
 });
 
 describe('StreamingCache with the native engine', () => {
+  it('retains blocks before and after the engine hands over a file without a summary', async () => {
+    const { cache, source, streams, play, settle } = await setup({ native: true });
+    source.track.mockRejectedValue(new Error('offline'));
+    const first = play(1)!;
+    cache.setBlocked(id(1), true);
+    streams.complete(first);
+    streams.complete(play(2)!);
+    cache.setBlocked(id(2), true);
+    await settle();
+    for (const n of [1, 2]) {
+      expect(cache.has(id(n))).toBe(true);
+      expect(cache.playback(id(n), 'original', true)).toBeNull();
+      cache.setBlocked(id(n), false);
+      expect(cache.playback(id(n), 'original')).not.toBeNull();
+    }
+  });
+
+  it('keeps the block when a prefetch joins a stream the engine already started', async () => {
+    const { cache, source, streams, play, settle } = await setup({ native: true });
+    source.track.mockRejectedValueOnce(new Error('offline'));
+    const key = play(1)!;
+    cache.setBlocked(id(1), true);
+    cache.setOutlook(outlook('idle', 1));
+    await settle();
+    expect(streams.active()).toEqual([key]);
+    streams.complete(key);
+    await settle();
+    expect(cache.has(id(1))).toBe(true);
+    expect(cache.isBlocked(id(1))).toBe(true);
+  });
+
   it('rejects server error documents in both engine playback and prefetch files', async () => {
     const { cache, index, files, streams, settle, play } = await setup({ native: true });
     files.verifyAudio = vi.fn().mockRejectedValue(new Error('No audio'));

@@ -1,5 +1,6 @@
 import { Check, ChevronDown } from 'lucide-react'
 import { Select as SelectPrimitive } from 'radix-ui'
+import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { menuContentClass, menuItemClass } from './menu'
 
@@ -10,8 +11,8 @@ type SelectProps<T extends string> = {
   onValueChange: (value: T) => void
   options: readonly SelectOption<T>[]
   label: string
-  /** Text before the value inside the trigger, such as "Sort". */
-  prefix?: string
+  /** An icon or text before the value inside the trigger, such as "Sort". */
+  prefix?: ReactNode
   id?: string
   size?: 'sm' | 'md'
   disabled?: boolean
@@ -37,7 +38,7 @@ export function Select<T extends string>({ value, onValueChange, options, label,
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {prefix && <span className="text-muted-foreground">{prefix}</span>}
-          <span className="truncate"><SelectPrimitive.Value /></span>
+          <span data-slot="select-value" className="truncate"><SelectPrimitive.Value /></span>
         </span>
         <SelectPrimitive.Icon><ChevronDown className="size-4 text-muted-foreground" /></SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>

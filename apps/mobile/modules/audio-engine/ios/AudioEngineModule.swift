@@ -65,6 +65,7 @@ public class AudioEngineModule: Module {
     Name("SquirmyAudioEngine")
 
     View(PlayingBarsView.self)
+    View(EqualizerPlot.self)
 
     Events("status", "ended", "error", "interrupted", "resumed", "log", "cacheComplete", "cacheDropped")
 

@@ -30,6 +30,11 @@ export function searchItems(
   })];
 }
 
+/** The local index holds names. Lyrics and credits are searched inside songs by the server. */
+export function needsSearchServer(filter: SearchFilter) {
+  return filter === 'lyrics' || filter === 'credits';
+}
+
 type NoticeInput = {
   items: readonly unknown[] | null; stale: boolean; pending: boolean; failed: boolean; catalogFailed: boolean;
   moreFailed?: boolean; retryMore?: () => void;
@@ -42,8 +47,10 @@ type NoticeInput = {
  * would say there is nothing to find); nothing found; or the catalog failed beside rows from
  * the server (`catalogNote`, not over an earlier search's rows). Null for just the rows.
  */
-export function searchNotice(list: NoticeInput, offline: boolean):
-  'offline' | 'failed' | 'searching' | 'catalogEmpty' | 'noResults' | 'catalogNote' | null {
+export function searchNotice(list: NoticeInput, offline: boolean, filter: SearchFilter = 'all'):
+  'offline' | 'offlineScope' | 'failed' | 'searching' | 'catalogEmpty' | 'noResults' | 'catalogNote' | null {
+  if (offline && needsSearchServer(filter)) return 'offlineScope';
+  if (offline && list.pending) return 'searching';
   if (offline) return list.items?.length ? null : 'offline';
   if (list.failed) return 'failed';
   if (list.items === null) return 'searching';
@@ -65,6 +72,11 @@ export function searchNoticeText(notice: ReturnType<typeof searchNotice>, { term
   term: string; filter: SearchFilter; device: DeviceNoun;
 }): SearchNoticeText | null {
   switch (notice) {
+    case 'offlineScope': return {
+      icon: 'wifi.slash', title: 'You’re offline',
+      description: `Searching ${searchFilterLabels[filter].toLowerCase()} needs your server. You can still search by name on this ${device}.`,
+      retry: false,
+    };
     case 'offline': return device === 'Apple TV'
       ? { icon: 'wifi.slash', title: 'You’re offline', description: 'Search needs your server.', retry: false }
       : { icon: 'wifi.slash', title: `Nothing on this ${device} matches`, description: `While you’re offline, Search finds your downloads and the library saved on this ${device}.`, retry: false };

@@ -61,9 +61,8 @@ function PagedListPage({ title, special, facts, tracks, complete, playAll, conte
   const onPlay = useCallback((index: number) => latest.current(false, index), []);
   const playable = tracks.some(canPlay);
   // Queueing, like playing, takes the whole list, loading the rest of it first.
-  const enqueue = (placement: 'next' | 'last') => playAll.run(undefined, false, all => {
-    actions.enqueue(all, placement);
-    reportQueued(title, placement);
+  const enqueue = (placement: 'next' | 'last') => playAll.enqueue(actions.countsForQueue, all => {
+    if (actions.enqueue(all, placement)) reportQueued(title, placement);
   });
   return <TrackListPage
     art={<CollectionArt artworks={[]} name={title} special={special} size={artSize} />}
@@ -94,7 +93,7 @@ function LikedPage() {
 
 function HistoryPage() {
   const history = useHistory();
-  const playAll = usePlayAll({ list: history, fetchPage: historyPage, tracksOf: historyTracks });
+  const playAll = usePlayAll({ list: history, fetchPage: historyPage, tracksOf: historyTracks, history: true });
   const tracks = useMemo(() => historyTracks(history.items), [history.items]);
   if (!history.data) return <QueryPageState query={history} what="your history" />;
   return <PagedListPage title="Recently Played" special="recent" facts="Listening history" tracks={tracks} complete={!history.hasNextPage}
@@ -143,8 +142,7 @@ function UserPlaylistPage({ id }: { id: string }) {
   ]);
   // The ⋯ menu, as the phone's: queue the playlist (`playActions`), and for its owner delete it.
   const enqueue = (placement: 'next' | 'last') => {
-    actions.enqueue(tracks, placement);
-    reportQueued(data.name, placement);
+    if (actions.enqueue(tracks, placement)) reportQueued(data.name, placement);
   };
   const more = mine ? [{ title: 'Delete Playlist', icon: 'trash', destructive: true, onPress: remove }] : [];
 

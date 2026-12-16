@@ -48,9 +48,9 @@ const FADE = '1.5rem'
  * The section links. When there are more than fit (a phone), they scroll sideways, fade out at the
  * edge that hides some, and bring the current section into view.
  */
-function HeaderNav({ label, children }: { label: string; children: ReactNode }) {
+export function HeaderNav({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   const ref = useRef<HTMLElement>(null)
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
 
   useEffect(() => {
     const nav = ref.current
@@ -77,14 +77,14 @@ function HeaderNav({ label, children }: { label: string; children: ReactNode }) 
       nav.removeEventListener('scroll', update)
       observer.disconnect()
     }
-  }, [pathname])
+  }, [pathname, search])
 
   return (
     <nav
       ref={ref}
       aria-label={label}
       // The padding keeps the focus ring of the first and last link inside the scrolling area.
-      className="scrollbar-none -mx-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1 py-1 [--fade-end:0px] [--fade-start:0px] [mask-image:linear-gradient(to_right,transparent,black_var(--fade-start),black_calc(100%-var(--fade-end)),transparent)]"
+      className={cn('scrollbar-none -mx-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1 py-1 [--fade-end:0px] [--fade-start:0px] [mask-image:linear-gradient(to_right,transparent,black_var(--fade-start),black_calc(100%-var(--fade-end)),transparent)]', className)}
     >
       {children}
     </nav>
@@ -103,6 +103,16 @@ export function HeaderLink({ to, end, count, children }: { to: string; end?: boo
         </>
       ) : null}
     </NavLink>
+  )
+}
+
+/** A browsing page's title and top action, beside the drawer button on a phone. */
+export function BrowseHeader({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <header data-page-header="" className="flex min-h-12 items-center justify-between gap-2 px-(--gutter) max-md:sticky max-md:top-0 max-md:z-20 max-md:bg-background/90 max-md:pl-13 max-md:backdrop-blur-md md:pt-6">
+      <PageTitle className="shrink-0 font-bold md:text-3xl">{title}</PageTitle>
+      {children}
+    </header>
   )
 }
 

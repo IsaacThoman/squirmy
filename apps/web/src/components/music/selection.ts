@@ -27,16 +27,23 @@ export class Selection {
 
   /** The picked rows' indexes, in the list's order. */
   indexes(): number[] {
-    return this.keys.flatMap((key, index) => (this.picked.has(key) ? [index] : []))
+    const indexes: number[] = []
+    this.keys.forEach((key, index) => {
+      if (this.picked.has(key)) indexes.push(index)
+    })
+    return indexes
   }
 
   /** The list's rows now. Rows gone from it (removed, filtered out) leave the selection. */
   setKeys(keys: readonly string[]): void {
+    const previous = this.keys
     this.keys = keys
     if (!this.picked.size) return
+    // The bar acts on positions. Filtering or sorting can move a picked row without dropping it.
+    if (!previous.some((key, index) => key !== keys[index] && this.picked.has(key))) return
     const present = new Set(keys)
     const kept = [...this.picked].filter(key => present.has(key))
-    if (kept.length === this.picked.size) return
+    if (kept.length === this.picked.size) return this.notify()
     if (this.anchor && !present.has(this.anchor)) this.anchor = kept[0] ?? null
     if (this.head && !present.has(this.head)) this.head = this.anchor
     this.replace(kept)
@@ -98,6 +105,10 @@ export class Selection {
     const next = new Set(keys)
     if (next.size === this.picked.size && [...next].every(key => this.picked.has(key))) return
     this.picked = next
+    this.notify()
+  }
+
+  private notify(): void {
     this.version += 1
     for (const listener of [...this.listeners]) listener()
   }
@@ -124,12 +135,14 @@ export function useSelected(key: string | undefined): boolean {
   )
 }
 
-/** How many rows are picked, for the bar that acts on them. */
-export function useSelectionSize(selection: Selection): number {
-  return useSyncExternalStore(selection.subscribe, () => selection.size)
+/** A bar or menu needs fresh indexes even when one selection replaces another of the same size. */
+export function useSelectionSize(selection?: Selection): number {
+  useSyncExternalStore(selection?.subscribe ?? noSubscribe, selection?.getVersion ?? noVersion)
+  return selection?.size ?? 0
 }
 
 const noSubscribe = () => () => {}
+const noVersion = () => 0
 
 /**
  * One selection for a list of `keys`, kept in step with them. It belongs to the page: arriving

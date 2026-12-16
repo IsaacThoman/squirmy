@@ -404,6 +404,10 @@ export type DetailQuery = z.infer<typeof DetailQuery>
 export const ArtistReleasesQuery = PageQuery.extend({ section: ArtistSectionKey })
 export type ArtistReleasesQuery = z.infer<typeof ArtistReleasesQuery>
 
+/** The three live mixes available from an artist page. */
+export const ArtistSongsQuery = z.object({ kind: z.enum(['top', 'most-listened', 'liked']) })
+export type ArtistSongsQuery = z.infer<typeof ArtistSongsQuery>
+
 export const ArtistDetail = ArtistSummary.extend({
   sortName: z.string().nullable(),
   /** Tells same-name artists apart ("1960s British band"); clients show it beside the name. */

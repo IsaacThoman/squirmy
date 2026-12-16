@@ -94,6 +94,16 @@ describe('searchNotice', () => {
   it('shows what the phone found offline as it is, and says so only when it found nothing', () => {
     expect(searchNotice({ ...list, items: [1] }, true)).toBeNull();
     expect(searchNotice(list, true)).toBe('offline');
+    expect(searchNotice({ ...list, pending: true }, true)).toBe('searching');
+  });
+
+  it.each(['lyrics', 'credits'] as const)('says that searching %s needs the server even if a cached answer exists', filter => {
+    const notice = searchNotice({ ...list, items: [1] }, true, filter);
+    expect(notice).toBe('offlineScope');
+    expect(searchNoticeText(notice, { term: 'moon', filter, device: 'phone' })).toMatchObject({
+      title: 'You’re offline', description: `Searching ${filter} needs your server. You can still search by name on this phone.`, retry: false,
+    });
+    expect(searchNotice(list, false, filter)).toBe('noResults');
   });
 });
 

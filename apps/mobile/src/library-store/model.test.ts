@@ -50,6 +50,19 @@ describe('LibraryIndex', () => {
     expect(first).toEqual(one);
   });
 
+  it('reads recording fields across albums while keeping an exact copy’s album and position', () => {
+    const { index, one } = filled();
+    const elsewhere = track('t1', 'al2', { disc: 2, position: 4, inLibrary: false });
+    expect(index.recording(one.id)).toBe(one);
+    expect(index.recording(id('unknown'))).toBeUndefined();
+    expect(index.currentTrack(elsewhere)).toEqual({ ...elsewhere, inLibrary: one.inLibrary });
+    index.putTrack(elsewhere);
+    expect(index.currentTrack(elsewhere)).toBe(index.tracks.get(syncTrackKey(elsewhere)));
+    index.patch(planChanges([{ kind: 'patch', entity: 'track', id: one.id, fields: { blocked: true } }]));
+    expect(index.recording(one.id)?.blocked).toBe(true);
+    expect(index.currentTrack(elsewhere).blocked).toBe(true);
+  });
+
   it('composes playlists and Liked Songs, newest like first', () => {
     const { index, one, loose } = filled();
     expect(index.playlist(id('pl1'))!.items.map(item => item.track)).toEqual([loose, one]);

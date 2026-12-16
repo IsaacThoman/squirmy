@@ -189,6 +189,25 @@ describe('availability', () => {
     expect(result.startIndex).toBe(1);
   });
 
+  it('fills a bounded command from the selected song and uses spare room for previous tracks', () => {
+    const songs = [track('a'), track('b'), track('c', 'none'), track('d'), track('e')];
+    const middle = playableSeeds(songs, 1, isPlayable, undefined, undefined, 2);
+    expect(middle.seeds.map(seed => seed.trackId)).toEqual(['b', 'd']);
+    expect(middle.startIndex).toBe(0);
+    const last = playableSeeds(songs, 4, isPlayable, undefined, undefined, 2);
+    expect(last.seeds.map(seed => seed.trackId)).toEqual(['d', 'e']);
+    expect(last.startIndex).toBe(1);
+  });
+
+  it('stops checking tracks when the command is full', () => {
+    const checked: string[] = [];
+    playableSeeds([track('a'), track('b'), track('c'), track('d')], 0, song => {
+      checked.push(song.id);
+      return true;
+    }, undefined, undefined, 2);
+    expect(checked).toEqual(['a', 'b']);
+  });
+
   it('starts at the next playable track when the chosen one is gray', () => {
     expect(playableSeeds([track('a'), track('b', 'none'), track('c')], 1).startIndex).toBe(1);
     expect(playableSeeds([track('a', 'none'), track('b', 'none')]).seeds).toEqual([]);

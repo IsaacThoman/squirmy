@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type HostProps = { style?: { width?: number }; ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
-type RecordedButton = { symbol: string; label: string; color?: string; selected?: boolean; onPress?: () => void };
+type RecordedButton = { symbol: string; label: string; width?: number; color?: string; selected?: boolean; onPress?: () => void };
 
 const recordedHosts: HostProps[] = [];
 const recordedHStacks: { modifiers: Modifier[] }[] = [];
@@ -13,6 +13,8 @@ const recordedButtons: RecordedButton[] = [];
 const mocks = vi.hoisted(() => ({
   scheme: 'dark' as 'dark' | 'light',
   heart: { icon: 'heart.fill' as const, label: 'Remove Trying on Shoes from library', selected: true, failed: false },
+  loading: 'none',
+  status: null as { message: string; detail?: string } | null,
   playPause: vi.fn(),
 }));
 
@@ -37,7 +39,7 @@ vi.mock('react-native', () => ({
     addEventListener: () => ({ remove: () => undefined }),
   },
   Platform: { OS: 'ios', isTV: false },
-  Pressable: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => <button aria-label={accessibilityLabel}>{children}</button>,
   StyleSheet: { create: <T,>(styles: T) => styles },
   useColorScheme: () => mocks.scheme,
   useWindowDimensions: () => ({ width: 1180, height: 820, scale: 2, fontScale: 1 }),
@@ -50,12 +52,12 @@ vi.mock('react-native-reanimated', () => ({
 vi.mock('../../modules/now-playing', () => ({ default: {} }));
 vi.mock('../native/Controls', () => ({
   IconButton: (props: RecordedButton) => {
-    recordedButtons.push({ symbol: props.symbol, label: props.label, color: props.color, selected: props.selected, onPress: props.onPress });
+    recordedButtons.push({ symbol: props.symbol, label: props.label, width: props.width, color: props.color, selected: props.selected, onPress: props.onPress });
     return null;
   },
 }));
 vi.mock('../playback', () => ({
-  useLoading: () => 'none',
+  useLoading: () => mocks.loading,
   useCurrentEntryId: () => 'entry-1',
   useCurrentTrack: () => ({
     id: 'track-1',
@@ -83,9 +85,9 @@ vi.mock('./transition', () => ({
   usePlayerTransition: () => ({ motion: { active: { value: false }, bubble: { value: null } } }),
 }));
 vi.mock('./usePlaybackStatus', () => ({
-  useStatusLines: () => ({ line: null }),
+  useStatusLines: () => ({ line: mocks.status }),
 }));
-vi.mock('./MarqueeTitle.ios', () => ({ miniTitleInset: 9, MarqueeTitle: ({ title }: { title: string }) => <span>{title}</span> }));
+vi.mock('./MarqueeTitle.ios', () => ({ miniTitleInset: 7, MarqueeTitle: ({ title }: { title: string }) => <span>{title}</span> }));
 vi.mock('./SwipeTitles', () => ({
   skipActions: () => ({}),
   SwipeTitles: ({ currentTitle }: { currentTitle: ReactNode }) => currentTitle,
@@ -104,6 +106,8 @@ describe('MiniPlayerContent (iOS)', () => {
     recordedButtons.length = 0;
     mocks.scheme = 'dark';
     mocks.heart = { icon: 'heart.fill', label: 'Remove Trying on Shoes from library', selected: true, failed: false };
+    mocks.loading = 'none';
+    mocks.status = null;
     mocks.playPause.mockReset();
   });
 
@@ -120,13 +124,34 @@ describe('MiniPlayerContent (iOS)', () => {
     expect(recordedHosts[0]?.ignoreSafeArea).toBe('all');
   });
 
+  it('keeps the heart and play controls 44 points wide, including compact playback', () => {
+    const player = render(<MiniPlayerContent native />);
+    expect(recordedButtons.find(button => button.symbol === 'heart.fill')?.width).toBe(44);
+    expect(recordedButtons.find(button => button.symbol === 'pause.fill')?.width).toBe(44);
+    recordedButtons.length = 0;
+    player.rerender(<MiniPlayerContent native compact />);
+    expect(recordedButtons.find(button => button.symbol === 'pause.fill')?.width).toBe(44);
+  });
+
+  it('keeps the artist in the spoken label in compact mode, with slow loading or the full playback notice', () => {
+    const view = render(<MiniPlayerContent native compact />);
+    const label = 'Open Now Playing, Trying on Shoes, Tate McRae';
+    expect(view.getByRole('button', { name: label })).toBeTruthy();
+    mocks.loading = 'slow';
+    view.rerender(<MiniPlayerContent native compact />);
+    expect(view.getByRole('button', { name: `${label}, Still loading…` })).toBeTruthy();
+    mocks.status = { message: 'Added to queue', detail: 'Blue Hour' };
+    view.rerender(<MiniPlayerContent native compact />);
+    expect(view.getByRole('button', { name: `${label}, Added to queue. Blue Hour` })).toBeTruthy();
+  });
+
   it('keeps the title outside the fixed button frame as the tab bar minimizes', () => {
     const { getByText, rerender } = render(<MiniPlayerContent native />);
     expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
-    expect(recordedHosts[0]?.style?.width).toBe(84);
+    expect(recordedHosts[0]?.style?.width).toBe(88);
     rerender(<MiniPlayerContent native compact />);
     expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
-    expect(recordedHosts.at(-1)?.style?.width).toBe(40);
+    expect(recordedHosts.at(-1)?.style?.width).toBe(44);
   });
 
   it('uses the cover/glass liked token in dark mode to match Now Playing, the queue and collection pages', () => {

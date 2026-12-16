@@ -1,12 +1,12 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
+  AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, isOtherContext, isTrackBlocked, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
   LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
-  type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice, type Viewer,
+  type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
-import { queryKeys } from '@squirmy/contracts';
+import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts';
 import type {
-  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, SessionCommand, SleepTimer, SleepTimerRequest,
+  ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, QueueSeed, SessionCommand, SleepTimer, SleepTimerRequest,
   TrackSummary,
 } from '@squirmy/contracts';
 import * as Network from 'expo-network';
@@ -15,7 +15,8 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { AppState, Platform } from 'react-native';
-import { useAccount, useAccountKey, useServerUrl, useSignedInApi } from './account/AccountProvider';
+import { useAccount, useAccountKey, useServerUrl, useSignedInApi, type Api } from './account/AccountProvider';
+import { cancelPendingPlay } from './library/pending';
 import { clientDevice } from './account/storage';
 import { atmosCapable, audioFormatsKey } from './audioFormats';
 import { getCarPlayState, subscribeCarPlay } from './carplay/bridge';
@@ -29,13 +30,14 @@ import { AndroidArtwork } from './player/engine/androidArtwork';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
+import { connectEqualizer, setEqualizerProfiles, setOutputPort } from './player/engine/equalizerStore';
 import { followOutputSettings } from './player/engine/output';
 import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, pendingPlaysItem, sessionSaver } from './player/savedSession';
 import { ExternalPlays } from './player/externalPlays';
 import {
   currentRowRestart, deviceRows, findEntry, hasNextPlayable, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
-  qualityFor, seedOf, type PlaybackNetwork,
+  qualityFor, type PlaybackNetwork,
 } from './player/session';
 import { watchLoading, type LoadingPhase, type LoadingWatch } from './player/loading';
 import { backgroundHoldState, canCarPlayPlay } from './player/backgroundHold';
@@ -45,7 +47,7 @@ import { nextClock, type Clock, type ClockReading } from './player/clock';
 import type { ReportOptions } from './player/playbackStatus';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
-import { useAudioRoute } from './player/useAudioRoute';
+import { followOutputPort, useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { markPlayedOptimistically } from './data/played';
@@ -57,6 +59,7 @@ import { deviceKind, deviceNoun } from './thisDevice';
 export type { QueueEntry };
 
 type Runtime = {
+  api: Api;
   client: SessionClient; device: ClientDevice; loading: LoadingWatch; seeks: PendingSeek;
   updateStreamQuality: () => void;
   /** The engine turns quiet songs up with normalization, which takes its limiter. */
@@ -91,12 +94,13 @@ const noSubscription = () => () => undefined;
 
 const RuntimeContext = createContext<Runtime | null>(null);
 type Availability = ReturnType<typeof useAvailabilityNow>;
+type AvailabilityRef = { readonly current: Availability | null };
 /**
  * Which tracks can play, as of the last render, for commands to read as they run. A ref that
  * never changes: holding the session's commands does not re-render a screen each time a file
  * reaches the streaming cache or a download finishes.
  */
-const AvailabilityContext = createContext<{ readonly current: Availability | null }>({ current: null });
+const AvailabilityContext = createContext<AvailabilityRef>({ current: null });
 
 /**
  * The user's playback session, local to the phone on an external server and shared on
@@ -127,6 +131,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
+  useEffect(() => {
+    connectEqualizer(account);
+    if (account && Platform.OS === 'ios' && !Platform.isTV) return followOutputPort(setOutputPort);
+  }, [account]);
+  useEffect(() => {
+    if (account && settings) setEqualizerProfiles(account, settings.equalizerProfiles ?? []);
+  }, [account, settings]);
   // Read when a command runs: following every file the caches keep would re-render the provider each time.
   const availability = useAvailabilityNow();
   const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));
@@ -157,7 +168,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     if ((!socket && !external) || !live.current.api || !account) return;
-    const { tracks } = live.current;
+    const { tracks, api } = live.current;
     // What playback has to say shows in the player, in place of the artist (`playbackStatus`).
     const report = (notice: PlaybackNotice, options?: ReportOptions) => playbackStatus.report(notice, options);
     let cancelled = false;
@@ -241,6 +252,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             if (closed()) throw new Error('Playback closed');
             const { downloads, cache, api, offline } = live.current;
             return resolvePlayback(entry, abr.quality, {
+              fileAllowed: id => playable.current?.fileAllowed(id) ?? false,
               downloaded: (trackId, any) => downloads?.playback(trackId, any) ?? null,
               cached: (trackId, quality, any) => cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
@@ -307,6 +319,11 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         durationMs: entry.durationMs || track.durationMs,
       });
 
+      // A lock-screen or headset command supersedes a song still being looked up.
+      const transport = (command: SessionCommand) => {
+        cancelPendingPlay(api);
+        return send(command);
+      };
       const nowPlaying = connectNowPlaying(engine, entryId => {
         const { session, queue } = client.getSnapshot();
         const entry = findEntry({ ...session, ...queue }, entryId);
@@ -319,18 +336,18 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         onPlay: () => {
           const snapshot = client.getSnapshot();
           if (engine.androidNowPlaying) {
-            if (snapshot.isActiveDevice || !snapshot.session.activeDeviceId) send({ type: 'play', playHere: true });
+            if (snapshot.isActiveDevice || !snapshot.session.activeDeviceId) transport({ type: 'play', playHere: true });
             return;
           }
-          if (!getCarPlayState().connected) return send({ type: 'play' });
+          if (!getCarPlayState().connected) return transport({ type: 'play' });
           // Resuming this phone (or an unowned session) can wake a parked or reconnecting socket.
           if (canCarPlayPlay(snapshot, live.current.offline)) {
-            send({ type: 'play', playHere: true });
+            transport({ type: 'play', playHere: true });
           }
         },
-        onPause: () => { if (ownsTransport()) send({ type: 'pause' }); },
-        onNext: () => { if (ownsTransport()) send({ type: 'next' }); },
-        onPrevious: () => { if (ownsTransport()) send({ type: 'previous' }); },
+        onPause: () => { if (ownsTransport()) transport({ type: 'pause' }); },
+        onNext: () => { if (ownsTransport()) transport({ type: 'next' }); },
+        onPrevious: () => { if (ownsTransport()) transport({ type: 'previous' }); },
         onSeek: positionMs => { if (ownsTransport()) seeks.seek(positionMs); },
         favoriteFor: entryId => favoriteState(trackOf(entryId), live.current.likes),
         // The in-app heart's path: shown at once, sent (or queued offline), set back with a
@@ -467,9 +484,17 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         send(target ? { type: 'playQueueEntry', entryId: target.id } : { type: 'pause' });
         return true;
       };
+      // A restored local queue has no server snapshot to replace its saved heart and cover.
+      // Show the saved copy immediately and refresh only the current entry when reachable.
+      const refreshCurrent = () => {
+        if (!external) return;
+        const { current } = client.getSnapshot().session;
+        if (current) tracks.refresh(current.trackId, current.albumId);
+      };
       onOffline.current = offline => {
         plays?.setOffline(offline);
         if (!offline) {
+          refreshCurrent();
           local?.retrySuggestions();
           toldOffline = false;
           playbackStatus.reconnected();
@@ -518,9 +543,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         saveTimer = undefined;
         saveSession();
       };
-      const stopSaving = client.subscribe(() => {
-        saveTimer ??= setTimeout(save, saveDelayMs);
-      });
+      const scheduleSave = () => { saveTimer ??= setTimeout(save, saveDelayMs); };
+      const stopSaving = client.subscribe(scheduleSave);
+      const stopSavingSummaries = external ? tracks.subscribe(scheduleSave) : undefined;
       const appState = AppState.addEventListener('change', status => {
         if (status !== 'active') save();
       });
@@ -538,11 +563,12 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const android = engine.androidNowPlaying;
       android?.attachMediaSession(account);
       client.start();
+      if (saved && !live.current.offline) refreshCurrent();
       const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
       followPlaying();
       holdWhilePlaying();
       setRuntime({
-        client, device, loading, seeks, updateStreamQuality,
+        client, api, device, loading, seeks, updateStreamQuality,
         boosts: engine.canBoost && engine.limiter, equalizer: engine.equalizer === true,
         crossfade: engine.crossfade === true,
       });
@@ -555,6 +581,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopFollowingEngine();
         setPlayingHere(false);
         stopSaving();
+        stopSavingSummaries?.();
         stopPreparing();
         stopHolding();
         stopHoldingEngine();
@@ -629,19 +656,49 @@ function useSnapshot(): SessionClientSnapshot {
   return useSyncExternalStore(useShownSubscription(runtime?.client.subscribe ?? noSubscription), runtime?.client.getSnapshot ?? idleSnapshot);
 }
 
-function createActions(
-  runtime: Runtime | null,
-  canPlay: (track: TrackSummary) => boolean,
-  viewerOf: () => Viewer | null | undefined,
-) {
-  const send = (command: SessionCommand) => runtime?.client.dispatch(command);
+function createActions(runtime: Runtime | null, availability: AvailabilityRef) {
+  const send = (command: SessionCommand) => {
+    if (!runtime) return;
+    if (command.type === 'enqueue') {
+      // The reducer refuses the whole addition when it won't fit, but dispatch still returns
+      // an id. Don't announce success or advance/remove a song on the strength of that id.
+      const { queue } = runtime.client.getSnapshot();
+      if (command.tracks.length > COMMAND_TRACK_LIMIT) {
+        playbackStatus.report({ message: 'Too many songs to queue at once', detail: `Add up to ${COMMAND_TRACK_LIMIT.toLocaleString()} songs at a time.` });
+        return null;
+      }
+      if (queuedCount(queue) + command.tracks.length > QUEUE_LIMIT) {
+        playbackStatus.report({ message: 'Not enough room in the queue', detail: 'Remove some songs and try again.' });
+        return null;
+      }
+    }
+    // A later explicit transport choice supersedes a slow collection. Enqueuing,
+    // reshuffling and changing the volume can still happen while it loads.
+    switch (command.type) {
+      case 'playTracks': case 'continueFrom': case 'playQueueEntry':
+      case 'next': case 'previous': case 'pause': case 'play':
+        cancelPendingPlay(runtime.api);
+    }
+    return runtime.client.dispatch(command);
+  };
   const session = () => (runtime?.client.getSnapshot() ?? idle).session;
+  const canPlay = (track: TrackSummary) => availability.current?.canPlay(track) ?? false;
   const keepBlocked = (track: TrackSummary) => {
-    const viewer = viewerOf();
+    const viewer = availability.current?.viewer;
     return isTrackBlocked(track, viewer) && playableIfUnblocked(track, viewer);
   };
+  // Offline, canPlay only admits files on this device. A stale catalog entry mustn't
+  // make the engine wait for a server update before it opens the file.
+  const seedState = (prepare = false, playHere = false): QueueSeed['state'] => {
+    if (runtime && availability.current?.offline) {
+      const current = session();
+      if (playHere || !isRemote(current, runtime.device.id)) return 'ready';
+    }
+    return prepare ? 'preparing' : undefined;
+  };
   const enqueue = (tracks: readonly TrackSummary[], placement: 'next' | 'last'): string | null => {
-    const { seeds } = playableSeeds(tracks, 0, canPlay, tracks.length > 1 ? keepBlocked : undefined);
+    // Read one extra eligible song so the capacity check can reject the whole edit.
+    const { seeds } = playableSeeds(tracks, 0, canPlay, tracks.length > 1 ? keepBlocked : undefined, seedState(), COMMAND_TRACK_LIMIT + 1);
     return seeds.length ? (send({ type: 'enqueue', tracks: seeds, placement }) ?? null) : null;
   };
   /** Sends a queue edit and, where the server can take it back, says so in the player with Undo. */
@@ -659,10 +716,10 @@ function createActions(
     if (!runtime) return false;
     return Boolean(send({ ...command, playHere: true }));
   };
-  const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context, prepare }: PlayOptions) => {
+  const tracksCommand = (tracks: readonly TrackSummary[], { start, shuffle, context, prepare }: PlayOptions, playHere = false) => {
     const byName = start !== undefined && !shuffle;
     if (byName && (!tracks[start] || !canPlay(tracks[start]!))) return null;
-    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay, keepBlocked, prepare);
+    const { seeds, startIndex } = playableSeeds(tracks, start, canPlay, keepBlocked, seedState(prepare, playHere), COMMAND_TRACK_LIMIT);
     if (!seeds.length) return null;
     return {
       type: 'playTracks', tracks: seeds, seed: randomSeed(), shuffle, context: context ?? null,
@@ -706,7 +763,7 @@ function createActions(
     jam: (request: JamRequest): Promise<JamResult> => runtime?.client.jam(request) ?? Promise.resolve({ ok: false, error: 'offline' }),
     /** Explicit selections in the car or through Siri belong on this phone. */
     playHere: (tracks: readonly TrackSummary[], options: PlayOptions = {}) => {
-      const command = tracksCommand(tracks, options);
+      const command = tracksCommand(tracks, options, true);
       return Boolean(command && startHere(command));
     },
     playQueueEntryHere: (entryId: string, track: TrackSummary) => {
@@ -728,6 +785,8 @@ function createActions(
       if (!enqueue([track], 'next')) return null;
       return send({ type: 'next' }) ?? null;
     },
+    /** A blocked but otherwise playable song still occupies a place in a collection's queue. */
+    countsForQueue: (track: TrackSummary) => canPlay(track) || keepBlocked(track),
     enqueue,
     playQueueEntry: (entryId: string) => send({ type: 'playQueueEntry', entryId }),
     removeFromQueue: (entryId: string) => send({ type: 'removeFromQueue', entryId }),
@@ -754,7 +813,10 @@ function createActions(
      */
     promote: (entry: QueueEntry, track: TrackSummary | undefined, joins: boolean) => {
       if (!joins) return send({ type: 'moveInQueue', entryId: entry.id, toIndex: 0 }) ?? null;
-      const enqueued = send({ type: 'enqueue', tracks: [track ? seedOf(track) : { trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs }], placement: 'next' });
+      if (entry.blocked) return null;
+      const enqueued = track ? enqueue([track], 'next') : send({
+        type: 'enqueue', tracks: [{ trackId: entry.trackId, albumId: entry.albumId, durationMs: entry.durationMs }], placement: 'next',
+      });
       if (!enqueued) return null;
       return send({ type: 'removeFromQueue', entryId: entry.id }) ?? null;
     },
@@ -776,7 +838,7 @@ function createActions(
       const current = session();
       if (tracks[index]?.id !== current.current?.trackId) return;
       // The row's own song plays already, whatever the list's others are.
-      const { seeds, startIndex } = playableSeeds(tracks, index, track => track === tracks[index] || canPlay(track), keepBlocked);
+      const { seeds, startIndex } = playableSeeds(tracks, index, track => track === tracks[index] || canPlay(track), keepBlocked, seedState(), COMMAND_TRACK_LIMIT);
       if (seeds.length) send({ type: 'continueFrom', tracks: seeds, index: startIndex, seed: randomSeed(), context });
     },
     /**
@@ -787,6 +849,10 @@ function createActions(
     restartIfCurrent: (trackId: string, context?: PlaybackContext) => {
       const action = currentRowRestart(runtime?.client.getSnapshot() ?? idle, runtime?.device.id, trackId, context);
       if (!action) return false;
+      // If the connection dropped during preparation, let the row open the
+      // downloaded file. Seeking the unprepared entry would keep waiting.
+      if (session().current?.state === 'preparing' && seedState() === 'ready') return false;
+      if (runtime) cancelPendingPlay(runtime.api);
       runtime?.seeks.seek(0);
       if (action === 'restart-and-play') send({ type: 'play' });
       return true;
@@ -814,8 +880,7 @@ export function usePlaybackState() {
   const { session, queue, devices, away } = snapshot;
   const current = session.current;
   const track = useTrack(current?.trackId, current?.albumId);
-  const { canPlay, viewer } = useAvailabilityNow();
-  const actions = useMemo(() => createActions(runtime, canPlay, () => viewer), [canPlay, runtime, viewer]);
+  const actions = usePlaybackActions();
   const device = runtime?.device;
   const rows = useDeviceRows(device, devices, session.activeDeviceId, session.playing, away);
   const output = outputDevice(rows);
@@ -1161,8 +1226,7 @@ export function useCurrentElsewhere(trackId: string | undefined, context: Playba
 export function usePlaybackActions(): PlaybackActions {
   const runtime = useContext(RuntimeContext);
   const playable = useContext(AvailabilityContext);
-  return useMemo(() => createActions(runtime, track => playable.current?.canPlay(track) ?? false, () => playable.current?.viewer),
-    [playable, runtime]);
+  return useMemo(() => createActions(runtime, playable), [playable, runtime]);
 }
 
 /**

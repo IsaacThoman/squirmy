@@ -1,20 +1,24 @@
 import type { ComponentRef, Ref } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { WavyBar } from '../../modules/now-playing';
 import { useCurrentDurationMs, useLoading, useCurrentEntryId, useCurrentTrack, useIsPlaying, usePlaybackActions, usePlaybackOutput, usePositionClock } from '../playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './loading';
 import { Cover, coverTransitionMs } from '../ui';
+import { displayFontScale } from '../fontScale';
+import { miniTextLayout } from './titlePath';
 import { useMiniPlayerTitle } from './useMiniPlayerTitle';
 import { usePlayerTransition } from './transition';
 import { useColors } from '../theme';
 import { IconButton } from '../material/components/IconButton';
 import { typeStyle } from '../material/components/Text';
+import { layerAccess } from '../material/layerAccess';
 import { useM3Colors } from '../material/MaterialTheme';
 import { useHalfwayColor } from '../material/easedColor';
 import { withAlpha } from '../material/scheme';
 import { floatingMiniPlayer, state } from '../material/tokens';
+import { spokenStatus } from './playbackStatus';
 import { usePlaybackStatus } from './usePlaybackStatus';
 import { useCurrentTrackHeart } from './useCurrentTrackHeart';
 import { heartColor } from '../library/heart';
@@ -51,6 +55,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
   const openButton = useTalkBackFocus(!usePlayerShown() && !preview, false);
   const palette = useColors();
   const colors = useM3Colors();
+  const { lineHeight, bottom } = miniTextLayout(useWindowDimensions().fontScale);
   // Narrow reads: a seek, a queue edit further down or another device's news leave the bubble alone.
   const current = useCurrentEntryId();
   const track = useCurrentTrack();
@@ -69,6 +74,7 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
     art: preview ? null : track?.album?.artwork?.id ?? null,
   }, coverTransitionMs);
   const subtitle = status ? status.message : loading === 'slow' ? STILL_LOADING_LABEL : line.subtitle;
+  const openerLabel = ['Open Now Playing', title, track?.artistCredit, status ? spokenStatus(status) : loading === 'slow' ? STILL_LOADING_LABEL : ''].filter(Boolean).join(', ');
   const deviceLabel = detached ? `${DETACHED_LABEL}. Playback devices` : `Playback device, ${output.name}`;
   const size = floatingMiniPlayer.coverSize;
   const { motion } = usePlayerTransition();
@@ -80,22 +86,21 @@ export function MiniPlayerContent({ containerRef, onOpen, onDevices, preview = f
 
   return (
     <View ref={containerRef} collapsable={false}
-      pointerEvents={preview ? 'none' : 'auto'} accessibilityElementsHidden={preview}
-      importantForAccessibility={preview ? 'no-hide-descendants' : 'auto'}
+      pointerEvents={preview ? 'none' : 'auto'} {...preview ? layerAccess(false) : {}}
       style={styles.flex}>
       <Animated.View style={[styles.container, visibility]}>
-        <Pressable ref={openButton} accessibilityRole="button" accessibilityLabel={`Open Now Playing, ${[title, status?.message].filter(Boolean).join(', ')}`}
+        <Pressable ref={openButton} accessibilityRole="button" accessibilityLabel={openerLabel}
           {...skipActions(swipe, onOpen, previous !== null, next !== null)} onPress={onOpen}
           android_ripple={preview ? undefined : { color: withAlpha(colors.onSurface, state.pressed), foreground: true }}
           style={styles.info}>
           {preview ? <View style={{ width: size, height: size }} /> : (
             <Cover artwork={track?.album?.artwork} size={size} radius={floatingMiniPlayer.coverRadius} holdPrevious onLoadArtwork={setLoaded} />
           )}
-          <View style={styles.copy}>
+          <View style={[styles.copy, { paddingBottom: bottom }]}>
             {titles && <SwipeTitles swipe={swipe} current={{ key: line.key, title: line.title, subtitle }} previous={previous} next={next}
-              twoLines statusShown={status !== null || loading === 'slow'} maxFontSizeMultiplier={1.3}
-              titleStyle={[styles.title, { color: colors.onSurface }]}
-              subtitleStyle={[styles.subtitle, { color: status ? colors.primary : colors.onSurfaceVariant }]} />}
+              twoLines statusShown={status !== null || loading === 'slow'} maxFontSizeMultiplier={displayFontScale}
+              titleStyle={[styles.title, { lineHeight, color: colors.onSurface }]}
+              subtitleStyle={[styles.subtitle, { lineHeight, color: status ? colors.primary : colors.onSurfaceVariant }]} />}
           </View>
         </Pressable>
         {/* Where it plays only when that is news: another device, or none (a phone outline beside the

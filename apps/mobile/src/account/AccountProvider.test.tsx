@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recentSearchesStorageKey } from '@squirmy/client-core';
 import type { User } from '@squirmy/contracts';
+import { recentSearchesJson, saveRecentSearches } from '../data/recentSearches';
+import { track } from '../library-store/testRows';
 import { accountKey, type AccountChoice } from './accounts';
 import { AccountProvider, useAccount } from './AccountProvider';
 import type { Server } from './server';
@@ -29,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   loginExternal: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
-  initial: null as { server: Server; token: string | null; user: typeof userA | null } | null,
+  initial: null as { server: Server | null; token: string | null; user: typeof userA | null } | null,
 }));
 
 vi.mock('react-native', () => ({
@@ -44,7 +47,8 @@ vi.mock('../../modules/audio-engine', () => ({ default: { clearCache: mocks.clea
 vi.mock('../inlineFeedback', () => ({ announce: vi.fn() }));
 vi.mock('../data/handoff', () => ({ clearHandoffs: vi.fn() }));
 vi.mock('../data/prefetchQueue', () => ({ clearPrefetchQueue: vi.fn() }));
-vi.mock('../data/accountStorage', () => ({ removeAccountItems: vi.fn() }));
+vi.mock('expo-sqlite/localStorage/install', () => ({}));
+vi.mock('expo-sqlite/kv-store', () => ({ default: {} }));
 vi.mock('../library-store/database', () => ({ removeLibrary: vi.fn() }));
 vi.mock('../data/cache', () => ({
   cacheMaxAgeMs: 60_000,
@@ -95,6 +99,12 @@ vi.mock('./storage', () => ({
 
 beforeEach(() => {
   vi.stubGlobal('__DEV__', false);
+  const storage = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  });
   mocks.clearMusicMemory.mockClear();
   mocks.clearCache.mockClear();
   mocks.logout.mockClear();
@@ -114,6 +124,52 @@ afterEach(() => {
 });
 
 describe('AccountProvider', () => {
+  it('keeps Recently Viewed on switch and sign-out, and forgets only the removed account on disk and in memory', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      saveRecentSearches(keyA, [{ type: 'track', track: track('a', null) }]);
+      saveRecentSearches(keyB, [{ type: 'track', track: track('b', null) }]);
+      const first = recentSearchesJson(keyA);
+      const second = recentSearchesJson(keyB);
+      expect(first).toContain('Song a');
+      expect(second).toContain('Song b');
+
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      expect(recentSearchesJson(keyA)).toBe(first);
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBe(first);
+
+      act(() => view.result.current.forget(keyA));
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBeNull();
+      expect(recentSearchesJson(keyA)).toBeNull();
+
+      act(() => view.result.current.signOut());
+      expect(recentSearchesJson(keyB)).toBe(second);
+      expect(localStorage.getItem(recentSearchesStorageKey(keyB))).toBe(second);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('clears Recently Viewed only after account deletion succeeds', async () => {
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      saveRecentSearches(keyA, [{ type: 'track', track: track('a', null) }]);
+      const request = { currentPassword: 'secret' };
+      mocks.deleteAccount.mockRejectedValueOnce(new Error('refused'));
+      await act(async () => { await expect(view.result.current.deleteAccount(request)).rejects.toThrow('refused'); });
+      expect(recentSearchesJson(keyA)).toContain('Song a');
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toContain('Song a');
+
+      await act(async () => { await view.result.current.deleteAccount(request); });
+      expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBeNull();
+      expect(recentSearchesJson(keyA)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('ignores an old unauthorized response when the new account uses the same secret', async () => {
     mocks.tokens.set(keyB, 'token-a');
     const view = renderHook(useAccount, { wrapper: AccountProvider });
@@ -126,6 +182,36 @@ describe('AccountProvider', () => {
       expect(view.result.current.state).toMatchObject({ status: 'signedIn', user: userB });
       act(() => mocks.unauthorized.at(-1)!());
       expect(mocks.tokens.get(keyB)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('opens only the chosen Plex library after linking from Connect and ignores cancelled selections', async () => {
+    mocks.initial = { server: null, token: null, user: null };
+    const choice = {
+      url: 'https://plex.test', name: 'Living Room',
+      login: async () => ({
+        token: 'plex:secret',
+        account: { kind: 'plex' as const, serverId: 'srv', userId: 'listener', username: 'alice',
+          deviceId: 'd1', serverName: 'Living Room', version: '1', canDownload: true,
+          libraries: [{ id: '1', name: 'Music' }, { id: '2', name: 'Concerts' }] },
+      }),
+    };
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('connect'));
+      const link = () => view.result.current.linkPlex(choice, new AbortController().signal);
+      const first = await link();
+      first?.choose.cancel();
+      await first?.choose.select('1');
+      expect(view.result.current.state.status).toBe('connect');
+      const result = await link();
+      await act(async () => { await result?.choose.select('2'); });
+      expect(view.result.current.state).toMatchObject({
+        status: 'signedIn', token: 'plex:secret', user: { username: 'alice' },
+        server: { url: choice.url, protocol: 'plex', external: { kind: 'plex', libraryId: '2' } },
+      });
     } finally {
       view.unmount();
     }

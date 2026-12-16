@@ -21,6 +21,8 @@ import { Cover } from './Cover'
 import { appendMenuEntries, useTrackRowMenu, type AnchoredMenuState } from './TrackRowMenu'
 
 type CardProps = {
+  /** A short tile for Jump back in. The artwork, link and menu behave as on a full card. */
+  compact?: boolean
   to: string
   title: string
   subtitle: ReactNode
@@ -142,7 +144,7 @@ function PlaylistAnchoredMenu({ playlist, onPlay, append, menuProps }: { playlis
 }
 
 /** Artwork, a title and a subtitle, linking to a page. The whole card is the link. */
-function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, round, prefetch, menu: own, contextOnly = false, pin, drag, download }: CardProps) {
+function Card({ compact, to, title, subtitle, art, onPlay, want, dimmed, unavailable, round, prefetch, menu: own, contextOnly = false, pin, drag, download }: CardProps) {
   const hasMenu = Boolean(own || pin)
   const { rowProps, trigger, menuProps } = useTrackRowMenu({ enabled: hasMenu })
   const unavailableLabel = typeof unavailable === 'string' ? unavailable : UNAVAILABLE_LABEL
@@ -152,35 +154,48 @@ function Card({ to, title, subtitle, art, onPlay, want, dimmed, unavailable, rou
       // The card is a link, which the browser lets be dragged; this adds what the app's drop targets read.
       onDragStart={drag && (event => startCollectionDrag(event, drag))}
       onDragEnd={drag && endTrackDrag}
-      className={cn('group/card relative flex min-w-0 flex-col', hasMenu && '[-webkit-touch-callout:none]', round && 'items-center text-center')}
+      className={cn(
+        'group/card relative flex min-w-0',
+        hasMenu && '[-webkit-touch-callout:none]',
+        compact
+          ? '@container/tile items-center gap-2 rounded-lg bg-muted/80 pr-2 transition-colors hover:bg-accent sm:gap-3'
+          : cn('flex-col', round && 'items-center text-center'),
+      )}
     >
-      <div className="relative w-full">
+      <div className={cn('relative', compact ? 'w-12 shrink-0 min-[360px]:w-14 md:w-16' : 'w-full', compact && round && 'p-1.5')}>
         {art}
-        <div aria-hidden className={cn('pointer-events-none absolute inset-0 transition-colors duration-150 group-hover/card:bg-black/10', round ? 'rounded-full' : 'rounded-cover')} />
-        {onPlay && <PlayButton title={title} onPlay={onPlay} />}
+        <div aria-hidden className={cn('pointer-events-none absolute inset-0 transition-colors duration-150 group-hover/card:bg-black/10', round ? 'rounded-full' : 'rounded-cover', compact && round && 'inset-1.5')} />
+        {onPlay && <PlayButton title={title} onPlay={onPlay} className={compact ? 'inset-0 m-auto' : undefined} />}
         {want && !onPlay && <WantButton title={title} want={want} />}
       </div>
-      <div className="mt-2 flex w-full min-w-0 items-center gap-1">
-        <Link
-          to={to}
-          title={title}
-          {...prefetch}
-          className={cn(
-            'min-w-0 flex-1 truncate text-sm font-medium outline-none after:absolute after:-inset-1 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring',
-            dimmed && 'text-muted-foreground',
-          )}
-        >
-          {title}
-          {Boolean(unavailable) && unavailableName(unavailableLabel)}
-        </Link>
-        {download && <DownloadedBadge target={download} />}
-        {hasMenu && (!contextOnly || pin) && trigger(title, cn('relative z-10 -my-1 -mr-1 size-6 [&_svg]:size-4', menuRevealed))}
+      <div className={compact ? 'min-w-0 flex-1' : 'contents'}>
+        <div className={cn('flex w-full min-w-0 items-center gap-1', !compact && 'mt-2')}>
+          <Link
+            to={to}
+            title={title}
+            {...prefetch}
+            className={cn(
+              'min-w-0 flex-1 text-sm font-medium outline-none after:absolute after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring',
+              compact ? 'after:inset-0' : 'after:-inset-1',
+              dimmed && 'text-muted-foreground',
+            )}
+          >
+            <span className={cn(
+              'line-clamp-2 wrap-anywhere',
+              compact ? 'text-[13px] font-semibold leading-tight max-[360px]:line-clamp-3 max-[360px]:text-xs/3.5 @min-[15rem]/tile:text-sm/5' : 'md:line-clamp-1',
+            )}>{title}</span>
+            {Boolean(unavailable) && unavailableName(unavailableLabel)}
+          </Link>
+          {download && <DownloadedBadge target={download} />}
+          {!compact && hasMenu && (!contextOnly || pin) && trigger(title, cn('relative z-10 -my-1 -mr-1 size-6 [&_svg]:size-4', menuRevealed))}
+        </div>
+        {/*
+          * Words, not a target: a press on them belongs to the card's link (its pseudo-element
+          * covers the card). Faded, the line is a layer of its own and would take the press.
+          */}
+        <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', compact && !unavailable && '@max-[15rem]/tile:sr-only', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
       </div>
-      {/*
-        * Words, not a target: a press on them belongs to the card's link (its pseudo-element
-        * covers the card). Faded, the line is a layer of its own and would take the press.
-        */}
-      <div className={cn('pointer-events-none w-full truncate text-xs text-muted-foreground', dimmed && 'opacity-70')}>{pin?.pinned && <PinnedMark />}{Boolean(unavailable) && <UnavailableNote label={unavailableLabel} />}{subtitle}</div>
+      {compact && hasMenu && trigger(title, cn('z-10 hidden size-8 @min-[15rem]/tile:inline-flex', menuRevealed))}
       {renderCardMenu(own, pin, menuProps)}
     </div>
   )
@@ -210,6 +225,7 @@ function WantButton({ title, want }: { title: string; want: NonNullable<CardProp
 }
 
 type AlbumCardProps = {
+  compact?: boolean
   album: AlbumSummary
   onPlay?: () => void
   /** Offered on albums that do not play, while the server has the Wantlist on. */
@@ -229,7 +245,7 @@ type AlbumCardProps = {
  * An album that plays looks the same whether the server has all of it, part of it or none of it
  * yet: availability does not add a badge or count. It is dimmed only when nothing on it would play for this user.
  */
-export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'artist', pin, forceDimmed }: AlbumCardProps) {
+export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'artist', pin, forceDimmed, compact }: AlbumCardProps) {
   const viewer = useViewer()
   const blockedReason = forceDimmed ?? (artistBlocked(album, viewer) ? ARTIST_BLOCKED_LABEL : undefined)
   const dimmed = Boolean(blockedReason) || albumPresentation(album, viewer) === 'dimmed'
@@ -239,6 +255,7 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
   }
   return (
     <Card
+      compact={compact}
       to={`/album/${album.id}`}
       prefetch={prefetch}
       title={album.title}
@@ -246,7 +263,7 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
       subtitle={subtitle === 'year'
         ? releaseSubtitle(album)
         : subtitle === 'artist-year' ? [album.artistCredit, album.year].filter(Boolean).join(' · ') : album.artistCredit}
-      art={<Cover artwork={album.artwork} dimmed={dimmed} />}
+      art={<Cover artwork={album.artwork} size={compact ? 96 : undefined} dimmed={dimmed} />}
       onPlay={dimmed ? undefined : onPlay}
       want={dimmed && !blockedReason && onWant ? { id: album.id, wanted, onChange: onWant } : undefined}
       dimmed={dimmed}
@@ -258,7 +275,7 @@ export function AlbumCard({ album, onPlay, wanted = false, onWant, subtitle = 'a
   )
 }
 
-export function ArtistCard({ artist, pin }: { artist: ArtistSummary; pin?: CardPin }) {
+export function ArtistCard({ artist, pin, compact }: { compact?: boolean; artist: ArtistSummary; pin?: CardPin }) {
   const prefetch = usePrefetch({ kind: 'artist', id: artist.id })
   const viewer = useViewer()
   const blocked = Boolean(artist.blocked) || isArtistBlocked(artist.id, viewer)
@@ -269,6 +286,7 @@ export function ArtistCard({ artist, pin }: { artist: ArtistSummary; pin?: CardP
   }
   return (
     <Card
+      compact={compact}
       to={`/artist/${artist.id}`}
       prefetch={prefetch}
       title={artist.name}
@@ -278,7 +296,7 @@ export function ArtistCard({ artist, pin }: { artist: ArtistSummary; pin?: CardP
       pin={pin}
       menu={menu}
       contextOnly
-      art={artist.image ? <Cover artwork={artist.image} round dimmed={dimmed} /> : <Monogram name={artist.name} className={cn(dimmed && 'opacity-55')} />}
+      art={artist.image ? <Cover artwork={artist.image} size={compact ? 96 : undefined} round dimmed={dimmed} /> : <Monogram name={artist.name} className={cn(compact && 'text-lg', dimmed && 'opacity-55')} />}
     />
   )
 }
@@ -316,17 +334,18 @@ export function PlaylistRow({ playlist, onPlay, className, pin }: { playlist: Pl
   )
 }
 
-export function PlaylistCard({ playlist, onPlay, pin }: { playlist: PlaylistSummary; onPlay?: () => void; pin?: CardPin }) {
+export function PlaylistCard({ playlist, onPlay, pin, compact }: { compact?: boolean; playlist: PlaylistSummary; onPlay?: () => void; pin?: CardPin }) {
   const menu: CardMenu = {
     render: (menuProps, append) => <PlaylistAnchoredMenu playlist={playlist} onPlay={onPlay} append={append} menuProps={menuProps} />,
   }
   return (
     <Card
+      compact={compact}
       to={`/playlist/${playlist.id}`}
       title={playlist.name}
       download={{ kind: 'playlist', summary: playlist }}
       subtitle={<PlaylistKind playlist={playlist} />}
-      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} />}
+      art={<PlaylistCover artworks={playlist.artworks} name={playlist.name} size={compact ? 96 : undefined} />}
       onPlay={playlist.trackCount ? onPlay : undefined}
       pin={pin}
       menu={menu}
@@ -346,9 +365,10 @@ function mixSubtitle(mix: MixSummary): string {
 }
 
 /** A mix (Home's Made for you, saved in Library, or the user's own): its cover, name and subtitle. */
-export function MixCard({ mix, onPlay, menu, pin }: { mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
+export function MixCard({ mix, onPlay, menu, pin, compact }: { compact?: boolean; mix: MixSummary; onPlay?: () => void; menu?: CardMenu; pin?: CardPin }) {
   return (
     <Card
+      compact={compact}
       to={`/mix/${mix.id}`}
       title={mix.name}
       subtitle={mixSubtitle(mix)}
@@ -379,8 +399,8 @@ export function MixRow({ mix, onPlay, menu, className, pin }: { mix: MixSummary;
 }
 
 /** Liked Songs as a card, beside the playlists. `count` is "24 songs". */
-export function LikedCard({ count, onPlay, pin }: { count?: string; onPlay?: () => void; pin?: CardPin }) {
-  return <Card to="/liked" title="Liked Songs" subtitle={count ? `Playlist · ${count}` : 'Playlist'} art={<LikedCover />} onPlay={onPlay} pin={pin} />
+export function LikedCard({ count, onPlay, pin, compact }: { compact?: boolean; count?: string; onPlay?: () => void; pin?: CardPin }) {
+  return <Card compact={compact} to="/liked" title="Liked Songs" subtitle={count ? `Playlist · ${count}` : 'Playlist'} art={<LikedCover />} onPlay={onPlay} pin={pin} />
 }
 
 type CollectionRowProps = {

@@ -1,5 +1,5 @@
 import { planChanges } from '@squirmy/client-core';
-import type { ShareExpiry, TrackSummary } from '@squirmy/contracts';
+import { queryKeys, type ShareExpiry, type TrackSummary } from '@squirmy/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 import { useCallback, useMemo, useRef } from 'react';
@@ -33,23 +33,30 @@ export function useSetRating() {
   const capabilities = useCapabilities();
   const queryClient = useQueryClient();
   const tracks = useTrackStore();
+  const { emitExternalInvalidation } = useRealtime();
   const sequence = useRef(new Map<string, number>());
   return useCallback((track: TrackSummary, stars: number) => {
     if (!api || !capabilities.ratings) return;
     const token = (sequence.current.get(track.id) ?? 0) + 1;
     sequence.current.set(track.id, token);
-    const patch = (rating: number | null) => {
-      const plan = planChanges([{ kind: 'patch', entity: 'track', id: track.id, fields: { rating } }]);
+    const linked = api.external?.ratingFavorites;
+    const patch = (rating: number | null, liked: boolean) => {
+      const plan = planChanges([{ kind: 'patch', entity: 'track', id: track.id, fields: linked ? { rating, liked } : { rating } }]);
       tracks.patch(plan.patches);
       applyChanges(queryClient, plan, { own: true });
     };
-    patch(stars || null);
-    api.userdata.rate('track', track.id, stars).catch(() => {
+    patch(stars || null, stars >= 4);
+    api.userdata.rate('track', track.id, stars).then(() => {
+      if (!linked || sequence.current.get(track.id) !== token) return;
+      const keys = [queryKeys.likes(), queryKeys.home(), queryKeys.library()];
+      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      emitExternalInvalidation([queryKeys.likes()], { trackId: track.id, liked: stars >= 4 });
+    }, () => {
       if (sequence.current.get(track.id) !== token) return;
-      patch(track.rating ?? null);
+      patch(track.rating ?? null, track.liked);
       playbackStatus.report({ message: `Couldn’t rate “${track.title}”` });
     });
-  }, [api, capabilities.ratings, queryClient, tracks]);
+  }, [api, capabilities.ratings, emitExternalInvalidation, queryClient, tracks]);
 }
 
 /** Whether the track was downloaded on its own, as opposed to with an album or playlist. */

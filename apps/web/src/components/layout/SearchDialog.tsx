@@ -1,12 +1,12 @@
 import { searchItemKey, tooShortToSearch, type MergedSearch, type SearchItem } from '@squirmy/client-core'
-import type { AlbumSummary, ArtistSummary, TrackSummary } from '@squirmy/contracts'
-import { ArrowRight, CornerDownLeft, Play, Search, type LucideIcon } from 'lucide-react'
+import { ArrowRight, CornerDownLeft, Download, Play, Search, type LucideIcon } from 'lucide-react'
 import { useEffect, useId, useMemo, useState } from 'react'
 import { searchItemText, searchRowClass } from '@/components/music/search-row'
 import { SearchItemArt, SearchRowBody } from '@/components/music/SearchRow'
 import { Dialog, DialogFrame, DialogTitle } from '@/components/ui/dialog'
 import { Kbd, Spinner } from '@/components/ui/feedback'
 import { fuzzyFilter } from '@/lib/fuzzy'
+import { isComposing } from '@/lib/keyboard'
 import { cn } from '@/lib/utils'
 
 const MAX_QUERY_LENGTH = 200
@@ -34,6 +34,8 @@ type SearchDialogProps = {
   onQueryChange: (query: string) => void
   /** The library's and the catalog's answers, merged. Null with no query or no answer yet. */
   results: MergedSearch | null
+  /** When the server is offline and no matching results are cached, go straight to local search. */
+  searchDownloads?: boolean
   /** The results answer the start of what is typed; the answer for all of it is on its way. */
   stale?: boolean
   loading: boolean
@@ -43,9 +45,8 @@ type SearchDialogProps = {
   catalogFailed?: boolean
   onRetry?: () => void
   destinations: SearchDestination[]
-  /** Whether a song plays when chosen (otherwise its album opens); and which artists and albums show dimmed. */
-  canPlay: (track: TrackSummary) => boolean
-  isDimmed: (item: { type: 'artist'; artist: ArtistSummary } | { type: 'album'; album: AlbumSummary }) => boolean
+  /** Why the highlighted result can't play, including songs missing from this browser. */
+  reasonFor: (item: SearchItem) => string | undefined
   onChoose: (choice: SearchChoice) => void
   /** The row the highlight rests on, chosen on purpose or as the best match: its page can start loading. */
   onIntent?: (choice: SearchChoice) => void
@@ -66,7 +67,7 @@ const choiceKey = (choice: SearchChoice) => (
 /** How many commands and places follow the results of a query. */
 const MATCHED_COMMANDS = 4
 /** Starts a query for commands alone, as in code editors' palettes. */
-const COMMAND_PREFIX = '>'
+export const COMMAND_PREFIX = '>'
 
 const noCommands: PaletteCommand[] = []
 
@@ -82,7 +83,7 @@ function choicesOf(results: MergedSearch | null): SearchChoice[] {
  * Quick search from anywhere: type, move with the arrow keys, Enter opens an artist or an album
  * and plays a song. With nothing typed it lists places to go. The search page has everything else.
  */
-export function SearchDialog({ open, onOpenChange, query, onQueryChange, results, stale: staleResults = false, loading: searching, failed: searchFailed = false, catalogFailed: catalogMissing = false, onRetry, destinations, canPlay, isDimmed, onChoose, onIntent, commands = noCommands }: SearchDialogProps) {
+export function SearchDialog({ open, onOpenChange, query, onQueryChange, results, searchDownloads = false, stale: staleResults = false, loading: searching, failed: searchFailed = false, catalogFailed: catalogMissing = false, onRetry, destinations, reasonFor, onChoose, onIntent, commands = noCommands }: SearchDialogProps) {
   const listboxId = useId()
   // The row the arrow keys or the pointer picked since the last change, by key: rows the catalog
   // adds later must not move the highlight off it. Until one is picked, Enter takes the best match.
@@ -91,7 +92,7 @@ export function SearchDialog({ open, onOpenChange, query, onQueryChange, results
   const commandsOnly = typed.startsWith(COMMAND_PREFIX)
   // A query for commands searches nothing: the rest of this dialog reads as if nothing were typed but the commands.
   const term = commandsOnly ? '' : typed
-  const stale = !commandsOnly && staleResults
+  const stale = Boolean(term) && staleResults
   const loading = !commandsOnly && searching
   const failed = !commandsOnly && searchFailed
   const catalogFailed = !commandsOnly && catalogMissing
@@ -110,24 +111,25 @@ export function SearchDialog({ open, onOpenChange, query, onQueryChange, results
         ? [...choicesOf(results), ...(commandTerm.length > 1 ? matched.slice(0, MATCHED_COMMANDS) : []), { kind: 'all', query: term }]
         : [...destinations.map(destination => ({ kind: 'destination' as const, destination })), ...commands.filter(command => !command.disabled).map(command => ({ kind: 'command' as const, command }))]
   ), [commandsOnly, matched, term, commandTerm, results, destinations, commands])
+  // Old music stays visible but can't be picked. A plain query defaults to music or See all,
+  // even if a command like Clear queue matches before any music arrives.
+  const first = stale ? choices.findIndex(choice => choice.kind !== 'result') : 0
   const pickedIndex = picked === null ? -1 : choices.findIndex(choice => choiceKey(choice) === picked)
-  const moved = pickedIndex >= 0
-  // Results still showing for the start of the query are not what Enter should open: it searches
-  // for what was typed, unless a row was picked on purpose.
-  const active = moved ? pickedIndex : stale ? choices.length - 1 : 0
+  const fallback = term && (stale || choices[0]?.kind !== 'result') ? choices.length - 1 : 0
+  const active = pickedIndex >= first ? pickedIndex : fallback
   const pick = (index: number) => {
     const choice = choices[index]
     if (choice) setPicked(choiceKey(choice))
   }
   const optionId = (index: number) => `${listboxId}-option-${index}`
-  const settledEmpty = Boolean(term) && !stale && !loading && results !== null && choices.every(choice => choice.kind !== 'result')
+  const settledEmpty = Boolean(term) && !searchDownloads && !stale && !loading && results !== null && choices.every(choice => choice.kind !== 'result')
 
   // Focus stays in the field, so the active option is scrolled into view as the arrow keys move it.
   useEffect(() => {
     document.getElementById(`${listboxId}-option-${active}`)?.scrollIntoView({ block: 'nearest' })
   }, [active, listboxId])
 
-  const intended = stale && !moved ? undefined : choices[active]
+  const intended = choices[active]
   useEffect(() => {
     if (intended) onIntent?.(intended)
   }, [intended, onIntent])
@@ -143,11 +145,10 @@ export function SearchDialog({ open, onOpenChange, query, onQueryChange, results
       key={choiceKey(choice)}
       id={optionId(index)}
       choice={choice}
+      searchDownloads={searchDownloads}
       active={index === active}
       stale={stale && choice.kind === 'result'}
-      plays={choice.kind === 'result' && choice.item.type === 'track' && canPlay(choice.item.track)}
-      dimmed={choice.kind === 'result' && (choice.item.type === 'track' ? !canPlay(choice.item.track)
-        : choice.item.type === 'artist' || choice.item.type === 'album' ? isDimmed(choice.item) : false)}
+      reason={choice.kind === 'result' ? reasonFor(choice.item) : undefined}
       onHover={() => pick(index)}
       onChoose={() => choose(index)}
     />
@@ -155,7 +156,11 @@ export function SearchDialog({ open, onOpenChange, query, onQueryChange, results
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogFrame showClose={false} className="top-[18%] flex max-h-[min(34rem,calc(82dvh-1rem))] translate-y-0 flex-col overflow-hidden sm:max-w-xl">
+      <DialogFrame
+        showClose={false}
+        onEscapeKeyDown={event => { if (isComposing(event)) event.preventDefault() }}
+        className="top-[18%] flex max-h-[min(34rem,calc(82dvh-1rem))] translate-y-0 flex-col overflow-hidden sm:max-w-xl"
+      >
         <DialogTitle className="sr-only">Search</DialogTitle>
         {/* The field has no box of its own, so focus shows as a line in the focus color under it. */}
         <div className="flex items-center gap-2.5 border-b px-4 has-[input:focus-visible]:shadow-[inset_0_-2px_0_var(--ring)]">
@@ -174,12 +179,13 @@ export function SearchDialog({ open, onOpenChange, query, onQueryChange, results
               setPicked(null)
             }}
             onKeyDown={event => {
+              if (isComposing(event.nativeEvent)) return
               if (event.key === 'ArrowDown') {
                 event.preventDefault()
                 pick(Math.min(active + 1, choices.length - 1))
               } else if (event.key === 'ArrowUp') {
                 event.preventDefault()
-                pick(Math.max(active - 1, 0))
+                pick(Math.max(active - 1, first))
               } else if (event.key === 'Enter') {
                 event.preventDefault()
                 choose(active)
@@ -238,25 +244,32 @@ function Notice({ text, onRetry }: { text: string; onRetry?: () => void }) {
   )
 }
 
-type OptionProps = { id: string; choice: SearchChoice; active: boolean; stale: boolean; plays: boolean; dimmed: boolean; onHover: () => void; onChoose: () => void }
+type OptionProps = { id: string; choice: SearchChoice; searchDownloads: boolean; active: boolean; stale: boolean; reason?: string; onHover: () => void; onChoose: () => void }
 
-function Option({ id, choice, active, stale, plays, dimmed, onHover, onChoose }: OptionProps) {
+function Option({ id, choice, searchDownloads, active, stale, reason, onHover, onChoose }: OptionProps) {
+  const dimmed = Boolean(reason)
+  const plays = choice.kind === 'result' && choice.item.type === 'track' && !dimmed
   const icon = (Icon: LucideIcon) => <span className="flex size-9 shrink-0 items-center justify-center text-muted-foreground"><Icon aria-hidden className="size-4" /></span>
   const body = choice.kind === 'result'
-    ? <SearchRowBody art={<SearchItemArt item={choice.item} dimmed={dimmed} className="size-9" />} {...searchItemText(choice.item)} dimmed={dimmed} />
+    ? <SearchRowBody art={<SearchItemArt item={choice.item} dimmed={dimmed} className="size-9" />} {...searchItemText(choice.item)} dimmed={dimmed} reason={reason} />
     : choice.kind === 'destination'
       ? <SearchRowBody strong={false} art={icon(choice.destination.icon)} title={choice.destination.label} />
       : choice.kind === 'command'
         ? <SearchRowBody strong={false} art={icon(choice.command.icon)} title={choice.command.label} />
-        : <SearchRowBody strong={false} art={icon(Search)} title={`See all results for “${choice.query}”`} />
+        : searchDownloads
+          ? <SearchRowBody strong={false} art={icon(Download)} title="Search downloads" />
+          : <SearchRowBody strong={false} art={icon(Search)} title={`See all results for “${choice.query}”`} />
   return (
     <button
       id={id}
       type="button"
       role="option"
       aria-selected={active}
+      aria-description={reason}
       tabIndex={-1}
-      onMouseMove={onHover}
+      disabled={stale}
+      onPointerDown={stale ? event => event.preventDefault() : undefined}
+      onMouseMove={stale ? undefined : onHover}
       onClick={onChoose}
       className={cn(searchRowClass(active, stale), 'py-1.5')}
     >

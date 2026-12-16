@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
+import { artistLines, metadataHeight, rhythm, titleLines, tabletArtworkSize, tabletPaneTextStep, tabletPaneWidth } from './layout';
 
 describe('metadataHeight', () => {
   it('leaves room for a one-line title and two lines under it (a status) at the default text size', () => {
@@ -23,6 +23,23 @@ describe('metadataHeight', () => {
     expect(metadataHeight(1.786)).toBe(Math.ceil(3 * 25 * 1.786 + 1 + 2 * 25 * 1.786));
     expect(metadataHeight(3.1)).toBe(metadataHeight(2));
     expect(metadataHeight(3.1)).toBeGreaterThan(2 * metadataHeight(1.353) - 20);
+  });
+});
+
+describe('artistLines', () => {
+  it('uses the status space for long credits at standard size without moving the cover', () => {
+    expect(artistLines(1, 460)).toBe(2);
+    expect(metadataHeight(1, artistLines(1, 460))).toBe(76);
+    expect(artistLines(1.353, 660)).toBe(2);
+  });
+
+  it('offers a third credit line at accessibility sizes only when the cover still fits', () => {
+    for (const scale of [1.786, 2, 3.1]) {
+      const fits = metadataHeight(scale, 3) + 144;
+      expect(artistLines(scale, fits - 1)).toBe(2);
+      expect(artistLines(scale, fits)).toBe(3);
+      expect(metadataHeight(scale, artistLines(scale, fits))).toBe(fits - 144);
+    }
   });
 });
 

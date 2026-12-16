@@ -22,6 +22,19 @@ describe('Echoes', () => {
     expect(echoes.isOwn([['track', 'a']])).toBe(false);
   });
 
+  it('cancels just the failed request even if another tap shared its timestamp', () => {
+    const echoes = new Echoes(1000, () => 0);
+    const key = ['track', 'a'];
+    const first = echoes.expect(key);
+    const second = echoes.expect(key);
+    expect(echoes.isOwn([key])).toBe(true);
+    first();
+    expect(echoes.hasPending(key)).toBe(true);
+    second();
+    expect(echoes.hasPending(key)).toBe(false);
+    expect(echoes.isOwn([key])).toBe(false);
+  });
+
   it('treats other keys, and echoes that come too late, as changes from elsewhere', () => {
     let now = 0;
     const echoes = new Echoes(1000, () => now);

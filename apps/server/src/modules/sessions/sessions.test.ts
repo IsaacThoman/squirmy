@@ -315,6 +315,64 @@ describe('sessions', () => {
     expect((await getSnapshot(user.id)).state.current?.id).toBe('once.0')
   })
 
+  it('won’t replay an offline selection over a newly claimed output or different entry', async () => {
+    const phone = await device('phone-guard')
+    const web = await device('web-guard')
+    const first = { commandId: 'offline', command: playAlbum(), ifPlayback: { activeDeviceId: null, entryId: null } }
+    expect(await phone.socket.emitWithAck('session:command', first)).toEqual({ ok: true, version: 1 })
+    expect(await web.send({ type: 'transfer', deviceId: web.deviceId, play: false })).toEqual({ ok: true, version: 2 })
+
+    // A lost ack is still a success, even after the guard is no longer true.
+    expect(await phone.socket.emitWithAck('session:command', first)).toEqual({ ok: true, version: 2 })
+    for (const [index, ifPlayback] of [
+      first.ifPlayback,
+      { activeDeviceId: phone.deviceId, entryId: 'offline.0' },
+      { activeDeviceId: web.deviceId, entryId: 'other.0' },
+    ].entries()) {
+      expect(await phone.socket.emitWithAck('session:command', {
+        commandId: `stale-${index}`, command: { type: 'next' }, ifPlayback,
+      })).toEqual({ ok: false, error: 'output_changed' })
+    }
+    expect(await getSnapshot(user.id)).toMatchObject({
+      version: 2, state: { playing: false, activeDeviceId: web.deviceId, current: { id: 'offline.0' } },
+    })
+  })
+
+  it('keeps a later seek or resume ahead of an in-flight offline position correction', async () => {
+    const clock = stoppedClock()
+    const phone = await device('phone-clock')
+    const web = await device('web-clock')
+    await phone.send(playAlbum(), 'album')
+    await phone.send({ type: 'pause' })
+    const { anchorAt, positionMs } = await phone.state(2)
+    const ifPlayback = { activeDeviceId: phone.deviceId, entryId: 'album.0', trackId: seeds()[0]!.trackId, playing: false, anchorAt, positionMs }
+    const correction = { commandId: 'adjust', command: { type: 'seek' as const, positionMs: 12_000 }, ifPlayback }
+    // A recording merge can keep the same queue entry and playback clock.
+    expect(await phone.socket.emitWithAck('session:command', {
+      ...correction, commandId: 'before-merge', ifPlayback: { ...ifPlayback, trackId: 'replaced-recording' },
+    })).toEqual({ ok: false, error: 'output_changed' })
+    // A queue preference is independent of the playback clock.
+    await web.send({ type: 'setRepeat', value: 'one' })
+    expect(await phone.socket.emitWithAck('session:command', correction)).toEqual({ ok: true, version: 4 })
+    const applied = await phone.state(4)
+    const last = { ...ifPlayback, positionMs: applied.positionMs, anchorAt: applied.anchorAt }
+    const stale = { ...correction, commandId: 'late', ifPlayback: last }
+    await web.send({ type: 'seek', positionMs: 74_000 })
+    expect(await phone.socket.emitWithAck('session:command', stale)).toEqual({ ok: false, error: 'output_changed' })
+    expect((await getSnapshot(user.id)).state).toMatchObject({ playing: false, positionMs: 74_000 })
+    await web.send({ type: 'play' })
+    expect(await phone.socket.emitWithAck('session:command', {
+      ...stale, ifPlayback: { ...last, positionMs: 74_000 },
+    })).toEqual({ ok: false, error: 'output_changed' })
+    clock.advance(500)
+    await web.send({ type: 'pause' })
+    const paused = (await getSnapshot(user.id)).state
+    expect(await phone.socket.emitWithAck('session:command', {
+      ...stale, ifPlayback: { ...last, positionMs: paused.positionMs },
+    })).toEqual({ ok: false, error: 'output_changed' })
+    expect((await getSnapshot(user.id)).state).toEqual(paused)
+  })
+
   it('still knows the command ids of a stored session after a restart', async () => {
     const a = await device('device-a-0022')
     await a.send(playAlbum(), 'first')
@@ -440,6 +498,23 @@ describe('sessions', () => {
     expect(await db.select({ msPlayed: plays.msPlayed }).from(plays).where(eq(plays.userId, user.id))).toEqual([{ msPlayed: 10_000 }])
   })
 
+  it('advertises playback guards without marking an overlapping socket’s remote seek as a clock restart', async () => {
+    const clock = stoppedClock()
+    const phone = await device('device-overlap')
+    const web = await device('web-overlap')
+    // Ordinary commands from clients without ifPlayback are still accepted.
+    await phone.send(playAlbum())
+    clock.advance(9500)
+    await web.send({ type: 'seek', positionMs: 74_000 })
+    clock.advance(500)
+    const hello = await (await open(phone.deviceId)).hello()
+    expect(hello.supportsIfPlayback).toBe(true)
+    expect(hello.restartedFromAnchorAt).toBeUndefined()
+    expect(hello.snapshot.state).toMatchObject({
+      activeDeviceId: phone.deviceId, playing: true, stalled: false, positionMs: 74_000, anchorAt: clock.now() - 500,
+    })
+  })
+
   it('keeps the active device when it reconnects within the grace period, its clock going on from its player', async () => {
     // However slow the reconnect, the grace period only ends when the test says so.
     const timers = manualTimers()
@@ -478,6 +553,7 @@ describe('sessions', () => {
     // As an app relaunched: its player has nothing, so the gap is not skipped.
     const hello = await (await open('device-a-0031')).hello()
     timers.fireAll()
+    expect(hello).toMatchObject({ supportsIfPlayback: true, restartedFromAnchorAt: clock.now() - 23_000 })
     expect(hello.snapshot.state).toMatchObject({ activeDeviceId: 'device-a-0031', playing: true, stalled: false, positionMs: 12_000, anchorAt: clock.now() })
     expect(await b.state(3)).toEqual(hello.snapshot.state)
     // A player on another song (one this device moved to offline) says nothing of this one's position.

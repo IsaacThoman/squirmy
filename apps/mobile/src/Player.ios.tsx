@@ -10,7 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { formatDuration, formatRemaining } from '@squirmy/client-core';
+import { formatDuration, formatPlaybackPosition, formatRemaining } from '@squirmy/client-core';
 import { ArtworkBackdrop } from './ArtworkBackdrop';
 import { useArtworkImage } from './data/artwork';
 import { heartColor } from './library/heart';
@@ -46,7 +46,7 @@ import { holdFeedback, selectionFeedback } from './player/design';
 import { playbackRoutePicker, showRoutePickerFrom } from './player/destination';
 import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import {
-  metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
+  artistLines, metadataHeight as metadataHeightFor, rhythm as rhythmFor, tabletArtworkLimit, tabletArtworkSize, tabletPaneWidth,
   titleLines, titleScaleCap, type Rhythm,
 } from './player/layout';
 import { MarqueeTitle } from './player/MarqueeTitle.ios';
@@ -159,8 +159,10 @@ function NowPlaying() {
   const large = tablet && contentWidth >= 700;
   const paneWidth = tablet ? tabletPaneWidth(contentWidth, height, fontScale) : 0;
   const docked = paneWidth > 0;
-  const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale);
   const rhythm = rhythmFor(tablet ? (large ? 852 : Math.min(height, 667)) : height);
+  const deckHeight = availableHeight || height - (tablet ? 245 : 360);
+  const creditLines = artistLines(fontScale, deckHeight - rhythm.artworkGap);
+  const metadataHeight = tablet ? tabletMetadataHeight || Math.ceil(56 * Math.min(fontScale, displayFontScale)) : metadataHeightFor(fontScale, creditLines);
   // Narrow reads: the session's other broadcasts (play and pause, the clock, the queue, other
   // devices) leave this whole tree alone, though it stays mounted while collapsed.
   const currentId = useCurrentEntryId();
@@ -189,7 +191,6 @@ function NowPlaying() {
   const [shownAlternates, setShownAlternates] = useState<Record<LyricAlternate, boolean>>({ translation: true, romanized: false });
   const paneOpen = docked && page !== 'player';
   const smallScreen = height < 750;
-  const deckHeight = availableHeight || height - (tablet ? 245 : 360);
   const artworkRoom = metadataHeight + rhythm.artworkGap;
   // On iPad, held either way, the artwork is the centrepiece: as large as the window leaves it, centred,
   // with the title and the controls centred under it. Lyrics and the queue open beside it, the artwork
@@ -213,6 +214,7 @@ function NowPlaying() {
   // The artist stays while a song is slow to start: the play button's spinner says it is loading.
   const subtitle = (track?.artistCredit != null ? credited?.credit : null) ?? (slowLoading ? STILL_LOADING_LABEL : '');
   const lines = titleLines(fontScale);
+  const artistLimit = tablet ? Math.min(lines, 2) : creditLines;
   // At the accessibility sizes the title and artist grow on and the artwork shrinks for them (`metadataHeight`).
   const titleCap = titleScaleCap(fontScale);
   // What playback has to say (a skipped song, a pause the server caused) takes the artist's
@@ -486,7 +488,7 @@ function NowPlaying() {
           {!compact && lines === 1
             ? <MarqueeTitle key={currentId} title={title} visible={artworkPage} maxFontSizeMultiplier={titleCap}
               style={[styles.trackTitle, large && styles.largeTitle]} />
-            : <Text numberOfLines={compact ? 1 : lines} maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
+            : <Text numberOfLines={compact ? 1 : lines} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? displayFontScale : titleCap}
               style={compact ? styles.compactTrackTitle : [styles.trackTitle, large && styles.largeTitle]}>{title}</Text>}
           {/* A status keeps two lines, its detail on the second. */}
           {status
@@ -495,7 +497,7 @@ function NowPlaying() {
               style={[compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist], styles.status]}>
               {status.message}{!compact && status.detail ? <Text style={styles.statusDetail}>{`\n${status.detail}`}</Text> : null}
             </Text>
-            : <Text numberOfLines={compact ? 1 : Math.min(lines, 2)} maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
+            : <Text numberOfLines={compact ? 1 : artistLimit} lineBreakStrategyIOS="standard" maxFontSizeMultiplier={compact ? secondaryFontScale : titleCap}
               style={compact ? styles.compactTrackArtist : [styles.artist, large && styles.largeArtist]}>{subtitle}</Text>}
         </TrackLinksMenu>
       </View>
@@ -869,7 +871,7 @@ function Scrubber({ large }: { large: boolean }) {
         clock={clock}
         running={shownPlayer}
         accessibilityStep={10_000}
-        valueText={elapsed}
+        valueText={formatPlaybackPosition(shown, duration)}
         onChange={value => {
           if (!current) return;
           setLanding(value);
@@ -894,9 +896,9 @@ function Scrubber({ large }: { large: boolean }) {
         </View>
       ) : (
         <View style={styles.timeRow}>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
+          <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeStart, timeStyle]}>{elapsed}</Animated.Text>
           <View style={timeCenter} pointerEvents="box-none"><StreamFormat /></View>
-          <Animated.Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
+          <Animated.Text accessibilityElementsHidden accessible={false} maxFontSizeMultiplier={secondaryFontScale} style={[styles.time, large && styles.largeTime, styles.timeEnd, timeStyle]}>
             {formatRemaining(shown, duration)}
           </Animated.Text>
         </View>

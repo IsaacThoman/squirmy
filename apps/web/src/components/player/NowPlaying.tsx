@@ -1,25 +1,27 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { playingFromLabel, streamFormat } from '@squirmy/client-core'
 import type { Artwork } from '@squirmy/contracts'
-import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote, MonitorSpeaker } from 'lucide-react'
+import { ChevronDown, Info, ListMusic, Maximize2, MessageSquareQuote } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { Cover } from '@/components/music/Cover'
 import { FormatPill } from '@/components/music/FormatPill'
 import { SaveHeart } from '@/components/music/LibrarySave'
+import { observeWholeLinks } from '@/components/music/whole-links'
 import { Dialog } from '@/components/ui/dialog'
 import { IconButton } from '@/components/ui/icon-button'
 import type { MenuEntry } from '@/components/ui/menu'
 import { useAppearance } from '@/lib/appearance'
+import { useEventCallback } from '@/lib/use-event-callback'
+import { useMediaQuery } from '@/lib/use-media-query'
 import { artworkVariables, backdropFlat } from '@/lib/backdrop'
-import { cn } from '@/lib/utils'
 import { useLibrary } from '@/player/library-context'
-import { PlaybackVisibilityContext, playingElsewhere, usePlayer, type Player } from '@/player/player-context'
+import { nowPlayingOutput, PlaybackVisibilityContext, usePlayer, type Player } from '@/player/player-context'
 import { letterIsTaken } from '@/player/shortcuts'
 import { STILL_LOADING_LABEL, useStillLoading } from '@/player/use-still-loading'
 import { AmbientArtwork } from './AmbientArtwork'
-import { DevicesPopover } from './Devices'
+import { NowPlayingDevices } from './Devices'
 import { LeanBack } from './LeanBack'
 import { LyricsPane } from './Lyrics'
 import { PlayerStatusLine } from './PlayerStatus'
@@ -180,13 +182,20 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
   const library = useLibrary()
   const item = state.current
   const artwork = item?.track.album?.artwork ?? null
-  const elsewhere = playingElsewhere(state)
   const label = playingFromLabel(state.context, item?.entry)
+  const output = nowPlayingOutput(state)
+  // In short landscape the song, seek bar and transport already use the full height.
+  // Temporarily replace the source label so Undo never pushes Play off screen.
+  const statusInToolbar = useMediaQuery('(orientation: landscape) and (max-height: 32rem)')
+  const showSource = !(statusInToolbar && state.status)
   const late = useStillLoading(item?.entry, state.waiting)
+  const creditLine = useRef<HTMLParagraphElement>(null)
+  useLayoutEffect(() => observeWholeLinks([creditLine.current], true), [item?.track.artistCredit, item?.track.artists, late, leanBack])
   const toggle = (next: NowPlayingPane) => onPaneChange(pane === next ? 'art' : next)
   const appearance = useAppearance().resolved
   const onArtwork = useMemo(() => artworkVariables(appearance, backdropFlat(artwork, appearance)) as CSSProperties, [appearance, artwork])
-  const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={() => onOpenChange(false)}>{children}</SongContextMenu> : children)
+  const close = useEventCallback(() => onOpenChange(false))
+  const song = (children: ReactNode) => (item ? <SongContextMenu track={item.track} onNavigate={close}>{children}</SongContextMenu> : children)
   const onToggleLike = () => {
     if (!item) return
     const { id, title, liked } = item.track
@@ -202,30 +211,26 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
 
       <DialogPrimitive.Title className="sr-only">Now Playing</DialogPrimitive.Title>
       {leanBack
-        ? <LeanBack player={player} onExit={onLeaveLeanBack} onNavigate={() => onOpenChange(false)} onInfo={() => setInfo(true)} />
+        ? <LeanBack player={player} onExit={onLeaveLeanBack} onNavigate={close} onInfo={() => setInfo(true)} />
         : (
           <>
-            <div className="relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 md:px-5">
+            <div className="now-playing-toolbar relative flex h-14 shrink-0 items-center justify-between gap-3 px-3 max-[360px]:gap-1 max-[360px]:px-2 md:px-5">
               <DialogPrimitive.Close asChild>
                 <IconButton label="Close Now Playing" tooltip={false} className="text-foreground max-md:size-11 pointer-coarse:size-11"><ChevronDown /></IconButton>
               </DialogPrimitive.Close>
               <div className="min-w-0 text-center">
-                {label && (
+                {statusInToolbar && <PlayerStatusLine status={state.status} className="text-sm pointer-coarse:[&_button]:min-h-11" />}
+                {showSource && label && (
                   <>
-                    <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{label.heading}</p>
+                    <p className={output.remote ? 'sr-only' : 'text-[11px] font-medium uppercase tracking-wider text-muted-foreground'}>{label.heading}</p>
                     <p className="truncate text-sm font-medium">{label.title}</p>
                   </>
                 )}
+                {showSource && output.remote && <p aria-hidden="true" className="truncate text-xs text-muted-foreground">{output.destination}</p>}
               </div>
               <div className="flex items-center gap-1">
                 <IconButton label="Full screen" onClick={onLeanBack} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
-                {!state.singleDevice && (
-                  <DevicesPopover
-                    side="bottom"
-                    player={player}
-                    trigger={<IconButton label="Devices" className={cn('max-md:size-11 pointer-coarse:size-11', elsewhere || state.detached ? 'text-primary hover:text-primary' : 'text-foreground')}><MonitorSpeaker /></IconButton>}
-                  />
-                )}
+                {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
               </div>
             </div>
 
@@ -235,32 +240,32 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
               song or a long queue.
             */}
             <div className="relative flex min-h-0 flex-1 flex-col short-landscape:flex-row short-landscape:items-center">
-              <div className="relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[min(24rem,50%)] short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-                <div className="mb-4 flex items-center gap-3">
+              <div data-pane={pane} className="now-playing-controls relative order-last mx-auto w-full max-w-3xl shrink-0 px-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2 md:px-8 short-landscape:w-[clamp(17.75rem,50%,24rem)] short-landscape:px-3! short-landscape:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                <div className="now-playing-track mb-4 flex items-center gap-3">
                   <div aria-hidden data-show={pane !== 'art'} className="now-playing-small-cover shrink-0 overflow-clip lg:hidden">
                     <Cover artwork={artwork} size={96} crossfade className="size-12 max-w-none" />
                   </div>
                   {song(<div className="min-w-0 flex-1">
                     <div className="flex min-w-0 items-center gap-2">
-                      <h2 className="truncate text-2xl font-semibold tracking-tight">{item?.track.title ?? 'Nothing playing'}</h2>
+                      <h2 className="min-w-0 truncate text-xl font-semibold tracking-tight min-[375px]:text-2xl [@media(min-height:35rem)]:line-clamp-2 [@media(min-height:35rem)]:leading-tight [@media(min-height:35rem)]:whitespace-normal [@media(min-height:35rem)]:text-balance [@media(min-height:35rem)]:wrap-anywhere">{item?.track.title ?? 'Nothing playing'}</h2>
                       {item && <DownloadedBadge track={item.track} />}
                     </div>
                     {item && (
-                      // A line of words, cut short; the song's menu goes to each artist too (`data-inline-links`).
-                      <p data-inline-links className="truncate text-base text-muted-foreground">
+                      // The menu also reaches each artist, including links cut off in the credit.
+                      <p ref={creditLine} data-inline-links title={late ? undefined : item.track.artistCredit} className="truncate text-base text-muted-foreground">
                         {late
                           ? STILL_LOADING_LABEL
-                          : <ArtistLinks credit={item.track} onNavigate={() => onOpenChange(false)} />}
+                          : <ArtistLinks credit={item.track} onNavigate={close} />}
                       </p>
                     )}
-                    <PlayerStatusLine status={state.status} className="mt-1 text-sm" />
+                    {!statusInToolbar && <PlayerStatusLine status={state.status} className="mt-1 text-sm" />}
                   </div>)}
                   {/* Named after the song, as in the player bar: never the page's own heart. */}
                   {item && <SaveHeart id={item.track.id} liked={item.track.liked} onToggle={onToggleLike} title={item.track.title} size="lg" className="max-md:size-11 pointer-coarse:size-11" />}
-                  {item && <SongMenuButton track={item.track} onNavigate={() => onOpenChange(false)} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
+                  {item && <SongMenuButton track={item.track} onNavigate={close} extraMenu={menuEntries} size="lg" className="-ml-2 text-foreground max-md:size-11 pointer-coarse:size-11" />}
                 </div>
                 <SeekBar stacked durationMs={item?.entry.durationMs ?? 0} onSeek={controls.seek} disabled={!item} center={<FormatPill format={streamFormat(state.signal)} onOpen={() => setInfo(true)} />} />
-                <div className="mt-3 flex flex-col items-center gap-3 md:flex-row md:justify-between short-landscape:flex-col!">
+                <div className="now-playing-transport mt-3 flex flex-col items-center gap-3 md:flex-row md:justify-between short-landscape:flex-col!">
                   <div className="order-2 flex gap-8 md:order-1 md:w-40 md:gap-1 short-landscape:order-2! short-landscape:w-auto! short-landscape:gap-8!">
                     <IconButton label={pane === 'lyrics' ? 'Hide lyrics' : 'Show lyrics'} aria-controls="now-playing-lyrics" pressed={pane === 'lyrics'} onClick={() => toggle('lyrics')} className="max-md:size-11 pointer-coarse:size-11"><MessageSquareQuote /></IconButton>
                     <IconButton label={pane === 'queue' ? 'Hide queue' : 'Show queue'} aria-controls="now-playing-queue" pressed={pane === 'queue'} onClick={() => toggle('queue')} className="max-md:size-11 pointer-coarse:size-11"><ListMusic /></IconButton>
@@ -270,7 +275,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
                   <VolumeControl volume={state.volume} deviceId={state.activeDeviceId ?? state.thisDeviceId} onChange={controls.setVolume} fill className="order-3 hidden w-40 md:flex short-landscape:hidden!" />
                 </div>
               </div>
-              <NowPlayingStage player={player} pane={pane} artwork={artwork} onClose={() => onOpenChange(false)} />
+              <NowPlayingStage player={player} pane={pane} artwork={artwork} onClose={close} />
 
             </div>
           </>

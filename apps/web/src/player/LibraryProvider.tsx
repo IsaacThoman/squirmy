@@ -104,7 +104,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const cachePins = useCachePins(cachePinsEnabled).data
   const allPlaylists = usePlaylists().data
   const userShowRatings = useUserSettings().data?.showRatings ?? false
-  const showRatings = external ? external.account.kind === 'subsonic' && userShowRatings : userShowRatings
+  const showRatings = userShowRatings && (!external || !!external.api.external.userdata.rate)
+  const plex = external?.account.kind === 'plex'
   const canBlock = external === null
   const [draft, setDraft] = useState<{ tracks: TrackSummary[] } | null>(null)
   const [mixDraft, setMixDraft] = useState<MixBuilderTarget | null>(null)
@@ -116,6 +117,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const announced = useSyncExternalStore(failures.subscribe, failures.latest)
   const heart = (target: LibraryTarget, fields: EntityFields) =>
     applyChanges(queryClient, [{ kind: 'patch', entity: target.type, id: target.id, fields }])
+  const refreshSaved = () => {
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.likes() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.library() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
+    ])
+  }
 
   // The heart. A saved track or artist is in the library at once; after a removal only the server
   // knows whether it still is (on the collection, on a saved album). It shows here as the same
@@ -145,13 +153,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         saved ? `Couldn’t save “${target.title}” to your library. Try again.` : `Couldn’t remove “${target.title}” from your library. Try again.`,
       )
     },
-    onSuccess: () => {
+    onSuccess: (_result, { target, saved }) => {
       if (!external) return
-      void Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.likes() }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.library() }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.home() }),
-      ])
+      // Plex uses the same user rating for a heart and for the star menu.
+      if (plex && target.type === 'track') heart(target, { rating: saved ? 5 : null })
+      refreshSaved()
     },
   })
 
@@ -233,6 +239,11 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     mutationFn: ({ track, rating }: { track: TrackSummary; rating: number }) => api.userdata.rate('track', track.id, rating),
     onMutate: ({ track, rating }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { rating: rating || null } }]),
     onError: (_error, { track }) => applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { rating: track.rating ?? null } }]),
+    onSuccess: (_result, { track, rating }) => {
+      if (!plex) return
+      applyChanges(queryClient, [{ kind: 'patch', entity: 'track', id: track.id, fields: { liked: rating >= 4 } }])
+      refreshSaved()
+    },
   })
   const { mutateAsync: setRating } = rate
   const block = useMutation({

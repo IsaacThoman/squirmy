@@ -1,11 +1,13 @@
-import type { Page, TrackSummary } from '@squirmy/contracts';
+import type { LibrarySort, Page, TrackSummary } from '@squirmy/contracts';
 import { useState } from 'react';
-import { useSignedInApi, type Api } from '../account/AccountProvider';
+import type { Api } from '../account/AccountProvider';
 import { useTrackStore } from '../data/library';
 import { announce, useBriefFailures } from '../inlineFeedback';
 import { playAllFailure } from './failures';
-import { loadRest, maxPlayed } from './loadAll';
-import { useStartGuard } from './pending';
+import { loadQueueSongs, loadRest, maxPlayed } from './loadAll';
+import { cancelPendingPlay } from './pending';
+import { playbackStatus } from '../player/usePlaybackStatus';
+import { useCollectionStart } from './useCollectionStart';
 
 /**
  * A list loaded page by page as it scrolls, as `usePagedQuery` returns it. `all`: the whole
@@ -17,8 +19,12 @@ export type PlayAllSource<T> = {
   list: PagedList<T>;
   fetchPage: (api: Api, cursor: string, limit: number) => Promise<Page<T>>;
   tracksOf: (items: readonly T[]) => TrackSummary[];
-  /** How many items to load; the whole list (up to the session's limit) by default. */
-  limit?: (start: number) => number;
+  /** A different order can change what follows even if the first song stays put. */
+  sort?: LibrarySort;
+  /** A bounded part of a long catalog, starting with the song tapped (Library > Songs). */
+  windowSize?: number;
+  /** Only history can contain the same song on more than one page. */
+  history?: boolean;
 };
 
 const key = 'all';
@@ -26,36 +32,65 @@ const key = 'all';
 /**
  * Plays a list that may not be fully loaded yet: the rest is fetched first, so Play,
  * Shuffle and a tap on a row play the whole list and not just the rows scrolled past.
- * `busy` is true meanwhile; taps made then are ignored rather than starting it twice.
+ * A second tap on the same selection is ignored. A different selection wins.
  * When the rest can't be loaded it plays what was, and `failed` says which button started it
  * for a few seconds, so the page can say so under it.
  */
-export function usePlayAll<T>({ list, fetchPage, tracksOf, limit = () => maxPlayed }: PlayAllSource<T>) {
-  const api = useSignedInApi();
+export function usePlayAll<T>({ list, fetchPage, tracksOf, sort, windowSize, history }: PlayAllSource<T>) {
   const store = useTrackStore();
-  const starts = useStartGuard();
-  const [mode, setMode] = useState<'play' | 'shuffle'>('play');
+  const starts = useCollectionStart();
+  const [request, setRequest] = useState({ key, mode: 'play' as 'play' | 'shuffle' });
   const { failures, fail, drop } = useBriefFailures<'play' | 'shuffle'>();
 
   const run = (start: number | undefined, shuffle: boolean, play: (tracks: TrackSummary[]) => void) => {
-    if (starts.pending(key)) return;
-    if (list.all) return play(tracksOf(list.all).slice(0, limit(start ?? 0)));
+    const loaded = list.all ?? list.items;
+    // The same row can name a different recording after sorting or a list update.
+    // History collapses repeated plays before assigning the visible row indexes.
+    const selected = start === undefined ? undefined
+      : history ? tracksOf(loaded)[start] : tracksOf(loaded.slice(start, start + 1))[0];
+    const selection = `${sort ?? ''}:${start ?? 'all'}:${selected?.id ?? ''}:${shuffle}`;
+    if (starts.pending(selection)) return;
+    if (starts.api) cancelPendingPlay(starts.api);
+    // A tap names a row in the full list. The player windows eligible songs
+    // around that row, after accounting for blocked and unavailable tracks.
+    const end = windowSize ? (start ?? 0) + windowSize : undefined;
+    if (end !== undefined && loaded.length >= end) return play(tracksOf(loaded.slice(0, end)));
     const cursor = list.data?.pages.at(-1)?.nextCursor;
-    if (!list.hasNextPage || !cursor || !api) return play(tracksOf(list.items));
-    setMode(shuffle ? 'shuffle' : 'play');
+    if (list.all || !list.hasNextPage || !cursor || !starts.api) return play(tracksOf(loaded));
+    setRequest({ key: selection, mode: shuffle ? 'shuffle' : 'play' });
     drop(key);
-    starts.run(key, async () => {
-      try {
-        const items = await loadRest(list.items, cursor, (next, size) => fetchPage(api, next, size), limit(start ?? 0));
-        const tracks = tracksOf(items);
-        store.prime(tracks);
-        play(tracks);
-      } catch {
-        fail(key, shuffle ? 'shuffle' : 'play');
-        announce(playAllFailure);
-        play(tracksOf(list.items));
-      }
+    // A late tap may follow many repeated plays. Preserve the entire loaded prefix.
+    const limit = end ?? Math.max(list.items.length, (start ?? 0) + maxPlayed);
+    starts.run(selection, (api, live) => loadRest(list.items, cursor, (next, size) => {
+      if (!live()) throw new Error('Playback selection changed');
+      return fetchPage(api, next, size);
+    }, limit), items => {
+      const tracks = tracksOf(items);
+      store.prime(tracks);
+      play(tracks);
+    }, () => {
+      fail(key, shuffle ? 'shuffle' : 'play');
+      announce(playAllFailure);
+      play(tracksOf(list.items));
     });
   };
-  return { busy: starts.pending(key) ? mode : null, failed: failures.get(key) ?? null, run };
+
+  const enqueue = (countsForQueue: (song: TrackSummary) => boolean, add: (tracks: TrackSummary[]) => void) => {
+    const cursor = list.data?.pages.at(-1)?.nextCursor;
+    if (list.all || !list.hasNextPage || !cursor) return add(tracksOf(list.all ?? list.items));
+    const failure = 'Couldn’t load the whole list. Nothing was added to the queue.';
+    if (!starts.api) {
+      playbackStatus.report({ message: failure });
+      return;
+    }
+    starts.run('enqueue', (api, live) => loadQueueSongs(list.items, cursor, (next, size) => {
+      if (!live()) throw new Error('Signed out');
+      return fetchPage(api, next, size);
+    }, tracksOf, countsForQueue, history), tracks => {
+      store.prime(tracks);
+      add(tracks);
+    }, failure, 'enqueue');
+  };
+  const busy = starts.pending(request.key) ? request.mode : starts.pending('enqueue') ? 'play' : null;
+  return { busy, failed: failures.get(key) ?? null, run, enqueue };
 }

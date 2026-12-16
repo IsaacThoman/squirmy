@@ -179,10 +179,25 @@ describe('OutputChain', () => {
 })
 
 describe('EngineOutput', () => {
+  it('preserves a manual preamp even when all ten bands are flat, then returns to automatic', () => {
+    const output = new EngineOutput()
+    output.setEqualizer(Array(10).fill(0), -4)
+    const context = new FakeContext()
+    output.attach(context as unknown as BaseAudioContext, context.destination as unknown as AudioNode, { createLimiter: null })
+    const [, , dry, wet, preamp] = context.gains
+    expect([dry!.gain.value, wet!.gain.value]).toEqual([0, 1])
+    expect(preamp!.gain.value).toBeCloseTo(10 ** (-4 / 20), 6)
+    output.setEqualizer(EQ_PRESETS[1]!.gains, null)
+    expect(preamp!.gain.value).toBeCloseTo(10 ** (-6 / 20), 6)
+    output.setEqualizer(null)
+    expect([dry!.gain.value, wet!.gain.value]).toEqual([1, 0])
+  })
+
   it('applies what was set before the audio context existed once it does', async () => {
     const output = new EngineOutput()
     output.setEqualizer(eqGains({ preset: 'vocal', custom: [] }))
-    await output.setSink('headphones')
+    const unavailable = vi.fn()
+    await output.setSink('headphones', unavailable)
     expect(output.headroom(2)).toBe(1)
     const context = new FakeContext()
     context.setSinkId.mockRejectedValueOnce(new Error('gone'))
@@ -191,6 +206,7 @@ describe('EngineOutput', () => {
     expect(context.setSinkId).toHaveBeenCalledWith('headphones')
     await flush()
     expect(output.headroom(2)).toBe(2)
+    expect(unavailable).toHaveBeenCalledOnce()
   })
 })
 

@@ -76,7 +76,7 @@ const graceTimers = new Map<string, unknown>()
  * Active devices that went away while playing, by the grace timer's key: when, and where
  * the music was then. The session's clock stops meanwhile (see `startGrace`).
  */
-const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string; advance: boolean }>()
+const awayClocks = new Map<string, { at: number; positionMs: number; entryId: string; anchorAt: number }>()
 /** The scheduled end of each session's `time` sleep timer, by session key (see `armSleepTimer`). */
 const sleepTimers = new Map<string, { endsAt: number; handle: unknown }>()
 type Handoff = {
@@ -243,7 +243,9 @@ export function noteSeen(userId: string, deviceId: string | null): void {
 function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
   const signal = currentSignal(record)
   return {
-    serverTime: settings.now(), snapshot: snapshotOf(record), devices: deviceList(record.userId, deviceId), supportsGuestRemotes: true,
+    serverTime: settings.now(), snapshot: snapshotOf(record), devices: deviceList(record.userId, deviceId),
+    supportsGuestRemotes: true,
+    supportsIfPlayback: true,
     ...(signal ? { signal } : {}),
   }
 }
@@ -500,7 +502,7 @@ function markReady(record: SessionRecord, trackId: string, now = settings.now())
   const change = commit(record, next, now)
   if (!change) return
   if (freeze && active && record.session.current && record.session.stalled) {
-    awayClocks.set(`${record.key}#${active}`, { at: now, positionMs: 0, entryId: record.session.current.id, advance: false })
+    awayClocks.set(`${record.key}#${active}`, { at: now, positionMs: 0, entryId: record.session.current.id, anchorAt: previous.anchorAt })
   }
   broadcast(record, change)
   afterChange(record)
@@ -866,7 +868,7 @@ function stopClock(record: SessionRecord, key: string, at: number): void {
   const unconfirmed = record.unconfirmedReadyEntryId === current.id
   const positionMs = unconfirmed ? 0 : positionAt(session, at)
   if (unconfirmed && record.play?.entryId === current.id) record.play = null
-  awayClocks.set(key, { at, positionMs, entryId: current.id, advance: !unconfirmed })
+  awayClocks.set(key, { at, positionMs, entryId: current.id, anchorAt: session.anchorAt })
   applyServer(record, { type: 'syncPosition', entryId: current.id, positionMs, stalled: true }, at)
 }
 
@@ -875,9 +877,10 @@ function stopClock(record: SessionRecord, key: string, at: number): void {
  * says its player played on through the song (only the connection dropped), the clock
  * goes on from the player's position; otherwise (an app relaunched, a player that stopped)
  * from where it stopped, so nothing of the song is skipped. The device's next report
- * corrects what is left. Nothing happens when the session changed meanwhile.
+ * corrects what is left. Return the anchor before the freeze so the device can
+ * distinguish a newer seek from this restart. Do nothing if the session changed.
  */
-function restartClock(record: SessionRecord, deviceId: string, heard: SessionHello['playing']): void {
+function restartClock(record: SessionRecord, deviceId: string, heard: SessionHello['playing']): number | undefined {
   const key = `${record.key}#${deviceId}`
   const away = awayClocks.get(key)
   if (!away) return
@@ -889,6 +892,7 @@ function restartClock(record: SessionRecord, deviceId: string, heard: SessionHel
   const now = settings.now()
   const positionMs = heard?.entryId === away.entryId ? heard.positionMs + Math.max(0, now - Math.min(heard.at, now)) * session.rate : away.positionMs
   applyServer(record, { type: 'syncPosition', entryId: away.entryId, positionMs, stalled: false }, now)
+  return away.anchorAt
 }
 
 /** Cancels the grace period of a device in the shared session and in its own. */
@@ -958,9 +962,10 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     // The socket may have closed while this waited; then it joins nothing.
     if (!connectedDevice(userId, device.id)) return
     const { own, ended } = returning ? await placeReturning(userId, device.id, hello.detached) : { own: loadedOwn(userId, device.id) }
-    for (const held of [shared, own]) if (held) restartClock(held, device.id, hello.playing)
-    if (!own && shared.session.jam) remotes.presence(shared, device.id)
     const record = own ?? shared
+    if (own) restartClock(shared, device.id, hello.playing)
+    const restartedFromAnchorAt = restartClock(record, device.id, hello.playing)
+    if (!own && shared.session.jam) remotes.presence(shared, device.id)
     const moving = handoffs.get(record.key)
     if (moving?.receiverSocket === socketId && (!canPlay || !hello.prepareHandoff)) failHandoff(record, moving, 'receiver_failed')
     if (own) {
@@ -968,7 +973,11 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
       schedulePersist(own, report)
     }
     joinSessionRoom([socketId], record)
-    reply({ ...helloAck(record, device.id), ...(ended ? { detachedEnded: ended } : {}) })
+    reply({
+      ...helloAck(record, device.id),
+      ...(restartedFromAnchorAt !== undefined ? { restartedFromAnchorAt } : {}),
+      ...(ended ? { detachedEnded: ended } : {}),
+    })
   }).catch(report)
 }
 
@@ -1200,13 +1209,24 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     ack({ ok: false, error: 'invalid_command' })
     return Promise.resolve()
   }
-  const { commandId, ifActiveEntryId } = envelope.data
+  const { commandId, ifActiveEntryId, ifPlayback } = envelope.data
   return serial(userId, async () => {
     const device = deviceId ? connectedDevice(userId, deviceId) : undefined
     if (!device) return ack({ ok: false, error: 'hello_required' })
     const record = await sessionOf(userId, device.id)
     if (record.commandIds.has(commandId)) return ack({ ok: true, version: record.version })
-    if (ifActiveEntryId !== undefined && (record.session.activeDeviceId !== device.id || record.session.current?.id !== ifActiveEntryId)) {
+    const { session } = record
+    if (ifActiveEntryId !== undefined && (session.activeDeviceId !== device.id || session.current?.id !== ifActiveEntryId)) {
+      return ack({ ok: false, error: 'output_changed' })
+    }
+    // Another controller can seek, resume or take over after the sender saw the
+    // pause. Check inside the same serialized turn, after acknowledging retries.
+    if (ifPlayback && (ifPlayback.activeDeviceId !== session.activeDeviceId
+      || ifPlayback.entryId !== (session.current?.id ?? null)
+      || (ifPlayback.trackId !== undefined && ifPlayback.trackId !== session.current?.trackId)
+      || (ifPlayback.playing !== undefined && ifPlayback.playing !== session.playing)
+      || (ifPlayback.anchorAt !== undefined && ifPlayback.anchorAt !== session.anchorAt)
+      || (ifPlayback.positionMs !== undefined && ifPlayback.positionMs !== session.positionMs))) {
       return ack({ ok: false, error: 'output_changed' })
     }
     const requested = envelope.data.command

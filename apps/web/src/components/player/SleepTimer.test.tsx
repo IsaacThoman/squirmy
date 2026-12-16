@@ -45,7 +45,7 @@ describe('SleepTimerButton', () => {
   it('marks the timer that is set, says what is left, and turns it off', async () => {
     const value = player({ sleepTimer: { kind: 'time', endsAt: NOW + 15 * 60_000, durationMs: 15 * 60_000 } })
     renderWithApp(<SleepTimerButton player={value} />)
-    const button = screen.getByRole('button', { name: 'Sleep timer, 15:00 left' })
+    const button = screen.getByRole('button', { name: 'Sleep timer, 15 minutes left' })
     expect(button).toHaveAttribute('aria-pressed', 'true')
     await userEvent.click(button)
     expect(screen.getByRole('menuitemradio', { name: '15 minutes' })).toHaveAttribute('aria-checked', 'true')
@@ -65,9 +65,9 @@ describe('SleepTimerChip', () => {
     const { rerender } = renderWithApp(<SleepTimerChip player={player()} />)
     expect(screen.queryByRole('button', { name: /Sleep timer/ })).not.toBeInTheDocument()
     rerender(<SleepTimerChip player={player({ sleepTimer: { kind: 'time', endsAt: NOW + 60 * 60_000, durationMs: 60 * 60_000 } })} />)
-    expect(screen.getByRole('button', { name: 'Sleep timer, 1:00:00 left' })).toHaveTextContent('1:00:00')
+    expect(screen.getByRole('button', { name: 'Sleep timer, 1 hour left' })).toHaveTextContent('1:00:00')
     await vi.advanceTimersByTimeAsync(61_000)
-    expect(screen.getByRole('button', { name: 'Sleep timer, 58:59 left' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sleep timer, 58 minutes 59 seconds left' })).toBeInTheDocument()
   })
 
   it('says what it waits for when the time left is not known', () => {

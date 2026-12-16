@@ -60,6 +60,15 @@ export const queueSwipes = {
 
 export type QueueSwipe = keyof typeof queueSwipes;
 
+/** Clearing a queue's History leaves the listening record in Recently Played alone. */
+export const queueHistoryPrompt = {
+  label: 'Clear queue history',
+  detail: 'This can’t be undone. Recently Played won’t change.',
+};
+
+export function autoplayHint(on: boolean): string {
+  return on ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening';
+}
 /** How many songs a list of the queue holds, under its heading. */
 const songCount = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
 
@@ -204,7 +213,7 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
   const reorder = upcomingMoves(queue, modes.autoplay);
 
   if (behind.history.length) {
-    items[queueIds.history] = { kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear' } };
+    items[queueIds.history] = { kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear', spoken: queueHistoryPrompt.label } };
     sections.push({
       id: 'history', kind: 'queue', header: queueIds.history, headerKind: 'heading', items: ids('history', behind.history),
       inset: queueInset, clip: true, pin: { limit: 'section' },
@@ -255,7 +264,7 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
   const suggestions = modes.autoplay ? queue.autoplayQueue : [];
   items[queueIds.autoplay] = {
     kind: 'heading', title: 'Autoplay', symbol: 'infinity', ...modes.autoplay ? {} : { symbolTone: 'quiet' as const },
-    detail: modes.autoplay ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening',
+    detail: autoplayHint(modes.autoplay),
   };
   sections.push({
     id: 'autoplay', kind: 'queue', header: queueIds.autoplay, headerKind: 'heading', items: ids('autoplay', suggestions),

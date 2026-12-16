@@ -1,20 +1,21 @@
-import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore } from '@squirmy/client-core';
+import { cachedInLibrary, heartFields, heartRollback, planChanges, TrackStore, type ChangePlan } from '@squirmy/client-core';
 import {
   changedEntityKey, queryKeys, type AlbumDetail, type ArtistDetail, type CreateCustomMixRequest, type LikeEntityType, type MixDetail, type Page,
   type MovePlaylistItemRequest, type PlaylistDetail, type PlaylistSummary, type TrackSummary, type UpdateCustomMixRequest, type User, type WantEntityType,
 } from '@squirmy/contracts';
 import { useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
+  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
 import { useAccountKey, useSignedInApi, useWantlistEnabled, type Api } from '../account/AccountProvider';
 import { announce, useBriefFailures } from '../inlineFeedback';
+import { libraryStoreOf } from '../library-store/registry';
 import { heartFailure } from '../library/heart';
 import { moveInTurn, restoreMoves } from '../library/reorder';
 import { playlistEditFailure, wantFailure } from '../library/failures';
 import { accountItem } from './accountStorage';
 import { forgetSavedPages } from './cache';
-import { applyChanges } from './changes';
+import { applyChanges, cachedAnswers } from './changes';
 import { LikeQueue, likeRetryDelay, type QueuedLike } from './likeQueue';
 import { KeyedValues } from './keyedValues';
 import { findTrack, remembersToDrop, withLikedTrack } from './likePatch';
@@ -34,12 +35,32 @@ type PlaylistEditQueueEntry = {
 };
 
 /**
+ * Standalone files can outlive both the last page that showed a recording and the
+ * synced library. Persist confirmed blocks and echoes even if no copy is in memory
+ * yet. Optimistic edits stay in memory. Each account has its own store and listeners.
+ */
+class DeviceTrackStore extends TrackStore {
+  private readonly blocks = new Set<(id: string, blocked: boolean) => void>();
+
+  onBlock(listener: (id: string, blocked: boolean) => void): () => void {
+    this.blocks.add(listener);
+    return () => this.blocks.delete(listener);
+  }
+
+  confirmBlocks(patches: ChangePlan['patches']): void {
+    for (const [id, fields] of patches) {
+      if (typeof fields.blocked === 'boolean') for (const listener of this.blocks) listener(id, fields.blocked);
+    }
+  }
+}
+
+/**
  * What stays the same while the library changes: the stores and the commands. A song row
  * reads its own heart from `likes`, so a heart, a refusal or a realtime message re-renders
  * the rows it concerns rather than every reader of the library.
  */
 type LibraryValue = {
-  tracks: TrackStore;
+  tracks: DeviceTrackStore;
   /** Hearts changed here (or on another device) since the screens' data was loaded, by `type:id`. */
   likes: KeyedValues<boolean>;
   /**
@@ -96,17 +117,26 @@ function patchLike(queryClient: QueryClient, tracks: TrackStore, type: LikeEntit
   applyChanges(queryClient, plan, { own: true });
   tracks.patch(plan.patches);
   if (type !== 'track') return;
-  const queries = queryClient.getQueryCache().getAll();
-  const list = queryClient.getQueryState(likedTracksKey);
+  const list = queryClient.getQueryState<InfiniteData<Page<TrackSummary>>>(likedTracksKey);
   if (!list?.data) return;
   let track: TrackSummary | undefined;
-  for (const query of queries) if (liked && !track) track = findTrack(query.state.data, id);
-  if (liked && !track) {
-    void queryClient.invalidateQueries({ queryKey: likedTracksKey, refetchType: 'none' });
-    return;
+  if (liked) {
+    // A confirmation usually finds the optimistic addition at the top.
+    // withLikedTrack checks the rest of the list before inserting.
+    if (list.data.pages[0]?.items[0]?.id === id) return;
+    for (const answer of cachedAnswers(queryClient)) {
+      track = findTrack(answer, id);
+      if (track) break;
+    }
+    // An optimistic removal may just have taken the only query copy out of Liked Songs.
+    track ??= tracks.recording(id);
+    if (!track) {
+      void queryClient.invalidateQueries({ queryKey: likedTracksKey, refetchType: 'none' });
+      return;
+    }
   }
-  queryClient.setQueryData<InfiniteData<Page<TrackSummary>>>(likedTracksKey,
-    data => data && withLikedTrack(data, id, track ?? null), { updatedAt: list.dataUpdatedAt });
+  const next = withLikedTrack(list.data, id, track ?? null);
+  if (next !== list.data) queryClient.setQueryData(likedTracksKey, next, { updatedAt: list.dataUpdatedAt });
 }
 
 /**
@@ -120,32 +150,38 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   const api = useSignedInApi();
   const account = useAccountKey();
   const queryClient = useQueryClient();
+  const store = useLibraryStore();
   const { onInvalidate, onChanges, offline, expectEcho, emitExternalInvalidation } = useRealtime();
   // One store per account, reading the current client: a new client (a token or server
   // update) must not drop the cached summaries or rebuild what is built on the store.
-  const apiRef = useRef(api);
-  useEffect(() => {
-    apiRef.current = api;
+  // The query client survives account switches. Only the current session may finish an edit against it.
+  const activeApi = useRef(api);
+  useLayoutEffect(() => {
+    activeApi.current = api;
+    return () => { activeApi.current = null; };
   }, [api]);
-  const tracks = useMemo(() => new TrackStore(body => apiRef.current?.catalog.trackSummaries(body) ?? noSummaries()), [account]);
+  const tracks = useMemo(() => new DeviceTrackStore(body => activeApi.current?.catalog.trackSummaries(body) ?? noSummaries()), [account]);
   const playlistEdits = useMemo(() => {
     void account;
     return new Map<string, PlaylistEditQueueEntry>();
   }, [account]);
-  const queue = useMemo(() => api && account ? new LikeQueue(likeStorage(account), ({ type, id, liked }) => {
+  const queue = useMemo(() => api && account ? new LikeQueue(likeStorage(account), async ({ type, id, liked }) => {
     // The server patches this phone too (it already shows the change, so that echo is not
     // refetched) and invalidates the lists that gain or lose the item: the library's, Liked
     // Songs and Home. A reconnect refreshes them if that is missed.
-    if (!api.external) expectEcho(changedEntityKey(type, id));
-    const sent = liked ? api.userdata.like(type, id) : api.userdata.unlike(type, id);
-    if (!api.external) return sent;
-    return sent.then(result => {
-      if (apiRef.current !== api) return result;
-      const keys = [queryKeys.likes(), queryKeys.library(), queryKeys.home()];
-      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
-      emitExternalInvalidation([queryKeys.likes()], type === 'track' ? { trackId: id, liked } : undefined);
+    const cancelEcho = api.external ? undefined : expectEcho(changedEntityKey(type, id));
+    try {
+      const result = await (liked ? api.userdata.like(type, id) : api.userdata.unlike(type, id));
+      if (api.external && activeApi.current === api) {
+        const keys = [queryKeys.likes(), queryKeys.library(), queryKeys.home()];
+        for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+        emitExternalInvalidation([queryKeys.likes()], type === 'track' ? { trackId: id, liked } : undefined);
+      }
       return result;
-    });
+    } catch (error) {
+      cancelEcho?.();
+      throw error;
+    }
   }) : null, [account, api, emitExternalInvalidation, expectEcho, queryClient]);
   const [likes] = useState(() => new KeyedValues<boolean>());
   useEffect(() => likes.replace(queue?.pending.map(like => [`${like.type}:${like.id}`, like.liked] as const) ?? []), [likes, queue]);
@@ -186,8 +222,6 @@ export function LibraryProvider({ children }: PropsWithChildren) {
 
   const activeQueue = useRef(queue);
   activeQueue.current = queue;
-  const activeApi = useRef(api);
-  activeApi.current = api;
   const isOffline = useRef(offline);
   isOffline.current = offline;
   const retry = useRef<{ timer?: ReturnType<typeof setTimeout>; failedTries: number }>({ failedTries: 0 });
@@ -203,6 +237,11 @@ export function LibraryProvider({ children }: PropsWithChildren) {
       for (const like of applied) {
         if (queue.pending.some(item => item.type === like.type && item.id === like.id)) continue;
         patchLike(queryClient, tracks, like.type, like.id, like.liked);
+        if (like.type === 'track' && activeApi.current?.external?.ratingFavorites) {
+          const plan = planChanges([{ kind: 'patch', entity: 'track', id: like.id, fields: { rating: like.liked ? 5 : null } }]);
+          tracks.patch(plan.patches);
+          applyChanges(queryClient, plan, { own: true });
+        }
         remember(`${like.type}:${like.id}`, undefined);
       }
       const rollBack = (like: QueuedLike) => {
@@ -240,22 +279,32 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   const change = useCallback((like: QueuedLike) => {
     if (!queue) return;
     const { type, id, liked } = like;
-    // What a refusal puts back, read before the heart changes it.
-    const inLibrary = cachedInLibrary(queryClient.getQueryCache().getAll().map(query => query.state.data), id);
+    // The queue keeps the first membership for a refusal, even if a removal becomes
+    // a save offline. The synced library and queue can outlive every cached page.
+    let inLibrary: boolean | undefined;
+    if ('inLibrary' in heartFields(type, true)) {
+      inLibrary = cachedInLibrary(cachedAnswers(queryClient), id) ?? (type === 'track'
+        ? (store?.index.recording(id) ?? tracks.recording(id))?.inLibrary
+        : store?.index.artists.get(id)?.inLibrary);
+    }
     dropLikeFailure(`${type}:${id}`);
     remember(`${type}:${id}`, liked);
     patchLike(queryClient, tracks, type, id, liked);
     queue.add(inLibrary === undefined ? like : { ...like, inLibrary });
     flush();
-  }, [dropLikeFailure, flush, queryClient, queue, remember, tracks]);
+  }, [dropLikeFailure, flush, queryClient, queue, remember, store, tracks]);
   const setLiked = useCallback((type: LikeEntityType, id: string, liked: boolean, title?: string) =>
     change({ type, id, liked, ...title !== undefined && { title } }), [change]);
 
   // What the server announces reaches the queue rows, Now Playing and the lock screen too.
   // A heart from another device is the server's latest word on the item:
   // what this device remembered gives way to it, unless a change made here is still on its way.
-  useEffect(() => onChanges((plan, { remoteLikes }) => {
+  useEffect(() => onChanges((plan, { remoteLikes, previousMembership }) => {
+    // An earlier tap already committed. Keep its membership for rollback without
+    // displaying it over the newer tap while the request is in flight.
+    if (previousMembership) queue?.confirmMembership(previousMembership);
     tracks.patch(plan.patches);
+    tracks.confirmBlocks(plan.patches);
     const drop = remembersToDrop(remoteLikes, key => Boolean(queue?.pending.some(like => `${like.type}:${like.id}` === key)));
     for (const key of drop) remember(key as LikeKey, undefined);
   }), [onChanges, queue, remember, tracks]);
@@ -318,7 +367,7 @@ export function LibraryProvider({ children }: PropsWithChildren) {
   }, [dropPlaylistFailure, failPlaylistEdit]);
 
   const setArtistBlocked = useCallback(async (id: string, blocked: boolean, name?: string) => {
-    if (!api) return;
+    if (!api || activeApi.current !== api) return;
     const previousMe = queryClient.getQueriesData<User>({ queryKey: queryKeys.me() });
     const previousArtist = queryClient.getQueryData<ArtistDetail>(queryKeys.artist(id));
     queryClient.setQueriesData<User>({ queryKey: queryKeys.me() }, current => {
@@ -336,11 +385,12 @@ export function LibraryProvider({ children }: PropsWithChildren) {
       if (blocked) await api.userdata.blockArtist(id);
       else await api.userdata.unblockArtist(id);
     } catch {
+      if (activeApi.current !== api) return;
       for (const [key, data] of previousMe) queryClient.setQueryData(key, data);
       if (previousArtist) queryClient.setQueryData(queryKeys.artist(id), previousArtist);
       announce(blocked ? `Couldn’t block ${name ?? 'this artist'}. Try again.` : `Couldn’t unblock ${name ?? 'this artist'}. Try again.`);
     } finally {
-      void Promise.all([
+      if (activeApi.current === api) void Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.me() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.blockedArtists() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.artist(id) }),
@@ -351,23 +401,29 @@ export function LibraryProvider({ children }: PropsWithChildren) {
 
   // The same `patch` change the server then sends every device, so the song grays where it is.
   const setTrackBlocked = useCallback(async (id: string, blocked: boolean, title?: string) => {
-    if (!api) return;
+    if (!api || activeApi.current !== api) return;
     const show = (value: boolean) => {
       const plan = planChanges([{ kind: 'patch', entity: 'track', id, fields: { blocked: value } }]);
-      applyChanges(queryClient, plan, { own: true });
+      applyChanges(queryClient, plan, { own: true, provisional: true });
       tracks.patch(plan.patches);
+      return plan;
     };
-    show(blocked);
+    const plan = show(blocked);
     try {
       if (blocked) await api.userdata.blockTrack(id);
       else await api.userdata.unblockTrack(id);
     } catch {
+      if (activeApi.current !== api) return;
       show(!blocked);
       announce(blocked ? `Couldn’t block ${title ? `“${title}”` : 'this song'}. Try again.` : `Couldn’t unblock ${title ? `“${title}”` : 'this song'}. Try again.`);
+      return;
     } finally {
       // Station and mix pictures leave blocked songs out.
-      void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
+      if (activeApi.current === api) void queryClient.invalidateQueries({ queryKey: queryKeys.home() });
     }
+    if (activeApi.current !== api) return;
+    libraryStoreOf(queryClient)?.patch(plan);
+    tracks.confirmBlocks(plan.patches);
   }, [api, queryClient, tracks]);
 
   const value = useMemo<LibraryValue>(() => ({
@@ -400,7 +456,7 @@ function useLibrary(): LibraryValue {
   return library;
 }
 
-export function useTrackStore(): TrackStore {
+export function useTrackStore(): DeviceTrackStore {
   return useLibrary().tracks;
 }
 

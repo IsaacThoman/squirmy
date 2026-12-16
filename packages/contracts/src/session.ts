@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ArtistSongsQuery } from './catalog.js'
 import { ClientDevice } from './auth.js'
 import { Id } from './common.js'
 import { NormalizationMode, PlaybackSource, StreamProfile, TranscodeReason } from './playback.js'
@@ -764,6 +765,10 @@ export const SessionHelloAck = z.object({
   devices: z.array(DeviceInfo),
   /** Earlier servers used the same start action for a room that streamed to other accounts. */
   supportsGuestRemotes: z.boolean().optional(),
+  /** The server enforces CommandEnvelope.ifPlayback. Older servers silently ignore it. */
+  supportsIfPlayback: z.boolean().optional(),
+  /** When this hello restarted a frozen clock, its anchor time before the output went away. */
+  restartedFromAnchorAt: z.number().optional(),
   /**
    * Set when the hello said `detached: true` and the device is in the shared session all
    * the same. `expired`: its own session was found and was past the seven days.
@@ -825,8 +830,18 @@ export type JamLink = z.infer<typeof JamLink>
 export const CommandEnvelope = z.object({
   commandId: z.string().min(1).max(64),
   command: SessionCommand,
-  /** For an automatic command about an engine failure. Refused if the sender or entry is no longer active. */
+  /** Refused if the sender or entry is no longer active, e.g. after an engine failure. */
   ifActiveEntryId: z.string().optional(),
+  /** Replay offline playback only while it still belongs to the expected output and
+   * entry. Position corrections can also require the same recording and paused clock. */
+  ifPlayback: z.object({
+    activeDeviceId: z.string().nullable(),
+    entryId: z.string().nullable(),
+    trackId: z.string().optional(),
+    playing: z.boolean().optional(),
+    anchorAt: z.number().optional(),
+    positionMs: z.number().nonnegative().optional(),
+  }).optional(),
 })
 export type CommandEnvelope = z.infer<typeof CommandEnvelope>
 
@@ -1036,6 +1051,8 @@ export const queryKeys = {
   artistReleases: (id: string, section: string) => ['artist', id, 'releases', section] as const,
   track: (id: string) => ['track', id] as const,
   lyrics: (id: string) => ['lyrics', id] as const,
+  /** Refresh the selected artist list with the listener's hearts or plays. */
+  artistSongs: (id: string, kind: ArtistSongsQuery['kind']) => ['home', 'artist-songs', id, kind] as const,
   likes: () => ['likes'] as const,
   playlists: () => ['playlists'] as const,
   playlist: (id: string) => ['playlists', id] as const,

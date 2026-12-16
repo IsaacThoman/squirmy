@@ -4,14 +4,20 @@
  * device's change. Each expected key is matched once, within `windowMs` of the request.
  */
 export class Echoes {
-  private readonly expected = new Map<string, number[]>();
+  private readonly expected = new Map<string, { until: number }[]>();
 
   constructor(private readonly windowMs = 15_000, private readonly now: () => number = Date.now) {}
 
-  /** A request that will make the server invalidate `key` is on its way. Bound, so it can be passed around. */
-  expect = (key: readonly unknown[]): void => {
+  /** A request is on its way. Cancel just its expectation if the request fails. */
+  expect = (key: readonly unknown[]): (() => void) => {
     const hash = JSON.stringify(key);
-    this.expected.set(hash, [...this.live(hash), this.now() + this.windowMs]);
+    const entry = { until: this.now() + this.windowMs };
+    this.expected.set(hash, [...this.live(hash), entry]);
+    return () => {
+      const rest = this.live(hash).filter(item => item !== entry);
+      if (rest.length) this.expected.set(hash, rest);
+      else this.expected.delete(hash);
+    };
   };
 
   /** True while at least one unexpired expectation for `key` has not yet arrived. */
@@ -32,8 +38,8 @@ export class Echoes {
     return false;
   }
 
-  private live(hash: string): number[] {
+  private live(hash: string) {
     const now = this.now();
-    return (this.expected.get(hash) ?? []).filter(until => until > now);
+    return (this.expected.get(hash) ?? []).filter(item => item.until > now);
   }
 }

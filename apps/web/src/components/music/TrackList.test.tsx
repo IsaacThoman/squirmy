@@ -168,7 +168,8 @@ describe('TrackRow', () => {
     expect(row).not.toHaveAttribute('aria-disabled')
     expect(row).toHaveAttribute('title', 'Not available')
     expect(within(row).getByText('(Not available)')).toHaveClass('sr-only')
-    expect(within(row).getByText(title)).toHaveClass('text-faded-foreground')
+    expect(within(row).getByText(title)).toHaveClass('text-muted-foreground')
+    expect(within(row).getByText('Not available')).toBeVisible()
     expect(within(row).queryByRole('button', { name: `Play ${title}` })).toBeNull()
     // Not the whole row: its heart and More options still work.
     expect(within(row).getByRole('button', { name: `More options for ${title}` })).toBeEnabled()

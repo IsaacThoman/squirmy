@@ -136,8 +136,7 @@ function SongList({ title, credit, facts, tracks, context, art, backdrop, empty,
   const onPlay = useCallback((index: number) => play(false, index), [play]);
   const playable = tracks.some(canPlay);
   const enqueue = (placement: 'next' | 'last') => {
-    actions.enqueue(tracks, placement);
-    reportQueued(title, placement);
+    if (actions.enqueue(tracks, placement)) reportQueued(title, placement);
   };
   return <TrackListPage art={art} backdrop={backdrop} title={title} credit={credit} facts={facts}
     count={tracks.length ? songCount(tracks) : null}

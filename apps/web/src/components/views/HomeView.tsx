@@ -1,9 +1,9 @@
 import { homeSectionTitled } from '@squirmy/client-core'
 import type { AlbumSummary, HomeItem, HomeSection, MixSummary, PlaylistSummary } from '@squirmy/contracts'
-import { FolderPlus, Search } from 'lucide-react'
+import { ChevronDown, ChevronUp, FolderPlus, Search } from 'lucide-react'
 import { useMemo } from 'react'
-import { Link } from 'react-router'
-import { Page, PageHeader } from '@/components/layout/Page'
+import { Link, useSearchParams } from 'react-router'
+import { BrowseHeader, Page } from '@/components/layout/Page'
 import { AlbumCard, ArtistCard, LikedCard, MixCard, PlaylistCard, type CardMenu } from '@/components/music/Cards'
 import { Rail, RailItem } from '@/components/music/Rail'
 import { SectionHeader } from '@/components/music/SectionHeader'
@@ -39,16 +39,35 @@ type HomeViewProps = {
 
 type ItemHandlers = Pick<HomeViewProps, 'onPlayAlbum' | 'onPlayPlaylist' | 'onPlayMix' | 'onPlayLiked'>
 
+/** Four rows on a phone, two at a desk, as many more as the user asks to see. */
+const RECENT_LIMIT = 8
+
 /**
  * Home sections, in the order the server sends them, each drawn by its kind alone. A kind this
  * app does not know (from a newer server) is left out.
  */
 export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, scan, ...handlers }: HomeViewProps) {
   const { onPlayAlbum, onPlayPlaylist } = handlers
+  // Back should return to the same grid, even when the opened card was past the first eight.
+  const [params, setParams] = useSearchParams()
+  const expanded = params.get('recents') === 'all'
+  const toggleRecents = () => {
+    const next = new URLSearchParams(params)
+    if (expanded) next.delete('recents')
+    else next.set('recents', 'all')
+    setParams(next, { replace: true })
+  }
+  const recent = sections?.find(section => section.kind === 'items' && !homeSectionTitled(section))
   return (
     <>
-      <PageHeader title="Listen now" />
-      <Page className="flex flex-col gap-8">
+      <BrowseHeader title="Listen now">
+        {recent?.kind === 'items' && recent.items.length > RECENT_LIMIT && (
+          <Button variant="ghost" size="sm" aria-expanded={expanded} aria-controls="recent-items" className="-mr-2 text-xs text-muted-foreground" onClick={toggleRecents}>
+            {expanded ? <>Show fewer<ChevronUp /></> : <>All recents<ChevronDown /></>}
+          </Button>
+        )}
+      </BrowseHeader>
+      <Page className="@container/home flex flex-col gap-7 pt-3 md:gap-8 md:pt-5 [&_h2]:text-xl [&_h2]:font-bold [&_h2]:tracking-tight">
         {!sections && (
           <div role="status" aria-label="Loading" className="flex flex-col gap-8">
             <RailSkeleton />
@@ -75,8 +94,18 @@ export function HomeView({ sections, empty, canAddMusic, canFindMusic = false, s
               )
             case 'items':
               if (!section.items.length) return null
+              if (!homeSectionTitled(section)) {
+                return (
+                  <section key={section.id} id="recent-items" aria-label={section.title}>
+                    <h2 className="sr-only">{section.title}</h2>
+                    <div className="grid grid-cols-2 gap-2 @min-[48rem]/home:grid-cols-4 @min-[48rem]/home:gap-3">
+                      {section.items.slice(0, expanded ? undefined : RECENT_LIMIT).map(item => <ItemCard key={itemKey(item)} item={item} compact {...handlers} />)}
+                    </div>
+                  </section>
+                )
+              }
               return (
-                <Rail key={section.id} title={section.title} untitled={!homeSectionTitled(section)}>
+                <Rail key={section.id} title={section.title}>
                   {section.items.map(item => <RailItem key={itemKey(item)}><ItemCard item={item} {...handlers} /></RailItem>)}
                 </Rail>
               )
@@ -108,13 +137,13 @@ function itemKey(item: HomeItem): string {
 }
 
 /** One card of a rail of several kinds (Jump back in, Made for you): each kind's own card. */
-function ItemCard({ item, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked }: { item: HomeItem } & ItemHandlers) {
+function ItemCard({ item, compact, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked }: { item: HomeItem; compact?: boolean } & ItemHandlers) {
   switch (item.kind) {
-    case 'album': return <AlbumCard album={item.album} onPlay={() => onPlayAlbum(item.album)} />
-    case 'artist': return <ArtistCard artist={item.artist} />
-    case 'playlist': return <PlaylistCard playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} />
-    case 'liked': return <LikedCard onPlay={onPlayLiked} />
-    case 'mix': return <HomeMixCard mix={item.mix} onPlay={() => onPlayMix(item.mix)} />
+    case 'album': return <AlbumCard compact={compact} album={item.album} onPlay={() => onPlayAlbum(item.album)} />
+    case 'artist': return <ArtistCard compact={compact} artist={item.artist} />
+    case 'playlist': return <PlaylistCard compact={compact} playlist={item.playlist} onPlay={() => onPlayPlaylist(item.playlist)} />
+    case 'liked': return <LikedCard compact={compact} onPlay={onPlayLiked} />
+    case 'mix': return <HomeMixCard compact={compact} mix={item.mix} onPlay={() => onPlayMix(item.mix)} />
     default: return null
   }
 }
@@ -125,11 +154,11 @@ function HomeMixAnchoredMenu({ mix, append, menuProps }: { mix: MixSummary; appe
   return <AnchoredMenu {...menuProps} entries={appendMenuEntries(entries, append)} />
 }
 
-function HomeMixCard({ mix, onPlay }: { mix: MixSummary; onPlay: () => void }) {
+function HomeMixCard({ mix, onPlay, compact }: { compact?: boolean; mix: MixSummary; onPlay: () => void }) {
   const menu: CardMenu = {
     render: (menuProps, append) => <HomeMixAnchoredMenu mix={mix} append={append} menuProps={menuProps} />,
   }
-  return <MixCard mix={mix} onPlay={onPlay} menu={menu} />
+  return <MixCard compact={compact} mix={mix} onPlay={onPlay} menu={menu} />
 }
 
 /** Songs a Home song row shows before See all, as on the phone. */

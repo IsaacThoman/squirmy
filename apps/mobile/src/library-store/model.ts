@@ -141,6 +141,20 @@ export class LibraryIndex {
     this.dirty.state ||= dirty.state;
   }
 
+  /** A synced copy of the recording under any album, for fields shared by all its rows. */
+  recording(id: string): TrackSummary | undefined {
+    const key = this.keysOf.get(id)?.values().next().value;
+    return key === undefined ? undefined : this.tracks.get(key);
+  }
+
+  /** Refresh a saved recording without moving it to a different album or disc. */
+  currentTrack(track: TrackSummary): TrackSummary {
+    const exact = this.tracks.get(syncTrackKey(track));
+    if (exact) return exact;
+    const shared = this.recording(track.id);
+    return shared ? { ...shared, album: track.album, disc: track.disc, position: track.position } : track;
+  }
+
   // Rows in.
 
   putTrack(track: TrackSummary, markDirty = true): void {
@@ -360,7 +374,7 @@ export class LibraryIndex {
    * carries the field, as `patchEntities` does on cached answers. A heart on a song also
    * puts it in Liked Songs or takes it out at once; the changes that follow give its time.
    */
-  patch(plan: ChangePlan): boolean {
+  patch(plan: Pick<ChangePlan, 'patches'>): boolean {
     let changed = false;
     for (const [id, fields] of plan.patches) {
       const keys = this.keysOf.get(id);

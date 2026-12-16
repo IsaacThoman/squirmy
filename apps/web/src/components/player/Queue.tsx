@@ -1,5 +1,5 @@
 import { addedByName, MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle, readsUnavailable, type SessionOutage } from '@squirmy/client-core'
-import { ArrowDownToLine, ArrowUpToLine, Heart, Infinity as InfinityIcon, ListMusic, ListPlus, Plus, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpToLine, ChevronDown, ChevronUp, Heart, Infinity as InfinityIcon, ListMusic, ListPlus, Plus, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react'
 import type { QueueMoveList } from '@squirmy/contracts'
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithRef, type DragEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { CurrentUserContext } from '@/auth/session'
@@ -120,7 +120,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const dropArea = useRef<HTMLDivElement>(null)
   const nextList = useRef<HTMLElement>(null)
   const autoplayList = useRef<HTMLElement>(null)
-  const section = useScrolledSection(home, { history: historyList, previous: previousList, manual: manualList, next: nextList, autoplay: autoplayList })
+  const { section, inPast } = useScrolledSection(home, { history: historyList, previous: previousList, manual: manualList, next: nextList, autoplay: autoplayList })
   const autoplaySwitch = <Switch checked={state.autoplay} onCheckedChange={controls.setAutoplay} aria-label="Autoplay" />
   const headings: Record<QueueSection, { title: string; detail?: string | null; icon?: ReactNode }> = {
     history: { title: 'History' },
@@ -128,7 +128,8 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
     manual: { title: MANUAL_QUEUE_TITLE, detail: songsLabel(state.manual.length) },
     next: {
       title: nextFromTitle(state.context),
-      detail: state.queue.length ? songsLabel(state.queue.length) : state.manual.length ? null : 'Songs you add to the queue appear here.',
+      detail: state.queue.length ? songsLabel(state.queue.length) : state.manual.length ? null
+        : 'Songs you add to the queue appear here.',
     },
     autoplay: {
       title: 'Autoplay',
@@ -139,13 +140,18 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const shownHeading = section ? headings[section] : null
   const drop = useQueueDrop(dropArea, state.manual.length)
   const hasAbove = state.history.length > 0 || state.previous.length > 0
+  const jump = () => {
+    const target = inPast ? home.current : above.current
+    const scroller = scrollParent(target, { overflowing: false })
+    if (target && scroller) scroller.scrollTop += target.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+  }
   const [moves] = useState(createQueueMoves)
   // Every song of what plays next moves, between the lists too, while there is another to move past.
   const movable = state.manual.length + state.queue.length + (state.autoplay ? state.autoplayQueue.length : 0) > 1
   return (
     <QueueMovesContext value={moves}>
       <div className={cn('flex min-h-0 flex-col', className)}>
-        <div className={cn('flex h-12 shrink-0 items-center gap-2 border-b', onClose ? 'pl-4 pr-2' : 'border-foreground/10 px-2')}>
+        <div className={cn('queue-toolbar flex h-12 shrink-0 items-center gap-2 border-b', onClose ? 'pl-4 pr-2' : 'border-foreground/10 px-2')}>
           {/* The list scrolled to, in the place of "Queue": its heading in the list says the same to a screen reader. */}
           <div className="grid min-w-0 flex-1 [&>*]:col-start-1 [&>*]:row-start-1">
             <h2 className={cn('self-center text-sm font-semibold transition-opacity duration-150', shownHeading && 'opacity-0')}>Queue</h2>
@@ -159,6 +165,13 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               </div>
             )}
           </div>
+          {hasAbove && (
+            <button type="button" className="touch-target relative inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" onClick={jump}>
+              {inPast
+                ? <>Up next <ChevronDown aria-hidden className="size-4" /></>
+                : <>{state.history.length ? 'History' : 'Previous songs'} <ChevronUp aria-hidden className="size-4" /></>}
+            </button>
+          )}
           {/* No tooltip: the floating queue puts focus here as it opens, and a tooltip shown on focus would take the first Escape, so closing would need two. */}
           {onClose && <IconButton label="Close queue" tooltip={false} size="sm" onClick={onClose} className={touchTarget}><X /></IconButton>}
         </div>
@@ -169,7 +182,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               <div ref={above}>
                 {state.history.length > 0 && (
                   <section ref={historyList} aria-labelledby={`${id}-history`} className="pb-3">
-                    <QueueHeading id={`${id}-history`} action={<ClearButton label="Clear history" onClick={() => setClearingHistory(true)} />}>
+                    <QueueHeading id={`${id}-history`} action={<ClearButton label="Clear queue history" onClick={() => setClearingHistory(true)} />}>
                       History
                     </QueueHeading>
                     <QueueRows items={state.history} onPlay={controls.playEntry} onNavigate={onNavigate} />
@@ -189,7 +202,8 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
             {/* At least a screen from the song playing down, so the queue can rest on it with the lists above out of view, however short the queue is. */}
             <div style={{ minHeight: hasAbove ? viewHeight : undefined }}>
               <div ref={home}>
-                {state.current && (
+                {/* Now Playing already shows the current song, its menu and the transport. */}
+                {modes && state.current && (
                   <section aria-label="Now playing">
                     <QueueRow item={state.current} current playing={state.playing} loading={loading} outage={state.outage} onNavigate={onNavigate} />
                   </section>
@@ -248,8 +262,8 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               <ConfirmDialog
                 open={clearingHistory}
                 onOpenChange={setClearingHistory}
-                title="Clear history?"
-                description="The songs you played leave the history on all your devices. This can’t be undone."
+                title="Clear queue history?"
+                description="This can’t be undone. Recently played won’t change."
                 confirmLabel="Clear history"
                 onConfirm={async () => controls.clearHistory?.()}
               />
@@ -267,6 +281,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
  */
 function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record<QueueSection, RefObject<HTMLElement | null>>) {
   const [section, setSection] = useState<QueueSection | null>(null)
+  const [inPast, setInPast] = useState(false)
   // The lists' refs never change, so those of the first render serve.
   const latest = useRef(lists)
   useEffect(() => {
@@ -276,6 +291,7 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
     const measure = () => {
       frame = 0
       const top = scroller.getBoundingClientRect().top + 0.5
+      setInPast((inside.current?.getBoundingClientRect().top ?? top) > top)
       let found: QueueSection | null = null
       for (const [key, ref] of Object.entries(latest.current) as [QueueSection, RefObject<HTMLElement | null>][]) {
         const list = ref.current
@@ -292,7 +308,7 @@ function useScrolledSection(inside: RefObject<HTMLElement | null>, lists: Record
       cancelAnimationFrame(frame)
     }
   }, [inside])
-  return section
+  return { section, inPast }
 }
 
 /**
@@ -381,7 +397,7 @@ type QueueRowProps = {
   /** In Next from or Autoplay: its menu's Play next and Add to queue move it into Next in queue. */
   joins?: boolean
   onNavigate?: () => void
-  children?: ReactNode
+  onRemove?: () => void
   rowButton?: ComponentPropsWithRef<'button'>
   /** Picked in the queue: its menu is the picked songs' (`menu`), and it has the full fill. */
   selected?: boolean
@@ -396,16 +412,23 @@ type QueueRowProps = {
 /** A row's own buttons beyond the heart wait for its hover where a pointer hovers, and stay while their menu is open. */
 const revealed = 'opacity-0 focus-visible:opacity-100 data-[state=open]:opacity-100 group-hover/queue:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-100'
 
-function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavigate, menu }: {
+function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavigate, onRemove, menu }: {
   menuProps: AnchoredMenuState
   track: QueueItem['track']
   unavailable: boolean
   queued?: { entryId: string; index: number; count: number }
   joins?: string
   onNavigate?: () => void
+  onRemove?: () => void
   menu?: () => MenuEntry[] | null
 }) {
-  const songMenu = useSongMenuEntries({ track, unavailable, queued, joins, onNavigate })
+  const songMenu = useSongMenuEntries({
+    track, unavailable, queued, joins, onNavigate,
+    extraMenu: onRemove ? [
+      { kind: 'separator' },
+      { label: 'Remove from queue', icon: <Trash2 />, danger: true, onSelect: onRemove },
+    ] : undefined,
+  })
   return <AnchoredMenu {...menuProps} entries={menu?.() ?? songMenu()} />
 }
 
@@ -414,7 +437,7 @@ function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavi
  * while its music is on its way, shows the spinner. One that could not be had is gray, says
  * "Not available" and does not play.
  */
-function QueueRow({ item, current, playing = false, loading = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, children, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
+function QueueRow({ item, current, playing = false, loading = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, onRemove, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
   const guest = useContext(GuestQueueContext)
   const library = useContext(LibraryContext)
@@ -434,7 +457,7 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
   const body = (
     <>
       {/* Faded rows (history, autoplay) fade their artwork only: their words stay readable. */}
-      <div className={cn('relative size-9 shrink-0 transition-opacity', faded && 'opacity-60 group-hover/queue:opacity-100 group-focus-within/queue:opacity-100')}>
+      <div className={cn('queue-row-cover relative size-9 shrink-0 transition-opacity', faded && 'opacity-60 group-hover/queue:opacity-100 group-focus-within/queue:opacity-100')}>
         <Cover artwork={track.album?.artwork ?? null} size={96} dimmed={failed} className="size-9 rounded-cover-sm" />
         {current && (
           <div className="absolute inset-0 flex items-center justify-center rounded-cover-sm bg-black/50">
@@ -480,10 +503,15 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
           queued={queued && { entryId: entry.id, ...queued }}
           joins={joins ? entry.id : undefined}
           onNavigate={onNavigate}
+          onRemove={onRemove}
           menu={menu}
         />
       )}
-      {children}
+      {onRemove && (
+        <IconButton label={`Remove ${track.title} from queue`} tooltip={false} size="sm" onClick={onRemove} className={cn(revealed, 'queue-remove')}>
+          <X />
+        </IconButton>
+      )}
     </div>
   )
 }
@@ -620,7 +648,7 @@ type SortableQueueProps = {
    * of the context offers to add it to the queue instead, as anywhere else.
    */
   moves?: boolean
-  onMove: (entryId: string, toIndex: number, toList?: QueueMoveList) => void
+  onMove: Player['controls']['moveEntry']
   onRemove: (entryId: string) => void
   onPlay: (entryId: string) => void
   onNavigate?: () => void
@@ -784,8 +812,8 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
     const next = at < 0 ? undefined : shown[to < 0 ? at - 1 : at + 1]
     if (!next) return
     const item = items[index]
+    if (onMove(item.entry.id, to < 0 ? next.count : 0, next.list) === false) return
     others?.refocus(item.entry.id)
-    onMove(item.entry.id, to < 0 ? next.count : 0, next.list)
     setAnnouncement(`${item.track.title} moved to ${next.label}`)
   }
 
@@ -858,7 +886,7 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
     const from = items.findIndex(item => item.entry.id === at.entryId)
     if (from < 0) return
     if (over && over.entryId === at.entryId) {
-      onMove(at.entryId, over.index, over.list)
+      if (onMove(at.entryId, over.index, over.list) === false) return
       setAnnouncement(`${items[from].track.title} moved to ${others?.shown().find(other => other.list === over.list)?.label ?? 'another list'}`)
       return
     }
@@ -1088,20 +1116,17 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
           const picked = selected ? actions.picked() : null
           return picked && entriesFor(picked).menu
         }}
+        onRemove={() => actions.onRemove(entryId)}
         rowButton={{
-        ref: element => actions.register(entryId, element),
-        'aria-describedby': helpId,
-        'aria-description': `Position ${index + 1} of ${count}`,
-        onKeyDown: event => actions.onKeyDown(event, index),
-        onPointerDown: event => actions.onPointerDown(event, entryId),
-        onContextMenu: actions.onContextMenu,
-        className: cn('select-none [-webkit-touch-callout:none]', grabs && (held ? 'cursor-grabbing' : 'cursor-grab')),
-      }}>
-        {/* Without a pointer that hovers, the button is always there to tap. */}
-        <IconButton label={`Remove ${item.track.title} from queue`} tooltip={false} size="sm" onClick={() => actions.onRemove(entryId)} className={revealed}>
-          <X />
-        </IconButton>
-      </QueueRow>
+          ref: element => actions.register(entryId, element),
+          'aria-describedby': helpId,
+          'aria-description': `Position ${index + 1} of ${count}`,
+          onKeyDown: event => actions.onKeyDown(event, index),
+          onPointerDown: event => actions.onPointerDown(event, entryId),
+          onContextMenu: actions.onContextMenu,
+          className: cn('select-none [-webkit-touch-callout:none]', grabs && (held ? 'cursor-grabbing' : 'cursor-grab')),
+        }}
+      />
     </li>
   )
 })

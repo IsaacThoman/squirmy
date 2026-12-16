@@ -1,10 +1,16 @@
-import { albumPresentation, type Viewer } from '@squirmy/client-core';
+import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client-core';
 import { LIKED_SONGS_ID, type LibraryPinKind } from '@squirmy/contracts';
 import type { Href } from 'expo-router';
 import { albumActions, playActions } from './albumActions';
 import { mixActions, type MixMenuRunners } from './mixActions';
 import type { RowAction } from './BrowseControls';
 import type { Collection } from './shared';
+
+/** Load and play a whole collection, or an artist's top songs, directly from its tile. */
+export type CollectionPlayer = {
+  play: (item: Collection, shuffle: boolean) => void;
+  enqueue: (item: Collection, placement: 'next' | 'last') => void;
+};
 
 /** What a collection's menu runs; `open` pushes a page of the tab, `pin` pins or unpins it. */
 export type CollectionRunners = {
@@ -17,17 +23,10 @@ export type CollectionRunners = {
   pin: (item: Collection, pinned: boolean) => void;
   /** A mix's tile plays it and offers its own entries (`mixActions`); without these it only opens. */
   mix?: { play: (item: Collection, shuffle: boolean) => void; actions: (item: Collection) => MixMenuRunners };
-  /**
-   * iOS: a tile's menu is its page's ⋯, never a lone Open (a tap opens it already). `play` and
-   * `enqueue` load and play the songs of any collection (a playlist, Liked Songs, Recently
-   * Played, an artist's top songs, a mix); `share` is the tile's Share entry, or null where it has
-   * none (Liked Songs, a mix, offline).
-   */
-  full?: {
-    play: (item: Collection, shuffle: boolean) => void;
-    enqueue: (item: Collection, placement: 'next' | 'last') => void;
-    share: (item: Collection) => RowAction | null;
-  };
+  /** Android's sheet keeps Open and puts the page's quick playback row above it. */
+  quick?: CollectionPlayer;
+  /** iOS uses the page's menu, including Share where available, and omits Open. */
+  full?: CollectionPlayer & { share: (item: Collection) => RowAction | null };
 };
 
 /** An album tile on an artist's page: its menu goes to the album's other artists only. */
@@ -58,9 +57,8 @@ export type CollectionMenuContext = {
 
 /**
  * The menu of a tile: an album has its page's menu (`albumActions`) but for saving, as its
- * row in Search does; anything else opens (Android, the TV). On iOS (`full`) every kind has its
- * page's: Play, Shuffle, Play Next, Add to Queue, then Similar Songs and Share where it has
- * them, and a mix its own entries. Saving and downloading stay on the pages, which show their
+ * row in Search does. On the phones the other collections get the same playback actions.
+ * Android and the TV keep Open. Saving and downloading stay on the pages, which show their
  * state. In the Library, where it is known whether an item is pinned, Pin or Unpin ends the
  * menu. Offline only what opens a page is offered, which on iOS is no menu at all.
  */
@@ -90,19 +88,28 @@ function ownActions(item: Collection, context: CollectionMenuContext, run: Colle
     });
     return entries.length ? entries : [open];
   }
-  if (item.kind === 'mix' && run.mix && !offline) {
+  if (offline) return [open];
+  const { quick } = run;
+  const blocked = quick && item.kind === 'artist' && (isArtistBlocked(item.key, viewer) || (item.preview?.kind === 'artist' && item.preview.summary.blocked));
+  const playback = quick ? playActions(!item.dim && !item.empty && !blocked, {
+    play: shuffle => quick.play(item, shuffle),
+    enqueue: placement => quick.enqueue(item, placement),
+  }) : [];
+  if (item.kind === 'mix' && run.mix) {
     const mix = run.mix;
     return [
-      { title: 'Play', icon: 'play.fill', onPress: () => mix.play(item, false), quick: true },
-      { title: 'Shuffle', icon: 'shuffle', onPress: () => mix.play(item, true), quick: true },
+      ...quick ? playback : [
+        { title: 'Play', icon: 'play.fill', onPress: () => mix.play(item, false), quick: true },
+        { title: 'Shuffle', icon: 'shuffle', onPress: () => mix.play(item, true), quick: true },
+      ],
       open,
       ...customMixes ? mixActions(item, { offline }, mix.actions(item)) : [],
     ];
   }
-  if (item.kind === 'artist' && !offline && !item.dim && similarArtist && item.similarSongsHref) {
-    return [open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];
+  if (item.kind === 'artist' && !item.dim && !blocked && similarArtist && item.similarSongsHref) {
+    return [...playback, open, { title: 'Similar songs', icon: 'waveform', onPress: () => run.open(item.similarSongsHref!) }];
   }
-  return [open];
+  return [...playback, open];
 }
 
 /** iOS: a tile's menu as its page's ⋯ (`CollectionRunners.full`). */

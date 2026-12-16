@@ -22,7 +22,7 @@ import {
   queueSwipeOutcome, queueSwipeThreshold, type QueueDragPart, type QueuePageItem,
 } from './queueLayout';
 import {
-  isUpcoming, queueAcross, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
+  autoplayHint, isUpcoming, queueAcross, queueHistoryPrompt, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
   type QueuePart, type QueueTarget,
 } from './queueList';
 import { pendingQueueRow, queueRow, type QueueList } from './session';
@@ -489,7 +489,8 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     </Animated.View>}
     <Dialog
       visible={confirmClear}
-      title="Clear listening history?"
+      title={`${queueHistoryPrompt.label}?`}
+      text={queueHistoryPrompt.detail}
       confirm={{ label: 'Clear history', onPress: () => { setConfirmClear(false); actions.clearHistory(); } }}
       dismiss={{ label: 'Cancel', onPress: () => setConfirmClear(false) }}
       onDismiss={() => setConfirmClear(false)}
@@ -587,7 +588,7 @@ function HeadingContent({ title, detail, action, onAction }: {
       {detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
     </View>
     {action
-      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
+      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : queueHistoryPrompt.label}
         onPress={() => onAction(action)} />
       : null}
   </View>;
@@ -600,7 +601,7 @@ const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: bool
     <View style={styles.headingTitle}>
       <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
-        {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
+        {autoplayHint(on)}.
       </Text>
     </View>
   </View>;
@@ -614,7 +615,7 @@ const EmptyUpNext = memo(function EmptyUpNext({ autoplay, height }: { autoplay: 
     </View>
     <Text variant="titleMediumEmphasized" numberOfLines={1} style={styles.emptyText}>Nothing up next</Text>
     <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={3} style={styles.emptyText}>
-      {autoplay ? 'Songs you add to the queue appear here.' : 'Songs you add to the queue appear here. Turn on Autoplay to keep the music going.'}
+      Songs you add to the queue appear here.{!autoplay ? ' Turn on Autoplay to keep the music going.' : ''}
     </Text>
   </View>;
 });
