@@ -8,9 +8,8 @@ import { explicitMarkLift } from './explicitMark';
 /**
  * A line under the facts, such as the format or the song count. VoiceOver reads `spoken` in its
  * place. With an `action` the line is a button: the action's name ends it, in the accent colour.
- * `role`: where iOS puts it. A `fact` (the format) joins the line of facts after `info`, so the
- * header keeps one line of details; a `count` ("8 songs · 7 min") goes under the songs, as Apple
- * Music's does, and the header leaves it out. Android shows every line as written.
+ * On iOS a `fact` (the format) gets its own line in the same style as `info`. A `count`
+ * ("8 songs · 7 min") goes under the songs. Android shows every line as written.
  */
 export type DetailLine = { text: string; spoken?: string; action?: { label: string; onPress: () => void }; role?: 'fact' | 'count' };
 
@@ -36,8 +35,8 @@ export type AlbumMetadataProps = {
 const noArtistLinks: NonNullable<AlbumMetadataProps['artistLinks']> = [];
 
 /**
- * The title block of a detail page: the title, the artist as a link, one line of facts (the
- * genre, the year and the format), and any further lines (a note, a download's status). It is
+ * The title block of a detail page: the title, the artist as a link, the genre and year,
+ * the format, and any further lines (a note, a download's status). It is
  * React Native text rather than SwiftUI so the page lays out with its real height, even
  * mid-bounce. Its styles resolve here, inside the page's `ArtworkSurface`, so on a cover's
  * backdrop they all take the artwork palette.
@@ -80,8 +79,8 @@ export function AlbumMetadata({ title, info, artist, artistLinks = noArtistLinks
         </Text>
       </Pressable>
       : <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.artist} numberOfLines={2} lineBreakStrategyIOS="standard">{artist}</Text>)}
-    {facts.length > 0 && <Text maxFontSizeMultiplier={secondaryFontScale} style={[styles.line, styles.factsLine]} numberOfLines={2}
-      accessibilityLabel={facts.map(line => line.spoken ?? line.text).join(', ')}>{facts.map(line => line.text).join(' · ')}</Text>}
+    {facts.map((line, index) => <Text key={index} maxFontSizeMultiplier={secondaryFontScale} numberOfLines={2}
+      style={[styles.line, styles.factsLine, index > 0 && styles.nextFact]} accessibilityLabel={line.spoken}>{line.text}</Text>)}
     {rest.map((line, index) => {
       const { action } = line;
       const text = <Text key={index} maxFontSizeMultiplier={secondaryFontScale} style={styles.line} accessibilityLabel={line.spoken}>
@@ -155,6 +154,7 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   line: { color: colors.muted, fontSize: 15, lineHeight: 20, textAlign: 'center' },
   // What the page is (its genre and year, "Playlist", "Mix") small and semibold under who, as Apple Music's album header.
   factsLine: { fontSize: 13, lineHeight: 18, fontWeight: '600', letterSpacing: -0.08, marginTop: 2 },
+  nextFact: { marginTop: 0 },
   under: {},
   action: { color: colors.accent, fontWeight: '600' },
   pressed: { opacity: 0.6 },
