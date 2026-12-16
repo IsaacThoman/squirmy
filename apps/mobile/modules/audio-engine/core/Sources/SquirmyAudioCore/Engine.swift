@@ -332,14 +332,14 @@ final class Engine {
   private var ranDry = false
 
   /// What `status()` reads without the feed queue, under `reading`: the status as the queue
-  /// last published it; the load not yet done, if any, with the number of loads queued; and
+  /// last published, the latest load or stop still pending, the count of such commands, and
   /// the number of commands queued that change the status, which `status()` waits for.
   private let reading = NSLock()
   private var published: StatusSource
-  private var loading: StatusSource?
-  private var loads = 0
+  private var pendingEntry: StatusSource?
+  private var replacements = 0
   private var ordered = 0
-  /// Loads given so far: an ordered command counts only until a load after it.
+  /// A load or stop supersedes earlier ordered commands for status reads.
   private var epoch = 0
 
   init(output: AudioOutput, factory: SourceFactory, config: EngineConfig = EngineConfig(),
@@ -361,23 +361,30 @@ final class Engine {
   // MARK: - Commands, from any thread
 
   func load(_ item: EngineItem, autoplay: Bool) {
-    // Reported at once, as the engine reports the load as it starts it: `status()` then never
-    // waits for the load itself, which sets up the output (tens of milliseconds on a phone).
-    // What it reports replaces whatever the commands before it would have changed, so the
-    // status no longer waits for those either.
+    replaceEntry(item, autoplay: autoplay)
+  }
+
+  func stop() { replaceEntry(nil, autoplay: false) }
+
+  /// Loading and stopping both replace the entire entry. Report the result immediately
+  /// so a synchronous status read during account switching never waits for AVFoundation
+  /// to tear down the previous output. The feed queue still runs every command in order.
+  private func replaceEntry(_ item: EngineItem?, autoplay: Bool) {
     reading.lock()
     defer { reading.unlock() }
     let shown = shownSource
-    loads += 1
+    replacements += 1
     epoch += 1
     ordered = 0
-    loading = StatusSource(entryId: item.entryId, state: .loading, playing: autoplay, airPlay: shown.airPlay, rate: shown.rate, sampleRate: shown.sampleRate,
-                           frame: Int64((max(0, item.startMs) / 1000 * shown.sampleRate).rounded()), spans: [], clock: shown.clock)
-    // Queued under the lock, so commands reach the queue in the order they were counted.
+    pendingEntry = StatusSource(entryId: item?.entryId, state: item == nil ? .idle : .loading, playing: autoplay,
+                                airPlay: shown.airPlay, rate: shown.rate, sampleRate: shown.sampleRate,
+                                frame: Int64((max(0, item?.startMs ?? 0) / 1000 * shown.sampleRate).rounded()), spans: [], clock: shown.clock)
     queue.async {
-      self.doLoad(item, autoplay: autoplay)
+      if let item { self.doLoad(item, autoplay: autoplay) }
+      else { self.doStop() }
     }
   }
+
   func preload(_ item: EngineItem?) { perform { self.doPreload(item) } }
   func setRate(_ rate: Double) {
     guard rate.isFinite, (0.5...2).contains(rate) else { return }
@@ -399,7 +406,6 @@ final class Engine {
       self.updateCompressedVolume()
     }
   }
-  func stop() { perform(ordered: true) { self.doStop() } }
   func holdAudioSession(_ hold: Bool) { perform { self.doHold(hold) } }
   /// The equalizer's curve, or `nil` for none, crossfaded over 10 ms.
   func setEqualizer(_ curve: EqualizerCurve?) {
@@ -440,8 +446,8 @@ final class Engine {
    * The status now, with the position read from the clock. It never waits for the feed queue's
    * work, which can take tens of milliseconds (a load sets up the output) while JavaScript
    * waits for the answer: it reads what the queue published when it last finished a step, and
-   * the clock. A load shows at once (`load`); after a command that changes what it reports
-   * (play, pause, seek, stop, the system's) and no load since, it waits for the queue as
+   * the clock. A load or stop shows at once (`replaceEntry`); after a command that changes what it reports
+   * (play, pause, seek, the system's) and no load or stop since, it waits for the queue as
    * before, so it never reports the status from before a command its caller gave.
    */
   func status() -> EngineStatus {
@@ -486,7 +492,7 @@ final class Engine {
   private func perform(ordered: Bool = false, _ work: @escaping () -> Void) {
     reading.lock()
     defer { reading.unlock() }
-    // A load after it makes it count no more (`load`).
+    // A later load or stop supersedes this command for status reads.
     let counted = ordered ? epoch : nil
     if ordered { self.ordered += 1 }
     queue.async {
@@ -543,7 +549,7 @@ final class Engine {
     seeking = false
     log("\(item.entryId) load at \(Int(item.startMs)) ms (\(item.decoder.rawValue))\(autoplay ? ", playing" : "")")
     state = .loading
-    emitStatus(finishingLoad: true)
+    emitStatus(finishingReplacement: true)
     resumeTicking()
     tick()
   }
@@ -666,7 +672,8 @@ final class Engine {
     buffering = false
     seeking = false
     interruptedEntryId = nil
-    setState(.idle, always: true)
+    state = .idle
+    emitStatus(finishingReplacement: true)
     if !holding && outgoing == nil { session?.deactivate() }
     tick()
   }
@@ -1411,7 +1418,8 @@ final class Engine {
   private func restart(fadingOut: Bool = false) {
     let playhead = Int64(output.currentFrame())
     let wasRunning = output.rate > 0
-    output.setRate(0, at: playhead)
+    // Setting the same stopped rate can still acquire the system audio queue lock.
+    if wasRunning { output.setRate(0, at: playhead) }
     if fadingOut && wasRunning {
       // Rapid commands can replace the destination during a fade. Finish that same tail.
       if outgoing.map({ playhead >= $0.end }) ?? true {
@@ -1744,20 +1752,20 @@ final class Engine {
 
   /// Hands `status()` what the queue has made of its last step. On the queue, at the end of each
   /// step and before emitting an event so listeners reading `status()` never see stale state.
-  private func publish(_ source: StatusSource? = nil, finishingLoad: Bool = false, finishingOrdered counted: Int? = nil) {
+  private func publish(_ source: StatusSource? = nil, finishingReplacement: Bool = false, finishingOrdered counted: Int? = nil) {
     let source = source ?? statusSource()
     reading.lock()
     published = source
-    if finishingLoad {
-      loads -= 1
-      if loads == 0 { loading = nil }
+    if finishingReplacement {
+      replacements -= 1
+      if replacements == 0 { pendingEntry = nil }
     }
     if counted == epoch { ordered -= 1 }
     reading.unlock()
   }
 
-  /// Under `reading`: a load not yet done shows as it will start.
-  private var shownSource: StatusSource { loading ?? published }
+  /// Under `reading`, show the newest replacement until the queue catches up.
+  private var shownSource: StatusSource { pendingEntry ?? published }
 
   private func setState(_ state: EngineState, always: Bool = false) {
     guard state != self.state || always else { return }
@@ -1765,9 +1773,9 @@ final class Engine {
     emitStatus()
   }
 
-  private func emitStatus(finishingLoad: Bool = false) {
+  private func emitStatus(finishingReplacement: Bool = false) {
     let source = statusSource()
-    publish(source, finishingLoad: finishingLoad)
+    publish(source, finishingReplacement: finishingReplacement)
     listener?(.status(source.status()))
   }
 

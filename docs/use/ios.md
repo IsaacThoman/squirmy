@@ -1,6 +1,6 @@
 # The iOS app
 
-The iOS app plays music from Squirmy, OpenSubsonic and Jellyfin servers. With Squirmy, it also joins your shared playback session. This page covers getting the app, connecting it, what it does, and what is not finished.
+The iOS app plays music from Squirmy, OpenSubsonic, Jellyfin, Plex and Emby servers. With Squirmy, it also joins your shared playback session. This page covers getting the app, connecting it, what it does, and what is not finished.
 
 ## Getting the app
 
@@ -43,7 +43,7 @@ For working on the app itself, the [README](https://github.com/IsaacThoman/squir
 
 ## Connecting to your server
 
-Choose **Subsonic** for Navidrome or another OpenSubsonic server, or **Jellyfin** for a Jellyfin music library. See [Playing from other music servers](../other-music-servers.md) for sign-in, downloads, lyrics and the features available on each server.
+Under **Server Type**, choose **OpenSubsonic** for Navidrome or another Subsonic server. Choose **Jellyfin**, **Plex** or **Emby** for those music libraries. See [Playing from other music servers](../other-music-servers.md) for sign-in, downloads, lyrics and the features available on each server.
 
 For a Squirmy server, leave **Squirmy** selected.
 

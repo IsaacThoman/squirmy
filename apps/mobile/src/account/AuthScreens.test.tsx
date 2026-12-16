@@ -5,10 +5,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect, useImperativeHandle, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthFieldProps, AuthLinkProps, AuthPageProps, AuthSectionProps, AuthSubmitProps } from './AuthForm';
-import { PendingScreen, SignInScreen } from './AuthScreens';
+import { ConnectScreen, PendingScreen, SignInScreen } from './AuthScreens';
 
 const harness = vi.hoisted(() => ({
+  startLink: vi.fn(),
   account: {
+    accounts: [],
+    linkPlex: vi.fn(),
     state: {} as Record<string, unknown>,
     unsaved: false,
     signIn: vi.fn(),
@@ -25,6 +28,10 @@ const harness = vi.hoisted(() => ({
   backHandlers: [] as (() => void)[],
 }));
 
+vi.mock('@squirmy/client-core', async original => ({
+  ...await original<typeof import('@squirmy/client-core')>(),
+  startPlexLink: harness.startLink,
+}));
 vi.mock('react-native', () => ({
   Linking: { openURL: vi.fn() },
   Platform: { OS: 'ios' },
@@ -44,7 +51,7 @@ vi.mock('./AccountProvider', () => ({
 }));
 vi.mock('./approval', () => ({ useApprovalSocket: () => undefined }));
 vi.mock('./accountSheetModel', () => ({ signOutText: () => ['Sign Out', ''] }));
-vi.mock('./storage', () => ({ lastUsername: () => 'alice', rememberUsername: vi.fn() }));
+vi.mock('./storage', () => ({ clientDevice: async () => ({ id: 'phone' }), lastUsername: () => 'alice', rememberUsername: vi.fn() }));
 vi.mock('./storageUsage', () => ({ accountTitle: () => 'Alice' }));
 vi.mock('./DeleteAccountScreen', () => ({
   DeleteAccountScreen: ({ onClose }: { onClose: () => void }) => (
@@ -68,6 +75,7 @@ vi.mock('../dialog', () => ({ showAlert: vi.fn() }));
 vi.mock('./AuthForm', () => ({
   AuthPage: ({ title, children }: AuthPageProps) => <div><h1>{title}</h1>{children}</div>,
   AuthSection: ({ footer, children }: AuthSectionProps) => <section>{children}{footer ? <p>{footer}</p> : null}</section>,
+  ServerPicker: () => null,
   AuthServer: () => <div />,
   AuthNote: ({ text }: { text: string }) => <p>{text}</p>,
   AuthLink: ({ title, onPress }: AuthLinkProps) => <button type="button" onClick={onPress}>{title}</button>,
@@ -143,8 +151,49 @@ describe('PendingScreen Android system Back', () => {
 });
 
 describe('external account sign-in', () => {
-  it('allows a Jellyfin user with no password to sign in', async () => {
-    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'jellyfin' } };
+  it('can cancel a stalled Plex connection and pick another address without linking again', async () => {
+    vi.useFakeTimers();
+    try {
+      harness.account.state = { status: 'connect', previous: { ...server, protocol: 'plex' } };
+      const local = { name: 'Records', url: 'https://local.test' };
+      const remote = { name: 'Records', url: 'https://remote.test' };
+      const poll = vi.fn().mockResolvedValue([local, remote]);
+      harness.startLink.mockResolvedValue({ code: 'ABCD', poll });
+      const stalled = Promise.withResolvers<void>();
+      const select = vi.fn();
+      harness.account.linkPlex.mockReturnValueOnce(stalled.promise).mockResolvedValueOnce({
+        choose: { libraries: [{ id: '2', name: 'Concerts' }], select },
+      });
+      wrap(<ConnectScreen />);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Link with Plex' })); });
+      expect(screen.getByText('ABCD')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      fireEvent.click(screen.getByText(/local.test/));
+      const signal = harness.account.linkPlex.mock.calls[0]![1] as AbortSignal;
+      fireEvent.click(screen.getByText('Cancel Connection'));
+      expect(signal.aborted).toBe(true);
+      await act(async () => { fireEvent.click(screen.getByText(/remote.test/)); });
+      await act(async () => { stalled.reject(new Error('cancelled')); });
+      fireEvent.click(screen.getByText('Concerts'));
+      expect(select).toHaveBeenCalledWith('2');
+      expect(poll).toHaveBeenCalledTimes(1);
+      expect(harness.startLink).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['', ' server-token '])('signs in to Plex without a username using token %j', async token => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol: 'plex' } };
+    wrap(<SignInScreen />);
+    expect(screen.queryByLabelText('Username')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Plex token'), { target: { value: token } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
+    await waitFor(() => expect(harness.account.signIn).toHaveBeenCalledWith('', token.trim()));
+  });
+
+  it.each(['jellyfin', 'emby'])('allows a %s user with no password to sign in', async protocol => {
+    harness.account.state = { status: 'signIn', server: { ...server, protocol } };
     wrap(<SignInScreen />);
     fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
     await waitFor(() => expect(harness.account.signIn).toHaveBeenCalledWith('alice', ''));

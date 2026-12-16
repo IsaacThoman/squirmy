@@ -27,6 +27,14 @@ export function useIsExternal(): boolean {
   return useExternalSession() !== null
 }
 
+export function usePlaylistFields() {
+  const kind = useExternalSession()?.account.kind
+  return {
+    description: kind !== 'jellyfin',
+    visibility: kind !== 'emby' && kind !== 'plex',
+  }
+}
+
 export function useExternalActions(): Pick<ExternalController, 'connect' | 'disconnect'> {
   const controller = useContext(ExternalSessionContext)
   if (!controller) throw new Error('useExternalActions needs an ExternalSessionProvider')

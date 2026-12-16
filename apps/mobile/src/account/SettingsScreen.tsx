@@ -57,7 +57,7 @@ export function SettingsScreen() {
   const { settings, update } = screen;
   const external = state.status === 'signedIn' ? state.server.external : undefined;
   const isExternal = Boolean(external);
-  const showRatings = !isExternal || external?.kind === 'subsonic';
+  const showRatings = !isExternal || external?.kind === 'subsonic' || external?.kind === 'plex';
   const lastFm = screen.lastFm;
   const boosts = useNormalizationBoosts();
   const equalizerAvailable = useEqualizerAvailable();
@@ -98,7 +98,7 @@ export function SettingsScreen() {
       {showRatings && <SettingsSection title="Library" error={screen.errors.library} footer={isExternal ? null : copy.libraryFooter}>
         {!isExternal && <SwitchItem headline={copy.serverMusic.label} supporting={copy.serverMusic.supporting} value={settings.libraryIncludesServerMusic}
           onChange={screen.setLibraryIncludesServerMusic} />}
-        <SwitchItem headline={ratingsLabel} supporting={copy.ratings} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
+        <SwitchItem headline={ratingsLabel} supporting={external?.kind === 'plex' ? 'Plex treats four or five stars as a favorite. Removing the heart clears the rating.' : copy.ratings} value={settings.showRatings ?? false} onChange={screen.setShowRatings} />
         {/* Shown off and inert while an admin keeps explicit content off for the account. */}
         {!isExternal && <SwitchItem headline={explicitLabel} supporting={screen.explicitRestricted ? copy.explicitRestricted : copy.explicit}
           value={screen.allowExplicit} disabled={screen.explicitRestricted} onChange={screen.setAllowExplicit} />}

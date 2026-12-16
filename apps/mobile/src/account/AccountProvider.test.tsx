@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   loginExternal: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
-  initial: null as { server: Server; token: string | null; user: typeof userA | null } | null,
+  initial: null as { server: Server | null; token: string | null; user: typeof userA | null } | null,
 }));
 
 vi.mock('react-native', () => ({
@@ -126,6 +126,36 @@ describe('AccountProvider', () => {
       expect(view.result.current.state).toMatchObject({ status: 'signedIn', user: userB });
       act(() => mocks.unauthorized.at(-1)!());
       expect(mocks.tokens.get(keyB)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('opens only the chosen Plex library after linking from Connect and ignores cancelled selections', async () => {
+    mocks.initial = { server: null, token: null, user: null };
+    const choice = {
+      url: 'https://plex.test', name: 'Living Room',
+      login: async () => ({
+        token: 'plex:secret',
+        account: { kind: 'plex' as const, serverId: 'srv', userId: 'listener', username: 'alice',
+          deviceId: 'd1', serverName: 'Living Room', version: '1', canDownload: true,
+          libraries: [{ id: '1', name: 'Music' }, { id: '2', name: 'Concerts' }] },
+      }),
+    };
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('connect'));
+      const link = () => view.result.current.linkPlex(choice, new AbortController().signal);
+      const first = await link();
+      first?.choose.cancel();
+      await first?.choose.select('1');
+      expect(view.result.current.state.status).toBe('connect');
+      const result = await link();
+      await act(async () => { await result?.choose.select('2'); });
+      expect(view.result.current.state).toMatchObject({
+        status: 'signedIn', token: 'plex:secret', user: { username: 'alice' },
+        server: { url: choice.url, protocol: 'plex', external: { kind: 'plex', libraryId: '2' } },
+      });
     } finally {
       view.unmount();
     }

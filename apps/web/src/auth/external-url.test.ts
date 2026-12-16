@@ -55,7 +55,7 @@ describe('createExternalFetch and createExternalMediaFetch', () => {
     expect(await response.text()).toBe('{"ok":true}')
     expect(baseFetch).toHaveBeenCalledWith(
       'https://music.example.com/subsonic/rest/ping',
-      expect.objectContaining({ credentials: 'omit', method: 'GET' }),
+      expect.objectContaining({ credentials: 'omit', method: 'GET', cache: 'no-store', referrerPolicy: 'no-referrer' }),
     )
 
     const mediaFetch = createExternalMediaFetch('https://music.example.com/subsonic', baseFetch)
@@ -92,5 +92,11 @@ describe('hasQueryCredentials and labels', () => {
   it('formats human labels for external server kinds', () => {
     expect(externalServerLabel('subsonic')).toBe('OpenSubsonic')
     expect(externalServerLabel('jellyfin')).toBe('Jellyfin')
+    expect(externalServerLabel('plex')).toBe('Plex')
+    expect(externalServerLabel('emby')).toBe('Emby')
+  })
+
+  it.each(['X-Plex-Token', 'x-plex-token', 'X%2DPlex%2DToken', 'api_key', 'X-Emby-Token'])('keeps %s out of media controls', key => {
+    expect(hasQueryCredentials(`https://music.example.com/picture?width=300&${key}=secret`)).toBe(true)
   })
 })

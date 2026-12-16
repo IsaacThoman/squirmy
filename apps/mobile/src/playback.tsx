@@ -485,9 +485,17 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         send(target ? { type: 'playQueueEntry', entryId: target.id } : { type: 'pause' });
         return true;
       };
+      // A restored local queue has no server snapshot to replace its saved heart and cover.
+      // Show the saved copy immediately and refresh only the current entry when reachable.
+      const refreshCurrent = () => {
+        if (!external) return;
+        const { current } = client.getSnapshot().session;
+        if (current) tracks.refresh(current.trackId, current.albumId);
+      };
       onOffline.current = offline => {
         plays?.setOffline(offline);
         if (!offline) {
+          refreshCurrent();
           local?.retrySuggestions();
           toldOffline = false;
           playbackStatus.reconnected();
@@ -542,9 +550,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         saveTimer = undefined;
         saveSession();
       };
-      const stopSaving = client.subscribe(() => {
-        saveTimer ??= setTimeout(save, saveDelayMs);
-      });
+      const scheduleSave = () => { saveTimer ??= setTimeout(save, saveDelayMs); };
+      const stopSaving = client.subscribe(scheduleSave);
+      const stopSavingSummaries = external ? tracks.subscribe(scheduleSave) : undefined;
       const appState = AppState.addEventListener('change', status => {
         if (status !== 'active') save();
       });
@@ -562,6 +570,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const android = engine.androidNowPlaying;
       android?.attachMediaSession(account);
       client.start();
+      if (saved && !live.current.offline) refreshCurrent();
       const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
       followPlaying();
       holdWhilePlaying();
@@ -579,6 +588,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopFollowingEngine();
         setPlayingHere(false);
         stopSaving();
+        stopSavingSummaries?.();
         stopPreparing();
         stopHolding();
         stopHoldingEngine();

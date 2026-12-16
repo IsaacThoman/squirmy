@@ -4,13 +4,15 @@ import {
 } from '@squirmy/contracts'
 import { ApiError, createApiClient, type ApiClient, type FetchLike } from '../api/client.js'
 import { externalIds, externalUser, type ExternalStorage } from './identity.js'
+import { createEmby, loginEmby } from './emby.js'
+import { createPlex, loginPlex } from './plex.js'
 import { createJellyfin, loginJellyfin } from './jellyfin.js'
 import { createSubsonic, loginSubsonic } from './subsonic.js'
 import type { ExternalAuth, ExternalBackend, ExternalKind, ExternalLogin } from './types.js'
 export { externalUser, type ExternalStorage }
 
 export function loginExternal(kind: ExternalKind, input: ExternalLogin): Promise<ExternalAuth> {
-  return kind === 'subsonic' ? loginSubsonic(input) : loginJellyfin(input)
+  return { subsonic: loginSubsonic, jellyfin: loginJellyfin, emby: loginEmby, plex: loginPlex }[kind](input)
 }
 
 type Options = ExternalAuth & {
@@ -119,7 +121,7 @@ function library(api: ApiClient, storage: ExternalStorage, backend: ExternalBack
 export function createExternalClient(options: Options): ApiClient & { external: ExternalBackend } {
   const { account, storage } = options
   const user = externalUser(options.baseUrl, account)
-  const backend = (account.kind === 'subsonic' ? createSubsonic : createJellyfin)({
+  const backend = { subsonic: createSubsonic, jellyfin: createJellyfin, emby: createEmby, plex: createPlex }[account.kind]({
     ...options, localUserId: user.id, ...externalIds(user.id, storage),
   })
   const unsupported = (): never => { throw new ApiError(501, 'unsupported', 'This feature needs a Squirmy server.') }

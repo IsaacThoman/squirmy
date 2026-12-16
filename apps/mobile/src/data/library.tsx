@@ -203,6 +203,11 @@ export function LibraryProvider({ children }: PropsWithChildren) {
       for (const like of applied) {
         if (queue.pending.some(item => item.type === like.type && item.id === like.id)) continue;
         patchLike(queryClient, tracks, like.type, like.id, like.liked);
+        if (like.type === 'track' && apiRef.current?.external?.ratingFavorites) {
+          const plan = planChanges([{ kind: 'patch', entity: 'track', id: like.id, fields: { rating: like.liked ? 5 : null } }]);
+          tracks.patch(plan.patches);
+          applyChanges(queryClient, plan, { own: true });
+        }
         remember(`${like.type}:${like.id}`, undefined);
       }
       const rollBack = (like: QueuedLike) => {

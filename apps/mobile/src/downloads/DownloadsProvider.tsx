@@ -145,7 +145,7 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     // The limit is the device's: the other accounts' downloads, kept for when they are opened again, count too.
     void downloadUsageAsync().then(usage => next.setOptions({ otherBytes: otherAccountsBytes(usage, account) }), () => undefined)
       .then(() => current ? next.start() : undefined)
-      .then(() => { if (current) tracks.prime(next.tracks()); })
+      .then(() => { if (current) tracks.prime(next.tracks(), { onlyMissing: true }); })
       .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
     setManager(next);
     return () => {

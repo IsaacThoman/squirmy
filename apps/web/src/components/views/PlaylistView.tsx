@@ -6,6 +6,7 @@ import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
+import { usePlaylistFields } from '@/auth/external'
 import { LikedCover, MadeCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { cachePinEntry } from '@/components/music/library-save-entry'
 import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
@@ -62,6 +63,7 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
   // A finger cannot drag a song onto the sidebar (on a phone it is a drawer over the songs), so touch screens are told the menu's way.
   const touch = useMediaQuery('(pointer: coarse)')
   const library = useLibrary()
+  const fields = usePlaylistFields()
   // Anyone who can see the playlist can share it; the link follows its songs as they change.
   const share: MenuEntry[] = library.sharingEnabled && (owned || playlist.isPublic)
     ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) }]
@@ -103,9 +105,9 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       failure={failure}
       menuEntries={owned ? [
         { label: 'Edit details', icon: <Pencil />, onSelect: onEdit },
-        playlist.isPublic
+        ...(fields.visibility ? [playlist.isPublic
           ? { label: 'Make private', icon: <Lock />, onSelect: onTogglePublic }
-          : { label: 'Make public', icon: <Globe />, onSelect: onTogglePublic },
+          : { label: 'Make public', icon: <Globe />, onSelect: onTogglePublic }] : []),
         ...share,
         ...cachePin,
         ...download,
