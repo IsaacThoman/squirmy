@@ -22,7 +22,7 @@ export function useTabScroll(): SharedValue<number> | undefined {
 }
 
 export function TabAppBar(_props: {
-  title: string; scrollY: SharedValue<number> | undefined; actions?: readonly TabAction[]; account?: () => void; onBack?: () => void;
+  title: string; scrollY: SharedValue<number> | undefined; actions?: readonly TabAction[]; account?: () => void; onBack?: () => void; onLocalBack?: () => void;
 }) {
   return null;
 }

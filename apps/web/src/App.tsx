@@ -1,9 +1,10 @@
 import { lazy, Suspense, type ReactNode } from 'react'
-import { Navigate, Route, Routes } from 'react-router'
+import { Navigate, Route, Routes, useSearchParams } from 'react-router'
 import { AdminOnly, Bootstrap, NativeOnly, RequireSetup, SignedInOnly, SignedOutOnly } from '@/auth/guards'
 import { SplashView } from '@/components/auth/AuthShell'
 import { Page, PageTitle } from '@/components/layout/Page'
 import { Spinner } from '@/components/ui/feedback'
+import { useUrlDraft } from '@/lib/use-url-draft'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
 import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { HomePage, LibraryRedirect, NotFoundPage } from '@/pages/home'
@@ -69,10 +70,19 @@ function HomeRoute() {
 }
 
 function DownloadsPage() {
+  const [params, setParams] = useSearchParams()
+  const [query, setDraft] = useUrlDraft(params.get('q') ?? '')
+  const onQueryChange = (value: string) => {
+    setDraft(value)
+    const next = new URLSearchParams(params)
+    if (value) next.set('q', value)
+    else next.delete('q')
+    setParams(next, { replace: true })
+  }
   return (
     <Page className="max-w-3xl space-y-4 pt-14 md:pt-8">
       <PageTitle>Downloads</PageTitle>
-      <DownloadsPanel />
+      <DownloadsPanel search={{ query, onQueryChange }} />
     </Page>
   )
 }

@@ -3,6 +3,7 @@ import { rgbaToThumbHash } from 'thumbhash';
 import { describe, expect, it } from 'vitest';
 import { artworkSeed, contrast, schemeFromSeed } from '../material/scheme';
 import { backdropColorAt, coverBackdrop, glowBand, lightGlowBand } from './backdrop';
+import { followedLook } from './lyricsMotion';
 
 /** A ThumbHash of a cover red at the top and blue at the bottom. */
 function stripedCover(): string {
@@ -43,6 +44,48 @@ describe('coverBackdrop', () => {
       for (const color of backdrop.colors) expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
     });
   }
+
+  it('carries the artwork colour to both system bars across the light player, queue and lyrics', () => {
+    // Cool, warm, muted, neutral, and no cover. A white fade can pass text contrast checks.
+    for (const rgb of [[24, 148, 99], [202, 120, 34], [52, 72, 99], [155, 155, 155], null]) {
+      const pixels = new Uint8Array(16 * 16 * 4);
+      if (rgb) for (let i = 0; i < pixels.length; i += 4) pixels.set([...rgb, 255], i);
+      const thumbhash = rgb ? btoa(String.fromCharCode(...rgbaToThumbHash(16, 16, pixels))) : null;
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null }) ?? '#5B439E', false, 'content');
+      for (const glows of [true, false, 'art'] as const) {
+        const backdrop = coverBackdrop({ thumbhash }, scheme, false, { glows });
+        const at = (y: number) => Hct.fromInt(argbFromHex(backdropColorAt(backdrop, y)));
+        const middle = at(0.5);
+        for (const y of [0, 1]) {
+          const edge = at(y);
+          expect(edge.tone).toBeLessThanOrEqual(middle.tone + 4.5);
+          if (middle.chroma >= 8) expect(edge.chroma).toBeGreaterThanOrEqual(middle.chroma * 0.7);
+          else expect(edge.chroma).toBeLessThan(8);
+          const color = backdropColorAt(backdrop, y);
+          expect(contrast(scheme.onSurfaceVariant, color)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(scheme.primary, color)).toBeGreaterThanOrEqual(3);
+        }
+      }
+    }
+  });
+
+  it('keeps the previous and upcoming large lyrics readable outside the header fade', () => {
+    const thumbhash = stripedCover();
+    for (const dark of [false, true]) {
+      const scheme = schemeFromSeed(artworkSeed({ thumbhash, color: null })!, dark, 'content');
+      const backdrop = coverBackdrop({ thumbhash }, scheme, dark, { glows: 'art' });
+      for (const [distance, y] of [[-1, 0.22], [1, 0.48]] as const) {
+        const bg = backdropColorAt(backdrop, y);
+        const { opacity } = followedLook(distance, { blur: true, reach: 5, dark });
+        const text = [16, 8, 0].map(shift => {
+          const under = (argbFromHex(bg) >> shift) & 255;
+          const ink = (argbFromHex(scheme.onSurface) >> shift) & 255;
+          return Math.round(under + opacity * (ink - under)).toString(16).padStart(2, '0');
+        });
+        expect(contrast(bg, '#' + text.join(''))).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
 
   it('runs no band of another hue through the page, in light or dark', () => {
     // Mint, with a peach band across the middle: the page stays mint (no pink band, no olive average).

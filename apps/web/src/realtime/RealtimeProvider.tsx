@@ -1,6 +1,6 @@
 import { RealtimeBatch } from '@squirmy/client-core'
 import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChanges, type ServerEvent } from '@squirmy/contracts'
-import { useQueryClient } from '@tanstack/react-query'
+import { onlineManager, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSocketFactory } from '@/api/services'
 import { useIsExternal } from '@/auth/external'
@@ -60,6 +60,8 @@ function SocketRealtimeProvider({ children }: { children: ReactNode }) {
     let retry: ReturnType<typeof setTimeout> | undefined
     const recheckSession = () => queryClient.invalidateQueries({ queryKey: queryKeys.me(), exact: true })
     const onConnect = () => {
+      // A self-hosted server on the LAN can be reachable even without internet.
+      onlineManager.setOnline(true)
       setConnected(true)
       setDown(false)
       // Anything could have changed while the connection was down.

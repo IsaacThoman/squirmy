@@ -6,20 +6,26 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { track } from '../library-store/testRows';
+import { renderHook } from '../../test/render';
+import { announce } from '../inlineFeedback';
+import { LibraryIndex } from '../library-store/model';
+import { attachLibraryStore } from '../library-store/registry';
+import { artist, track } from '../library-store/testRows';
 import { HttpReach } from './reachability';
 import { LibraryProvider, useLibraryActions, useLikeFailure, useLiked, usePlaylistActions, useTrack, useTrackStore } from './library';
 import { RealtimeProvider } from './realtime';
 
 const mocks = vi.hoisted(() => ({
   account: vi.fn(),
+  accountKey: 'http://localhost|u1',
+  library: null as { index: LibraryIndex } | null,
   signedInApi: vi.fn(),
   io: vi.fn(),
 }));
 
 vi.mock('../account/AccountProvider', () => ({
   useAccount: mocks.account,
-  useAccountKey: () => 'http://localhost|u1',
+  useAccountKey: () => mocks.accountKey,
   useSignedInApi: mocks.signedInApi,
   useWantlistEnabled: () => false,
 }));
@@ -56,7 +62,7 @@ vi.mock('./accountStorage', () => ({
   },
 }));
 vi.mock('./cache', () => ({ forgetSavedPages: vi.fn() }));
-vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => null }));
+vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => mocks.library }));
 
 class Socket extends EventEmitter {
   readonly io = new EventEmitter();
@@ -160,6 +166,7 @@ describe('LibraryProvider heart updates', () => {
   });
 
   afterEach(() => {
+    mocks.library = null;
     vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.clearAllMocks();
@@ -245,7 +252,8 @@ describe('LibraryProvider heart updates', () => {
         await vi.advanceTimersByTimeAsync(100);
       });
       expect(ctx.observedLikes.slice(afterSecondTap).every(value => value === true)).toBe(true);
-      expect(ctx.store.peek(ctx.song.id, ctx.song.album?.id)?.liked).toBe(true);
+      expect(ctx.store.peek(ctx.song.id, ctx.song.album?.id)).toMatchObject({ liked: true, inLibrary: true });
+      expect(ctx.client.getQueryData(queryKeys.track(ctx.song.id))).toMatchObject({ liked: true, inLibrary: true });
 
       // Echo #2 arrives and flushes cleanly.
       await act(async () => {
@@ -253,6 +261,121 @@ describe('LibraryProvider heart updates', () => {
         await vi.advanceTimersByTimeAsync(100);
       });
       expect(ctx.observedLikes.slice(afterSecondTap).every(value => value === true)).toBe(true);
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it.each(['before', 'after'])('restores a committed removal when a second save fails %s its predecessor’s echo flushes', async when => {
+    const ctx = await setup(true);
+    try {
+      await act(async () => ctx.setLiked('track', ctx.song.id, false));
+      await act(async () => ctx.setLiked('track', ctx.song.id, true));
+      await act(async () => {
+        ctx.socket.change([{ kind: 'patch', entity: 'track', id: ctx.song.id, fields: { liked: false, inLibrary: false } }]);
+        ctx.unlikeCalls[0]!.resolve();
+      });
+      if (when === 'after') {
+        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        expect(ctx.store.recording(ctx.song.id)).toMatchObject({ liked: true, inLibrary: true });
+      }
+      await act(async () => ctx.likeCalls[0]!.reject(new ApiError(500, 'internal', 'Server error')));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(ctx.store.recording(ctx.song.id)).toMatchObject({ liked: false, inLibrary: false });
+      expect(ctx.client.getQueryData(queryKeys.track(ctx.song.id))).toMatchObject({ liked: false, inLibrary: false });
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it('restores membership on refusal when the queue alone holds the song under its album', async () => {
+    const ctx = await setup(false);
+    try {
+      ctx.client.removeQueries({ queryKey: queryKeys.track(ctx.song.id) });
+      await act(async () => ctx.setLiked('track', ctx.song.id, true));
+      expect(ctx.store.recording(ctx.song.id)).toMatchObject({ liked: true, inLibrary: true });
+      await act(async () => ctx.likeCalls[0]!.reject(new ApiError(500, 'internal', 'Server error')));
+      expect(ctx.store.recording(ctx.song.id)).toEqual(ctx.song);
+      expect(ctx.client.getQueryData(queryKeys.track(ctx.song.id))).toBeUndefined();
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it('restores a refused removal from the queue when Liked Songs held the only query copy', async () => {
+    const ctx = await setup(true);
+    try {
+      ctx.client.removeQueries({ queryKey: queryKeys.track(ctx.song.id) });
+      const key = [...queryKeys.likes(), 'track'];
+      const list = { pages: [{ items: [ctx.song], nextCursor: null }], pageParams: [undefined] };
+      ctx.client.setQueryData(key, list, { updatedAt: 123 });
+      await act(async () => ctx.setLiked('track', ctx.song.id, false));
+      expect(ctx.client.getQueryData(key)).toMatchObject({ pages: [{ items: [] }] });
+      await act(async () => ctx.unlikeCalls[0]!.reject(new ApiError(500, 'internal', 'Server error')));
+      expect(ctx.client.getQueryData(key)).toEqual(list);
+      expect(ctx.client.getQueryState(key)?.dataUpdatedAt).toBe(123);
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it.each(['track', 'artist'] as const)('restores a refused %s save when only the synced library holds the row', async type => {
+    const index = new LibraryIndex();
+    const song = track('2', 'album-2', { inLibrary: false });
+    const performer = { ...artist('a2'), inLibrary: false };
+    index.putTrack(song);
+    index.putArtist(performer);
+    mocks.library = { index };
+    const ctx = await setup(false);
+    const detach = attachLibraryStore(ctx.client, { patch: plan => index.patch(plan), covers: () => false });
+    const original = type === 'track' ? song : performer;
+    const current = () => type === 'track' ? index.recording(song.id) : index.artists.get(performer.id);
+    try {
+      await act(async () => ctx.setLiked(type, original.id, true));
+      expect(current()).toMatchObject({ liked: true, inLibrary: true });
+      await act(async () => ctx.likeCalls[0]!.reject(new ApiError(500, 'internal', 'Server error')));
+      expect(current()).toEqual(original);
+      expect(index.likes.size).toBe(0);
+    } finally {
+      detach();
+      ctx.close();
+    }
+  });
+
+  it('finds a song in a later history page and restores its membership on refusal', async () => {
+    const ctx = await setup(false);
+    try {
+      ctx.client.removeQueries({ queryKey: queryKeys.track(ctx.song.id) });
+      const history = { pages: [{ items: [] }, { items: [{ track: ctx.song }] }], pageParams: [undefined, 'cursor'] };
+      ctx.client.setQueryData(queryKeys.history(), history);
+      const key = [...queryKeys.likes(), 'track'];
+      const list = { pages: [{ items: [], nextCursor: null }], pageParams: [undefined] };
+      ctx.client.setQueryData(key, list, { updatedAt: 123 });
+      await act(async () => ctx.setLiked('track', ctx.song.id, true));
+      expect(ctx.client.getQueryData(key)).toMatchObject({
+        pages: [{ items: [{ id: ctx.song.id, liked: true, inLibrary: true }] }],
+      });
+      expect(ctx.client.getQueryState(key)?.dataUpdatedAt).toBe(123);
+      await act(async () => ctx.likeCalls[0]!.reject(new ApiError(500, 'internal', 'Server error')));
+      expect(ctx.client.getQueryData(queryKeys.history())).toEqual(history);
+      expect(ctx.client.getQueryData(key)).toEqual(list);
+    } finally {
+      ctx.close();
+    }
+  });
+
+  it('leaves Liked Songs untouched when the server confirms an optimistic addition or removal', async () => {
+    const ctx = await setup(false);
+    try {
+      const key = [...queryKeys.likes(), 'track'];
+      ctx.client.setQueryData(key, { pages: [{ items: [], nextCursor: null }], pageParams: [undefined] });
+      for (const liked of [true, false]) {
+        await act(async () => ctx.setLiked('track', ctx.song.id, liked));
+        await ctx.client.invalidateQueries({ queryKey: key, refetchType: 'none' });
+        const before = ctx.client.getQueryState(key);
+        await act(async () => (liked ? ctx.likeCalls : ctx.unlikeCalls)[0]!.resolve());
+        expect(ctx.client.getQueryState(key)).toBe(before);
+      }
     } finally {
       ctx.close();
     }
@@ -277,6 +400,106 @@ describe('LibraryProvider heart updates', () => {
     } finally {
       ctx.close();
     }
+  });
+});
+
+describe('LibraryProvider song and artist blocks', () => {
+  afterEach(() => {
+    mocks.accountKey = 'http://localhost|u1';
+    vi.clearAllMocks();
+  });
+
+  function pendingBlocks() {
+    const client = new QueryClient();
+    const song = track('1', 'album-1');
+    const performer = { ...artist('a2'), blocked: true };
+    const songKey = queryKeys.track(song.id);
+    const artistKey = queryKeys.artist(performer.id);
+    const me = [...queryKeys.me(), 'http://localhost', 't1'];
+    client.setQueryData(songKey, song);
+    client.setQueryData(artistKey, performer);
+    client.setQueryData(me, { id: 'u1', blockedArtistIds: [performer.id] });
+    const request = deferred();
+    mocks.signedInApi.mockReturnValue({ userdata: { blockTrack: () => request.promise, unblockArtist: () => request.promise } });
+    const view = renderHook(useLibraryActions, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}><LibraryProvider>{children}</LibraryProvider></QueryClientProvider>,
+    });
+    const done = Promise.all([
+      view.result.current.setTrackBlocked(song.id, true, song.title),
+      view.result.current.setArtistBlocked(performer.id, false, performer.name),
+    ]);
+    expect(client.getQueryData(songKey)).toMatchObject({ blocked: true });
+    expect(client.getQueryData(artistKey)).toMatchObject({ blocked: false });
+    expect(client.getQueryData(me)).toMatchObject({ blockedArtistIds: [] });
+    return { client, song, songKey, performer, artistKey, me, view, request, done };
+  }
+
+  it.each(['refused', 'accepted'])('leaves the next account alone when the changes are %s after switching', async outcome => {
+    const { client, song, songKey, performer, artistKey, view, request, done } = pendingBlocks();
+    client.clear();
+    mocks.accountKey = 'http://localhost|u2';
+    mocks.signedInApi.mockReturnValue({ userdata: {} });
+    view.rerender();
+    const nextMe = [...queryKeys.me(), 'http://localhost', 't2'];
+    const nextUser = { id: 'u2', blockedArtistIds: [] };
+    client.setQueryData(nextMe, nextUser);
+    client.setQueryData(songKey, { ...song, blocked: true });
+    client.setQueryData(artistKey, { ...performer, blocked: false });
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+
+    if (outcome === 'refused') request.reject(new Error('Refused'));
+    else request.resolve();
+    await done;
+
+    expect(client.getQueryData(songKey)).toMatchObject({ blocked: true });
+    expect(client.getQueryData(artistKey)).toMatchObject({ blocked: false });
+    expect(client.getQueriesData({ queryKey: queryKeys.me() })).toEqual([[nextMe, nextUser]]);
+    expect(announce).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it('ignores refusals after the provider unmounts', async () => {
+    const { client, view, request, done } = pendingBlocks();
+    view.unmount();
+    client.clear();
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    request.reject(new Error('Refused'));
+    await done;
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+    expect(announce).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('only persists a standalone file block after confirmation (accepted = %s)', async accepted => {
+    const client = new QueryClient();
+    const request = deferred();
+    mocks.signedInApi.mockReturnValue({ userdata: { blockTrack: () => request.promise } });
+    const view = renderHook(() => ({ actions: useLibraryActions(), tracks: useTrackStore() }), {
+      wrapper: ({ children }) => <QueryClientProvider client={client}><LibraryProvider>{children}</LibraryProvider></QueryClientProvider>,
+    });
+    const listener = vi.fn();
+    const stop = view.result.current.tracks.onBlock(listener);
+    const done = view.result.current.actions.setTrackBlocked('file-only', true);
+    expect(listener).not.toHaveBeenCalled();
+    if (accepted) request.resolve();
+    else request.reject(new Error('Refused'));
+    await done;
+    if (accepted) expect(listener).toHaveBeenCalledExactlyOnceWith('file-only', true);
+    else expect(listener).not.toHaveBeenCalled();
+    stop();
+    view.result.current.tracks.confirmBlocks(new Map([['file-only', { blocked: false }]]));
+    expect(listener).toHaveBeenCalledTimes(accepted ? 1 : 0);
+  });
+
+  it('still rolls back and announces refusals for the current account', async () => {
+    const { client, song, songKey, performer, artistKey, me, request, done } = pendingBlocks();
+    request.reject(new Error('Refused'));
+    await done;
+    expect(client.getQueryData(songKey)).toEqual(song);
+    expect(client.getQueryData(artistKey)).toEqual(performer);
+    expect(client.getQueryData(me)).toMatchObject({ blockedArtistIds: [performer.id] });
+    expect(announce).toHaveBeenCalledWith(`Couldn’t block “${song.title}”. Try again.`);
+    expect(announce).toHaveBeenCalledWith(`Couldn’t unblock ${performer.name}. Try again.`);
   });
 });
 

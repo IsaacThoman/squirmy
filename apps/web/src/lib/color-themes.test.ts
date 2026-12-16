@@ -241,10 +241,11 @@ describe('contrast of text drawn in derived colors', () => {
     expect(contrastRatio(palette.background, flattenHex(palette.mutedText, palette.background))).toBeGreaterThanOrEqual(READABLE)
   })
 
-  it.each(palettes)('%s: the gray of music that does not play stays at 3:1 on the page, cards and the sidebar', (_name, palette) => {
-    // `--color-faded-foreground`: muted text a quarter of the way to the page.
-    const faded = mixHex(flattenHex(palette.mutedText, palette.background), palette.background, 0.25)
-    for (const surface of ['background', 'surface', 'sidebar'] as const) expect(contrastRatio(faded, palette[surface]), surface).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+  it.each(palettes)('%s: unavailable tracks and their active links stay readable on the page, cards and sidebar', (_name, palette) => {
+    for (const surface of ['background', 'surface', 'sidebar'] as const) {
+      const behind = palette[surface]
+      expect(contrastRatio(flattenHex(palette.mutedText, behind), behind), surface).toBeGreaterThanOrEqual(READABLE)
+    }
   })
 
   it.each(palettes)('%s: the selected appearance mode, action text on the action color, reads at 4.5:1', (_name, palette) => {

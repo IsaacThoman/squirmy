@@ -45,6 +45,7 @@ import { albumFooter, discHeading } from './pageText';
 import { releaseTile } from './releaseTile';
 import { addedByNames, playlistEditsItems, playlistInfoLabel } from './playlistPage';
 import { songCount, songCountSentence } from './songCount';
+import { useOfflineView } from './useOfflineView';
 import { useOverdue } from './useOverdue';
 import { emptyCustomMix, emptyHistory, emptyLiked, emptyHomeSongs, emptyMix, emptyPlaylist, emptyTopSongs } from './listEmpty';
 import { mixInfo, mixMeta, updatedLabel } from './customMix';
@@ -127,6 +128,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const firstScreen = useFirstScreenRows();
   const discs = data?.discs;
   const tracks = useMemo(() => discs?.flatMap(disc => disc.tracks) ?? [], [discs]);
+  const local = useOfflineView(tracks, data?.trackCount, id);
   // Songs like the album, under its own: the album's Similar songs mix, made by the server at most
   // once a day. Asked for at once (a tile asks as a finger lands), so it is in by the time it shows.
   const similar = useSimilarMix({ type: 'album', id }, {
@@ -204,8 +206,7 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   }, {
     play: shuffle => play(shuffle),
     enqueue: placement => {
-      actions.enqueue(tracks, placement);
-      reportQueued(data.title, placement);
+      if (actions.enqueue(tracks, placement)) reportQueued(data.title, placement);
     },
     openSimilar: capabilities.similarAlbum && albumMixAvailable(data, viewer) ? () => onOpen(link('songs', similarSongsId('album', data.id))) : undefined,
     addToPlaylist: capabilities.playlists ? () => onOpen(albumPlaylistSheet(data.id)) : undefined,
@@ -243,10 +244,10 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const note = albumNote(data, viewer);
   const footerMeta = albumFooter(data);
   // iOS says the count and length under the songs, as a record's back does (`role: 'count'` keeps it out of the header).
-  const footerCount = tracks.length > 0 ? (onIos ? songCountSentence(tracks.length, data.durationMs) : songCount(tracks, data.durationMs)) : null;
+  const footerCount = tracks.length > 0 ? local.summary ?? (onIos ? songCountSentence(tracks.length, data.durationMs) : songCount(tracks, data.durationMs)) : null;
   const hasFooter = Boolean(footerMeta.date || footerMeta.label || data.description || (onIos && footerCount));
   const sections = albumSections(data.discs, { id: data.id, artistCredit: data.artistCredit }, {
-    context,
+    context, only: local.only,
     onPlay: start => play(undefined, start), onContinue: start => actions.continueFrom(tracks, start, context), onTrackMenu: track => onTrackMenu(track),
   });
   return <DetailPage item={albumCollection(data, link)} tint={data.artwork?.color ?? fallbackTint} backdrop={data.artwork} title={data.title}
@@ -257,7 +258,8 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
       // The format in plain words like the facts above it (the pill is Now Playing's), read by its spoken name.
       format && { text: format.label, spoken: format.accessibilityLabel, role: 'fact' },
       note ? { text: note } : null,
-      tracks.length > 0 && { text: songCount(tracks, data.durationMs), role: 'count' },
+      local.detail,
+      tracks.length > 0 && { text: local.summary ?? songCount(tracks, data.durationMs), role: 'count' },
     ]}
     buttons={buttons} download={control.line} status={versionFailed && <FailureLine message={versionFailure(data.title)} />}
     nav={[
@@ -300,22 +302,24 @@ export function AlbumScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
  * than one, as each disc's numbering starts again at 1. `onPlay` and `onContinue` take the index
  * in the whole album.
  */
-function albumSections(discs: readonly AlbumDetail['discs'][number][], album: { id: string; artistCredit: string }, { context, onPlay, onContinue, onTrackMenu }: {
+function albumSections(discs: readonly AlbumDetail['discs'][number][], album: { id: string; artistCredit: string }, { context, only, onPlay, onContinue, onTrackMenu }: {
   context: PlaybackContext;
+  only?: ReadonlySet<TrackSummary>;
   onPlay: (start: number) => void; onContinue: (start: number) => void; onTrackMenu: (track: TrackSummary) => void;
 }): SongPageSection[] {
   const filled = discs.filter(disc => disc.tracks.length);
   let offset = 0;
-  return filled.map(disc => {
+  return filled.flatMap(disc => {
     const start = offset;
     offset += disc.tracks.length;
+    if (only && !disc.tracks.some(track => only.has(track))) return [];
     return {
       id: String(disc.disc),
       heading: filled.length > 1 ? <DiscHeading title={discHeading(disc)} /> : undefined,
       // As the short list an album's songs were, Android's separators stop short of the row's end; iOS's run to it, as a list's do.
       ...Platform.OS === 'ios' ? {} : { separatorTrailing: shortListSeparatorEnd },
       songs: {
-        tracks: disc.tracks, numbered: true, album, context, onTrackMenu,
+        tracks: disc.tracks, only, numbered: true, album, context, onTrackMenu,
         onPlay: index => onPlay(start + index), onContinue: index => onContinue(start + index),
       },
     };
@@ -377,14 +381,18 @@ function TrackListPage({ item, title, byline, info, tracks, complete = true, pla
     withAll(Boolean(shuffle), start, all => actions.playTracks(all, { start, shuffle, context }));
   };
   const songs: SongListProps = { tracks, artist: context.type === 'artist' ? context.id ?? undefined : undefined, context,
-    onPlay: start => play(undefined, start), onTrackMenu: track => props.onTrackMenu(track) };
+    onPlay: start => play(undefined, start), onTrackMenu: track => props.onTrackMenu(track),
+    onContinue: start => withAll(false, start, all => actions.continueFrom(all, start, context)) };
   // The ⋯ menu plays the whole list, as an album's does.
   const menu = [...playActions(playable, {
     play: shuffle => play(shuffle),
-    enqueue: placement => withAll(false, undefined, all => {
-      actions.enqueue(all, placement);
-      reportQueued(title, placement);
-    }),
+    enqueue: placement => {
+      const add = (all: readonly TrackSummary[]) => {
+        if (actions.enqueue(all, placement)) reportQueued(title, placement);
+      };
+      if (playAll) playAll.enqueue(actions.countsForQueue, add);
+      else add(tracks);
+    },
   }).concat(watchActions), ...extraMenu ?? []];
   const waiting = playAll?.busy ? `Loading ${title}` : busy;
   // Playing could load only part of the list: it says so under the header, for a few seconds.
@@ -444,7 +452,7 @@ function LikedScreen(props: PageProps) {
 
 function HistoryScreen(props: PageProps) {
   const history = useHistory();
-  const playAll = usePlayAll({ list: history, fetchPage: historyPage, tracksOf: historyTracks });
+  const playAll = usePlayAll({ list: history, fetchPage: historyPage, tracksOf: historyTracks, history: true });
   const tracks = useMemo(() => historyTracks(history.items), [history.items]);
   if (!history.data) return <PageFallback query={history} what="your history" onBack={props.onBack} />;
   return <TrackListPage item={recentCollection(props.link)} title="Recently Played" info="Listening history"
@@ -480,6 +488,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     loaded?.items.map(item => item.track), () => download.playlist(loaded!));
   const items = data?.items;
   const tracks = useMemo(() => items?.map(item => item.track) ?? [], [items]);
+  const local = useOfflineView(tracks, placeholder ? undefined : data?.trackCount, id);
   const playable = useAnyPlayable(tracks);
   const watchActions = useWatchActions(capabilities.watch && data && loaded && playable ? { kind: 'playlist', id: data.id, title: data.name } : null);
   // The kept copy has no item ids, and edits need the server.
@@ -506,7 +515,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   useHideTabBarWhile(editing);
   const names = useMemo(() => (capabilities.playlistCollaborators && data ? addedByNames(data) : undefined), [capabilities.playlistCollaborators, data]);
   const songListProps: SongListProps = {
-    tracks,
+    tracks, only: local.only,
     addedByNames: names,
     context: data ? { type: 'playlist', id: data.id, title: data.name } : undefined,
     onPlay: start => play(undefined, start),
@@ -541,8 +550,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
     ...playActions(playable, {
       play: shuffle => play(shuffle),
       enqueue: placement => {
-        actions.enqueue(tracks, placement);
-        reportQueued(data.name, placement);
+        if (actions.enqueue(tracks, placement)) reportQueued(data.name, placement);
       },
     }),
     ...watchActions,
@@ -556,8 +564,11 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   const playlistItem = playlistCollection(data, link);
   return <DetailPage item={playlistItem} tint={data.artworks[0]?.color ?? null} backdrop={collectionBackdrop(playlistItem)} title={data.name}
     // The tile's summary counts the songs too, so the header is the same before and after they load.
-    details={[tracks.length > 0 ? { text: songCount(tracks, data.durationMs), role: 'count' }
-      : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }), role: 'count' }]}
+    details={[
+      tracks.length > 0 ? { text: local.summary ?? songCount(tracks, data.durationMs), role: 'count' }
+        : placeholder && data.trackCount > 0 && { text: songCountLabel(data.trackCount, { durationMs: data.durationMs, complete: true }), role: 'count' },
+      local.detail,
+    ]}
     // Whose it is under the title, only when it is someone else's (as Apple Music's), then what it is
     // with when it last changed ("Playlist · Updated today").
     artist={state.status === 'signedIn' && data.ownerId === state.user.id ? undefined : data.ownerName}
@@ -590,7 +601,7 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
         menu: shareChoices({ kind: 'playlist', id: data.id, title: data.name, artwork: data.artworks[0] }) },
     ]}
     onBack={onBack} bottomInset={bottomInset} songs={tracks.length ? { sections: [{ id: 'songs', songs: songListProps }],
-      footer: onIos && <NextPageFooter loading={false} count={songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
+      footer: onIos && <NextPageFooter loading={false} count={local.summary ?? songCountSentence(tracks.length, data.durationMs)} /> } : undefined}>
     {tracks.length ? null
       : placeholder ? <PlaceholderRows><SkeletonRows count={Math.min(data.trackCount || placeholderRows, firstScreen)} /></PlaceholderRows>
       : <PageEmptyState icon="music.note.list" {...emptyPlaylist(onIos ? 'ios' : 'other')} />}
@@ -633,8 +644,7 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   }, {
     play: shuffle => play(shuffle),
     enqueue: placement => {
-      actions.enqueue(selected, placement);
-      reportQueued(data.name, placement);
+      if (actions.enqueue(selected, placement)) reportQueued(data.name, placement);
     },
     similarSongs: () => onOpen(link('songs', similarSongsId('artist', data.id))),
     // Artists have no share link of their own: the system's share sheet with the artist's page on the server's web app.

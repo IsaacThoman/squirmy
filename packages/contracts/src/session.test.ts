@@ -26,15 +26,20 @@ describe('signal path', () => {
     expect(SignalReport.safeParse({ ...report, source: null }).success).toBe(false)
   })
 
-  it('reads a hello answer with or without one', () => {
+  it('reads a hello answer with or without signal and playback guard support', () => {
     const snapshot = {
       version: 1, queueVersion: 1,
       state: { current: null, playing: false, positionMs: 0, anchorAt: 0, stalled: false, activeDeviceId: null, shuffle: false, repeat: 'off', autoplay: true, context: null, fromManual: false, volumes: {} },
       queue: { manual: [], queue: [], history: [], autoplayQueue: [], playOrder: [], playedInCycle: [] },
       scope: { type: 'shared' },
     }
-    expect(SessionHelloAck.parse({ serverTime: 0, snapshot, devices: [] }).signal).toBeUndefined()
-    expect(SessionHelloAck.parse({ serverTime: 0, snapshot, devices: [], signal: { ...report, deviceId: 'tv' } }).signal?.deviceId).toBe('tv')
+    const hello = { serverTime: 0, snapshot, devices: [] }
+    const legacy = SessionHelloAck.parse(hello)
+    expect(legacy.signal).toBeUndefined()
+    expect(legacy.supportsIfPlayback).toBeUndefined()
+    expect(legacy.restartedFromAnchorAt).toBeUndefined()
+    const updated = { ...hello, signal: { ...report, deviceId: 'tv' }, supportsIfPlayback: true, restartedFromAnchorAt: 0 }
+    expect(SessionHelloAck.parse(updated)).toMatchObject({ signal: { deviceId: 'tv' }, supportsIfPlayback: true, restartedFromAnchorAt: 0 })
   })
 })
 

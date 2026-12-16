@@ -35,7 +35,7 @@ A detached device that looks like a normal one is a trap: the user presses play 
 
 The control lives in the devices picker (web: the Devices popover, `DeviceList`; iOS: the "Playback device" sheet), below the device list, separated by a divider:
 
-- **Play separately on this device** (web says "this tab", iOS "this iPhone"), subtitle *Your other devices keep their own queue.*
+- **Play separately on this device** (web says "this tab", iOS "this iPhone"), subtitle *Your other devices keep their own queue.* On web the subtitle explains whether this tab keeps playing, starts with a paused copy or gets its own empty queue. **Move shared playback here** keeps the devices together.
 
 Pressing it detaches at once, with no confirmation: it is undone by one press. Then:
 
@@ -57,7 +57,7 @@ While detached, the devices picker replaces the device list with what matters no
 
 - A header: **Playing only on this device**, with the current track's title, if any. On iOS it reads **Only on this device**, the marker's words, with "Paused ·" before the title while paused, so it is right whether the phone plays or not.
 - **Rejoin your other devices**: attach as a remote. This device's own queue is discarded and its audio stops; it then shows whatever the shared session is doing (possibly "Playing on Living room").
-- **Bring this queue with me**, subtitle *Your other devices switch to what's playing here*: `attach({ bringQueue: true })`. This device stays the one playing, with no gap, and the shared session takes on its queue, history and settings. Whatever another device was playing stops. Hide this option when the own session has nothing in it (no current track and an empty queue); the server would refuse it with `nothing_to_bring`.
+- **Bring this queue with me** calls `attach({ bringQueue: true })`. The subtitle explains that this queue replaces the shared one. This device stays the one playing, with no gap, and the shared session takes on its queue, history and settings. Whatever another device was playing stops. Offer it for a current song, manual additions alone or songs left in the source list. Without any of these the server would refuse it with `nothing_to_bring`.
 
 Neither asks for confirmation, but **Rejoin** discards a queue, so when this device is playing, show its result on the status line (web) or in the notice (iOS) with the track that stopped: **Rejoined your other devices** / *Stopped "Song title".* The queue it discarded is not recoverable; that is acceptable because detached queues are scratch space by design.
 

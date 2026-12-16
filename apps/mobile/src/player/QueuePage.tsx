@@ -22,7 +22,7 @@ import {
   queueSwipeOutcome, queueSwipeThreshold, type QueueDragPart, type QueuePageItem,
 } from './queueLayout';
 import {
-  isUpcoming, queueAcross, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
+  autoplayHint, isUpcoming, queueAcross, queueHistoryPrompt, queueMoveNotice, queuePartEntries, queueRowSwipes, queueStep, queueSwipes, upcomingLists, upcomingMoves,
   type QueueEdits, type QueuePart, type QueueTarget,
 } from './queueList';
 import { pendingQueueRow, queueRow, type QueueList } from './session';
@@ -437,10 +437,10 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     switch (item.kind) {
       case 'row': return <QueueRow item={item} rowHeight={heights.row} />;
       case 'heading': return <Heading item={item} height={heights.heading} onAction={onHeadingAction} />;
-      case 'autoplay': return <AutoplayHeading on={item.on} height={heights.autoplay} />;
-      case 'empty': return <EmptyUpNext autoplay={item.autoplay} height={heights.empty} />;
+      case 'autoplay': return <AutoplayHeading on={item.on} control={edits.control} height={heights.autoplay} />;
+      case 'empty': return <EmptyUpNext autoplay={item.autoplay} edits={edits} height={heights.empty} />;
     }
-  }, [heights, onHeadingAction]);
+  }, [edits, heights, onHeadingAction]);
 
   const getItemLayout = useCallback((_: ArrayLike<QueuePageItem> | null | undefined, index: number) => ({
     length: offsets[index + 1]! - offsets[index]!, offset: offsets[index]!, index,
@@ -505,7 +505,8 @@ export default function QueuePage({ onTrackMenu, selected = true }: QueueProps) 
     </Animated.View>}
     <Dialog
       visible={confirmClear}
-      title="Clear listening history?"
+      title={`${queueHistoryPrompt.label}?`}
+      text={queueHistoryPrompt.detail}
       confirm={{ label: 'Clear history', onPress: () => { setConfirmClear(false); actions.clearHistory(); } }}
       dismiss={{ label: 'Cancel', onPress: () => setConfirmClear(false) }}
       onDismiss={() => setConfirmClear(false)}
@@ -603,26 +604,26 @@ function HeadingContent({ title, detail, action, onAction }: {
       {detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>{detail}</Text> : null}
     </View>
     {action
-      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : 'Clear listening history'}
+      ? <Button variant="text" label="Clear" accessibilityLabel={action === 'clearQueue' ? 'Clear queue' : queueHistoryPrompt.label}
         onPress={() => onAction(action)} />
       : null}
   </View>;
 }
 
-const AutoplayHeading = memo(function AutoplayHeading({ on, height }: { on: boolean; height: number }) {
+const AutoplayHeading = memo(function AutoplayHeading({ on, control, height }: { on: boolean; control: boolean; height: number }) {
   const colors = useM3Colors();
   return <View style={[styles.heading, styles.autoplayHeading, { height }]}>
     <Icon name="infinity" size={24} color={on ? colors.primary : colors.onSurfaceVariant} filled={on} />
     <View style={styles.headingTitle}>
       <Text variant="titleMediumEmphasized" accessibilityRole="header" numberOfLines={1}>Autoplay</Text>
       <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
-        {on ? 'Similar music keeps playing when the queue ends.' : 'Turn on Autoplay to keep listening.'}
+        {autoplayHint(on, control)}.
       </Text>
     </View>
   </View>;
 });
 
-const EmptyUpNext = memo(function EmptyUpNext({ autoplay, height }: { autoplay: boolean; height: number }) {
+const EmptyUpNext = memo(function EmptyUpNext({ autoplay, edits, height }: { autoplay: boolean; edits: QueueEdits; height: number }) {
   const colors = useM3Colors();
   return <View style={[styles.empty, { height }]} accessible>
     <View style={[styles.emptyIcon, { backgroundColor: colors.secondaryContainer }]}>
@@ -630,7 +631,8 @@ const EmptyUpNext = memo(function EmptyUpNext({ autoplay, height }: { autoplay: 
     </View>
     <Text variant="titleMediumEmphasized" numberOfLines={1} style={styles.emptyText}>Nothing up next</Text>
     <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={3} style={styles.emptyText}>
-      {autoplay ? 'Songs you add to the queue appear here.' : 'Songs you add to the queue appear here. Turn on Autoplay to keep the music going.'}
+      {edits.enqueue ? 'Songs you add to the queue appear here.' : 'Only the host can add songs.'}
+      {!autoplay && edits.control ? ' Turn on Autoplay to keep the music going.' : ''}
     </Text>
   </View>;
 });

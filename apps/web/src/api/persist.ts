@@ -1,5 +1,5 @@
 import { queryKeys, type SetupStatus, type User } from '@squirmy/contracts'
-import { defaultShouldDehydrateQuery, dehydrate, hydrate, type DehydratedState, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
+import { defaultShouldDehydrateQuery, dehydrate, hydrate, onlineManager, type DehydratedState, type Query, type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { setupStatusKey, signOutPending } from '@/auth/session'
 import { hasOfflineAudio } from '@/lib/offline-downloads'
 
@@ -139,6 +139,10 @@ export async function restoreQueryCache(client: QueryClient): Promise<boolean> {
  */
 export async function restoreBeforeRender(client: QueryClient, warm: () => void): Promise<void> {
   const stored = await restore(client).catch((): Stored => ({}))
+  // A fresh tab starts with Query assuming it is online. When the entire signed-in
+  // shell was restored offline, wait for reconnect instead of retrying every page.
+  // Without both records the bootstrap must still be able to reach its error screen.
+  if (stored.record?.setup && !stored.record.setup.needsSetup && !navigator.onLine) onlineManager.setOnline(false)
   if (stored.userId && !stored.record) warm()
 }
 

@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { albumTypeLabel, formatBytes, formatDuration, formatReleaseDate, formatRemaining, formatTotalDuration, plural, releaseSubtitle, songCountLabel } from './format.js'
+import { albumTypeLabel, formatBytes, formatDuration, formatPlaybackPosition, formatReleaseDate, formatRemaining, formatSpokenDuration, formatTotalDuration, plural, releaseSubtitle, songCountLabel } from './format.js'
+
+describe('spoken durations', () => {
+  it('names the units and skips empty ones', () => {
+    expect(formatSpokenDuration(0)).toBe('0 seconds')
+    expect(formatSpokenDuration(61_990)).toBe('1 minute 1 second')
+    expect(formatSpokenDuration(3_602_000)).toBe('1 hour 2 seconds')
+    expect(formatSpokenDuration(7_320_000)).toBe('2 hours 2 minutes')
+    expect(formatSpokenDuration(Infinity)).toBe('0 seconds')
+  })
+
+  it('matches both displayed clocks, including the final partial second', () => {
+    expect(formatPlaybackPosition(4_720, 274_000)).toBe('4 seconds elapsed, 4 minutes 30 seconds remaining')
+    expect(formatPlaybackPosition(59_999, 60_000)).toBe('59 seconds elapsed, 1 second remaining')
+    expect(formatPlaybackPosition(61_000, 60_000)).toBe('1 minute elapsed, 0 seconds remaining')
+    expect(formatPlaybackPosition(61_000, 0)).toBe('1 minute 1 second elapsed')
+    expect(formatPlaybackPosition(-10_000, 60_000)).toBe('0 seconds elapsed, 1 minute remaining')
+  })
+})
 
 describe('formatDuration', () => {
   it('formats m:ss and drops partial seconds', () => {

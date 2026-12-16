@@ -1,9 +1,9 @@
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import type { PlaylistSummary, User } from '@squirmy/contracts'
-import { PanelLeftOpen } from 'lucide-react'
+import { House, Library, PanelLeftOpen, Search } from 'lucide-react'
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
-import { Outlet, useLocation } from 'react-router'
+import { NavLink, Outlet, useLocation } from 'react-router'
 import { ArtworkBackdrop } from '@/components/music/ArtworkBackdrop'
 import { NowPlaying, type NowPlayingPane } from '@/components/player/NowPlaying'
 import { ListenTogetherProvider } from '@/components/player/ListenTogether'
@@ -359,7 +359,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
         </a>
         {/*
           * The page is drawn edge to edge (viewport-fit=cover); the shell keeps everything clear of
-          * a phone's notch and rounded corners. The player pads itself for the home indicator.
+          * a phone's notch and rounded corners. The bottom navigation clears the home indicator.
           */}
         <div ref={frame} data-shell-frame="" className="relative flex h-dvh overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)]">
           {mobile && (
@@ -424,7 +424,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
                   aria-label="Open sidebar"
                   aria-expanded={drawerOpen}
                   style={onArtwork}
-                  // The only way to the navigation on a phone: a 44px touch target around the 32px button.
+                  // A 44px touch target around the 32px button.
                   className="absolute left-2 top-2 z-30 flex size-8 items-center justify-center rounded-md bg-background/70 text-foreground outline-none backdrop-blur-md after:absolute after:-inset-1.5 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <PanelLeftOpen aria-hidden className="size-5" />
@@ -460,6 +460,7 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
             <div ref={bottom} className="shrink-0">
               <OfflineIndicator />
               <ShellPlayer mobile={mobile} queueOpen={queueOpen} setQueueOpen={setQueueOpen} nowPlaying={nowPlaying} setNowPlaying={setNowPlaying} onTogglePopOut={commands.togglePopOut} poppedOut={commands.poppedOut} />
+              {mobile && <PhoneNavigation />}
             </div>
           </div>
           </PlaybackVisibilityContext>
@@ -478,6 +479,28 @@ export const AppShell = memo(function AppShell({ user, playlists, folders, liked
     </SettingsDialogContext>
   )
 })
+
+/** The same three destinations, in the same order, as the native tab bars. */
+function PhoneNavigation() {
+  return (
+    <nav aria-label="Browse" className="flex border-t border-sidebar-border bg-sidebar pb-[env(safe-area-inset-bottom)]">
+      {([
+        ['/', 'Home', House],
+        ['/library', 'Library', Library],
+        ['/search', 'Search', Search],
+      ] as const).map(([to, name, Icon]) => (
+        <NavLink
+          key={to}
+          to={to}
+          className="group flex min-h-14 flex-1 flex-col items-center justify-center gap-1 rounded-md text-xs font-medium text-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:font-bold aria-[current=page]:text-sidebar-foreground dark:aria-[current=page]:text-primary [@media(max-height:32rem)]:min-h-11 [@media(max-height:32rem)]:flex-row [@media(max-height:32rem)]:gap-2"
+        >
+          <Icon aria-hidden className="size-5 group-aria-[current=page]:text-primary group-aria-[current=page]:stroke-[2.5]" />
+          {name}
+        </NavLink>
+      ))}
+    </nav>
+  )
+}
 
 function PopOutMount({ target }: { target: Window }) {
   return (
@@ -559,7 +582,7 @@ function ShellPlayer({ mobile, queueOpen, setQueueOpen, nowPlaying, setNowPlayin
   const { liked, toggleLike } = useCurrentLike()
   const openNowPlaying = () => setNowPlaying(now => ({ ...now, open: true }))
   usePreloadNextArtwork(player.state, nowPlaying.open)
-  if (mobile) return <MiniPlayer player={player} onOpenNowPlaying={openNowPlaying} />
+  if (mobile) return <MiniPlayer player={player} liked={liked} onToggleLike={toggleLike} onOpenNowPlaying={openNowPlaying} />
   return (
     <PlayerBar
       player={player}

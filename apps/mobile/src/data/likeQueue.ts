@@ -63,6 +63,19 @@ export class LikeQueue {
     this.storage.save(this.items);
   }
 
+  /** Preserve the last committed membership across a restart while the next edit is in flight. */
+  confirmMembership(membership: ReadonlyMap<string, boolean>): void {
+    let changed = false;
+    for (const like of this.items) {
+      const confirmed = membership.get(`${like.type}:${like.id}`);
+      if (confirmed === undefined || confirmed === like.inLibrary) continue;
+      // Keep the identity used by run() to distinguish the request from a later tap.
+      like.inLibrary = confirmed;
+      changed = true;
+    }
+    if (changed) this.storage.save(this.items);
+  }
+
   /** Drops everything waiting and returns it, for the hearts to go back: the server could not be reached for too long. */
   giveUp(): QueuedLike[] {
     const dropped = this.items;

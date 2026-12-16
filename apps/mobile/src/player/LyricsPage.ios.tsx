@@ -113,8 +113,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
     onAlternates(alternates.map(({ field }) => field));
     return () => onAlternates([]);
   }, [alternates, onAlternates]);
-  // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
-  // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
+  // Keep the page scrolled to the sung line behind the artwork. Only follow individual words
+  // while drawn (including fade-out). useWordsStarted reads the current word on reveal.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
@@ -356,7 +356,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             const look = lineLook(timed ? index - sung : null, { browsing, blur: blurs, reach, legible: { contrast } });
             const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words} translation={shownLyricAlternates(line, shownAlternates).join('\n')}
-              startMs={line.startMs} active={active} live={active && shown}
+              startMs={line.startMs} active={active} live={active && drawn}
               opacity={look.opacity} blur={look.blur}
               onSeek={seek} onLayout={lineLaidOut} watched={index === watched} />;
           })}

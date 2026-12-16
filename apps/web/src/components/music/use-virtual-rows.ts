@@ -3,12 +3,13 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 /** Fixed-height rows in a scroller shared with headings and other content. */
 export function useVirtualRows({
-  list, scroller, count, rowHeight, focused, pinned, getItemKey,
+  list, scroller, count, rowHeight, focused, pinned, getItemKey, overscan = 8,
 }: {
   list: RefObject<HTMLElement | null>
   scroller: HTMLElement | null
   count: number
   rowHeight: number
+  overscan?: number
   focused?: number
   pinned?: number
   getItemKey?: (index: number) => string
@@ -34,7 +35,7 @@ export function useVirtualRows({
     getScrollElement: () => scroller,
     estimateSize: () => rowHeight,
     getItemKey,
-    overscan: 8,
+    overscan,
     scrollMargin: margin,
     initialRect: { width: 1024, height: 900 },
     // A pane that is still opening can report an empty viewport before it gets its height.

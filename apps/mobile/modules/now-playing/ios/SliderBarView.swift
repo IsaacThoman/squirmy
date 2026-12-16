@@ -17,7 +17,7 @@ import UIKit
  * place of `value`, moving it on a timer about a pixel at a time while `running` (Now Playing
  * open), so React draws nothing as the song plays. It is then the accessibility element
  * (JavaScript gives it the label, the adjustable role and the actions) and says the time
- * played as its value, read from the clock when VoiceOver asks.
+ * played and remaining as its value, read from the clock when VoiceOver asks.
  */
 class SliderBarView: ExpoView {
   let slider = BarSlider()
@@ -96,7 +96,7 @@ class SliderBarView: ExpoView {
       guard let clock else {
         return super.accessibilityValue
       }
-      return PlaybackClock.elapsedText(clock.position())
+      return clock.spokenPosition()
     }
     set { super.accessibilityValue = newValue }
   }

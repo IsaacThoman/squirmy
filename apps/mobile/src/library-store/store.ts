@@ -64,6 +64,8 @@ export class LibraryStore {
   private likesResyncAt = 0;
   /** Rows and keys the server did not answer when asked: not asked for again until a snapshot. */
   private unanswered = new Set<string>();
+  /** Newest values per field received before all copies of a recording are in memory. */
+  private readonly openingPatches: ChangePlan['patches'] = new Map();
   private stopped = false;
   private pulling: Promise<void> | null = null;
   private again = false;
@@ -114,6 +116,13 @@ export class LibraryStore {
     const started = this.now();
     const loaded = await this.storage.load(this.index, () => this.stopped).catch(() => false);
     if (this.stopped) return;
+    // A patch may have reached only some of a song's album rows, or none at all.
+    // Apply it to the completed index before readers can use it as the offline source.
+    if (this.openingPatches.size) {
+      this.index.patch({ patches: this.openingPatches });
+      this.openingPatches.clear();
+      if (!isEmpty(this.index.dirty)) this.scheduleSave();
+    }
     this.index.loaded = true;
     this.index.changed();
     console.info(`[library] read ${this.index.albums.size} albums, ${this.index.playlists.size} playlists and ${this.index.tracks.size} songs in ${this.now() - started} ms`);
@@ -389,7 +398,13 @@ export class LibraryStore {
 
   /** The socket's patches and this device's hearts, at once. */
   patch(plan: ChangePlan): void {
-    if (this.stopped || !this.index.patch(plan)) return;
+    if (this.stopped) return;
+    if (!this.index.loaded) {
+      for (const [id, fields] of plan.patches) {
+        this.openingPatches.set(id, { ...this.openingPatches.get(id), ...fields });
+      }
+    }
+    if (!this.index.patch(plan)) return;
     this.index.changed();
     this.scheduleSave();
   }

@@ -37,8 +37,7 @@ export function usePlaylistMenu(playlist: PlaylistSummary, onPlay?: () => void) 
     onEnqueue: placement => withTracks(tracks => {
       const playable = tracks.filter(track => isPlayable(track, viewer))
       if (!playable.length) return false
-      controls.enqueue(playable, placement)
-      return true
+      return controls.enqueue(playable, placement)
     }),
     playlists: library.playlists.filter(other => other.id !== playlist.id),
     onAddToPlaylist: other => withTracks(tracks => {

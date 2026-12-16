@@ -200,6 +200,7 @@ private class SessionPlayer(private val engine: AndroidAudioEngine) : Forwarding
         .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
         .add(Player.COMMAND_SET_MEDIA_ITEM)
     }
+    // Media3's Commands.Builder is single-use, including on the saved-track path at startup.
     val availableCommands = commands.build()
     val player = getPlayer()
     // Before a decoder is ready, publish the saved track and its clock together. A held

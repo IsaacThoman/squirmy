@@ -3,6 +3,8 @@ import { SongListRows } from './songListRows';
 
 export type SongListProps = {
   tracks: readonly TrackSummary[];
+  /** Display only matching rows. Indices always address the full list, including duplicate songs. */
+  only?: ReadonlySet<TrackSummary>;
   addedByNames?: readonly (string | null | undefined)[];
   /** Shows each track's position on its album instead of its cover. */
   numbered?: boolean;
@@ -10,6 +12,8 @@ export type SongListProps = {
   kind?: string;
   /** Called with the index of the track in `tracks`. Pressing the current song restarts it instead. */
   onPlay: (index: number) => void;
+  /** Called instead of `onPlay` when the current song restarts in the existing queue. */
+  onRestart?: () => void;
   /**
    * Called with the index of a song that can't play and has an album, when it is pressed, as
    * search results open its album on the web. Without it such a row's press does nothing.

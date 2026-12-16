@@ -5,8 +5,8 @@
 // 1. node scripts/e2e-playback.mjs --prepare <music dir>
 //    Writes a synced .lrc next to "Mira Vale/Blue Hour/01 Night Swimming.flac" from
 //    `npm run demo:library -w @squirmy/server -- <music dir>`.
-// 2. Start a server on a fresh database with SQUIRMY_LIBRARY_PATHS=<music dir>, and the
-//    Vite dev server in front of it (SQUIRMY_API_URL).
+// 2. Start a server on a fresh database with SQUIRMY_LIBRARY_PATHS=<music dir>. Serve the
+//    built web app (SQUIRMY_WEB_DIST) or put the Vite dev server in front (SQUIRMY_API_URL).
 // 3. node scripts/e2e-playback.mjs <baseUrl>
 //
 // The demo tracks are very quiet tones, and this run keeps the volume low besides.
@@ -31,6 +31,8 @@ if (args[0] === '--prepare') {
 }
 
 const base = args[0] ?? 'http://localhost:5173'
+const webEngine = process.env.SQUIRMY_E2E_ENGINE === 'web'
+const browserName = { darwin: 'Chrome on macOS', linux: 'Chrome on Linux', win32: 'Chrome on Windows' }[process.platform]
 const admin = { username: 'admin', password: 'correct horse battery' }
 const member = { username: 'robin', password: 'listen closely' }
 const headers = { 'X-Squirmy-Client': 'web', 'X-Squirmy-Request': '1' }
@@ -79,22 +81,14 @@ async function listeningOn(page) {
 /**
  * Records every audio element the page creates and what it does, so the checks can tell
  * whether this page is really making sound, where it is, and how long a track change took.
- * The page's engine (development builds expose it) reports its ends too: one element of
- * `MseEngine` plays every track on one timeline, with no `ended` between them, and says
- * where on it the track playing starts.
+ * MSE plays successive tracks on one timeline. After the natural end below, subtract the
+ * previous track's duration only for the element still playing that source.
  */
 function instrumentAudio() {
   const Native = window.Audio
   const record = { elements: [], events: [] }
   window.__audio = record
-  record.trackStart = () => window.squirmyPageEngine?.inspect?.().current?.start ?? 0
-  record.entry = () => window.squirmyPageEngine?.inspect?.().current?.entryId ?? ''
-  const watch = setInterval(() => {
-    const engine = window.squirmyPageEngine
-    if (!engine) return
-    clearInterval(watch)
-    engine.subscribe(event => { if (event.type === 'ended') record.events.push({ type: 'track ended', at: performance.now() }) })
-  }, 50)
+  record.position = audio => audio.currentTime - (record.previous?.src === audio.currentSrc ? record.previous.duration : 0)
   window.Audio = function Audio(...rest) {
     const element = new Native(...rest)
     record.elements.push(element)
@@ -109,14 +103,14 @@ function instrumentAudio() {
 /** The element that is playing, with the track's position in ms, or null when the page is silent. */
 const sounding = page => page.evaluate(() => {
   const element = window.__audio.elements.find(audio => !audio.paused && !audio.ended && audio.currentSrc)
-  return element ? { src: `${element.currentSrc}#${window.__audio.entry()}`, ms: Math.round((element.currentTime - window.__audio.trackStart()) * 1000) } : null
+  return element ? { src: element.currentSrc, ms: Math.round(window.__audio.position(element) * 1000) } : null
 })
 
 /** Where the audio is in the track, from an element that has played, paused or not. */
 const audioPosition = (page, after = 0) => page.evaluate(after => {
-  const start = window.__audio.trackStart()
-  const element = window.__audio.elements.find(audio => audio.currentSrc && audio.currentTime - start > after)
-  return element ? Math.round((element.currentTime - start) * 1000) : NaN
+  const { elements, position } = window.__audio
+  const element = elements.find(audio => audio.currentSrc && !audio.seeking && position(audio) > after)
+  return element ? Math.round(position(element) * 1000) : NaN
 }, after)
 
 /**
@@ -155,7 +149,7 @@ async function api(context, method, url, data) {
 
 async function signedIn(browser, credentials, viewport = { width: 1440, height: 900 }) {
   const context = await browser.newContext({ viewport })
-  if (process.env.SQUIRMY_E2E_ENGINE === 'web') await context.addInitScript(() => { delete window.MediaSource })
+  if (webEngine) await context.addInitScript(() => { delete window.MediaSource })
   await context.addInitScript(instrumentAudio)
   await api(context, 'POST', '/auth/login', credentials)
   const page = await context.newPage()
@@ -173,8 +167,10 @@ if (status.needsSetup) {
 }
 const a = await signedIn(browser, admin)
 await api(a.context, 'PATCH', '/admin/settings', { musicBrainzEnabled: false, deezerEnabled: false, coverArtArchiveEnabled: false, wikidataEnabled: false, lrclibEnabled: false })
-const scanned = await until(() => api(a.context, 'GET', '/admin/library/stats'), stats => stats.tracks >= 117 && stats.pending === 0, 180_000, 1000)
-check('the demo library is scanned', scanned.tracks >= 117, `${scanned.albums} albums, ${scanned.tracks} tracks`)
+// Pending counts metadata matches. The tagged tracks are playable while matching is off.
+const ready = stats => stats.tracks === 117 && stats.albums === 12 && stats.missing === 0
+const scanned = await until(() => api(a.context, 'GET', '/admin/library/stats'), ready, 180_000, 1000)
+check('the demo library is scanned', ready(scanned), `${scanned.albums} albums, ${scanned.tracks} tracks, ${scanned.missing} missing`)
 const blueHour = (await api(a.context, 'GET', '/collection/albums?sort=title&limit=200')).items.find(album => album.title === 'Blue Hour')
 const page = a.page
 
@@ -184,27 +180,27 @@ await step('album playback', async () => {
   // Quiet: the tones are near silent already; the volume goes down to 20% as well.
   await page.locator('body').click({ position: { x: 5, y: 5 } })
   for (let press = 0; press < 16; press += 1) await page.keyboard.press('ArrowDown')
-  // Until the first sound the player's button spins: never a plain Pause over silence.
+  // The album as a whole plays from its ⋯ menu.
+  await page.getByRole('main').getByRole('button', { name: 'Play & more', exact: true }).click()
+  // A normal start shows Pause without flashing a spinner. Only waits of six seconds spin.
   const watched = page.evaluate(() => new Promise(resolve => {
     const start = performance.now()
-    const bare = []
+    let spinner = null
     const tick = () => {
       const at = Math.round(performance.now() - start)
-      if (window.__audio.elements.some(audio => !audio.paused && audio.currentTime > 0)) return resolve({ bare, at })
       const button = document.querySelector('section[aria-label="Player"] button[aria-label="Pause"]')
-      if (button && button.getAttribute('aria-busy') !== 'true') bare.push(at)
-      if (at > 8000) return resolve({ bare, at: null })
+      if (button?.getAttribute('aria-busy') === 'true') spinner ??= at
+      if (window.__audio.elements.some(audio => !audio.paused && audio.currentTime > 0)) return resolve({ spinner, at })
+      if (at > 8000) return resolve({ spinner, at: null })
       requestAnimationFrame(tick)
     }
     tick()
   }))
-  // The album as a whole plays from its ⋯ menu.
-  await page.getByRole('main').getByRole('button', { name: 'More options', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Play', exact: true }).click()
   await page.getByRole('link', { name: 'Night Swimming', exact: true }).waitFor()
   check('playing an album starts its first track', true, await page.title())
   const start = await watched
-  check('the play button spins until the first sound', start.at !== null && start.bare.length === 0, `sound after ${start.at} ms${start.bare.length ? `, a bare Pause at ${start.bare[0]} ms` : ''}`)
+  check('audio starts without an early spinner', start.at !== null && start.at <= 8000 && (start.spinner === null || start.spinner >= 6000), `sound after ${start.at} ms, spinner ${start.spinner === null ? 'hidden' : `at ${start.spinner} ms`}`)
   check('the audio element is advancing', await advancing(page))
   const session = await api(a.context, 'GET', '/me/session')
   check('this browser became the active device', session.state.activeDeviceId !== null && session.state.playing)
@@ -216,9 +212,10 @@ await step('transport', async () => {
   const paused = await until(() => sounding(page), value => value === null, 2000)
   check('pause stops the audio', paused === null)
   await seekTo(page, 0.5)
-  const target = await until(() => seekValue(page), value => value > 100_000, 2000)
-  const element = await audioPosition(page)
-  check('seeking moves the audio', Math.abs(element - target) < 1500, `${target} ms, audio at ${element} ms`)
+  // A seek beyond the buffer moves the slider before MSE finishes replacing the audio.
+  const landed = ([target, element]) => target > 100_000 && Math.abs(element - target) < 1500
+  const seek = await until(() => Promise.all([seekValue(page), audioPosition(page)]), landed, 2000)
+  check('seeking moves the audio', landed(seek), `${seek[0]} ms, audio at ${seek[1]} ms`)
   await transport(page, 'Play').click()
   check('play resumes', await advancing(page))
   await transport(page, 'Next').click()
@@ -232,17 +229,20 @@ await step('transport', async () => {
 await step('queue', async () => {
   await transport(page, 'Queue').click()
   const queue = page.getByRole('complementary', { name: 'Queue' })
-  const next = queue.getByRole('region', { name: /^(Continue Playing|Up Next)$/ })
+  const next = queue.getByRole('region', { name: 'Next from: Blue Hour', exact: true })
   const order = () => next.getByRole('button', { name: /^Play / }).evaluateAll(rows => rows.map(row => row.getAttribute('aria-label').slice(5)))
-  check('up next lists the rest of the album', (await order()).join(' / ') === 'Soft Signal / Blue in the Dark / Underwater Light / Stay Until Morning', (await order()).join(' / '))
+  const initial = await until(order, value => value.length === 4)
+  check('Next from lists the rest of the album', initial.join(' / ') === 'Soft Signal / Blue in the Dark / Underwater Light / Stay Until Morning', initial.join(' / '))
+  const serverOrder = async () => (await api(a.context, 'GET', '/me/session')).queue.queue.map(entry => entry.trackId)
+  const [soft, blue, light, stay] = await serverOrder()
   await next.getByRole('button', { name: 'Play Underwater Light', exact: true }).press('ArrowUp')
   const moved = await until(order, value => value[1] === 'Underwater Light')
-  const server = await until(() => api(a.context, 'GET', '/me/session'), snapshot => snapshot.queue.queue.length === 4 && snapshot.queue.queue[1].trackId !== snapshot.queue.queue[2].trackId)
-  check('reordering moves the entry', moved.join(' / ') === 'Soft Signal / Underwater Light / Blue in the Dark / Stay Until Morning', moved.join(' / '))
+  const server = await until(serverOrder, ids => ids[1] === light)
+  check('reordering moves the entry here and on the server', moved.join(' / ') === 'Soft Signal / Underwater Light / Blue in the Dark / Stay Until Morning' && server.join() === [soft, light, blue, stay].join(), moved.join(' / '))
   await queue.getByRole('button', { name: 'Remove Blue in the Dark from queue' }).click()
   const removed = await until(order, value => value.length === 3)
-  const after = await until(() => api(a.context, 'GET', '/me/session'), snapshot => snapshot.queue.queue.length === 3)
-  check('removing takes it out, here and on the server', removed.join(' / ') === 'Soft Signal / Underwater Light / Stay Until Morning' && after.queue.queue.length === 3 && server.version > 0)
+  const after = await until(serverOrder, ids => ids.length === 3)
+  check('removing takes it out, here and on the server', removed.join(' / ') === 'Soft Signal / Underwater Light / Stay Until Morning' && after.join() === [soft, light, stay].join())
   await queue.getByRole('button', { name: 'Close queue' }).click()
 })
 
@@ -290,7 +290,7 @@ await step('search', async () => {
   const asked = []
   const listen = request => {
     const url = new URL(request.url())
-    if (url.pathname.startsWith('/api/v1/search/')) asked.push(`${url.pathname.split('/').pop()}:${url.searchParams.get('q')}`)
+    if (url.pathname === '/api/v1/search') asked.push(`${url.searchParams.get('scope')}:${url.searchParams.get('q')}`)
   }
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Search' }).click()
   await page.getByRole('heading', { name: 'Search', level: 1 }).waitFor()
@@ -302,15 +302,8 @@ await step('search', async () => {
   await sleep(500)
   page.off('request', listen)
   check('library results come from the server', true)
-  // The library search waits 60 ms for typing to pause, so a slow keystroke on a loaded machine
-  // may send an earlier prefix; what must hold is that the last library request and the one
-  // catalog request are for the settled query, and nothing else is asked.
-  const library = asked.filter(request => request.startsWith('library:'))
-  const catalog = asked.filter(request => request.startsWith('catalog:'))
-  check('typing settles on the whole query, in both searches',
-    library.at(-1) === 'library:blue hour' && library.every(request => 'blue hour'.startsWith(request.slice('library:'.length)))
-      && catalog.length === 1 && catalog[0] === 'catalog:blue hour' && library.length + catalog.length === asked.length,
-    asked.join(', '))
+  // The combined search waits 250 ms for typing to pause. With external lookups off it needs no follow-up.
+  check('typing sends one combined search for the whole query', asked.length === 1 && asked[0] === 'server:blue hour', asked.join(', '))
   // One ranked list, every kind mixed, each row saying what it is: no sections, none named for the library.
   const rows = await results.getByRole('listitem').allTextContents()
   check('one list, the album named first, each row saying what it is', /^Blue Hour(Album|EP|Single) · Mira Vale/.test(rows[0] ?? '') && rows.every(row => / · |Artist|Playlist/.test(row)), rows.slice(0, 4).join(' / '))
@@ -376,7 +369,8 @@ await step('quick search', async () => {
 })
 
 await step('playlists', async () => {
-  await page.getByRole('button', { name: 'New playlist' }).first().click()
+  await page.getByRole('button', { name: 'New playlist or mix' }).click()
+  await page.getByRole('menuitem', { name: 'Playlist', exact: true }).click()
   await page.getByLabel('Name', { exact: true }).fill('E2E Mix')
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click()
   await page.getByRole('heading', { name: 'E2E Mix', level: 1 }).waitFor()
@@ -451,17 +445,26 @@ await step('lyrics', async () => {
 })
 
 await step('natural end', async () => {
+  const duration = Number(await page.getByRole('slider', { name: 'Seek' }).first().getAttribute('aria-valuemax')) / 1000
   await seekTo(page, 0.985)
+  // Forecast the boundary from the running audio clock just before the end. MSE has no
+  // element 'ended' event between tracks, and production builds expose no engine hooks.
+  const end = await page.waitForFunction(duration => {
+    const audio = window.__audio.elements.find(audio => !audio.paused && !audio.seeking && audio.currentSrc)
+    if (!audio || audio.currentTime < duration - 1 || audio.currentTime >= duration) return
+    return { src: audio.currentSrc, duration, at: performance.now() + (duration - audio.currentTime) * 1000 }
+  }, duration, { timeout: 15_000 })
   await page.getByRole('link', { name: 'Soft Signal', exact: true }).waitFor({ timeout: 15_000 })
+  await page.evaluate(end => { window.__audio.previous = end }, end)
   check('the next track follows at the end', await advancing(page))
-  // As scripts/e2e-engine.mjs measures it: time since the end, less what the next track has played.
-  const gap = await page.evaluate(() => {
-    const { events, elements } = window.__audio
-    const end = events.findLast(event => event.type === 'track ended')
+  const { gap, sameSource } = await page.evaluate(() => {
+    const { elements, previous, position } = window.__audio
     const next = elements.find(audio => !audio.paused && audio.currentSrc)
-    return end && next ? Math.round(performance.now() - end.at - (next.currentTime - window.__audio.trackStart()) * 1000) : null
+    const gap = next ? Math.round(performance.now() - previous.at - position(next) * 1000) : null
+    return { gap, sameSource: next?.currentSrc === previous.src }
   })
-  check('without a gap', gap !== null && gap < 120, `${gap} ms lost between the tracks`)
+  check(webEngine ? 'WebPlayerEngine switches sources' : 'MSE keeps one timeline', gap !== null && sameSource === !webEngine)
+  check('without a gap', gap !== null && Math.abs(gap) < 120, `${gap} ms lost between the tracks`)
   const errors = await page.evaluate(() => window.__audio.events.filter(event => event.type === 'error').length)
   check('and no audio errors', errors === 0, errors)
 })
@@ -514,7 +517,7 @@ await step('play here', async () => {
   await sleep(1500)
   // A pointer on the row gets the music ready, as a user's does on the way to pressing it.
   await b.page.getByRole('button', { name: 'Devices' }).first().click()
-  const playHere = b.page.getByRole('dialog', { name: 'Playback devices' }).getByRole('button', { name: /Play in this tab/ })
+  const playHere = b.page.getByRole('dialog', { name: 'Playback devices' }).getByRole('button', { name: /Move shared playback here/ })
   await playHere.hover()
   await sleep(400)
   const before = (await sounding(a.page))?.ms ?? 0
@@ -527,8 +530,8 @@ await step('play here', async () => {
   check('the second starts where the first was', here !== null && Math.abs(here.ms - before) < 2500, `${before} ms there, ${here?.ms} ms here`)
   check('within a second of the press', here !== null && gap < 1000, `${gap} ms`)
   check('and is advancing', await advancing(b.page))
-  const there = await until(() => listeningOn(a.page), name => name === 'Chrome on macOS', 3000, 300)
-  check('the first now shows the second playing', there === 'Chrome on macOS', there)
+  const there = await until(() => listeningOn(a.page), name => name === browserName, 3000, 300)
+  check('the first now shows the second playing', there === browserName, there)
 })
 
 await step('the active device goes away', async () => {
@@ -553,12 +556,12 @@ await step('transfer to a browser that holds audio back', async () => {
   await d.page.goto(`${base}/`)
   await d.page.getByRole('heading', { name: 'Listen now' }).waitFor()
   await a.page.getByRole('button', { name: 'Devices' }).first().click()
-  await a.page.getByRole('dialog', { name: 'Playback devices' }).getByRole('button', { name: /Chrome on macOS/ }).click()
+  await a.page.getByRole('dialog', { name: 'Playback devices' }).getByRole('button', { name: browserName }).click()
   const silent = await until(() => sounding(a.page), value => value === null, 2000)
   const moved = await until(() => api(d.context, 'GET', '/me/session'), session => session.state.activeDeviceId !== null && session.state.playing)
   const devices = await api(d.context, 'GET', '/me/devices')
   const target = devices.items.find(device => device.id === moved.state.activeDeviceId)
-  check('transferring from the devices list moves the music', silent === null && target?.name === 'Chrome on macOS', target?.name)
+  check('transferring from the devices list moves the music', silent === null && target?.name === browserName, target?.name)
   await d.page.goto(`${base}/`)
   const notice = d.page.getByRole('button', { name: 'Enable audio' })
   const stalled = async () => (await api(d.context, 'GET', '/me/session')).state.stalled
@@ -590,8 +593,9 @@ await step('another user', async () => {
   check('sees nothing playing', !(await page.getByRole('button', { name: 'Open Now Playing' }).isVisible()))
   check('hears nothing', (await sounding(page)) === null)
   await page.getByRole('button', { name: 'Devices' }).first().click()
-  const devices = await page.getByRole('dialog', { name: 'Playback devices' }).textContent()
-  check('and lists only its own device', !devices.includes('E2E Speaker') && devices.includes('Nothing right now'), devices)
+  const picker = page.getByRole('dialog', { name: 'Playback devices' })
+  await picker.getByRole('button', { name: /This browser.*Use for shared playback/ }).waitFor()
+  check('and lists only its own device', await picker.getByRole('listitem').count() === 1 && await picker.getByText('None selected').isVisible(), await picker.textContent())
   await page.goto(`${base}/liked`)
   await page.getByText('Songs you like appear here').waitFor()
   check('with likes of its own', true)

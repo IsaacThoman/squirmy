@@ -1,11 +1,16 @@
 import { patchEntities, planChanges, type ChangePlan } from '@squirmy/client-core';
 import { changedEntityKey, type ChangedEntity, type EntityChange } from '@squirmy/contracts';
-import type { QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import { libraryStoreOf } from '../library-store/registry';
 import { seqAfter } from '../library-store/store';
 
 type ChangeMessage = { changes: readonly EntityChange[]; own: boolean; seq?: string };
-export type EntityChangeInfo = { seq?: string; remoteLikes: ChangePlan['fields'] };
+export type EntityChangeInfo = {
+  seq?: string;
+  remoteLikes: ChangePlan['fields'];
+  /** Confirmed membership to restore if the newer heart that superseded it fails. */
+  previousMembership?: ReadonlyMap<string, boolean>;
+};
 
 /** Applies all received patches in arrival order, then refetches only pages changed remotely. */
 export class EntityChangeBatch {
@@ -34,6 +39,7 @@ export class EntityChangeBatch {
     const incoming: EntityChange[] = [];
     const remoteUpdates = new Set<string>();
     const remoteLikes = new Map<string, ChangePlan['fields'][number]>();
+    let previousMembership: Map<string, boolean> | undefined;
     for (const { changes, own, seq } of pending) {
       if (seq !== undefined && seqAfter(seq, newest)) newest = seq;
       for (const change of changes) {
@@ -41,10 +47,11 @@ export class EntityChangeBatch {
           const key = `${change.entity}:${change.id}`;
           if (own) {
             remoteLikes.delete(key);
-            // A newer local heart change for this entity is still waiting on its own echo:
-            // ignore the stale `liked` from this superseded echo so rapid toggles cannot snap back.
+            // A newer local heart is waiting for its own echo. The old heart's membership
+            // is stale too. Separate membership patches (e.g. a saved album's songs) still apply.
             if (this.hasPendingEcho(change.entity, change.id)) {
-              const { liked: _stale, ...rest } = change.fields;
+              const { liked: _stale, inLibrary, ...rest } = change.fields;
+              if (inLibrary !== undefined) (previousMembership ??= new Map()).set(key, inLibrary);
               if (Object.keys(rest).length) incoming.push({ ...change, fields: rest });
               continue;
             }
@@ -67,7 +74,7 @@ export class EntityChangeBatch {
       }
       if (remote.length) this.refetch(remote);
     } });
-    this.applied(plan, { seq: newest ?? undefined, remoteLikes: [...remoteLikes.values()] });
+    this.applied(plan, { seq: newest ?? undefined, remoteLikes: [...remoteLikes.values()], previousMembership });
   }
 
   /** Drops queued changes when their account's socket goes away. */
@@ -76,6 +83,42 @@ export class EntityChangeBatch {
     this.timer = undefined;
     this.pending = [];
   }
+}
+
+// A multi-page answer keeps its other pages when one changes. Use client-core's
+// entity index per page so those pages need no new walk. Answers with any extra
+// fields still go through the whole-answer path, including those fields.
+function hasMultiplePages(value: unknown): value is InfiniteData<unknown> {
+  const data = value as InfiniteData<unknown> | undefined;
+  if (!Array.isArray(data?.pages) || data.pages.length < 2 || !Array.isArray(data.pageParams)) return false;
+  const keys = Object.keys(data);
+  return keys.length === 2 && keys.includes('pages') && keys.includes('pageParams');
+}
+
+/** Heart lookups use the same indexes as patches, in the cache's original search order. */
+export function* cachedAnswers(client: QueryClient): Iterable<unknown> {
+  for (const query of client.getQueryCache().getAll()) {
+    const data = query.state.data;
+    if (hasMultiplePages(data)) {
+      for (const part of Object.values(data)) {
+        if (part === data.pages) yield* data.pages;
+        else yield part;
+      }
+    } else yield data;
+  }
+}
+
+function patchAnswer(data: unknown, patches: ChangePlan['patches']) {
+  if (!hasMultiplePages(data)) return patchEntities(data, patches);
+  let pages = data.pages;
+  for (let i = 0; i < pages.length; i++) {
+    const next = patchEntities(pages[i], patches);
+    if (next === pages[i]) continue;
+    if (pages === data.pages) pages = pages.slice();
+    pages[i] = next;
+  }
+  const pageParams = patchEntities(data.pageParams, patches);
+  return pages === data.pages && pageParams === data.pageParams ? data : { ...data, pages, pageParams };
 }
 
 /**
@@ -89,15 +132,16 @@ export class EntityChangeBatch {
 export function applyChanges(
   queryClient: QueryClient,
   plan: ChangePlan,
-  { own, refetch }: { own: boolean; refetch?: (keys: ChangePlan['refetch']) => void },
+  { own, refetch, provisional }: { own: boolean; refetch?: (keys: ChangePlan['refetch']) => void; provisional?: boolean },
 ): void {
   // The library kept on the device shows the same hearts, ratings and availability.
-  if (plan.patches.size > 0) libraryStoreOf(queryClient)?.patch(plan);
+  // A block request can fail after account teardown. Only write a confirmed block to disk.
+  if (!provisional && plan.patches.size > 0) libraryStoreOf(queryClient)?.patch(plan);
   if (plan.patches.size > 0) {
     for (const query of queryClient.getQueryCache().getAll()) {
       const data = query.state.data;
       if (data === undefined) continue;
-      const patched = patchEntities(data, plan.patches);
+      const patched = patchAnswer(data, plan.patches);
       // Keeps the time the data was loaded: a patch does not make the rest of it fresh.
       if (patched !== data) queryClient.setQueryData(query.queryKey, patched, { updatedAt: query.state.dataUpdatedAt });
     }

@@ -14,7 +14,7 @@ export function SleepTimerBadge({ style }: { style?: StyleProp<ViewStyle> }) {
   const styles = useStyles();
   const { label, spoken } = useSleepTimer(usePlayerShown());
   if (!label) return null;
-  return <View style={[styles.badge, style]} accessibilityRole="text" accessibilityLabel={spoken ?? undefined}>
+  return <View style={[styles.badge, style]} accessible accessibilityRole="text" accessibilityLabel={spoken ?? undefined}>
     <Icon name="moon.zzz.fill" size={13} color={colors.muted} />
     <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.text}>{label}</Text>
   </View>;

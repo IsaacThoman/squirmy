@@ -92,6 +92,10 @@ function audit({ exceptions, size, scope }) {
   const results = []
   // Over a popover, only what it holds: the page beside it is not covered by a scrim, but under it.
   const root = scope ? [...document.querySelectorAll(scope)].at(-1) : document
+  // The hit tests scroll through every mounted song. Keep the original queue window
+  // for the next interaction, especially when more rows mount while scrolling.
+  const queue = root.querySelector('.now-playing-queue:not([inert]) [data-radix-scroll-area-viewport]')
+  const scrollTop = queue?.scrollTop
   for (const element of root.querySelectorAll(selector)) {
     // Out of reach: behind a modal (hidden and inert), disabled, or not drawn.
     if (element.closest('[inert], [aria-hidden="true"]')) continue
@@ -145,6 +149,7 @@ function audit({ exceptions, size, scope }) {
     element.setAttribute('data-touch-fail', '')
     results.push(`${describe(element)} has ${width}×${height} px (drawn ${Math.round(rect.width)}×${Math.round(rect.height)}); ${misses}/${points.length} presses land on ${describe(missedOn)}`)
   }
+  if (queue) queue.scrollTop = scrollTop
   return results
 }
 
@@ -196,7 +201,11 @@ async function noOverlap(page, name, viewport) {
     await sleep(150)
     results.push(...(await page.evaluate(floatingOverlaps)).map(line => `at ${offset} px: ${line}`))
   }
-  await page.evaluate(() => document.querySelector('main')?.scrollTo({ top: 0, behavior: 'instant' }))
+  // Let the mobile title bar and virtualized lists respond to the final scroll before hit testing.
+  await page.evaluate(async () => {
+    document.querySelector('main')?.scrollTo({ top: 0, behavior: 'instant' })
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
   check(`${viewport}: ${name}: nothing floats over the page`, results.length === 0, results.map(line => `      ${line}`).join('\n'))
 }
 
@@ -280,7 +289,7 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
     await visit(`/search?q=${encodeURIComponent(album.artistCredit)}`, () => main.getByText(album.title).first().waitFor())
     await audited(page, 'Search with results', viewport)
   })
-  for (const filter of ['all', 'albums', 'artists', 'songs', 'playlists']) {
+  for (const filter of ['all', 'albums', 'artists', 'songs', 'playlists', 'mixes']) {
     await step(`${viewport}: Library ${filter}`, async () => {
       await visit(`/library?filter=${filter}`, () => main.getByRole('heading', { name: 'Library' }).waitFor())
       await sleep(500)
@@ -334,31 +343,86 @@ for (const [viewport, size] of [['small phone', { width: 320, height: 640 }], ['
   // Playing: the player, Devices, Now Playing with its queue and lyrics.
   await step(`${viewport}: player`, async () => {
     await visit(`/album/${album.id}`, () => main.getByRole('list', { name: `${album.title} tracks` }).waitFor())
-    // The album as a whole plays from its ⋯ menu.
-    await tapButton('More options', main)
+    // An album plays as a whole from the collection menu.
+    await tapButton('Play & more', main)
     await page.getByRole('menuitem', { name: 'Play', exact: true }).tap()
     await page.getByRole('button', { name: /^Pause/ }).first().waitFor()
     await audited(page, 'playing', viewport)
+    // On the narrowest phone local playback has Devices in Now Playing.
+    const expand = () => page.getByRole('button', { name: 'Open Now Playing' }).or(page.getByRole('button', { name: 'Now Playing', exact: true })).first().tap()
+    const expanded = !await page.getByRole('button', { name: 'Devices', exact: true }).isVisible()
+    if (expanded) await expand()
     await tapButton('Devices')
-    await page.getByRole('dialog').waitFor()
-    await audited(page, 'Devices', viewport, '[role=dialog]')
+    const picker = page.getByRole('dialog', { name: 'Playback devices' })
+    await picker.waitFor()
+    await audited(page, 'Devices', viewport, '[role=dialog][aria-label="Playback devices"]')
     await page.keyboard.press('Escape')
+    await picker.waitFor({ state: 'hidden' })
     if (viewport === 'tablet') {
       await tapButton('Queue')
       await page.getByRole('heading', { name: 'Queue' }).first().waitFor()
       await audited(page, 'queue panel', viewport, 'aside[aria-label="Queue"]')
       await page.keyboard.press('Escape')
     }
-    await page.getByRole('button', { name: 'Open Now Playing' }).or(page.getByRole('button', { name: 'Now Playing', exact: true })).first().tap()
+    if (!expanded) await expand()
     await page.getByRole('dialog', { name: /Now Playing/ }).waitFor()
     await audited(page, 'Now Playing', viewport)
     await tapButton('Show queue')
     await sleep(300)
     await audited(page, 'Now Playing queue', viewport)
+    // Rotation used to crop Repeat and the bottom controls. At 844 px the
+    // sidebar leaves the player only 580 px, including the touch targets.
+    const rotated = size.width === 320 ? { width: 568, height: 320 } : size.width === 390 ? { width: 844, height: 390 } : null
+    if (rotated) {
+      await page.setViewportSize(rotated)
+      await audited(page, 'queue in landscape', viewport, '[role=dialog][data-player-keys]')
+      const cropped = await page.locator('.now-playing-controls button:visible').evaluateAll(buttons => buttons.filter(button => {
+        const box = button.getBoundingClientRect()
+        return box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight
+      }).map(button => button.getAttribute('aria-label')))
+      check(`${viewport}: all player controls fit in landscape`, cropped.length === 0, cropped.join(', '))
+      if (size.width === 320 && songs.length > 1) {
+        const queue = page.locator('.now-playing-queue')
+        check(`${viewport}: tiny queue keeps the one-tap remove shortcut out of the way`, await queue.locator('.queue-remove:visible').count() === 0)
+        const row = queue.getByRole('region', { name: /^Next from/ }).locator('[aria-posinset="1"]')
+        const more = row.getByRole('button', { name: /^More options for / })
+        const original = await more.getAttribute('aria-label')
+        await more.tap()
+        const remove = page.getByRole('menuitem', { name: 'Remove from queue', exact: true })
+        await remove.waitFor()
+        check(`${viewport}: tiny queue still offers removal in the song menu`, await remove.isEnabled())
+        await remove.tap()
+        const undo = page.locator('.now-playing-toolbar').getByRole('button', { name: 'Undo' })
+        await undo.waitFor()
+        await audited(page, 'queue with Undo in landscape', viewport, '[role=dialog][data-player-keys]')
+        await undo.tap()
+        await row.getByRole('button', { name: original, exact: true }).waitFor()
+        check(`${viewport}: Undo restores the first upcoming song`, !!original && await more.getAttribute('aria-label') === original)
+      }
+      await page.setViewportSize(size)
+    }
     await tapButton('Show lyrics')
     await sleep(300)
     await audited(page, 'Now Playing lyrics', viewport)
     await page.keyboard.press('Escape')
+    await page.getByRole('dialog', { name: /Now Playing/ }).waitFor({ state: 'hidden' })
+    if (rotated) {
+      await page.setViewportSize(rotated)
+      await audited(page, 'album and player in landscape', viewport)
+      const song = await main.locator('[data-slot="track-row"]').first().boundingBox()
+      const player = await page.getByRole('region', { name: 'Player', exact: true }).boundingBox()
+      check(`${viewport}: landscape shows the first song above the player`, Boolean(song && player && song.y + song.height <= player.y))
+      const more = page.getByRole('button', { name: 'More player controls' })
+      if (await more.isVisible()) {
+        await more.tap()
+        const menu = page.getByRole('dialog', { name: 'More player controls' })
+        await menu.waitFor()
+        await audited(page, 'more player controls in landscape', viewport, '[role=dialog][aria-label="More player controls"]')
+        check(`${viewport}: shuffle and repeat remain available`, await menu.getByRole('button', { name: /shuffle/i }).isVisible() && await menu.getByRole('button', { name: /repeat/i }).isVisible())
+        await page.keyboard.press('Escape')
+        await menu.waitFor({ state: 'hidden' })
+      }
+    }
     await tapButton('Pause').catch(() => {})
   })
   await context.close()

@@ -139,7 +139,7 @@ describe('queueListSnapshot', () => {
       kind: 'heading', title: 'Next in queue', detail: '2 songs', action: { id: 'clear', label: 'Clear', spoken: 'Clear queue' },
     });
     expect(items['heading:upNext']).toEqual({ kind: 'heading', title: 'Next from: Bench Album', detail: '3 songs' });
-    expect(items['heading:history']).toEqual({ kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear' } });
+    expect(items['heading:history']).toEqual({ kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear', spoken: 'Clear queue history' } });
     // Nothing queued by hand: no Next in queue at all.
     const plain = queueListSnapshot(input({ queue: { history: [], manual: [], queue: [entry('q1')], autoplayQueue: [] } }));
     expect(plain.snapshot.sections.map(section => section.id)).not.toContain('manual');
@@ -168,6 +168,14 @@ describe('queueListSnapshot', () => {
       kind: 'heading', title: 'Autoplay', symbol: 'infinity', symbolTone: 'quiet', detail: 'Turn on Autoplay to keep listening',
     });
     expect(off.items['a:a1']).toBeUndefined();
+  });
+
+  it('tells a guest who controls Autoplay even when they can queue songs', () => {
+    const edits = queueEdits({ role: 'member', queuePolicy: 'everyone' }, 'me');
+    const { items } = queueListSnapshot(input({ edits, modes: { shuffle: false, repeat: 'off', autoplay: false, context: null } }));
+    expect(items.toggles).toBeUndefined();
+    expect(items['heading:autoplay']).toMatchObject({ detail: 'Only the host can turn on Autoplay' });
+    expect(queueListSnapshot(input({ edits })).items['heading:autoplay']).toMatchObject({ detail: 'Similar music will keep playing' });
   });
 
   it('asks for each row’s song with its place in its part of the queue', () => {

@@ -1,5 +1,6 @@
-import { ApiError, artworkUrl, canFetch, streamUrl, type Viewer } from '@squirmy/client-core';
-import type { AlbumDetail, PlaylistDetail, TrackSummary } from '@squirmy/contracts';
+import { ApiError, artworkUrl, canFetch, explicitBlocked, isTrackBlocked, streamUrl, type Viewer } from '@squirmy/client-core';
+import { queryKeys, type AlbumDetail, type MixDetail, type PlaylistDetail, type PlaylistItem, type SyncPlaylistItem, type TrackSummary } from '@squirmy/contracts';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren,
 } from 'react';
@@ -10,8 +11,9 @@ import { accountItem } from '../data/accountStorage';
 import { useTrackStore } from '../data/library';
 import { useUserSettings } from '../data/queries';
 import { useRealtime } from '../data/realtime';
+import { useLibraryStore } from '../library-store/hooks';
 import { playbackRequest, supportedCodecs } from '../player/engine';
-import { useCached, useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
+import { useCacheFilesVersion, useStreamingCache } from '../streamingCache/context';
 import { otherAccountsBytes } from '../account/accounts';
 import { downloadIndex, downloadUsageAsync } from './database';
 import { downloadFiles, downloadNetwork } from './files';
@@ -37,7 +39,12 @@ const invalidateDelayMs = 3000;
 const arrivalDelayMs = 1000;
 
 /** `viewer`: the signed-in user, whose role, `canAcquire` and `allowsExplicit` decide what plays (client-core's `isPlayable`). */
-type DownloadsValue = { manager: DownloadManager | null; offline: boolean; viewer: Viewer | null };
+type DownloadsValue = {
+  manager: DownloadManager | null;
+  offline: boolean;
+  viewer: Viewer | null;
+  keptFiles?: ReturnType<typeof keptFileReader>;
+};
 
 const DownloadsContext = createContext<DownloadsValue>({ manager: null, offline: false, viewer: null });
 
@@ -147,8 +154,10 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
       .then(() => current ? next.start() : undefined)
       .then(() => { if (current) tracks.prime(next.tracks(), { onlyMissing: true }); })
       .catch(error => console.warn('[downloads] couldn’t read the downloads index; downloads stay empty until the next launch', error));
+    const stopBlocks = tracks.onBlock((id, blocked) => next.setBlocked(id, blocked));
     setManager(next);
     return () => {
+      stopBlocks();
       current = false;
       next.dispose();
       network.dispose();
@@ -231,7 +240,8 @@ export function DownloadsProvider({ children }: PropsWithChildren) {
     };
   }, [manager, onInvalidate]);
 
-  const value = useMemo(() => ({ manager, offline, viewer }), [manager, offline, viewer]);
+  const keptFiles = useMemo(() => offline ? keptFileReader(manager) : undefined, [manager, offline]);
+  const value = useMemo(() => ({ manager, offline, viewer, keptFiles }), [manager, offline, viewer, keptFiles]);
   return <DownloadsContext.Provider value={value}>{children}</DownloadsContext.Provider>;
 }
 
@@ -258,9 +268,11 @@ export function useTrackDownload(trackId: string | undefined): TrackDownload | u
   return useSyncExternalStore(useShownSubscription(subscribe), () => trackId ? manager?.track(trackId) : undefined);
 }
 
-export function useCollectionDownload(id: string): CollectionDownload | undefined {
+/** A single row follows its own collection. Avoid caching a miss for every album scrolled past. */
+export function useCollectionDownload(id: string | null | undefined): CollectionDownload | undefined {
   const manager = useDownloadManager();
-  return useSyncExternalStore(useShownSubscription(manager?.subscribe ?? noSubscription), () => manager?.collection(id));
+  return useSyncExternalStore(useShownSubscription(id && manager ? manager.subscribe : noSubscription),
+    () => id && manager?.collectionRow(id) ? manager.collection(id) : undefined);
 }
 
 /**
@@ -304,14 +316,23 @@ type PlayableTrack = Pick<TrackSummary, 'id' | 'availability'> & { explicit?: bo
 export function useAvailabilityNow() {
   const { manager, offline, viewer } = useContext(DownloadsContext);
   const cache = useStreamingCache();
+  const library = useLibraryStore();
   return useMemo(() => {
     const downloaded = (trackId: string) => manager?.isDownloaded(trackId) ?? false;
-    const onDevice = (trackId: string) => downloaded(trackId) || (cache?.has(trackId) ?? false);
+    // A saved queue or page can predate a block. Recheck before both dispatch and
+    // file resolution, including commands from the lock screen or a remote device.
+    const fileAllowed = (id: string) => {
+      const known = (library?.index.loaded ? library.index.recording(id) : undefined)
+        ?? manager?.savedTrack(id) ?? cache?.savedTrack(id);
+      if (!known) return !cache?.isBlocked(id);
+      return !isTrackBlocked(known, viewer) && !explicitBlocked(known, viewer);
+    };
+    const onDevice = (id: string) => (downloaded(id) || !!cache?.has(id)) && fileAllowed(id);
     return {
-      offline, viewer, downloaded,
+      offline, viewer, downloaded, fileAllowed,
       canPlay: (track: PlayableTrack) => canPlay(track, { offline, onDevice, viewer }),
     };
-  }, [cache, manager, offline, viewer]);
+  }, [cache, library, manager, offline, viewer]);
 }
 
 /**
@@ -333,36 +354,93 @@ export function useAvailabilityFlags(): { offline: boolean; viewer: Viewer | nul
   return useMemo(() => ({ offline, viewer }), [offline, viewer]);
 }
 
-/**
- * Whether any of `tracks` can be played now: a page's Play and Shuffle. Re-renders only when
- * that answer changes, not each time the streaming cache keeps a song or a download moves.
- */
-export function useAnyPlayable(tracks: readonly PlayableTrack[]): boolean {
-  const { manager, offline, viewer } = useContext(DownloadsContext);
+/** Follow the inputs to local playability, redrawing only when the answer changes. */
+function usePlayableFiles(onlinePlayable: boolean, read: () => boolean): boolean {
+  const manager = useDownloadManager();
   const cache = useStreamingCache();
-  // Online, if any track is already playable from the server, downloads/cache cannot make it false.
-  const onlinePlayable = useMemo(
-    () => !offline && tracks.some(track => canPlay(track, { offline: false, onDevice: noOnDevice, viewer })),
-    [offline, tracks, viewer],
-  );
+  const library = useLibraryStore();
   const subscribe = useCallback((listener: () => void) => {
     if (onlinePlayable) return noUnsubscribe;
-    const stops = [manager?.subscribeFiles(listener), cache?.subscribe(listener)];
+    const stops = [manager?.subscribeFiles(listener), cache?.subscribe(listener), library?.subscribe(listener)];
     return () => stops.forEach(stop => stop?.());
-  }, [cache, manager, onlinePlayable]);
-  const onDevice = (trackId: string) => (manager?.isDownloaded(trackId) ?? false) || (cache?.has(trackId) ?? false);
-  return useSyncExternalStore(useShownSubscription(subscribe), () => onlinePlayable || tracks.some(track => canPlay(track, { offline, onDevice, viewer })));
+  }, [cache, library, manager, onlinePlayable]);
+  return useSyncExternalStore(useShownSubscription(subscribe), () => onlinePlayable || read());
+}
+
+/** A page's Play and Shuffle. A playable server row needs no file subscription. */
+export function useAnyPlayable(tracks: readonly PlayableTrack[]): boolean {
+  const now = useAvailabilityNow();
+  const onlinePlayable = useMemo(
+    () => !now.offline && tracks.some(track => canPlay(track, { offline: false, onDevice: noOnDevice, viewer: now.viewer })),
+    [now.offline, now.viewer, tracks],
+  );
+  return usePlayableFiles(onlinePlayable, () => tracks.some(now.canPlay));
+}
+
+const countBatch = 200;
+
+/**
+ * Only an open, complete album or playlist knows the denominator. Count entries (a
+ * repeated song counts twice), not files: a cached stream plays, a blocked file doesn't.
+ * Keep large lists off the navigation path and discard unfinished work on a change.
+ * Null when inactive, undefined while counting this account's current page.
+ */
+export function useOfflineMatches(tracks: readonly TrackSummary[], total: number | undefined, page: string | null) {
+  const now = useAvailabilityNow();
+  const active = page !== null && now.offline && tracks.length > 0 && tracks.length === total;
+  const manager = useDownloadManager();
+  const cache = useStreamingCache();
+  const library = useLibraryStore();
+  const files = useFilesVersion(active ? manager : null);
+  const streams = useSyncExternalStore(useShownSubscription(active && cache ? cache.subscribe : noSubscription),
+    active && cache ? cache.getFilesVersion : noVersion);
+  const revision = useSyncExternalStore(useShownSubscription(active && library ? library.subscribe : noSubscription),
+    active && library ? library.getVersion : noVersion);
+  // File and library revisions change the answer even when the page and predicate stay the same.
+  const source = useMemo(() => active ? { page, tracks, canPlay: now.canPlay } : null, [active, page, tracks, now, files, streams, revision]);
+  const [finished, setFinished] = useState<{ source: typeof source; matches: OfflineMatches } | null>(null);
+  const immediate = useMemo(() => source && source.tracks.length <= countBatch
+    ? countMatches(source, 0, source.tracks.length) : null, [source]);
+  useEffect(() => {
+    if (!source || source.tracks.length <= countBatch) return;
+    let index = 0;
+    const matches: OfflineMatches = { count: 0, durationMs: 0, rows: new Set() };
+    const step = () => {
+      const end = Math.min(source.tracks.length, index + countBatch);
+      countMatches(source, index, end, matches);
+      index = end;
+      if (index < source.tracks.length) timer = setTimeout(step, 0);
+      else setFinished({ source, matches });
+    };
+    let timer = setTimeout(step, 0);
+    return () => clearTimeout(timer);
+  }, [source]);
+  if (!source) return null;
+  return immediate ?? (finished?.source === source ? finished.matches : undefined);
+}
+
+type OfflineMatches = { count: number; durationMs: number; rows: Set<TrackSummary> };
+
+/** Count every occurrence but let each disc and playlist keep its original rows and order. */
+function countMatches(source: { tracks: readonly TrackSummary[]; canPlay: (track: TrackSummary) => boolean },
+  from: number, to: number, matches: OfflineMatches = { count: 0, durationMs: 0, rows: new Set() }) {
+  for (let i = from; i < to; i++) {
+    const track = source.tracks[i]!;
+    if (source.canPlay(track)) {
+      matches.count++;
+      matches.durationMs += track.durationMs;
+      matches.rows.add(track);
+    }
+  }
+  return matches;
 }
 
 /** Whether one track can be played now; re-renders only when the answer changes. */
-export function useCanPlay(track: (Pick<TrackSummary, 'id' | 'availability'> & { explicit?: boolean | null }) | undefined): boolean {
-  const { manager, offline, viewer } = useContext(DownloadsContext);
+export function useCanPlay(track: PlayableTrack | undefined): boolean {
+  const now = useAvailabilityNow();
   const subject = track ?? noTrack;
-  const onlinePlayable = !offline && canPlay(subject, { offline: false, viewer, onDevice: noOnDevice });
-  const cached = useCached(onlinePlayable ? undefined : track?.id);
-  const subscribe = useShownSubscription(onlinePlayable || !manager ? noSubscription : manager.subscribeFiles);
-  return useSyncExternalStore(subscribe,
-    () => onlinePlayable || canPlay(subject, { offline, viewer, onDevice: trackId => cached || (manager?.isDownloaded(trackId) ?? false) }));
+  const onlinePlayable = !now.offline && canPlay(subject, { offline: false, viewer: now.viewer, onDevice: noOnDevice });
+  return usePlayableFiles(onlinePlayable, () => now.canPlay(subject));
 }
 
 /** An album's page as last downloaded, for opening it with no connection. */
@@ -381,32 +459,142 @@ export function useDownloadedPlaylist(id: string): PlaylistDetail | null {
   return useMemo(() => row && manager ? manager.downloadedPlaylist(row.id) : null, [row, manager, version]);
 }
 
+/** Check only lists a screen uses, once each even as a search changes. */
+function keptLists(plays: (id: string) => boolean) {
+  const checked = new Map<string, boolean>();
+  const has = (id: string) => {
+    if (!checked.has(id)) checked.set(id, plays(id));
+    return checked.get(id)!;
+  };
+  return { has };
+}
+
+type StreamFiles = ReturnType<typeof useStreamingCache>;
+
 /**
- * The albums, artists and playlists that have something on the device, downloaded or in the
- * streaming cache: what stays lit offline, since some of it plays.
+ * Shared by all rails and screens in this account while offline. Only the files are
+ * indexed here. Viewer permissions and the latest library records are checked separately.
  */
+function keptFileReader(manager: DownloadManager | null) {
+  let last: { cache: StreamFiles; version: number; cacheVersion: number; files: ReturnType<typeof indexKeptFiles> } | undefined;
+  return (cache: StreamFiles, version: number, cacheVersion: number) => {
+    if (!last || last.cache !== cache || last.version !== version || last.cacheVersion !== cacheVersion) {
+      last = { cache, version, cacheVersion, files: indexKeptFiles(manager, cache) };
+    }
+    return last.files;
+  };
+}
+
+function indexKeptFiles(manager: DownloadManager | null, cache: StreamFiles) {
+  const cacheCount = cache?.summary().count ?? 0;
+  if (!cacheCount && !manager?.summary().count) return null;
+  const albums = new Map<string, TrackSummary[]>();
+  const artists = new Map<string, TrackSummary[]>();
+  const list = (group: Map<string, TrackSummary[]>, id: string, track: TrackSummary) => {
+    const entries = group.get(id);
+    if (entries) entries.push(track);
+    else group.set(id, [track]);
+  };
+  const keep = (track: TrackSummary) => {
+    if (track.album) list(albums, track.album.id, track);
+    for (const artist of track.artists) list(artists, artist.id, track);
+  };
+  const downloads = new Map<string, TrackSummary>();
+  for (const track of manager?.tracks() ?? []) {
+    downloads.set(track.id, track);
+    if (manager?.isDownloaded(track.id)) keep(track);
+  }
+  const cached = cache?.tracks() ?? [];
+  const streams = new Map<string, TrackSummary>();
+  for (const track of cached) {
+    streams.set(track.id, track);
+    keep(track);
+  }
+  // A stream can be kept without a track summary. Only then is a per-quality lookup needed.
+  const missing = cached.length < cacheCount;
+  const onDevice = (id: string) => !!manager?.isDownloaded(id) || streams.has(id)
+    || (missing && !!cache?.has(id) && !cache.isBlocked(id));
+  return { albums, artists, onDevice, downloads, streams };
+}
+
+/** Collections that have something on the device, downloaded or in the streaming cache. */
 export function useKeptCollections() {
   const manager = useDownloadManager();
   const cache = useStreamingCache();
+  const library = useLibraryStore();
+  const client = useQueryClient();
   // Followed only offline, where nothing else is kept: online downloads and the cache fill as
   // songs arrive, and following them then would redraw every list for nothing (`collectionDim` lights all online).
-  const { offline } = useContext(DownloadsContext);
+  const { offline, viewer, keptFiles } = useContext(DownloadsContext);
+  const store = offline ? library : null;
+  const revision = useSyncExternalStore(useShownSubscription(store?.subscribe ?? noSubscription), store?.getVersion ?? noVersion);
   const version = useFilesVersion(offline ? manager : null);
   const followCache = useCallback((listener: () => void) => offline && cache ? cache.subscribe(listener) : noUnsubscribe, [cache, offline]);
   const cacheVersion = useSyncExternalStore(useShownSubscription(followCache), () => offline ? cache?.getFilesVersion() ?? 0 : 0);
+  // A playlist edit may settle after the connection drops, before the next library pull.
+  const [pageRevision, setPageRevision] = useState(0);
+  const followPages = useShownSubscription(useCallback((listener: () => void) => client.getQueryCache().subscribe(event => {
+    const key = event.query.queryKey;
+    if (key.length !== 2 || key[0] !== 'playlists' || key[1] === 'folders' || key[1] === 'list') return;
+    if (event.type === 'removed' || (event.type === 'updated' && event.action.type === 'success')) listener();
+  }), [client]));
+  useEffect(() => offline ? followPages(() => setPageRevision(previous => previous + 1)) : undefined, [followPages, offline]);
+  const files = keptFiles?.(cache, version, cacheVersion);
   return useMemo(() => {
-    if (!offline) return { albums: noIds, artists: noIds, playlists: noIds };
-    const albums = new Set<string>();
-    const artists = new Set<string>();
-    const keep = (track: TrackSummary) => {
-      if (track.album) albums.add(track.album.id);
-      for (const artist of track.artists) artists.add(artist.id);
+    if (!files) return { albums: noIds, artists: noIds, playlists: noIds, mixes: noIds, playlistPlayableCount: undefined };
+    const { onDevice, downloads, streams } = files;
+    const index = store?.index.loaded ? store.index : undefined;
+    const availability = { offline: true, onDevice, viewer };
+    const plays = (track: TrackSummary | undefined) => !!track && canPlay(track, availability);
+    const playsSaved = (track: TrackSummary) => plays(index?.recording(track.id)
+      ?? (manager?.isDownloaded(track.id) ? downloads.get(track.id) : undefined) ?? streams.get(track.id) ?? track);
+    const albums = keptLists(id => files.albums.get(id)?.some(playsSaved) ?? false);
+    const artists = keptLists(id => files.artists.get(id)?.some(playsSaved) ?? false);
+    // Use the same songs as the page. Reading the synced keys directly avoids composing
+    // every playlist and mix page and stops as soon as one song plays.
+    const playsKey = (key: string) => plays(index?.tracks.get(key));
+    // Local edits update the page first. Compare server timestamps, preferring a
+    // complete page on a tie since an optimistic removal keeps the old timestamp.
+    const playlist = (id: string) => {
+      const head = index?.playlists.get(id);
+      const items = index?.items.get(id);
+      const page = client.getQueryData<PlaylistDetail>(queryKeys.playlist(id));
+      if (!head || !items) return page;
+      if (page && (page.updatedAt > head.updatedAt || (page.updatedAt === head.updatedAt && page.items.length === page.trackCount))) return page;
+      return { items, trackCount: head.trackCount };
     };
-    for (const track of manager?.tracks() ?? []) if (manager?.isDownloaded(track.id)) keep(track);
-    for (const track of cache?.tracks() ?? []) if (cache?.has(track.id)) keep(track);
-    const playlists = new Set((manager?.summary().collections ?? []).filter(row => row.kind === 'playlist').map(row => row.id.slice('playlist:'.length)));
-    return { albums, artists, playlists };
-  }, [cache, cacheVersion, manager, offline, version]);
+    const playsItem = (item: PlaylistItem | SyncPlaylistItem) => {
+      if ('track' in item) return plays(item.track) && playsSaved(item.track);
+      const track = index?.tracks.get(item.key);
+      return track && plays(track);
+    };
+    const playlists = keptLists(id => {
+      const detail = playlist(id);
+      if (detail) return detail.items.some(playsItem);
+      const row = manager?.collectionRow(playlistCollectionId(id));
+      return !!row?.playlist && row.trackIds.some(trackId => plays(index?.recording(trackId) ?? downloads.get(trackId) ?? streams.get(trackId)));
+    });
+    // Search may show many playlists at once. Count only small, fully hydrated
+    // lists once per revision. Larger lists get their exact count on the page.
+    const counts = new Map<string, number>();
+    const playlistPlayableCount = (id: string, total: number) => {
+      if (total > countBatch) return;
+      const detail = playlist(id);
+      if (!detail || detail.trackCount !== total || detail.items.length !== total) return;
+      if (counts.has(id)) return counts.get(id);
+      let count = 0;
+      for (const item of detail.items) {
+        const playable = playsItem(item);
+        if (playable === undefined) return;
+        if (playable) count++;
+      }
+      counts.set(id, count);
+      return count;
+    };
+    const mixes = keptLists(id => index?.mixes.get(id)?.tracks.some(playsKey)
+      ?? client.getQueryData<MixDetail>(queryKeys.mix(id))?.tracks.some(playsSaved) ?? false);
+    return { albums, artists, playlists, mixes, playlistPlayableCount };
+  }, [client, files, manager, pageRevision, revision, store, viewer]);
 }
 const noIds: ReadonlySet<string> = new Set();
 const noUnsubscribe = () => undefined;

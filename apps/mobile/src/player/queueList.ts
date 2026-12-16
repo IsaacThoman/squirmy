@@ -84,6 +84,18 @@ export function queueEdits(jam: Pick<JamInfo, 'role' | 'queuePolicy'> | null | u
   };
 }
 
+/** Clearing a queue's History leaves the listening record in Recently Played alone. */
+export const queueHistoryPrompt = {
+  label: 'Clear queue history',
+  detail: 'This can’t be undone. Recently Played won’t change.',
+};
+
+/** Only the host has the mode toggles, even when everyone can add songs. */
+export function autoplayHint(on: boolean, control: boolean): string {
+  if (on) return 'Similar music will keep playing';
+  return control ? 'Turn on Autoplay to keep listening' : 'Only the host can turn on Autoplay';
+}
+
 /** How many songs a list of the queue holds, under its heading. */
 const songCount = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
 
@@ -234,7 +246,7 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
   const belowToggles = edits.control ? { below: queueIds.toggles } : {};
 
   if (behind.history.length) {
-    items[queueIds.history] = { kind: 'heading', title: 'History', ...edits.control ? { action: { id: 'clear', label: 'Clear' } } : {} };
+    items[queueIds.history] = { kind: 'heading', title: 'History', ...edits.control ? { action: { id: 'clear', label: 'Clear', spoken: queueHistoryPrompt.label } } : {} };
     sections.push({
       id: 'history', kind: 'queue', header: queueIds.history, headerKind: 'heading', items: ids('history', behind.history),
       inset: queueInset, clip: true, pin: { limit: 'section' },
@@ -287,7 +299,7 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
   const suggestions = modes.autoplay ? queue.autoplayQueue : [];
   items[queueIds.autoplay] = {
     kind: 'heading', title: 'Autoplay', symbol: 'infinity', ...modes.autoplay ? {} : { symbolTone: 'quiet' as const },
-    detail: modes.autoplay ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening',
+    detail: autoplayHint(modes.autoplay, edits.control),
   };
   sections.push({
     id: 'autoplay', kind: 'queue', header: queueIds.autoplay, headerKind: 'heading', items: ids('autoplay', suggestions),

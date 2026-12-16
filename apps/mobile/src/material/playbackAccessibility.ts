@@ -1,4 +1,4 @@
-import { formatDuration } from '@squirmy/client-core';
+import { formatPlaybackPosition } from '@squirmy/client-core';
 import type { HeartButton } from '../library/heart';
 
 export function libraryToggle(heart: HeartButton, title: string) {
@@ -12,5 +12,5 @@ export function libraryToggle(heart: HeartButton, title: string) {
 export const volumePercent = (value: number) => `${Math.round(value * 100)}%`;
 
 export function playbackPositionLabel(positionMs: number, durationMs: number) {
-  return `${formatDuration(positionMs)} of ${formatDuration(durationMs)}, Playback position`;
+  return `${formatPlaybackPosition(positionMs, durationMs)}, Playback position`;
 }

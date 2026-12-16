@@ -1,5 +1,5 @@
 import { SLEEP_FADE_MS, type PlaybackContext, type QueueEntry, type SessionState, type SleepTimer, type SleepTimerRequest } from '@squirmy/contracts'
-import { formatDuration } from '../format.js'
+import { formatDuration, formatSpokenDuration } from '../format.js'
 import { positionAt } from './reducer.js'
 
 /** What the timer's arithmetic reads of a session and its queue (a whole `Session` will do). */
@@ -107,9 +107,14 @@ function formatClock(ms: number): string {
   return `${hours}:${rest.padStart(5, '0')}`
 }
 
-/** What a screen reader says of the timer: "Sleep timer, 12:04 left", "Sleep timer, end of song". */
+/** Say the same rounded-up duration as the badge, with a name for each unit. */
 export function sleepTimerAccessibilityLabel(session: SleepView, now: number, positionMs?: number): string | null {
-  const label = sleepTimerLabel(session, now, positionMs)
-  if (label === null) return null
-  return /^\d/.test(label) ? `Sleep timer, ${label} left` : `Sleep timer, ${label.toLowerCase()}`
+  const timer = session.sleepTimer
+  if (!timer) return null
+  const remaining = sleepRemainingMs(session, now, positionMs)
+  if (remaining === null) {
+    const end = timer.kind === 'track' ? 'End of song' : endOfQueueLabel(session.context)
+    return `Sleep timer, ${end.toLowerCase()}`
+  }
+  return `Sleep timer, ${formatSpokenDuration(Math.ceil(remaining / 1000) * 1000)} left`
 }

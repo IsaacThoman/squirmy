@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentRef, type ReactNode, type Ref } from 'react';
-import { Pressable, ScrollView, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, {
   interpolate, interpolateColor, useAnimatedStyle, useSharedValue, withSpring, type SharedValue,
 } from 'react-native-reanimated';
@@ -48,27 +48,60 @@ const noActions: readonly TabAction[] = [];
 /** How far a tab's list scrolls before the bar over an inline title has filled. */
 const inlineCollapse = 16;
 
-/** The room the bar's end takes over an inline title: its actions, the offline mark, the avatar. */
+/** The room the bar's actions and avatar take over an inline title. */
 export function tabBarEnd(actions: number, account: boolean): number {
   return appBar.padding + (actions + (account ? 1 : 0)) * minTouchTarget + (account ? 4 : 0);
 }
 
-export function TabAppBar({ title, scrollY, actions = noActions, account, onBack }: {
+/** Keep the label, even on a narrow phone with Back, Like, Download and More in the bar.
+ * The bar edges, title padding and chip margins take 8 dp each. "Offline" in labelLarge
+ * is 45 dp at 1×, rounded up a little for Android's pixel rounding. */
+function offlineChipLayout(width: number, fontScale: number) {
+  const room = width - 4 * minTouchTarget - 24;
+  const maxFontSizeMultiplier = Math.max(1, Math.min(2, (room - 18) / 46));
+  const label = Math.ceil(46 * Math.min(fontScale, maxFontSizeMultiplier));
+  // Padding and border take 18 dp on a compact chip. Drop the icon and gap last.
+  const compact = fontScale > displayFontScale || label + 52 > room;
+  const icon = label + 40 <= room ? 'wifi.slash' : undefined;
+  return { compact, icon, maxFontSizeMultiplier, width: label + (icon ? compact ? 40 : 52 : 18) };
+}
+
+/** The large title scrolls separately from the pinned actions. Give it a row of its own
+ * when even "Library" would have to break inside a word beside them. */
+function useTitleEnd(endRoom: number) {
+  const { offline } = useRealtime();
+  const { width, fontScale } = useWindowDimensions();
+  if (!offline) return endRoom;
+  // Allow for the larger end margin when the chip is last in the bar, plus an 8 dp gap.
+  const end = endRoom + offlineChipLayout(width, fontScale).width + (gutter - appBar.padding) + 8;
+  return width - gutter - end >= 128 * Math.min(fontScale, displayFontScale) ? end : null;
+}
+
+export function TabAppBar({ title, scrollY, actions = noActions, account, onBack, onLocalBack }: {
   title: string;
   scrollY: SharedValue<number> | undefined;
   actions?: readonly TabAction[];
   /** The signed-in user's avatar at the end, opening the account sheet. */
   account?: () => void;
   onBack?: () => void;
+  /** A search field or folder is open inside this page. Back dismisses it before leaving. */
+  onLocalBack?: () => void;
 }) {
-  return <TopAppBar title={title} variant="large" scrollY={scrollY} collapseAt={onBack ? undefined : inlineCollapse}
-    navigation={onBack ? { accessibilityLabel: 'Back', onPress: onBack } : undefined}
-    actions={actions.map(action => ({ icon: action.icon, accessibilityLabel: action.label, onPress: action.onPress, selected: action.selected }))}
-    trailing={<><OfflineMark labelled last={!account} />{account ? <AccountButton onPress={account} /> : null}</>} />;
+  const titleEnd = useTitleEnd(tabBarEnd(actions.length, Boolean(account)));
+  return <>
+    {onLocalBack && <TabBack onBack={onLocalBack} />}
+    <TopAppBar title={title} variant="large" scrollY={scrollY} collapseAt={onBack || titleEnd === null ? undefined : inlineCollapse}
+      navigation={onBack ? { accessibilityLabel: 'Back', onPress: onLocalBack ?? onBack } : undefined}
+      actions={actions.map(action => ({ icon: action.icon, accessibilityLabel: action.label, onPress: action.onPress, selected: action.selected }))}
+      trailing={<><OfflineMark labelled last={!account} />{account ? <AccountButton onPress={account} /> : null}</>} />
+  </>;
 }
 
-/** The room an inline tab title leaves at its end for the labelled offline mark (`OfflineMark labelled`). */
-const offlineChipRoom = 112;
+/** A hidden tab or a page under a pushed detail must leave Back to the visible screen. */
+function TabBack({ onBack }: { onBack: () => void }) {
+  const focused = useIsFocused();
+  return <SystemBack enabled={focused} onBack={onBack} />;
+}
 
 /**
  * Says the server cannot be reached, among the app bar's actions. `labelled`, in every page's
@@ -81,16 +114,19 @@ export function OfflineMark({ color, style, labelled = false, last = false }: { 
   const colors = useM3Colors();
   const router = useRouter();
   const { offline } = useRealtime();
+  const { width, fontScale } = useWindowDimensions();
   const [open, setOpen] = useState(false);
   if (!offline) return null;
   const close = () => setOpen(false);
+  const { compact, icon, maxFontSizeMultiplier } = offlineChipLayout(width, fontScale);
   return <>
     {labelled
-      ? <Chip kind="assist" icon="wifi.slash" label="Offline" onPress={() => setOpen(true)} style={[styles.offlineChip, last && styles.offlineChipLast, style]} />
+      ? <Chip kind="assist" icon={icon} label="Offline" compact={compact} maxFontSizeMultiplier={maxFontSizeMultiplier}
+        onPress={() => setOpen(true)} style={[styles.offlineChip, last && styles.offlineChipLast, style]} />
       : <IconButton icon="wifi.slash" accessibilityLabel="Offline" accessibilityHint="Says what plays without the server"
         color={color ?? colors.onSurfaceVariant} onPress={() => setOpen(true)} style={style} />}
     <Dialog visible={open} icon="wifi.slash" title="You're offline"
-      text="Squirmy can't reach your server. Music you downloaded and songs this phone kept from recent listening still play. The rest comes back when the server does."
+      text="Squirmy can't reach your server. Downloaded songs are saved for offline listening. Cached songs play now, but your phone may clear them to make space. The rest need a connection."
       actions={[{ label: 'Downloads', onPress: () => { close(); router.push('/downloads'); } }]}
       confirm={{ label: 'OK', onPress: close }}
       onDismiss={close} />
@@ -109,11 +145,11 @@ export function TabSection({ title, actionLabel, onAction }: { title: string; ac
  */
 export function TabTitle({ title, inline = false, endRoom = 0 }: { title: string; inline?: boolean; endRoom?: number }) {
   const { top } = useSafeAreaInsets();
-  const { offline } = useRealtime();
+  const titleEnd = useTitleEnd(endRoom);
   if (!inline) return <AppBarTitle title={title} variant="large" style={styles.title} />;
-  // The offline mark joins the bar's end while the server is away.
-  return <View style={[styles.inlineTitle, { paddingTop: top, minHeight: top + appBar.small, paddingEnd: endRoom + (offline ? offlineChipRoom : 0) }]}>
-    <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2}>{title}</Text>
+  const barBottom = top + appBar.small;
+  return <View style={[styles.inlineTitle, { paddingTop: titleEnd === null ? barBottom : top, minHeight: barBottom, paddingEnd: titleEnd ?? gutter }]}>
+    <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={2} style={styles.tabTitle}>{title}</Text>
   </View>;
 }
 
@@ -126,7 +162,7 @@ function AccountButton({ onPress }: { onPress: () => void }) {
     android_ripple={{ color: withAlpha(colors.onSurface, state.pressed * 1.6), borderless: true, radius: 24 }}
     style={styles.account}>
     <View style={[styles.avatar, { backgroundColor: colors.primaryContainer }]}>
-      <Text variant="titleSmallEmphasized" color={colors.onPrimaryContainer} maxFontSizeMultiplier={1}>{[...name][0]?.toUpperCase() ?? '?'}</Text>
+      <Text variant="titleSmallEmphasized" color={colors.onPrimaryContainer} allowFontScaling={false}>{[...name][0]?.toUpperCase() ?? '?'}</Text>
     </View>
   </Pressable>;
 }
@@ -190,12 +226,12 @@ export function FilterChips<T extends string>({ groups, value, onChange, label =
     revealOnLayout.current = false;
     reveal(false);
   };
-  const renderChip = (option: T, index: number, measured: boolean) => <View key={option} onLayout={measured ? event => {
+  const renderChip = (option: T, index: number, measured: boolean) => <View key={option} style={styles.chipSlot} onLayout={measured ? event => {
     const { x, width } = event.nativeEvent.layout;
     chips.current.set(option, { group: index, x, width });
     laidOut();
   } : undefined}>
-    <Chip kind="filter" label={label(option)} selected={option === value} onPress={() => onChange(option === value ? null : option)} />
+    <Chip kind="filter" compact label={label(option)} selected={option === value} onPress={() => onChange(option === value ? null : option)} />
   </View>;
   const row = <ScrollView ref={scroller} horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
     onLayout={event => { rowFrame.current.width = event.nativeEvent.layout.width; laidOut(); measureEdges(); }}
@@ -339,7 +375,7 @@ export function SearchViewHeader({ title, value, onChangeText, placeholder, acti
     <SystemBack enabled={active && focused} onBack={close} />
     <Animated.View pointerEvents={active ? 'none' : 'auto'} importantForAccessibility={active ? 'no-hide-descendants' : 'auto'} style={titleBox}>
       <View onLayout={event => { titleHeight.value = event.nativeEvent.layout.height; }} style={styles.searchTitle}>
-        <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={styles.flex}>{title}</Text>
+        <Text variant="displaySmallEmphasized" accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} numberOfLines={1} style={[styles.flex, styles.tabTitle]}>{title}</Text>
         <OfflineMark labelled last />
       </View>
     </Animated.View>
@@ -361,8 +397,12 @@ const styles = StyleSheet.create({
   offlineChipLast: { marginEnd: gutter - appBar.padding },
   // Alone at the bar's end, on the page's 16 dp keyline.
   inlineTitle: { paddingStart: gutter, paddingBottom: 8, justifyContent: 'center' },
+  // Let the line follow the capped title size even when Android keeps scaling lineHeight.
+  tabTitle: { lineHeight: undefined, includeFontPadding: false },
   account: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', marginEnd: 4 },
   avatar: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  // The scroll view clips hit slop. Keep the full target below the app bar.
+  chipSlot: { minHeight: minTouchTarget, justifyContent: 'center' },
   chips: { paddingHorizontal: gutter, gap: 8, alignItems: 'center' },
   chipGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   titledChips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: gutter, paddingTop: 8 },
@@ -374,6 +414,6 @@ const styles = StyleSheet.create({
   progress: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   edge: { position: 'absolute', left: 0, right: 0, bottom: 0, height: StyleSheet.hairlineWidth },
   hidden: { opacity: 0 },
-  searchScopes: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  scope: { alignSelf: 'flex-start', marginHorizontal: gutter },
+  searchScopes: { paddingVertical: 1, borderBottomWidth: StyleSheet.hairlineWidth },
+  scope: { alignSelf: 'flex-start', marginHorizontal: gutter, minHeight: minTouchTarget, justifyContent: 'center' },
 });

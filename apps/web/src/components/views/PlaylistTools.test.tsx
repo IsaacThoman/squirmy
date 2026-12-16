@@ -158,13 +158,13 @@ describe('optimistic playlist edits and Library All invalidation', () => {
       Array.isArray(filter?.queryKey) && filter.queryKey.join('/') === queryKeys.libraryItems().join('/'))
 
     // Update (toggle public)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: own.isPublic ? 'Make private' : 'Make public' }))
     await waitFor(() => expect(hasLibraryItems()).toBe(true))
 
     // Cover upload
     invalidate.mockClear()
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Change cover…' }))
     const coverDialog = await screen.findByRole('dialog', { name: 'Playlist cover' })
     const coverFile = new File([new Uint8Array([1, 2, 3])], 'cover.png', { type: 'image/png' })
@@ -194,7 +194,7 @@ describe('optimistic playlist edits and Library All invalidation', () => {
 
     // Delete playlist
     invalidate.mockClear()
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     const deleteDialog = await screen.findByRole('dialog', { name: new RegExp(`Delete “${own.name}”`) })
     await userEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete' }))

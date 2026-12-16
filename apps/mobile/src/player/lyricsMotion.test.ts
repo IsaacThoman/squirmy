@@ -33,13 +33,15 @@ describe('wordLightsUp', () => {
 });
 
 describe('lookTable', () => {
-  it('dims the lines around the sung one more in dark, keeping the sung line bright', () => {
+  it('keeps both sharp neighbours legible in dark and dims the more distant lines', () => {
     const light = lookTable(blurReach, { blur: true, timed: true });
     const dark = lookTable(blurReach, { blur: true, timed: true, dark: true });
-    const sung = lookIndex(light, 0), next = lookIndex(light, 1);
-    expect(dark.opacity[sung]).toBe(1);
-    expect(dark.opacity[next]).toBeCloseTo(upcoming.opacity * darkDim);
-    expect(dark.opacity[next]).toBeLessThan(0.5);
+    expect(dark.opacity[lookIndex(light, 0)]).toBe(1);
+    for (const side of [-1, 1]) {
+      const near = lookIndex(light, side), far = lookIndex(light, side * 2);
+      expect(dark.opacity[near]).toEqual(light.opacity[near]);
+      expect(dark.opacity[far]).toBeCloseTo(light.opacity[far]! * darkDim);
+    }
     expect(dark.browsedOpacity).toEqual(light.browsedOpacity);
   });
 
@@ -66,16 +68,17 @@ describe('lookTable', () => {
 describe('followedLook', () => {
   const look = (distance: number) => followedLook(distance, { blur: true, reach: blurReach });
 
-  it('leaves the sung line bright and sharp, and only the next one sharp too', () => {
+  it('leaves the sung line bright and the upcoming line sharp', () => {
     expect(look(0)).toEqual({ opacity: 1, blur: 0 });
     expect(look(1)).toEqual(upcoming);
     expect(look(1).opacity).toBeGreaterThanOrEqual(0.6);
     for (const away of [2, 3, 4]) expect(look(away).blur).toBeGreaterThan(0);
   });
 
-  it('fades the line just sung without blurring it', () => {
+  it('keeps the line just sung readable but quieter than the next line', () => {
     expect(look(-1).blur).toBe(0);
-    expect(look(-1).opacity).toBeLessThan(0.3);
+    expect(look(-1).opacity).toBeGreaterThan(look(-2).opacity);
+    expect(look(-1).opacity).toBeLessThan(upcoming.opacity);
     expect(look(-2).blur).toBeGreaterThan(0);
   });
 
@@ -86,7 +89,6 @@ describe('followedLook', () => {
         expect(look(side * (away + 1)).blur).toBeGreaterThanOrEqual(look(side * away).blur);
       }
     }
-    expect(look(-1).opacity).toBeLessThan(look(1).opacity);
     expect(look(-2).blur).toBeGreaterThan(look(2).blur);
     expect(look(2).blur).toBeLessThan(look(3).blur);
     expect(look(3).blur).toBeLessThan(look(4).blur);

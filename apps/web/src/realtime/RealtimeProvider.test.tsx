@@ -10,8 +10,8 @@ import { BATCH_MS } from './RealtimeProvider'
 const demo = track('night-swimming-demo')
 const resultRows = () => { const list = screen.queryByRole('list', { name: /^Results for/ }); return list ? within(list).getAllByRole('listitem') : [] }
 const rowOf = (title: string) => resultRows().find(item => within(item).queryByText(title) !== null)
-// The order of the result rows, by their title and detail lines: a row that grays out changes its note, not its place.
-const rowOrder = () => resultRows().map(item => [...item.querySelectorAll('span[dir=auto]')].map(span => span.textContent).join(' — '))
+// Availability now appears on the detail line. Compare the titles to track row order.
+const rowOrder = () => resultRows().map(item => item.querySelector('span[dir=auto][title]')?.textContent)
 
 afterEach(() => vi.useRealTimers())
 
@@ -30,6 +30,7 @@ describe('realtime changes', () => {
     act(() => socket.serverEmit('changes', { changes }))
     // Unavailable as rows say it: faded, with "Not available" as their title and note.
     await waitFor(() => expect(rowOf(demo.title)!).toHaveAttribute('title', 'Not available'))
+    expect(rowOf(demo.title)!).toHaveTextContent('Not available · Song · Mira Vale')
 
     expect(api.search.find.mock.calls.length).toBe(searches)
     expect(invalidate).not.toHaveBeenCalled()

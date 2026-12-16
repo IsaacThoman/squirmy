@@ -81,7 +81,9 @@ export function collectionTile(item: Collection, cover: CoverArt, { menu, mark, 
  * their own username after it ("Playlist · demo") read as a label rather than a name.
  */
 export function tileSubtitle(item: Collection, viewerId?: string | null): string {
-  if (viewerId && item.preview?.kind === 'playlist' && item.preview.summary.ownerId === viewerId) return 'Playlist';
+  // Drop only the redundant owner name. An offline status takes priority.
+  if (viewerId && item.preview?.kind === 'playlist' && item.preview.summary.ownerId === viewerId
+    && item.subtitle === `Playlist · ${item.preview.summary.ownerName}`) return 'Playlist';
   return item.subtitle;
 }
 

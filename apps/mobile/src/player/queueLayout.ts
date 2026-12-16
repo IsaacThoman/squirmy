@@ -48,7 +48,7 @@ export function moveQueueRow(
 export const movableParts: readonly QueuePart[] = ['manual', 'upNext', 'autoplay'];
 
 /**
- * The list top to bottom: Listening history (less the songs Previous from lists or that play now)
+ * The list top to bottom: History (less the songs Previous from lists or that play now)
  * and Previous from (above, out of view at rest), then
  * where the page rests (`home` is its index): Next in queue, Next from, or the empty state when
  * nothing is up next, then Autoplay and its suggestions. The Shuffle / Repeat / Autoplay toggles
@@ -67,7 +67,7 @@ export function queuePageItems({ queue, autoplay, context, currentTrackId, contr
   });
 
   if (behind.history.length) {
-    items.push({ kind: 'heading', key: 'heading:history', title: 'Listening history', ...control ? { action: 'clearHistory' as const } : {} });
+    items.push({ kind: 'heading', key: 'heading:history', title: 'History', ...control ? { action: 'clearHistory' as const } : {} });
     rows('history', behind.history);
   }
   if (behind.previous.length) {

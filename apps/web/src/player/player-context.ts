@@ -1,4 +1,4 @@
-import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, readsUnavailable, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
+import { type AwayDevice, deviceLabel, isOtherContext, listedDevices, playingOnText, readsUnavailable, reconnectingText, type DeviceLabel, type JamResult, type SessionMoveResult, type SessionOutage } from '@squirmy/client-core'
 import type { DeviceInfo, JamInfo, JamRequest, Lyrics, PlaybackContext, QueueEntry, QueueMoveList, RepeatMode, SignalPath, SleepTimer, SleepTimerRequest, TrackSummary } from '@squirmy/contracts'
 import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { CurrentUserContext } from '@/auth/session'
@@ -88,6 +88,9 @@ export type LyricsStatus = 'none' | 'loading' | 'failed' | 'ready'
  */
 export type PlayOptions = { shuffle?: boolean; collection?: boolean; prepare?: boolean }
 
+/** A refusal resolves to false so menus skip their success message. */
+type QueueEditResult = void | Promise<void | false>
+
 /** The commands the UI sends. They mirror `SessionCommand` in the contracts. */
 export type PlayerControls = {
   togglePlay: () => void
@@ -102,6 +105,8 @@ export type PlayerControls = {
   /** Sets the session's sleep timer, or turns it off with null. */
   setRate?: (rate: number) => void
   setSleepTimer: (timer: SleepTimerRequest | null) => void
+  /** Aborted when a later playback choice supersedes a collection still loading. */
+  beginPlay?: () => AbortSignal
   /** Replaces the context with the playable `tracks`, starting at `startIndex` (or shuffled). Songs queued by hand stay. */
   playTracks: (tracks: TrackSummary[], startIndex?: number, context?: PlaybackContext, options?: PlayOptions) => void
   /**
@@ -110,9 +115,9 @@ export type PlayerControls = {
    */
   continueFrom: (tracks: TrackSummary[], index: number, context: PlaybackContext) => void
   /** Adds to Next in queue: at its front, at its end, or at `toIndex` of the entries it shows (a drop into the queue). */
-  enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => void
+  enqueue: (tracks: TrackSummary[], placement: 'next' | 'last', toIndex?: number) => QueueEditResult
   /** Moves an entry of Next from or Autoplay (`track` is its song) into Next in queue: at its front, or at its end. */
-  queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => void
+  queueEntry: (entryId: string, track: TrackSummary, placement: 'next' | 'last') => QueueEditResult
   /** Plays an entry of the queue, the autoplay queue or the history. */
   playEntry: (entryId: string) => void
   /** Rechecks unresolved rows when the queue becomes visible. */
@@ -123,9 +128,9 @@ export type PlayerControls = {
   /**
    * Within the entry's own list, or into another of Next in queue (`manual`), Next from (`queue`)
    * and Autoplay (`autoplayQueue`) with `toList`, with Undo on the status line. `toIndex` counts
-   * the entries shown in the list it lands in.
+   * the entries shown in the list it lands in. Returns false if that list is full.
    */
-  moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) => void
+  moveEntry: (entryId: string, toIndex: number, toList?: QueueMoveList) => void | false
   /** Empties Next in queue. */
   clearQueue: () => void
   /** Clears the history at once; the queue asks first. */
@@ -218,6 +223,17 @@ export function useJamRights(): JamRights {
 /** Whether this tab controls playback on another device, including while it reconnects. */
 export function playingElsewhere({ activeDeviceId, thisDeviceId }: Pick<PlayerState, 'activeDeviceId' | 'thisDeviceId'>): boolean {
   return activeDeviceId !== null && activeDeviceId !== thisDeviceId
+}
+
+/** The visible output and the Devices button describe the same session, even during a reconnect. */
+export function nowPlayingOutput(state: PlayerState) {
+  if (state.detached) return { device: null, destination: 'Only on this device', remote: false }
+  if (!playingElsewhere(state)) return { device: null, destination: null, remote: false }
+  const away = state.away?.id === state.activeDeviceId ? state.away : null
+  const device = away?.device ?? state.devices.find(item => item.id === state.activeDeviceId)
+  const label = device ? labelDevice(state, device) : null
+  const destination = away ? reconnectingText(label) : playingOnText(label ?? { name: 'another device', relation: 'other' }, state.playing)
+  return { device, destination, remote: true }
 }
 
 export function usePlayer() {

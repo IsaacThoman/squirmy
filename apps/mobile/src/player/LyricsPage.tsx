@@ -134,8 +134,8 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
   const credits = useMemo(() => lyricCredits(lyrics.data), [lyrics.data]);
   const alternates = useMemo(() => availableLyricAlternates(lines), [lines]);
   const [shownAlternates, setShownAlternates] = useState({ translation: true, romanized: false });
-  // Keep the sung line live whenever Now Playing is open, so revealing lyrics shows them already
-  // scrolled and highlighted where they would be if the page had stayed open underneath the artwork.
+  // Keep the page scrolled to the sung line behind the artwork. Only follow individual words
+  // while drawn (including fade-out). useWordsStarted reads the current word on reveal.
   const sung = useActiveLyricLine(synced ? lines : undefined, 250, shown && synced);
   const reduceMotion = useAccessibilitySetting('reduceMotionChanged');
   const screenReader = useAccessibilitySetting('screenReaderChanged');
@@ -436,7 +436,7 @@ export default memo(function LyricsPage({ track, selected, ref, onControlsHidden
             const active = timed && index === sung;
             return <LyricRow key={index} index={index} text={line.text} words={line.words}
               translation={shownLyricAlternates(line, shownAlternates).join('\n')}
-              startMs={line.startMs} endMs={lines[index + 1]?.startMs ?? null} active={active} live={active && shown}
+              startMs={line.startMs} endMs={lines[index + 1]?.startMs ?? null} active={active} live={active && drawn}
               table={table} looks={looks} onSeek={seek} canSeek={canSeek} onLayout={lineLaidOut} watched={index === watched} />;
           })}
           {credits && <Animated.View style={creditsStyle}><LyricCredits credits={credits} opacity={1} /></Animated.View>}
@@ -559,7 +559,11 @@ const LyricRow = memo(function LyricRow({ index, text, words, translation, start
     pressEnd();
     onSeek(startMs);
   };
+  const wasActive = useRef(active);
   useEffect(() => {
+    // A fresh row cannot be pressed. Avoid synchronously reading the UI thread for every line on mount.
+    if (wasActive.current === active) return;
+    wasActive.current = active;
     armed.current = false;
     if (pressed.get() > 0) pressed.set(withTiming(0, pressOut));
   }, [active, pressed]);

@@ -119,42 +119,53 @@ export function CollectionCover({ item, size, radius = radii.tile, background, n
 }
 
 /**
- * Whether a tile is gray: an album nothing on which plays for this viewer (client-core's
- * `albumPresentation`), and offline also what cannot open: albums, artists and playlists with
- * nothing downloaded, and mixes, which only the server makes. Liked Songs and history stay lit;
- * their pages show what was saved.
+ * Offline, dim albums, artists, playlists and mixes without music that plays on this
+ * device. Liked Songs and history stay lit because their pages show what was saved.
  */
 export function collectionDim(item: Collection, { viewer, offline, kept }: {
-  viewer: Viewer | null | undefined; offline: boolean; kept: { albums: ReadonlySet<string>; artists: ReadonlySet<string>; playlists: ReadonlySet<string> };
+  viewer: Viewer | null | undefined; offline: boolean; kept: ReturnType<typeof useKeptCollections>;
 }): boolean {
   if (item.dim) return true;
   if (item.kind === 'artist' && isArtistBlocked(item.key, viewer)) return true;
   if (item.kind === 'album' && albumPresentation({ availability: item.availability ?? 'full', artists: item.artists }, viewer) === 'dimmed') return true;
   if (!offline) return false;
-  return item.kind === 'album' ? !kept.albums.has(item.key)
-    : item.kind === 'artist' ? !kept.artists.has(item.key)
-      : item.kind === 'playlist' ? !kept.playlists.has(item.key) : item.kind === 'mix';
+  switch (item.kind) {
+    case 'album': return !kept.albums.has(item.key);
+    case 'artist': return !kept.artists.has(item.key);
+    case 'playlist': return !kept.playlists.has(item.key);
+    case 'mix': return !kept.mixes.has(item.key);
+    default: return false;
+  }
 }
 
 /**
  * `collectionDim` for the signed-in viewer, as a function that returns the tile with `dim` set.
- * iOS: one dimmed only because it is not on the device says so in place of its subtitle, its
- * title as legible as the rest (`offlineStatus`).
+ * In Library, Search and throughout iOS, one dimmed only because it is not on the device
+ * says so in place of its subtitle (`offlineStatus`). Mixed search results keep the
+ * playlist type and distinguish a readable list from the songs that won't play.
  */
-export function useCollectionDim() {
+export function useCollectionDim({ labelOffline = iosStatus }: { labelOffline?: boolean | 'search' } = {}) {
   const { offline } = useRealtime();
   const kept = useKeptCollections();
   const viewer = useViewer();
   return useCallback((item: Collection): Collection => {
     const dim = collectionDim(item, { viewer, offline, kept });
-    if (dim && offline && iosStatus && !item.dim && !collectionDim(item, { viewer, offline: false, kept })) {
-      return { ...item, dim, subtitle: offlineStatus };
+    if (!dim && offline && labelOffline === 'search' && item.kind === 'playlist' && item.preview?.kind === 'playlist') {
+      const total = item.preview.summary.trackCount;
+      const count = kept.playlistPlayableCount?.(item.key, total);
+      const status = count === undefined ? 'Songs on device' : count === total ? 'All playable'
+        : `${count.toLocaleString()} of ${total.toLocaleString()} playable`;
+      return { ...item, subtitle: `Playlist · ${status}` };
+    }
+    if (dim && offline && labelOffline && !item.dim && !collectionDim(item, { viewer, offline: false, kept })) {
+      const subtitle = labelOffline === 'search' && item.kind === 'playlist' ? 'Playlist · Can’t play offline' : offlineStatus;
+      return { ...item, dim, subtitle };
     }
     return dim === Boolean(item.dim) ? item : { ...item, dim };
-  }, [kept, offline, viewer]);
+  }, [kept, labelOffline, offline, viewer]);
 }
 const iosStatus = Platform.OS === 'ios' && !Platform.isTV;
-/** What a collection that can't play offline says under its title (iOS), short enough for a grid's tiles: the offline mark says why. */
+/** Short enough for a grid's tiles. The offline mark says why. */
 export const offlineStatus = 'Unavailable';
 
 /**
@@ -185,7 +196,7 @@ export function OfflineBadge({ iconOnly, style }: { iconOnly?: boolean; style?: 
 }
 
 /** What the offline mark explains when tapped. */
-export const offlineMessage = 'Downloaded and cached music still plays. Squirmy reconnects on its own once it can reach your server.';
+export const offlineMessage = 'Downloads are saved for offline listening. Cached songs play now, but your device may clear them to make space. Squirmy reconnects automatically.';
 
 const railKey = (item: Collection) => item.key;
 function RailGap() {
@@ -292,7 +303,8 @@ const useStyles = createThemedStyles(colors => StyleSheet.create({
   railContent: { paddingHorizontal: gutter },
   mosaic: { flexDirection: 'row', flexWrap: 'wrap', overflow: 'hidden', backgroundColor: colors.surface },
   // At least 28 tall, taller when the text is large, so the word is never cut.
-  offline: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: colors.surface },
+  // The toolbar can scroll over raw cover art, where the translucent artwork surface loses contrast.
+  offline: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 4, minHeight: 28, borderRadius: 14, backgroundColor: iosStatus ? colors.sheet : colors.surface },
   offlineIconOnly: { width: 32, height: 32, borderRadius: 16, justifyContent: 'center', paddingHorizontal: 0, paddingVertical: 0 },
   offlineText: { color: colors.muted, fontSize: 13, fontWeight: '600' },
   // Stretched and wrapping, as the download's status line is, so a long line stays on the page at large sizes.

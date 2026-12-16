@@ -3,7 +3,8 @@ import type { AlbumSummary, ArtistSummary, LibraryItem, MixSummary } from '@squi
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '../test/render';
 import { LibraryPlaceholder, LibraryScreen, SearchPlaceholder } from './Library';
-import type { BarButtonsProps, TitleMenuProps } from './library/BrowseControls';
+import type { BarButtonsProps, BrowseButtonProps, FilterProps, SearchFieldProps, TitleMenuProps } from './library/BrowseControls';
+import type { ChipGroup, TabAction } from './library/MaterialTab';
 import type { Collection } from './library/collections';
 import type { LibraryListProps } from './library/LibraryList';
 
@@ -16,37 +17,53 @@ const likedMixes = vi.fn();
 const libraryItemsQuery = vi.fn();
 const libraryListQuery = vi.fn();
 const playlistFoldersQuery = vi.fn();
+const offlineSongs = vi.fn();
+const playTracks = vi.fn();
+const continueFrom = vi.fn();
+const loadSongs = vi.fn();
+const libraryMatches = vi.fn();
+const localMatches = vi.fn();
+const albumIds = vi.fn();
 const tapFeedback = vi.fn();
 let offline = false;
+let android = false;
+let suggestions = [daily];
+let dailyError = false;
+const retryDaily = vi.fn();
+let folders: { id: string; name: string }[] = [];
 let externalAccount: { kind: 'subsonic' | 'jellyfin'; canDownload: boolean } | undefined;
 let downloadsSummary: { count: number; pending: number; failed: number; collections: readonly unknown[] } | null = null;
 function emptyList() { return { data: [], items: [] }; }
 vi.mock('./data/queries', () => ({
-  useHome: (enabled: boolean) => ({ data: enabled ? { sections: [{ id: 'made-for-you', kind: 'items', items: [{ kind: 'mix', mix: daily }] }] } : undefined }),
+  useHome: (enabled: boolean) => ({ isError: dailyError, refetch: retryDaily, data: enabled && !dailyError ? { sections: [{ id: 'made-for-you', kind: 'items', items: suggestions.map(mix => ({ kind: 'mix', mix })) }] } : undefined }),
   useAllLikedMixes: (enabled: boolean) => likedMixes(enabled),
   useLibraryItems: (sort: string, enabled: boolean) => libraryItemsQuery(sort, enabled),
   useAllPlaylists: emptyList, useServerAlbums: emptyList,
   usePlaylistFolders: (enabled: boolean) => playlistFoldersQuery(enabled),
   useLibraryList: (kind: string, sort: string, enabled: boolean) => libraryListQuery(kind, sort, enabled),
-  useLibraryMatches: () => ({}), useLibraryAlbumIds: () => ({}),
-  libraryMatchMinLength: 2,
+  useLibraryMatches: (...args: unknown[]) => libraryMatches(...args),
+  useLibraryAlbumIds: (enabled: boolean) => albumIds(enabled),
+  libraryMatchMinLength: 2, libraryMatchLimit: 50,
 }));
 vi.mock('./library/LibraryList', () => ({
-  LibraryList: ({ header, items, groups }: LibraryListProps) => <>{header}
-    {groups ? groups.map(group =>
-      <section key={group.id} aria-label={group.title}>
-        <h2>{group.title}</h2>{group.items.map(item => <div key={item.key}>{item.title}</div>)}
-      </section>)
-      : <div data-testid="library-items">{items.map(item => <div key={`${item.kind}:${item.key}`} data-pinned={String(Boolean(item.pinned))}>{item.title}</div>)}</div>}
-  </>,
+  LibraryList: ({ header, groups, items, footer, songs }: LibraryListProps) => <>{header}
+    {songs?.tracks.map((track, index) => <div key={track.id}>
+      <button onClick={() => songs.onPlay(index)}>{track.title}</button>
+      <button onClick={() => songs.onContinue?.(index)}>Continue from {track.title}</button>
+    </div>)}{groups ? groups.map(group =>
+    <section key={group.id} aria-label={group.title}>
+      <h2>{group.title}</h2>{group.items.map(item => <div key={item.key} data-pinned={item.pinned}>{item.title}</div>)}
+    </section>) : <div data-testid="library-items">{items.map(item =>
+      <div key={`${item.kind}:${item.key}`} data-pinned={item.pinned}>{item.title}</div>)}</div>}{footer}</>,
 }));
 vi.mock('./library/BrowseControls', () => ({
   TitleMenu: ({ sections, onChange }: TitleMenuProps<string>) => <div data-testid="title-menu">
     {sections.flatMap(section => section.options.map(option =>
       <button key={option} data-section={section.title ?? ''} onClick={() => onChange(option)}>{option}</button>))}
   </div>,
-  SearchField: () => null,
-  BrowseButton: () => null,
+  BrowseButton: ({ label, onPress }: BrowseButtonProps) => <button onClick={onPress}>{label}</button>,
+  SearchField: ({ placeholder, value, onChange }: SearchFieldProps) =>
+    <input aria-label={placeholder} value={value} onChange={event => onChange(event.target.value)} />,
   BarButtons: ({ buttons }: BarButtonsProps) => <div>
     {buttons.map(button => button.choices
       ? <div key={button.label} role="menu" aria-label={button.label} data-icon={button.icon}>
@@ -56,17 +73,33 @@ vi.mock('./library/BrowseControls', () => ({
       </div>
       : <button key={button.label} data-icon={button.icon} onClick={button.onPress}>{button.label}</button>)}
   </div>,
-  LibraryViewMenu: () => null, LibrarySort: () => null,
+  LibraryViewMenu: () => null,
+  LibrarySort: ({ options, value, onChange }: FilterProps<string>) =>
+    <select aria-label="Sort library" value={value} onChange={event => onChange(event.target.value)}>
+      {options.map(option => <option key={option}>{option}</option>)}
+    </select>,
 }));
 vi.mock('./library/shared', async () => ({
-  ...await import('./library/collections'), gutter: 22, EmptyState: () => null, OfflineBadge: () => null,
-  tapFeedback: (...args: unknown[]) => tapFeedback(...args), useCollectionDim: () => (item: Collection) => item,
+  ...await import('./library/collections'), gutter: 22, EmptyState: ({ title }: { title: string }) => <div>{title}</div>, OfflineBadge: () => null,
+  QueryState: () => <button>Try again</button>, BusyIndicator: ({ accessibilityLabel }: { accessibilityLabel: string }) => <span>{accessibilityLabel}</span>,
+  matches: (text: string, ...names: string[]) => names.join(' ').toLowerCase().includes(text.toLowerCase()),
+  tapFeedback: (...args: unknown[]) => tapFeedback(...args),
+  useCollectionDim: () => (item: Collection) => offline && item.key === 'unavailable' ? { ...item, dim: true } : item,
 }));
 vi.mock('expo-router', () => ({ useNavigation: () => ({ addListener: () => () => {} }) }));
-vi.mock('./theme', () => ({ createThemedStyles: () => () => ({}), radii: {} }));
+vi.mock('./theme', () => ({ createThemedStyles: () => () => ({}), radii: {}, useColors: () => ({}) }));
 vi.mock('./data/realtime', () => ({ useRealtime: () => ({ offline }) }));
 vi.mock('./tabChrome', () => ({ useFloatingNav: () => ({ contentTop: 0, top: 0, side: 0 }) }));
-vi.mock('./library/MaterialTab', () => ({ materialTabs: false, tabGutter: 22, useTabScroll: vi.fn() }));
+vi.mock('./library/MaterialTab', () => ({
+  get materialTabs() { return android; }, tabGutter: 22, useTabScroll: vi.fn(), tabBarEnd: () => 0,
+  TabTitle: ({ title }: { title: string }) => <span>{title}</span>,
+  FilterChips: ({ groups, value, onChange }: { groups: ChipGroup<string>[]; value: string | null; onChange: (next: string | null) => void }) =>
+    groups.flatMap(group => group.options.map(option => <button key={option} onClick={() => onChange(option === value ? null : option)}>{option}</button>)),
+  TabAppBar: ({ actions, onLocalBack }: { actions: TabAction[]; onLocalBack?: () => void }) => <>
+    {actions.map(action => <button key={action.label} onClick={action.onPress}>{action.label}</button>)}
+    {onLocalBack && <button onClick={onLocalBack}>Android Back</button>}
+  </>,
+}));
 vi.mock('./library/libraryView', async () => {
   const { useState } = await import('react');
   return {
@@ -75,8 +108,11 @@ vi.mock('./library/libraryView', async () => {
     useLibraryView: () => ({ list: true, size: 'medium' }),
   };
 });
-vi.mock('./library/useLocalSearch', () => ({ useLocalSearch: () => null }));
-vi.mock('./playback', () => ({ usePlaybackActions: () => ({}) }));
+vi.mock('./library/useLocalSearch', () => ({ useLocalSearch: (...args: unknown[]) => localMatches(...args) }));
+vi.mock('./library/useOfflineSongs', () => ({ useOfflineSongs: (cached: unknown[], sort: string, enabled: boolean) =>
+  enabled ? offlineSongs(cached, sort) : undefined }));
+vi.mock('./playback', () => ({ usePlaybackActions: () => ({ playTracks, continueFrom }) }));
+vi.mock('./library/usePlayAll', () => ({ usePlayAll: () => ({ run: loadSongs }) }));
 vi.mock('./keyboard', () => ({ dismissKeyboard: vi.fn() }));
 // The other tabs exported from Library.tsx have their own native screens and data providers.
 vi.mock('./account/AccountProvider', () => ({
@@ -100,6 +136,11 @@ vi.mock('./ui', () => ({}));
 
 beforeEach(() => {
   offline = false;
+  android = false;
+  suggestions = [daily];
+  dailyError = false;
+  retryDaily.mockReset();
+  folders = [];
   externalAccount = undefined;
   downloadsSummary = null;
   tapFeedback.mockReset();
@@ -110,7 +151,14 @@ beforeEach(() => {
   libraryListQuery.mockReset();
   libraryListQuery.mockReturnValue(emptyList());
   playlistFoldersQuery.mockReset();
-  playlistFoldersQuery.mockReturnValue(emptyList());
+  playlistFoldersQuery.mockImplementation(() => ({ data: folders }));
+  offlineSongs.mockReset().mockImplementation(tracks => ({ tracks }));
+  playTracks.mockReset();
+  continueFrom.mockReset();
+  loadSongs.mockReset();
+  libraryMatches.mockReset().mockReturnValue({ data: { albums: [], artists: [], tracks: [] } });
+  localMatches.mockReset().mockReturnValue(null);
+  albumIds.mockReset().mockReturnValue({ isPending: true });
 });
 
 describe('Library → Mixes', () => {
@@ -132,6 +180,168 @@ describe('Library → Mixes', () => {
     openMixes([]);
     expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Made for You']);
     expect(screen.getByText('Daily Mix')).toBeTruthy();
+  });
+
+  it('explains saving a first daily mix on Android', () => {
+    android = true;
+    openMixes([]);
+    expect(screen.getByText('Open a mix and tap the heart to save it.')).toBeTruthy();
+  });
+
+  it.each([true, false])('allows retrying daily mixes without hiding existing mixes (saved %s)', saved => {
+    android = true;
+    dailyError = true;
+    openMixes(saved ? [personal] : []);
+    if (saved) expect(screen.getByText('Night Drive')).toBeTruthy();
+    expect(screen.queryByText('No mixes yet')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(retryDaily).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the pin and only one copy of a saved daily mix on Android', () => {
+    android = true;
+    libraryItemsQuery.mockReturnValue({ data: [], items: [{ kind: 'mix', mix: daily, pinned: true }] });
+    openMixes([daily, personal]);
+    expect(screen.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Your mixes', 'Made for you']);
+    expect(screen.getByText('Daily Mix').getAttribute('data-pinned')).toBe('true');
+    expect(screen.queryByText('No mixes yet')).toBeNull();
+  });
+
+  it('keeps playable mixes first when the offline list is regrouped under Made for you', () => {
+    android = true;
+    offline = true;
+    suggestions = [{ ...daily, id: 'unavailable', name: 'Unavailable Mix' }, daily];
+    openMixes([daily]);
+    const group = within(screen.getByRole('region', { name: 'Made for you' }));
+    expect(group.getAllByText(/Mix$/).map(row => row.textContent)).toEqual(['Daily Mix', 'Unavailable Mix']);
+  });
+
+  it('finds a daily suggestion in Mixes without offering a pin or adding it to the Library', () => {
+    android = true;
+    openMixes([]);
+    expect(screen.getByText('Daily Mix').hasAttribute('data-pinned')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Search library' }));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'night' } });
+    expect(screen.queryByText('Daily Mix')).toBeNull();
+    expect(screen.getByText('Nothing found')).toBeTruthy();
+    fireEvent.change(input, { target: { value: 'daily' } });
+    expect(screen.getByText('Daily Mix')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mixes' }));
+    expect(libraryMatches).toHaveBeenLastCalledWith('daily', 'library');
+    expect(screen.queryByText('Daily Mix')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Android Back' }));
+    expect(screen.queryByText('Daily Mix')).toBeNull();
+  });
+});
+
+describe('Library navigation', () => {
+  it('uses the device list for Android Songs offline and returns to the chosen server order on reconnect', () => {
+    android = true;
+    offline = true;
+    const local = [{ id: 'local', title: 'Local song', artistCredit: 'Mira' }];
+    libraryListQuery.mockReturnValue({ items: [], isError: true });
+    offlineSongs.mockReturnValue({ tracks: [], loading: true });
+    const view = <LibraryScreen link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />;
+    const { rerender } = render(view);
+    expect(offlineSongs).not.toHaveBeenCalled();
+    const tap = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    tap('Songs');
+    expect(libraryListQuery).toHaveBeenLastCalledWith('tracks', 'recent', false);
+    expect(screen.queryByText('Try again')).toBeNull();
+    expect(screen.getByText('Loading songs')).toBeTruthy();
+    expect(screen.getByRole('option', { selected: true }).textContent).toBe('Available offline first');
+    offlineSongs.mockReturnValue({ tracks: [], loading: false });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Artist' } });
+    expect(screen.getByText('No songs on this device')).toBeTruthy();
+    offlineSongs.mockReturnValue({ tracks: local, loading: false });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Title' } });
+    expect(offlineSongs).toHaveBeenLastCalledWith([], 'title');
+    tap('Local song');
+    tap('Continue from Local song');
+    expect(playTracks).toHaveBeenCalledWith(local, expect.objectContaining({ start: 0 }));
+    expect(continueFrom).toHaveBeenCalledWith(local, 0, expect.objectContaining({ title: 'Songs' }));
+    expect(loadSongs).not.toHaveBeenCalled();
+    tap('Search library');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'z' } });
+    expect(screen.getByText('Nothing found')).toBeTruthy();
+    tap('Android Back');
+    offline = false;
+    libraryListQuery.mockReturnValue({ data: [], items: [{ id: 'server', title: 'Server song', artistCredit: 'Mira' }] });
+    rerender(<LibraryScreen link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />);
+    expect(libraryListQuery).toHaveBeenLastCalledWith('tracks', 'title', true);
+    expect(screen.getByRole('option', { selected: true }).textContent).toBe('Title');
+    expect(screen.queryByText('Local song')).toBeNull();
+    tap('Server song');
+    expect(loadSongs).toHaveBeenCalledExactlyOnceWith(0, false, expect.any(Function));
+  });
+
+  it.each([true, false])('only fetches a continuation for an unfiltered online Songs list (Android %s)', material => {
+    android = material;
+    const titles = [{ id: 'one', title: 'Alpha', artistCredit: 'Echo' }, { id: 'two', title: 'Blue', artistCredit: 'Echo' }];
+    libraryListQuery.mockReturnValue({ data: [], items: titles });
+    render(<LibraryScreen link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />);
+    const tap = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    tap('Songs');
+    tap('Blue');
+    expect(loadSongs).toHaveBeenCalledExactlyOnceWith(1, false, expect.any(Function));
+    loadSongs.mockClear();
+    tap('Continue from Blue');
+    expect(loadSongs).toHaveBeenCalledExactlyOnceWith(1, false, expect.any(Function));
+    const page = [...titles, { id: 'three', title: 'Next', artistCredit: 'Echo' }];
+    loadSongs.mock.calls[0]![2](page);
+    expect(continueFrom).toHaveBeenCalledExactlyOnceWith(page, 1, expect.objectContaining({ title: 'Songs' }));
+    tap('Search library');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'b' } });
+    tap('Blue');
+    expect(playTracks).toHaveBeenCalledWith([titles[1]], expect.objectContaining({ start: 0 }));
+    offline = true;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } });
+    tap('Blue');
+    expect(playTracks).toHaveBeenCalledWith(titles, expect.objectContaining({ start: 1 }));
+    expect(loadSongs).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('uses complete on-device album membership when available (synced = %s)', synced => {
+    const album = { id: 'saved', title: 'Tides', artistCredit: 'Mira', artists: [] };
+    const items = [{ kind: 'album', album, pinned: false }];
+    libraryItemsQuery.mockReturnValue({ data: [], items, all: synced ? items : undefined });
+    libraryMatches.mockReturnValue({ data: { albums: [album, { ...album, id: 'other', title: 'Tides elsewhere' }], artists: [], tracks: [] } });
+    render(<LibraryScreen link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Search library' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tide' } });
+    expect(albumIds).toHaveBeenLastCalledWith(!synced);
+    expect(Boolean(screen.queryByText('Tides'))).toBe(synced);
+    expect(screen.queryByText('Tides elsewhere')).toBeNull();
+  });
+
+  it('opens Find above the folders and handles Back from search, then the folder, then the tab', () => {
+    android = true;
+    folders = [{ id: 'f', name: 'Evenings' }];
+    render(<LibraryScreen link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />);
+    const tap = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    tap('Playlists');
+    tap('Search library');
+    const folder = screen.getByRole('button', { name: 'Open folder Evenings' });
+    expect(screen.getByRole('textbox').compareDocumentPosition(folder) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    tap('Android Back');
+    tap('Open folder Evenings');
+    tap('Search library');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'late' } });
+    tap('Android Back');
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByText('Evenings')).toBeTruthy();
+    tap('Android Back');
+    expect(screen.getByText('Open folder Evenings')).toBeTruthy();
+    expect(screen.queryByText('Android Back')).toBeNull();
+  });
+
+  it.each([false, true])('requests the right server scope on both phones (Android = %s)', material => {
+    android = material;
+    render(<LibraryScreen server link={() => '/'} onOpen={vi.fn()} onTrackMenu={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Search this server' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tide' } });
+    expect(libraryMatches).toHaveBeenLastCalledWith('tide', 'server');
   });
 });
 
@@ -200,6 +410,56 @@ describe('External account gating in Library and Search', () => {
   });
   const artist = (id: string, name: string): ArtistSummary => ({
     id, mbid: null, name, image: null, inLibrary: true, blocked: false, liked: false,
+  });
+
+  it.each(['subsonic', 'jellyfin'] as const)('keeps the selected %s library and switches to device matches offline', kind => {
+    externalAccount = { kind, canDownload: true };
+    libraryMatches.mockReturnValue({ data: { albums: [album('remote', 'Tides')], artists: [], tracks: [] } });
+    const props = { link: () => '/' as const, onOpen: vi.fn(), onTrackMenu: vi.fn() };
+    const { rerender } = render(<LibraryScreen {...props} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Albums' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search library' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tide' } });
+    expect(libraryMatches).toHaveBeenLastCalledWith('tide', 'library');
+    expect(albumIds).toHaveBeenLastCalledWith(false);
+    expect(screen.getByText('Tides')).toBeTruthy();
+
+    offline = true;
+    libraryListQuery.mockReturnValue({ items: [], isError: true });
+    localMatches.mockReturnValue([{ type: 'album', album: album('local', 'Low Tide') }]);
+    rerender(<LibraryScreen {...props} />);
+    expect(libraryMatches).toHaveBeenLastCalledWith('', 'library');
+    expect(localMatches).toHaveBeenLastCalledWith('tide', 'all', true);
+    expect(screen.queryByText('Tides')).toBeNull();
+    expect(screen.getByText('Low Tide')).toBeTruthy();
+    localMatches.mockReturnValue([]);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'tides' } });
+    expect(screen.getByText('No Results')).toBeTruthy();
+    expect(screen.queryByText('Try again')).toBeNull();
+  });
+
+  it('allows local song sorting on Android while Subsonic controls the online order', () => {
+    android = offline = true;
+    externalAccount = { kind: 'subsonic', canDownload: false };
+    downloadsSummary = { count: 1, pending: 0, failed: 0, collections: [] };
+    const song = { id: 'saved', title: 'Low Tide', artistCredit: 'Echo' };
+    offlineSongs.mockReturnValue({ tracks: [song], loading: false });
+    const props = { link: () => '/' as const, onOpen: vi.fn(), onTrackMenu: vi.fn(), onOpenDownloads: vi.fn() };
+    const { rerender } = render(<LibraryScreen {...props} />);
+    expect(screen.queryByRole('button', { name: 'Mixes' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+    expect(props.onOpenDownloads).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: 'Songs' }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Title' } });
+    expect(offlineSongs).toHaveBeenLastCalledWith([], 'title');
+    fireEvent.click(screen.getByRole('button', { name: 'Low Tide' }));
+    expect(playTracks).toHaveBeenCalledWith([song], expect.objectContaining({ start: 0 }));
+    expect(loadSongs).not.toHaveBeenCalled();
+
+    offline = false;
+    rerender(<LibraryScreen {...props} />);
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(libraryListQuery).toHaveBeenLastCalledWith('tracks', 'recent', true);
   });
 
   it('omits Mixes, replaces + dropdown with New playlist, supports Recently played sort, and respects canDownload', () => {

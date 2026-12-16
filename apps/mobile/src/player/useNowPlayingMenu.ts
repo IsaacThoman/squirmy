@@ -1,4 +1,5 @@
 import type { TrackSummary } from '@squirmy/contracts';
+import { useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import { titleCase } from '../dialogButtons';
 import { useRunTrackAction, useTrackActions } from '../library/trackActions';
@@ -10,10 +11,11 @@ import { usePlayerShown } from './visibility';
 
 /**
  * Now Playing's ⋯ as menu entries and what choosing one does: the song's actions
- * (`nowPlayingMenuEntries`) with the player's Playback Speed and Sleep Timer, each a submenu
+ * (`nowPlayingMenuEntries`) with Playback Devices, then Playback Speed and Sleep Timer, each a submenu
  * with its value under its name while one is set (a speed other than 1×, a timer). The same menu opens from Now Playing and from the queue's song playing.
  */
 export function useNowPlayingMenu(track: TrackSummary | null | undefined) {
+  const router = useRouter();
   const actions = useTrackActions(track ?? undefined);
   const runAction = useRunTrackAction(false);
   const speed = usePlaybackSpeed();
@@ -22,6 +24,9 @@ export function useNowPlayingMenu(track: TrackSummary | null | undefined) {
   const sleep = useSleepTimer(usePlayerShown());
   const playback = usePlaybackActions();
   const entries = useMemo(() => nowPlayingMenuEntries(actions, [
+    // A tap on the route button opens AirPlay while this device plays. Keep the Squirmy
+    // device picker reachable without knowing to hold that button, whichever device plays.
+    { id: 'devices', title: 'Playback Devices', icon: 'laptopcomputer.and.iphone' },
     ...speed.available ? [{
       id: 'speed:menu', title: 'Playback Speed', ...speed.rate !== 1 ? { subtitle: `${speed.rate}×` } : {}, icon: 'gauge.with.dots.needle.67percent',
       children: PLAYBACK_SPEEDS.map(value => ({ id: `speed:${value}`, title: `${value}×`, ...value === speed.rate ? { checked: true } : {} })),
@@ -36,6 +41,7 @@ export function useNowPlayingMenu(track: TrackSummary | null | undefined) {
     }] : [],
   ]), [actions, sleep.canSet, sleep.choices, sleep.chosen, sleep.label, sleep.spoken, sleep.timer, speed.available, speed.rate]);
   const select = (id: string) => {
+    if (id === 'devices') return router.push('/devices');
     if (id.startsWith('speed:')) return speed.setRate(Number(id.slice(6)));
     if (id === 'sleep:off') return playback.setSleepTimer(null);
     if (id.startsWith('sleep:')) {

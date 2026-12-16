@@ -109,11 +109,21 @@ describe('nowPlayingMenuSections', () => {
       .toEqual(sections.map(section => section.items.map(item => item.key)));
   });
 
-  it('names the album and artist only when the song has more than one artist, as the screen already shows them', () => {
+  it('keeps artist subtitles when needed to distinguish two generic destinations', () => {
     const goTo = (list: TrackAction[]) => nowPlayingMenuSections(list).find(section => section.group === 'list')!.items
       .filter(item => item.action.id === 'album' || item.action.id === 'artist').map(item => item.subtitle);
     expect(goTo(playing)).toEqual([undefined, undefined]);
     expect(goTo([...playing, action('artist', 'Go to artist', { subtitle: 'VELA' })])).toEqual([undefined, 'Pale Fruit', 'VELA']);
+  });
+
+  it('does not print an artist twice when Go to already includes the name', () => {
+    const artists = ['Daft Punk', 'Nile Rodgers'].map((name, i) =>
+      action('artist', `Go to ${name}`, { subtitle: name, page: { page: 'artist', id: String(i) } }));
+    const list = nowPlayingMenuSections(artists).find(section => section.group === 'list')!.items;
+    expect(list.map(item => [item.title, item.subtitle, item.key])).toEqual([
+      ['Go to Daft Punk', undefined, 'artist:0'],
+      ['Go to Nile Rodgers', undefined, 'artist:1'],
+    ]);
   });
 
   it('lists a failure and other submenus in words, and keeps a lone block entry flat', () => {

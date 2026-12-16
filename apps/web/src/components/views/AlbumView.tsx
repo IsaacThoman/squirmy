@@ -1,6 +1,6 @@
 import { type AlbumDetail, type AlbumSummary, type ArtistDetail, type AudioFormatRule, type MixDetail } from '@squirmy/contracts'
 import { albumFormat, albumNeedsPreparing, songCountLabel } from '@squirmy/client-core'
-import { MoreHorizontal, Music, Tags, Wand2 } from 'lucide-react'
+import { Music, Tags, Wand2 } from 'lucide-react'
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { TRACK_LIST_FOLLOW_MS, useUserSettings } from '@/api/queries'
@@ -8,7 +8,7 @@ import { useCurrentUser } from '@/auth/session'
 import { FixMatch } from '@/components/admin/FixMatch'
 import { ArtistLinks } from '@/components/music/ArtistLinks'
 import { AlbumCard } from '@/components/music/Cards'
-import { CollectionHeader, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
+import { CollectionHeader, CollectionMenuButton, HeaderCaps, PlayActions } from '@/components/music/CollectionHeader'
 import { Cover } from '@/components/music/Cover'
 import { albumMenuEntries } from '@/components/music/album-menu'
 import { Rail, RailItem } from '@/components/music/Rail'
@@ -18,7 +18,6 @@ import { TrackList } from '@/components/music/TrackList'
 import { useAlbumFormatMenuEntries } from '@/components/music/VersionsMenu'
 import { Button } from '@/components/ui/button'
 import { Badge, EmptyState } from '@/components/ui/feedback'
-import { IconButton } from '@/components/ui/icon-button'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
@@ -152,7 +151,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                 ...download,
                 ...(user.role === 'admin' && owned ? [{ kind: 'separator' }, { label: 'Fix match…', icon: <Wand2 />, onSelect: () => setFixing(true) }, { label: 'Edit tags…', icon: <Tags />, onSelect: () => setEditingTags(true) }] satisfies MenuEntry[] : []),
               ]}
-              trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>}
+              trigger={<CollectionMenuButton />}
             />
           </PlayActions>
         )}

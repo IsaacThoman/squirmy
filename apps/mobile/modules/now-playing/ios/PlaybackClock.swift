@@ -54,6 +54,23 @@ struct PlaybackClock: Record, Equatable {
     let left = max(0, durationMs - positionMs)
     return "\u{2212}" + elapsedText((left / 1000).rounded(.up) * 1000)
   }
+
+  /** As formatPlaybackPosition in client-core, sampled once when VoiceOver asks. */
+  func spokenPosition() -> String {
+    let elapsed = position()
+    let formatter = DateComponentsFormatter()
+    formatter.allowedUnits = [.hour, .minute, .second]
+    formatter.unitsStyle = .full
+    formatter.zeroFormattingBehavior = .dropAll
+    func duration(_ seconds: Double) -> String {
+      guard seconds.isFinite, seconds > 0 else { return "0 seconds" }
+      return formatter.string(from: seconds) ?? "0 seconds"
+    }
+    let played = duration((elapsed / 1000).rounded(.down)) + " elapsed"
+    guard durationMs.isFinite, durationMs > 0 else { return played }
+    let remaining = duration(((durationMs - elapsed) / 1000).rounded(.up))
+    return played + ", " + remaining + " remaining"
+  }
 }
 
 /**
@@ -289,8 +306,8 @@ final class TimeText: UIView {
     isOpaque = false
     backgroundColor = .clear
     isUserInteractionEnabled = false
-    isAccessibilityElement = true
-    accessibilityTraits = .staticText
+    // The adjustable slider speaks both times together, including their units.
+    isAccessibilityElement = false
     container.lineFragmentPadding = 0
     layout.usesFontLeading = false
     layout.addTextContainer(container)
@@ -311,7 +328,6 @@ final class TimeText: UIView {
 
   private func update() {
     storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: textColor]))
-    accessibilityLabel = text
     setNeedsDisplay()
   }
 

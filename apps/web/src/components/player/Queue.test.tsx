@@ -45,6 +45,23 @@ describe('SortableQueue', () => {
     expect(screen.getByText('Amber moved to position 1 of 3')).toBeInTheDocument()
   })
 
+  it('can remove the exact entry from its menu when the narrow queue hides the shortcut', async () => {
+    const { onRemove, onPlay } = renderQueue()
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Amber' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove from queue' }))
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith('e1')
+    expect(onPlay).not.toHaveBeenCalled()
+  })
+
+  it('keeps removal out of both controls for someone else’s song in a jam', async () => {
+    const jam = { role: 'member', queuePolicy: 'everyone' } as JamInfo
+    renderWithApp(<JamContext value={jam}><SortableQueue items={items} onMove={vi.fn()} onRemove={vi.fn()} onPlay={vi.fn()} /></JamContext>)
+    expect(screen.queryByRole('button', { name: 'Remove Amber from queue' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'More options for Amber' }))
+    expect(await screen.findByRole('menu')).toBeVisible()
+    expect(screen.queryByRole('menuitem', { name: 'Remove from queue' })).toBeNull()
+  })
+
   it('does not move past either end', () => {
     const { onMove } = renderQueue()
     fireEvent.keyDown(screen.getByRole('button', { name: 'Play Soft Signal' }), { key: 'ArrowUp' })
@@ -205,7 +222,26 @@ describe('QueueContent', () => {
   it('has Autoplay among the toggles', () => {
     render(queueState({}))
     expect(screen.getByRole('button', { name: 'Autoplay', pressed: false })).toBeInTheDocument()
+    expect(screen.getByText('Turn on Autoplay to keep listening.')).toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: 'Autoplay' })).toBeNull()
+  })
+
+  it.each(['everyone', 'host'] as const)('explains what members can do with %s allowed to queue songs', queuePolicy => {
+    const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
+    const jam = { role: 'member', queuePolicy } as JamInfo
+    renderWithApp(<JamContext value={jam}><QueueContent player={{ state: queueState({}), controls }} /></JamContext>)
+    expect(screen.getByRole('button', { name: 'Autoplay' })).toBeDisabled()
+    expect(screen.getByText('Only the host can turn on Autoplay.')).toBeInTheDocument()
+    expect(screen.queryByText('Turn on Autoplay to keep listening.')).toBeNull()
+    expect(screen.getByText(queuePolicy === 'host' ? 'Only the host can add songs.' : 'Songs you add to the queue appear here.')).toBeInTheDocument()
+  })
+
+  it('gives Now Playing the upcoming list without repeating its current song', () => {
+    const [first, current, next] = items
+    render(queueState({ history: [first], current, queue: [next] }), { modes: false })
+    expect(screen.queryByRole('region', { name: 'Now playing' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'History' })).toBeEnabled()
+    expect(screen.getByText(next.track.title)).toBeVisible()
   })
 
   it('keeps the switch beside the Autoplay heading without the toggles', () => {

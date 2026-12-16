@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { errorMessage } from '@/api/errors'
 import { track } from '@/fixtures/catalog'
@@ -22,6 +23,22 @@ function renderList({ remove, virtual = false }: { remove?: string; virtual?: bo
     </>,
   )
   return { act }
+}
+
+function renderFilteredList() {
+  const act = vi.fn<TrackBatch['act']>()
+  function FilteredList() {
+    const [query, setQuery] = useState('')
+    const tracks = songs.filter(song => song.title.includes(query))
+    return (
+      <>
+        <input type="search" value={query} onChange={event => setQuery(event.target.value)} />
+        <VirtualTrackList label="Songs" tracks={tracks} variant="playlist" getItemKey={index => tracks[index]!.id} onPlay={vi.fn()} batch={{ act, remove: 'playlist' }} />
+      </>
+    )
+  }
+  renderWithApp(<FilteredList />)
+  return { act, input: screen.getByRole('searchbox') }
 }
 
 const rows = () => within(screen.getByRole('list', { name: 'Songs' })).getAllByRole('listitem')
@@ -78,6 +95,36 @@ describe('TrackList selection', () => {
     clickRow(1)
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Elsewhere' }))
     expect(picked()).toEqual([])
+  })
+
+  it('acts on the new row when another click replaces a single selection', async () => {
+    const { act } = renderList({ remove: 'playlist', virtual: true })
+    clickRow(0)
+    clickRow(2)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove from playlist' }))
+    expect(act).toHaveBeenCalledWith('remove', [2])
+  })
+
+  it('uses the new positions when keyboard filtering keeps every picked song', async () => {
+    const { act, input } = renderFilteredList()
+    clickRow(1)
+    clickRow(3, { ctrlKey: true })
+    input.focus()
+    await userEvent.keyboard('e')
+    expect(picked()).toEqual(['Amber', 'Riverside'])
+    await userEvent.click(screen.getByRole('button', { name: 'Remove from playlist' }))
+    expect(act).toHaveBeenCalledWith('remove', [0, 1])
+  })
+
+  it('uses the new positions when rows disappear while the picked songs’ menu is open', async () => {
+    const { act, input } = renderFilteredList()
+    clickRow(1)
+    clickRow(3, { ctrlKey: true })
+    fireEvent.contextMenu(rows()[1], { clientX: 10, clientY: 10 })
+    const menu = await screen.findByRole('menu')
+    fireEvent.change(input, { target: { value: 'e' } })
+    await userEvent.click(within(menu).getByRole('menuitem', { name: 'Remove from playlist' }))
+    expect(act).toHaveBeenCalledWith('remove', [0, 1])
   })
 
   it('acts on the picked rows from the bar, in the list’s order, and says what it did on the button', async () => {

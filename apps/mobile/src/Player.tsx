@@ -16,6 +16,7 @@ import { formatDuration, formatRemaining, playingFromLabel, streamFormat } from 
 import { useArtworkImage } from './data/artwork';
 import { useArtworkPreview } from './data/artworkPreview';
 import { heartColor } from './library/heart';
+import { layerAccess } from './material/layerAccess';
 import { OfflineMark } from './library/MaterialTab';
 import { trackLinks } from './library/trackActionList';
 import { useRunTrackAction } from './library/trackActions';
@@ -48,7 +49,7 @@ import { useCurrentTrackHeart } from './player/useCurrentTrackHeart';
 import { seekLanded } from './player/scrub';
 import { clockPosition, stoppedClock } from './player/clock';
 import { skipCommits } from './player/skipSwipe';
-import { titleAroundCover } from './player/titlePath';
+import { artworkTextLayout, miniTextLayout, titleAroundCover } from './player/titlePath';
 import { displayFontScale, secondaryFontScale } from './fontScale';
 import {
   Button, ContentScheme, DropdownMenu, haptics, IconButton, iconButtonSizes, MenuAnchor, Slider, Text, Touchable, motion as m3, shape, typeStyle,
@@ -91,6 +92,12 @@ const backReach = 0.22;
  */
 const titleRole = 'headlineMediumEmphasized';
 const titleWeight = { fontWeight: '800' } as const;
+// Give long names a little room on the full page and its flying copy. Respect
+// a larger system type setting and keep the compact header at its normal size.
+function useFitTitle(compact = false) {
+  const { fontScale } = useWindowDimensions();
+  return { adjustsFontSizeToFit: !compact && fontScale <= 1, minimumFontScale: 0.78 };
+}
 /**
  * Where, in the open and close (0 closed, 1 open), the page's controls (the transport, the heart
  * and ⋮, the lyrics and the queue) fade: one container transform, as iOS's player grows. The
@@ -199,9 +206,9 @@ function NowPlaying() {
   const startLead = useSharedValue(1);
   const startFollow = useSharedValue(1);
   const smallScreen = height < 760;
-  const metadataHeight = Math.ceil((smallScreen ? 56 : 64) * Math.min(fontScale, displayFontScale));
   const artworkGap = smallScreen ? 16 : 24;
   const deckHeight = availableHeight || height - 380;
+  const { height: metadataHeight, lines: artworkLines } = artworkTextLayout(fontScale, deckHeight - artworkGap, smallScreen);
   const artSize = Math.max(1, Math.min(contentWidth - edgeInset * 2, 440, Math.max(96, deckHeight - metadataHeight - artworkGap)));
   const artworkPage = page === 'player';
   const title = track?.title ?? (currentId ? '' : 'Not Playing');
@@ -387,7 +394,8 @@ function NowPlaying() {
       placedSize: placed.size,
     };
   };
-  const titlePath = useTitlePath({ full: fullLines, compact: compactLines, detail, width, cover: coverPath });
+  const playerLines = artworkPage ? artworkLines : 1;
+  const titlePath = useTitlePath({ full: fullLines, compact: compactLines, detail, width, cover: coverPath, wrapped: playerLines > 1 });
   // The heart and ⋮ beside the title ride with the flying title and artist, at their scale.
   const titleActionsPose = () => {
     'worklet';
@@ -471,14 +479,12 @@ function NowPlaying() {
     : undefined;
 
   const queuePanel = seenQueue && <Animated.View pointerEvents={page === 'queue' ? 'auto' : 'none'}
-    accessibilityElementsHidden={page !== 'queue'}
-    importantForAccessibility={page === 'queue' ? 'auto' : 'no-hide-descendants'}
+    {...layerAccess(page === 'queue')}
     style={[StyleSheet.absoluteFill, queueStyle]}>
     <QueuePage onTrackMenu={openTrackMenu} selected={page === 'queue'} />
   </Animated.View>;
   const lyricsPanel = <Animated.View pointerEvents={page === 'lyrics' ? 'auto' : 'none'}
-    accessibilityElementsHidden={page !== 'lyrics'}
-    importantForAccessibility={page === 'lyrics' ? 'auto' : 'no-hide-descendants'}
+    {...layerAccess(page === 'lyrics')}
     style={[StyleSheet.absoluteFill, { top: compactArtworkTop, bottom: -(transportHeight + bottom) }, lyricsStyle]}>
     <FollowingLyrics ref={lyricsPage} selected={page === 'lyrics'} onControlsHidden={setLyricsHideControls}
       topChrome={songRowHeight} bottomChrome={transportHeight + bottom} screenTop={top + topBarHeight + compactArtworkTop} />
@@ -497,7 +503,7 @@ function NowPlaying() {
             <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]} pointerEvents="none">
               <Backdrop backdrop={shownBackdrop} />
             </Animated.View>
-            <Animated.View aria-hidden={sheet !== null} style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
+            <Animated.View {...layerAccess(sheet === null)} style={[styles.safe, { paddingTop: top, paddingBottom: bottom, paddingLeft: insets.left, paddingRight: insets.right }, contentStyle]}>
               <GestureDetector gesture={topBarDismiss}>
                 <Animated.View style={[styles.topBar, topBarStyle]}>
                   <TopBar onCollapse={close} onSheet={setSheet} settled={settled} title={title} artist={track?.artistCredit} />
@@ -507,18 +513,17 @@ function NowPlaying() {
                 <View style={styles.deck} onLayout={(event) => setAvailableHeight(event.nativeEvent.layout.height)}>
                   <GestureDetector gesture={artworkGesture} touchAction="none">
                     <View collapsable={false} style={[styles.nowPlaying, { gap: artworkGap }]}
-                      pointerEvents={artworkPage ? 'auto' : 'none'} accessibilityElementsHidden={!artworkPage}
-                      importantForAccessibility={artworkPage ? 'auto' : 'no-hide-descendants'}>
+                      pointerEvents={artworkPage ? 'auto' : 'none'} {...layerAccess(artworkPage)}>
                       {/* The artwork's room: the artwork itself flies above everything, outside the page. */}
                       <View style={{ height: artSize }} />
                       <Animated.View style={[styles.metadataSlot, { height: metadataHeight }, artworkDetailsStyle]}>
-                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} onTrackMenu={trackMenu}
+                        <TrackDetails track={track} title={title} subtitle={subtitle} status={status} statusLabel={statusLabel} compact={false} maxLines={artworkLines} onTrackMenu={trackMenu}
                           page={pageRef} layoutKey={artSize} onLinesFrame={frame => fullLines.set(frame)} actionsPose={titleActionsPose} />
                       </Animated.View>
                     </View>
                   </GestureDetector>
                   <Animated.View style={[styles.details, compactDetailsStyle]} pointerEvents={artworkPage ? 'none' : 'auto'}
-                    accessibilityElementsHidden={artworkPage} importantForAccessibility={artworkPage ? 'no-hide-descendants' : 'auto'}>
+                    {...layerAccess(!artworkPage)}>
                     {/* The lyrics take the whole block, running up under the song's row (see `LyricsPage`). */}
                     {lyricsPanel}
                     {/* The song's row (and its small cover) stays when the transport fades away, as on iOS: what plays is always on screen. */}
@@ -534,7 +539,7 @@ function NowPlaying() {
                 </View>
                 <GestureDetector gesture={transportDismiss}>
                   <Animated.View style={[styles.transportBox, transportStyle]}
-                    accessibilityElementsHidden={controlsHidden} importantForAccessibility={controlsHidden ? 'no-hide-descendants' : 'auto'}
+                    {...layerAccess(!controlsHidden)}
                     onLayout={(event) => setTransportHeight(event.nativeEvent.layout.height)}
                     onTouchStart={() => lyricsPage.current?.touchControls()}>
                     <Transport entryId={currentId} compact={smallScreen} page={page} onToggle={togglePage}
@@ -548,10 +553,10 @@ function NowPlaying() {
           </BackdropContext></ContentScheme>
         </Animated.View>
         {/* The mini-player as it grows, in its own colours: the app's (its progress line alone is the song's). */}
-        <Bubbles width={width} />
+        <Bubbles width={width} titles={playerLines > 1} />
         {/* The lines turn from the mini-player's colours to the page's as they fly. */}
         <TitleFlight title={title} subtitle={status ? status.message : subtitle} status={Boolean(status)} colors={pageColors} appColors={chromeColors}
-          path={titlePath} full={fullLines} width={width} />
+          path={titlePath} full={fullLines} width={width} maxLines={playerLines} />
         <Animated.View pointerEvents="none" style={[styles.artwork, { width: artSize, height: artSize, backgroundColor: pageColors.surfaceContainerHighest }, artworkStyle]}>
           {artworkImage
             ? <Image source={artworkImage.source} placeholder={artworkImage.placeholder} placeholderContentFit="cover"
@@ -660,13 +665,14 @@ const TopBar = memo(function TopBar({ onCollapse, onSheet, settled, title, artis
  * The song's title and artist (or what playback has to say, with its Undo). The title opens a
  * menu leading to the album and the artists, as iOS's does.
  */
-function TrackDetails({ track, title, subtitle, status, statusLabel, compact, onTrackMenu, page, layoutKey, onLinesFrame, actionsPose }: {
+function TrackDetails({ track, title, subtitle, status, statusLabel, compact, maxLines = 1, onTrackMenu, page, layoutKey, onLinesFrame, actionsPose }: {
   track: TrackSummary | undefined;
   title: string;
   subtitle: string;
   status: ReturnType<typeof usePlaybackStatus>;
   statusLabel: string | undefined;
   compact: boolean;
+  maxLines?: number;
   onTrackMenu?: () => void;
   /** The page the lines are measured in, and where they are reported (`TitleFlight`). */
   page: RefObject<ComponentRef<typeof View> | null>;
@@ -679,6 +685,7 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, on
   const colors = useM3Colors();
   const palette = useColors();
   const { motion } = usePlayerTransition();
+  const fitTitle = useFitTitle(compact);
   const { heart, toggle: toggleLiked } = useCurrentTrackHeart();
   const run = useRunTrackAction(false);
   const anchor = useRef<ComponentRef<typeof View>>(null);
@@ -704,12 +711,12 @@ function TrackDetails({ track, title, subtitle, status, statusLabel, compact, on
     };
   });
   const lines = <Animated.View ref={linesRef} collapsable={false} style={linesStyle} onLayout={measureLines}>
-    <Text variant={compact ? 'titleMediumEmphasized' : titleRole} style={compact ? undefined : titleWeight} numberOfLines={1} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
+    <Text variant={compact ? 'titleMediumEmphasized' : titleRole} style={compact ? undefined : titleWeight} {...fitTitle} numberOfLines={maxLines} maxFontSizeMultiplier={displayFontScale}>{title}</Text>
     {status
       ? <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={compact ? 1 : 2} color={colors.primary} maxFontSizeMultiplier={secondaryFontScale}>
         {status.message}{!compact && status.detail ? <Text variant="bodyMedium" color={colors.onSurfaceVariant}>{`\n${status.detail}`}</Text> : null}
       </Text>
-      : <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={1} color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{subtitle}</Text>}
+      : <Text variant={compact ? 'bodyMedium' : 'bodyLarge'} numberOfLines={maxLines} color={colors.onSurfaceVariant} maxFontSizeMultiplier={secondaryFontScale}>{subtitle}</Text>}
   </Animated.View>;
   return <View style={styles.metadata}>
     {links.length
@@ -842,7 +849,7 @@ function Overlay({ onPageBack, children }: PropsWithChildren<{
 
   return (
     <Animated.View collapsable={false} style={[StyleSheet.absoluteFill, style]}
-      accessibilityViewIsModal={expanded} aria-modal={expanded} aria-hidden={!expanded}>
+      accessibilityViewIsModal={expanded} aria-modal={expanded} {...layerAccess(expanded)}>
       {PredictiveBack && <PredictiveBack enabled={backEnabled} style={styles.zero}
         onBackStart={() => {
           backFrom.set({ lead: motion.lead.get(), follow: motion.follow.get() });
@@ -886,8 +893,6 @@ type CoverPath = {
 
 /** Where the mini-player's lines start: after its cover and the gap beside it. */
 const miniTextGap = 12;
-/** The mini-player's lines grow with the system font size up to this (`MiniPlayerContent`). */
-const miniFontScale = 1.3;
 
 /**
  * How far the flying title and artist have gone from beside the cover to under it. Closing, the
@@ -931,7 +936,8 @@ type TitlePose = { title: LinePose; subtitle: LinePose; /** The artist line's fo
  * artist travel together. The flying lines (`TitleFlight`), the heart and ⋮ beside them and the
  * transport under them all read it, in the frame being drawn. Null while nothing flies.
  */
-function useTitlePath({ full, compact, detail, width, cover }: {
+function useTitlePath({ full, compact, detail, width, cover, wrapped }: {
+  wrapped: boolean;
   full: SharedValue<LinesFrame | null>;
   compact: SharedValue<LinesFrame | null>;
   detail: SharedValue<number>;
@@ -948,21 +954,23 @@ function useTitlePath({ full, compact, detail, width, cover }: {
     if (before && !now) linger.value = withSequence(withTiming(1, { duration: 0 }), withDelay(handover * 2, withTiming(0, { duration: 0 })));
     else if (now) linger.value = 0;
   });
-  // Text sizes as drawn (Android scales them, and their lines, with the system font size up to each cap).
+  // Estimate the page's scaled text and use the same leading as the mini-player for the handoff.
   const sized = (role: Parameters<typeof typeStyle>[0], cap: number) => {
     const style = typeStyle(role);
     const scale = Math.min(fontScale, cap);
     return { size: (style.fontSize ?? 14) * scale, line: (style.lineHeight ?? 20) * scale };
   };
-  const miniTitle = sized('titleSmall', miniFontScale);
-  const miniSubtitle = sized('bodyMedium', miniFontScale);
+  const miniTitle = sized('titleSmall', displayFontScale);
+  const miniSubtitle = sized('bodyMedium', displayFontScale);
+  const mini = miniTextLayout(fontScale);
+  const miniLine = mini.lineHeight * fontScale;
   const pageTitle = sized(titleRole, displayFontScale).size;
   const pageSubtitle = sized('bodyLarge', secondaryFontScale);
   const compactTitle = sized('titleMediumEmphasized', displayFontScale).size / pageTitle;
   const compactSubtitle = sized('bodyMedium', secondaryFontScale).size / pageSubtitle.size;
   const titleFrom = miniTitle.size / pageTitle;
   const subtitleFrom = miniSubtitle.size / pageSubtitle.size;
-  const miniLines = miniTitle.line + 1 + miniSubtitle.line;
+  const miniLines = miniLine * 2 + 1 + mini.bottom;
 
   const pose = (): TitlePose | null => {
     'worklet';
@@ -988,40 +996,48 @@ function useTitlePath({ full, compact, detail, width, cover }: {
     const under = { x: path.x + (pageX - path.placedX), y: path.y + path.size + (pageY - path.placedY - path.placedSize) * (path.size / path.placedSize) };
     const corner = titleAroundCover({ x: path.x, y: path.y, size: path.size }, beside, under, titleProgress(lead, follow));
     // The artist rides under the title, as far under it as the title is tall as it grows.
-    const drop = (miniTitle.line + 1) + (titleHeight.value * titleScale - miniTitle.line - 1) * follow;
+    const scale = titleFrom + (titleScale - titleFrom) * follow;
+    const drop = wrapped ? titleHeight.value * scale
+      : (miniLine + 1) + (titleHeight.value * titleScale - miniLine - 1) * follow;
     const subtitleScale = subtitleFrom + (1 + (compactSubtitle - 1) * d - subtitleFrom) * follow;
+    const artistHeight = wrapped ? Math.max(pageSubtitle.line, rest.height - titleHeight.value) : pageSubtitle.line;
     return {
-      title: { x: corner.x, y: corner.y, scale: titleFrom + (titleScale - titleFrom) * follow },
+      title: { x: corner.x, y: corner.y, scale },
       subtitle: { x: corner.x, y: corner.y + drop, scale: subtitleScale },
-      bottom: corner.y + drop + pageSubtitle.line * subtitleScale,
+      bottom: corner.y + drop + artistHeight * subtitleScale,
     };
   };
   return { pose, titleHeight };
 }
 
 /**
- * The song's title and artist on their way between the mini-player and the page: one of each,
- * on `useTitlePath`'s path. Nothing else shows them meanwhile (`titleFlying`), so the text is
- * never doubled mid-way, opening, dragging down or going back. Its colour turns from the
- * mini-player's to the page's as the panel does.
+ * The title and artist travel on `useTitlePath` as the panel opens or closes. The page's
+ * resting labels stay hidden during the flight. At larger sizes the mini-player hands
+ * off its single lines to the wrapped block as the cover leaves the bubble.
  */
-function TitleFlight({ title, subtitle, status, colors, appColors, path, full, width }: {
+function TitleFlight({ title, subtitle, status, colors, appColors, path, full, width, maxLines }: {
   title: string;
   subtitle: string;
   status: boolean;
   colors: ReturnType<typeof useM3Colors>;
   appColors: ReturnType<typeof useM3Colors>;
   path: ReturnType<typeof useTitlePath>;
+  maxLines: number;
   full: SharedValue<LinesFrame | null>;
   width: number;
 }) {
   const { motion } = usePlayerTransition();
+  const fitTitle = useFitTitle();
   const subtitleColor = status ? colors.primary : colors.onSurfaceVariant;
   const appSubtitleColor = status ? appColors.primary : appColors.onSurfaceVariant;
   const hidden = { opacity: 0, transform: [{ translateX: 0 }, { translateY: 0 }, { scale: 1 }] };
   const shown = (line: LinePose) => {
     'worklet';
-    return { opacity: 1, transform: [{ translateX: line.x }, { translateY: line.y }, { scale: line.scale }] };
+    // A wrapped title cannot fold into a single mini-player line without
+    // cutting through words. Hand off the whole block as the cover grows.
+    const { lead, follow } = progress(motion);
+    const opacity = maxLines > 1 ? interpolate(Math.min(lead, follow), [0.15, 0.4], [0, 1], clamp) : 1;
+    return { opacity, transform: [{ translateX: line.x }, { translateY: line.y }, { scale: line.scale }] };
   };
   const titleStyle = useAnimatedStyle(() => {
     const pose = path.pose();
@@ -1033,31 +1049,30 @@ function TitleFlight({ title, subtitle, status, colors, appColors, path, full, w
     if (!pose) return { ...hidden, color: subtitleColor };
     return { ...shown(pose.subtitle), color: interpolateColor(progress(motion).follow, [0, 0.35], [appSubtitleColor, subtitleColor]) };
   });
-  const lineWidth = { width: Math.max(1, (full.get()?.width ?? width)) };
+  const lineWidth = useAnimatedStyle(() => ({ width: Math.max(1, full.value?.width ?? width) }));
   return <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    <Animated.Text numberOfLines={1} maxFontSizeMultiplier={displayFontScale} onLayout={event => path.titleHeight.set(event.nativeEvent.layout.height)}
+    <Animated.Text {...fitTitle} numberOfLines={maxLines} maxFontSizeMultiplier={displayFontScale} onLayout={event => path.titleHeight.set(event.nativeEvent.layout.height)}
       style={[typeStyle(titleRole), titleWeight, styles.flight, lineWidth, titleStyle]}>{title}</Animated.Text>
-    <Animated.Text numberOfLines={1} maxFontSizeMultiplier={secondaryFontScale}
+    <Animated.Text numberOfLines={maxLines} maxFontSizeMultiplier={secondaryFontScale}
       style={[typeStyle('bodyLarge'), styles.flight, lineWidth, subtitleStyle]}>{subtitle}</Animated.Text>
   </View>;
 }
 
 /** The mini-player's shapes as it grows; on its own so that the tab bar minimizing re-renders only this. */
-function Bubbles({ width }: { width: number }) {
+function Bubbles({ width, titles }: { width: number; titles: boolean }) {
   return useBubbleVariants().map(variant => (
-    <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} />
+    <BubbleContent key={`${variant.native}-${variant.compact}`} variant={variant} width={width} titles={titles} />
   ));
 }
 
 /** The mini-player's own content, riding the top of the panel until the player has taken shape. */
-function BubbleContent({ variant, width }: { variant: BubbleVariant; width: number }) {
+function BubbleContent({ variant, width, titles }: { variant: BubbleVariant; width: number; titles: boolean }) {
   const { motion } = usePlayerTransition();
   const style = useAnimatedStyle(() => {
     const bubble = motion.bubble.value;
     if (!bubble || bubble.compact !== variant.compact) return { opacity: 0, transform: [{ translateX: 0 }] };
     const { follow } = progress(motion);
-    // Its buttons and progress line give way as soon as the page starts to take shape (its title and
-    // artist have already gone to `TitleFlight`), and come back only as it lands.
+    // Its controls and any single-line text give way before the full player takes shape.
     return {
       opacity: interpolate(follow, [0, 0.15], [1, 0], clamp),
       transform: [{ translateX: bubble.x - sideInsets(bubble, follow, width).left }],
@@ -1065,7 +1080,7 @@ function BubbleContent({ variant, width }: { variant: BubbleVariant; width: numb
   });
   return (
     <Animated.View pointerEvents="none" style={[styles.bubbleContent, { width: variant.width, height: variant.height }, style]}>
-      <MiniPlayerContent native={variant.native} compact={variant.compact} preview titles={false} />
+      <MiniPlayerContent native={variant.native} compact={variant.compact} preview titles={titles} />
     </Animated.View>
   );
 }
@@ -1248,13 +1263,13 @@ const transportIn = FadeIn.duration(fadeIn.duration).delay(fadeOut.duration).eas
  * Previous and next: tonal pills either side of play, their filled glyphs large enough to find
  * without looking, so only play and pause is filled in `primary` and the transport has one
  * heavy control. The glyph carries the contrast (at least 3:1 on the page and 4.5:1 on its pill):
- * a container at 3:1 against a pale page would be the dark slab that flattens the hierarchy. In
- * dark the pill is a step lighter than `secondaryContainer` (`darkSkipTone`), which all but
- * vanished on the page's deepest tones.
+ * a container at 3:1 against a pale page would be the dark slab that flattens the hierarchy. Lift
+ * the pill slightly above the theme's secondary container so its shape stays distinct against
+ * the artwork tint, including the smaller buttons below the queue.
  */
 function SkipButton({ icon, label, locked, onPress, size }: { icon: string; label: string; locked: boolean; onPress: () => void; size: SkipSize }) {
   const { colors, dark } = useM3Scheme();
-  const container = useMemo(() => dark ? atTone(colors.secondaryContainer, darkSkipTone) : colors.secondaryContainer, [colors, dark]);
+  const container = useMemo(() => atTone(colors.secondaryContainer, dark ? 36 : 94), [colors, dark]);
   const content = colors.onSecondaryContainer;
   const spec = skipSizes[size];
   return <Touchable radius={spec.height / 2} pressedRadius={spec.pressed} containerColor={container}
@@ -1264,9 +1279,6 @@ function SkipButton({ icon, label, locked, onPress, size }: { icon: string; labe
     <Icon name={icon} size={spec.icon} color={content} filled />
   </Touchable>;
 }
-
-/** Dark previous and next pills' tone: `secondaryContainer` is 30. */
-const darkSkipTone = 36;
 
 /** `color` at another tone, keeping its hue and chroma. */
 function atTone(color: string, tone: number): string {

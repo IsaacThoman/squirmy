@@ -57,7 +57,8 @@ describe('pages', () => {
   it.each([['/', 'Listen now'], ['/imports', 'Add music']])('%s has a page heading without a header bar', async (route, title) => {
     renderWithApp(<AppRoutes />, route)
     const heading = await screen.findByRole('heading', { level: 1, name: title })
-    expect(heading).toHaveClass('sr-only')
+    if (route === '/') expect(heading).not.toHaveClass('sr-only')
+    else expect(heading).toHaveClass('sr-only')
     expect(heading.closest('header')).not.toHaveClass('sticky')
   })
 
@@ -112,7 +113,7 @@ describe('deleting a playlist', () => {
     api.userdata.playlist.mockResolvedValue({ ...afterDark, isPublic: false, ownerId: (await api.auth.me()).id })
     renderWithApp(<><AppRoutes /><Where /></>, `/playlist/${afterDark.id}`, services)
     await screen.findByRole('heading', { level: 1, name: afterDark.name })
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     const dialog = await screen.findByRole('dialog', { name: `Delete “${afterDark.name}”?` })
     expect(dialog.textContent).toMatch(/No songs are removed from your library or your other playlists/)
@@ -135,7 +136,7 @@ describe('deleting a playlist', () => {
     api.userdata.playlist.mockResolvedValue({ ...afterDark, isPublic: true, ownerId: (await api.auth.me()).id })
     renderWithApp(<AppRoutes />, `/playlist/${afterDark.id}`, services)
     await screen.findByRole('heading', { level: 1, name: afterDark.name })
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     expect((await screen.findByRole('dialog')).textContent).toMatch(/It is public, so it goes away for everyone who can see it/)
   })
@@ -146,7 +147,7 @@ describe('deleting a playlist', () => {
     Object.assign(api.userdata, { deletePlaylist: vi.fn(async () => { throw new ApiError(503, 'unavailable', 'The server is busy.') }) })
     renderWithApp(<><AppRoutes /><Where /></>, `/playlist/${afterDark.id}`, services)
     await screen.findByRole('heading', { level: 1, name: afterDark.name })
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     const dialog = await screen.findByRole('dialog', { name: `Delete “${afterDark.name}”?` })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
@@ -155,7 +156,7 @@ describe('deleting a playlist', () => {
     // Cancelled, it asks afresh the next time.
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete playlist' }))
     expect(within(await screen.findByRole('dialog')).queryByRole('alert')).toBeNull()
   })
@@ -242,7 +243,7 @@ describe('adding to a playlist', () => {
     Object.assign(api.userdata, { addPlaylistItems })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
     await screen.findByRole('list', { name: 'Blue Hour tracks' })
-    await userEvent.click(screen.getByRole('button', { name: 'More options' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Add to playlist' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: afterDark.name }))
     const dialog = await screen.findByRole('dialog', { name: 'Already in playlist' })
@@ -332,7 +333,7 @@ describe('collection menu playback', () => {
     const playlist = playlistDetail('00000000-0000-4000-8400-000000000001')!
     renderWithApp(<AppRoutes />, `/playlist/${playlist.id}`, services)
     const header = (await screen.findByRole('heading', { name: playlist.name })).closest('header')!
-    await userEvent.click(within(header).getByRole('button', { name: 'More options' }))
+    await userEvent.click(within(header).getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: action }))
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
       type: 'playTracks', startedFrom: 'collection', shuffle,
@@ -348,7 +349,7 @@ describe('collection menu playback', () => {
     )) as never)
     renderWithApp(<AppRoutes />, '/liked', services)
     const header = (await screen.findByRole('heading', { name: 'Liked Songs' })).closest('header')!
-    await userEvent.click(within(header).getByRole('button', { name: 'More options' }))
+    await userEvent.click(within(header).getByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Shuffle' }))
     await waitFor(() => expect(socket.commands).toContainEqual(expect.objectContaining({
       type: 'playTracks', startedFrom: 'collection', shuffle: true,

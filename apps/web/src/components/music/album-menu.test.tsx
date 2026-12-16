@@ -18,7 +18,7 @@ describe('album menu', () => {
   it('is the album page’s on its cards, Play and Shuffle included', async () => {
     const { services } = fakeServices({ user: member })
     const page = renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     const onPage = entries()
     page.unmount()
 

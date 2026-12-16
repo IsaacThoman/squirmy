@@ -13,7 +13,7 @@ const pointsPerSecond = 34;
 const gap = 32;
 const fade = 16;
 /** The space between the cover and the first letter doubles as the mini-player's leading fade. */
-export const miniTitleInset = 9;
+export const miniTitleInset = 7;
 
 type TitleProps = Pick<TextProps, 'style' | 'maxFontSizeMultiplier'> & { title: string; visible: boolean; mini?: boolean };
 

@@ -10,6 +10,8 @@ export type CachedQuery = { queryKey: readonly unknown[]; data: unknown };
 /** What the downloads index keeps: every track it lists, and the albums and playlists downloaded whole, as last seen. */
 export type KeptDownloads = {
   tracks: readonly TrackSummary[];
+  /** Streamed copies also play offline, but caching alone does not add a song to the library. */
+  streams?: readonly TrackSummary[];
   albums: readonly Omit<AlbumDetail, 'discs'>[];
   playlists: readonly PlaylistSummary[];
 };
@@ -40,31 +42,43 @@ function albumOf({ discs: _discs, versions: _versions, ...album }: AlbumDetail):
 }
 
 /**
- * Everything the phone holds to search with no connection: the downloads, then what the saved
- * query cache answered (the Library's lists, Liked Songs, playlists, history, Home, and the
+ * Everything the phone holds to search with no connection: the downloads, the synced Library,
+ * then what the saved query cache answered (lists, Liked Songs, playlists, history, Home, and the
  * album, artist and playlist pages last opened). Each list may name an item more than once;
- * `localSearch` keeps the first, so a download's copy wins.
+ * `localSearch` keeps the first. Downloads keep their album, but the device library
+ * supplies the latest rating, block and other recording details, even on an old page.
  *
  * `scope: 'library'` keeps what the Library lists: what it says is in the library, the
  * viewer's playlists and what they downloaded, as the Library's own search does online.
  */
-export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDownloads, scope: 'all' | 'library'): LocalLibrary {
-  const tracks: TrackSummary[] = [...downloads.tracks];
+export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDownloads, scope: 'all' | 'library',
+  synced?: { items: readonly LibraryItem[]; tracks: Iterable<TrackSummary>; currentTrack: (track: TrackSummary) => TrackSummary }): LocalLibrary {
+  const tracks = synced ? downloads.tracks.map(synced.currentTrack) : [...downloads.tracks];
   const albums: AlbumSummary[] = [...downloads.albums];
   const artists: ArtistSummary[] = [];
   const playlists: PlaylistSummary[] = [...downloads.playlists];
   // What the Library itself lists counts as in it whatever the item says.
   const listed = { albums: new Set<string>(), artists: new Set<string>() };
+  const addItems = (items: readonly LibraryItem[]) => {
+    for (const item of items) {
+      if (item.kind === 'album') { albums.push(item.album); listed.albums.add(item.album.id); }
+      if (item.kind === 'artist') { artists.push(item.artist); listed.artists.add(item.artist.id); }
+      if (item.kind === 'playlist') playlists.push(item.playlist);
+    }
+  };
+  // After sync, Library reads from the device store and may never populate these query keys.
+  if (synced) {
+    addItems(synced.items);
+    for (const track of synced.tracks) tracks.push(track);
+  }
 
+  const firstPageTrack = tracks.length;
+  for (const track of downloads.streams ?? []) tracks.push(track);
   for (const { queryKey, data } of queries) {
     if (!data) continue;
     const [root, second, third] = queryKey;
     if (root === 'library' && second === 'items') {
-      for (const item of pageItems<LibraryItem>(data)) {
-        if (item.kind === 'album') { albums.push(item.album); listed.albums.add(item.album.id); }
-        if (item.kind === 'artist') { artists.push(item.artist); listed.artists.add(item.artist.id); }
-        if (item.kind === 'playlist') playlists.push(item.playlist);
-      }
+      addItems(pageItems<LibraryItem>(data));
     } else if (root === 'library' && third === 'list') {
       if (second === 'albums') for (const album of pageItems<AlbumSummary>(data)) { albums.push(album); listed.albums.add(album.id); }
       if (second === 'artists') for (const artist of pageItems<ArtistSummary>(data)) { artists.push(artist); listed.artists.add(artist.id); }
@@ -97,6 +111,9 @@ export function localLibrary(queries: readonly CachedQuery[], downloads: KeptDow
     }
   }
 
+  if (synced) {
+    for (let i = firstPageTrack; i < tracks.length; i++) tracks[i] = synced.currentTrack(tracks[i]!);
+  }
   if (scope === 'all') return { tracks, albums, artists, playlists };
   const kept = new Set(downloads.tracks.map(track => track.id));
   const keptAlbums = new Set(downloads.albums.map(album => album.id));

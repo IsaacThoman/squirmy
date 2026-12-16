@@ -102,10 +102,14 @@ describe('collectionTile', () => {
   });
 
   it('says only Playlist under the viewer\'s own playlist, and its owner under someone else\'s', () => {
-    const playlist = { ...album, kind: 'playlist', title: 'Road Trip', subtitle: 'Playlist · demo', preview: { kind: 'playlist', summary: { ownerId: 'u1' } } } as unknown as Collection;
+    const playlist = { ...album, kind: 'playlist', title: 'Road Trip', subtitle: 'Playlist · demo', preview: { kind: 'playlist', summary: { ownerId: 'u1', ownerName: 'demo' } } } as unknown as Collection;
     expect(collectionTile(playlist, { covers: [] }, { menu: true, viewerId: 'u1' })).toMatchObject({ subtitle: 'Playlist', label: 'Road Trip, Playlist' });
     expect(collectionTile(playlist, { covers: [] }, { menu: true, viewerId: 'u2' }).subtitle).toBe('Playlist · demo');
     expect(collectionTile(playlist, { covers: [] }, { menu: true }).subtitle).toBe('Playlist · demo');
+    const unavailable = { ...playlist, dim: true, subtitle: 'Unavailable' };
+    expect(collectionTile(unavailable, { covers: [] }, { menu: true, viewerId: 'u1' })).toMatchObject({
+      subtitle: 'Unavailable', label: 'Road Trip, Unavailable',
+    });
   });
 });
 

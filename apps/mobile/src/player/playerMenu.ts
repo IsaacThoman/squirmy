@@ -130,9 +130,9 @@ const onScreen: ReadonlySet<TrackActionId> = new Set(['play', 'resume']);
  * passes it on (Save, Download, Add to Playlist, Share; Share opens how long its link works), then
  * one list of labelled rows (where the song leads: its album, its artists, its credits and Track
  * Info; Similar Songs and Add to Queue; Rating or the wantlist when on; the player's Playback Speed
- * and Sleep Timer, added by the caller), and last, in red, Block as one submenu. The album's and
- * artist's names are on screen already, so they name where they go only when the song has more
- * than one artist. A failed save or download says so in words, so it leaves the row for the list.
+ * and Sleep Timer, added by the caller), and last, in red, Block as one submenu. Only keep an
+ * artist subtitle when it distinguishes two otherwise identical destinations. A failed save or
+ * download says so in words, so it leaves the row for the list.
  * Fixed order, whichever way the menu opens.
  */
 export function nowPlayingMenuSections(actions: readonly TrackAction[]): NowPlayingMenuSection[] {
@@ -147,7 +147,12 @@ export function nowPlayingMenuSections(actions: readonly TrackAction[]): NowPlay
     .sort((a, b) => paletteOrder.indexOf(a.action.id) - paletteOrder.indexOf(b.action.id)).slice(0, paletteMax);
   const list = made.filter(entry => !isLast(entry) && !palette.includes(entry))
     .sort((a, b) => rank(a.action.id) - rank(b.action.id))
-    .map(({ subtitle, ...entry }) => (entry.action.id === 'artist' && artists > 1 && subtitle ? { ...entry, subtitle } : entry) as PlayerMenuItem);
+    .map(({ subtitle, ...entry }) => {
+      if (entry.action.id === 'artist' && artists > 1 && subtitle && entry.action.title !== `Go to ${subtitle}`) {
+        return { ...entry, subtitle };
+      }
+      return entry;
+    });
   const last = blockMenu(made.filter(isLast));
   const sections: NowPlayingMenuSection[] = [
     // One or two symbols alone read as a broken row; they go with the list's labelled rows instead.
