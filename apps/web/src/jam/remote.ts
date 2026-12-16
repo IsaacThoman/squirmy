@@ -11,7 +11,7 @@ import { exitReason, guestApi, type Exit } from './api'
 // Availability is already limited to what the host may play, including 'on_demand'.
 export const guestViewer = { role: 'member', canAcquire: true } as const
 export type GuestContext = NonNullable<Extract<JamCommand, { type: 'playTracks' }>['context']>
-type Snapshot = Required<JamSnapshot>
+type Snapshot = JamSnapshot & { queue: NonNullable<JamSnapshot['queue']> }
 type Pending = JamCommandRequest & { now: number; version?: number }
 
 function checkpoint(next: JamSnapshot, last?: Snapshot): Snapshot {

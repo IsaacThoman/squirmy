@@ -168,6 +168,24 @@ struct CatalogTests {
     #expect(!results.hasMore)
   }
 
+  @Test("mixed results preserve ranked ties and weight unavailable songs like iOS")
+  func rankedTies() throws {
+    let json = #"""
+      {
+        "library": {
+          "artists": [{"id":"a","name":"Artist"}], "albums": [],
+          "tracks": [{"id":"t","title":"Ready","artists":[],"availability":"server"},
+                     {"id":"u","title":"Unavailable","artists":[],"availability":"none"}],
+          "ranked": [{"id":"u","type":"track","score":0.9},{"id":"a","type":"artist","score":0.7},
+                     {"id":"t","type":"track","score":0.7}]
+        },
+        "catalogStatus": "ready"
+      }
+      """#
+    let results = try JSONDecoder().decode(JamResults.self, from: Data(json.utf8))
+    #expect(results.items.map(\.id) == ["artist:a", "track:t", "track:u"])
+  }
+
   @MainActor
   @Test("versioned snapshots retain the right queue, reject old replies and follow the host clock")
   func snapshots() throws {

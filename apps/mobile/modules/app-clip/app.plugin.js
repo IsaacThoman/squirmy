@@ -135,6 +135,9 @@ module.exports = (config, options = {}) => {
     const kit = '../watch/SquirmyKit/Sources/SquirmyKit';
     const shared = [
       ...swiftFiles('../clip/Remote'), ...swiftFiles('../clip/Views'),
+      // The phone's move rules and bar motion are independent of Expo and audio playback.
+      relative('modules/lists/ios/ListMoves.swift'),
+      relative('modules/audio-engine/core/Sources/SquirmyAudioCore/PlayingBarsMotion.swift'),
       ...swiftFiles(`${kit}/Models`), ...swiftFiles(`${kit}/Color`),
       ...['Session/Reducer', 'Session/Sleep', 'Support/Format'].map(file => relative(`${kit}/${file}.swift`)),
     ];

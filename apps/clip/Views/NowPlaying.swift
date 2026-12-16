@@ -1,286 +1,330 @@
 import SwiftUI
 
+/// One player above the browser. On the phone Queue and Lyrics replace the
+/// cover, leaving the transport in place. On iPad they dock beside the cover.
 struct JamNowPlaying: View {
   let live: JamSnapshot
+  let insets: EdgeInsets
+  @Binding var page: JamPlayerPage
+  let collapse: () -> Void
   let browse: (JamPage?) -> Void
+  let session: () -> Void
+
   @EnvironmentObject private var client: JamClient
-  @State private var showingLyrics = false
-  @ScaledMetric(relativeTo: .title3) private var controlsHeight = 312.0
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @ScaledMetric(relativeTo: .body) private var bodySize = 17.0
+  @Namespace private var artwork
+  @GestureState private var travel: CGFloat = 0
+  @State private var hidingControls = false
+  @State private var interaction = 0
+  @State private var showTranslation = true
+  @State private var hasTranslation = false
+
+  private var track: TrackSummary? { client.summary(live.state.current) }
+  private var playing: Bool { live.state.playing && !live.state.stalled }
 
   var body: some View {
-    let state = live.state
-    let track = client.summary(state.current)
-    ZStack {
-      JamBackdrop(artwork: track?.album?.artwork, playing: state.playing && !state.stalled)
-      if let entry = state.current {
-        GeometryReader { proxy in
-          let width = min(620, max(180, proxy.size.width - 56))
-          let art = max(175, min(width, proxy.size.height - controlsHeight))
-          ScrollView {
-            VStack(spacing: 16) {
-              if showingLyrics {
-                JamLyrics(entry: entry, running: state.playing && !state.stalled)
-                  .frame(width: width, height: art)
+    GeometryReader { screen in
+      let height = screen.size.height
+      let width = screen.size.width - insets.leading - insets.trailing
+      let layout = JamPlayerLayout(width: width, height: height,
+                                   tablet: UIDevice.current.userInterfaceIdiom == .pad,
+                                   fontScale: bodySize / 17)
+      let docked = layout.paneWidth > 0
+      let sidebar = docked && page != .cover
+      let hidden = !docked && page == .lyrics && hidingControls && !voiceOver
+      let panelHeight = max(0, height - insets.top - max(0, insets.bottom - 14))
+      VStack(spacing: 0) {
+        grabber
+          .simultaneousGesture(dismissGesture)
+        HStack(spacing: 0) {
+          VStack(spacing: 0) {
+            ZStack {
+              if page == .cover || docked {
+                coverPage(layout)
+                  .transition(.opacity)
+                  .simultaneousGesture(dismissGesture)
               } else {
-                JamCover(artwork: track?.album?.artwork, size: 600, radius: 12)
-                  .frame(width: art, height: art)
-                  .shadow(color: .black.opacity(0.26), radius: 14, y: 9)
-                  .padding(.bottom, 8)
-              }
-              HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text(track?.title ?? "Loading…").font(.title3.weight(.semibold))
-                  Text(track?.artistCredit ?? " ").font(.title3).foregroundStyle(.secondary)
-                  if entry.state == .failed {
-                    Text("Unavailable").font(.caption)
-                  } else if state.stalled || entry.state == .preparing {
-                    Text(entry.state == .preparing ? "Preparing song…" : "Buffering…").font(.caption)
-                  }
-                }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Button { showingLyrics.toggle() } label: {
-                  Image(systemName: showingLyrics ? "quote.bubble.fill" : "quote.bubble")
-                    .font(.title2).frame(width: 44, height: 44)
-                }
-                .accessibilityLabel(showingLyrics ? "Hide Lyrics" : "Show Lyrics")
-                more(track)
-              }
-              JamProgress(entry: entry, running: state.playing && !state.stalled)
-              transport
-              JamVolume(value: live.volume, outputId: live.outputId).disabled(live.deviceName == nil)
-              if live.deviceName == nil {
-                Text("Ask the host to select a device to hear the music.")
-                  .font(.footnote).foregroundStyle(.secondary)
+                details(docked: false)
+                  .transition(.opacity)
               }
             }
-            .frame(width: width)
-            .padding(.vertical, 16)
-            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if !hidden {
+              JamTransport(live: live, layout: layout, page: page, show: toggle, session: session)
+                .transition(.opacity)
+                .simultaneousGesture(TapGesture().onEnded { touched() })
+            }
           }
-          .scrollBounceBehavior(.basedOnSize)
-          .scrollIndicators(.hidden)
-        }
-      } else {
-        RemoteEmpty(title: "Nothing Playing", symbol: "music.note",
-                    message: "Pick a song to play on \(live.deviceName ?? "the host’s device").") {
-          Button("Search Music") { browse(nil) }.buttonStyle(.borderedProminent)
-          if live.canPlayQueue {
-            Button("Play Queue") { client.send(.play()) }
+          .frame(maxWidth: .infinity)
+          if sidebar {
+            details(docked: true)
+              .frame(width: layout.paneWidth - 12)
+              .padding(.trailing, 12)
+              .transition(.move(edge: .trailing).combined(with: .opacity))
           }
         }
       }
+      .frame(width: max(0, width), height: panelHeight)
+      .padding(.leading, insets.leading)
+      .padding(.trailing, insets.trailing)
+      .padding(.top, insets.top)
+      .padding(.bottom, max(0, insets.bottom - 14))
+      .background { JamBackdrop(artwork: track?.album?.artwork) }
+      .clipShape(RoundedRectangle(cornerRadius: min(38, travel * 0.38), style: .continuous))
+      .scaleEffect(reduceMotion ? 1 : 1 - min(0.065, travel / max(height, 1) * 0.25), anchor: .top)
+      .offset(y: reduceMotion ? 0 : travel)
+      .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.9), value: travel == 0)
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: hidden)
     }
-    .toolbarBackground(.hidden, for: .navigationBar)
+    .foregroundStyle(.white)
+    .tint(.white)
+    .environment(\.colorScheme, .dark)
+    .accessibilityAction(.escape, collapse)
+    .onChange(of: live.state.current?.id) { _ in
+      touched()
+      hasTranslation = false
+    }
   }
 
-  private var transport: some View {
-    let state = live.state
-    return HStack(spacing: 0) {
-      transportButton("Shuffle", symbol: "shuffle", size: 17, active: state.shuffle) {
-        client.send(.setShuffle(!state.shuffle, seed: randomSeed()))
+  private var grabber: some View {
+    ZStack {
+      Button(action: collapse) {
+        Capsule().fill(.white.opacity(0.4)).frame(width: 32, height: 4)
+          .frame(width: 105, height: 32).contentShape(Rectangle())
       }
-      Spacer()
-      transportButton("Previous", symbol: "backward.fill", size: 31) { client.send(.previous()) }
-      Spacer()
-      transportButton(state.playing ? "Pause" : "Play", symbol: state.playing ? "pause.fill" : "play.fill", size: 43) {
-        client.send(state.playing ? .pause : .play())
+      .buttonStyle(.plain)
+      .accessibilityLabel("Collapse player")
+      if live.state.sleepTimer != nil {
+        HStack {
+          Spacer()
+          timerMenu {
+            Image(systemName: "moon.fill").font(.subheadline).frame(width: 44, height: 32)
+          }
+        }
+        .padding(.trailing, 24)
       }
-      Spacer()
-      transportButton("Next", symbol: "forward.fill", size: 31) { client.send(.next) }
-      Spacer()
-      transportButton("Repeat", symbol: state.repeat == .one ? "repeat.1" : "repeat", size: 17, active: state.repeat != .off) {
-        client.send(.setRepeat(state.repeat == .off ? .all : state.repeat == .all ? .one : .off))
+    }
+    .frame(maxWidth: .infinity)
+    .contentShape(Rectangle())
+  }
+
+  private func coverPage(_ layout: JamPlayerLayout) -> some View {
+    GeometryReader { deck in
+      let side = layout.artworkSize(in: deck.size)
+      let spare = max(0, deck.size.height - side - layout.artworkGap - layout.metadata)
+      VStack(spacing: 0) {
+        if live.state.current != nil {
+          albumArt(side, compact: false)
+            .scaleEffect(playing ? 1 : JamPlayerLayout.pausedScale)
+            .animation(reduceMotion ? nil : .interpolatingSpring(stiffness: 170, damping: 16), value: playing)
+            .padding(.top, layout.tablet ? spare / 2 : 0)
+          metadata(compact: false, layout: layout)
+            .frame(height: layout.metadata)
+            .frame(maxWidth: layout.tablet ? max(300, side) : 440)
+            .padding(.horizontal, layout.tablet ? 24 : 32)
+            .padding(.top, layout.artworkGap + (layout.tablet ? 0 : spare / 2))
+        } else {
+          RemoteEmpty(title: "Not Playing", symbol: "music.note",
+                      message: "Choose a song to play on \(live.deviceName ?? "the host’s device").") {
+            Button("Search Music") { browse(nil) }.buttonStyle(.bordered)
+          }
+          .frame(maxHeight: .infinity)
+        }
       }
-      .accessibilityValue(state.repeat.rawValue)
+      .frame(width: deck.size.width, height: deck.size.height, alignment: .top)
+      .contentShape(Rectangle())
+      .modifier(JamSkipGesture())
+    }
+  }
+
+  @ViewBuilder private func details(docked: Bool) -> some View {
+    if page == .queue {
+      JamQueue(live: live, browse: browse) {
+        if !docked { compactHeader }
+      }
+    } else if page == .lyrics, let entry = live.state.current {
+      VStack(spacing: 0) {
+        if !docked { compactHeader }
+        JamLyrics(entry: entry, running: playing, docked: docked,
+                  translation: showTranslation, hasTranslation: $hasTranslation,
+                  interaction: interaction, hidingControls: $hidingControls)
+          .id(JamTrackKey(entry))
+      }
+    }
+  }
+
+  @ViewBuilder private var compactHeader: some View {
+    if live.state.current != nil {
+      HStack(spacing: 12) {
+        Button { toggle(page) } label: { albumArt(54, compact: true) }
+          .buttonStyle(.plain)
+          .accessibilityLabel("Show artwork")
+        metadata(compact: true, layout: nil)
+      }
+      .frame(minHeight: 54)
+      .padding(.horizontal, 24)
+      .padding(.top, 7).padding(.bottom, 9)
+    }
+  }
+
+  private func albumArt(_ side: CGFloat, compact: Bool) -> some View {
+    JamCover(artwork: track?.album?.artwork, size: side > 440 ? 1200 : 600, radius: compact ? 9 : 12)
+      .frame(width: side, height: side)
+      .matchedGeometryEffect(id: "cover", in: artwork, properties: reduceMotion ? [] : .frame)
+  }
+
+  private func metadata(compact: Bool, layout: JamPlayerLayout?) -> some View {
+    let lines = layout?.titleLines ?? 1
+    let large = layout?.large == true
+    let copy = jamTitleAndCredit(track?.title ?? "", track?.artistCredit ?? "")
+    let titleFont: Font = compact ? .headline : (large ? Font.title : .title3).weight(.semibold)
+    let subtitleFont: Font = compact ? .subheadline : large ? .title : .title3
+    let status = client.confirmation ?? playbackStatus
+    return HStack(spacing: 5) {
+      VStack(alignment: .leading, spacing: 1) {
+        if !compact && lines == 1 {
+          JamMarquee(text: copy.title, font: titleFont)
+        } else {
+          Text(copy.title).font(titleFont).lineLimit(lines)
+        }
+        Text(status ?? copy.credit)
+          .font(status == nil ? subtitleFont : subtitleFont.weight(.semibold))
+          .foregroundStyle(.white.opacity(status == nil ? 0.75 : 1))
+          .lineLimit(compact ? 1 : status == nil ? min(2, lines) : 2)
+      }
+      .dynamicTypeSize(...(compact ? DynamicTypeSize.xxxLarge : .accessibility2))
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityHidden(track?.album != nil || track?.artists.isEmpty == false)
+      .overlay {
+        if let track, track.album != nil || !track.artists.isEmpty {
+          Menu { links(track) } label: {
+            Rectangle().fill(.clear).contentShape(Rectangle())
+          }
+          .menuOrder(.fixed)
+          .accessibilityLabel("\(copy.title), \(status ?? copy.credit)")
+          .accessibilityHint("Shows the album and artist")
+        }
+      }
+      if client.confirmation != nil, let undo = client.undoID {
+        Button("Undo") { client.send(.undo(commandId: undo)) }
+          .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+      } else if compact && page == .lyrics && hasTranslation {
+        Button { showTranslation.toggle() } label: {
+          Image(systemName: "translate").font(.system(size: 20)).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(showTranslation ? "Hide translation" : "Show translation")
+      } else if let track {
+        JamHeart(item: .track(track), size: 20)
+      }
+      more(track)
     }
     .buttonStyle(.plain)
-    .disabled(!client.connected)
   }
 
-  private func transportButton(_ name: String, symbol: String, size: CGFloat, active: Bool? = nil,
-                               action: @escaping () -> Void) -> some View {
-    Button(action: action) {
-      Image(systemName: symbol).font(.system(size: size, weight: .semibold))
-        .foregroundStyle(active == true ? Color.black : .white)
-        .frame(minWidth: 36, minHeight: 34)
-        .background(active == true ? Color.white : .clear, in: RoundedRectangle(cornerRadius: 10))
-        .frame(minWidth: 44, minHeight: 50)
-        .contentShape(Rectangle())
+  private var playbackStatus: String? {
+    if live.deviceName == nil { return "No playback device" }
+    if live.state.current?.state == .failed { return "Unavailable" }
+    if live.state.current?.state == .preparing { return "Preparing song…" }
+    if live.state.stalled { return "Buffering…" }
+    return nil
+  }
+
+  private func touched() {
+    interaction += 1
+    hidingControls = false
+  }
+
+  private func toggle(_ next: JamPlayerPage) {
+    UISelectionFeedbackGenerator().selectionChanged()
+    touched()
+    withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .easeInOut(duration: 0.36)) {
+      page = page == next ? .cover : next
     }
-    .accessibilityLabel(name)
-    .accessibilityAddTraits(active == true ? .isSelected : [])
   }
 
-  private func more(_ track: TrackSummary?) -> some View {
-    let state = live.state
-    return Menu {
-      if let album = track?.album {
-        Button { browse(.album(album.id)) } label: { Label("Go to Album", systemImage: "square.stack") }
+  private var dismissGesture: some Gesture {
+    DragGesture(minimumDistance: 9, coordinateSpace: .global)
+      .updating($travel) { drag, value, _ in
+        let shift = drag.translation
+        if shift.height > abs(shift.width) { value = shift.height }
       }
-      if let artist = track?.primaryArtist {
-        Button { browse(.artist(artist.id)) } label: { Label("Go to Artist", systemImage: "person.crop.circle") }
+      .onEnded { drag in
+        if drag.translation.height > abs(drag.translation.width),
+           drag.translation.height > 105 || drag.predictedEndTranslation.height > 280 {
+          collapse()
+        }
       }
-      if let track, track.playableInJam {
-        Button { client.send(.enqueue(tracks: [.init(track: track)], placement: .last)) } label: {
-          Label("Add to Queue", systemImage: "text.append")
+  }
+
+  @ViewBuilder private func links(_ song: TrackSummary) -> some View {
+    if let album = song.album {
+      Button { browse(.album(album.id)) } label: {
+        Text("Go to Album")
+        Text(album.title)
+        Image(systemName: "square.stack")
+      }
+    }
+    ForEach(song.artists) { artist in
+      Button { browse(.artist(artist.id)) } label: {
+        Text("Go to Artist")
+        Text(artist.name)
+        Image(systemName: "music.mic")
+      }
+    }
+  }
+
+  private func more(_ song: TrackSummary?) -> some View {
+    Menu {
+      if let song {
+        links(song)
+        if song.playableInJam {
+          Button { client.send(.enqueue(tracks: [.init(track: song)], placement: .last)) } label: {
+            Label("Add to Queue", systemImage: "text.append")
+          }
         }
       }
       Section {
-        Toggle(isOn: Binding(get: { state.autoplay }, set: { client.send(.setAutoplay($0)) })) {
-          Label("Autoplay", systemImage: "infinity")
-        }
         Menu {
-          Picker("Playback Speed", selection: Binding(get: { state.rate }, set: { client.send(.setRate($0)) })) {
+          Picker("Playback Speed", selection: Binding(get: { live.state.rate }, set: { client.send(.setRate($0)) })) {
             ForEach([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
               Text("\(rate.formatted())×").tag(rate)
             }
           }
         } label: {
-          Label("Playback Speed · \(state.rate.formatted())×", systemImage: "speedometer")
+          Label("Playback Speed · \(live.state.rate.formatted())×", systemImage: "speedometer")
         }
-        Menu {
-          let choices = sleepTimerChoices(state.context)
-          Picker("Sleep Timer", selection: Binding(
-            get: { sleepTimerChoiceId(state.sleepTimer) ?? "off" },
-            set: { key in client.send(.setSleepTimer(choices.first { $0.id == key }?.request)) }
-          )) {
-            Text("Off").tag("off")
-            ForEach(choices) { choice in Text(choice.label).tag(choice.id) }
-          }
-        } label: {
-          Label("Sleep Timer", systemImage: state.sleepTimer == nil ? "moon" : "moon.fill")
+        timerMenu {
+          Label("Sleep Timer", systemImage: live.state.sleepTimer == nil ? "moon" : "moon.fill")
+        }
+      }
+      Section {
+        Button { browse(nil) } label: { Label("Search", systemImage: "magnifyingglass") }
+        Button(action: session) { Label("Listening Together", systemImage: "person.2") }
+        if let undo = client.undoID {
+          Button { client.send(.undo(commandId: undo)) } label: { Label("Undo Queue Edit", systemImage: "arrow.uturn.backward") }
         }
       }
     } label: {
-      Image(systemName: "ellipsis").font(.title2.weight(.medium)).frame(width: 44, height: 44)
-        .contentShape(Rectangle())
+      Image(systemName: "ellipsis").font(.system(size: 19))
+        .frame(width: 44, height: 44).contentShape(Rectangle())
     }
     .menuOrder(.fixed)
-    .accessibilityLabel("Song and Playback Options")
+    .accessibilityLabel("More options")
   }
-}
 
-private struct JamProgress: View {
-  let entry: QueueEntry
-  let running: Bool
-  @EnvironmentObject private var client: JamClient
-  @State private var scrub: Double?
-  @State private var target: String?
-
-  var body: some View {
-    let duration = Double(entry.durationMs)
-    TimelineView(.animation(minimumInterval: 0.25, paused: !running)) { tick in
-      let time = scrub ?? client.position(at: tick.date)
-      VStack(spacing: 0) {
-        Slider(value: Binding(get: { min(time, duration) }, set: { scrub = $0 }), in: 0...max(1, duration)) { editing in
-          if editing {
-            target = entry.id
-          } else {
-            if let value = scrub { client.seek(value, ifEntryId: target ?? entry.id) }
-            scrub = nil
-            target = nil
-          }
-        }
-        .accessibilityLabel("Playback Position")
-        .accessibilityValue(formatDuration(time))
-        .disabled(duration <= 0 || !client.connected)
-        HStack {
-          Text(formatDuration(time))
-          Spacer()
-          if duration > 0 { Text(formatRemaining(positionMs: time, durationMs: duration)) }
-        }
-        .font(.caption.monospacedDigit().weight(.medium))
-        .foregroundStyle(.secondary)
+  private func timerMenu<Content: View>(@ViewBuilder label: () -> Content) -> some View {
+    let choices = sleepTimerChoices(live.state.context)
+    return Menu {
+      Picker("Sleep Timer", selection: Binding(
+        get: { sleepTimerChoiceId(live.state.sleepTimer) ?? "off" },
+        set: { key in client.send(.setSleepTimer(choices.first { $0.id == key }?.request)) }
+      )) {
+        Text("Off").tag("off")
+        ForEach(choices) { choice in Text(choice.label).tag(choice.id) }
       }
-    }
-    .onChange(of: entry.id) { _ in scrub = nil }
-  }
-}
-
-private struct JamVolume: View {
-  let value: Double
-  let outputId: String?
-  @EnvironmentObject private var client: JamClient
-  @State private var adjusting: Double?
-  @State private var target: String?
-
-  var body: some View {
-    HStack(spacing: 10) {
-      Image(systemName: "speaker.fill")
-      Slider(value: Binding(get: { adjusting ?? value }, set: { adjusting = $0 })) { editing in
-        if editing {
-          target = outputId
-        } else {
-          if let volume = adjusting { client.volume(volume, ifOutputId: target ?? outputId) }
-          adjusting = nil
-          target = nil
-        }
-      }
-      .accessibilityLabel("Device Volume")
-      .onChange(of: outputId) { _ in adjusting = nil }
-      Image(systemName: "speaker.wave.3.fill")
-    }
-    .font(.subheadline)
-    .foregroundStyle(.secondary)
-    .disabled(!client.connected)
-  }
-}
-
-private struct JamLyrics: View {
-  let entry: QueueEntry
-  let running: Bool
-  @EnvironmentObject private var client: JamClient
-  @State private var lyrics: Lyrics?
-  @State private var failed = false
-
-  var body: some View {
-    Group {
-      if let lyrics, lyrics.isSynced {
-        TimelineView(.animation(minimumInterval: 0.25, paused: !running)) { tick in
-          let current = lyrics.lineIndex(at: client.position(at: tick.date))
-          ScrollViewReader { proxy in
-            ScrollView {
-              LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(lyrics.lines.indices, id: \.self) { index in
-                  let line = lyrics.lines[index]
-                  Button {
-                    client.seek(Double(line.startMs), ifEntryId: entry.id)
-                  } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                      Text(line.text.isEmpty ? "•••" : line.text).font(.title2.bold())
-                      if let translated = line.translation { Text(translated) }
-                    }
-                    .foregroundStyle(index == current ? .primary : .secondary)
-                  }
-                  .id(index)
-                  .buttonStyle(.plain)
-                }
-              }
-              .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
-            .onChange(of: current) { line in
-              if let line { withAnimation { proxy.scrollTo(line, anchor: .center) } }
-            }
-          }
-        }
-      } else if let plain = lyrics?.plain, !plain.isEmpty {
-        ScrollView { Text(plain).font(.title3.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading) }
-      } else if failed || lyrics?.pending == false || (lyrics != nil && lyrics?.pending == nil) {
-        Text(lyrics?.instrumental == true ? "Instrumental" : "No Lyrics Available").foregroundStyle(.secondary)
-      } else {
-        ProgressView()
-      }
-    }
-    .task(id: entry.trackId) {
-      failed = false
-      lyrics = nil
-      do {
-        repeat {
-          lyrics = try await client.api.lyrics(entry.trackId, wait: lyrics != nil)
-        } while !Task.isCancelled && lyrics?.pending == true
-      } catch { if !Task.isCancelled { failed = true } }
-    }
+    } label: { label() }
+    .accessibilityLabel("Sleep Timer")
   }
 }

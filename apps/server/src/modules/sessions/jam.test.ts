@@ -196,6 +196,7 @@ describe('listen together', () => {
     expect(one.participantId).not.toBe(two.participantId)
     expect(two.snapshot.members.map(member => member.name)).toEqual([host.name, 'Guest 1', 'Ali 🎶'])
     expect(two.snapshot.deviceName).toBe(speaker.id)
+    expect(two.snapshot.deviceKind).toBe('web')
     for (const privateValue of [host.userId, host.token, token, id, one.guestToken]) {
       expect(JSON.stringify(two)).not.toContain(privateValue)
     }
@@ -500,7 +501,7 @@ describe('listen together', () => {
     await send(guestToken, playAlbum())
     await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
     expect(await speaker.client.detach()).toEqual({ ok: true })
-    expect((await read(guestToken)).deviceName).toBeNull()
+    expect(await read(guestToken)).toMatchObject({ deviceName: null, deviceKind: null })
     expect(await speaker.client.attach()).toEqual({ ok: true })
     expect(await read(guestToken)).toMatchObject({ deviceName: speaker.id, state: { playing: false } })
     await send(guestToken, { type: 'play' })

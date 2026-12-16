@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { Id } from './common.js'
 import { SearchQuery } from './search.js'
-import { JamCommand, JamMember, SessionQueue, SessionState } from './session.js'
+import { DeviceInfo, JamCommand, JamMember, SessionQueue, SessionState } from './session.js'
 
 /**
  * A link opens /jam/:token. Only the join request sends that token. All subsequent
@@ -34,6 +34,8 @@ export const JamSnapshot = z.object({
   /** Includes the host under a temporary participant id. */
   members: z.array(JamMember),
   deviceName: z.string().nullable(),
+  /** Used for the active output icon. Older servers only send the display name. */
+  deviceKind: DeviceInfo.shape.kind.nullable().optional(),
   /** Opaque within this session, even when two outputs have the same display name. */
   outputId: z.string().nullable(),
   volume: z.number().min(0).max(1),

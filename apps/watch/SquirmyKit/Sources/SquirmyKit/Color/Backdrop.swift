@@ -70,7 +70,7 @@ private func jsRound(_ value: Double) -> UInt8 { UInt8(min(255, max(0, (value + 
  * One pixel of the backdrop from one of the cover: saturated as SwiftUI's `saturation` does (away
  * from its luma, in the encoded values), then darkened (or lightened) toward the band, keeping its hue.
  */
-public func backdropPixel(_ color: RGB, _ appearance: BackdropAppearance) -> RGB {
+public func backdropPixel(_ color: RGB, _ appearance: BackdropAppearance, vibrant: Bool = true) -> RGB {
   let luma = 0.2126 * Double(color.r) + 0.7152 * Double(color.g) + 0.0722 * Double(color.b)
   func saturate(_ channel: UInt8) -> Double { min(255, max(0, luma + backdropSaturation * (Double(channel) - luma))) }
   let r = saturate(color.r), g = saturate(color.g), b = saturate(color.b)
@@ -78,6 +78,12 @@ public func backdropPixel(_ color: RGB, _ appearance: BackdropAppearance) -> RGB
   let luminance = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
   let band = backdropBand(appearance)
   if appearance == .dark {
+    // The Watch uses the vibrant band. On the phone the default, quieter
+    // backdrop also dims colours below the ceiling (client-core/backdrop.ts).
+    if !vibrant {
+      let scale = luminance * 0.4 <= 0.035 ? 0.4 : 0.035 / luminance
+      return RGB(toByte(lr * scale), toByte(lg * scale), toByte(lb * scale))
+    }
     if luminance <= band { return RGB(jsRound(r), jsRound(g), jsRound(b)) }
     let scale = band / luminance
     return RGB(toByte(lr * scale), toByte(lg * scale), toByte(lb * scale))
@@ -89,10 +95,10 @@ public func backdropPixel(_ color: RGB, _ appearance: BackdropAppearance) -> RGB
 }
 
 /// Makes RGBA pixels a backdrop, in place, opaque.
-public func backdropPixels(_ image: inout RGBAImage, _ appearance: BackdropAppearance) {
+public func backdropPixels(_ image: inout RGBAImage, _ appearance: BackdropAppearance, vibrant: Bool = true) {
   var at = 0
   while at + 3 < image.pixels.count {
-    let pixel = backdropPixel(RGB(image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]), appearance)
+    let pixel = backdropPixel(RGB(image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]), appearance, vibrant: vibrant)
     image.pixels[at] = pixel.r
     image.pixels[at + 1] = pixel.g
     image.pixels[at + 2] = pixel.b

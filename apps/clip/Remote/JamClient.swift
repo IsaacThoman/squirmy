@@ -68,6 +68,7 @@ final class JamClient: ObservableObject {
   @Published private(set) var ended: JamFailure?
   @Published private(set) var undoID: String?
   @Published private(set) var confirmation: String?
+  @Published var likes = JamLikes()
   @Published private var tracks = [JamTrackKey: TrackSummary]()
   @Published var notice: String?
   private var dismiss: Task<Void, Never>?
@@ -206,9 +207,12 @@ final class JamClient: ObservableObject {
     switch command {
     case .transfer, .trackEnded, .clearHistory, .setVolume: return
     case .seek: submit(command, ifEntryId: live?.state.current?.id)
-    case .moveInQueue, .removeFromQueue, .clearQueue: submit(command, undoable: true)
+    case .moveInQueue: submit(command, undoable: true, feedback: "Moved in Queue")
+    case .removeFromQueue: submit(command, undoable: true, feedback: "Removed from Queue")
+    case .clearQueue: submit(command, undoable: true, feedback: "Queue Cleared")
     case .enqueue(_, let placement): submit(command, undoable: true, feedback: placement == .next ? "Playing Next" : "Added to Queue")
-    case .playTracks, .continueFrom, .undo: submit(command, resetsUndo: true)
+    case .playTracks, .continueFrom: submit(command, resetsUndo: true)
+    case .undo: submit(command, resetsUndo: true, feedback: "Undone")
     default: submit(command)
     }
   }
@@ -222,7 +226,15 @@ final class JamClient: ObservableObject {
   }
 
   func move(_ entry: QueueEntry, to list: UpcomingList, index: Int) {
-    submit(QueueMove(entryId: entry.id, toIndex: max(0, index), toList: list), undoable: true)
+    submit(QueueMove(entryId: entry.id, toIndex: max(0, index), toList: list), undoable: true, feedback: "Moved in Queue")
+  }
+
+  func queue(_ entry: QueueEntry, in list: UpcomingList, placement: EnqueuePlacement) {
+    if list == .manual {
+      move(entry, to: .manual, index: placement == .next ? 0 : max(0, (live?.queue?.manual.count ?? 1) - 1))
+    } else if let track = summary(entry), track.playableInJam {
+      send(.enqueue(tracks: [.init(track: track)], placement: placement))
+    }
   }
 
   /// HTTP requests may otherwise overtake one another (two skips, a move and its undo).
@@ -252,7 +264,7 @@ final class JamClient: ObservableObject {
     confirmation = message
     dismiss?.cancel()
     dismiss = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(2))
+      try? await Task.sleep(for: .seconds(5))
       if !Task.isCancelled { self?.confirmation = nil }
     }
   }
@@ -290,6 +302,7 @@ final class JamClient: ObservableObject {
     hydration?.cancel()
     pending.removeAll()
     tracks.removeAll()
+    likes = JamLikes()
     api.token = nil
     live = nil
     participant = nil

@@ -14,11 +14,11 @@ extension Color {
 }
 
 /// The full app's image pipeline knows the signed-in account. The guest uses only
-/// public artwork and a small, memory-only cache shared between the three tabs.
+/// public artwork and a small, memory-only cache shared by the player and catalog.
 struct JamCover: View {
   let artwork: Artwork?
   var size = 160
-  var radius: CGFloat = 6
+  var radius: CGFloat = 5
   var artist = false
   @EnvironmentObject private var client: JamClient
   @State private var loaded: (String, UIImage)?
@@ -30,15 +30,16 @@ struct JamCover: View {
 
   var body: some View {
     let key = "\(client.invitation.origin.absoluteString):\(artwork?.id ?? ""):\(size)"
-    Color(artwork?.color.flatMap(RGB.init(hex:)) ?? RGB(55, 52, 65))
+    let placeholder = Color.jamMuted.opacity(0.11)
+    (artwork?.color.flatMap(RGB.init(hex:)).map(Color.init) ?? placeholder)
       .aspectRatio(1, contentMode: .fit)
       .overlay {
         if let (id, image) = loaded, id == key {
           Image(uiImage: image).resizable().scaledToFill()
         } else {
-          Image(systemName: artist ? "person.fill" : "music.note")
+          Image(systemName: artist ? "music.mic" : "music.note")
             .resizable().scaledToFit()
-            .scaleEffect(0.38).foregroundStyle(.white.opacity(0.65))
+            .scaleEffect(artist ? 0.32 : 0.38).foregroundStyle(Color.jamMuted)
         }
       }
       .clipShape(RoundedRectangle(cornerRadius: artist ? 600 : radius, style: .continuous))
@@ -57,38 +58,72 @@ struct JamCover: View {
   }
 }
 
-/// Use the same brightness-bounded ThumbHash colours as Now Playing on the phone.
+extension Color {
+  static let jamText = jamColor(light: 0x211B2D, dark: 0xF5F2FF)
+  static let jamMuted = jamColor(light: 0x625A70, dark: 0xA9A2B4)
+  static let jamSwipeNext = Color(RGB(0x80, 0x71, 0xD4))
+  static let jamSwipeQueue = Color(RGB(0x3D, 0x82, 0x6D))
+
+  private static func jamColor(light: Int, dark: Int) -> Color {
+    Color(uiColor: UIColor { appearance in
+      let hex = appearance.userInterfaceStyle == .dark ? dark : light
+      return UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat((hex >> 8) & 255) / 255,
+                     blue: CGFloat(hex & 255) / 255, alpha: 1)
+    })
+  }
+}
+
+/// A still image of the cover's colours, like ArtworkBackdrop on iOS.
+/// Decode once per cover. Clock ticks and volume changes do no image work.
 struct JamBackdrop: View {
   let artwork: Artwork?
-  let playing: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var image: CGImage?
+
+  private struct Key: Hashable {
+    let hash: String?
+    let dark: Bool
+  }
 
   var body: some View {
-    let palette = Backdrop.of(artwork ?? Artwork(id: "", color: "#483c68"))
-    let animate = playing && !reduceMotion
-    Group {
-      if reduceTransparency {
-        Color(palette.average)
-      } else if #available(iOS 18.0, *) {
-        let colors = palette.mesh.map(Color.init)
-        TimelineView(.animation(minimumInterval: 1/15, paused: !animate)) { tick in
-          let phase = tick.date.timeIntervalSinceReferenceDate
-          let x = Float(0.5 + 0.2 * sin(phase * 0.19))
-          let y = Float(0.5 + 0.2 * cos(phase * 0.13))
-          MeshGradient(width: 3, height: 3, points: [
-            [0, 0], [x, 0], [1, 0],
-            [0, 1-y], [1-x, y], [1, 1-y],
-            [0, 1], [x, 1], [1, 1],
-          ], colors: colors)
+    let appearance: BackdropAppearance = scheme == .dark ? .dark : .light
+    let color = artwork?.color.flatMap(RGB.init(hex:)) ?? RGB(0x3f, 0x48, 0x54)
+    let flat = Color(backdropPixel(color, appearance, vibrant: false))
+    let key = Key(hash: reduceTransparency ? nil : artwork?.thumbhash, dark: scheme == .dark)
+    flat
+      .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: color)
+      .overlay {
+        if let image, !reduceTransparency {
+          Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill()
+            .id(key).transition(.opacity)
         }
-      } else {
-        LinearGradient(colors: [Color(palette.top), Color(palette.bottom)], startPoint: .topLeading, endPoint: .bottomTrailing)
       }
-    }
-    .overlay(LinearGradient(colors: [.black.opacity(0.12), .black.opacity(0.38)], startPoint: .top, endPoint: .bottom))
-    .animation(reduceMotion ? nil : .easeInOut(duration: 0.65), value: artwork)
-    .ignoresSafeArea()
-    .accessibilityHidden(true)
+      .clipped()
+      .overlay {
+        if contrast == .increased {
+          (scheme == .dark ? Color.black : Color.white).opacity(0.5)
+        }
+      }
+      .ignoresSafeArea()
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+      .task(id: key) {
+        let next = key.hash.flatMap { Self.decode($0, appearance) }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.6)) { image = next }
+      }
+  }
+
+  private static func decode(_ hash: String, _ appearance: BackdropAppearance) -> CGImage? {
+    guard var pixels = ThumbHash.decode(base64: hash) else { return nil }
+    backdropPixels(&pixels, appearance, vibrant: false)
+    guard let data = CGDataProvider(data: Data(pixels.pixels) as CFData),
+          let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    return CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32,
+                   bytesPerRow: pixels.width * 4, space: space,
+                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                   provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
   }
 }

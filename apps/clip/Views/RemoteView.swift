@@ -20,21 +20,8 @@ struct RemoteView: View {
           if let close { Button("Done", action: close).buttonStyle(.borderedProminent) }
         }
       } else if let live = client.live {
-        JamTabs(live: live, close: close)
+        JamShell(live: live, close: close)
           .environmentObject(client)
-          .overlay(alignment: .bottom) {
-            if let confirmation = client.confirmation {
-              Label(confirmation, systemImage: "checkmark")
-                .font(.callout.weight(.semibold))
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(.thickMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-                .padding(.bottom, 148)
-                .allowsHitTesting(false)
-                .onAppear { UIAccessibility.post(notification: .announcement, argument: confirmation) }
-            }
-          }
-          .animation(.easeInOut(duration: 0.18), value: client.confirmation)
           .task(id: live.state.current.map(JamTrackKey.init)) {
             if let current = live.state.current { client.request(current) }
           }
@@ -99,7 +86,7 @@ struct RemoteEmpty<Actions: View>: View {
       ContentUnavailableView {
         Label(title, systemImage: symbol)
       } description: {
-        Text(message)
+        if !message.isEmpty { Text(message) }
       } actions: {
         actions()
       }
@@ -116,160 +103,181 @@ struct RemoteEmpty<Actions: View>: View {
   }
 }
 
-private enum RemoteTab { case now, queue, search }
+private enum RemoteTab { case home, library, search }
 
-private struct JamTabs: View {
+/// As in the phone app, the mini-player is a bottom accessory and the
+/// expanded player covers the tabs. Collapse it without discarding a search.
+private struct JamShell: View {
   let live: JamSnapshot
   let close: (() -> Void)?
   @EnvironmentObject private var client: JamClient
-  @State private var selected: RemoteTab = .now
-  @State private var path: [JamPage] = []
-  @State private var editingName = false
-  @State private var text = ""
-  @State private var leaving = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var selected: RemoteTab
+  @State private var paths: [RemoteTab: [JamPage]] = [:]
+  @State private var expanded: Bool
+  @State private var page: JamPlayerPage = .cover
+  @State private var sessionOpen = false
+  @State private var miniFrame: CGRect = .zero
 
-  private func browse(_ page: JamPage?) {
-    path = page.map { [$0] } ?? []
-    selected = .search
+  init(live: JamSnapshot, close: (() -> Void)?) {
+    self.live = live
+    self.close = close
+    _expanded = State(initialValue: live.state.current != nil)
+    _selected = State(initialValue: live.state.current == nil ? .search : .home)
   }
+
+  private var session: () -> Void { { sessionOpen = true } }
 
   var body: some View {
-    Group {
-      if #available(iOS 26.1, *) {
-        tabs.tabViewBottomAccessory(isEnabled: selected != .now && live.state.current != nil) {
-          compact
+    // Preserve the window insets before widening the animation mask to the edges.
+    GeometryReader { window in
+      ZStack {
+        browser
+          .environment(\.jamPlayerCovering, expanded)
+          .allowsHitTesting(!expanded)
+          .accessibilityHidden(expanded)
+        if expanded {
+          JamNowPlaying(live: live, insets: window.safeAreaInsets, page: $page,
+                        collapse: { present(false) }, browse: browse, session: session)
+            .ignoresSafeArea(.container)
+            .transition(reduceMotion ? .opacity : .modifier(
+              active: JamPanelTransition(progress: 0, mini: miniFrame),
+              identity: JamPanelTransition(progress: 1, mini: miniFrame)))
+            .zIndex(1)
         }
-      } else {
-        tabs
       }
     }
-    .preferredColorScheme(selected == .now ? .dark : nil)
-    .tint(selected == .now ? .white : .jamAccent)
-    .alert("Your Name", isPresented: $editingName) {
-      TextField("Name (optional)", text: $text)
-        .textContentType(.nickname)
-        .textInputAutocapitalization(.words)
-      Button("Save") { Task { await client.rename(text) } }.disabled(text.utf16.count > 32)
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text("Everyone in this session sees your name. Leave it blank to appear as a guest.")
+    .preferredColorScheme(expanded ? .dark : nil)
+    .sheet(isPresented: $sessionOpen) {
+      JamSessionSheet(close: close)
+        .presentationDetents([.fraction(0.68), .large])
+        .presentationBackground(Color(uiColor: .systemGroupedBackground))
+        .tint(.primary)
     }
-    .confirmationDialog("Leave Listen Together?", isPresented: $leaving, titleVisibility: .visible) {
-      Button("Leave Session", role: .destructive) {
-        Task { await client.leave() }
-        close?()
-      }
-      Button("Cancel", role: .cancel) {}
+    .onChange(of: live.state.current?.id) { id in
+      if id == nil && page == .lyrics { page = .cover }
+      if id == nil && !live.canPlayQueue { present(false) }
+    }
+    .onChange(of: client.confirmation) { message in
+      if let message { UIAccessibility.post(notification: .announcement, argument: message) }
     }
   }
 
-  private var tabs: some View {
-    TabView(selection: $selected) {
-      NavigationStack {
-        JamNowPlaying(live: live, browse: browse)
-          .navigationBarTitleDisplayMode(.inline)
-          .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) { profile }
-            ToolbarItem(placement: .principal) {
-              VStack(spacing: 1) {
-                Text("With \(live.hostName)").font(.subheadline.weight(.semibold))
-                Text(live.deviceName ?? "No playback device").font(.caption).foregroundStyle(.secondary)
-              }
-              .lineLimit(1)
-            }
-          }
-      }
-      .tabItem { Label("Now Playing", systemImage: "play.circle") }
-      .tag(RemoteTab.now)
-
-      NavigationStack {
-        JamQueue(live: live, browse: browse)
-          .navigationTitle("Queue")
-          .toolbar { ToolbarItem(placement: .navigationBarTrailing) { profile } }
-      }
-      .safeAreaInset(edge: .bottom, spacing: 0) { legacyCompact }
-      .tabItem { Label("Queue", systemImage: "music.note.list") }
-      .tag(RemoteTab.queue)
-
-      NavigationStack(path: $path) {
-        JamSearch()
-          .toolbar { ToolbarItem(placement: .navigationBarTrailing) { profile } }
-          .navigationDestination(for: JamPage.self) { page in
-            switch page {
-            case .album(let id): JamAlbum(id: id)
-            case .artist(let id): JamArtist(id: id)
-            case .releases(let id, let key, let title): JamReleases(id: id, section: key, title: title)
-            }
-          }
-      }
-      .environment(\.openJamPage, { page in path.append(page) })
-      .safeAreaInset(edge: .bottom, spacing: 0) { legacyCompact }
-      .tabItem { Label("Search", systemImage: "magnifyingglass") }
-      .tag(RemoteTab.search)
+  @ViewBuilder private var browser: some View {
+    if #available(iOS 26, *) {
+      tabs
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory { compact }
+    } else {
+      tabs
     }
   }
 
-  private var profile: some View {
-    Menu {
-      Section("Listening with \(live.hostName)") {
-        Button {
-          let name = client.name ?? ""
-          text = name.hasPrefix("Guest ") && Int(name.dropFirst(6)) != nil ? "" : name
-          editingName = true
-        } label: {
-          Label("Edit Name · \(client.name ?? "Guest")", systemImage: "pencil")
-        }
-        Menu {
-          ForEach(live.members, id: \.userId) { member in
-            Text(member.userId == live.members.first?.userId ? "\(member.name) (Host)" : member.name)
-          }
-        } label: {
-          Label("\(live.members.count) People", systemImage: "person.2")
-        }
+  @ViewBuilder private var tabs: some View {
+    if #available(iOS 18, *) {
+      TabView(selection: $selected) {
+        Tab("Home", systemImage: "music.note.house", value: RemoteTab.home) { stack(.home) }
+        Tab("Library", systemImage: "music.note.list", value: RemoteTab.library) { stack(.library) }
+        Tab(value: RemoteTab.search, role: .search) { stack(.search) }
       }
-      Button(role: .destructive) { leaving = true } label: {
-        Label("Leave Session", systemImage: "rectangle.portrait.and.arrow.right")
+    } else {
+      TabView(selection: $selected) {
+        stack(.home).tabItem { Label("Home", systemImage: "music.note.house") }.tag(RemoteTab.home)
+        stack(.library).tabItem { Label("Library", systemImage: "music.note.list") }.tag(RemoteTab.library)
+        stack(.search).tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(RemoteTab.search)
       }
-    } label: {
-      Image(systemName: "person.crop.circle")
     }
-    .menuOrder(.fixed)
-    .accessibilityLabel("Your name and session")
+  }
+
+  private func stack(_ tab: RemoteTab) -> some View {
+    NavigationStack(path: Binding(get: { paths[tab] ?? [] }, set: { paths[tab] = $0 })) {
+      Group {
+        switch tab {
+        case .home: JamHome(live: live, session: session, expand: { page = $0; present(true) }, browse: browse)
+        case .library: JamLibrary(search: { browse(nil) })
+        case .search: JamSearch()
+        }
+      }
+      .toolbar(.hidden, for: .navigationBar)
+      .navigationDestination(for: JamPage.self) { page in
+        switch page {
+        case .album(let id): JamAlbum(id: id)
+        case .artist(let id): JamArtist(id: id)
+        case .liked: JamLikedSongs()
+        case .releases(let id, let key, let title): JamReleases(id: id, section: key, title: title)
+        }
+      }
+    }
+    .environment(\.openJamPage, { destination in paths[tab, default: []].append(destination) })
+    .safeAreaInset(edge: .bottom, spacing: 0) { legacyCompact }
   }
 
   @ViewBuilder private var legacyCompact: some View {
-    if #available(iOS 26.1, *) {
-      EmptyView()
-    } else if live.state.current != nil {
-      compact.frame(minHeight: 56).padding(.horizontal, 12).background(.regularMaterial)
+    if #available(iOS 26, *) { EmptyView() }
+    else {
+      compact.frame(minHeight: 56).padding(.horizontal, 12)
+        .background(.regularMaterial)
     }
   }
 
   private var compact: some View {
-    let track = client.summary(live.state.current)
-    return HStack(spacing: 4) {
-      Button { selected = .now } label: {
-        HStack(spacing: 10) {
-          JamCover(artwork: track?.album?.artwork).frame(width: 38, height: 38)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(track?.title ?? "Now Playing").font(.subheadline.weight(.semibold))
-            Text(track?.artistCredit ?? live.hostName).font(.caption).foregroundStyle(.secondary)
-          }
-          .lineLimit(1)
-          Spacer(minLength: 0)
+    JamMiniPlayer(live: live, visible: !expanded, session: session, expand: { present(true) })
+      .background {
+        GeometryReader { item in
+          Color.clear
+            .onAppear { miniFrame = item.frame(in: .global) }
+            .onChange(of: item.frame(in: .global)) { miniFrame = $0 }
         }
-        .contentShape(Rectangle())
       }
-      Button { client.send(live.state.playing ? .pause : .play()) } label: {
-        Image(systemName: live.state.playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
-      }
-      .accessibilityLabel(live.state.playing ? "Pause" : "Play")
-      Button { client.send(.next) } label: {
-        Image(systemName: "forward.fill").frame(width: 44, height: 44)
-      }
-      .accessibilityLabel("Next")
+  }
+
+  private func browse(_ destination: JamPage?) {
+    if let destination {
+      if paths[selected]?.last != destination { paths[selected, default: []].append(destination) }
+    } else {
+      paths[.search] = []
+      selected = .search
     }
-    .buttonStyle(.plain)
-    .padding(.horizontal, 5)
+    present(false)
+  }
+
+  private func present(_ open: Bool) {
+    if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+    withAnimation(reduceMotion ? .easeOut(duration: 0.22) : .spring(response: 0.39, dampingFraction: 1)) {
+      expanded = open
+    }
+  }
+}
+
+/// Keep the full player laid out at its final size as it grows out of the
+/// accessory. The window and artwork never reflow to a 50pt-high layout.
+private struct JamPanelTransition: AnimatableModifier {
+  var progress: CGFloat
+  let mini: CGRect
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func body(content: Content) -> some View {
+    GeometryReader { frame in
+      let window = frame.frame(in: .global)
+      let origin = mini.isEmpty ? CGRect(x: window.minX + 12, y: window.maxY - 120,
+                                        width: window.width - 24, height: 52) : mini
+      let t = min(1, max(0, progress))
+      let height = origin.height + (window.height - origin.height) * t
+      let width = origin.width + (window.width - origin.width) * t
+      let top = (origin.minY - window.minY) * (1 - t)
+      let left = (origin.minX - window.minX) * (1 - t)
+      content
+        .offset(y: top)
+        .mask {
+          RoundedRectangle(cornerRadius: 36 * (1 - pow(t, 6)), style: .continuous)
+            .frame(width: width, height: height)
+            .position(x: left + width / 2, y: top + height / 2)
+        }
+        .opacity(min(1, t * 4))
+    }
+    .ignoresSafeArea()
   }
 }

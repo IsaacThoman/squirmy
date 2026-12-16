@@ -57,6 +57,7 @@ struct JamSnapshot: Decodable, Sendable {
   let hostName: String
   let members: [JamGuest]
   let deviceName: String?
+  var deviceKind: String?
   var outputId: String?
   let volume: Double
   let state: SessionState
@@ -247,7 +248,11 @@ struct JamAPI: Sendable {
   }
 
   func lyrics(_ id: String, wait: Bool) async throws -> Lyrics {
-    try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil])
+    do {
+      return try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil])
+    } catch let failure as JamFailure where failure.code == "lyrics_not_found" {
+      return Lyrics(trackId: id)
+    }
   }
 
   private func identifier(_ id: String) throws -> String {

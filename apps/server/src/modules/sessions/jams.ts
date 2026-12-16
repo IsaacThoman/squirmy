@@ -76,6 +76,7 @@ function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapsh
   return {
     version, queueVersion, serverTime, members, hostName: members[0]!.name,
     deviceName: device?.canPlay ? device.name : null,
+    deviceKind: device?.canPlay ? device.kind : null,
     outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
     volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
     state: {

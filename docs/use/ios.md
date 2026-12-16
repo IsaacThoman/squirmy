@@ -127,7 +127,11 @@ Open **Library → Playlists** to browse your playlist folders. Playlists also s
 
 On **Now Playing**, open **⋯ → Listen Together**. You can also touch and hold the output button to open **Playback Device**, then choose **Start Listening Together**. Show the QR code, tap **Copy Link**, or send the link with **Share Link**. Guests have the same playback and queue controls as you, including the volume of your selected device.
 
-Guests scan the code or open the link. The remote opens in Squirmy or its App Clip on [configured domains](../server/playback.md#ios-app-clip), and in a browser elsewhere. No account is needed. Enter a name if you'd like one shown in the queue. Search, play a song, change the order or skip ahead. Audio stays on the host's device.
+Guests scan the code or open the link. The remote opens in Squirmy or its App Clip on [configured domains](../server/playback.md#ios-app-clip), and in a browser elsewhere. No account is needed. Audio stays on the host's device.
+
+As a guest on iPhone, swipe down on **Now Playing** to browse **Home**, **Library** and **Search**. Tap the mini-player to expand it again. Swipe across the cover to skip, drag a queue handle to move a song, or tap a synced lyric to jump to that line. Tap the playback device to see who's listening, **Edit Name** or **Leave Session**.
+
+Hearts in the iOS remote save songs, albums and artists in your guest **Library** while you have the remote open. Only you see those picks. They disappear when you leave or the remote closes. Your own Squirmy library and the host's library stay separate.
 
 Open **Listening Together** again to remove someone, replace the link or **End Session**. Ending the session disconnects the remotes and keeps your playback and queue intact. See [Listening together](../server/playback.md#listening-together).
 

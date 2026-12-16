@@ -30,6 +30,38 @@ enum JamResult: Identifiable, Sendable, Hashable {
     case .artist(let artist): "artist:\(artist.id)"
     }
   }
+
+  /// Match the playable-result weighting in client-core's mergeSearch.
+  var relevanceWeight: Double {
+    switch self {
+    case .track(let song, _): song.playableInJam ? 1 : 0.7
+    case .album(let album): album.availability == .none ? 0.7 : 1
+    case .artist: 1
+    }
+  }
+}
+
+/// These hearts belong to this open remote. They never reach a user's library,
+/// survive a new guest client, or influence the host's recommendations.
+struct JamLikes {
+  private(set) var items: [JamResult] = []
+
+  func contains(_ item: JamResult) -> Bool { items.contains { $0.id == item.id } }
+
+  mutating func toggle(_ item: JamResult) {
+    if let index = items.firstIndex(where: { $0.id == item.id }) {
+      items.remove(at: index)
+    } else {
+      items.insert(item, at: 0)
+    }
+  }
+
+  var songs: [TrackSummary] {
+    items.compactMap {
+      if case .track(let song, _) = $0 { return song }
+      return nil
+    }
+  }
 }
 
 /// One relevance order for the server's collection and its catalog. An item may
@@ -56,12 +88,14 @@ struct JamResults: Decodable, Sendable {
     let rows = try decoder.container(keyedBy: Keys.self).nestedContainer(keyedBy: Keys.self, forKey: .library)
     let parts = [response.library, response.catalog].compactMap { $0 }
     var scores: [String: Double] = [:]
+    var order: [String: Int] = [:]
     var results: [JamResult] = []
     var seen: Set<String> = []
     var more = false
     for part in parts {
       for hit in part.ranked {
         let key = "\(hit.type):\(hit.id)"
+        if order[key] == nil { order[key] = order.count }
         scores[key] = max(scores[key] ?? 0, hit.score)
       }
       let rows = part.tracks.map { JamResult.track($0) } + part.albums.map(JamResult.album) + part.artists.map(JamResult.artist)
@@ -77,7 +111,11 @@ struct JamResults: Decodable, Sendable {
         if seen.insert(item.id).inserted { results.append(item) }
       }
     }
-    items = results.sorted { (scores[$0.id] ?? 0) > (scores[$1.id] ?? 0) }
+    items = results.sorted { lhs, rhs in
+      let a = (scores[lhs.id] ?? 0) * lhs.relevanceWeight
+      let b = (scores[rhs.id] ?? 0) * rhs.relevanceWeight
+      return a == b ? (order[lhs.id] ?? Int.max) < (order[rhs.id] ?? Int.max) : a > b
+    }
     hasMore = more
     status = response.catalogStatus
   }
@@ -124,10 +162,13 @@ struct JamSelection {
       guard seeds.indices.contains(selected) else { return nil }
       start = selected
     }
-    if continuing, let start {
+    // A local list has no server identity. Do not label the host's queue
+    // as their own Liked Songs or send the guest's browsing context.
+    if continuing, let start, context.type != .liked {
       return .continueFrom(tracks: seeds, index: start, seed: randomSeed(), context: context)
     }
-    return .playTracks(tracks: seeds, startIndex: start, shuffle: shuffle, seed: randomSeed(), context: context,
+    return .playTracks(tracks: seeds, startIndex: start, shuffle: shuffle, seed: randomSeed(),
+                       context: context.type == .liked ? nil : context,
                        startedFrom: start == nil ? .collection : .song)
   }
 }

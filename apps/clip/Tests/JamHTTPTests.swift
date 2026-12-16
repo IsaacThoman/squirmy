@@ -77,6 +77,10 @@ private final class RoomProtocol: URLProtocol, @unchecked Sendable {
       json = #"{"library":{"artists":[],"albums":[],"tracks":[],"ranked":[]},"catalogStatus":"ready"}"#
     case "/api/v1/jam/tracks/summaries":
       json = #"{"requestedIds":["a"],"tracks":[{"id":"a","title":"Song","artists":[]}]}"#
+    case let path where path.hasSuffix("/lyrics"):
+      status = 404
+      let code = sent.query.isEmpty ? "lyrics_not_found" : "track_not_found"
+      json = #"{"error":{"code":"\#(code)","message":"Not found"}}"#
     default:
       json = #"{"ok":true,"version":13}"#
     }
@@ -166,10 +170,13 @@ struct JamHTTPTests {
     client.volume(0.25, ifOutputId: "room-output")
     client.seek(3000, ifEntryId: "playing")
     await client.rename("  Sam ")
+    client.likes.toggle(.track(try #require(client.summary(row))))
+    #expect(client.likes.songs.count == 1)
     await client.leave()
     loop.cancel()
     await loop.value
     #expect(client.live == nil)
+    #expect(client.likes.items.isEmpty)
     #expect(memory.token(for: invite()) == nil)
     let requests = RoomProtocol.requests.withLock { $0 }
     #expect(requests.allSatisfy { $0.authorization == nil && $0.path.hasPrefix("/api/v1/jam/") })
@@ -208,6 +215,22 @@ struct JamHTTPTests {
     #expect(requests[0].guest == "participant-key")
     #expect(requests[1].path.hasPrefix("/api/v1/art/"))
     #expect(requests[1].guest == nil)
+  }
+
+  @Test("missing lyrics are an empty state, while missing songs still fail")
+  func emptyLyrics() async throws {
+    let session = RoomProtocol.session()
+    defer { session.invalidateAndCancel() }
+    let api = JamAPI(invite(), token: "participant-key", session: session)
+    let id = UUID().uuidString
+    let result = try await api.lyrics(id, wait: false)
+    #expect(result.trackId == id && !result.isSynced && result.plain == nil)
+    do {
+      _ = try await api.lyrics(id, wait: true)
+      Issue.record("Concealed an unrelated server error")
+    } catch let failure as JamFailure {
+      #expect(failure.code == "track_not_found")
+    }
   }
 
   @Test("a malformed catalog identifier cannot steer a guest credential to a different endpoint")
