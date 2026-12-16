@@ -3,14 +3,13 @@ import { useMovePlaylistToFolder, usePlaylistFolders } from '@/api/playlist-fold
  * The container of the app shell: the sidebar's playlists, the search dialog and the settings
  * dialog, each with the data it needs.
  */
-import { searchContext } from '@squirmy/client-core'
 import type { PlaylistSummary } from '@squirmy/contracts'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { Bookmark, Disc3, Heart, House, Library, ListMusic, MicVocal, Music2, Search, ShieldCheck, Sparkles, Upload } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { HOVER_DELAY_MS, prefetchPage, usePrefetchStartPages, type PrefetchTarget } from '@/api/prefetch'
-import { homeQuery, itemsOf, useLikedMixes, useLikedTracks, usePlaylists } from '@/api/queries'
+import { itemsOf, useDailyMixes, useLikedMixes, useLikedTracks, usePlaylists } from '@/api/queries'
 import { useApi } from '@/api/services'
 import { useMergedSearch } from '@/api/use-search'
 import { useLogout } from '@/auth/actions'
@@ -19,17 +18,17 @@ import { AppShell, type SearchDialogState, type SettingsDialogState } from '@/co
 import { ErrorBoundary, ErrorMessage } from '@/components/layout/ErrorBoundary'
 import { LazyDialog } from '@/components/layout/LazyDialog'
 import { usePaletteCommands } from '@/components/layout/palette-commands'
-import { SearchDialog, type SearchChoice, type SearchDestination } from '@/components/layout/SearchDialog'
+import { COMMAND_PREFIX, SearchDialog, type SearchChoice, type SearchDestination } from '@/components/layout/SearchDialog'
+import { downloadsPath } from '@/components/music/search-row'
 import { isSettingsSection, useSettingsDialog } from '@/components/settings/settings-dialog'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
-import { albumPresentation, canFetch, canUploadMusic, isArtistBlocked, isPlayable } from '@/lib/catalog'
+import { canUploadMusic } from '@/lib/catalog'
 import { plural } from '@/lib/format'
-import { useRecentSearches } from '@/lib/recent-searches'
 import { useEventCallback } from '@/lib/use-event-callback'
 import { useLibrary } from '@/player/library-context'
-import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
+import { useSearchChoice } from './use-search-choice'
 
 // Settings and playlist tools are separate downloads; settings waits until the page is idle.
 const loadSettings = () => import('@/pages/settings')
@@ -126,25 +125,25 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
   const navigate = useNavigate()
   const wantlistEnabled = useWantlistEnabled()
   const user = useCurrentUser()
-  const controls = usePlayerControls()
-  const viewer = useViewer()
   const [query, setQuery] = useState('')
   const typed = query.trim()
   const library = useLibrary()
-  const recents = useRecentSearches(user.id)
-  const search = useMergedSearch(query, { playlists: library.ownPlaylists })
+  const { choose: chooseItem, reasonFor, offline, canSearchDownloads } = useSearchChoice(typed, 'dialog')
+  const search = useMergedSearch(typed.startsWith(COMMAND_PREFIX) ? '' : query, { playlists: library.ownPlaylists })
+  // A query that cannot reach the server has no results on the Search page either.
+  // Direct that invitation to the local collection, keeping loaded results accessible.
+  const results = offline && search.stale ? null : search.results
+  const searchDownloads = offline && canSearchDownloads && !results?.items.length && !results?.creditItems?.length
   const close = () => onOpenChange(false)
   const commands = usePaletteCommands(shell)
   // Today's mixes (Home's Made for you) plus any mixes the user saved to their library.
-  const home = useQuery({ ...homeQuery(api), staleTime: Infinity })
+  const daily = useDailyMixes()
   const savedMixes = useLikedMixes()
   const mixes = useMemo(() => {
-    const made = (home.data?.sections ?? []).flatMap(section => (
-      section.kind === 'items' && section.id === 'made-for-you' ? section.items.flatMap(item => item.kind === 'mix' ? [item.mix] : []) : []
-    ))
+    const made = daily.data ?? []
     const seen = new Set(made.map(mix => mix.id))
     return [...made, ...(savedMixes.data?.items ?? []).filter(mix => !seen.has(mix.id))]
-  }, [home.data, savedMixes.data])
+  }, [daily.data, savedMixes.data])
   const destinations = useMemo<SearchDestination[]>(() => [
     { label: 'Home', to: '/', icon: House },
     { label: 'Search and browse genres', to: '/search', icon: Search },
@@ -167,10 +166,11 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
   useEffect(() => () => clearTimeout(intentTimer.current), [])
   const onIntent = useEventCallback((choice: SearchChoice) => {
     clearTimeout(intentTimer.current)
+    if (offline) return
     const item = choice.kind === 'result' ? choice.item : null
     const target: PrefetchTarget | null = item?.type === 'artist' ? { kind: 'artist', id: item.artist.id }
       : item?.type === 'album' ? { kind: 'album', id: item.album.id }
-        : item?.type === 'track' && !isPlayable(item.track, viewer) && item.track.album ? { kind: 'album', id: item.track.album.id }
+        : item?.type === 'track' && reasonFor(item) && item.track.album ? { kind: 'album', id: item.track.album.id }
           : null
     if (target) intentTimer.current = setTimeout(() => prefetchPage(client, api, target), HOVER_DELAY_MS)
   })
@@ -179,21 +179,8 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
     close()
     if (choice.kind === 'command') return choice.command.run()
     if (choice.kind === 'destination') return void navigate(choice.destination.to)
-    if (choice.kind === 'all') return void navigate(`/search?q=${encodeURIComponent(choice.query)}`)
-    const { item } = choice
-    // Results opened here also appear in Recently viewed on the search page.
-    recents.add(item)
-    switch (item.type) {
-      case 'artist': return void navigate(`/artist/${item.artist.id}`)
-      case 'album': return void navigate(`/album/${item.album.id}`)
-      case 'playlist': return void navigate(`/playlist/${item.playlist.id}`)
-      case 'track': {
-        // As on the search page: the song on its own, so autoplay follows it.
-        if (isPlayable(item.track, viewer)) return controls.playTracks([item.track], 0, searchContext(typed))
-        if (item.track.album) return void navigate(`/album/${item.track.album.id}`)
-        return void navigate(`/search?q=${encodeURIComponent(item.track.title)}`)
-      }
-    }
+    if (choice.kind === 'all') return void navigate(searchDownloads ? downloadsPath(choice.query) : `/search?q=${encodeURIComponent(choice.query)}`)
+    chooseItem(choice.item)
   }
 
   return (
@@ -202,17 +189,15 @@ function SearchDialogHost({ onOpenChange, commands: shell }: SearchDialogState) 
       onOpenChange={next => { if (!next) close() }}
       query={query}
       onQueryChange={setQuery}
-      results={search.results}
+      results={results}
+      searchDownloads={searchDownloads}
       stale={search.stale}
-      loading={typed.length > 0 && !search.failed && (!search.results || search.stale || search.catalogPending)}
-      failed={search.failed}
-      catalogFailed={search.catalogFailed}
+      loading={!offline && typed.length > 0 && !search.failed && (!results || search.stale || search.catalogPending)}
+      failed={!offline && search.failed}
+      catalogFailed={!offline && search.catalogFailed}
       onRetry={search.retry}
       destinations={destinations}
-      canPlay={track => isPlayable(track, viewer)}
-      isDimmed={item => (item.type === 'album'
-        ? albumPresentation(item.album, viewer) === 'dimmed'
-        : Boolean(item.artist.blocked) || isArtistBlocked(item.artist.id, viewer) || (!item.artist.inLibrary && !canFetch(viewer)))}
+      reasonFor={reasonFor}
       onChoose={choose}
       onIntent={onIntent}
       commands={commands}

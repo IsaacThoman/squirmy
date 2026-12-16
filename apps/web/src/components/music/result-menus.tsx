@@ -36,8 +36,7 @@ export function useResultMenus() {
   const enqueue = (album: AlbumSummary, placement: 'next' | 'last') => withTracks(album, tracks => {
     const playable = tracks.filter(track => isPlayable(track, viewer))
     if (!playable.length) return false
-    controls.enqueue(playable, placement)
-    return true
+    return controls.enqueue(playable, placement)
   })
 
   return (item: Exclude<SearchItem, { type: 'track' }>): MenuEntry[] => {

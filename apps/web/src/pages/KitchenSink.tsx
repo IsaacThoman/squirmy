@@ -511,7 +511,7 @@ function Music() {
         <div className="overflow-hidden rounded-xl border">
           <PlayerBar player={player} liked onToggleLike={() => {}} queueOpen={false} onToggleQueue={() => {}} lyricsOpen={false} onToggleLyrics={() => {}} onOpenNowPlaying={() => {}} />
         </div>
-        <div className="max-w-sm"><MiniPlayer player={player} onOpenNowPlaying={() => {}} /></div>
+        <div className="max-w-sm"><MiniPlayer liked={false} onToggleLike={() => {}} player={player} onOpenNowPlaying={() => {}} /></div>
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="rounded-xl border bg-card p-2"><DeviceList player={player} /></div>
           <div className="h-[28rem] overflow-hidden rounded-xl border bg-card"><QueueContent player={player} className="h-full" /></div>

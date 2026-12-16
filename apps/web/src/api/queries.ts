@@ -1,7 +1,7 @@
-import { hasSearchFacets, type SearchFacets } from '@squirmy/contracts'
+import { hasSearchFacets, type SearchFacets, type SearchKind } from '@squirmy/contracts'
 import { ApiError, type ApiClient } from '@squirmy/client-core'
 import {
-  Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type CreateCustomMixRequest, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixDetail, type MixSeed,
+  Id, queryKeys, type AlbumSummary, type ArtistSectionKey, type ArtistSummary, type CreateCustomMixRequest, type HomeResponse, type LibraryItem, type LibraryItemsSort, type LibraryQuery, type MixDetail, type MixSeed,
   type MixSnapshotRequest, type MixSummary, type Page, type TrackSummary, type UpdateCustomMixRequest, type UploaderFilter,
 } from '@squirmy/contracts'
 import { infiniteQueryOptions, keepPreviousData, useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient, type InfiniteData, type InfiniteQueryObserverResult, type QueryClient } from '@tanstack/react-query'
@@ -56,6 +56,16 @@ export const homeQuery = (api: ApiClient) => ({ queryKey: queryKeys.home(), quer
 
 export function useHome() {
   return useQuery(homeQuery(useApi()))
+}
+
+function dailyMixes(home: HomeResponse) {
+  const made = home.sections.find(section => section.id === 'made-for-you')
+  return made?.kind === 'items' ? made.items.flatMap(item => item.kind === 'mix' ? [item.mix] : []) : []
+}
+
+/** Read today's suggestions from Home's cache. Never add them to the user's list of saves. */
+export function useDailyMixes(enabled = true) {
+  return useQuery({ ...homeQuery(useApi()), enabled, staleTime: Infinity, select: dailyMixes })
 }
 
 export const mixQuery = (api: ApiClient, id: string) => ({ queryKey: queryKeys.mix(id), queryFn: () => byId(id, () => api.radio.mix(id)) })
@@ -360,20 +370,22 @@ export const searchesServer = (text: string) => [...text.trim()].length >= LIBRA
 /**
  * Albums, artists and songs in the library matching `text`, asked of the server once typing
  * pauses, best first, within `genre` when one is given. Under `LIBRARY_MATCH_MIN_LENGTH`
- * characters it asks nothing. `pending`: the answer for what is typed is still on its way.
+ * characters it asks nothing. On this server requests just the kind on screen, including
+ * music the listener hasn't saved. A deep link or Back can use the cached answer immediately.
  */
-export function useLibraryMatches(text: string, genre?: string) {
+export function useLibraryMatches(text: string, genre?: string, serverKind?: SearchKind) {
   const api = useApi()
   const typed = text.trim()
-  const q = useDebounced(typed, 150, '')
+  const q = useDebounced(typed, 150, typed)
+  const scope = serverKind ? { scope: 'server' as const, type: serverKind } : undefined
   const query = useQuery({
-    queryKey: [...queryKeys.search(), 'library', q, LIBRARY_MATCH_LIMIT, genre ?? null],
-    queryFn: ({ signal }) => api.search.library({ q, limit: LIBRARY_MATCH_LIMIT, ...(genre && { genre }) }, { signal }),
+    queryKey: [...queryKeys.search(), 'library', q, LIBRARY_MATCH_LIMIT, genre ?? null, scope],
+    queryFn: ({ signal }) => api.search.library({ q, limit: LIBRARY_MATCH_LIMIT, ...(genre && { genre }), ...scope }, { signal }),
     enabled: searchesServer(q),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   })
-  return { ...query, pending: typed !== q || query.isFetching }
+  return { ...query, pending: typed !== q || query.isFetching, stale: typed !== q || query.isPlaceholderData }
 }
 
 export function useLikedTracks() {
@@ -418,9 +430,11 @@ export function useNextPage(query: PagedQuery | undefined, paused = false) {
  * The items of a paged list, loading the pages still missing until there are `limit`.
  * `complete` is false when a page failed to load: `items` are then the ones loaded so far.
  */
-export async function loadItems<T>(query: PagedResult<T>, limit: number): Promise<{ items: T[]; complete: boolean }> {
+export async function loadItems<T>(query: PagedResult<T>, limit: number, signal?: AbortSignal): Promise<{ items: T[]; complete: boolean }> {
   let state = query
   while (state.hasNextPage && itemsOf(state.data).length < limit) {
+    // Other readers may need the page in flight. Stop before requesting another.
+    if (signal?.aborted) return { items: [], complete: false }
     state = await state.fetchNextPage()
     if (state.isFetchNextPageError) return { items: itemsOf(state.data).slice(0, limit), complete: false }
   }

@@ -1,13 +1,13 @@
 import type { SessionMoveResult } from '@squirmy/client-core'
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import { devices, thisDeviceId } from '@/fixtures/server'
 import { formatIdle } from '@/lib/format'
-import type { Player, PlayerControls, PlayerState } from '@/player/player-context'
+import { nowPlayingOutput, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
-import { DeviceList } from './Devices'
+import { DeviceList, NowPlayingDevices } from './Devices'
 import { PlayerBar } from './PlayerBar'
 
 const song = track('amber')
@@ -34,7 +34,62 @@ function player(state: Partial<PlayerState>, moves: { detach?: SessionMoveResult
 const told = (controls: { tell: ReturnType<typeof vi.fn<PlayerControls['tell']>> }) =>
   controls.tell.mock.calls.map(([line]) => `${[line.message, line.detail].filter(Boolean).join(' / ')} (${line.tone})`)
 
+describe('Now Playing’s Devices button', () => {
+  const renderTrigger = (value: Player) => renderWithApp(<NowPlayingDevices player={value} output={nowPlayingOutput(value.state)} />)
+
+  it('leaves local playback unmarked', () => {
+    renderTrigger(player({}).player)
+    const trigger = screen.getByRole('button', { name: 'Devices' })
+    expect(trigger).not.toHaveClass('bg-secondary')
+    expect(trigger).not.toHaveAccessibleDescription()
+  })
+
+  it.each([
+    [{ activeDeviceId: 'phone' }, 'Playing on Alex’s iPhone'],
+    [{ activeDeviceId: 'phone', playing: false }, 'Paused on Alex’s iPhone'],
+    [{ activeDeviceId: 'gone', away: { id: 'gone', device: null } }, 'Reconnecting to the playing device…'],
+    [{ detached: true }, 'Only on this device'],
+  ] as const)('marks the destination over the artwork with a fill and a description (%s)', (state, description) => {
+    renderTrigger(player(state).player)
+    const trigger = screen.getByRole('button', { name: 'Devices' })
+    expect(trigger).toHaveClass('bg-secondary', 'max-md:size-11', 'pointer-coarse:size-11')
+    expect(trigger).toHaveAccessibleDescription(description)
+  })
+
+  it.each([
+    [false, /Play separately on this tab/, 'Couldn’t play separately. Try again.'],
+    [true, /Rejoin your other devices/, 'Couldn’t rejoin. Try again.'],
+    [true, /Bring this queue with me/, 'Couldn’t rejoin. Try again.'],
+  ] as const)('announces a refusal inside the modal picker and lets the listener retry %s %s', async (detached, action, message) => {
+    const failure = { ok: false, error: 'timeout' } as const
+    const { player: value, controls } = player({ detached }, { detach: failure, attach: failure })
+    renderTrigger(value)
+    const trigger = screen.getByRole('button', { name: 'Devices' })
+    await userEvent.click(trigger)
+    const picker = within(screen.getByRole('dialog', { name: 'Playback devices' }))
+    const button = picker.getByRole('button', { name: action })
+    await userEvent.click(button)
+    expect(await picker.findByRole('alert')).toHaveTextContent(message)
+    expect(told(controls)).toEqual([`${message} (error)`])
+    expect(button).toHaveFocus()
+    const move = detached ? controls.attach : controls.detach
+    move.mockResolvedValueOnce({ ok: true })
+    await userEvent.keyboard('{Enter}')
+    expect(move).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(screen.queryByRole('dialog', { name: 'Playback devices' })).toBeNull()
+  })
+})
+
 describe('devices picker', () => {
+  it('offers a destination without claiming something is playing when no output is selected', () => {
+    renderWithApp(<DeviceList player={player({ activeDeviceId: null, playing: false }).player} />)
+    expect(screen.getByText('None selected')).toBeVisible()
+    expect(screen.getByText('Choose a device')).toBeVisible()
+    expect(screen.getByRole('button', { name: /This browser/ })).toHaveTextContent('Use for shared playback')
+    expect(screen.queryByText('Listening on')).toBeNull()
+  })
+
   it('says the music is paused on the device that holds a paused session, never that it is listened to', () => {
     const other = devices.find(device => device.id !== thisDeviceId && device.canPlay)!
     const { unmount } = renderWithApp(<DeviceList player={player({ activeDeviceId: other.id, playing: false }).player} />)
@@ -43,6 +98,20 @@ describe('devices picker', () => {
     unmount()
     renderWithApp(<DeviceList player={player({ activeDeviceId: other.id, playing: true }).player} />)
     expect(screen.getByText('Listening on')).toBeInTheDocument()
+  })
+
+  it('distinguishes moving a paused session from playing a copy in this tab', () => {
+    const device = { ...devices[1]!, name: 'Living room', kind: 'android' as const }
+    renderWithApp(<DeviceList player={player({ devices: [devices[0]!, device], activeDeviceId: device.id, playing: false }).player} />)
+    expect(screen.getByText('Paused on').nextSibling).toHaveTextContent('Living room')
+    expect(screen.getByText('Android app')).toBeVisible()
+    expect(screen.getByRole('button', { name: /This browser/ })).toHaveTextContent('Move shared playback here. Music stays paused.')
+    expect(screen.getByRole('button', { name: /Play separately/ })).toHaveTextContent('Start with a paused copy of the queue.')
+  })
+
+  it('explains what will pause before separating an active tab', () => {
+    renderWithApp(<DeviceList player={player({}).player} />)
+    expect(screen.getByRole('button', { name: /Play separately/ })).toHaveTextContent('This tab keeps playing. Your other devices pause.')
   })
 
   it('marks a focused device row with the shared focus ring, not a fill', () => {
@@ -114,7 +183,7 @@ describe('devices picker', () => {
     const tabs = [tab(1, { isActive: true }), tab(2), tab(3)]
     renderWithApp(<DeviceList player={player({ devices: [...tabs, devices[1]!], thisDeviceId: `${browser}-2`, activeDeviceId: browser }).player} />)
     expect(screen.getByText('Listening on').nextSibling).toHaveTextContent('Another tab')
-    expect(screen.getByRole('button', { name: /This browser/ })).toHaveTextContent('Play in this tab')
+    expect(screen.getByRole('button', { name: /This browser/ })).toHaveTextContent('Move shared playback here')
     expect(screen.queryByText('Chrome on macOS')).toBeNull()
   })
 
@@ -150,7 +219,7 @@ describe('devices picker', () => {
       renderWithApp(<DeviceList player={value} />)
       expect(screen.getByText('Playing only on this device')).toBeInTheDocument()
       expect(screen.queryByText('Play on another device')).toBeNull()
-      await userEvent.click(screen.getByRole('button', { name: 'Rejoin your other devices' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Rejoin your other devices This tab’s queue will be cleared.' }))
       expect(controls.attach).toHaveBeenCalledWith(undefined)
       expect(told(controls)).toEqual(['Rejoined your other devices / Stopped “Amber”. (info)'])
     })
@@ -162,15 +231,25 @@ describe('devices picker', () => {
       expect(controls.attach).toHaveBeenCalledWith({ bringQueue: true })
     })
 
+    it('can bring songs queued by hand even before anything is playing', async () => {
+      const queued = player({}).player.state.current!
+      const { player: value, controls } = player({ detached: true, current: null, playing: false, manual: [queued] })
+      renderWithApp(<DeviceList player={value} />)
+      expect(screen.getByRole('button', { name: /Rejoin your other devices/ })).toHaveTextContent('This tab’s queue will be cleared.')
+      await userEvent.click(screen.getByRole('button', { name: /Bring this queue with me.*replace the one on your other devices/ }))
+      expect(controls.attach).toHaveBeenCalledWith({ bringQueue: true })
+    })
+
     it('offers no queue to bring when there is nothing in it', () => {
       renderWithApp(<DeviceList player={player({ detached: true, current: null, queue: [] }).player} />)
       expect(screen.queryByRole('button', { name: /Bring this queue/ })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Rejoin your other devices' })).toBeInTheDocument()
     })
 
     it('says “Couldn’t rejoin” when it cannot', async () => {
       const { player: value, controls } = player({ detached: true }, { attach: { ok: false, error: 'disconnected' } })
       renderWithApp(<DeviceList player={value} />)
-      await userEvent.click(screen.getByRole('button', { name: 'Rejoin your other devices' }))
+      await userEvent.click(screen.getByRole('button', { name: /Rejoin your other devices/ }))
       expect(told(controls)).toEqual(['Couldn’t rejoin. Try again. (error)'])
     })
 
@@ -181,7 +260,7 @@ describe('devices picker', () => {
       const trigger = screen.getByRole('button', { name: 'Devices' })
       expect(trigger).toHaveClass('text-primary')
       await userEvent.click(trigger)
-      expect(await screen.findByRole('button', { name: 'Rejoin your other devices' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: /Rejoin your other devices/ })).toBeInTheDocument()
     })
   })
 })

@@ -1,7 +1,7 @@
 import type { ArtSize, Artwork } from '@squirmy/contracts'
 import { Music2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { doubleSize, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
+import { doubleSize, forgetLoadedArt, isArtUrlLoaded, loadedArtUrl, rememberLoadedArt, thumbhashUrl, useArtUrl, type ArtUrlBuilder } from '@/lib/artwork'
 import { cn } from '@/lib/utils'
 import { useCrossfade } from './use-crossfade'
 
@@ -36,6 +36,8 @@ export function Cover({ artwork, size = 300, alt = '', round, artUrl, className,
   const defaultUrl = useArtUrl()
   const url = artUrl ?? defaultUrl
   const placeholder = artwork ? loadedArtUrl(artwork.id) ?? (artwork.thumbhash ? thumbhashUrl(artwork.thumbhash) : undefined) : undefined
+  const src = artwork && !crossfade ? url(artwork, size) : ''
+  const candidates = artwork && !crossfade ? srcSet(url, artwork, size) : ''
   return (
     <div
       className={cn(
@@ -53,7 +55,7 @@ export function Cover({ artwork, size = 300, alt = '', round, artUrl, className,
       {crossfade
         ? <CrossfadeImages artwork={artwork} size={size} url={url} alt={alt} />
         : artwork
-          ? <CoverImage key={artwork.id} artworkId={artwork.id} src={url(artwork, size)} srcSet={srcSet(url, artwork, size)} alt={alt} />
+          ? <CoverImage key={`${artwork.id}:${src}`} artworkId={artwork.id} src={src} srcSet={candidates} alt={alt} />
           : <Fallback />}
       {/* A hairline that keeps pale artwork apart from the page; it follows whatever corners the cover has. */}
       <div aria-hidden data-edge className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-foreground/10" />
@@ -85,12 +87,12 @@ function CrossfadeImages({ artwork, size, url, alt }: { artwork: Artwork | null;
 
 function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId: string; src: string; srcSet: string; alt: string; slow?: boolean; onShown?: () => void }) {
   // Non-crossfading covers whose rendition already loaded paint immediately, skipping a commit-time state flip.
-  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>(() => (!slow && !onShown && isArtUrlLoaded(artworkId, src) ? 'loaded' : 'loading'))
+  const [status, setStatus] = useState<'loading' | 'loaded' | 'failed'>(() => (!slow && !onShown && isArtUrlLoaded(artworkId, src, srcSet) ? 'loaded' : 'loading'))
   const shown = useCallback((image: HTMLImageElement) => {
-    rememberLoadedArt(artworkId, image.currentSrc || src)
+    rememberLoadedArt(artworkId, image.currentSrc || src, srcSet)
     setStatus('loaded')
     onShown?.()
-  }, [artworkId, src, onShown])
+  }, [artworkId, src, srcSet, onShown])
   const onRef = useCallback((image: HTMLImageElement | null) => {
     if (status === 'loading' && image?.complete && image.naturalWidth) shown(image)
   }, [status, shown])
@@ -104,8 +106,14 @@ function CoverImage({ artworkId, src, srcSet, alt, slow, onShown }: { artworkId:
       loading="lazy"
       decoding="async"
       draggable={false}
-      onLoad={event => { if (status === 'loading') shown(event.currentTarget) }}
-      onError={() => setStatus('failed')}
+      onLoad={event => {
+        if (status === 'loading') shown(event.currentTarget)
+        else rememberLoadedArt(artworkId, event.currentTarget.currentSrc || src, srcSet)
+      }}
+      onError={event => {
+        forgetLoadedArt(artworkId, event.currentTarget.currentSrc || src, srcSet)
+        setStatus('failed')
+      }}
       className={cn('absolute inset-0 size-full object-cover transition-opacity', slow ? 'duration-[360ms] ease-out' : 'duration-200', status === 'loaded' ? 'opacity-100' : 'opacity-0')}
     />
   )

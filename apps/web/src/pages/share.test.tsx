@@ -135,7 +135,7 @@ describe('sharing from the app', () => {
   it('makes a link from an album’s menu and shows it once to copy', async () => {
     const { services, api } = fakeServices()
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Share…' }))
     const dialog = within(await screen.findByRole('dialog', { name: 'Share album' }))
     await userEvent.click(dialog.getByRole('button', { name: 'Create link' }))
@@ -147,7 +147,7 @@ describe('sharing from the app', () => {
   it('offers no Share while the server has sharing off', async () => {
     const { services } = fakeServices({ status: { sharingEnabled: false } })
     renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
     expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Share…' })).not.toBeInTheDocument()
   })

@@ -3,9 +3,9 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * Route containers for the music pages. Each one gathers its data with TanStack Query and
  * hands it to a view in components/views.
  */
-import { filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
+import { filterKind, searchFilters, searchItemsOfKind, type SearchFilter } from '@squirmy/client-core'
 import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
-import { SearchFacets, queryKeys } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT, SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
 import { Download, Folder, Image, Layers, Users } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -14,7 +14,7 @@ import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
   isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
-  useCustomMixes, useCustomMixMutations, useLikedMixes, useLikedTracks, useMix, useMixRefreshing, usePlaylist, usePlaylists, useSimilarMix, useWants,
+  useCustomMixes, useCustomMixMutations, useDailyMixes, useLikedMixes, useLikedTracks, useMix, useMixRefreshing, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { errorMessage } from '@/api/errors'
 import { recipeFromMix } from '@/lib/mix-recipe'
@@ -41,13 +41,13 @@ import { WantlistView } from '@/components/views/WantlistView'
 import { artistBlocked, isArtistSectionKey, isPlayable } from '@/lib/catalog'
 import { usePageTitle } from '@/lib/document-title'
 import { plural } from '@/lib/format'
-import { useRecentSearches } from '@/lib/recent-searches'
 import { useUrlDraft } from '@/lib/use-url-draft'
 import { FAILURE_MS, useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls, type PlayOptions } from '@/player/player-context'
 import { usePlayCollections } from '@/player/use-play-collections'
 import { ErrorPage, NotFoundPage } from './home'
+import { useSearchChoice } from './use-search-choice'
 
 const MixRunsDialog = lazy(() => import('@/components/views/MixRunsDialog').then(module => ({ default: module.MixRunsDialog })))
 const PlaylistDialog = lazy(() => import('@/components/layout/PlaylistDialog').then(module => ({ default: module.PlaylistDialog })))
@@ -468,7 +468,10 @@ export function LikedPage() {
   const { playLoaded } = usePlayCollections()
   const context = { type: 'liked', id: null, title: 'Liked Songs' } as const
   const { hasNextPage, onEndReached, moreFailure } = useNextPage(liked)
-  const play = (index: number, options?: PlayOptions) => playLoaded(liked, 5000, tracks => controls.playTracks(tracks, index, context, options))
+  const play = (index: number, options?: PlayOptions) => {
+    const limit = index < COMMAND_TRACK_LIMIT ? COMMAND_TRACK_LIMIT : index + SONGS_AFTER
+    return playLoaded(liked, limit, tracks => controls.playTracks(tracks, index, context, options))
+  }
   return (
     <Loaded query={liked} skeleton={<CollectionSkeleton />}>
       {data => (
@@ -508,10 +511,7 @@ const filterOf = (value: string | null): SearchFilter => (searchFilters as reado
  */
 export function SearchPage() {
   const navigate = useNavigate()
-  const user = useCurrentUser()
   const library = useLibrary()
-  const viewer = useViewer()
-  const controls = usePlayerControls()
   const [params, setParams] = useSearchParams()
   const genreList = useGenres()
   // Null until known, so the page's guidance does not flash before the genres arrive; none if they did not load.
@@ -524,7 +524,7 @@ export function SearchPage() {
   const facets = parsed.success ? parsed.data : {}
   const all = useMergedSearch(typed, { active: filter === 'all', playlists: library.ownPlaylists, facets })
   const pages = useSearchPages(typed, filterKind(filter), filter === 'playlist' ? {} : facets)
-  const recents = useRecentSearches(user.id)
+  const { choose, reasonFor, recents } = useSearchChoice(term, 'page')
   const show = (q: string, next: SearchFilter, selected = facets) => {
     const nextParams = new URLSearchParams()
     if (q) nextParams.set('q', q)
@@ -557,20 +557,6 @@ export function SearchPage() {
     }
   }, [all, pages, filter])
 
-  const choose = (item: SearchItem) => {
-    recents.add(item)
-    switch (item.type) {
-      case 'artist': return void navigate(`/artist/${item.artist.id}`)
-      case 'album': return void navigate(`/album/${item.album.id}`)
-      case 'playlist': return void navigate(`/playlist/${item.playlist.id}`)
-      case 'track': {
-        // The song on its own: when it ends, autoplay goes on with music like it, not the rest of what was found.
-        if (isPlayable(item.track, viewer)) return controls.playTracks([item.track], 0, searchContext(term))
-        if (item.track.album) void navigate(`/album/${item.track.album.id}`)
-      }
-    }
-  }
-
   return (
     <SearchView
       query={typed}
@@ -589,6 +575,7 @@ export function SearchPage() {
       genres={genres}
       onBrowseGenre={genre => void navigate(`/search/genre/${encodeURIComponent(genre)}`)}
       onChoose={choose}
+      reasonFor={reasonFor}
     />
   )
 }
@@ -596,12 +583,6 @@ export function SearchPage() {
 /** The filters a genre narrows: the albums (alone or under All) and the songs on them. */
 const GENRE_FILTERS: readonly LibraryFilterName[] = ['all', 'albums', 'songs']
 
-/**
- * Where a filter chip goes: the filter, with the chosen sort kept for when it applies again, and
- * the genre kept between the filters it narrows until it is cleared. Playlists and artists take
- * no genre, so they leave it behind rather than show a chip that changes nothing. The page's
- * own filter (All in the Library, Albums on the server's) is the bare address.
- */
 /** A genre from Search's tiles: albums of it recommended for the user, then their own. */
 export function GenrePage() {
   const { playAlbum } = usePlayCollections()
@@ -622,6 +603,7 @@ export function GenrePage() {
   )
 }
 
+/** A chip keeps the search, sort and applicable genre. Each page's default filter is its bare address. */
 function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = '/library') {
   const next = new URLSearchParams()
   if (filter !== (base === '/collection' ? 'albums' : 'all')) next.set('filter', filter)
@@ -630,7 +612,25 @@ function libraryHref(filter: LibraryFilterName, params: URLSearchParams, base = 
   if (isLibrarySort(sort) && sort !== defaultSort(filter)) next.set('sort', sort)
   const genre = params.get('genre')
   if (genre && GENRE_FILTERS.includes(filter)) next.set('genre', genre)
+  const query = params.get('q')
+  if (query) next.set('q', query)
   return next.size ? `${base}?${next}` : base
+}
+
+/** Keep the query with its history entry, without adding an entry for every keystroke. */
+function useLibraryParams() {
+  const [params, setParams] = useSearchParams()
+  const [query, setDraft] = useUrlDraft(params.get('q') ?? '')
+  const setParam = (key: 'q' | 'sort' | 'genre' | 'folder', value: string | undefined) => {
+    const next = new URLSearchParams(params)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    // Opening or leaving a playlist folder clears the search in the same navigation.
+    if (key === 'folder') next.delete('q')
+    if (key === 'q' || key === 'folder') setDraft(next.get('q') ?? '')
+    setParams(next, { replace: true })
+  }
+  return { params, query, setParam }
 }
 
 /** `/library`: All, unless the address names another filter. */
@@ -672,9 +672,8 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const library = useLibrary()
   const controls = usePlayerControls()
   const { playAlbum, playMix, playPlaylist, playLoaded } = usePlayCollections()
-  const [params, setParams] = useSearchParams()
+  const { params, query, setParam } = useLibraryParams()
   const [layout, setLayout] = useState(readLibraryLayout)
-  const [query, setQuery] = useState('')
   const folders = usePlaylistFolders().data
   const selectedFolder = filter === 'playlists' ? folders?.find(folder => folder.id === params.get('folder')) : undefined
   const folderIds = useMemo(() => new Set(folders?.map(folder => folder.id)), [folders])
@@ -694,6 +693,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const playlistList = usePlaylists()
   const playlists = playlistList.data?.items
   const wantsMixes = filter === 'mixes' || (filter === 'all' && searchesServer(query))
+  const daily = useDailyMixes(filter === 'mixes')
   const likedMixList = useLikedMixes(wantsMixes)
   const customMixList = useCustomMixes(wantsMixes)
   // The user's own mixes first, then those saved from Home or Similar songs; a mix in both shows once.
@@ -703,6 +703,14 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     const ids = new Set(own.map(mix => mix.id))
     return [...own, ...likedMixList.data.items.filter(mix => !ids.has(mix.id))]
   }, [likedMixList.data, customMixList.data])
+  // A saved suggestion stays in Made for you with its up-to-date save state. The All
+  // filter and searches of the whole library continue to contain only library items.
+  const madeForYou = useMemo(() => {
+    if (filter !== 'mixes' || !daily.data?.length) return undefined
+    const saved = new Map(savedMixes?.map(mix => [mix.id, mix]))
+    return daily.data.map(mix => saved.get(mix.id) ?? mix)
+      .filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
+  }, [filter, daily.data, savedMixes, query])
   const mixList = likedMixList.error ? likedMixList : customMixList
   const retryMixes = () => {
     if (likedMixList.error) void likedMixList.refetch()
@@ -734,7 +742,9 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
     }
     if (filter === 'mixes') {
       if (mixesFailed) return []
-      return savedMixes?.filter(mix => matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
+      if (!savedMixes?.length && daily.isLoading) return undefined
+      const made = new Set(madeForYou?.map(item => item.mix.id))
+      return savedMixes?.filter(mix => !made.has(mix.id) && matches(query, mix.name, mix.description)).map(mix => ({ kind: 'mix', mix }) as const)
     }
     const collections: LibraryItem[] = []
     if (showsPlaylists) {
@@ -765,7 +775,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       collections.push(...list.map(artist => ({ kind: 'artist', artist }) as const))
     }
     return collections
-  }, [filter, selectedFolder, folderIds, showsPlaylists, showsMixes, showsAlbums, albumsFailed, listFailed, mixesFailed, playlists, playlistsFailed, savedMixes, query, searching, matched, all.data, albums.data, artists.data])
+  }, [filter, selectedFolder, folderIds, showsPlaylists, showsMixes, showsAlbums, albumsFailed, listFailed, mixesFailed, playlists, playlistsFailed, savedMixes, daily.isLoading, madeForYou, query, searching, matched, all.data, albums.data, artists.data])
 
   const tracks = useMemo(() => {
     if (filter !== 'songs') return undefined
@@ -779,16 +789,9 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
   const count = filter === 'albums' ? listCount(albums, 'album')
     : filter === 'artists' ? listCount(artists, 'artist')
       : filter === 'songs' ? listCount(songs, 'song')
-        : filter === 'mixes' && items ? plural(items.length, 'mix', 'mixes')
+        : filter === 'mixes' && items ? plural(items.length + (madeForYou?.length ?? 0), 'mix', 'mixes')
           // Liked Songs is listed, and labeled, as a playlist, so it counts as one.
           : filter === 'playlists' && items ? plural(items.length, 'playlist') : undefined
-  const setParam = (key: string, value: string | undefined) => setParams(current => {
-    const next = new URLSearchParams(current)
-    if (value) next.set(key, value)
-    else next.delete(key)
-    return next
-  }, { replace: true })
-
   const api = useApi()
   const queryClient = useQueryClient()
   // The list moves once the server has the pin, so the menu waits for both.
@@ -817,15 +820,19 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
         writeLibraryLayout(next)
       }}
       query={query}
-      onQueryChange={setQuery}
+      onQueryChange={next => setParam('q', next)}
       genre={genre}
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
+      madeForYou={madeForYou}
+      madeForYouFailure={filter === 'mixes' && daily.error && !daily.data
+        ? { error: daily.error, retrying: daily.isFetching, onRetry: () => void daily.refetch() }
+        : undefined}
       playlistFolders={filter === 'playlists' && folders && (
         <Suspense fallback={null}>
           <LibraryPlaylistFolders folders={folders} selected={selectedFolder}
             canMove={id => Boolean(playlists?.some(playlist => playlist.id === id && playlist.ownerId === user.id))}
-            onOpen={id => { setQuery(''); setParam('folder', id) }} />
+            onOpen={id => setParam('folder', id)} />
         </Suspense>
       )}
       tracks={tracks}
@@ -839,6 +846,7 @@ function CombinedLibrary({ filter }: { filter: LibraryFilterName }) {
       count={count}
       likedCount={liked.data ? listCount(liked, 'song') : undefined}
       pending={searching && found.pending}
+      stale={searching && found.stale}
       capped={searching && matchedCount >= LIBRARY_MATCH_LIMIT}
       loadingMore={loadingMore}
       moreFailure={moreFailure}
@@ -876,9 +884,8 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
   const user = useCurrentUser()
   const controls = usePlayerControls()
   const { playAlbum, playLoaded } = usePlayCollections()
-  const [params, setParams] = useSearchParams()
+  const { params, query, setParam } = useLibraryParams()
   const [layout, setLayout] = useState(readLibraryLayout)
-  const [query, setQuery] = useState('')
   const chosen = params.get('sort')
   const sort = sortFor(filter, isLibrarySort(chosen) ? chosen : null)
   const genre = params.get('genre') ?? undefined
@@ -887,7 +894,8 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
   // Artists come by name whatever the order asked for.
   const artists = useCollectionList('artists', { sort: 'recent' }, filter === 'artists')
   const songs = useCollectionList('tracks', { sort, genre }, filter === 'songs')
-  const found = useLibraryMatches(query, filter === 'artists' ? undefined : genre)
+  const kind = filter === 'albums' ? 'album' : filter === 'artists' ? 'artist' : 'track'
+  const found = useLibraryMatches(query, filter === 'artists' ? undefined : genre, kind)
   const searching = searchesServer(query)
   const searchFailed = searching && !found.pending && found.data === undefined && Boolean(found.error)
   const matched = searching ? found.data : undefined
@@ -915,13 +923,6 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
 
   const matchedCount = !matched ? 0 : filter === 'songs' ? matched.tracks.length : filter === 'artists' ? matched.artists.length : matched.albums.length
   const count = filter === 'albums' ? listCount(albums, 'album') : filter === 'artists' ? listCount(artists, 'artist') : listCount(songs, 'song')
-  const setParam = (key: string, value: string | undefined) => setParams(current => {
-    const next = new URLSearchParams(current)
-    if (value) next.set(key, value)
-    else next.delete(key)
-    return next
-  }, { replace: true })
-
   const playSong = async (index: number) => {
     if (query.trim()) controls.playTracks(tracks ?? [], index, songsContext)
     else await playLoaded(songs, index + SONGS_AFTER, list => controls.playTracks(list, index, songsContext))
@@ -941,7 +942,7 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
         writeLibraryLayout(next)
       }}
       query={query}
-      onQueryChange={setQuery}
+      onQueryChange={next => setParam('q', next)}
       genre={genre}
       onClearGenre={() => setParam('genre', undefined)}
       items={items}
@@ -950,6 +951,7 @@ function ServerMusic({ filter }: { filter: ServerFilter }) {
       searchFailure={searchFailed ? { error: found.error, onRetry: () => void found.refetch() } : undefined}
       count={count}
       pending={searching && found.pending}
+      stale={searching && found.stale}
       capped={searching && matchedCount >= LIBRARY_MATCH_LIMIT}
       loadingMore={loadingMore}
       onEndReached={onEndReached}

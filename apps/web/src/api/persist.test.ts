@@ -83,6 +83,39 @@ describe('isPersisted', () => {
 })
 
 describe('the persisted cache', () => {
+  it('pauses a complete offline shell on reload, then resumes stale reads when the connection returns', async () => {
+    const { startPersisting, restoreBeforeRender } = await load()
+    const { onlineManager, QueryClient } = await import('@tanstack/react-query')
+    const client = new QueryClient()
+    vi.stubGlobal('navigator', { onLine: false })
+    const warm = vi.fn()
+    try {
+      await restoreBeforeRender(client, warm)
+      expect(onlineManager.isOnline()).toBe(true)
+      const before = new QueryClient()
+      signedIn(before)
+      startPersisting(before)
+      before.setQueryData(queryKeys.home(), home)
+      hide()
+      await vi.waitFor(() => expect(storage.data.get(pointerKey)).toBe(user.id))
+      await restoreBeforeRender(client, warm)
+      expect(warm).not.toHaveBeenCalled()
+      expect(client.getQueryData(queryKeys.me())).toEqual(user)
+      expect(client.getQueryData(queryKeys.home())).toEqual(home)
+      expect(onlineManager.isOnline()).toBe(false)
+      client.mount()
+      const fetch = vi.fn(async () => home)
+      const pending = client.fetchQuery({ queryKey: queryKeys.home(), queryFn: fetch })
+      expect(fetch).not.toHaveBeenCalled()
+      onlineManager.setOnline(true)
+      await pending
+      expect(fetch).toHaveBeenCalledOnce()
+    } finally {
+      onlineManager.setOnline(true)
+      client.unmount()
+    }
+  })
+
   it('restores the pages of the last session, stale, and the session to check again', async () => {
     const { startPersisting } = await load()
     const before = new QueryClient()

@@ -47,11 +47,16 @@ export function sortFor(filter: LibraryFilterName, chosen: LibraryItemsSort | nu
 
 export const isLibrarySort = (value: string | null): value is LibraryItemsSort => allSorts.includes(value as LibraryItemsSort)
 
+/** The same text comparison for loaded library items and indexed playlist songs. */
+export function searchText(value: string): string {
+  const text = value.trim().toLowerCase()
+  return /\P{ASCII}/u.test(text) ? text.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : text
+}
+
 /** Whether every word typed is somewhere in `values`, ignoring case and accents: the filter of what is loaded. */
 export function matches(query: string, ...values: string[]) {
-  const normalized = (value: string) => value.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
-  const text = normalized(values.join(' '))
-  return normalized(query).split(/\s+/).every(token => text.includes(token))
+  const text = searchText(values.join(' '))
+  return searchText(query).split(/\s+/).every(token => text.includes(token))
 }
 
 const LAYOUT_KEY = 'squirmy.library.layout'

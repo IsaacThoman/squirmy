@@ -2,17 +2,17 @@ import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
 import { describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
-import { AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
+import { ArrowDownUp, AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
 import { LikedCover, MadeCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { cachePinEntry } from '@/components/music/library-save-entry'
-import { CollectionHeader, PlayActions } from '@/components/music/CollectionHeader'
+import { IconButton } from '@/components/ui/icon-button'
+import { CollectionHeader, CollectionMenuButton, PlayActions } from '@/components/music/CollectionHeader'
 import { VirtualTrackList } from '@/components/music/TrackList'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/feedback'
-import { IconButton } from '@/components/ui/icon-button'
 import { FormError } from '@/components/ui/input'
 import { DropdownMenu, type MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
@@ -26,7 +26,7 @@ import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
 import { usePlayerControls, type PlayOptions } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
-import { playlistOrder, playlistSortOptions, type PlaylistSort } from './playlist-order'
+import { playlistOrder, playlistQueryKey, playlistSortOptions, type PlaylistSort } from './playlist-order'
 
 type PlaylistViewProps = {
   playlist: PlaylistDetail
@@ -50,15 +50,25 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
   // Finding and sorting only change what is listed here: the playlist keeps its own order.
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<PlaylistSort>('custom')
-  const shown = useMemo(() => playlistOrder(playlist.items, query, sort), [playlist.items, query, sort])
-  const tracks = useMemo(() => shown.map(index => playlist.items[index].track), [playlist.items, shown])
-  const addedAt = useMemo(() => shown.map(index => playlist.items[index].addedAt), [playlist.items, shown])
-  const addedByNames = useMemo(
-    () => (playlist.collaborative ? shown.map(index => playlist.items[index].addedByName) : undefined),
-    [playlist.collaborative, playlist.items, shown],
-  )
+  const queryKey = useMemo(() => playlistQueryKey(query), [query])
+  const shown = useMemo(() => playlistOrder(playlist.items, queryKey, sort), [playlist.items, queryKey, sort])
+  const { tracks, addedAt, addedByNames } = useMemo(() => {
+    const count = shown.length
+    const nextTracks = new Array<TrackSummary>(count)
+    const nextAddedAt = new Array<string>(count)
+    const nextAddedByNames = playlist.collaborative ? new Array<string | null | undefined>(count) : undefined
+    for (let i = 0; i < count; i++) {
+      const item = playlist.items[shown[i]!]!
+      nextTracks[i] = item.track
+      nextAddedAt[i] = item.addedAt
+      if (nextAddedByNames) nextAddedByNames[i] = item.addedByName
+    }
+    return { tracks: nextTracks, addedAt: nextAddedAt, addedByNames: nextAddedByNames }
+  }, [playlist.collaborative, playlist.items, shown])
   const context = useMemo<PlaybackContext>(() => ({ type: 'playlist', id: playlist.id, title: playlist.name }), [playlist.id, playlist.name])
   const getItemKey = useCallback((index: number) => playlist.items[shown[index]].itemId, [playlist.items, shown])
+  const handleRemove = useCallback((index: number) => onRemove(shown[index]), [onRemove, shown])
+  const handleRemoveMany = useCallback((indexes: number[]) => onRemoveMany(indexes.map(index => shown[index])), [onRemoveMany, shown])
   // A finger cannot drag a song onto the sidebar (on a phone it is a drawer over the songs), so touch screens are told the menu's way.
   const touch = useMediaQuery('(pointer: coarse)')
   const library = useLibrary()
@@ -92,12 +102,25 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       durationMs={playlist.durationMs}
       context={context}
       onMove={changesItems && asStored ? onMove : undefined}
-      onRemove={changesItems ? index => onRemove(shown[index]) : undefined}
-      onRemoveMany={changesItems ? indexes => onRemoveMany(indexes.map(index => shown[index])) : undefined}
+      onRemove={changesItems ? handleRemove : undefined}
+      onRemoveMany={changesItems ? handleRemoveMany : undefined}
       toolbar={playlist.items.length > 1 && (
         <>
-          <SearchField value={query} onValueChange={setQuery} placeholder="Find in playlist" className="w-full sm:w-64" />
-          <Select label="Sort songs" prefix="Sort:" value={sort} options={playlistSortOptions} onValueChange={setSort} className="ml-auto" />
+          <SearchField value={query} onValueChange={setQuery} placeholder="Find in playlist" className="min-w-0 flex-1 sm:w-64 sm:flex-none" />
+          <Select
+            label="Sort songs"
+            prefix={<span className="inline-flex items-center gap-1.5">
+              <ArrowDownUp aria-hidden className="size-4 sm:hidden" />
+              <span className="max-sm:hidden">Sort:</span>
+              <span aria-hidden className="text-foreground min-[420px]:hidden">
+                {sort === 'custom' ? 'Custom' : sort === 'added' ? 'Added' : playlistSortOptions.find(option => option.value === sort)?.label}
+              </span>
+            </span>}
+            value={sort}
+            options={playlistSortOptions}
+            onValueChange={setSort}
+            className="ml-auto max-[420px]:gap-1 max-[420px]:px-2 max-[420px]:[&_[data-slot=select-value]]:sr-only"
+          />
         </>
       )}
       failure={failure}
@@ -307,8 +330,8 @@ function TrackCollection({ kind, title, art, backdrop, byline, description, meta
   const play = onPlay ?? ((index: number, options?: PlayOptions) => controls.playTracks(tracks, index, context, options))
   const actions = useTrackActions(tracks, context, { onPlay: index => play(index), onMove, onRemove, onRemoveMany })
   // A list still loading (Liked Songs) plays once the rest is in, so its count says there is something to play.
-  const playable = tracks.some(track => isPlayable(track, viewer)) || (!!count && !!onPlay)
-  // Like an album's, the menu plays or shuffles the collection; there are no Play and Shuffle buttons.
+  const playable = useMemo(() => tracks.some(track => isPlayable(track, viewer)) || (!!count && !!onPlay), [tracks, viewer, count, onPlay])
+  // Play and Shuffle act on the list in its current order, including filters.
   const entries: MenuEntry[] = [
     ...(tracks.length > 0 ? [
       { label: 'Play', icon: <Play />, disabled: !playable, onSelect: () => play(0, { collection: true }) },
@@ -331,7 +354,7 @@ function TrackCollection({ kind, title, art, backdrop, byline, description, meta
         actions={(entries.length > 0 || onLike) && (
           <PlayActions id={likeId} liked={liked} onLike={onLike}>
             {entries.length > 0 && (
-              <DropdownMenu align="start" entries={entries} trigger={<IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>} />
+              <DropdownMenu align="start" entries={entries} trigger={tracks.length ? <CollectionMenuButton /> : <IconButton label="More options" size="lg"><MoreHorizontal /></IconButton>} />
             )}
           </PlayActions>
         )}

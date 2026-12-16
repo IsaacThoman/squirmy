@@ -1,7 +1,7 @@
 import { formatReleaseDate } from '@squirmy/client-core'
 
 // One set of formatters for both apps, so a length reads the same on the web and on iOS.
-export { formatBytes, formatDuration, formatReleaseDate, formatRemaining, formatTotalDuration, plural } from '@squirmy/client-core'
+export { formatBytes, formatDuration, formatPlaybackPosition, formatReleaseDate, formatRemaining, formatTotalDuration, plural } from '@squirmy/client-core'
 
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
 const steps: [Intl.RelativeTimeFormatUnit, number][] = [

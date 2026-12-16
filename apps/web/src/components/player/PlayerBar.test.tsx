@@ -125,6 +125,30 @@ describe('PlayerBar on a phone on its side', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps the song clear of the touch controls with a sidebar open on a short tablet', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(580)
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      media, matches: media.includes('orientation: landscape') || media.includes('pointer: coarse'),
+      addEventListener: () => {}, removeEventListener: () => {},
+    }))
+    const value = player('ready', 'entry-touch', song, { canSetRate: true, rate: 1.25 })
+    renderWithApp(bar(value))
+    const region = screen.getByRole('region', { name: 'Player' })
+    expect(region.querySelector('[data-layout]')).toHaveAttribute('data-layout', 'row')
+    expect(within(region).getByRole('button', { name: 'Queue' })).toBeVisible()
+    expect(within(region).getByRole('button', { name: 'Devices' })).toBeVisible()
+    expect(within(region).queryByRole('button', { name: 'Lyrics' })).toBeNull()
+    await userEvent.click(within(region).getByRole('button', { name: 'More player controls' }))
+    const more = within(await screen.findByRole('dialog', { name: 'More player controls' }))
+    expect(more.getByRole('button', { name: 'Lyrics' })).toBeVisible()
+    expect(more.getByRole('button', { name: 'Playback speed, 1.25×' })).toBeVisible()
+    expect(more.getByRole('button', { name: 'Save to library' })).toBeVisible()
+    await userEvent.click(more.getByRole('button', { name: 'Shuffle', pressed: false }))
+    await userEvent.click(more.getByRole('button', { name: 'Repeat', pressed: false }))
+    expect(value.controls.setShuffle).toHaveBeenCalledWith(true)
+    expect(value.controls.cycleRepeat).toHaveBeenCalledOnce()
+  })
+
   it('keeps one row, with the lyrics and the heart behind More so the title keeps some room', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(486)
     vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: media.includes('orientation: landscape'), addEventListener: () => {}, removeEventListener: () => {} }))
@@ -142,7 +166,7 @@ describe('PlayerBar on a phone on its side', () => {
 
 describe('MiniPlayer with nothing loaded', () => {
   it('still offers the devices, so where the first song plays can be chosen', () => {
-    renderWithApp(<MiniPlayer player={player('ready', 'entry-none', song, { current: null })} onOpenNowPlaying={() => {}} />)
+    renderWithApp(<MiniPlayer liked={false} onToggleLike={() => {}} player={player('ready', 'entry-none', song, { current: null })} onOpenNowPlaying={() => {}} />)
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(region).getByText('Nothing playing')).toBeInTheDocument()
     expect(within(region).getByRole('button', { name: 'Devices' })).toBeInTheDocument()
@@ -208,7 +232,7 @@ describe('PlayerBar while the music is on its way', () => {
   })
 
   it('does the same on a phone', () => {
-    renderWithApp(<MiniPlayer player={player('preparing', 'entry-phone')} onOpenNowPlaying={() => {}} />)
+    renderWithApp(<MiniPlayer liked={false} onToggleLike={() => {}} player={player('preparing', 'entry-phone')} onOpenNowPlaying={() => {}} />)
     const region = screen.getByRole('region', { name: 'Player' })
     expect(within(region).getByText(song.artistCredit)).toBeInTheDocument()
     expect(within(region).queryByRole('status', { name: 'Loading' })).toBeNull()
@@ -265,16 +289,26 @@ describe('PlayerBar while another device holds the session', () => {
     act(() => trigger.click())
     const picker = screen.getByRole('dialog', { name: 'Playback devices' })
     expect(within(picker).getByText('Reconnecting to Desk Mac…')).toBeInTheDocument()
-    const thisTab = within(picker).getByRole('button', { name: /Play in this tab/ })
+    const thisTab = within(picker).getByRole('button', { name: /Move shared playback here/ })
     act(() => thisTab.focus())
     expect(value.controls.prepareHere).toHaveBeenCalled()
     act(() => thisTab.click())
     expect(value.controls.transfer).toHaveBeenCalledWith(thisDeviceId)
   })
 
+  it('names the artist and lets a phone save the current song without opening Now Playing', () => {
+    const open = vi.fn()
+    const toggle = vi.fn()
+    renderWithApp(<MiniPlayer player={player('ready', 'entry-phone')} liked={false} onToggleLike={toggle} onOpenNowPlaying={open} />)
+    expect(screen.getByRole('button', { name: `Open Now Playing, ${song.title}` })).toHaveAccessibleDescription(song.artistCredit)
+    act(() => screen.getByRole('button', { name: `Save ${song.title} to library` }).click())
+    expect(toggle).toHaveBeenCalledOnce()
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('keeps the artist visible on the mini player while a remote device reconnects', () => {
     const value = player('ready', 'entry-away', song, { activeDeviceId: desk.id, away: { id: desk.id, device: desk } })
-    renderWithApp(<MiniPlayer player={value} onOpenNowPlaying={() => {}} />)
+    renderWithApp(<MiniPlayer liked={false} onToggleLike={() => {}} player={value} onOpenNowPlaying={() => {}} />)
     expect(screen.getByText(song.artistCredit)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Devices' })).toHaveClass('text-primary')
     expect(screen.queryByText('Reconnecting to Desk Mac…')).toBeNull()

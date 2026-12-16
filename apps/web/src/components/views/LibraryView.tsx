@@ -1,11 +1,11 @@
 import type { AlbumSummary, ArtistSummary, LibraryItemsSort, MixSummary, PlaylistSummary, TrackSummary } from '@squirmy/contracts'
-import { CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
+import { ArrowDownUp, CloudOff, Disc3, FolderPlus, LayoutGrid, List, ListMusic, MicVocal, Plus, Search, SearchX, Sparkles, X } from 'lucide-react'
 import { useCallback } from 'react'
 import { Link } from 'react-router'
 import { errorMessage } from '@/api/errors'
 import { usePrefetch } from '@/api/prefetch'
 import { searchesServer } from '@/api/queries'
-import { Page, PageHeader } from '@/components/layout/Page'
+import { BrowseHeader, HeaderNav, Page, PageHeader } from '@/components/layout/Page'
 import { AlbumCard, AlbumRow, ArtistAnchoredMenu, ArtistCard, CollectionRow, LikedCard, MixCard, MixRow, Monogram, PlaylistCard, PlaylistRow, type CardMenu, type CardPin } from '@/components/music/Cards'
 import { LikedCover } from '@/components/music/CollectionArt'
 import { Cover } from '@/components/music/Cover'
@@ -47,7 +47,7 @@ export type LibraryItem =
 /** A request that failed, and how to ask again. */
 export type Failure = { error: unknown; onRetry: () => void; retrying?: boolean }
 
-/** Below this width the page header has room for the title alone, so the chips wrap above the list instead. */
+/** A phone keeps its filters in a row below the title. */
 const NARROW_QUERY = '(width < 768px)'
 
 const itemKey = (item: LibraryItem) => (item.kind === 'liked' ? 'liked' : item.kind === 'playlist' ? item.playlist.id : item.kind === 'mix' ? item.mix.id : item.kind === 'album' ? item.album.id : item.artist.id)
@@ -59,7 +59,7 @@ export type LibraryViewProps = {
    */
   server?: boolean
   filter: LibraryFilterName
-  /** Where each filter chip goes: the filter, with the sort kept. */
+  /** Where each filter chip goes, keeping the query and sort. */
   filterHref: (filter: LibraryFilterName) => string
   /** The order shown, and the ones this filter offers (none for artists and playlists). */
   sort: LibraryItemsSort
@@ -75,6 +75,9 @@ export type LibraryViewProps = {
   onClearGenre: () => void
   /** What the filter shows, undefined while it loads. Songs fill `tracks` instead. */
   items?: LibraryItem[]
+  /** The day's suggestions under Mixes, separate from the user's own mixes. */
+  madeForYou?: Extract<LibraryItem, { kind: 'mix' }>[]
+  madeForYouFailure?: Failure
   tracks?: TrackSummary[]
   /** Under All, the songs a search of the whole library matched, shown after the collections. */
   songMatches?: TrackSummary[]
@@ -95,6 +98,8 @@ export type LibraryViewProps = {
   likedCount?: string
   /** The search's answer for what is typed is on its way. */
   pending: boolean
+  /** The rows still belong to an earlier search and cannot be played or opened. */
+  stale?: boolean
   /** The search hit its limit: more letters narrow it. */
   capped: boolean
   /** The next page is loading. */
@@ -132,7 +137,7 @@ const empties = {
   playlists: { icon: <ListMusic />, title: 'No playlists yet', description: 'Playlists you make or save show up here.' },
   mixes: { icon: <Sparkles />, title: 'No mixes yet', description: 'Make one that picks new songs for you, or save one from Home or Similar songs.' },
   albums: { icon: <Disc3 />, title: 'No albums yet', description: 'Albums you save show up here, with the albums you upload.' },
-  artists: { icon: <MicVocal />, title: 'No artists yet', description: 'Artists you save, and the artists of albums in your library, show up here.' },
+  artists: { icon: <MicVocal />, title: 'No artists yet', description: 'Save an artist from their page to see them here.' },
   songs: { icon: <ListMusic />, title: 'No songs yet', description: 'Songs you save, and the songs of albums you save, show up here.' },
 }
 
@@ -145,17 +150,21 @@ const empties = {
 export function LibraryView(props: LibraryViewProps) {
   const { filter, filterHref, query, onQueryChange, genre, onClearGenre, count, sort, sorts, onSortChange, layout, onLayoutChange, capped, loadingMore, pending } = props
   const songs = filter === 'songs'
+  const daily = props.madeForYou?.length ? props.madeForYou : undefined
   const shown = songs ? props.tracks : props.items
   const searching = query.trim().length > 0
   const songMatches = songs ? [] : props.songMatches ?? []
-  const { playlistsFailure, searchFailure, listFailure } = props
+  const { playlistsFailure, searchFailure, listFailure, madeForYouFailure } = props
   const narrow = useMediaQuery(NARROW_QUERY)
   const server = props.server ?? false
+  const title = server ? 'On this server' : 'Library'
+  const filterLabel = server ? 'Filters' : 'Library filters'
   const chips = (server ? SERVER_FILTERS : LIBRARY_FILTERS).map(name => (
-    <Link key={name} to={filterHref(name)} aria-current={name === filter ? 'page' : undefined} className={pillClass}>{filterLabels[name]}</Link>
+    <Link key={name} to={filterHref(name)} aria-current={name === filter ? 'page' : undefined} className={cn(pillClass, narrow && 'min-h-11 min-w-11 px-1.5 text-[13px] max-[360px]:px-0.5 max-[360px]:text-xs')}>{filterLabels[name]}</Link>
   ))
   // The list failed. Under All, what did load (Liked Songs, the playlists) still shows above the message.
-  const listFailed = Boolean(listFailure) && !searching && !searchFailure
+  // A Mixes search filters the loaded lists, so a failure still matters while typing.
+  const listFailed = Boolean(listFailure) && (!searching || filter === 'mixes') && !searchFailure
   const failedList = listFailed && (
     <LoadError
       title={server ? `This server’s ${filterLabels[filter].toLowerCase()} didn’t load` : filter === 'all' ? 'Your library didn’t load' : `Your ${filterLabels[filter].toLowerCase()} didn’t load`}
@@ -166,40 +175,43 @@ export function LibraryView(props: LibraryViewProps) {
     />
   )
 
+  const action = filter === 'playlists'
+    ? <Button variant={narrow ? 'ghost' : 'outline'} size="sm" onClick={props.onNewPlaylist}><Plus />New playlist</Button>
+    : filter === 'mixes' && !server
+      ? <Button variant={narrow ? 'ghost' : 'outline'} size="sm" onClick={props.onNewMix}><Plus />New mix</Button>
+      // Matches from the server come best first, whatever the sort.
+      : sorts.length > 0 && !searchesServer(query) && (
+        <Select
+          label="Sort by"
+          prefix={narrow ? <ArrowDownUp aria-hidden className="size-4 shrink-0" /> : 'Sort:'}
+          value={sort}
+          onValueChange={onSortChange}
+          options={sorts.map((value): SelectOption<LibraryItemsSort> => ({ value, label: sortLabels[value] }))}
+          size="sm"
+          className={narrow ? cn('-mr-2 min-w-0 border-transparent px-2 font-medium shadow-none dark:bg-transparent', server && 'max-[420px]:[&_[data-slot=select-value]]:sr-only') : undefined}
+        />
+      )
+
   return (
     <>
-      <PageHeader title={server ? 'On this server' : 'Library'} nav={narrow ? undefined : chips} navLabel={server ? 'Filters' : 'Library filters'} />
-      <Page>
-        {/* A phone's header has room for the title alone. Here every chip shows, wrapping if it must, rather than hiding past a sideways swipe. */}
-        {narrow && <nav aria-label={server ? 'Filters' : 'Library filters'} className="-mx-1 -mt-2 mb-3 flex flex-wrap gap-1 px-1 py-1">{chips}</nav>}
+      {narrow
+        ? <BrowseHeader title={title}>{action}</BrowseHeader>
+        : <PageHeader title={title} nav={chips} navLabel={filterLabel} />}
+      <Page className="max-md:pt-0">
+        {narrow && <HeaderNav label={filterLabel} className="-mx-2 mb-2 justify-between gap-0">{chips}</HeaderNav>}
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <SearchField value={query} onValueChange={onQueryChange} placeholder={server ? 'Find on this server' : 'Find in your library'} className="w-full sm:w-64" />
+          <SearchField value={query} onValueChange={onQueryChange} placeholder={server ? 'Find on this server' : 'Find in your library'} className="min-w-32 flex-1 md:w-64 md:flex-none" />
           {genre && (
-            <span className="inline-flex h-8 items-center gap-1 rounded-md border border-input pl-2.5 pr-1 text-sm">
-              <span className="text-muted-foreground">Genre:</span> {genre}
+            <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-input pl-2.5 pr-1 text-sm max-md:order-last max-md:h-11 md:h-8">
+              <span className="text-muted-foreground">Genre:</span><span className="truncate">{genre}</span>
               <IconButton label="Show every genre" size="xs" onClick={onClearGenre}><X /></IconButton>
             </span>
           )}
-          {/* Playlists' two buttons and the count are wider than a phone: they wrap rather than run past its edge. */}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            {count && !searching && <span className="shrink-0 text-xs tabular text-muted-foreground">{count}</span>}
-            {filter === 'playlists'
-              ? <Button variant="outline" size="sm" onClick={props.onNewPlaylist}><Plus />New playlist</Button>
-              : filter === 'mixes' && !server
-                ? <Button variant="outline" size="sm" onClick={props.onNewMix}><Plus />New mix</Button>
-              // Matches from the server come best first, whatever the sort.
-              : sorts.length > 0 && !searchesServer(query) && (
-                <Select
-                  label="Sort by"
-                  prefix="Sort:"
-                  value={sort}
-                  onValueChange={onSortChange}
-                  options={sorts.map((value): SelectOption<LibraryItemsSort> => ({ value, label: sortLabels[value] }))}
-                  size="sm"
-                />
-              )}
+            {count && !searching && <span className="shrink-0 text-xs tabular text-muted-foreground max-[375px]:sr-only">{count}</span>}
+            {!narrow && action}
             {!songs && (
-              <IconButton label={layout === 'grid' ? 'Show list view' : 'Show grid view'} size="sm" variant="outline" onClick={() => onLayoutChange(layout === 'grid' ? 'list' : 'grid')}>
+              <IconButton label={layout === 'grid' ? 'Show list view' : 'Show grid view'} size="sm" className="max-md:size-11 max-md:[&_svg]:size-5" variant="outline" onClick={() => onLayoutChange(layout === 'grid' ? 'list' : 'grid')}>
                 {layout === 'grid' ? <List /> : <LayoutGrid />}
               </IconButton>
             )}
@@ -212,27 +224,39 @@ export function LibraryView(props: LibraryViewProps) {
         {searchFailure
           ? <EmptyState icon={<CloudOff />} title={server ? 'Couldn’t search this server' : 'Couldn’t search your library'} description={errorMessage(searchFailure.error)} action={<Button variant="primary" onClick={searchFailure.onRetry}>Try again</Button>} />
           // Nothing else to show: the message takes the list's place.
-          : listFailed && !shown?.length
+          : listFailed && !shown?.length && !daily && !madeForYouFailure
             ? failedList
           : shown === undefined
             ? (songs || layout === 'list' ? <TrackRowsSkeleton rows={12} art /> : <GridSkeleton round={filter === 'artists'} />)
-            : shown.length === 0 && songMatches.length === 0
+            : shown.length === 0 && !daily && !madeForYouFailure && songMatches.length === 0
               ? <Nothing {...props} searching={searching} />
-              : songs
-                ? <Songs tracks={props.tracks!} onPlay={props.onPlaySong} onEndReached={props.onEndReached} />
-                : (
-                  <>
-                    {shown.length > 0 && <Collections {...props} items={props.items!} />}
-                    {failedList}
-                    {songMatches.length > 0 && <SongMatches tracks={songMatches} />}
-                  </>
-                )}
+              : (
+                <div inert={props.stale} className={cn(props.stale && 'opacity-60')}>
+                  {songs
+                    ? <Songs tracks={props.tracks!} onPlay={props.onPlaySong} onEndReached={props.onEndReached} />
+                    : (
+                      <>
+                        {shown.length > 0 && daily && <SectionHeader title="Your mixes" />}
+                        {shown.length > 0 && <Collections {...props} items={props.items!} />}
+                        {failedList}
+                        {madeForYouFailure && <LoadError title="Made for you didn’t load" {...madeForYouFailure} className={shown.length || listFailed ? 'mt-6' : undefined} />}
+                        {daily && (
+                          <section aria-labelledby="daily-mixes" className={cn((shown.length > 0 || listFailed) && 'mt-7')}>
+                            <SectionHeader id="daily-mixes" title="Made for you" />
+                            <Collections {...props} items={daily} label="Made for you" />
+                          </section>
+                        )}
+                        {songMatches.length > 0 && <SongMatches tracks={songMatches} />}
+                      </>
+                    )}
+                </div>
+              )}
 
         {(loadingMore || (searching && pending && (shown?.length ?? 0) > 0)) && <div className="flex justify-center py-6"><Spinner /></div>}
         {props.moreFailure && !searching && !listFailed && Boolean(shown?.length) && (
           <LoadError title={`More ${filter === 'all' ? 'of your library' : filterLabels[filter].toLowerCase()} didn’t load`} {...props.moreFailure} className="mt-4" />
         )}
-        {capped && !searchFailure && <p className="py-6 text-center text-sm text-muted-foreground">Showing the best matches. Type more to narrow them down.</p>}
+        {capped && !props.stale && !searchFailure && <p className="py-6 text-center text-sm text-muted-foreground">Showing the best matches. Type more to narrow them down.</p>}
       </Page>
     </>
   )
@@ -265,10 +289,9 @@ function Songs({ tracks, onPlay, onEndReached }: { tracks: TrackSummary[]; onPla
   return <div className="-mx-2"><VirtualTrackList label="Songs" tracks={tracks} variant="compact" onEndReached={onEndReached} {...actions} /></div>
 }
 
-function Collections({ items, layout, filter, likedCount, onEndReached, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked, onPin }: LibraryViewProps & { items: LibraryItem[] }) {
+function Collections({ items, layout, filter, label = filter === 'all' ? 'Library' : filterLabels[filter], likedCount, onEndReached, onPlayAlbum, onPlayPlaylist, onPlayMix, onPlayLiked, onPin }: LibraryViewProps & { items: LibraryItem[]; label?: string }) {
   const wants = useAlbumWants()
   const list = layout === 'list'
-  const label = filter === 'all' ? 'Library' : filterLabels[filter]
   const playAlbum = useEventCallback(onPlayAlbum)
   const playPlaylist = useEventCallback(onPlayPlaylist)
   const playMix = useEventCallback((mix: MixSummary) => onPlayMix?.(mix))

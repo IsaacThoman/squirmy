@@ -1,6 +1,7 @@
 import { CardGrid } from '@/components/music/Cards'
 import { Skeleton } from '@/components/ui/feedback'
 import { cn } from '@/lib/utils'
+import { CollectionFrame } from './CollectionFrame'
 
 /** Placeholders shaped like what is loading, so the page does not jump when it arrives. */
 
@@ -54,19 +55,16 @@ export function TrackRowsSkeleton({ rows = 8, art }: { rows?: number; art?: bool
 export function CollectionSkeleton({ round }: { round?: boolean }) {
   return (
     <div role="status" aria-label="Loading">
-      <div className="flex flex-col items-center gap-5 px-(--gutter) pb-6 pt-[calc(3rem+var(--breadcrumb-space,0px))] md:flex-row md:items-end md:gap-7 md:pt-[calc(2.5rem+var(--breadcrumb-space,0px))]">
-        <Skeleton className={cn('aspect-square w-[min(56vw,13rem)] shrink-0 md:w-48 lg:w-56', round ? 'rounded-full' : 'rounded-cover')} />
-        <div className="flex w-full flex-col items-center gap-3 md:items-start md:pb-1">
-          <Skeleton className="h-3 w-16" />
-          <Skeleton className="h-10 w-[min(26rem,80%)]" />
-          <Skeleton className="h-4 w-40" />
+      <CollectionFrame
+        art={<Skeleton className={cn('aspect-square w-full', round ? 'rounded-full' : 'rounded-cover')} />}
+        actions={<><Skeleton className="size-10 rounded-full" /><Skeleton className="h-9 w-28 rounded-full" /></>}
+      >
+        <div className="flex min-w-0 flex-col items-start gap-3 md:w-[min(26rem,100%)] short-landscape:gap-2">
+          <Skeleton className="h-3 w-16 short-landscape:hidden" />
+          <Skeleton className="h-7 w-4/5 md:h-10 short-landscape:h-6!" />
+          <Skeleton className="h-4 w-3/5" />
         </div>
-      </div>
-      <div className="flex items-center justify-center gap-2 px-(--gutter) pb-6 md:justify-start">
-        <Skeleton className="size-12 rounded-full" />
-        <Skeleton className="size-10" />
-        <Skeleton className="size-10" />
-      </div>
+      </CollectionFrame>
       <div className="px-(--gutter)"><TrackRowsSkeleton /></div>
     </div>
   )

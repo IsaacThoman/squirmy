@@ -27,14 +27,50 @@ export function useArtUrl() {
 
 /** Bounds in-memory artwork caches across long browsing sessions. */
 export const MAX_ARTWORK_CACHE = 2000
+/** Bounds per-artwork remembered renditions (5 ArtSizes plus potential DPR or path variants). */
+const MAX_RENDITIONS_PER_ARTWORK = 16
+const FALLBACK_ORIGIN = 'http://squirmy.local'
+const FALLBACK_BASE = `${FALLBACK_ORIGIN}/`
 
-function touchLru(cache: Map<string, string>, key: string, value: string, max = MAX_ARTWORK_CACHE) {
+function touchLru<V>(cache: Map<string, V>, key: string, value: V, max = MAX_ARTWORK_CACHE) {
   if (cache.has(key)) cache.delete(key)
   else if (cache.size >= max) {
     const oldest = cache.keys().next().value
     if (oldest !== undefined) cache.delete(oldest)
   }
   cache.set(key, value)
+}
+
+function urlKey(url: string): string {
+  if (!url) return ''
+  const hasOrigin = typeof location !== 'undefined' && Boolean(location.href) && Boolean(location.origin) && location.origin !== 'null'
+  const origin = hasOrigin ? location.origin : FALLBACK_ORIGIN
+  const base = hasOrigin ? location.href : FALLBACK_BASE
+  try {
+    const parsed = new URL(url, base)
+    return parsed.origin === origin ? `${parsed.pathname}${parsed.search}` : `${parsed.origin}${parsed.pathname}${parsed.search}`
+  } catch {
+    return url
+  }
+}
+
+function currentDpr(): number {
+  return typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : 1
+}
+
+function srcSetKey(srcSet: string): string {
+  return `${currentDpr()}|${srcSet}`
+}
+
+function srcSetCandidates(srcSet: string): string[] {
+  const candidates: string[] = []
+  for (const part of srcSet.split(',')) {
+    const candidate = part.trim().split(/\s+/)[0]
+    if (candidate) candidates.push(urlKey(candidate))
+  }
+  return candidates
 }
 
 const placeholders = new Map<string, string>()
@@ -60,22 +96,86 @@ export function doubleSize(size: ArtSize): ArtSize {
   return ART_SIZES.find(candidate => candidate >= size * 2) ?? ART_SIZES[ART_SIZES.length - 1]!
 }
 
-const loaded = new Map<string, string>()
+type LoadedArtwork = {
+  /** Most recently shown URL, used as a placeholder while another rendition loads. */
+  latest: string
+  /** Normalized URL -> raw URL for each rendition loaded for this artwork. */
+  urls: Map<string, string>
+  /** `${dpr}|${srcSet}` -> normalized actual `currentSrc` the browser selected. */
+  srcSets: Map<string, string>
+}
 
-/** Notes a rendition the browser has shown, so a larger one can start from it. */
-export function rememberLoadedArt(artworkId: string, url: string) {
-  if (url) touchLru(loaded, artworkId, url)
+const loaded = new Map<string, LoadedArtwork>()
+
+/** Notes a rendition the browser has shown, so a larger one can start from it and remounts skip the fade. */
+export function rememberLoadedArt(artworkId: string, url: string, srcSet?: string) {
+  if (!url) return
+  const key = urlKey(url)
+  const entry = loaded.get(artworkId) ?? { latest: url, urls: new Map(), srcSets: new Map() }
+  entry.latest = url
+  touchLru(entry.urls, key, url, MAX_RENDITIONS_PER_ARTWORK)
+  if (srcSet) touchLru(entry.srcSets, srcSetKey(srcSet), key, MAX_RENDITIONS_PER_ARTWORK)
+  touchLru(loaded, artworkId, entry)
+}
+
+/** Drops a rendition that failed to load so future mounts do not treat it as warm. */
+export function forgetLoadedArt(artworkId: string, url?: string, srcSet?: string) {
+  const entry = loaded.get(artworkId)
+  if (!entry) return
+  const keysToDrop = new Set<string>()
+  if (url) keysToDrop.add(urlKey(url))
+  if (srcSet) {
+    const sKey = srcSetKey(srcSet)
+    const observed = entry.srcSets.get(sKey)
+    if (observed) keysToDrop.add(observed)
+    entry.srcSets.delete(sKey)
+  }
+  for (const key of keysToDrop) entry.urls.delete(key)
+  for (const [sKey, target] of entry.srcSets) {
+    if (keysToDrop.has(target)) entry.srcSets.delete(sKey)
+  }
+  if (entry.urls.size === 0) {
+    loaded.delete(artworkId)
+    return
+  }
+  if (keysToDrop.has(urlKey(entry.latest))) {
+    let latest = ''
+    for (const value of entry.urls.values()) latest = value
+    entry.latest = latest
+  }
 }
 
 /** A rendition of this artwork already in the browser's cache, to show while another size loads. */
 export function loadedArtUrl(artworkId: string): string | undefined {
-  const url = loaded.get(artworkId)
-  if (url !== undefined) touchLru(loaded, artworkId, url)
-  return url
+  const entry = loaded.get(artworkId)
+  if (entry === undefined) return undefined
+  touchLru(loaded, artworkId, entry)
+  return entry.latest
 }
 
-/** Whether a rendition of this artwork (matching `src`) was already loaded in this session. */
-export function isArtUrlLoaded(artworkId: string, src: string): boolean {
-  const existing = loaded.get(artworkId)
-  return Boolean(existing && (existing === src || existing.endsWith(src)))
+/**
+ * Whether the rendition this image will show was already loaded in this session.
+ * When `srcSet` is supplied, matches the actual URL previously chosen by the browser for this
+ * `srcSet` at the current DPR (or succeeds when every candidate in `srcSet` is already loaded),
+ * rather than guessing from DPR.
+ */
+export function isArtUrlLoaded(artworkId: string, src: string, srcSet?: string): boolean {
+  const entry = loaded.get(artworkId)
+  if (!entry) return false
+  let hit = false
+  if (srcSet) {
+    const observed = entry.srcSets.get(srcSetKey(srcSet))
+    if (observed && entry.urls.has(observed)) {
+      hit = true
+    } else {
+      const candidates = srcSetCandidates(srcSet)
+      if (candidates.length > 0 && candidates.every(candidate => entry.urls.has(candidate))) {
+        hit = true
+      }
+    }
+  } else {
+    hit = entry.urls.has(urlKey(src))
+  }
+  if (hit) touchLru(loaded, artworkId, entry)
+  return hit
 }

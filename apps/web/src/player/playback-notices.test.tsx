@@ -12,7 +12,7 @@ const lines = () => [...new Set([...document.querySelectorAll('p[data-tone]')].m
 
 /** Plays the album on the page as a whole, from its ⋯ menu. */
 async function playAlbum() {
-  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
 }
 

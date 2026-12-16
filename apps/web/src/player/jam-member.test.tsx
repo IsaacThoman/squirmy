@@ -1,5 +1,5 @@
 import type { Session } from '@squirmy/client-core'
-import type { JamInfo } from '@squirmy/contracts'
+import { QUEUE_LIMIT, type JamInfo } from '@squirmy/contracts'
 import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -31,7 +31,7 @@ function memberOf(queuePolicy: JamInfo['queuePolicy']): JamInfo {
 async function joinJam(queuePolicy: JamInfo['queuePolicy']) {
   const fake = fakeServices()
   renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, fake.services)
-  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
   await waitFor(() => expect(fake.socket.session.queue.length).toBeGreaterThan(2))
   act(() => fake.socket.serverSet((session: Session) => ({
@@ -156,6 +156,27 @@ describe('a member of someone’s jam', () => {
     await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([...before, amber.id]))
     expect(sent(socket)).toEqual(['enqueue'])
     expect(await within(screen.getByRole('region', { name: 'Player' })).findByText(`Added “${amber.title}” for everyone`)).toBeInTheDocument()
+  })
+
+  it.each(['host', 'everyone'] as const)('checks the %s policy before capacity when Play would add songs to a jam', async policy => {
+    const { socket } = await joinJam(policy)
+    act(() => socket.serverSet(session => ({
+      ...session,
+      queue: Array.from({ length: QUEUE_LIMIT - session.manual.length - 1 }, (_, index) => ({ ...session.manual[0]!, id: `queued.${index}` })),
+    })))
+    await userEvent.click(screen.getByRole('button', { name: 'Play & more' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
+    const player = within(screen.getByRole('region', { name: 'Player' }))
+    expect(await player.findByText(policy === 'host' ? /Only the host can choose/ : /Not enough room in the queue/)).toBeInTheDocument()
+    expect(sent(socket)).toEqual([])
+    if (policy === 'host') return
+
+    // A named song still fits, even when the album it comes from does not.
+    await userEvent.click(screen.getByRole('button', { name: 'Play Soft Signal' }))
+    await waitFor(() => expect(sent(socket)).toEqual(['enqueue']))
+    expect(socket.session.manual.at(-1)?.trackId).toBe(track('soft-signal').id)
+    expect(player.getByText('Added “Soft Signal” for everyone')).toBeInTheDocument()
+    expect(player.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
   it('takes no dropped songs, on the queue or the player, when only the host adds them', async () => {

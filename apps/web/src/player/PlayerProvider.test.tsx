@@ -1,14 +1,15 @@
 import { act, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ApiError, type EngineEvent } from '@squirmy/client-core'
-import { queryKeys, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, type QueueEntry, type TrackSummary, UNDO_LIMIT } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppRoutes } from '@/App'
-import { album, allTracks, track } from '@/fixtures/catalog'
+import { album, allTracks, playlistDetail, track } from '@/fixtures/catalog'
 import { currentUser } from '@/fixtures/server'
 import { EngineContext } from '@/player/engine/engine-context'
 import type { BrowserEngine } from '@/player/engine/types'
 import { endTrackDrag, startTrackDrag } from '@/lib/drag'
+import { TRACK_ROW_HEIGHT } from '@/lib/density'
 import { dataTransfer } from '@/test/data-transfer'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
@@ -18,7 +19,7 @@ const availability = (trackId: string) => allTracks.find(track => track.id === t
 
 /** Plays the album on the page as a whole, from its ⋯ menu. */
 async function playAlbum() {
-  await userEvent.click(await screen.findByRole('button', { name: 'More options' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Play & more' }))
   await userEvent.click(await screen.findByRole('menuitem', { name: 'Play' }))
 }
 
@@ -119,14 +120,15 @@ describe('PlayerProvider', () => {
     expect(within(panel).getByRole('heading', { name: 'Previous from: Blue Hour' })).toBeInTheDocument()
 
     // Cancel keeps it.
-    await userEvent.click(within(panel).getByRole('button', { name: 'Clear history' }))
-    const ask = await screen.findByRole('dialog', { name: 'Clear history?' })
+    await userEvent.click(within(panel).getByRole('button', { name: 'Clear queue history' }))
+    const ask = await screen.findByRole('dialog', { name: 'Clear queue history?' })
+    expect(ask).toHaveTextContent('Recently played won’t change.')
     await userEvent.click(within(ask).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Clear history?' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Clear queue history?' })).toBeNull())
     expect(socket.session.history).toHaveLength(2)
 
-    await userEvent.click(within(panel).getByRole('button', { name: 'Clear history' }))
-    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Clear history?' })).getByRole('button', { name: 'Clear history' }))
+    await userEvent.click(within(panel).getByRole('button', { name: 'Clear queue history' }))
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Clear queue history?' })).getByRole('button', { name: 'Clear history' }))
     await waitFor(() => expect(socket.session.history).toEqual([]))
     expect(within(panel).queryByRole('heading', { name: 'History' })).toBeNull()
     expect(within(panel).getByRole('heading', { name: 'Previous from: Blue Hour' })).toBeInTheDocument()
@@ -305,6 +307,112 @@ async function drop(target: HTMLElement, songs: TrackSummary[], clientY: number)
   fireEvent(target, at(createEvent.drop(target, { dataTransfer: transfer }), clientY))
   endTrackDrag()
 }
+
+describe('queue limits', () => {
+  afterEach(endTrackDrag)
+
+  function entries(slug: string, count = 1): QueueEntry[] {
+    const song = track(slug)
+    return Array.from({ length: count }, (_, index) => ({
+      id: `${slug}.${index}`, trackId: song.id, albumId: song.album!.id, durationMs: song.durationMs, state: 'ready',
+    }))
+  }
+
+  it('refuses an oversized selection whole, without a success message in the bar or its menu', async () => {
+    const { services, socket, api } = fakeServices()
+    const playlist = playlistDetail('00000000-0000-4000-8400-000000000001')!
+    api.userdata.playlist.mockResolvedValue({
+      ...playlist,
+      items: Array.from({ length: COMMAND_TRACK_LIMIT + 1 }, (_, index) => ({
+        ...playlist.items[0]!, itemId: String(index), track: track('amber'),
+      })),
+    })
+    renderWithApp(<AppRoutes />, `/playlist/${playlist.id}`, services)
+    const list = await screen.findByRole('list', { name: `${playlist.name} tracks` })
+    fireEvent.keyDown(list, { key: 'a', ctrlKey: true })
+    const bar = within(screen.getByRole('toolbar', { name: 'Selected songs' }))
+    await userEvent.click(bar.getByRole('button', { name: 'Add to queue' }))
+    const player = within(screen.getByRole('region', { name: 'Player' }))
+    expect(await player.findByText(/Too many songs to queue at once/)).toHaveTextContent(`Add up to ${COMMAND_TRACK_LIMIT.toLocaleString()} songs at a time.`)
+    expect(bar.queryByText('Added to queue')).toBeNull()
+    await userEvent.click(bar.getByRole('button', { name: 'More options for the selected songs' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play next' }))
+    expect(screen.queryByText('Playing next')).toBeNull()
+    expect(player.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(socket.commands).toEqual([])
+  })
+
+  it('accepts exactly the available space after filtering, ignoring history and Autoplay', async () => {
+    const { services, socket } = fakeServices()
+    socket.session.manual = entries('riverside')
+    socket.session.queue = entries('soft-signal', QUEUE_LIMIT - COMMAND_TRACK_LIMIT - 1)
+    socket.session.history = entries('night-swimming')
+    socket.session.autoplayQueue = entries('static-bloom')
+    renderWithApp(<AppRoutes />, '/', services)
+    const player = await screen.findByRole('region', { name: 'Player' })
+    const songs = Array<TrackSummary>(COMMAND_TRACK_LIMIT).fill(track('amber'))
+    songs[1] = { ...track('open-window'), blocked: true }
+    await drop(player, [track('soft-signal-live'), ...songs], 0)
+    await waitFor(() => expect(socket.session.manual).toHaveLength(COMMAND_TRACK_LIMIT + 1))
+    expect(socket.session.manual[0]?.trackId).toBe(track('amber').id)
+    expect(socket.session.manual[1]).toMatchObject({ trackId: track('open-window').id, blocked: true })
+    expect(socket.session.manual.at(-1)?.trackId).toBe(track('riverside').id)
+    expect(within(player).getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+  })
+
+  it('does not move, remove or play other entries after a full queue refuses a drop, promotion or history replay', async () => {
+    const { services, socket } = fakeServices()
+    socket.session.manual = entries('riverside', 2)
+    socket.session.queue = entries('soft-signal', QUEUE_LIMIT - 2)
+    socket.session.history = entries('night-swimming')
+    socket.session.autoplay = true
+    socket.session.autoplayQueue = entries('static-bloom')
+    renderWithApp(<AppRoutes />, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('complementary', { name: 'Queue' }))
+    const player = within(screen.getByRole('region', { name: 'Player' }))
+    await drop(await panel.findByRole('region', { name: 'Next in queue' }), [track('amber')], 60)
+    expect(await player.findByText(/Not enough room in the queue/)).toBeInTheDocument()
+    const autoplay = within(panel.getByRole('region', { name: 'Autoplay' }))
+    await userEvent.click(autoplay.getByRole('button', { name: 'More options for Static Bloom' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Play next' }))
+    expect(screen.queryByText('Playing next')).toBeNull()
+    fireEvent.keyDown(autoplay.getByRole('button', { name: 'Play Static Bloom' }), { key: 'ArrowUp' })
+    expect(autoplay.queryByText(/Static Bloom moved/)).toBeNull()
+    await userEvent.click(panel.getByRole('button', { name: 'Play Night Swimming' }))
+    expect(socket.session.current).toBeNull()
+    expect(socket.commands).toEqual([])
+    expect(player.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('leaves a song in place when Autoplay is full', async () => {
+    const { services, socket } = fakeServices()
+    socket.session.manual = entries('amber')
+    socket.session.autoplay = true
+    socket.session.autoplayQueue = entries('static-bloom', QUEUE_LIMIT)
+    renderWithApp(<AppRoutes />, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('complementary', { name: 'Queue' }))
+    fireEvent.keyDown(await panel.findByRole('button', { name: 'Play Amber' }), { key: 'ArrowDown' })
+    expect(await screen.findByText(/Not enough room in Autoplay/)).toBeInTheDocument()
+    expect(panel.queryByText(/Amber moved/)).toBeNull()
+    expect(socket.commands).toEqual([])
+  })
+
+  it('moves only the dropped songs when a manual entry has no summary', async () => {
+    const { services, socket } = fakeServices()
+    const hidden = { ...entries('static-bloom')[0]!, trackId: '00000000-0000-4000-8400-0000000000ff' }
+    socket.session.manual = [...entries('riverside'), hidden, ...entries('soft-signal')]
+    renderWithApp(<AppRoutes />, '/', services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Queue' }))
+    const panel = within(await screen.findByRole('complementary', { name: 'Queue' }))
+    await drop(await panel.findByRole('region', { name: 'Next in queue' }), [track('amber')], 60)
+    await waitFor(() => expect(socket.session.manual.map(entry => entry.trackId)).toEqual([
+      track('riverside').id, hidden.trackId, track('amber').id, track('soft-signal').id,
+    ]))
+    expect(socket.commands.map(command => command.type)).toEqual(['enqueue', 'moveInQueue'])
+  })
+})
 
 describe('dragging music to the queue and the player', () => {
   afterEach(endTrackDrag)
@@ -526,6 +634,19 @@ describe('playing a long list', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     localStorage.clear()
+  })
+
+  it('plays a Liked Songs row beyond the first command and queues the following song', async () => {
+    const { services, api, socket } = fakeServices()
+    const earlier = Array<TrackSummary>(COMMAND_TRACK_LIMIT).fill(track('night-swimming'))
+    api.userdata.likes.mockResolvedValue({ items: [...earlier, track('amber'), track('riverside')], nextCursor: null })
+    renderWithApp(<AppRoutes />, '/liked', services)
+    const list = await screen.findByRole('list', { name: 'Liked Songs tracks' })
+    fireEvent.scroll(screen.getByRole('main'), { target: { scrollTop: COMMAND_TRACK_LIMIT * TRACK_ROW_HEIGHT.comfortable } })
+    await userEvent.click(await within(list).findByRole('button', { name: 'Play Amber' }))
+    await waitFor(() => expect(socket.session.current?.trackId).toBe(track('amber').id))
+    expect(socket.session.context?.type).toBe('liked')
+    expect(socket.session.queue[0]?.trackId).toBe(track('riverside').id)
   })
 
   it('plays the songs it loaded when a page of the rest fails, and says so', async () => {

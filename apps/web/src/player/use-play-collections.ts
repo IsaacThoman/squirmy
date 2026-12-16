@@ -31,11 +31,14 @@ export function usePlayCollections() {
     context: (data: T) => PlaybackContext,
     options?: PlayOptions | ((data: T) => PlayOptions),
   ) => {
+    const signal = controls.beginPlay?.()
     try {
       const data = await queryClient.fetchQuery(query)
+      if (signal?.aborted) return
       const resolved = typeof options === 'function' ? options(data) : options
       controls.playTracks(tracks(data), 0, context(data), { ...resolved, collection: true })
     } catch (error) {
+      if (signal?.aborted) return
       controls.tell({ message: `Couldn’t play “${name}”`, detail: errorMessage(error), tone: 'error' })
     }
   }
@@ -45,7 +48,9 @@ export function usePlayCollections() {
      * it is loaded. When a page fails it plays what was loaded and says so on the status line.
      */
     playLoaded: async (list: PagedResult<TrackSummary>, limit: number, play: (tracks: TrackSummary[]) => void) => {
-      const { items, complete } = await loadItems(list, limit)
+      const signal = controls.beginPlay?.()
+      const { items, complete } = await loadItems(list, limit, signal)
+      if (signal?.aborted) return
       play(items)
       if (!complete) controls.tell(incompleteList)
     },
@@ -64,9 +69,10 @@ export function usePlayCollections() {
     /** Adds a mix's songs after the current one or at the end of the queue. */
     enqueueMix: async (mix: MixSummary, placement: 'next' | 'last') => {
       try {
-        controls.enqueue((await queryClient.fetchQuery(mixQuery(api, mix.id))).tracks, placement)
+        return controls.enqueue((await queryClient.fetchQuery(mixQuery(api, mix.id))).tracks, placement)
       } catch (error) {
         controls.tell({ message: `Couldn’t add “${mix.name}”`, detail: errorMessage(error), tone: 'error' })
+        return false
       }
     },
   }

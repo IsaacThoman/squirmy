@@ -1,6 +1,7 @@
 import { act, fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
+import { FixtureProviders } from '@/fixtures/FixtureProviders'
 import { BACKDROP_FADE_MS } from '@/lib/backdrop'
 import { renderWithApp } from '@/test/render'
 import { nextArtwork } from './use-next-artwork'
@@ -31,6 +32,41 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it.each([
+  [{ activeDeviceId: 'phone', playing: false }, 'Paused on Alex’s iPhone'],
+  [{ activeDeviceId: 'phone', playing: true }, 'Playing on Alex’s iPhone'],
+  [{ activeDeviceId: 'gone', away: { id: 'gone', device: null } }, 'Reconnecting to the playing device…'],
+] as const)('keeps the album and the remote destination visible together (%s)', (initial, destination) => {
+  renderWithApp(
+    <FixtureProviders initial={initial}>
+      <NowPlaying open onOpenChange={() => {}} pane="art" onPaneChange={() => {}} />
+    </FixtureProviders>,
+  )
+  expect(screen.getByText('Blue Hour', { selector: 'p' })).toBeVisible()
+  const caption = screen.getByText(destination, { selector: 'p' })
+  expect(caption).toBeVisible()
+  // The Devices button already announces the full destination.
+  expect(caption).toHaveAttribute('aria-hidden', 'true')
+  expect(screen.getByRole('button', { name: 'Devices' })).toHaveAccessibleDescription(destination)
+})
+
+it('keeps the controls under an open device picker out of the focus order', async () => {
+  const onOpenChange = vi.fn()
+  renderWithApp(<NowPlaying open onOpenChange={onOpenChange} pane="art" onPaneChange={() => {}} />)
+  const trigger = screen.getByRole('button', { name: 'Devices' })
+  fireEvent.click(trigger)
+  expect(await screen.findByRole('dialog', { name: 'Playback devices' })).toBeVisible()
+  expect(screen.queryByRole('button', { name: 'Shuffle' })).toBeNull()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.getByRole('button', { name: 'Shuffle' })).toBeVisible()
+  await act(() => vi.advanceTimersByTimeAsync(50))
+  expect(trigger).toHaveFocus()
+  expect(onOpenChange).not.toHaveBeenCalled()
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  fireEvent.keyDown(trigger, { key: 'Escape' })
+  expect(onOpenChange).toHaveBeenCalledWith(false)
 })
 
 describe('Now Playing\'s backdrop', () => {

@@ -180,7 +180,7 @@ await step('no separate library button is left', async () => {
   check('a collection album has the heart', await shows(header.getByRole('button', { name: /^(Save to|Remove from) library$/ })))
   check('and no Add to library or On this server', !(await page.getByRole('button', { name: /Add to library/ }).count()) && !(await page.getByRole('img', { name: 'On this server' }).count()))
   await shoot('album-header-heart')
-  await button('More options').click()
+  await button('Play & more').click()
   const albumMenu = await page.getByRole('menuitem').allTextContents()
   check('the album menu has one entry worded like the heart', albumMenu.filter(item => /library|like/i.test(item)).length === 1, albumMenu.join(' | '))
   await page.keyboard.press('Escape')
