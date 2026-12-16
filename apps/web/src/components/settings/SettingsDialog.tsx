@@ -266,7 +266,7 @@ export function SettingsDialog({
                 ) : failures?.settings ?? <LoadingRows rows={3} />}
                 <FormError message={errors?.playback} />
                 <Separator />
-                <SoundSettings choosesOutput={choosesOutput} />
+                <SoundSettings userId={user.id} choosesOutput={choosesOutput} external={Boolean(external)} />
                 {!external && (
                   <Row htmlFor="device-name" label="This browser’s name" description="How your other devices list it when you move playback.">
                     <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">

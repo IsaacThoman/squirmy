@@ -89,6 +89,7 @@ import {
   TagEditResult,
   DirectoryListing,
   type DirectoryQuery,
+  type EqualizerProfileInput,
   GenrePage,
   GenreRecommendations,
   type GenreRecommendationsQuery,
@@ -650,6 +651,9 @@ export function createApiClient(options: ApiClientOptions) {
       settings: () => get('/me/settings', UserSettings),
       activity: () => get('/me/activity', ActivityResponse),
       updateSettings: (body: UpdateUserSettings) => send('PATCH', '/me/settings', UserSettings, body),
+      createEqualizerProfile: (body: EqualizerProfileInput) => send('POST', '/me/equalizer-profiles', UserSettings, body),
+      updateEqualizerProfile: (profileId: string, body: EqualizerProfileInput) => send('PUT', `/me/equalizer-profiles/${id(profileId)}`, UserSettings, body),
+      deleteEqualizerProfile: (profileId: string) => send('DELETE', `/me/equalizer-profiles/${id(profileId)}`, UserSettings),
       /**
        * The heart: saves to your library (the only way in). For a requester the server also
        * fetches what an album or track is missing.

@@ -97,6 +97,22 @@ describe('createApiClient', () => {
     await expect(offline.catalog.home()).rejects.toMatchObject({ status: 0, code: 'network_error' })
   })
 
+  it('sends individual equalizer edits and reads the updated account settings', async () => {
+    const input = { name: 'Studio', bandsDb: Array<number>(10).fill(0), preampDb: null }
+    const profile = { ...input, id }
+    const fetch = respond(200, { equalizerProfiles: [profile] })
+    const api = createApiClient({ baseUrl: '', fetch })
+    expect((await api.userdata.createEqualizerProfile(input)).equalizerProfiles).toEqual([profile])
+    await api.userdata.updateEqualizerProfile(id, input)
+    await api.userdata.deleteEqualizerProfile(id)
+    const path = '/api/v1/me/equalizer-profiles'
+    expect(fetch.mock.calls.map(([url, init]) => [init.method, url, init.body])).toEqual([
+      ['POST', path, JSON.stringify(input)],
+      ['PUT', `${path}/${id}`, JSON.stringify(input)],
+      ['DELETE', `${path}/${id}`, undefined],
+    ])
+  })
+
   it('encodes path segments and maps typed likes', async () => {
     const fetch = respond(200, { items: [track], nextCursor: null })
     const api = createApiClient({ baseUrl: '', fetch })

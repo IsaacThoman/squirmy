@@ -1,15 +1,15 @@
+import type { EqualizerProfile } from '@squirmy/contracts'
 import { useSyncExternalStore } from 'react'
 import { CROSSFADE_SECONDS } from './engine/crossfade-engine'
 import { DEFAULT_EQUALIZER, parseEqualizer, type Equalizer } from './engine/equalizer'
 
-/**
- * How this browser plays, rather than the account: the equalizer and the output device belong
- * to the speakers or headphones in front of it, and crossfade is per device on every app.
- * Kept in localStorage, per browser, and followed across its tabs; `EngineProvider` applies
- * them to the page's engine.
- */
+/** Named curves live in the account. The choice and any work in progress stay with the output. */
+export type EqualizerChoice = { local: Equalizer; profileId?: string; draft?: Equalizer }
+
 export type AudioSettings = {
+  /** Before profiles there was one browser-wide EQ. Keep it for outputs without a choice. */
   equalizer: Equalizer
+  equalizers: Record<string, EqualizerChoice>
   /** `setSinkId`'s id of the output device, '' for the system's default. */
   outputDevice: string
   /** Seconds songs crossfade over, 0 for off (`CROSSFADE_SECONDS`). */
@@ -19,11 +19,44 @@ export type AudioSettings = {
 }
 
 export const AUDIO_STORAGE_KEY = 'squirmy.audio'
-const DEFAULTS: AudioSettings = { equalizer: DEFAULT_EQUALIZER, outputDevice: '', crossfadeSeconds: 0, smartTransitions: false }
+const DEFAULTS: AudioSettings = { equalizer: DEFAULT_EQUALIZER, equalizers: {}, outputDevice: '', crossfadeSeconds: 0, smartTransitions: false }
 
 let current: AudioSettings = DEFAULTS
 let started = false
 const listeners = new Set<() => void>()
+
+function readChoices(value: unknown): Record<string, EqualizerChoice> {
+  if (!value || typeof value !== 'object') return {}
+  const choices: Record<string, EqualizerChoice> = {}
+  for (const [key, stored] of Object.entries(value)) {
+    if (!key.startsWith('[') || !stored || typeof stored !== 'object') continue
+    const { local, profileId, draft } = stored as Partial<EqualizerChoice>
+    choices[key] = {
+      local: parseEqualizer(local),
+      profileId: typeof profileId === 'string' ? profileId : undefined,
+      draft: draft ? parseEqualizer(draft) : undefined,
+    }
+  }
+  return choices
+}
+
+/** A removed profile switches EQ off on every bound output. Unfinished edits stay recoverable as Custom. */
+export function outputEqualizer(settings: AudioSettings, key: string, profiles?: readonly EqualizerProfile[]) {
+  const choice = settings.equalizers[key] ?? { local: settings.equalizer }
+  const profile = profiles?.find(item => item.id === choice.profileId)
+  const equalizer: Equalizer = choice.draft ?? (profile
+    ? { preset: 'custom', custom: profile.bandsDb, preampDb: profile.preampDb }
+    : choice.profileId ? { ...choice.local, preset: 'off' } : choice.local)
+  return { choice, profile, equalizer }
+}
+
+export function setOutputEqualizer(key: string, choice: EqualizerChoice) {
+  setAudioSettings({ equalizers: { ...getAudioSettings().equalizers, [key]: choice } })
+}
+
+export function readOutputKey(userId: string, outputDevice: string): string {
+  return JSON.stringify([userId, outputDevice])
+}
 
 function read(): AudioSettings {
   try {
@@ -31,6 +64,7 @@ function read(): AudioSettings {
     if (!stored || typeof stored !== 'object') return DEFAULTS
     return {
       equalizer: parseEqualizer(stored.equalizer),
+      equalizers: readChoices(stored.equalizers),
       outputDevice: typeof stored.outputDevice === 'string' ? stored.outputDevice : '',
       crossfadeSeconds: (CROSSFADE_SECONDS as readonly unknown[]).includes(stored.crossfadeSeconds) ? stored.crossfadeSeconds as number : 0,
       smartTransitions: stored.smartTransitions === true,

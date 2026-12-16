@@ -5,12 +5,13 @@ import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import { View, useWindowDimensions } from 'react-native';
 import { SystemVolumeSlider } from '../modules/now-playing';
+import { EqualizerLink, equalizerPage } from './account/EqualizerPage';
 import { closeSheet } from './closeSheet';
 import { titleCase } from './dialogButtons';
 import { isAccessibilitySize } from './fontScale';
 import { RunningJam, useJamRun } from './ListenTogetherSheet';
 import { TrackCover, Symbol } from './native/Controls';
-import { usePlaybackState } from './playback';
+import { useEqualizerAvailable, usePlaybackState } from './playback';
 import { DETACHED_SYMBOL, detachedHeader, hasQueueToBring } from './player/detach';
 import { jamIdFrom } from './player/jam';
 import { whereItPlays } from './player/session';
@@ -45,7 +46,7 @@ export function DevicePicker() {
 function DevicePage({ page }: { page: string }) {
   if (page === 'listen-together') return <ListenTogetherPage />;
   if (page === 'join') return <JoinPage />;
-  return null;
+  return equalizerPage(page);
 }
 
 function Devices() {
@@ -54,6 +55,7 @@ function Devices() {
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   const { moving, failure, move } = useDeviceMoves(detached);
   const separate = allDevices.filter(device => device.detached && device.id !== thisDeviceId);
+  const equalizer = useEqualizerAvailable();
   const here = output.isThisDevice && !output.reconnecting;
 
   if (detached) {
@@ -66,6 +68,7 @@ function Devices() {
           hint="Your other devices switch to what’s playing here" busy={moving === 'bring'}
           onPress={() => move(() => actions.attach({ bringQueue: true }), 'bring')} />}
         {output.isThisDevice && <RouteRow bare />}
+        {here && equalizer && <EqualizerLink />}
       </SheetRows>
       {failure && <SheetNote error>{failure}</SheetNote>}
       {output.isThisDevice && SystemVolumeSlider && <Section><SystemVolumeRow label={`Volume on This ${deviceNoun()}`} /></Section>}
@@ -94,6 +97,7 @@ function Devices() {
           }} />
       ))}
       {here && <RouteRow bare />}
+      {here && equalizer && <EqualizerLink />}
     </SheetRows>
     {canJam && <ListenTogetherRows />}
     {canDetach && <SheetRows footer="Your other devices keep their own queue.">

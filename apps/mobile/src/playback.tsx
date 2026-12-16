@@ -29,6 +29,7 @@ import { AndroidArtwork } from './player/engine/androidArtwork';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
+import { connectEqualizer, setEqualizerProfiles, setOutputPort } from './player/engine/equalizerStore';
 import { followOutputSettings } from './player/engine/output';
 import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, pendingPlaysItem, sessionSaver } from './player/savedSession';
@@ -45,7 +46,7 @@ import { nextClock, type Clock, type ClockReading } from './player/clock';
 import { HOST_CONTROLS_MESSAGE, type ReportOptions } from './player/playbackStatus';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
-import { useAudioRoute } from './player/useAudioRoute';
+import { followOutputPort, useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { markPlayedOptimistically } from './data/played';
@@ -128,6 +129,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
+  useEffect(() => {
+    connectEqualizer(account);
+    if (account && Platform.OS === 'ios' && !Platform.isTV) return followOutputPort(setOutputPort);
+  }, [account]);
+  useEffect(() => {
+    if (account && settings) setEqualizerProfiles(account, settings.equalizerProfiles ?? []);
+  }, [account, settings]);
   // Read when a command runs: following every file the caches keep would re-render the provider each time.
   const availability = useAvailabilityNow();
   const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));

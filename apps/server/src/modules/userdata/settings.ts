@@ -1,10 +1,12 @@
 import {
-  applyDolbyAtmosMode, dolbyAtmosFromFormats, parseUserSettings, queryKeys, type UpdateUserSettings, type UserSettings,
+  applyDolbyAtmosMode, changeEqualizerProfiles, dolbyAtmosFromFormats, parseUserSettings, queryKeys,
+  type EqualizerProfileChange, type UpdateUserSettings, type UserSettings,
 } from '@squirmy/contracts'
 import { eq, sql } from 'drizzle-orm'
 import { db } from '../../database/client.js'
 import { users } from '../../database/schema.js'
-import { forbidden, notFound } from '../../lib/errors.js'
+import { AppError, forbidden, notFound } from '../../lib/errors.js'
+import { newId } from '../../lib/ids.js'
 import { invalidate } from '../../realtime/index.js'
 
 const libraryRoots = [['library'], ['home'], ['album'], ['artist'], ['track'], ['search'], ['likes'], ['playlists']] as const
@@ -22,6 +24,23 @@ export async function getUserSettings(userId: string): Promise<UserSettings> {
   const [row] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, userId))
   if (!row) throw notFound('No such user')
   return parseUserSettings(row.settings)
+}
+
+/** Serialize edits on the account so two devices can add or edit different profiles at once. */
+export async function editEqualizerProfile(userId: string, change: EqualizerProfileChange): Promise<UserSettings> {
+  const settings = await db.transaction(async tx => {
+    const [row] = await tx.select({ settings: users.settings }).from(users).where(eq(users.id, userId)).for('update')
+    if (!row) throw notFound('No such user')
+    const current = parseUserSettings(row.settings)
+    const result = changeEqualizerProfiles(current.equalizerProfiles ?? [], change, newId)
+    if ('status' in result) throw new AppError(result.status, result.code, result.message)
+    await tx.update(users)
+      .set({ settings: sql`${users.settings} || ${JSON.stringify(result)}::jsonb`, updatedAt: new Date() })
+      .where(eq(users.id, userId))
+    return { ...current, ...result }
+  })
+  await invalidate({ user: userId }, [queryKeys.settings()])
+  return settings
 }
 
 /**

@@ -18,6 +18,8 @@ With TalkBack, activate the mini-player to hear the Now Playing heading and song
 
 On an album with several copies or formats on offer, choose **Audio format** in ⋮ to pick the one it plays, or **Automatic** for your order.
 
+Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a profile you saved on the web or [on iPhone](./ios.md#equalizer). The profile follows your Squirmy account. Your selection stays on this phone.
+
 ## Listening offline
 
 Tap the download button on an album, playlist or Liked Songs, or choose **Download** in a song’s menu. **Account → Downloads** shows what is saved, how much space it uses and any downloads in progress. Set **Download quality**, **Wi-Fi only** and the **Storage limit** there. Open a saved download to play it when the server is out of reach.

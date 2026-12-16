@@ -8,7 +8,7 @@ import { accountSecurity, appPasswords, authSessions, currentUser, historyImport
 import { APPEARANCE_STORAGE_KEY, setAppearanceMode, setColorTheme } from '@/lib/appearance'
 import { colorThemeStylesheet, findColorTheme } from '@/lib/color-themes'
 import { modKey } from '@/lib/platform'
-import { AUDIO_STORAGE_KEY, reloadAudioSettings } from '@/player/audio-settings'
+import { AUDIO_STORAGE_KEY, readOutputKey, reloadAudioSettings, type AudioSettings } from '@/player/audio-settings'
 import { fakeServices } from '@/test/fake-services'
 import { renderWithApp } from '@/test/render'
 import { SettingsDialog, type SettingsDialogProps } from './SettingsDialog'
@@ -328,7 +328,7 @@ describe('SettingsDialog', () => {
     })
 
     describe('equalizer', () => {
-      const stored = () => JSON.parse(localStorage.getItem(AUDIO_STORAGE_KEY) ?? 'null') as { equalizer: { preset: string; custom: number[] } } | null
+      const stored = () => (JSON.parse(localStorage.getItem(AUDIO_STORAGE_KEY) ?? 'null') as AudioSettings | null)?.equalizers[readOutputKey(currentUser.id, '')]?.local
       const bands = () => screen.queryAllByRole('slider')
 
       it('is off until a preset is chosen, and keeps the choice in this browser', async () => {
@@ -339,7 +339,7 @@ describe('SettingsDialog', () => {
         await userEvent.click(equalizer)
         expect((await screen.findAllByRole('option')).map(option => option.textContent)).toEqual(['Off', 'Bass boost', 'Bass reducer', 'Treble boost', 'Vocal', 'Late night', 'Custom'])
         await userEvent.click(screen.getByRole('option', { name: 'Bass boost' }))
-        expect(stored()?.equalizer.preset).toBe('bassBoost')
+        expect(stored()?.preset).toBe('bassBoost')
         expect(bands().map(band => band.getAttribute('aria-label'))).toEqual(['31 Hz', '62 Hz', '125 Hz', '250 Hz', '500 Hz', '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz'])
         expect(bands()[0]).toHaveAttribute('aria-valuetext', '+6 dB')
       })
@@ -351,7 +351,7 @@ describe('SettingsDialog', () => {
         const lowest = screen.getByRole('slider', { name: '31 Hz' })
         lowest.focus()
         await userEvent.keyboard('{ArrowUp}{ArrowUp}')
-        expect(stored()?.equalizer).toEqual({ preset: 'custom', custom: [1, 0, 0, 0, 0, 0.5, 1.5, 3, 4.5, 6] })
+        expect(stored()).toMatchObject({ preset: 'custom', custom: [1, 0, 0, 0, 0, 0.5, 1.5, 3, 4.5, 6] })
         expect(screen.getByRole('combobox', { name: 'Equalizer' })).toHaveTextContent('Custom')
         expect(lowest).toHaveAttribute('aria-valuetext', '+1 dB')
       })

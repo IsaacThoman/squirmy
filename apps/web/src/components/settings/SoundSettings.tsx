@@ -1,6 +1,6 @@
 import { queryKeys, type UserSettings } from '@squirmy/contracts'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { errorMessage } from '@/api/errors'
 import { useUserSettings } from '@/api/queries'
 import { useApi } from '@/api/services'
@@ -8,16 +8,11 @@ import { Button } from '@/components/ui/button'
 import { FormError } from '@/components/ui/input'
 import { Row } from '@/components/ui/section'
 import { Select, type SelectOption } from '@/components/ui/select'
-import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { setAudioSettings, useAudioSettings } from '@/player/audio-settings'
 import { CROSSFADE_SECONDS } from '@/player/engine/crossfade-engine'
-import { EQ_BANDS, EQ_MAX_DB, EQ_PRESETS, eqGains, type EqPreset } from '@/player/engine/equalizer'
-
-const presetOptions: SelectOption<EqPreset>[] = [
-  ...EQ_PRESETS.map(preset => ({ value: preset.id, label: preset.label })),
-  { value: 'custom', label: 'Custom' },
-]
+import { useOutputDevice } from '@/player/engine/engine-context'
+import { EqualizerSettings } from './EqualizerSettings'
 
 // The select's values are strings; the setting is a number of seconds.
 const crossfadeOptions: SelectOption<string>[] = CROSSFADE_SECONDS.map(seconds => ({ value: String(seconds), label: seconds ? `${seconds} seconds` : 'Off' }))
@@ -25,14 +20,10 @@ const crossfadeOptions: SelectOption<string>[] = CROSSFADE_SECONDS.map(seconds =
 /** Radix's select has no empty value, which is `setSinkId`'s default. */
 const DEFAULT_DEVICE = 'default'
 
-const formatGain = (gain: number) => (gain > 0 ? `+${gain}` : gain < 0 ? `−${-gain}` : '0')
-const formatBand = (frequency: number) => (frequency >= 1000 ? `${frequency / 1000}k` : String(frequency))
-
 /** Settings → Playback controls for adaptive quality, crossfade, equalizer and output. */
-export function SoundSettings({ choosesOutput }: { choosesOutput: boolean }) {
-  const { equalizer, outputDevice, crossfadeSeconds, smartTransitions } = useAudioSettings()
-  const gains = eqGains(equalizer)
-  const bandsLabel = useId()
+export function SoundSettings({ userId, choosesOutput, external }: { userId: string; choosesOutput: boolean; external: boolean }) {
+  const { crossfadeSeconds, smartTransitions } = useAudioSettings()
+  const outputDevice = useOutputDevice()
   return (
     <>
       <AdaptiveQualitySetting />
@@ -44,26 +35,8 @@ export function SoundSettings({ choosesOutput }: { choosesOutput: boolean }) {
           <Switch id="smart-transitions" checked={smartTransitions} onCheckedChange={on => setAudioSettings({ smartTransitions: on })} />
         </Row>
       )}
-      <Row htmlFor="equalizer" label="Equalizer" description="Shapes the sound for the speakers or headphones this browser plays through. Kept in this browser.">
-        <Select id="equalizer" label="Equalizer" value={equalizer.preset} options={presetOptions} onValueChange={preset => setAudioSettings({ equalizer: { ...equalizer, preset } })} className="w-40" />
-      </Row>
-      {equalizer.preset !== 'off' && (
-        <div role="group" aria-labelledby={bandsLabel} className="rounded-lg border p-3">
-          <div id={bandsLabel} className="sr-only">Equalizer bands</div>
-          <div className="grid grid-cols-10 gap-0.5 @sm:gap-1">
-            {EQ_BANDS.map((frequency, index) => (
-              <Band
-                key={frequency}
-                frequency={frequency}
-                gain={gains[index] ?? 0}
-                // Moving a band of a preset starts your own from it.
-                onChange={gain => setAudioSettings({ equalizer: { preset: 'custom', custom: gains.map((value, band) => (band === index ? gain : value)) } })}
-              />
-            ))}
-          </div>
-        </div>
-      )}
       {choosesOutput && <OutputDevice value={outputDevice} />}
+      <EqualizerSettings key={outputDevice} userId={userId} outputDevice={outputDevice} external={external} choosesOutput={choosesOutput} />
     </>
   )
 }
@@ -86,19 +59,6 @@ function AdaptiveQualitySetting() {
       </Row>
       <FormError message={update.error ? `Couldn’t save adaptive quality. ${errorMessage(update.error)}` : undefined} />
     </>
-  )
-}
-
-function Band({ frequency, gain, onChange }: { frequency: number; gain: number; onChange: (gain: number) => void }) {
-  const name = frequency >= 1000 ? `${frequency / 1000} kHz` : `${frequency} Hz`
-  return (
-    <div className="flex min-w-0 flex-col items-center gap-1.5">
-      <span aria-hidden className="text-xs tabular text-muted-foreground">{formatGain(gain)}</span>
-      <div className="h-28">
-        <Slider label={name} orientation="vertical" min={-EQ_MAX_DB} max={EQ_MAX_DB} step={0.5} value={gain} valueText={`${formatGain(gain)} dB`} onValueChange={onChange} />
-      </div>
-      <span aria-hidden className="text-xs tabular">{formatBand(frequency)}</span>
-    </div>
   )
 }
 

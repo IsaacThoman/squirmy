@@ -145,3 +145,14 @@ export function nativePlayingBars(): ComponentType<PlayingBarsProps> | null {
   }
   return playingBars;
 }
+
+type PlotProps = { bands: number[]; color: string; compact?: boolean };
+
+/** SwiftUI preview in the iOS equalizer. Absent in older development builds. */
+export function nativeEqualizerPlot(): ComponentType<PlotProps> | null {
+  try {
+    return NativeAudio ? requireNativeView<PlotProps>('SquirmyAudioEngine', 'EqualizerPlot') : null;
+  } catch {
+    return null;
+  }
+}

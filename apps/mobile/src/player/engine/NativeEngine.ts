@@ -81,7 +81,11 @@ export class NativeEngine implements PlayerEngine {
         }
       }),
       this.native.addListener('ended', ({ entryId }) => this.emit({ type: 'ended', entryId })),
-      this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
+      this.native.addListener('error', ({ entryId, message }) => {
+        // The bridge can also deliver unrelated errors while editing text. Only a failure
+        // for an actual queue entry belongs in the playback session.
+        if (entryId && typeof message === 'string') this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) });
+      }),
       this.native.addListener('interrupted', ({ entryId }) => options.onInterrupted?.(entryId)),
       this.native.addListener('resumed', ({ entryId }) => options.onResumed?.(entryId)),
       this.native.addListener('log', ({ message }) => options.log?.(redactMediaUrls(message))),

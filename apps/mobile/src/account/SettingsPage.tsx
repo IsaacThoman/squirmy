@@ -1,14 +1,13 @@
 import {
-  Button, HStack, List, ProgressView, Section, Slider, Spacer, Text, TextField, Toggle, VStack, useNativeState,
+  Button, HStack, List, ProgressView, Section, Spacer, Text, TextField, Toggle, VStack, useNativeState,
 } from '@expo/ui/swift-ui';
 import {
-  accessibilityAddTraits, accessibilityElement, accessibilityLabel, accessibilityValue, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
-  listRowBackground, listRowInsets, monospacedDigit, submitLabel, textInputAutocapitalization, tint,
+  accessibilityAddTraits, accessibilityElement, accessibilityLabel, autocorrectionDisabled, disabled, font, foregroundStyle, frame,
+  listRowBackground, listRowInsets, submitLabel, textInputAutocapitalization, tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { audioTierLabel, canFetch } from '@squirmy/client-core';
 import type { ScrobbleService } from '@squirmy/contracts';
 import { useState } from 'react';
-import { useWindowDimensions } from 'react-native';
 import {
   backdropBlurLabel, backdropStyleAvailable, backdropStyleNote, backdropVibrantLabel, setBackdropStyle, useBackdropStyle,
 } from '../backdropStyle';
@@ -17,15 +16,11 @@ import {
   setAcquireOnDemand,
 } from '../audioFormats';
 import { useViewer } from '../downloads/DownloadsProvider';
-import { isAccessibilitySize } from '../fontScale';
 import { plainButton, Symbol } from '../native/Controls';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { supportedCodecs } from '../player/engine';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
-import {
-  automaticPreamp, clampGain, customEqualizerNote, equalizerBands, equalizerNote, equalizerOptions, equalizerRangeDb, formatGain,
-  maxPreampDb, type EqualizerSetting,
-} from '../player/engine/equalizer';
+import { equalizerLabel } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { queueHeaderOptions, setQueueHeaderMode, useQueueHeaderMode } from '../player/queueHeaders';
 import { SheetPickerRow } from '../SheetUI';
@@ -93,9 +88,9 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
         {!isExternal && <SheetLink page="settings/audio-format" title="Audio Format" value={audioFormatSummary(audioFormatRules(settings))} />}
         <SheetLink page="settings/normalization" title="Volume Normalization"
           value={normalizationOptions.find(option => option.value === settings.normalization)?.label} />
-        {/* The device's own, so they change at once and need no account settings. */}
+        {/* The output choice stays local. Named curves follow the account. */}
         {equalizerAvailable && <SheetLink page="settings/equalizer" title="Equalizer"
-          value={equalizerOptions.find(option => option.value === equalizer.preset)?.label} />}
+          value={equalizerLabel(equalizer, settings.equalizerProfiles)} />}
         {crossfadeAvailable && <SheetLink page="settings/crossfade" title="Crossfade"
           value={crossfadeOptions.find(option => option.value === crossfade)?.label} />}
         {/* Temporary: the owner tries both edges on the phone, then one stays and this goes. */}
@@ -240,16 +235,6 @@ export function CrossfadePage() {
   </SheetPage>;
 }
 
-/** Equalizer, pushed from Settings: the presets, and the bands of the custom curve. */
-export function EqualizerPage() {
-  const [equalizer, setEqualizer] = useEqualizerSetting();
-  return <SheetPage title="Equalizer">
-    <Choices options={equalizerOptions} value={equalizer.preset} footer={equalizerNote}
-      onChange={preset => setEqualizer({ ...equalizer, preset })} />
-    {equalizer.preset === 'custom' && <CustomEqualizer setting={equalizer} onChange={setEqualizer} />}
-  </SheetPage>;
-}
-
 /**
  * Audio Format, pushed from Settings: the four formats in the order Squirmy prefers them, moved
  * by their reorder handles (the page stays in edit mode, as Settings' ordered lists do), then a
@@ -308,55 +293,6 @@ export function WatchPage() {
   const { state } = useAccount();
   if (state.status === 'signedIn' && state.server.external) return null;
   return <SheetPage title="Apple Watch"><WatchSection /></SheetPage>;
-}
-
-/**
- * The custom curve: a slider for each band, as the system's own audio settings have them, and
- * the preamp, automatic until it is moved. Each move plays at once.
- */
-function CustomEqualizer({ setting, onChange }: { setting: EqualizerSetting; onChange: (setting: EqualizerSetting) => void }) {
-  const { fontScale } = useWindowDimensions();
-  const stacked = isAccessibilitySize(fontScale);
-  const { bandsDb, preampDb } = setting.custom;
-  const change = (custom: Partial<EqualizerSetting['custom']>) => onChange({ ...setting, custom: { ...setting.custom, ...custom } });
-  const automatic = automaticPreamp(bandsDb);
-  const untouched = preampDb === null && bandsDb.every(gain => gain === 0);
-  return <Section title="Custom" footer={<Footer>{customEqualizerNote}</Footer>}>
-    {equalizerBands.map((band, index) => <GainSlider key={band.label} label={band.label} spoken={band.spoken}
-      value={bandsDb[index]} min={-equalizerRangeDb} max={equalizerRangeDb} stacked={stacked}
-      onChange={gain => change({ bandsDb: bandsDb.map((old, at) => at === index ? clampGain(gain) : old) })} />)}
-    <GainSlider label="Preamp" spoken="Preamp" value={preampDb ?? automatic} min={-equalizerRangeDb} max={maxPreampDb} stacked={stacked}
-      note={preampDb === null ? 'Automatic' : undefined}
-      onChange={gain => change({ preampDb: Math.min(maxPreampDb, clampGain(gain)) })} />
-    {preampDb !== null && <Button label="Automatic Preamp" onPress={() => change({ preampDb: null })} />}
-    <Button label="Reset" onPress={() => change({ bandsDb: bandsDb.map(() => 0), preampDb: null })} modifiers={[disabled(untouched)]} />
-  </Section>;
-}
-
-/**
- * One band's slider, with its frequency on the left and its gain on the right, in half
- * decibels; `note` goes under the label (the preamp's "Automatic"), so every slider is as wide.
- */
-function GainSlider({ label, spoken, value, min, max, note, stacked, onChange }: {
-  label: string; spoken: string; value: number; min: number; max: number; note?: string;
-  stacked: boolean; onChange: (value: number) => void;
-}) {
-  const colors = useColors();
-  const text = formatGain(value);
-  const caption = <VStack alignment="leading" spacing={1} modifiers={stacked ? [] : [frame({ width: 66, alignment: 'leading' })]}>
-    <Text modifiers={[font({ textStyle: 'subheadline' }), monospacedDigit()]}>{label}</Text>
-    {note && <Text modifiers={[font({ textStyle: 'caption' }), foregroundStyle(colors.muted)]}>{note}</Text>}
-  </VStack>;
-  const gain = <Text modifiers={[font({ textStyle: 'subheadline' }), monospacedDigit(), foregroundStyle(colors.muted),
-    ...(stacked ? [] : [frame({ width: 62, alignment: 'trailing' })])]}>{text}</Text>;
-  const slider = <Slider value={value} min={min} max={max} step={0.5} onValueChange={onChange}
-    modifiers={[tint(colors.accent), accessibilityLabel(spoken), accessibilityValue(`${note ? `${note}, ` : ''}${text.replace('−', 'minus ')}`)]} />;
-  return stacked
-    ? <VStack alignment="leading" spacing={6}>
-      <HStack spacing={8}>{caption}<Spacer minLength={8} />{gain}</HStack>
-      {slider}
-    </VStack>
-    : <HStack spacing={10}>{caption}{slider}{gain}</HStack>;
 }
 
 /**

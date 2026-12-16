@@ -14,11 +14,26 @@ function setup() {
   const saved = new Map<string, string>()
   const storage = { get: (key: string) => saved.get(key) ?? null, set: (key: string, value: string) => { saved.set(key, value) } }
   const fetch = vi.fn<FetchLike>()
-  const connect = () => createExternalClient({ account, baseUrl, token: 'key:private-credential', randomUUID: () => 'salt', storage, fetch })
+  const connect = () => createExternalClient({ account, baseUrl, token: 'key:private-credential', randomUUID: () => '00000000-0000-4000-8000-000000000001', storage, fetch })
   return { saved, storage, fetch, connect }
 }
 
 describe('external account isolation', () => {
+  it('keeps equalizer profiles in local settings across launches without contacting the server', async () => {
+    const { connect, fetch } = setup()
+    const input = { name: 'Desk', bandsDb: Array<number>(10).fill(0), preampDb: null }
+    const created = await connect().userdata.createEqualizerProfile(input)
+    const id = created.equalizerProfiles![0]!.id
+    await connect().userdata.updateSettings({ showRatings: true })
+    await expect(connect().userdata.createEqualizerProfile({ ...input, name: ' DESK ' })).rejects.toMatchObject({ status: 409 })
+    await connect().userdata.updateEqualizerProfile(id, { ...input, preampDb: -3 })
+    expect(await connect().userdata.settings()).toMatchObject({ showRatings: true, equalizerProfiles: [{ ...input, id, preampDb: -3 }] })
+    await connect().userdata.deleteEqualizerProfile(id)
+    expect((await connect().userdata.settings()).equalizerProfiles).toEqual([])
+    await expect(connect().userdata.updateEqualizerProfile(id, input)).rejects.toMatchObject({ status: 404 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('restores a later-page pin on page one, shows it once, and removes the saved preview on unpin', async () => {
     const { connect, saved } = setup()
     const artist = { id: '00000000-0000-8000-8000-000000000001', name: 'Late', image: null, mbid: null, inLibrary: true, blocked: false }
