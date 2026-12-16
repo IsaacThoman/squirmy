@@ -19,10 +19,10 @@ import { canonicalRelease, collectionCounts, collectionFile } from './availabili
 import { cleanTrackList, cleanTrackLists } from './explicit.js'
 import { editionOf, shownVersion, shownVersions } from './versions.js'
 import { resolveMerged, resolveOne } from './redirects.js'
+import { topTrackIds } from './artist-songs.js'
 import { uuidArray } from './sql.js'
 import { alignedTrackSummaries, albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
-const TOP_TRACKS = 10
 const SIMILAR = 10
 
 type DiscographyRow = {
@@ -598,43 +598,6 @@ async function composedOrProducedIds(artistId: string): Promise<string[]> {
       r.title_key, r.id
     limit ${ARTIST_SECTION_PREVIEW}`)
   return rows.map(({ id }) => id)
-}
-
-/**
- * The artist's top tracks: its stored list in rank order (rows merged since followed to
- * the row they became, a title listed twice shown once), else its tracks ranked by
- * completed plays on this server, then popularity.
- */
-async function topTrackIds(artistId: string): Promise<string[]> {
-  const listed = await db.execute<{ id: string; titleKey: string }>(sql`
-    select coalesce(r.merged_into_id, r.id) as id, r.title_key as "titleKey" from artist_top_tracks t
-    join recordings r on r.id = t.recording_id
-    -- A list stored under a row merged into this one counts until the artist is fetched again.
-    where t.artist_id in (select ${artistId}::uuid union select id from artists where merged_into_id = ${artistId})
-    order by t.artist_id = ${artistId} desc, t.position`)
-  if (listed.length > 0) {
-    const seen = new Set<string>()
-    const ids: string[] = []
-    for (const row of listed) {
-      if (seen.has(row.id) || seen.has(`title:${row.titleKey}`)) continue
-      seen.add(row.id)
-      seen.add(`title:${row.titleKey}`)
-      ids.push(row.id)
-      if (ids.length === TOP_TRACKS) break
-    }
-    return ids
-  }
-  const rows = await db.execute<{ id: string }>(sql`
-    select r.id from recordings r
-    where r.merged_into_id is null
-      and r.id in (
-        select ra.recording_id from recording_artists ra where ra.artist_id = ${artistId}
-        union select led.id from recordings led where led.primary_artist_id = ${artistId}
-      )
-    order by (select count(*) from plays p where p.recording_id = r.id and p.completed) desc,
-      r.popularity desc nulls last, r.title_key, r.id
-    limit ${TOP_TRACKS}`)
-  return rows.map((row) => row.id)
 }
 
 /** A cursor into one section of an artist page: the id of the last release listed. */

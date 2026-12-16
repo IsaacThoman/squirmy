@@ -1,0 +1,74 @@
+import { describe, expect, it, vi } from 'vitest';
+import { chooseEqualizer, defaultEqualizer, editableCurve, equalizerCurve } from './equalizer';
+import {
+  activeDevice, connectEqualizer, equalizerState, forgetOutput, previewEqualizer, saveOutput, setEqualizerProfiles,
+  setOutputPort, setStoredEqualizer, storedEqualizer,
+} from './equalizerStore';
+import { followOutputSettings } from './output';
+
+const stored = vi.hoisted(() => new Map<string, unknown>());
+vi.mock('../../data/accountStorage', () => ({
+  accountItem: (name: string, account: string) => ({
+    read: () => stored.get(name + account) ?? null,
+    writeAsync: (value: unknown) => stored.set(name + account, value),
+  }),
+}));
+
+const drive = { id: '01955032-ff35-7000-8000-5433a59dcd44', name: 'Drive', bandsDb: [5, 4, 3, 2, 1, 0, 1, 2, 3, 4], preampDb: null };
+const quiet = { id: '01955032-ff35-7000-8000-5433a59dcd45', name: 'Quiet', bandsDb: [2, 1, 0, 0, 0, 1, 0, 0, 0, 0], preampDb: -4 };
+const car = { uid: 'car', icon: 'car.fill', name: 'Stereo', color: '#BE406C' };
+const buds = { uid: 'buds', icon: 'airpods', name: 'Stereo', color: '#138370' };
+
+describe('equalizer assignments', () => {
+  it('follows the port UID across identical names, reconnects, previews, edits and deletions', () => {
+    connectEqualizer('alice');
+    setEqualizerProfiles('alice', [drive, quiet]);
+    const setEqualizer = vi.fn();
+    const stop = followOutputSettings({ equalizer: true, setEqualizer } as never);
+    setStoredEqualizer(chooseEqualizer(defaultEqualizer, 'vocal'));
+    const fallback = equalizerCurve(storedEqualizer());
+    saveOutput({ ...car, setting: chooseEqualizer(defaultEqualizer, drive.id) });
+    saveOutput({ ...buds, setting: chooseEqualizer(defaultEqualizer, quiet.id) });
+    expect(setEqualizer).toHaveBeenLastCalledWith(fallback);
+    setOutputPort(car);
+    expect(setEqualizer).toHaveBeenLastCalledWith({ bandsDb: drive.bandsDb, preampDb: -5 });
+    previewEqualizer(defaultEqualizer);
+    expect(setEqualizer).toHaveBeenLastCalledWith(null);
+    setOutputPort(buds);
+    expect(setEqualizer).toHaveBeenLastCalledWith({ bandsDb: quiet.bandsDb, preampDb: -4 });
+    setOutputPort(null);
+    expect(setEqualizer).toHaveBeenLastCalledWith(fallback);
+    setOutputPort({ ...car, name: 'Renamed' });
+    expect(activeDevice(equalizerState())).toMatchObject(car);
+    const updated = { ...drive, name: 'Motorway', preampDb: -7 };
+    setEqualizerProfiles('alice', [updated, quiet]);
+    expect(setEqualizer).toHaveBeenLastCalledWith({ bandsDb: drive.bandsDb, preampDb: -7 });
+    setEqualizerProfiles('alice', []);
+    expect(setEqualizer).toHaveBeenLastCalledWith(null);
+    setOutputPort(buds);
+    expect(storedEqualizer()).toEqual(defaultEqualizer);
+    forgetOutput(buds.uid);
+    expect(setEqualizer).toHaveBeenLastCalledWith(fallback);
+    stop();
+  });
+
+  it('keeps the old custom curve, caches profiles offline and isolates each account on the same phone', () => {
+    const old = { preset: 'custom' as const, custom: { bandsDb: quiet.bandsDb, preampDb: 1 } };
+    stored.set('equalizerdevice', old);
+    connectEqualizer('mira');
+    expect(storedEqualizer()).toEqual(old);
+    setEqualizerProfiles('mira', [drive]);
+    const chosen = chooseEqualizer(old, drive.id);
+    saveOutput({ ...car, setting: chosen });
+    connectEqualizer('someone-else');
+    setOutputPort(car);
+    setEqualizerProfiles('mira', []);
+    expect(equalizerState().devices).toEqual([]);
+    expect(equalizerState().profiles).toEqual([]);
+    connectEqualizer('mira');
+    setOutputPort(car);
+    expect(storedEqualizer()).toEqual(chosen);
+    expect(editableCurve(chosen, equalizerState().profiles)).toEqual({ bandsDb: drive.bandsDb, preampDb: null });
+    expect(chooseEqualizer(chosen, 'custom')).toEqual(old);
+  });
+});

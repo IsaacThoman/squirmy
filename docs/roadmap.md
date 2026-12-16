@@ -57,7 +57,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 5. OpenSubsonic
 
-- [x] [Client connections to OpenSubsonic and Jellyfin](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
+- [x] [Client connections to OpenSubsonic, Jellyfin, Plex and Emby](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
 
 - [x] `/rest` router with XML and JSON ([subsonic.md](./server/subsonic.md))
 - [x] App passwords and API keys
@@ -161,6 +161,7 @@ Designed in [audio-engine.md](./audio-engine.md); each item is a pull request fr
 - [x] M3. Fragmented MP4 transcodes and live seeking on iOS
 - [x] M4. Normalization with boost and a true-peak limiter, with a target setting
 - [x] M5. Equalizer, with presets on the phone and the TV and a custom curve on the phone
+- [x] [Synced EQ profiles](./use/ios.md#equalizer), editable on iOS and the web, selectable on Android and Apple TV, with saved output assignments on iOS and the web
 - [x] M6. Crossfade, never within an album played in order
 - [x] Android native Media3 engine, streaming cache, EQ, crossfade and system playback controls ([audio engine](./audio-engine.md#android-engine))
 - [ ] Android Auto validation, full library browsing and playback resumption

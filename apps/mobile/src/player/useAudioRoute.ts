@@ -1,9 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import { AppState, Platform } from 'react-native';
 import NowPlaying from '../../modules/now-playing';
+import { deviceNoun } from '../thisDevice';
+import type { OutputPort } from './engine/equalizerStore';
 import { audioRoute, type AudioRoute } from './audioRoute';
 
 let route: AudioRoute | null = null;
+let port: OutputPort | null = null;
 let read = false;
 const listeners = new Set<() => void>();
 const symbolCache = new Map<string, boolean>();
@@ -19,10 +22,14 @@ function hasSymbol(name: string): boolean {
 
 function load(): boolean {
   const native = NowPlaying;
-  const next = native ? audioRoute(native.currentOutputs(), hasSymbol, Platform.isTV) : null;
+  const outputs = native?.currentOutputs();
+  const next = audioRoute(outputs, hasSymbol, Platform.isTV);
+  const output = outputs?.find(o => o.type !== 'Speaker' && o.type !== 'Receiver') ?? outputs?.[0];
+  const uid = !Platform.isTV && output?.uid;
   read = true;
   // Keep the same object while nothing changed, so the screens that show it do not redraw.
-  if (next?.icon === route?.icon && next?.name === route?.name) return false;
+  if (next?.icon === route?.icon && next?.name === route?.name && (uid || undefined) === port?.uid) return false;
+  port = uid ? { uid, icon: next?.icon ?? (deviceNoun() === 'iPad' ? 'ipad' : 'iphone'), name: next?.name ?? `${deviceNoun()} Speaker` } : null;
   route = next;
   return true;
 }
@@ -41,6 +48,7 @@ function startListening() {
     routes?.remove();
     app.remove();
     stopNative = null;
+    read = false;
   };
 }
 
@@ -61,4 +69,12 @@ function snapshot(): AudioRoute | null {
 /** Where this phone's (or Apple TV's) own sound goes when it is not its speaker or television; null otherwise. */
 export function useAudioRoute(): AudioRoute | null {
   return useSyncExternalStore(subscribe, snapshot);
+}
+
+/** Includes the built-in speaker. Only a real port identifier is safe to bind an EQ to. */
+export function followOutputPort(apply: (output: OutputPort | null) => void) {
+  const stop = subscribe(() => apply(port));
+  snapshot();
+  apply(port);
+  return stop;
 }

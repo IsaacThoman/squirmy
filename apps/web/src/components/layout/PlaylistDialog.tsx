@@ -1,6 +1,7 @@
 import { CreatePlaylistRequest, type PlaylistSummary } from '@squirmy/contracts'
 import { useState, type FormEvent } from 'react'
 import { useFormSubmit } from '@/api/errors'
+import { usePlaylistFields } from '@/auth/external'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Field, FormError, Input } from '@/components/ui/input'
@@ -29,11 +30,14 @@ function PlaylistForm({ playlist, description, onSubmit, onDone }: Omit<Playlist
   const [name, setName] = useState(playlist?.name ?? '')
   const [about, setAbout] = useState(playlist?.description ?? '')
   const [isPublic, setPublic] = useState(playlist?.isPublic ?? false)
+  const fields = usePlaylistFields()
   const form = useFormSubmit(CreatePlaylistRequest, onSubmit)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (await form.submit({ name, description: about.trim() || null, isPublic })) onDone()
+    if (await form.submit({
+      name, ...(fields.description && { description: about.trim() || null }), ...(fields.visibility && { isPublic }),
+    })) onDone()
   }
 
   return (
@@ -45,16 +49,16 @@ function PlaylistForm({ playlist, description, onSubmit, onDone }: Omit<Playlist
         <Field label="Name" htmlFor="playlist-name" error={form.errors.name}>
           <Input id="playlist-name" value={name} onChange={event => setName(event.target.value)} placeholder="Late night drive" maxLength={120} aria-invalid={!!form.errors.name} autoFocus />
         </Field>
-        <Field label="Description" htmlFor="playlist-description" hint="Optional" error={form.errors.description}>
+        {fields.description && <Field label="Description" htmlFor="playlist-description" hint="Optional" error={form.errors.description}>
           <Input id="playlist-description" value={about} onChange={event => setAbout(event.target.value)} placeholder="What it's for" maxLength={2000} />
-        </Field>
-        <label className="flex items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
+        </Field>}
+        {fields.visibility && <label className="flex items-center justify-between gap-4 rounded-lg border px-3 py-2.5">
           <span className="min-w-0">
             <span className="block text-sm font-medium">Visible to everyone on this server</span>
             <span className="block text-xs text-muted-foreground">Other members can find and play it.</span>
           </span>
           <Switch checked={isPublic} onCheckedChange={setPublic} aria-label="Visible to everyone on this server" />
-        </label>
+        </label>}
         <FormError message={form.errors.form} />
         <DialogFooter>
           <DialogClose asChild><Button variant="outline">Cancel</Button></DialogClose>

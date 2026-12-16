@@ -3,7 +3,6 @@ import { getAudioSettings, subscribeAudioSettings } from '../audio-settings'
 import { createBrowserEngine } from './choose'
 import { CrossfadeEngine } from './crossfade-engine'
 import { EngineContext } from './engine-context'
-import { eqGains } from './equalizer'
 import { supportsOutputDevice } from './output'
 import type { BrowserEngine } from './types'
 import { WebPlayerEngine } from './web-engine'
@@ -24,7 +23,8 @@ function createElementEngine(): BrowserEngine {
 export function EngineProvider({ children, elementOnly = false }: { children: ReactNode; elementOnly?: boolean }) {
   const [standard] = useState(() => elementOnly ? createElementEngine() : createBrowserEngine())
   const [replacement, replace] = useState<BrowserEngine | null>(null)
-  const slot = useMemo(() => ({ engine: replacement ?? standard, replace }), [replacement, standard])
+  const [outputDevice, setOutput] = useState('')
+  const slot = useMemo(() => ({ engine: replacement ?? standard, replace, outputDevice }), [replacement, standard, outputDevice])
   const engine = slot.engine
   const mounted = useRef(false)
   useEffect(() => {
@@ -42,18 +42,25 @@ export function EngineProvider({ children, elementOnly = false }: { children: Re
     window.squirmyPageEngine = engine
     return () => { delete window.squirmyPageEngine }
   }, [engine])
-  // This browser's equalizer, crossfade (and Smart transitions) and output device, as they are set and whenever they change.
+  // A missing device plays through the default and uses its EQ until the original returns.
   useEffect(() => {
     let sink: string | null = null
+    let request = 0
     const apply = () => {
-      const { equalizer, outputDevice, crossfadeSeconds, smartTransitions } = getAudioSettings()
-      engine.setEqualizer(eqGains(equalizer))
+      const { outputDevice, crossfadeSeconds, smartTransitions } = getAudioSettings()
       engine.setCrossfade?.(crossfadeSeconds)
       engine.setSmartTransitions?.(smartTransitions)
       if (!supportsOutputDevice() || outputDevice === sink) return
       sink = outputDevice
-      // A device that is gone (unplugged, or its permission withdrawn) leaves the default playing.
-      engine.setOutputDevice(outputDevice).catch(() => engine.setOutputDevice('').catch(() => {}))
+      const id = ++request
+      const fallback = () => {
+        if (request !== id) return
+        setOutput('')
+        void engine.setOutputDevice('').catch(() => {})
+      }
+      void engine.setOutputDevice(outputDevice, fallback).then(() => {
+        if (request === id) setOutput(outputDevice)
+      }, fallback)
     }
     // A device plugged back in is the chosen one again.
     const replugged = () => {
@@ -64,6 +71,7 @@ export function EngineProvider({ children, elementOnly = false }: { children: Re
     const unsubscribe = subscribeAudioSettings(apply)
     navigator.mediaDevices?.addEventListener?.('devicechange', replugged)
     return () => {
+      request++
       unsubscribe()
       navigator.mediaDevices?.removeEventListener?.('devicechange', replugged)
     }

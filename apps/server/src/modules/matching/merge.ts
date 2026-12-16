@@ -16,6 +16,7 @@ import {
   releaseTracks, shares,
 } from '../../database/schema.js'
 import { conflict } from '../../lib/errors.js'
+import { uuidArray } from '../catalog/sql.js'
 
 type Mergeable = typeof recordings | typeof albums | typeof artists
 type EntityType = 'recording' | 'album' | 'artist'
@@ -149,6 +150,52 @@ async function moveAcquisitionOffers(tx: Transaction, from: string, into: string
   await tx.execute(sql`update acquisition_offers set recording_id = ${into} where recording_id = ${from}`)
 }
 
+async function mergeMixReferences(tx: Transaction, collisions: { fromMixId: string; intoMixId: string }[]) {
+  for (const { fromMixId, intoMixId } of collisions) {
+    await tx.execute(sql`
+      update likes t set created_at = f.created_at, imported_heart = f.imported_heart from likes f
+      where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+        and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
+        and f.created_at < t.created_at`)
+    await tx.execute(sql`
+      delete from likes f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+        and exists (select 1 from likes t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
+    await tx.execute(sql`update likes set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
+
+    await tx.execute(sql`
+      update library_pins t set pinned_at = f.pinned_at from library_pins f
+      where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+        and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
+        and f.pinned_at < t.pinned_at`)
+    await tx.execute(sql`
+      delete from library_pins f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+        and exists (select 1 from library_pins t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
+    await tx.execute(sql`update library_pins set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
+
+    await tx.execute(sql`
+      update collection_plays t set played_at = f.played_at from collection_plays f
+      where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+        and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
+        and f.played_at > t.played_at`)
+    await tx.execute(sql`
+      delete from collection_plays f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
+        and exists (select 1 from collection_plays t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
+    await tx.execute(sql`update collection_plays set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
+  }
+}
+
+async function moveArtistSongMixes(tx: Transaction, from: string, into: string) {
+  const collisions = await tx.execute<{ fromMixId: string; intoMixId: string }>(sql`
+    select f.id as "fromMixId", t.id as "intoMixId" from artist_song_mixes f
+    join artist_song_mixes t on t.user_id = f.user_id and t.kind = f.kind and t.artist_id = ${into}
+    where f.artist_id = ${from}`)
+  if (collisions.length) {
+    await mergeMixReferences(tx, collisions)
+    await tx.execute(sql`delete from artist_song_mixes where id = any(${uuidArray(collisions.map(row => row.fromMixId))})`)
+  }
+  await tx.execute(sql`update artist_song_mixes set artist_id = ${into} where artist_id = ${from}`)
+}
+
 /**
  * Re-points Similar songs mixes (`similar_mixes.seed_id`). When a user already has a mix
  * seeded on `into`, its saves, pins and collection plays absorb the losing mix's before the
@@ -165,37 +212,7 @@ async function moveSimilarMixes(tx: Transaction, seedType: 'track' | 'album' | '
       update similar_mixes t set opened_at = greatest(t.opened_at, f.opened_at) from similar_mixes f
       where f.seed_type = ${seedType} and f.seed_id = ${from}
         and t.user_id = f.user_id and t.seed_type = ${seedType} and t.seed_id = ${into}`)
-    for (const { fromMixId, intoMixId } of collisions) {
-      await tx.execute(sql`
-        update likes t set created_at = f.created_at, imported_heart = f.imported_heart from likes f
-        where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
-          and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
-          and f.created_at < t.created_at`)
-      await tx.execute(sql`
-        delete from likes f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
-          and exists (select 1 from likes t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
-      await tx.execute(sql`update likes set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
-
-      await tx.execute(sql`
-        update library_pins t set pinned_at = f.pinned_at from library_pins f
-        where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
-          and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
-          and f.pinned_at < t.pinned_at`)
-      await tx.execute(sql`
-        delete from library_pins f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
-          and exists (select 1 from library_pins t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
-      await tx.execute(sql`update library_pins set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
-
-      await tx.execute(sql`
-        update collection_plays t set played_at = f.played_at from collection_plays f
-        where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
-          and t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId}
-          and f.played_at > t.played_at`)
-      await tx.execute(sql`
-        delete from collection_plays f where f.entity_type = 'mix' and f.entity_id = ${fromMixId}
-          and exists (select 1 from collection_plays t where t.user_id = f.user_id and t.entity_type = 'mix' and t.entity_id = ${intoMixId})`)
-      await tx.execute(sql`update collection_plays set entity_id = ${intoMixId} where entity_type = 'mix' and entity_id = ${fromMixId}`)
-    }
+    await mergeMixReferences(tx, collisions)
     await tx.execute(sql`
       delete from similar_mixes f where f.seed_type = ${seedType} and f.seed_id = ${from}
         and exists (
@@ -351,6 +368,7 @@ export async function mergeArtist(fromId: string, intoId: string, executor: Exec
     await moveLibraryPins(tx, 'artist', fromId, into)
     await moveBlocks(tx, 'artist', fromId, into)
     await moveSimilarMixes(tx, 'artist', fromId, into)
+    await moveArtistSongMixes(tx, fromId, into)
     await tx.execute(sql`
       update ${artists} a set image_asset_id = coalesce(a.image_asset_id, f.image_asset_id),
         disambiguation = coalesce(a.disambiguation, f.disambiguation),

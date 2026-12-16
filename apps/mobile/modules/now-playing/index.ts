@@ -19,7 +19,7 @@ export type NowPlayingItem = {
 export type AudioInterruption = { type: 'began' } | { type: 'ended'; shouldResume: boolean };
 
 /** An output of the audio route: `type` is the port type, such as `AirPlay`, `Speaker` or `BluetoothA2DPOutput`. */
-export type AudioOutput = { type: string; name: string };
+export type AudioOutput = { type: string; name: string; uid?: string };
 
 /** A rectangle in window coordinates (`measureInWindow`), in points. */
 export type WindowRect = { x: number; y: number; width: number; height: number };

@@ -1,7 +1,7 @@
 import type { AlbumSummary, LibraryItem, LibraryItemsQuery, Page, PlaybackDescriptor, PlaylistDetail } from '@squirmy/contracts'
 import type { ApiClient, FetchLike } from '../api/client.js'
 
-export type ExternalKind = 'subsonic' | 'jellyfin'
+export type ExternalKind = 'subsonic' | 'jellyfin' | 'plex' | 'emby'
 export type ExternalLibrary = { id: string; name: string }
 export type ExternalAccount = {
   kind: ExternalKind
@@ -46,6 +46,8 @@ export type ExternalPlay = {
   state: 'playing' | 'paused' | 'stopped'
 }
 export type ExternalBackend = {
+  /** The server stores favorites and star ratings as one value. */
+  ratingFavorites?: boolean
   /** Original attachment, independent of the codecs the player can decode offline. */
   downloadFile?: (trackId: string) => Promise<PlaybackDescriptor>
   /** Apply the selected slots in a single edit, before changing any entry IDs. */

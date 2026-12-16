@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExternalAccount } from '@squirmy/client-core';
 import { accountPage } from './AccountPages';
+import { connectEqualizer, equalizerState, saveOutput, setEqualizerProfiles, setOutputPort, storedEqualizer } from '../player/engine/equalizerStore';
+import { chooseEqualizer, defaultEqualizer } from '../player/engine/equalizer';
 import { AudioFormatScreen as IosAudioFormatScreen } from './AudioFormatScreen.ios';
 import { AudioFormatPage, NormalizationPage, PasskeysPage, SettingsPage, WatchPage } from './SettingsPage';
 import { PasskeysSection as IosPasskeysSection } from './PasskeysSection.ios';
@@ -17,6 +19,7 @@ const harness = vi.hoisted(() => ({
   supportsPasskeys: false,
   external: undefined as ExternalAccount | undefined,
   equalizerAvailable: false,
+  createProfile: vi.fn(),
   crossfadeAvailable: false,
   backdropStyleAvailable: false,
   tabBarMinimizeAvailable: false,
@@ -70,6 +73,7 @@ vi.mock('@expo/ui/swift-ui', () => {
       <button type="button" onClick={onPress as (() => void) | undefined}>{label as string}{children}</button>
     ),
     HStack: Pass,
+    NavigationLink: Pass,
     List: Object.assign(Pass, { ForEach: () => null }),
     ProgressView: () => <span role="progressbar" />,
     Section: ({ title, children, footer }: Props) => <section aria-label={title as string | undefined}>{children}{footer as ReactNode}</section>,
@@ -77,7 +81,8 @@ vi.mock('@expo/ui/swift-ui', () => {
     Slider: () => null,
     Spacer: () => null,
     Text: ({ children }: Props) => <span>{children}</span>,
-    TextField: () => <input />,
+    TextField: ({ placeholder, onTextChange }: Props) => <input placeholder={placeholder as string}
+      onChange={event => (onTextChange as (name: string) => void)?.(event.target.value)} />,
     Toggle: ({ children }: Props) => <div>{children}</div>,
     VStack: Pass,
     useNativeState: (value: unknown) => ({ value }),
@@ -88,9 +93,12 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => {
   return {
     accessibilityAddTraits: mod, accessibilityElement: mod, accessibilityLabel: mod, accessibilityValue: mod,
     autocorrectionDisabled: mod, buttonStyle: mod, disabled: mod, font: mod, foregroundStyle: mod, frame: mod,
-    listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
+    listRowBackground: mod, listRowInsets: mod, monospacedDigit: mod, padding: mod, submitLabel: mod, textInputAutocapitalization: mod, tint: mod,
+    background: mod, shapes: { circle: mod },
   };
 });
+vi.mock('../../modules/audio-engine', () => ({ nativeEqualizerPlot: () => null }));
+vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null, writeAsync: vi.fn() }) }));
 vi.mock('../../modules/passkeys', () => ({
   createPasskey: vi.fn(),
   PasskeyError: class extends Error {},
@@ -111,7 +119,7 @@ vi.mock('../downloads/DownloadsPage', () => ({ DownloadsPage: () => <div>Downloa
 vi.mock('./DeleteAccountPage', () => ({ DeleteAccountPage: () => <div>DeleteAccountPage</div> }));
 vi.mock('./PairTvSheet', () => ({ PairingSteps: () => <div>PairingSteps</div>, pairingTitle: 'Sign In a Device' }));
 vi.mock('./UploadsPage', () => ({ UploadsPage: () => <div>UploadsPage</div>, UploadAlbumPage: () => <div>UploadAlbumPage</div> }));
-vi.mock('../native/Controls', () => ({ plainButton: {}, Symbol: () => null }));
+vi.mock('../native/Controls', () => ({ plainButton: {}, hitShape: {}, Symbol: () => null }));
 vi.mock('../playback', () => ({
   useCrossfadeAvailable: () => harness.crossfadeAvailable, useEqualizerAvailable: () => harness.equalizerAvailable, useNormalizationBoosts: () => true,
 }));
@@ -124,7 +132,11 @@ vi.mock('../player/engine/output', () => ({
 vi.mock('../player/queueHeaders', () => ({
   queueHeaderOptions: [], setQueueHeaderMode: vi.fn(), useQueueHeaderMode: () => 'top',
 }));
-vi.mock('../SheetUI', () => ({ SheetPickerRow: ({ label }: { label: string }) => <div>{label}</div> }));
+vi.mock('../SheetUI', () => ({
+  SheetPickerRow: ({ label }: { label: string }) => <div>{label}</div>,
+  SheetAction: ({ title, onPress, disabled }: { title: string; onPress: () => void; disabled: boolean }) =>
+    <button type="button" disabled={disabled} onClick={onPress}>{title}</button>,
+}));
 vi.mock('../SheetStack', () => ({
   SheetLink: ({ title }: { title: string }) => <button type="button">{title}</button>,
   SheetPage: ({ title, children }: { title: string; children?: ReactNode }) => <div role="region" aria-label={title}>{children}</div>,
@@ -150,7 +162,10 @@ vi.mock('./AccountProvider', () => ({
       server: { url: 'https://music.example.com', passkeysAvailable: harness.passkeysAvailable, external: harness.external },
     },
   }),
-  useSignedInApi: () => ({ auth: { security: vi.fn(), deletePasskey: vi.fn(), renamePasskey: vi.fn(), startPasskey: vi.fn(), addPasskey: vi.fn() } }),
+  useSignedInApi: () => ({
+    userdata: { createEqualizerProfile: harness.createProfile },
+    auth: { security: vi.fn(), deletePasskey: vi.fn(), renamePasskey: vi.fn(), startPasskey: vi.fn(), addPasskey: vi.fn() },
+  }),
 }));
 vi.mock('../data/queries', () => ({
   useScrobbling: () => ({ data: undefined }),
@@ -212,6 +227,63 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('iOS equalizer', () => {
+  const car = { uid: 'car', name: 'Car', icon: 'car.fill', color: '#556075' };
+  const drive = { id: '01955032-ff35-7000-8000-5433a59dcd44', name: 'Drive', ...defaultEqualizer.custom };
+  afterEach(() => { connectEqualizer(null); });
+
+  it('assigns a tapped profile to the saved output and leaves the default alone', () => {
+    connectEqualizer('driver');
+    setOutputPort(car);
+    saveOutput({ ...car, setting: defaultEqualizer });
+    setEqualizerProfiles('driver', [drive]);
+    wrap(accountPage('settings/equalizer'));
+    fireEvent.click(screen.getByRole('button', { name: 'Drive' }));
+    expect(storedEqualizer().profileId).toBe(drive.id);
+    expect(equalizerState().fallback).toEqual(defaultEqualizer);
+  });
+
+  it('offers to save a custom curve and lets a disconnected output edit its own bands', () => {
+    connectEqualizer('custom');
+    setOutputPort(car);
+    saveOutput({ ...car, setting: chooseEqualizer(defaultEqualizer, 'custom') });
+    const overview = wrap(accountPage('settings/equalizer'));
+    expect(screen.getByRole('button', { name: 'Save as Profile' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Bands' })).toBeTruthy();
+    overview.unmount();
+    setOutputPort(null);
+    wrap(accountPage('eq-output/car'));
+    expect(screen.getByRole('region', { name: 'Bands' })).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'Save Device' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByPlaceholderText('Device Name'), { target: { value: 'Roadster' } });
+    fireEvent.click(save);
+    expect(equalizerState().devices[0]).toMatchObject({ uid: 'car', name: 'Roadster', setting: { preset: 'custom' } });
+    expect(storedEqualizer()).toEqual(defaultEqualizer);
+  });
+
+  it('checks duplicate names and never assigns a new profile to an output that connected during editing', async () => {
+    connectEqualizer('listener');
+    setOutputPort(car);
+    setEqualizerProfiles('listener', [drive]);
+    const newProfile = { ...drive, id: '01955032-ff35-7000-8000-5433a59dcd45', name: 'Quiet' };
+    harness.createProfile.mockResolvedValueOnce({ equalizerProfiles: [drive, newProfile] });
+    wrap(accountPage('eq-profile/new'));
+    const name = screen.getByPlaceholderText('Profile Name');
+    const save = screen.getByRole('button', { name: 'Save Profile' });
+    fireEvent.change(name, { target: { value: ' drive ' } });
+    expect(screen.getByText('You already have a profile with this name.')).toBeTruthy();
+    fireEvent.click(save);
+    expect(harness.createProfile).not.toHaveBeenCalled();
+    fireEvent.change(name, { target: { value: 'Quiet' } });
+    act(() => setOutputPort({ uid: 'buds', name: 'Earbuds', icon: 'airpods' }));
+    expect(screen.queryByText('Live Preview')).toBeNull();
+    fireEvent.click(save);
+    await waitFor(() => expect(equalizerState().profiles).toEqual([drive, newProfile]));
+    expect(storedEqualizer()).toEqual(defaultEqualizer);
+  });
+});
 
 describe('SettingsPage passkeys gate & offline/error pages', () => {
   it('hides the Passkeys link on iOS when the server or device does not support passkeys, and shows it when both do', () => {

@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { cn } from '@/lib/utils'
 
 type SectionHeaderProps = {
-  title: string
+  title: ReactNode
   /** Where "See all" leads. */
   href?: string
   action?: ReactNode

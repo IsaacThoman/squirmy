@@ -2,7 +2,7 @@ import { albumPresentation, isArtistBlocked, type Viewer } from '@squirmy/client
 import type { AlbumSummary, Artwork } from '@squirmy/contracts';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   FlatList, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View, type StyleProp, type ViewStyle, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
@@ -245,11 +245,11 @@ export function CollectionRail({ items, size: baseSize = 131, wideSize = wideRai
  */
 const iosPhoneOrPad = Platform.OS === 'ios' && !Platform.isTV;
 
-export function SectionTitle({ title, detail, onPress, style }: { title: string; detail?: string; onPress?: () => void; style?: StyleProp<ViewStyle> }) {
+export function SectionTitle({ title, control, detail, onPress, style }: { title: string; control?: ReactNode; detail?: string; onPress?: () => void; style?: StyleProp<ViewStyle> }) {
   const styles = useStyles();
   // A native button has no text baseline to line up with, so a row with one is centred instead.
-  return <View style={[styles.sectionTitle, !onPress && styles.sectionTitleText, style]}>
-    <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.sectionText}>{title}</Text>
+  return <View style={[styles.sectionTitle, !onPress && !control && styles.sectionTitleText, style]}>
+    {control ?? <Text accessibilityRole="header" maxFontSizeMultiplier={displayFontScale} style={styles.sectionText}>{title}</Text>}
     {detail && <Text maxFontSizeMultiplier={secondaryFontScale} style={styles.sectionDetail}>{detail}</Text>}
     {/* iOS: muted, as the native lists' section titles have it (`BrowseCells.swift`). */}
     {onPress && <BrowseButton label={`See all ${title.toLowerCase()}`} title={iosPhoneOrPad ? 'See All' : 'See all'} muted={iosPhoneOrPad} icon="chevron.right" onPress={onPress} />}

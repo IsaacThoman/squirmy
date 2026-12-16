@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  automaticPreamp, clampGain, defaultEqualizer, equalizerBands, equalizerCurve, equalizerOptions, formatGain, readEqualizer,
+  automaticPreamp, clampGain, defaultEqualizer, equalizerBands, equalizerChoices, equalizerCurve, equalizerOptions, formatGain, readEqualizer,
   tvEqualizerOptions, type EqualizerSetting,
 } from './equalizer';
 
@@ -47,11 +47,17 @@ describe('readEqualizer', () => {
   });
 
   it('keeps gains in range, in half decibels', () => {
-    expect(readEqualizer(custom([40, -40, 0.3, 0.26, 0, 0, 0, 0, 0, 0], 99)).custom).toEqual({ bandsDb: [12, -12, 0.5, 0.5, 0, 0, 0, 0, 0, 0], preampDb: 12 });
+    expect(readEqualizer(custom([40, -40, 0.3, 0.26, 0, 0, 0, 0, 0, 0], 99)).custom).toEqual({ bandsDb: [12, -12, 0.5, 0.5, 0, 0, 0, 0, 0, 0], preampDb: 6 });
   });
 });
 
 describe('labels', () => {
+  it('distinguishes a saved profile from a preset with the same name', () => {
+    const options = equalizerChoices([{ id: 'id', name: 'Off', ...defaultEqualizer.custom }]);
+    expect(options).toContainEqual({ label: 'Off', value: 'off' });
+    expect(options).toContainEqual({ label: 'Off (Profile)', value: 'id' });
+  });
+
   it('formats gains as the editor shows them', () => {
     expect(formatGain(0)).toBe('0 dB');
     expect(formatGain(3)).toBe('+3 dB');

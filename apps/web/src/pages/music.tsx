@@ -3,7 +3,7 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * Route containers for the music pages. Each one gathers its data with TanStack Query and
  * hands it to a view in components/views.
  */
-import { filterKind, searchFilters, searchItemsOfKind, type SearchFilter } from '@squirmy/client-core'
+import { artistSongEmpty, artistSongKinds, artistSongTitles, filterKind, searchFilters, searchItemsOfKind, type SearchFilter } from '@squirmy/client-core'
 import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { COMMAND_TRACK_LIMIT, SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
@@ -13,7 +13,7 @@ import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
-  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
+  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useArtistSongs, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
   useCustomMixes, useCustomMixMutations, useDailyMixes, useLikedMixes, useLikedTracks, useMix, useMixRefreshing, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { errorMessage } from '@/api/errors'
@@ -35,7 +35,7 @@ import {
   type LibraryFilterName,
 } from '@/components/views/library-state'
 import { mixMenuEntries } from '@/components/music/mix-menu'
-import { HomeSongsView, LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
+import { SongsView, LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
 import { AlbumPreview, ArtistPreview } from '@/components/views/Previews'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { WantlistView } from '@/components/views/WantlistView'
@@ -193,7 +193,7 @@ export function HomeSongsPage() {
           )
         }
         return (
-          <HomeSongsView
+          <SongsView
             key={section.id}
             section={section}
             menu={mixMenuEntries({
@@ -245,6 +245,38 @@ export function ArtistPage() {
   return (
     <Loaded query={query} skeleton={summary ? <ArtistPreview artist={summary} /> : <CollectionSkeleton round />}>
       {artist => <ArtistView key={artist.id} artist={artist} onPlayAlbum={album => void playAlbum(album)} />}
+    </Loaded>
+  )
+}
+
+export function ArtistSongsPage() {
+  const { id = '', kind: slug } = useParams()
+  const external = useIsExternal()
+  const kind = artistSongKinds.find(value => value === slug && (!external || value === 'top'))
+  const mix = useArtistSongs(id, kind ?? 'top', Boolean(kind) && !external)
+  if (!kind) return <NotFoundPage />
+  return external ? <ExternalTopSongs id={id} /> : <LoadedMix query={mix} />
+}
+
+function ExternalTopSongs({ id }: { id: string }) {
+  const artist = useArtist(id)
+  const controls = usePlayerControls()
+  const library = useLibrary()
+  const viewer = useViewer()
+  return (
+    <Loaded query={artist} skeleton={<CollectionSkeleton />}>
+      {data => (
+        <SongsView
+          artist={data}
+          section={{ id: data.id, title: artistSongTitles.top, tracks: data.topTracks }}
+          emptyMessage={artistSongEmpty.top}
+          menu={mixMenuEntries({
+            onEnqueue: placement => controls.enqueue(data.topTracks.filter(track => isPlayable(track, viewer)), placement),
+            playlists: library.playlists,
+            onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, data.topTracks) : library.newPlaylist(data.topTracks)),
+          })}
+        />
+      )}
     </Loaded>
   )
 }

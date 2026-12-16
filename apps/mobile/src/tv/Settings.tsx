@@ -16,7 +16,7 @@ import { useUpdateSettings, useUserSettings } from '../data/queries';
 import { useAccountStorage } from '../account/storageUsage';
 import { useCrossfadeAvailable, useEqualizerAvailable, useNormalizationBoosts } from '../playback';
 import { crossfadeNote, crossfadeOptions, smartTransitionsLabel, smartTransitionsNote } from '../player/engine/crossfade';
-import { equalizerNote, equalizerOptions, tvEqualizerOptions } from '../player/engine/equalizer';
+import { chooseEqualizer, equalizerChoices, equalizerLabel, equalizerNote } from '../player/engine/equalizer';
 import { useCrossfadeSetting, useEqualizerSetting, useSmartTransitionsSetting } from '../player/engine/output';
 import { cacheNote, limitOptions, useStorageSection } from '../streamingCache/settings';
 import { Icon } from '../ui';
@@ -174,7 +174,7 @@ export function TvSettingsScreen() {
           note={tvQualityNote} onNote={setNote} onPress={() => open('quality')} />
         <Row title={adaptiveQualityLabel} value={onOff(settings.adaptiveQuality)} note={adaptiveQualityNote} onNote={setNote}
           onPress={() => screen.update({ adaptiveQuality: !settings.adaptiveQuality })} />
-        {equalizerAvailable && <Row title="Equalizer" value={optionLabel(equalizerOptions, equalizer.preset)} chevron
+        {equalizerAvailable && <Row title="Equalizer" value={equalizerLabel(equalizer, settings.equalizerProfiles)} chevron
           note={equalizerNote} onNote={setNote} onPress={() => open('equalizer')} />}
         {crossfadeAvailable && <Row title="Crossfade" value={optionLabel(crossfadeOptions, crossfade)} chevron
           note={crossfadeNote} onNote={setNote} onPress={() => open('crossfade')} />}
@@ -320,6 +320,7 @@ function TvCacheLimitScreen() {
 function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
   const router = useRouter();
   const [equalizer, setEqualizer] = useEqualizerSetting();
+  const profiles = useUserSettings().data?.equalizerProfiles;
   const [crossfade, setCrossfade] = useCrossfadeSetting();
   const [idleReturn, setIdleReturn] = useIdleReturnSetting();
   const spec = choice === 'idleReturn' ? {
@@ -328,10 +329,10 @@ function TvDeviceChoiceScreen({ choice }: { choice: DeviceChoice }) {
     choose: (value: string) => setIdleReturn(Number(value)),
   } : choice === 'equalizer'
     ? {
-      title: 'Equalizer', note: equalizerNote, current: equalizer.preset as string,
+      title: 'Equalizer', note: equalizerNote, current: equalizer.profileId ?? equalizer.preset,
       // A custom curve set before (on a build that had the editor) still shows as chosen.
-      options: (equalizer.preset === 'custom' ? equalizerOptions : tvEqualizerOptions) as readonly { value: string; label: string }[],
-      choose: (value: string) => setEqualizer({ ...equalizer, preset: value as typeof equalizer.preset }),
+      options: equalizerChoices(profiles, equalizer.preset === 'custom'),
+      choose: (value: string) => setEqualizer(chooseEqualizer(equalizer, value)),
     }
     : {
       title: 'Crossfade', note: crossfadeNote, current: String(crossfade),

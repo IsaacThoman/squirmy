@@ -2,26 +2,26 @@ import { z } from 'zod'
 import type { CreatePlaylistRequest, PageQuery, PlaylistDetail, PlaylistSummary } from '@squirmy/contracts'
 import { ApiError, type ApiClient, type CallOptions } from '../api/client.js'
 import { collectionArt } from './helpers.js'
-import { itemResult, ticksMs, type JellyfinClient, type JellyfinItem } from './jellyfin-client.js'
+import { itemResult, jellyfinItem, ticksMs, type JellyfinClient, type JellyfinItem } from './jellyfin-client.js'
 
 const created = z.object({ Id: z.string() })
 const permission = z.object({ CanEdit: z.boolean() })
 const details = z.object({ OpenAccess: z.boolean(), ItemIds: z.array(z.string()).nullish() })
-const stale = () => new ApiError(409, 'playlist_changed', 'This playlist changed on Jellyfin. Reload it and try again.')
 
 export function jellyfinPlaylists(client: JellyfinClient) {
-  const { id, remote, request, localUserId, account: { userId, username } } = client
+  const { id, remote, request, localUserId, emby, account: { userId, username } } = client
+  const stale = () => new ApiError(409, 'playlist_changed', 'This playlist changed on ' + client.name + '. Reload it and try again.')
   const path = (playlistId: string) => '/Playlists/' + encodeURIComponent(remote(playlistId))
   const access = new Map<string, { owner: boolean; edit: boolean; isPublic: boolean }>()
 
   function summary(item: JellyfinItem): PlaylistSummary {
     const artwork = client.cover(item.Id, item.ImageTags?.Primary)
     const known = access.get(item.Id)
-    const mine = known?.owner ?? item.CanDelete === true
+    const mine = known?.owner ?? (item.CanDelete === true && item.CanManageAccess !== false)
     return {
       id: id('playlist', item.Id), name: item.Name, description: item.Overview ?? null,
-      ownerId: mine ? localUserId : id('playlist-owner', item.Id), ownerName: mine ? username : 'Jellyfin',
-      collaboratorRole: !mine && known?.edit ? 'edit' : null, isPublic: known?.isPublic ?? false,
+      ownerId: mine ? localUserId : id('playlist-owner', item.Id), ownerName: mine ? username : client.name,
+      collaboratorRole: !mine && (known?.edit ?? item.CanEditItems) ? 'edit' : null, isPublic: known?.isPublic ?? false,
       trackCount: item.ChildCount ?? 0, durationMs: ticksMs(item.RunTimeTicks), artworks: artwork ? [artwork] : [],
       updatedAt: item.DateLastMediaAdded ?? item.DateCreated ?? new Date(0).toISOString(),
     }
@@ -34,7 +34,8 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   // playlist and the current user's item-edit permission before any destructive action.
   async function metadata(playlistId: string) {
     const item = await client.item(playlistId)
-    if (item.Type !== 'Playlist') throw new ApiError(404, 'not_found', 'Playlist not found.')
+    if (item.Type !== 'Playlist' || item.Id !== remote(playlistId)) throw new ApiError(404, 'not_found', 'Playlist not found.')
+    if (emby) return { result: summary(item), ids: undefined }
     const url = path(playlistId)
     const [data, edit] = await Promise.all([
       request(url, details).catch(error => {
@@ -58,7 +59,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
     // On Jellyfin 12 the PlaylistItemId can be the song ID, including for duplicates.
     const occurrences = new Map<string, number>()
     const items = data.Items.map(row => {
-      const key = row.PlaylistItemId || row.Id
+      const key = row.PlaylistItemId || (emby ? '' : row.Id)
       const count = occurrences.get(key) ?? 0
       occurrences.set(key, count + 1)
       return { itemId: id('playlist-entry', JSON.stringify([playlistId, key, count])), track: client.track(row), addedAt: row.DateCreated ?? result.updatedAt }
@@ -69,26 +70,77 @@ export function jellyfinPlaylists(client: JellyfinClient) {
 
   function requireAccess(result: PlaylistSummary, ownerOnly = false) {
     if (result.ownerId !== localUserId && (ownerOnly || !result.collaboratorRole)) {
-      throw new ApiError(403, 'forbidden', 'You can’t edit this Jellyfin playlist.')
+      throw new ApiError(403, 'forbidden', 'You can’t edit this ' + client.name + ' playlist.')
     }
   }
 
   // UpdatePlaylist accepts the ordered IDs. Avoid MoveItem or RemoveItem, which cannot
   // select a specific duplicate on servers that identify entries by song. Refuse to
   // overwrite hidden or concurrently changed rows.
-  async function changeOrder(current: PlaylistDetail, items: PlaylistDetail['items']) {
+  async function changeOrder(current: PlaylistDetail, items: PlaylistDetail['items'], moved?: string) {
     requireAccess(current)
+    if (emby) {
+      // Emby gives duplicate songs distinct playlist entry IDs. Its move and
+      // delete endpoints take those IDs, never the ID of the song itself.
+      const entry = (itemId: string) => {
+        const [list, key, occurrence] = JSON.parse(remote(itemId))
+        if (list !== current.id || !key || occurrence !== 0) throw stale()
+        return key as string
+      }
+      const url = path(current.id) + '/Items'
+      if (moved) {
+        const index = items.findIndex(i => i.itemId === moved)
+        await request(url + '/' + encodeURIComponent(entry(moved)) + '/Move/' + index, z.unknown(), { method: 'POST' })
+      } else {
+        const kept = new Set(items.map(item => item.itemId))
+        const removed = current.items.filter(item => !kept.has(item.itemId)).map(item => entry(item.itemId))
+        await request(url, z.unknown(), { method: 'DELETE', query: { entryIds: removed.join(',') } })
+      }
+      return playlist(current.id)
+    }
     const { ItemIds: ids } = await request(path(current.id), details)
     if (!ids || ids.length !== current.items.length || current.items.some((i, n) => remote(i.track.id) !== ids[n])) throw stale()
     await request(path(current.id), z.unknown(), { method: 'POST', body: { Ids: items.map(i => remote(i.track.id)) } })
     return playlist(current.id)
   }
 
+  async function append(playlistId: string, additions: string[]) {
+    // Stay below common reverse-proxy request-line limits for large albums.
+    for (let i = 0; i < additions.length; i += 80) {
+      await request(path(playlistId) + '/Items', z.unknown(), {
+        method: 'POST', query: { ids: additions.slice(i, i + 80).join(','), userId },
+      })
+    }
+  }
+
   async function createPlaylist(body: CreatePlaylistRequest, tracks: string[] = []) {
-    const { Id } = await request('/Playlists', created, {
-      method: 'POST', body: { UserId: userId, MediaType: 'Audio', Name: body.name, Ids: tracks.map(remote), IsPublic: body.isPublic ?? false },
+    const ids = tracks.map(remote)
+    const { Id } = await request('/Playlists', created, emby ? {
+      method: 'POST', query: { userId, mediaType: 'Audio', name: body.name, ids: ids.length ? ids.slice(0, 80).join(',') : undefined },
+    } : {
+      method: 'POST', body: { UserId: userId, MediaType: 'Audio', Name: body.name, Ids: ids, IsPublic: body.isPublic ?? false },
     })
-    return (await metadata(id('playlist', Id))).result
+    const playlistId = id('playlist', Id)
+    if (emby && ids.length > 80) await append(playlistId, ids.slice(80))
+    if (emby && body.description) return updatePlaylist(playlistId, { description: body.description })
+    return (await metadata(playlistId)).result
+  }
+
+  const updatePlaylist: ApiClient['userdata']['updatePlaylist'] = async (playlistId, body) => {
+    if (emby) {
+      // Emby replaces the item's metadata in full. Keep the original DTO local
+      // to this edit so a rename preserves descriptions, tags and artwork.
+      const itemId = encodeURIComponent(remote(playlistId))
+      const original = await request(client.itemPath(itemId), jellyfinItem.loose(), { query: { fields: 'ShareLevel,CanDelete' } })
+      if (original.Type !== 'Playlist' || original.Id !== remote(playlistId)) throw stale()
+      requireAccess(summary(original), true)
+      const changes = { ...original, Name: body.name ?? original.Name, Overview: body.description === undefined ? original.Overview : body.description }
+      await request('/Items/' + itemId, z.unknown(), { method: 'POST', body: changes })
+    } else {
+      requireAccess((await metadata(playlistId)).result, true)
+      await request(path(playlistId), z.unknown(), { method: 'POST', body: { Name: body.name, IsPublic: body.isPublic } })
+    }
+    return (await metadata(playlistId)).result
   }
 
   async function removePlaylistItems(playlistId: string, itemIds: string[]) {
@@ -101,12 +153,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
   }
 
   const operations: Partial<ApiClient['userdata']> = {
-    playlists, playlist, createPlaylist,
-    async updatePlaylist(playlistId, body) {
-      requireAccess((await metadata(playlistId)).result, true)
-      await request(path(playlistId), z.unknown(), { method: 'POST', body: { Name: body.name, IsPublic: body.isPublic } })
-      return (await metadata(playlistId)).result
-    },
+    playlists, playlist, createPlaylist, updatePlaylist,
     async deletePlaylist(playlistId) {
       requireAccess((await metadata(playlistId)).result, true)
       await request('/Items/' + encodeURIComponent(remote(playlistId)), z.unknown(), { method: 'DELETE' })
@@ -122,12 +169,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
         seen.add(track)
         return [track]
       })
-      // Stay below common reverse-proxy request-line limits for large albums.
-      for (let i = 0; i < additions.length; i += 80) {
-        await request(path(playlistId) + '/Items', z.unknown(), {
-          method: 'POST', query: { ids: additions.slice(i, i + 80).join(','), userId },
-        })
-      }
+      await append(playlistId, additions)
       return playlist(playlistId)
     },
     async movePlaylistItem(playlistId, { itemId, toIndex, anchor }) {
@@ -142,7 +184,7 @@ export function jellyfinPlaylists(client: JellyfinClient) {
         index = at + Number(anchor.side === 'after')
       }
       items.splice(index, 0, item)
-      return changeOrder(current, items)
+      return changeOrder(current, items, itemId)
     },
     removePlaylistItem: (playlistId, itemId) => removePlaylistItems(playlistId, [itemId]),
     async dedupePlaylist(playlistId) {

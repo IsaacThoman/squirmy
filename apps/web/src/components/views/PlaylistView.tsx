@@ -1,11 +1,12 @@
 import { DownloadedBadge } from '@/offline/DownloadedBadge'
 import { useDownloadMenu } from '@/offline/use-download-menu'
 import type { Artwork, MixDetail, PlaybackContext, PlaylistDetail, TrackSummary } from '@squirmy/contracts'
-import { describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
+import { artistSongEmpty, describeMixSources, headingTitle, mixRefreshPhrase } from '@squirmy/client-core'
 import { ArrowDownUp, AudioLines, Globe, Heart, ListMusic, Lock, MoreHorizontal, Pencil, Play, SearchX, Share2, Shuffle, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { MoreFailure } from '@/api/queries'
+import { usePlaylistFields } from '@/auth/external'
 import { LikedCover, MadeCover, MixCover, PlaylistCover } from '@/components/music/CollectionArt'
 import { cachePinEntry } from '@/components/music/library-save-entry'
 import { IconButton } from '@/components/ui/icon-button'
@@ -72,6 +73,7 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
   // A finger cannot drag a song onto the sidebar (on a phone it is a drawer over the songs), so touch screens are told the menu's way.
   const touch = useMediaQuery('(pointer: coarse)')
   const library = useLibrary()
+  const fields = usePlaylistFields()
   // Anyone who can see the playlist can share it; the link follows its songs as they change.
   const share: MenuEntry[] = library.sharingEnabled && (owned || playlist.isPublic)
     ? [{ label: 'Share…', icon: <Share2 />, onSelect: () => library.share({ kind: 'playlist', id: playlist.id, title: playlist.name }) }]
@@ -126,9 +128,9 @@ export function PlaylistView({ playlist, owned, onEdit, onTogglePublic, onDelete
       failure={failure}
       menuEntries={owned ? [
         { label: 'Edit details', icon: <Pencil />, onSelect: onEdit },
-        playlist.isPublic
+        ...(fields.visibility ? [playlist.isPublic
           ? { label: 'Make private', icon: <Lock />, onSelect: onTogglePublic }
-          : { label: 'Make public', icon: <Globe />, onSelect: onTogglePublic },
+          : { label: 'Make public', icon: <Globe />, onSelect: onTogglePublic }] : []),
         ...share,
         ...cachePin,
         ...download,
@@ -217,23 +219,24 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
               )}
             />
           )
-        : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
+        : mix.artistSongs
+          ? <EmptyState icon={<AudioLines />} title="No songs yet" description={artistSongEmpty[mix.artistSongs.kind]} />
+          : <EmptyState icon={<AudioLines />} title="Nothing in this mix plays right now" description="Its songs are back once their music is on the server again." />}
     />
   )
 }
 
-type HomeSongsViewProps = {
-  /** A Home song row (Rediscover, Most played). */
+type SongsViewProps = {
+  artist?: { id: string; name: string }
+  emptyMessage?: string
+  /** A Home or artist song row. */
   section: { id: string; title: string; tracks: TrackSummary[] }
   /** The ⋯ menu's entries after Play and Shuffle, from `mixMenuEntries` (mix-menu.tsx). */
   menu: MenuEntry[]
 }
 
-/**
- * All the songs of a Home song row, as a read-only playlist: its See all on Home. It plays under
- * the row's name, as the row does, so the queue says what it plays from.
- */
-export function HomeSongsView({ section, menu }: HomeSongsViewProps) {
+/** See all for a song row, with the same playback context as the preview. */
+export function SongsView({ section, menu, artist, emptyMessage }: SongsViewProps) {
   const artworks = useMemo(() => section.tracks.flatMap(track => track.album?.artwork ?? []), [section.tracks])
   return (
     <TrackCollection
@@ -242,12 +245,12 @@ export function HomeSongsView({ section, menu }: HomeSongsViewProps) {
       // As the phone's: a cover made of its name (titled as the phone's) and its songs' covers.
       art={<MadeCover name={headingTitle(section.title)} artworks={artworks} />}
       backdrop={collectionBackdrop(artworks)}
-      byline={<span className="text-muted-foreground">From Home</span>}
+      byline={artist ? <Link to={`/artist/${artist.id}`} className="hover:underline">{artist.name}</Link> : <span className="text-muted-foreground">From Home</span>}
       tracks={section.tracks}
       durationMs={section.tracks.reduce((sum, track) => sum + track.durationMs, 0)}
-      context={{ type: 'other', id: section.id, title: section.title }}
+      context={artist ? { type: 'artist', id: artist.id, title: artist.name } : { type: 'other', id: section.id, title: section.title }}
       menuEntries={menu}
-      empty={<EmptyState icon={<ListMusic />} title="Nothing here yet" description="Play some music and it shows up here." />}
+      empty={<EmptyState icon={<ListMusic />} title="Nothing here yet" description={emptyMessage ?? 'Play some music and it shows up here.'} />}
     />
   )
 }

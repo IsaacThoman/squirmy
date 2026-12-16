@@ -4,7 +4,7 @@ Squirmy for Android connects to the same server and playback session as the web 
 
 ## Finding and playing music
 
-On the connection screen, **Subsonic** and **Jellyfin** open an existing music library directly. See [Playing from other music servers](../other-music-servers.md).
+On the connection screen, **OpenSubsonic**, **Jellyfin**, **Plex** and **Emby** open an existing music library directly. See [Playing from other music servers](../other-music-servers.md).
 
 **Home** shows your mixes and recent listening. To find music outside your library, tap **See all** beside **New on this server** and use **Find on this server**. The **Search** tab also looks through the wider catalog. Tap **Everything** to choose a filter. A song you tap in Search plays on its own.
 
@@ -33,6 +33,8 @@ TalkBack reads the song, artist and any playback message when you focus the mini
 **Settings → Audio format** lists **Lossy**, **Dolby Atmos**, **Lossless** and **Hi-Res Lossless** in the order Squirmy tries them (by default **Lossy** and **Dolby Atmos** come first with **Acquire on demand** on, followed by **Lossless** and **Hi-Res Lossless** off). Use the arrows beside a format to move it up or down. Squirmy plays the highest format on the list that the phone supports and the album has, and falls back down the list when it doesn't. Android phones play stereo, so Dolby Atmos says **Not supported on this phone** and is skipped. If you can fetch music, **Acquire on demand** has a switch for each format: on, a format the album lacks is fetched as you play instead of falling back. These settings belong to your account and apply on the web and your other devices too.
 
 On an album with several copies or formats on offer, choose **Audio format** in ⋮ to pick the one it plays, or **Automatic** for your order.
+
+Under **Settings → Equalizer**, choose a preset, **Custom** for a local curve, or a profile you saved on the web or [on iPhone](./ios.md#equalizer). The profile follows your Squirmy account. Your selection stays on this phone.
 
 ## Listening offline
 

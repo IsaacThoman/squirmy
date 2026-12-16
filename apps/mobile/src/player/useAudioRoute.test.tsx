@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fake = vi.hoisted(() => ({
-  outputs: [{ type: 'BluetoothA2DPOutput', name: 'Isa’s AirPods Pro' }] as { type: string; name: string }[],
+  outputs: [{ type: 'BluetoothA2DPOutput', name: 'Isa’s AirPods Pro' }] as { type: string; name: string; uid?: string }[],
   routeListeners: new Set<() => void>(),
   appListeners: new Set<(state: string) => void>(),
   hasSymbol: vi.fn((_name: string) => true),
@@ -47,6 +47,25 @@ afterEach(() => {
 });
 
 describe('useAudioRoute', () => {
+  it('switches EQ on a different Bluetooth UID even with the same name, and reads the speaker on return', async () => {
+    const { followOutputPort } = await import('./useAudioRoute');
+    const apply = vi.fn();
+    fake.outputs = [{ type: 'BluetoothA2DPOutput', name: 'Stereo', uid: 'a' }];
+    const stop = followOutputPort(apply);
+    expect(apply).toHaveBeenLastCalledWith({ uid: 'a', name: 'Stereo', icon: 'headphones' });
+    fake.outputs = [{ ...fake.outputs[0], uid: 'b' }];
+    for (const listener of fake.routeListeners) listener();
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ uid: 'b' }));
+    fake.outputs = [{ type: 'Speaker', name: 'Speaker', uid: 'built-in' }];
+    for (const listener of fake.appListeners) listener('active');
+    expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ uid: 'built-in' }));
+    fake.outputs = [{ type: 'BluetoothA2DPOutput', name: 'Stereo' }];
+    for (const listener of fake.routeListeners) listener();
+    expect(apply).toHaveBeenLastCalledWith(null);
+    stop();
+    expect(fake.routeListeners.size).toBe(0);
+  });
+
   it('shares a single native listener across consumers, caches symbol lookups, and skips unchanged updates', async () => {
     const { useAudioRoute } = await import('./useAudioRoute');
     let rendersA = 0;

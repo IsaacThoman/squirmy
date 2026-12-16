@@ -249,12 +249,12 @@ export class WebPlayerEngine implements BrowserEngine {
     return this.output.analyser()
   }
 
-  setEqualizer(gains: EqGains | null): void {
-    this.output.setEqualizer(gains)
+  setEqualizer(gains: EqGains | null, preamp?: number | null): void {
+    this.output.setEqualizer(gains, preamp)
   }
 
-  setOutputDevice(sinkId: string): Promise<void> {
-    return this.output.setSink(sinkId)
+  setOutputDevice(sinkId: string, unavailable?: () => void): Promise<void> {
+    return this.output.setSink(sinkId, unavailable)
   }
 
   /** The loaded entry's length, once the element knows it. */

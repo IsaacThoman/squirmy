@@ -102,11 +102,12 @@ export class TrackStore {
   }
 
   /** Adds summaries the caller already has (album pages, search results), keyed by their album. */
-  prime(tracks: readonly TrackSummary[]): void {
+  prime(tracks: readonly TrackSummary[], options?: { onlyMissing?: boolean }): void {
     let changed = false
     for (const track of tracks) {
       const key = keyOf(track.id, track.album?.id ?? null)
-      if (this.cache.get(key) === track) continue
+      // Download and streaming indexes may finish loading after a newer queue or server answer.
+      if (options?.onlyMissing ? this.cache.has(key) : this.cache.get(key) === track) continue
       this.setCached(key, track.id, track)
       changed = true
     }

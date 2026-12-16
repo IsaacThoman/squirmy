@@ -1,16 +1,18 @@
 import {
-  LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, parseUserSettings, LibraryItem, type LibraryPinKind,
-  type UserSettings,
+  changeEqualizerProfiles, EqualizerProfileInput, LIBRARY_PIN_LIMIT, LIKED_SONGS_ID, parseUserSettings,
+  LibraryItem, UpdateUserSettings, type EqualizerProfileChange, type LibraryPinKind, type UserSettings,
 } from '@squirmy/contracts'
 import { ApiError, createApiClient, type ApiClient, type FetchLike } from '../api/client.js'
 import { externalIds, externalUser, type ExternalStorage } from './identity.js'
+import { createEmby, loginEmby } from './emby.js'
+import { createPlex, loginPlex } from './plex.js'
 import { createJellyfin, loginJellyfin } from './jellyfin.js'
 import { createSubsonic, loginSubsonic } from './subsonic.js'
 import type { ExternalAuth, ExternalBackend, ExternalKind, ExternalLogin } from './types.js'
 export { externalUser, type ExternalStorage }
 
 export function loginExternal(kind: ExternalKind, input: ExternalLogin): Promise<ExternalAuth> {
-  return kind === 'subsonic' ? loginSubsonic(input) : loginJellyfin(input)
+  return { subsonic: loginSubsonic, jellyfin: loginJellyfin, emby: loginEmby, plex: loginPlex }[kind](input)
 }
 
 type Options = ExternalAuth & {
@@ -119,7 +121,7 @@ function library(api: ApiClient, storage: ExternalStorage, backend: ExternalBack
 export function createExternalClient(options: Options): ApiClient & { external: ExternalBackend } {
   const { account, storage } = options
   const user = externalUser(options.baseUrl, account)
-  const backend = (account.kind === 'subsonic' ? createSubsonic : createJellyfin)({
+  const backend = { subsonic: createSubsonic, jellyfin: createJellyfin, emby: createEmby, plex: createPlex }[account.kind]({
     ...options, localUserId: user.id, ...externalIds(user.id, storage),
   })
   const unsupported = (): never => { throw new ApiError(501, 'unsupported', 'This feature needs a Squirmy server.') }
@@ -135,6 +137,16 @@ export function createExternalClient(options: Options): ApiClient & { external: 
       return parseUserSettings({ libraryIncludesServerMusic: true })
     }
   }
+  const saveSettings = (value: UserSettings) => {
+    storage.set('settings', JSON.stringify(value))
+    return value
+  }
+  const editProfile = (change: EqualizerProfileChange) => {
+    const current = settings()
+    const result = changeEqualizerProfiles(current.equalizerProfiles ?? [], change, options.randomUUID)
+    if ('status' in result) throw new ApiError(result.status, result.code, result.message)
+    return saveSettings({ ...current, ...result })
+  }
   api.auth.me = async () => { await backend.check(); return user }
   api.auth.logout = async () => { await backend.logout?.(); return { ok: true } }
   api.auth.setupStatus = async () => ({
@@ -145,11 +157,10 @@ export function createExternalClient(options: Options): ApiClient & { external: 
   const { items, pin } = library(api, storage, backend)
   api.userdata = {
     ...api.userdata, settings: async () => settings(),
-    updateSettings: async changes => {
-      const value = parseUserSettings({ ...settings(), ...changes })
-      storage.set('settings', JSON.stringify(value))
-      return value
-    },
+    updateSettings: async changes => saveSettings(parseUserSettings({ ...settings(), ...UpdateUserSettings.parse(changes) })),
+    createEqualizerProfile: async input => editProfile({ kind: 'create', input: EqualizerProfileInput.parse(input) }),
+    updateEqualizerProfile: async (id, input) => editProfile({ kind: 'update', id, input: EqualizerProfileInput.parse(input) }),
+    deleteEqualizerProfile: async id => editProfile({ kind: 'delete', id }),
     pin: (kind, id) => pin(kind, id, true), unpin: (kind, id) => pin(kind, id, false),
     playlistFolders: async () => [], playlistCollaborators: async () => [], activity: async () => ({ items: [] }),
     cachePins: async () => ({ albumIds: [], playlistIds: [], trackIds: [] }),

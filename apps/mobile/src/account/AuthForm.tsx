@@ -3,18 +3,25 @@ import { ScrollView, StyleSheet, View, type TextInputProps } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BrandMark } from '../BrandMark';
 import { sentenceCase } from '../dialogButtons';
-import { Button, ConnectedButtonGroup, MaterialShape, Text, TextField, useKeyboardInset, useM3Colors, type TextFieldHandle } from '../material';
+import { Button, DropdownMenu, MaterialShape, Text, TextField, useKeyboardInset, useM3Colors, type TextFieldHandle } from '../material';
 import { Icon } from '../ui';
-import type { Server } from './server';
+import { protocolNames, type Server } from './server';
 import { displayAddress, serverVersion } from './address';
 
-export type ServerChoice = 'squirmy' | 'subsonic' | 'jellyfin';
+export type ServerChoice = 'squirmy' | keyof typeof protocolNames;
 export type ServerPickerProps = { value: ServerChoice; onChange: (kind: ServerChoice) => void };
 
 export function ServerPicker({ value, onChange }: ServerPickerProps) {
-  return <ConnectedButtonGroup value={value} onChange={onChange} fill accessibilityLabel="Server type" options={[
-    { key: 'squirmy', label: 'Squirmy' }, { key: 'subsonic', label: 'Subsonic' }, { key: 'jellyfin', label: 'Jellyfin' },
-  ]} />;
+  const anchor = useRef<ComponentRef<typeof View>>(null);
+  const [open, setOpen] = useState(false);
+  const names = { squirmy: 'Squirmy', ...protocolNames };
+  return <View ref={anchor} collapsable={false}>
+    <Button variant="tonal" icon="chevron.down" label={names[value]} accessibilityLabel={`Server type, ${names[value]}`} onPress={() => setOpen(true)} />
+    <DropdownMenu anchor={anchor} visible={open} onDismiss={() => setOpen(false)} matchAnchorWidth
+      entries={(Object.keys(names) as ServerChoice[]).map(kind => ({
+        title: names[kind], selected: kind === value, onPress: () => onChange(kind),
+      }))} />
+  </View>;
 }
 
 export type FieldKind = 'url' | 'username' | 'password' | 'newPassword' | 'code';

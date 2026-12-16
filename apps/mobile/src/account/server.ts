@@ -183,7 +183,7 @@ function describe(error: unknown, url: string): ConnectError {
   return new ConnectError('notSquirmy', `${address} doesn’t look like a Squirmy server.`);
 }
 
-export const protocolNames = { subsonic: 'OpenSubsonic', jellyfin: 'Jellyfin' } as const;
+export const protocolNames = { subsonic: 'OpenSubsonic', jellyfin: 'Jellyfin', plex: 'Plex', emby: 'Emby' } as const;
 
 /** Keep reverse proxy prefixes, use HTTPS unless explicitly told otherwise, and never probe a different protocol with credentials. */
 export function externalServer(address: string, protocol: ExternalKind): Server {

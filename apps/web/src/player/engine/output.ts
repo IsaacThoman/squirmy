@@ -127,15 +127,15 @@ export class OutputChain {
   }
 
   /** Sets the bands, in dB; flat (or null) takes the filters out of what plays. Ramped, so a change mid-song does not click. */
-  setEqualizer(gains: EqGains | null): void {
+  setEqualizer(gains: EqGains | null, preamp?: number | null): void {
     if (!this.preamp) return
     const now = this.context.currentTime
-    const on = gains !== null && !isFlat(gains)
+    const on = gains !== null && (!isFlat(gains) || Boolean(preamp))
     if (on) {
       // Out of the chain, the filters take their values at once; in it, they glide to them.
       const glide = this.equalized
       this.filters.forEach((filter, index) => setParam(filter.gain, gains[index] ?? 0, now, glide))
-      setParam(this.preamp.gain, 10 ** (preampDb(gains) / 20), now, glide)
+      setParam(this.preamp.gain, 10 ** ((preamp ?? preampDb(gains)) / 20), now, glide)
     }
     if (on === this.equalized) return
     this.equalized = on
@@ -189,6 +189,8 @@ export class EngineOutput {
   /** The chain, or a stage of another engine's graph it was given. */
   private stage: OutputStage | null = null
   private equalizer: EqGains | null = null
+  private preamp?: number | null
+  private unavailable?: () => void
   private sinkId = ''
 
   /** Builds the chain into `destination` with the settings so far. */
@@ -196,9 +198,9 @@ export class EngineOutput {
     const chain = new OutputChain(context, destination, options)
     this.chain = chain
     this.stage = chain
-    chain.setEqualizer(this.equalizer)
+    chain.setEqualizer(this.equalizer, this.preamp)
     // A device that is gone leaves the default playing; the setting stays for when it is back.
-    if (this.sinkId) chain.setSink(this.sinkId).catch(() => {})
+    if (this.sinkId) chain.setSink(this.sinkId).catch(this.unavailable ?? (() => {}))
     return chain
   }
 
@@ -212,9 +214,10 @@ export class EngineOutput {
     return this.stage ? this.stage.headroom(gain) : Math.min(gain, 1)
   }
 
-  setEqualizer(gains: EqGains | null): void {
+  setEqualizer(gains: EqGains | null, preamp?: number | null): void {
     this.equalizer = gains
-    this.chain?.setEqualizer(gains)
+    this.preamp = preamp
+    this.chain?.setEqualizer(gains, preamp)
   }
 
   /** The chain's analyser, once the chain exists; null for an engine that plays into another's graph. */
@@ -222,7 +225,8 @@ export class EngineOutput {
     return this.chain?.analyser ?? null
   }
 
-  async setSink(sinkId: string): Promise<void> {
+  async setSink(sinkId: string, unavailable?: () => void): Promise<void> {
+    this.unavailable = unavailable
     this.sinkId = sinkId
     await this.chain?.setSink(sinkId)
   }

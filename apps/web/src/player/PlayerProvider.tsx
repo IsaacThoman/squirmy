@@ -21,7 +21,9 @@ import { useEventCallback } from '@/lib/use-event-callback'
 import { useDownloadIndex, useOffline, useOfflineDownloads } from '@/offline/context'
 import { OfflinePlayback } from '@/offline/playback'
 import { useRealtime } from '@/realtime/realtime-context'
-import { useEngine } from './engine/engine-context'
+import { getAudioSettings, outputEqualizer, readOutputKey, subscribeAudioSettings } from './audio-settings'
+import { useEngine, useOutputDevice } from './engine/engine-context'
+import { eqGains } from './engine/equalizer'
 import { AUDIO_BLOCKED_MESSAGE } from './engine/errors'
 import type { BrowserEngine } from './engine/types'
 import { MediaSessionAdapter, mediaArtwork, type MediaSessionTrack } from './engine/media-session'
@@ -226,6 +228,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!pageEngine || (!socket && !external)) throw new Error('PlayerProvider needs an engine and a session transport')
     return pageEngine
   })
+  // The engine outlives sign-in. Only the signed-in player can resolve a saved profile.
+  const outputKey = readOutputKey(viewer.id, useOutputDevice())
+  const profiles = settings?.equalizerProfiles
+  useEffect(() => {
+    const apply = () => {
+      const { equalizer } = outputEqualizer(getAudioSettings(), outputKey, profiles)
+      engine.setEqualizer(eqGains(equalizer), equalizer.preset === 'custom' ? equalizer.preampDb : null)
+    }
+    apply()
+    return subscribeAudioSettings(apply)
+  }, [engine, outputKey, profiles])
   const [store] = useState(() => new TrackStore(request => {
     if (navigator.onLine) return api.catalog.trackSummaries(request)
     const index = downloads?.getIndex() ?? emptyDownloads
@@ -871,16 +884,14 @@ function useMediaSession(dispatch: (command: SessionCommand) => void, controls: 
   const metadata = useMemo<MediaSessionTrack | null>(() => {
     if (!shown) return null
     const artwork = shown.album?.artwork
-    const sample = artwork ? apiArtUrl(artwork, 96) : ''
-    // Never pass query-credentialed artwork URLs (e.g. Subsonic apiKey or t/s) to OS media controls.
-    const safeArtwork = artwork && sample && !hasQueryCredentials(sample) ? artwork : null
     return {
       title: shown.title,
       artist: shown.artistCredit,
       album: shown.album?.title ?? '',
-      artwork: safeArtwork ? mediaArtwork(size => {
-        const path = apiArtUrl(safeArtwork, size)
-        return path ? new URL(path, window.location.origin).href : ''
+      // Check each rendition before sharing a URL with OS media controls.
+      artwork: artwork ? mediaArtwork(size => {
+        const path = apiArtUrl(artwork, size)
+        return path && !hasQueryCredentials(path) ? new URL(path, window.location.origin).href : ''
       }) : [],
     }
   }, [shown])

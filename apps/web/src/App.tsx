@@ -9,7 +9,7 @@ import { useOffline, useOfflineDownloads } from '@/offline/context'
 import { DownloadsPanel } from '@/offline/DownloadsPanel'
 import { HomePage, LibraryRedirect, NotFoundPage } from '@/pages/home'
 import {
-  AlbumPage, ArtistPage, ArtistReleasesPage, CollectionPage, GenrePage, HomeSongsPage, LibraryPage, LikedPage, MixPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
+  AlbumPage, ArtistPage, ArtistReleasesPage, ArtistSongsPage, CollectionPage, GenrePage, HomeSongsPage, LibraryPage, LikedPage, MixPage, PlaylistPage, SearchPage, SimilarMixPage, WantlistPage,
 } from '@/pages/music'
 import { SettingsRoute, ShellPage } from '@/pages/shell'
 
@@ -120,6 +120,7 @@ export function AppRoutes() {
               <Route path="wantlist" element={<NativeOnly><WantlistPage /></NativeOnly>} />
               <Route path="album/:id" element={<AlbumPage />} />
               <Route path="artist/:id" element={<ArtistPage />} />
+              <Route path="artist/:id/songs/:kind" element={<ArtistSongsPage />} />
               <Route path="artist/:id/releases/:section" element={<ArtistReleasesPage />} />
               <Route path="playlist/:id" element={<PlaylistPage />} />
               <Route path="jam/:id" element={<NativeOnly><Loading><JoinJamPage /></Loading></NativeOnly>} />

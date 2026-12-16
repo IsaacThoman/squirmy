@@ -34,6 +34,19 @@ describe('TrackStore', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
+  it('keeps a restored track usable while refreshing it and ignores a late copy from disk', async () => {
+    const original = summary(1, uuid(3))
+    const current = { ...original, liked: true, album: { ...original.album!, artwork: { id: uuid(4), thumbhash: null, color: null } } }
+    const store = new TrackStore(fakeApi(() => [current]))
+    store.prime([original])
+    store.refresh(original.id, uuid(3))
+    expect(store.get(original.id, uuid(3))).toBe(original)
+    await vi.runAllTimersAsync()
+    store.prime([original, summary(2)], { onlyMissing: true })
+    expect(store.get(original.id, uuid(3))).toBe(current)
+    expect(store.peek(uuid(2))).toEqual(summary(2))
+  })
+
   it('batches and de-duplicates misses, then notifies', async () => {
     const api = fakeApi()
     const store = new TrackStore(api)

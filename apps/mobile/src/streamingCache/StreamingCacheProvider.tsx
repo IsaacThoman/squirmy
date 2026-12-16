@@ -112,7 +112,7 @@ export function StreamingCacheProvider({ children }: PropsWithChildren) {
     if (!cache) return;
     let current = true;
     void cache.ready.then(() => {
-      if (current) tracks.prime(cache.tracks());
+      if (current) tracks.prime(cache.tracks(), { onlyMissing: true });
     });
     return () => { current = false; };
   }, [cache, tracks]);

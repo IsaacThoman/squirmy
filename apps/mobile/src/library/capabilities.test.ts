@@ -48,6 +48,13 @@ describe('capabilitiesFor', () => {
     });
   });
 
+  it.each([['plex', true], ['emby', false]] as const)('respects %s ratings and download policy', (kind, ratings) => {
+    const backend: ExternalBackendLike = { userdata: { rate: async () => ({ ok: true }) } };
+    expect(capabilitiesFor({ kind, serverName: 'Music', canDownload: false }, backend)).toMatchObject({
+      externalKind: kind, ratings, canDownload: false, customMixes: false, watch: false,
+    });
+  });
+
   it('gates native-only features and preserves Subsonic capabilities', () => {
     const backend: ExternalBackendLike = {
       catalog: { sonic: async () => ({} as never) },

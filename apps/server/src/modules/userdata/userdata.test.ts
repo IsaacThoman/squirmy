@@ -509,6 +509,58 @@ describe('userdata', () => {
     })
   })
 
+  describe('equalizer profiles', () => {
+    const url = '/me/equalizer-profiles'
+    const input = { name: 'Car', bandsDb: [3, 2.5, 1, 0, 0, 0, -1, 1.5, 2, 3], preampDb: null }
+
+    it('keeps stable profile IDs across edits and tells only this account to refresh', async () => {
+      const user = await signIn()
+      const secrets = { lastFm: 'cipher' }
+      await db.update(users).set({ settings: { secrets, qualityWifi: 'high' } }).where(eq(users.id, user.id))
+      invalidated.mockClear()
+      const suppliedId = newId()
+      const created = await call(user, { method: 'POST', url, payload: { ...input, id: suppliedId, name: ' Car ', deviceId: 'private' } })
+      const profile = body(created, UserSettings).equalizerProfiles![0]!
+      expect(profile.id).not.toBe(suppliedId)
+      expect(created.json()).toEqual({ ...UserSettings.parse({ qualityWifi: 'high' }), equalizerProfiles: [{ ...input, id: profile.id }] })
+      const target = `${url}/${profile.id}`
+      const updated = { ...input, name: 'Highway', preampDb: -2 }
+      expect(body(await call(user, { method: 'PUT', url: target, payload: updated }), UserSettings).equalizerProfiles)
+        .toEqual([{ ...updated, id: profile.id }])
+      expect(body(await call(user, { url: '/me/settings' }), UserSettings).equalizerProfiles).toEqual([{ ...updated, id: profile.id }])
+      expect(body(await call(lune, { url: '/me/settings' }), UserSettings).equalizerProfiles).toBeUndefined()
+      for (const method of ['PUT', 'DELETE'] as const) {
+        expect(errorCode(await call(lune, { method, url: target, payload: method === 'PUT' ? input : undefined }), 404))
+          .toBe('equalizer_profile_not_found')
+      }
+      expect(body(await call(user, { method: 'DELETE', url: target }), UserSettings).equalizerProfiles).toEqual([])
+      expect(errorCode(await call(user, { method: 'PUT', url: target, payload: input }), 404)).toBe('equalizer_profile_not_found')
+      expect(invalidated.mock.calls).toEqual(Array(3).fill([{ user: user.id }, [queryKeys.settings()]]))
+      const [row] = await db.select({ settings: users.settings }).from(users).where(eq(users.id, user.id))
+      expect(row!.settings).toEqual({ qualityWifi: 'high', secrets, equalizerProfiles: [] })
+    })
+
+    it('serializes concurrent creates and prevents duplicate names or replacing the list through settings', async () => {
+      const user = await signIn()
+      const create = (name: string) => call(user, { method: 'POST', url, payload: { ...input, name } })
+      const results = await Promise.all([create('Car'), create('Earbuds'), create('  CAR  ')])
+      expect(results.map(response => response.statusCode).sort()).toEqual([200, 200, 409])
+      expect(errorCode(results.find(response => response.statusCode === 409)!, 409)).toBe('equalizer_profile_name_taken')
+      const settings = body(await call(user, {
+        method: 'PATCH', url: '/me/settings', payload: { equalizerProfiles: [], showRatings: true },
+      }), UserSettings)
+      expect(settings.showRatings).toBe(true)
+      const profiles = settings.equalizerProfiles!
+      expect(profiles.map(profile => profile.name.toLowerCase()).sort()).toEqual(['car', 'earbuds'])
+      const target = `${url}/${profiles[0]!.id}`
+      const rename = { ...input, name: profiles[1]!.name }
+      expect(errorCode(await call(user, { method: 'PUT', url: target, payload: rename }), 409)).toBe('equalizer_profile_name_taken')
+      expect(errorCode(await call(user, { method: 'PUT', url: target, payload: { ...input, bandsDb: [] } }), 400)).toBe('invalid_request')
+      expect(errorCode(await create('   '), 400)).toBe('invalid_request')
+      expect(body(await call(user, { url: '/me/settings' }), UserSettings).equalizerProfiles).toEqual(profiles)
+    })
+  })
+
   describe('settings', () => {
     it('applies defaults on read and merges partial updates, keeping unknown keys', async () => {
       const person = await signIn()

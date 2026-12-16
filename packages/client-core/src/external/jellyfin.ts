@@ -225,7 +225,7 @@ export function createJellyfin(options: ExternalOptions): ExternalBackend {
     ])
     const byId = new Map(result.Items.filter(r => r.Type === 'Audio' && r.Id !== row.Id).map(r => [r.Id, r]))
     const tracks = [...byId.values()].map(song => track(song))
-    if (!tracks.length) throw new ApiError(409, 'not_playable', 'Jellyfin couldn’t find similar songs.')
+    if (!tracks.length) throw new ApiError(409, 'not_playable', client.name + ' couldn’t find similar songs.')
     if (seed.type === 'track') tracks.unshift(track(row))
     // Instant Mix is randomized on every request. Preserve its order for both
     // restoring the mix and saving the songs as a regular Jellyfin playlist.
@@ -236,7 +236,7 @@ export function createJellyfin(options: ExternalOptions): ExternalBackend {
   const saved = (mixId: string) => sequence.parse(JSON.parse(remote(mixId)))
   function mixDetail(mixId: string, { seed, name, generatedAt }: z.infer<typeof sequence>, tracks: TrackSummary[]): MixDetail {
     return {
-      id: mixId, name, description: 'Jellyfin Instant Mix', seed, generatedAt,
+      id: mixId, name, description: client.name + ' Instant Mix', seed, generatedAt,
       artworks: collectionArt(tracks),
       trackCount: tracks.length, durationMs: tracks.reduce((sum, t) => sum + t.durationMs, 0),
       liked: false, custom: false, tracks,

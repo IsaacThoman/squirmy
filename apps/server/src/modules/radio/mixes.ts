@@ -37,7 +37,8 @@ import { explicitAllowed } from '../catalog/explicit.js'
 import { isoTime, placeholderArtist, playArtist, tastePlay, uuidArray } from '../catalog/sql.js'
 import { trackSummaries } from '../catalog/summaries.js'
 import { sonicPoints } from '../sonic/index.js'
-import { homeMixDetail, homeMixDetails, homeMixSlugOf, homeMixSummaries, homeMixTrackRefs } from './home-mixes.js'
+import { artistMixDetails, artistMixRows } from './artist-mixes.js'
+import { homeMixDetail, homeMixDetails, homeMixSlugOf, mixOwnedByUser } from './home-mixes.js'
 import { addGenre, cosine, genreKey, MIX_LENGTH, mixDetailOf, onTopic, seededRandom, smoothOrder, summaries, type MixTrack, type StoredMix } from './mix-shared.js'
 import { isRequester, playable, suggest } from './ranking.js'
 import { similarArtists } from './similar.js'
@@ -366,16 +367,23 @@ export async function saveMixes(userId: string, made: readonly MadeMix[]): Promi
   })
 }
 
-/** Whether `id` is one of `userId`'s mixes (Home's, built-in Home lists, Similar songs, or custom mixes). */
 export async function userMixExists(userId: string, id: string): Promise<boolean> {
-  if (homeMixSlugOf(userId, id) !== null) return true
-  const [row] = await db.execute<{ found: boolean }>(sql`
-    select (
-      exists (select 1 from mixes where id = ${id} and user_id = ${userId})
-      or exists (select 1 from similar_mixes where id = ${id} and user_id = ${userId})
-      or exists (select 1 from custom_mixes where id = ${id} and user_id = ${userId})
-    ) as found`)
+  const [row] = await db.execute<{ found: boolean }>(sql`select ${mixOwnedByUser(sql`${id}::uuid`, userId)} as found`)
   return Boolean(row?.found)
+}
+
+function homeLists(userId: string, ids: readonly string[]) {
+  return homeMixDetails(userId, [...new Set(ids.flatMap(id => homeMixSlugOf(userId, id) ?? []))])
+}
+
+/** Live mixes share the same resolution path for Library, pins and offline sync. */
+async function liveMixDetails(userId: string, ids: readonly string[], wanted?: ReadonlySet<string>): Promise<MixDetail[]> {
+  const [home, artists] = await Promise.all([homeLists(userId, ids), artistMixDetails(userId, ids, wanted)])
+  return [...home, ...artists]
+}
+
+async function liveMixSummaries(userId: string, ids: readonly string[]): Promise<MixSummary[]> {
+  return (await liveMixDetails(userId, ids)).map(({ tracks: _tracks, ...summary }) => summary)
 }
 
 /** The user's library mixes (saved system mixes plus all custom mixes) with the sort keys Library's All needs. */
@@ -390,14 +398,15 @@ export async function savedMixCollectionRows(userId: string): Promise<{ id: stri
   const ids = saved.map((row) => row.id)
   const savedAtOf = new Map(saved.map((row) => [row.id, row.savedAt]))
   const customCreatedAt = new Map(custom.map((row) => [row.id, row.createdAt.toISOString()]))
-  const [home, similar, builtIn] = ids.length > 0
+  const [home, similar, builtIn, artists] = ids.length > 0
     ? await Promise.all([
         db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
         db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
-        homeMixSummaries(userId, ids),
+        homeLists(userId, ids),
+        artistMixRows(userId, ids),
       ])
-    : [[], [], []]
-  const listed = [...await summaries(userId, [...home, ...similar, ...custom]), ...builtIn]
+    : [[], [], [], []]
+  const listed = [...await summaries(userId, [...home, ...similar, ...custom]), ...builtIn, ...artists]
   const seen = new Set<string>()
   const result: { id: string; name: string; description: string; savedAt: string }[] = []
   for (const mix of listed) {
@@ -433,14 +442,10 @@ export async function storedMixDetails(userId: string, ids?: readonly string[]):
   ])
   const allIds = [...new Set([...saved.map((row) => row.id), ...custom.map((row) => row.id)])].sort()
   if (allIds.length === 0) return []
-  const builtInSlugs = [...new Set(allIds.flatMap((id) => {
-    const slug = homeMixSlugOf(userId, id)
-    return slug ? [slug] : []
-  }))]
   const [home, similar, builtIn] = await Promise.all([
     db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(allIds)})`)),
     db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(allIds)})`)),
-    homeMixDetails(userId, builtInSlugs),
+    liveMixDetails(userId, allIds),
   ])
   const storedById = new Map<string, StoredMix>([...home, ...similar, ...custom].map((row) => [row.id, row]))
   const builtInById = new Map(builtIn.map((detail) => [detail.id, detail]))
@@ -464,14 +469,19 @@ export async function savedMixTrackRefs(userId: string, recordingIds: readonly s
   ])
   if (saved.length === 0 && custom.length === 0) return []
   const ids = saved.map((row) => row.id)
-  const [home, similar, builtInRefs] = ids.length > 0
+  const [home, similar, live] = ids.length > 0
     ? await Promise.all([
         db.select({ tracks: mixes.tracks }).from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray(ids)})`)),
         db.select({ tracks: similarMixes.tracks }).from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray(ids)})`)),
-        homeMixTrackRefs(userId, ids, wanted),
+        liveMixDetails(userId, ids, wanted),
       ])
     : [[], [], []]
-  const refs: { id: string; albumId: string | null }[] = [...builtInRefs]
+  const refs: { id: string; albumId: string | null }[] = []
+  for (const mix of live) {
+    for (const track of mix.tracks) {
+      if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.album?.id ?? null })
+    }
+  }
   for (const row of [...home, ...similar, ...custom]) {
     for (const track of row.tracks) {
       if (wanted.has(track.id)) refs.push({ id: track.id, albumId: track.albumId })
@@ -497,7 +507,7 @@ export async function mixSummaries(userId: string, ids: readonly string[]): Prom
     db.select().from(mixes).where(and(eq(mixes.userId, userId), sql`${mixes.id} = any(${uuidArray([...ids])})`)),
     db.select().from(similarMixes).where(and(eq(similarMixes.userId, userId), sql`${similarMixes.id} = any(${uuidArray([...ids])})`)),
     db.select().from(customMixes).where(and(eq(customMixes.userId, userId), sql`${customMixes.id} = any(${uuidArray([...ids])})`)),
-    homeMixSummaries(userId, ids),
+    liveMixSummaries(userId, ids),
   ])
   const listed = [...await summaries(userId, [...home, ...similar, ...custom]), ...builtIn]
   const byId = new Map(listed.map((mix) => [mix.id, mix]))
@@ -515,6 +525,8 @@ export async function mixDetail(userId: string, id: string): Promise<MixDetail> 
   if (row) return mixDetailOf(userId, row)
   const [custom] = await db.select().from(customMixes).where(and(eq(customMixes.id, id), eq(customMixes.userId, userId)))
   if (custom) return mixDetailOf(userId, custom)
+  const [artist] = await artistMixDetails(userId, [id])
+  if (artist) return artist
   const found = await openedSimilarMix(userId, id)
   if (!found) throw notFound('No such mix')
   return mixDetailOf(userId, found)

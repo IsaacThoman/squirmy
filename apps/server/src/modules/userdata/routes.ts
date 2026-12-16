@@ -2,7 +2,7 @@ import { Readable } from 'node:stream'
 import {
   AddPlaylistItemsRequest, CachePinEntityType, CreatePlaylistRequest, HistoryExportQuery, HistoryImportQuery, Id, LibraryPinKind, LikeEntityType, LikeQuery, MovePlaylistItemRequest, PageQuery, UpdatePlaylistRequest,
   PlaylistCollaboratorRole, PlaylistDedupeRequest, PlaylistExportFormat, PlaylistFolderRequest,
-  RatingEntityType, RatingRequest, UpdateUserSettings, WantEntityType,
+  EqualizerProfileInput, RatingEntityType, RatingRequest, UpdateUserSettings, WantEntityType,
   type AlbumSummary, type ArtistPage, type ArtistSummary, type CachePinsResponse, type HistoryPage, type MixSummary, type Ok, type Page, type PlaylistDetail, type PlaylistPage, type PlaylistSummary,
   type PlaylistCollaborator, type PlaylistDedupeResult, type PlaylistFolder, type PlaylistImportResult, type PlaylistPerson,
   type TrackSummary, type UnlikeResponse, type UserSettings, type WantPage,
@@ -27,7 +27,7 @@ import {
   addPlaylistItems, createPlaylist, deletePlaylist, getPlaylist, listPlaylists, movePlaylistItem, removePlaylistItem, updatePlaylist,
 } from './playlists.js'
 import { syncAudioFormats } from '../sessions/index.js'
-import { getUserSettings, updateUserSettings } from './settings.js'
+import { editEqualizerProfile, getUserSettings, updateUserSettings } from './settings.js'
 import { listWants, unwantEntity, wantEntity } from './wants.js'
 
 const IdParams = z.object({ id: Id })
@@ -258,4 +258,13 @@ export async function userdataRoutes(app: FastifyInstance) {
     }
     return updated
   })
+
+  app.post('/me/equalizer-profiles', async (request): Promise<UserSettings> =>
+    editEqualizerProfile(requireUser(request).id, { kind: 'create', input: EqualizerProfileInput.parse(request.body) }))
+  app.put('/me/equalizer-profiles/:id', async (request): Promise<UserSettings> =>
+    editEqualizerProfile(requireUser(request).id, {
+      kind: 'update', id: IdParams.parse(request.params).id, input: EqualizerProfileInput.parse(request.body),
+    }))
+  app.delete('/me/equalizer-profiles/:id', async (request): Promise<UserSettings> =>
+    editEqualizerProfile(requireUser(request).id, { kind: 'delete', id: IdParams.parse(request.params).id }))
 }

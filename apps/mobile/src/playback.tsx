@@ -30,6 +30,7 @@ import { AndroidArtwork } from './player/engine/androidArtwork';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
+import { connectEqualizer, setEqualizerProfiles, setOutputPort } from './player/engine/equalizerStore';
 import { followOutputSettings } from './player/engine/output';
 import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
 import { loadSession, pendingPlaysItem, sessionSaver } from './player/savedSession';
@@ -46,7 +47,7 @@ import { nextClock, type Clock, type ClockReading } from './player/clock';
 import { HOST_CONTROLS_MESSAGE, type ReportOptions } from './player/playbackStatus';
 import { playbackStatus } from './player/usePlaybackStatus';
 import { syncSystemVolume } from './player/systemVolume';
-import { useAudioRoute } from './player/useAudioRoute';
+import { followOutputPort, useAudioRoute } from './player/useAudioRoute';
 import NowPlaying, { SystemVolume } from '../modules/now-playing';
 import { useStreamingCache } from './streamingCache/context';
 import { markPlayedOptimistically } from './data/played';
@@ -131,6 +132,13 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const likes = useLikeChanges();
   const { setLiked } = useLibraryActions();
   const settings = useUserSettings().data;
+  useEffect(() => {
+    connectEqualizer(account);
+    if (account && Platform.OS === 'ios' && !Platform.isTV) return followOutputPort(setOutputPort);
+  }, [account]);
+  useEffect(() => {
+    if (account && settings) setEqualizerProfiles(account, settings.equalizerProfiles ?? []);
+  }, [account, settings]);
   // Read when a command runs: following every file the caches keep would re-render the provider each time.
   const availability = useAvailabilityNow();
   const [playable] = useState<{ current: Availability | null }>(() => ({ current: availability }));
@@ -494,9 +502,17 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         send(target ? { type: 'playQueueEntry', entryId: target.id } : { type: 'pause' });
         return true;
       };
+      // A restored local queue has no server snapshot to replace its saved heart and cover.
+      // Show the saved copy immediately and refresh only the current entry when reachable.
+      const refreshCurrent = () => {
+        if (!external) return;
+        const { current } = client.getSnapshot().session;
+        if (current) tracks.refresh(current.trackId, current.albumId);
+      };
       onOffline.current = offline => {
         plays?.setOffline(offline);
         if (!offline) {
+          refreshCurrent();
           local?.retrySuggestions();
           toldOffline = false;
           playbackStatus.reconnected();
@@ -551,9 +567,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         saveTimer = undefined;
         saveSession();
       };
-      const stopSaving = client.subscribe(() => {
-        saveTimer ??= setTimeout(save, saveDelayMs);
-      });
+      const scheduleSave = () => { saveTimer ??= setTimeout(save, saveDelayMs); };
+      const stopSaving = client.subscribe(scheduleSave);
+      const stopSavingSummaries = external ? tracks.subscribe(scheduleSave) : undefined;
       const appState = AppState.addEventListener('change', status => {
         if (status !== 'active') save();
       });
@@ -571,6 +587,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const android = engine.androidNowPlaying;
       android?.attachMediaSession(account);
       client.start();
+      if (saved && !live.current.offline) refreshCurrent();
       const stopRecent = android && followRecentSession(android, account, client, tracks, describe);
       followPlaying();
       holdWhilePlaying();
@@ -588,6 +605,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopFollowingEngine();
         setPlayingHere(false);
         stopSaving();
+        stopSavingSummaries?.();
         stopPreparing();
         stopHolding();
         stopHoldingEngine();

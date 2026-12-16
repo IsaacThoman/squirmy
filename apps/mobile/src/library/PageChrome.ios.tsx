@@ -378,10 +378,10 @@ export function PageFallback({ query, what, onBack }: { query: Parameters<typeof
 }
 
 /** A list of songs under the same heading as the page's other sections, closer to its first row. */
-export function TrackSection({ title, detail, onSeeAll, children }: { title: string; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
+export function TrackSection({ title, control, detail, onSeeAll, children }: { title: string; control?: ReactNode; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
   const styles = useStyles();
   return <View style={styles.section}>
-    <SectionTitle title={title} detail={detail} onPress={onSeeAll} style={styles.trackListTitle} />
+    <SectionTitle title={title} control={control} detail={detail} onPress={onSeeAll} style={styles.trackListTitle} />
     {/* An artist's top songs spread into columns in a wide window. */}
     {children && <View style={styles.trackList}><SpreadSongs.Provider value>{children}</SpreadSongs.Provider></View>}
   </View>;
