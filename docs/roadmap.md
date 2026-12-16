@@ -57,7 +57,7 @@ Status of the milestones in [plan.md](./plan.md). Update this file in the pull r
 
 ## 5. OpenSubsonic
 
-- [x] [Client connections to OpenSubsonic and Jellyfin](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
+- [x] [Client connections to OpenSubsonic, Jellyfin, Plex and Emby](./other-music-servers.md), including phone downloads, lyrics, favorites and playlists
 
 - [x] `/rest` router with XML and JSON ([subsonic.md](./server/subsonic.md))
 - [x] App passwords and API keys

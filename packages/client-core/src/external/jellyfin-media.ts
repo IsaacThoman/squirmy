@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Lyrics } from '@squirmy/contracts'
 import { ApiError, type ApiClient } from '../api/client.js'
 import { parseLrc } from '../lyrics.js'
+import { embyLyrics } from './emby-lyrics.js'
 import { externalPlayback } from './helpers.js'
 import { jellyfinItem, queryString, ticksMs, type JellyfinClient } from './jellyfin-client.js'
 import type { ExternalPlay } from './types.js'
@@ -69,24 +70,26 @@ type PlaySource = { PlaySessionId: string; MediaSourceId: string; PlayMethod: 'T
 type ActivePlay = { source: PlaySource; trackId: string; favorite?: boolean; stopSent?: boolean }
 
 export function jellyfinMedia(client: JellyfinClient) {
-  const { account, remote, request, baseUrl, randomUUID } = client
+  const { account, remote, request, baseUrl, randomUUID, emby, name, userPath } = client
   const { deviceId, userId } = account
   const pending = new Map<string, PlaySource>()
   const playing = new Map<string, ActivePlay>()
   const updates = new Map<string, Promise<void>>()
 
-  const lyrics: ApiClient['catalog']['lyrics'] = async (trackId, _, opts) =>
+  const lyrics: ApiClient['catalog']['lyrics'] = emby ? embyLyrics(client) : async (trackId, _, opts) =>
     toLyrics(trackId, await request('/Audio/' + encodeURIComponent(remote(trackId)) + '/Lyrics', lyricsResult, opts))
 
-  const blocked = () => new ApiError(403, 'forbidden', 'Jellyfin doesn’t allow this download.')
-  const downloadUrl = (itemId: string) => baseUrl + '/Items/' + itemId + '/Download' + queryString({ ApiKey: client.token })
+  const blocked = () => new ApiError(403, 'forbidden', name + ' doesn’t allow this download.')
+  // Emby rejects Jellyfin's ApiKey spelling on media requests.
+  const mediaAuth = { [emby ? 'api_key' : 'ApiKey']: client.token }
+  const downloadUrl = (itemId: string) => baseUrl + '/Items/' + itemId + '/Download' + queryString(mediaAuth)
 
   // Saving an attachment does not require a compatible decoder or a playback session.
   // The /Download endpoint returns the original file, regardless of the device profile.
   async function downloadFile(trackId: string) {
     if (!account.canDownload) throw blocked()
     const itemId = encodeURIComponent(remote(trackId))
-    const item = await request('/Items/' + itemId, downloadItem, { query: { userId, fields: 'MediaSources,PlayAccess' } })
+    const item = await request(client.itemPath(itemId), downloadItem, { query: { userId, fields: 'MediaSources,PlayAccess' } })
     if (item.Type !== 'Audio' || item.CanDownload === false || item.PlayAccess === 'None') throw blocked()
     const source = item.MediaSources?.find(row => row.Id === item.Id) ?? item.MediaSources?.[0]
     const stream = source?.MediaStreams?.find(row => row.Type === 'Audio')
@@ -121,9 +124,9 @@ export function jellyfinMedia(client: JellyfinClient) {
       client.item(trackId),
     ])
     if (download && item.CanDownload === false) throw blocked()
-    if (info.ErrorCode === 'NotAllowed' || item.PlayAccess === 'None') throw new ApiError(403, 'forbidden', 'Jellyfin has disabled playback for this song.')
+    if (info.ErrorCode === 'NotAllowed' || item.PlayAccess === 'None') throw new ApiError(403, 'forbidden', name + ' has disabled playback for this song.')
     const source = info.MediaSources?.find(s => s.SupportsDirectPlay || s.SupportsDirectStream) ?? info.MediaSources?.[0]
-    if (!source || info.ErrorCode) throw new ApiError(409, 'not_playable', 'Jellyfin couldn’t find a playable audio file.')
+    if (!source || info.ErrorCode) throw new ApiError(409, 'not_playable', name + ' couldn’t find a playable audio file.')
     const stream = source.MediaStreams?.find(s => s.Type === 'Audio')
     // Jellyfin may use FFmpeg's full alias list, e.g. "mov,mp4,m4a,3gp,3g2,mj2".
     // Preserve the MP4 hint so offline AAC files are saved as .m4a, not raw ADTS.
@@ -135,9 +138,9 @@ export function jellyfinMedia(client: JellyfinClient) {
     const compatible = supported.includes(codec)
     const transcode = !compatible || (!!source.Container && !container) || (!source.SupportsDirectPlay && !source.SupportsDirectStream) ||
       (!!source.SupportsTranscoding && sourceBitrate != null && sourceBitrate > max)
-    if (transcode && !source.SupportsTranscoding) throw new ApiError(409, 'not_playable', 'Jellyfin can’t transcode this format for this device.')
+    if (transcode && !source.SupportsTranscoding) throw new ApiError(409, 'not_playable', name + ' can’t transcode this format for this device.')
     const playSessionId = info.PlaySessionId || randomUUID().replaceAll('-', '')
-    const media = { MediaSourceId: source.Id, PlaySessionId: playSessionId, DeviceId: deviceId, ApiKey: client.token }
+    const media = { MediaSourceId: source.Id, PlaySessionId: playSessionId, DeviceId: deviceId, ...mediaAuth }
     // Construct the path under the configured origin and proxy prefix. Never attach
     // credentials to a transcoding URL returned by a remote server.
     const url = transcode
@@ -184,14 +187,14 @@ export function jellyfinMedia(client: JellyfinClient) {
   }
 
   async function writeFavorite(localId: string, liked: boolean) {
-    await request('/UserFavoriteItems/' + encodeURIComponent(remote(localId)), z.unknown(), { method: liked ? 'POST' : 'DELETE', query: { userId } })
+    await request((emby ? userPath + '/FavoriteItems/' : '/UserFavoriteItems/') + encodeURIComponent(remote(localId)), z.unknown(), { method: liked ? 'POST' : 'DELETE', query: { userId } })
   }
 
   async function favorite(type: string, localId: string, liked: boolean) {
-    if (type === 'mix') throw new ApiError(400, 'unsupported', 'Jellyfin Instant Mixes can’t be saved as favorites.')
+    if (type === 'mix') throw new ApiError(400, 'unsupported', name + ' Instant Mixes can’t be saved as favorites.')
     await update(localId, async () => {
       await writeFavorite(localId, liked)
-      for (const entry of playing.values()) if (entry.trackId === localId) entry.favorite = liked
+      if (!emby) for (const entry of playing.values()) if (entry.trackId === localId) entry.favorite = liked
     })
     return { ok: true as const, savedAt: null }
   }
@@ -203,8 +206,10 @@ export function jellyfinMedia(client: JellyfinClient) {
     if (!current && stopped) {
       // Offline playback is replayed as a single final report. Never create a fake live session.
       if (play.listenedMs >= Math.min(play.durationMs > 0 ? play.durationMs / 2 : Infinity, 240_000)) {
-        await request('/UserPlayedItems/' + encodeURIComponent(item), z.unknown(), {
-          method: 'POST', query: { userId, datePlayed: new Date(play.startedAt).toISOString() },
+        // Emby accepts a UTC yyyyMMddHHmmss value and rejects ISO separators.
+        const date = new Date(play.startedAt).toISOString()
+        await request((emby ? userPath + '/PlayedItems/' : '/UserPlayedItems/') + encodeURIComponent(item), z.unknown(), {
+          method: 'POST', query: { userId, datePlayed: emby ? date.slice(0, 19).replace(/[-:T]/g, '') : date },
         })
       }
       return

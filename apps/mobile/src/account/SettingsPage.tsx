@@ -66,7 +66,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const { settings, update } = screen;
   const external = state.status === 'signedIn' ? state.server.external : undefined;
   const isExternal = Boolean(external);
-  const showRatings = !isExternal || external?.kind === 'subsonic';
+  const showRatings = !isExternal || external?.kind === 'subsonic' || external?.kind === 'plex';
   const passkeysAvailable = state.status === 'signedIn' && !isExternal && Boolean(state.server.passkeysAvailable && supportsPasskeys());
   const lastFm = screen.lastFm;
   const equalizerAvailable = useEqualizerAvailable();
@@ -108,7 +108,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
         {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
       </Section>
       {showRatings && <Section title="Library" footer={<Footer>{isExternal
-        ? 'Rate songs from one to five stars in their menus.'
+        ? external?.kind === 'plex' ? 'Plex treats four or five stars as a favorite. Removing the heart clears the rating.' : 'Rate songs from one to five stars in their menus.'
         : 'All Server Music adds every album on this server, not only what you heart and upload.'}</Footer>}>
         <Toggle isOn={settings.showRatings ?? false} onIsOnChange={screen.setShowRatings} modifiers={toggle}>
           <Text>Star Ratings</Text>

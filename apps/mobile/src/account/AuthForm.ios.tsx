@@ -23,12 +23,14 @@ import type {
 export type { FieldHandle, ServerChoice } from './AuthForm';
 
 export function ServerPicker({ value, onChange }: ServerPickerProps) {
-  return <Section modifiers={clearRow}>
-    <Picker selection={value} onSelectionChange={(next: ServerChoice) => onChange(next)}
-      modifiers={[pickerStyle('segmented'), accessibilityLabel('Server type')]}>
+  return <Section>
+    <Picker label="Server Type" selection={value} onSelectionChange={(next: ServerChoice) => onChange(next)}
+      modifiers={[pickerStyle('menu'), accessibilityLabel('Server type')]}>
       <Text modifiers={[tag('squirmy')]}>Squirmy</Text>
-      <Text modifiers={[tag('subsonic')]}>Subsonic</Text>
+      <Text modifiers={[tag('subsonic')]}>OpenSubsonic</Text>
       <Text modifiers={[tag('jellyfin')]}>Jellyfin</Text>
+      <Text modifiers={[tag('plex')]}>Plex</Text>
+      <Text modifiers={[tag('emby')]}>Emby</Text>
     </Picker>
   </Section>;
 }

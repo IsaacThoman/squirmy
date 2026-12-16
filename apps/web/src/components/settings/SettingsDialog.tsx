@@ -89,7 +89,7 @@ export type SettingsDialogProps = {
   section: SettingsSection
   onSectionChange: (section: SettingsSection) => void
   user: User
-  /** Present when connected directly to an OpenSubsonic or Jellyfin server; hides Squirmy-only sections and controls. */
+  /** Present when connected directly to another music server. Hides Squirmy-only sections and controls. */
   external?: ExternalSettingsInfo
   serverName: string
   version: string
@@ -311,9 +311,11 @@ export function SettingsDialog({
                     <Row
                       htmlFor="library-ratings"
                       label="Show star ratings"
-                      description={external
-                        ? 'Rate songs from one to five stars in their menus. The heart still decides what is starred.'
-                        : 'Rate songs from one to five stars in their menus, and filter custom mixes by them. The heart still decides what is in your library.'}
+                      description={external?.kind === 'plex'
+                        ? 'Plex songs with four or five stars appear in Liked Songs. A heart sets five stars. Removing the heart clears the rating.'
+                        : external
+                          ? 'Rate songs from one to five stars in their menus. The heart still decides what is starred.'
+                          : 'Rate songs from one to five stars in their menus, and filter custom mixes by them. The heart still decides what is in your library.'}
                     >
                       <Switch id="library-ratings" checked={settings.showRatings} onCheckedChange={showRatings => onSettingsChange({ showRatings })} />
                     </Row>

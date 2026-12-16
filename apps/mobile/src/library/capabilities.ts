@@ -1,4 +1,4 @@
-import { searchFilters, type ApiClient, type SearchFilter } from '@squirmy/client-core';
+import { searchFilters, type ApiClient, type ExternalKind, type SearchFilter } from '@squirmy/client-core';
 import { useMemo } from 'react';
 import { useAccount } from '../account/AccountProvider';
 import type { Collection } from './collections';
@@ -8,7 +8,7 @@ const allLibraryCategories: readonly LibraryCategory[] = ['Library', 'Playlists'
 
 /** External server metadata exposed on `useAccount().state.server?.external`. */
 export type ExternalAccountLike = {
-  kind: 'subsonic' | 'jellyfin';
+  kind: ExternalKind;
   canDownload: boolean;
   serverName?: string;
   extensions?: readonly string[];
@@ -22,10 +22,10 @@ export type ExternalBackendLike = {
 };
 
 export type LibraryCapabilities = {
-  /** Signed in to an external OpenSubsonic or Jellyfin server rather than a native Squirmy server. */
+  /** Signed in to an external music server. */
   external: boolean;
   /** The external server protocol, or null for native Squirmy accounts. */
-  externalKind: 'subsonic' | 'jellyfin' | null;
+  externalKind: ExternalKind | null;
   /** Whether this account may start new offline downloads from the server. */
   canDownload: boolean;
   /** Server-generated mixes, custom mixes, and the Library Mixes category. */
@@ -44,7 +44,7 @@ export type LibraryCapabilities = {
   playlists: boolean;
   /** Only playlist owners may reorder tracks (Subsonic overwrites the playlist atomically). */
   playlistReorderOwnerOnly: boolean;
-  /** Star ratings (1-5 stars). Native follows user settings; Subsonic supports ratings; Jellyfin does not. */
+  /** Star ratings (1-5 stars). Subsonic and Plex expose ratings. */
   ratings: boolean;
   /** Album format/edition picker and track version switching. */
   formatPicker: boolean;
@@ -112,7 +112,7 @@ export function capabilitiesFor(
     playlistCollaborators: false,
     playlists: backend ? typeof backend.userdata?.createPlaylist === 'function' : true,
     playlistReorderOwnerOnly: external.kind === 'subsonic',
-    ratings: external.kind === 'subsonic' && (!backend || typeof backend.userdata?.rate === 'function'),
+    ratings: (external.kind === 'subsonic' || external.kind === 'plex') && (!backend || typeof backend.userdata?.rate === 'function'),
     formatPicker: false,
     sonicAnalysis: backend ? typeof backend.catalog?.sonic === 'function' : external.kind === 'subsonic',
     watch: false,
@@ -121,7 +121,7 @@ export function capabilitiesFor(
     similarArtist: backend ? typeof backend.radio?.artistMix === 'function' : true,
     mixSnapshot: backend ? typeof backend.radio?.snapshotMix === 'function' : false,
     saveMix: false,
-    genreRecommendations: backend ? typeof backend.catalog?.genreRecommendations === 'function' : external.kind === 'jellyfin',
+    genreRecommendations: backend ? typeof backend.catalog?.genreRecommendations === 'function' : external.kind === 'jellyfin' || external.kind === 'emby',
     pins: true,
   };
 }

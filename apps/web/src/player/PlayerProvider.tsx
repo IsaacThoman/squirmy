@@ -853,16 +853,14 @@ function useMediaSession(client: SessionClient, engine: BrowserEngine, controls:
   const metadata = useMemo<MediaSessionTrack | null>(() => {
     if (!shown) return null
     const artwork = shown.album?.artwork
-    const sample = artwork ? apiArtUrl(artwork, 96) : ''
-    // Never pass query-credentialed artwork URLs (e.g. Subsonic apiKey or t/s) to OS media controls.
-    const safeArtwork = artwork && sample && !hasQueryCredentials(sample) ? artwork : null
     return {
       title: shown.title,
       artist: shown.artistCredit,
       album: shown.album?.title ?? '',
-      artwork: safeArtwork ? mediaArtwork(size => {
-        const path = apiArtUrl(safeArtwork, size)
-        return path ? new URL(path, window.location.origin).href : ''
+      // Check each rendition before sharing a URL with OS media controls.
+      artwork: artwork ? mediaArtwork(size => {
+        const path = apiArtUrl(artwork, size)
+        return path && !hasQueryCredentials(path) ? new URL(path, window.location.origin).href : ''
       }) : [],
     }
   }, [shown])

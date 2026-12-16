@@ -204,7 +204,7 @@ export function SettingsDialogHost({ open, section, lastFm, sso, onOpenChange, o
         kind: external.account.kind,
         baseUrl: external.baseUrl,
         libraryName: externalLibraryName,
-        canRate: external.account.kind === 'subsonic',
+        canRate: !!external.api.external.userdata.rate,
       } : undefined}
       serverName={external?.account.serverName ?? status?.serverName ?? 'Squirmy'}
       version={external?.account.version ?? status?.version ?? ''}

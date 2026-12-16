@@ -1,8 +1,9 @@
 import { Blob } from 'node:buffer'
-import { ApiError, type ApiClient } from '@squirmy/client-core'
+import { ApiError, createExternalClient, type ApiClient } from '@squirmy/client-core'
 import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAccountStorage } from '@/auth/external-storage'
+import { createExternalFetch, createExternalMediaFetch } from '@/auth/external-url'
 import { albumDetail, lyricsFor, summary, track } from '@/fixtures/catalog'
 import { OfflinePlayback, offlineAudioBlob } from '@/offline/playback'
 import { downloadedTrack, downloadKey, emptyDownloads, offlineTrackKey, OfflineDownloadStore, type DownloadStorage, type DownloadTarget } from './offline-downloads'
@@ -56,6 +57,59 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('offline downloads', () => {
+  it.each(['plex', 'emby'] as const)('saves audio and timed lyrics from %s without persisting a signed URL', async kind => {
+    vi.stubGlobal('Blob', Blob)
+    const baseUrl = 'https://music.example.com/proxy'
+    const track = { ...song, id: '00000000-0000-8000-8000-000000000007', hasLyrics: null }
+    const { storage, responses } = memory()
+    const account = createAccountStorage('alice')
+    account.set('id.' + track.id, '42')
+    const store = new OfflineDownloadStore('alice', storage, account)
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const { pathname, searchParams } = new URL(String(input))
+      switch (pathname) {
+        case '/proxy/library/metadata/42':
+          return Response.json({ MediaContainer: { Metadata: [{
+            type: 'track', ratingKey: '42', duration: 180000,
+            Media: [{ audioCodec: 'flac', Part: [{
+              key: '/library/parts/52/song.flac', size: 5, Stream: [{ streamType: 4, key: '/library/streams/62', codec: 'lrc' }],
+            }] }],
+          }] } })
+        case '/proxy/library/streams/62':
+          return new Response('[00:02.00]In the water')
+        case '/proxy/emby/Items/42/PlaybackInfo':
+          return Response.json({ MediaSources: [{
+            Id: '42', Container: 'flac', Size: 5, SupportsDirectPlay: true, MediaStreams: [{ Type: 'Audio', Codec: 'flac' }],
+          }] })
+        case '/proxy/emby/Users/user/Items/42':
+          return Response.json({ Id: '42', Type: 'Audio', Name: track.title, MediaSources: [{
+            Id: '42', MediaStreams: [{ Type: 'Subtitle', Codec: 'lrc', Index: 1 }],
+          }] })
+        case '/proxy/emby/Items/42/42/Subtitles/1/Stream.js':
+          return Response.json({ TrackEvents: [{ Text: 'In the water', StartPositionTicks: 20_000_000 }] })
+        case '/proxy/library/parts/52/song.flac':
+        case '/proxy/emby/Items/42/Download':
+          if (searchParams.get(kind === 'plex' ? 'X-Plex-Token' : 'api_key') === 'media-key') {
+            return new Response('music', { headers: { 'content-type': 'application/octet-stream' } })
+          }
+      }
+      return new Response(null, { status: 404 })
+    })
+    const api = createExternalClient({
+      account: { kind, username: 'Alice', userId: 'user', serverName: 'Den', version: '1', deviceId: 'web', libraryId: '3', canDownload: true },
+      token: kind === 'plex' ? 'plex:media-key' : 'media-key', baseUrl, storage: account,
+      randomUUID: () => crypto.randomUUID(), fetch: createExternalFetch(baseUrl, fetch),
+    })
+    await store.download({ kind: 'track', summary: track }, () => [track], api, { codecs: 'flac' },
+      new AbortController().signal, createExternalMediaFetch(baseUrl, fetch))
+    expect(JSON.stringify(await storage.read())).not.toMatch(/media-key|music\.example\.com/)
+    const restored = new OfflineDownloadStore('alice', storage, createAccountStorage('alice'))
+    await restored.initialize()
+    const saved = downloadedTrack(restored.getIndex(), track.id)!
+    expect(saved.lyrics?.lines).toMatchObject([{ text: 'In the water', startMs: 2000 }])
+    expect(await responses.get(saved.cacheKey)?.text()).toBe('music')
+  })
+
   it('restores only IDs used by saved external songs, covers and collections before publishing the index', async () => {
     const { storage } = memory()
     const account = createAccountStorage('alice')

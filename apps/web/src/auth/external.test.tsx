@@ -145,7 +145,8 @@ function createSubsonicFetch(options: { downloadRole?: boolean; folders?: { id: 
   return { mockFetch, calls }
 }
 
-function createJellyfinFetch() {
+function createMediaBrowserFetch(kind: 'jellyfin' | 'emby') {
+  const emby = kind === 'emby'
   const calls: { url: string; method: string; headers: Headers }[] = []
   let expired = false
   const albumItem = {
@@ -186,19 +187,19 @@ function createJellyfinFetch() {
     const headers = new Headers(init?.headers)
     calls.push({ url, method: init?.method ?? 'GET', headers })
     const parsed = new URL(url)
-    const path = parsed.pathname
+    const path = emby ? parsed.pathname.replace(/^\/proxy\/emby/, '') : parsed.pathname
 
     if (path === '/Users/AuthenticateByName') {
       return jsonResponse({
         AccessToken: 'jf-secret-token',
         ServerId: 'jf-server-1',
-        User: { Id: 'jf-user-1', Name: 'Sam', Policy: { EnableContentDownloading: true } },
+        User: { Id: 'jf-user-1', Name: 'Sam', Policy: { EnableContentDownloading: !emby } },
       })
     }
     if (path === '/System/Info/Public') {
-      return jsonResponse({ Id: 'jf-server-1', ServerName: 'Home Jellyfin', Version: '10.10.0' })
+      return jsonResponse({ Id: 'jf-server-1', ServerName: emby ? 'Home Emby' : 'Home Jellyfin', Version: emby ? '4.9.1' : '10.10.0' })
     }
-    if (path === '/UserViews') {
+    if (path === (emby ? '/Users/jf-user-1/Views' : '/UserViews')) {
       return jsonResponse({
         Items: [
           { Id: 'lib-1', Name: 'Music', CollectionType: 'music' },
@@ -225,7 +226,7 @@ function createJellyfinFetch() {
       }
       return jsonResponse({ Items: [], TotalRecordCount: 0 })
     }
-    if (path === '/Items/jf-alb-1') {
+    if (path === (emby ? '/Users/jf-user-1/Items/jf-alb-1' : '/Items/jf-alb-1')) {
       return jsonResponse(albumItem)
     }
     if (path === '/MusicGenres') {
@@ -248,7 +249,7 @@ afterEach(() => {
   sessionStorage.clear()
 })
 
-describe('external music servers (OpenSubsonic and Jellyfin)', () => {
+describe('external music servers', () => {
   it('removes a multi-selection in a single Subsonic update against the original positions', async () => {
     const { mockFetch, calls } = createSubsonicFetch({ playlist: true, folders: [{ id: 1, name: 'Main' }] })
     vi.stubGlobal('fetch', mockFetch)
@@ -405,7 +406,7 @@ describe('external music servers (OpenSubsonic and Jellyfin)', () => {
   })
 
   it('connects to Jellyfin from the unreachable view, logs out on picker cancel, redirects unsupported routes, and handles 401 expiry', async () => {
-    const { mockFetch, calls, expire } = createJellyfinFetch()
+    const { mockFetch, calls, expire } = createMediaBrowserFetch('jellyfin')
     vi.stubGlobal('fetch', mockFetch)
     const { services, api } = fakeServices({ user: null })
     api.auth.setupStatus.mockRejectedValue(new ApiError(400, 'unreachable', 'Squirmy server unavailable'))
@@ -452,5 +453,90 @@ describe('external music servers (OpenSubsonic and Jellyfin)', () => {
 
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-secret-token')
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-pass')
+  })
+
+  it('connects to passwordless Emby through a proxy and respects download and playlist permissions', async () => {
+    const { mockFetch, calls } = createMediaBrowserFetch('emby')
+    vi.stubGlobal('fetch', mockFetch)
+    renderWithApp(app, '/login', fakeServices({ user: null }).services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Emby' }))
+    await userEvent.type(screen.getByLabelText('Server address'), 'https://emby.example.com/proxy/')
+    await userEvent.type(screen.getByLabelText('Username'), 'Sam')
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    const logout = calls.find(call => call.url.endsWith('/Sessions/Logout'))
+    expect(logout?.headers.get('Authorization')).toContain('Token="jf-secret-token"')
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Soundtracks' }))
+    expect((await screen.findAllByText('Glass Lake')).length).toBeGreaterThan(0)
+    expect(calls.some(call => call.url.includes('parentId=lib-2'))).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: 'New playlist' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'New playlist' }))
+    expect(dialog.getByLabelText('Name')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Description')).toBeInTheDocument()
+    expect(dialog.queryByRole('switch')).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getAllByRole('link', { name: /Glass Lake/i })[0]!)
+    await userEvent.click(await screen.findByRole('button', { name: 'More options for Still Water' }))
+    expect(await screen.findByRole('menuitem', { name: 'Play next' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: /Download/ })).toBeNull()
+    expect(calls.every(call => call.url.startsWith('https://emby.example.com/proxy/emby/'))).toBe(true)
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('jf-secret-token')
+  })
+
+  it('keeps Plex hearts and star ratings in sync on album tracks', async () => {
+    const album = { type: 'album', title: 'Reflections', ratingKey: '20', parentRatingKey: '10', parentTitle: 'Mira', leafCount: 1 }
+    const song = { type: 'track', title: 'Ripples', ratingKey: '21', parentRatingKey: '20', duration: 180000, userRating: 0 }
+    const ratings: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const { pathname, searchParams } = new URL(url)
+      const container = (data: unknown) => jsonResponse({ MediaContainer: data })
+      if (pathname === '/') return container({ machineIdentifier: 'server', friendlyName: 'Music', allowSync: true })
+      if (pathname === '/library/sections') return container({ Directory: [{ type: 'artist', title: 'Music', key: '4' }] })
+      if (pathname === '/library/sections/4/all' && searchParams.get('type') === '9' &&
+          !searchParams.has('userRating>') && !searchParams.has('album.id!')) return container({ Metadata: [album] })
+      if (pathname === '/library/metadata/20') return container({ Metadata: [album] })
+      if (pathname === '/library/metadata/20/children') return container({ Metadata: [song] })
+      if (pathname === '/:/rate' && init.method === 'PUT' && searchParams.get('key') === '21') {
+        const value = searchParams.get('rating')!
+        song.userRating = Number(value)
+        ratings.push(value)
+      }
+      return container({ Metadata: [] })
+    })
+    renderWithApp(app, '/login', fakeServices({ user: null }).services)
+    await userEvent.click(await screen.findByRole('button', { name: 'Other music servers' }))
+    await userEvent.click(screen.getByRole('radio', { name: 'Plex' }))
+    await userEvent.type(screen.getByLabelText('Server address'), 'https://plex.example.com')
+    await userEvent.type(screen.getByLabelText('Plex token'), 'media-key')
+    await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'New playlist' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'New playlist' }))
+    expect(dialog.getByLabelText('Description')).toBeInTheDocument()
+    expect(dialog.queryByRole('switch')).toBeNull()
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: /Account,/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
+    const nav = await screen.findByRole('navigation', { name: 'Settings sections' })
+    await userEvent.click(within(nav).getByRole('button', { name: 'Library' }))
+    await userEvent.click(await screen.findByRole('switch', { name: 'Show star ratings' }))
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click((await screen.findAllByRole('link', { name: /Reflections/ }))[0]!)
+    const menu = async () => userEvent.click(await screen.findByRole('button', { name: 'More options for Ripples' }))
+    const choose = async (name: string) => userEvent.click(await screen.findByRole('menuitem', { name }))
+    await menu()
+    expect(await screen.findByRole('menuitem', { name: 'Download file' })).toBeInTheDocument()
+    await choose('Rating')
+    await choose('4 stars')
+    await menu()
+    await choose('Remove from library')
+    await menu()
+    expect(await screen.findByRole('menuitem', { name: 'Rating' })).toBeInTheDocument()
+    await choose('Save to library')
+    await menu()
+    expect(await screen.findByRole('menuitem', { name: 'Rating: 5 stars' })).toBeInTheDocument()
+    expect(ratings).toEqual(['8', '-1', '10'])
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('media-key')
   })
 })

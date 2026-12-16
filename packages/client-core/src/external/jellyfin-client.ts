@@ -36,7 +36,7 @@ export const jellyfinItem = ref.extend({
   Genres: z.array(z.string()).nullish(), Studios: z.array(z.object({ Name: text })).nullish(),
   ChildCount: numeric, AlbumCount: numeric, Overview: text, PremiereDate: text, ProductionYear: numeric, SortName: text,
   RunTimeTicks: numeric, IndexNumber: numeric, ParentIndexNumber: numeric, HasLyrics: bool, OfficialRating: text,
-  DateCreated: text, DateLastMediaAdded: text, PlaylistItemId: text, CanDelete: bool, CanDownload: bool, PlayAccess: text,
+  DateCreated: text, DateLastMediaAdded: text, PlaylistItemId: text, CanDelete: bool, CanEditItems: bool, CanManageAccess: bool, CanDownload: bool, PlayAccess: text,
   NormalizationGain: numeric, AlbumNormalizationGain: numeric,
   UserData: z.object({ IsFavorite: bool, LastPlayedDate: text, PlayCount: numeric }).nullish(),
 })
@@ -46,7 +46,11 @@ const fields = 'Genres,ChildCount,ProviderIds,PlayAccess,DateCreated,CanDelete'
 export const ticksMs = (ticks?: number | null) => Math.max(0, Math.round((ticks ?? 0) / 10_000))
 
 type Connection = Pick<ExternalLogin, 'baseUrl' | 'deviceId' | 'fetch'>
-function client(input: Connection & { token?: string; onUnauthorized?: () => void }) {
+type Kind = 'emby' | 'jellyfin'
+const service = (kind: Kind) => kind === 'emby' ? 'Emby' : 'Jellyfin'
+
+function client(input: Connection & { token?: string; onUnauthorized?: () => void }, kind: Kind = 'jellyfin') {
+  const name = service(kind)
   const baseUrl = input.baseUrl.replace(/\/+$/, '')
   const authorized = input.token ? ', Token="' + encodeURIComponent(input.token) + '"' : ''
   const authorization = 'MediaBrowser Client="Squirmy", Device="Squirmy", DeviceId="' + encodeURIComponent(input.deviceId) + '", Version="1.0"' + authorized
@@ -61,32 +65,36 @@ function client(input: Connection & { token?: string; onUnauthorized?: () => voi
         body: body === undefined ? undefined : JSON.stringify(body),
       }
       response = await input.fetch(baseUrl + path + queryString(query), init)
-      raw = await response.text()
+      // Emby's subtitle JSON starts with a UTF-8 BOM. React Native preserves it
+      // in response.text(), unlike browser and Node fetch, and JSON.parse rejects it.
+      raw = (await response.text()).replace(/^\uFEFF/, '')
     } catch {
-      throw new ApiError(0, 'network_error', 'Couldn’t reach the Jellyfin server.')
+      throw new ApiError(0, 'network_error', 'Couldn’t reach the ' + name + ' server.')
     }
     if (response.status === 401) {
       if (input.token) input.onUnauthorized?.()
-      throw new ApiError(401, input.token ? 'unauthorized' : 'invalid_credentials', input.token ? 'Sign in to Jellyfin again.' : 'Check your Jellyfin username and password.')
+      throw new ApiError(401, input.token ? 'unauthorized' : 'invalid_credentials', input.token ? 'Sign in to ' + name + ' again.' : 'Check your ' + name + ' username and password.')
     }
-    if (response.status === 403) throw new ApiError(403, 'forbidden', 'Your Jellyfin account doesn’t have permission to do that.')
-    if (response.status === 404) throw new ApiError(404, 'not_found', 'This item isn’t available on Jellyfin.')
-    if (!response.ok) throw new ApiError(response.status, 'http_' + response.status, 'Jellyfin couldn’t complete the request (HTTP ' + response.status + ').')
+    if (response.status === 403) throw new ApiError(403, 'forbidden', 'Your ' + name + ' account doesn’t have permission to do that.')
+    if (response.status === 404) throw new ApiError(404, 'not_found', 'This item isn’t available on ' + name + '.')
+    if (!response.ok) throw new ApiError(response.status, 'http_' + response.status, name + ' couldn’t complete the request (HTTP ' + response.status + ').')
     try {
       return schema.parse(raw ? JSON.parse(raw) : null)
     } catch {
-      throw new ApiError(502, 'invalid_response', 'The server didn’t return a valid Jellyfin response.')
+      throw new ApiError(502, 'invalid_response', 'The server didn’t return a valid ' + name + ' response.')
     }
   }
 }
 
-export async function loginJellyfin(input: ExternalLogin): Promise<ExternalAuth> {
-  const request = client(input)
+export const loginJellyfin = (input: ExternalLogin) => loginMediaBrowser(input, 'jellyfin')
+
+export async function loginMediaBrowser(input: ExternalLogin, kind: Kind): Promise<ExternalAuth> {
+  const request = client(input, kind)
   const info = await request('/System/Info/Public', server)
   const auth = await request('/Users/AuthenticateByName', loginResponse, {
     method: 'POST', body: { Username: input.username, Pw: input.password },
   })
-  return accountFrom(input, info, auth)
+  return accountFrom(input, info, auth, kind)
 }
 
 /** The short code is for display. Only the requesting client holds the longer secret. */
@@ -113,19 +121,22 @@ export async function startJellyfinConnect(input: Omit<ExternalLogin, 'username'
   return { code, poll: () => pending ??= check().finally(() => { pending = undefined }) }
 }
 
-async function accountFrom(input: Connection, info: z.infer<typeof server>, auth: z.infer<typeof loginResponse>): Promise<ExternalAuth> {
+async function accountFrom(input: Connection, info: z.infer<typeof server>, auth: z.infer<typeof loginResponse>, kind: Kind = 'jellyfin'): Promise<ExternalAuth> {
   const { User: person, AccessToken: token } = auth
-  const signedIn = client({ ...input, token })
+  const name = service(kind)
+  const signedIn = client({ ...input, token }, kind)
   try {
     const serverId = auth.ServerId ?? person.ServerId ?? info.Id ?? undefined
-    if (info.Id && info.Id !== serverId) throw new ApiError(401, 'unauthorized', 'The Jellyfin server changed during sign-in.')
-    if (person.Policy?.EnableMediaPlayback === false) throw new ApiError(403, 'forbidden', 'Playback is disabled for this Jellyfin account.')
-    const { Items } = await signedIn('/UserViews', views, { query: { userId: person.Id } })
+    if (info.Id && info.Id !== serverId) throw new ApiError(401, 'unauthorized', 'The ' + name + ' server changed during sign-in.')
+    if (person.Policy?.EnableMediaPlayback === false) throw new ApiError(403, 'forbidden', 'Playback is disabled for this ' + name + ' account.')
+    const { Items } = kind === 'emby'
+      ? await signedIn('/Users/' + encodeURIComponent(person.Id) + '/Views', views)
+      : await signedIn('/UserViews', views, { query: { userId: person.Id } })
     const libraries = Items.filter(item => item.CollectionType?.toLowerCase() === 'music').map(({ Id: id, Name: name }) => ({ id, name }))
     return {
       account: {
-        kind: 'jellyfin', username: person.Name, userId: person.Id, deviceId: input.deviceId, version: info.Version,
-        serverName: info.ServerName || 'Jellyfin', serverId,
+        kind, username: person.Name, userId: person.Id, deviceId: input.deviceId, version: info.Version,
+        serverName: info.ServerName || name, serverId,
         canDownload: person.Policy?.EnableContentDownloading === true, libraries,
         libraryId: libraries.length === 1 ? libraries[0]!.id : undefined,
       },
@@ -140,12 +151,16 @@ async function accountFrom(input: Connection, info: z.infer<typeof server>, auth
 export function jellyfinClient(options: ExternalOptions) {
   const { account, id, remote } = options
   const { userId, libraryId } = account
-  const request = client({ ...options, deviceId: account.deviceId })
+  const emby = account.kind === 'emby'
+  const name = service(emby ? 'emby' : 'jellyfin')
+  const userPath = '/Users/' + encodeURIComponent(userId)
+  const itemPath = (encodedId: string) => (emby ? userPath : '') + '/Items/' + encodedId
+  const request = client({ ...options, deviceId: account.deviceId }, emby ? 'emby' : 'jellyfin')
   async function check() {
-    const current = await request('/Users/Me', user)
+    const current = await request(emby ? userPath : '/Users/Me', user)
     if (current.Id !== userId || (current.ServerId && account.serverId && current.ServerId !== account.serverId)) {
       options.onUnauthorized?.()
-      throw new ApiError(401, 'unauthorized', 'Sign in to the original Jellyfin account again.')
+      throw new ApiError(401, 'unauthorized', 'Sign in to the original ' + name + ' account again.')
     }
   }
 
@@ -191,7 +206,9 @@ export function jellyfinClient(options: ExternalOptions) {
       explicit: item.OfficialRating?.toLowerCase() === 'explicit' ? true : null, liked: !!item.UserData?.IsFavorite, rating: null, blocked: false,
     }
   }
-  const item = (localId: string, opts?: CallOptions) => request('/Items/' + encodeURIComponent(remote(localId)), jellyfinItem, { ...opts, query: { userId } })
+  const item = (localId: string, opts?: CallOptions) => request(
+    itemPath(encodeURIComponent(remote(localId))), jellyfinItem, { ...opts, query: emby ? { fields: 'ShareLevel,CanDelete' } : { userId } },
+  )
 
   // The music view scopes artists, albums, genres and tracks. Playlists live in a separate
   // virtual folder and Jellyfin applies the user's visibility rules there.
@@ -203,13 +220,19 @@ export function jellyfinClient(options: ExternalOptions) {
     // The generic Items route returns an empty genre list on Jellyfin 10.11.
     // MusicGenres was removed in 12. Genres infers the type from the selected view.
     const endpoint = kind === 'MusicArtist' ? '/Artists'
-      : kind === 'MusicGenre' && libraryId ? '/Genres'
-        : kind === 'MusicGenre' && account.version.startsWith('10.') ? '/MusicGenres' : '/Items'
+      : kind === 'MusicGenre' && libraryId && !emby ? '/Genres'
+        : kind === 'MusicGenre' && (emby || account.version.startsWith('10.')) ? '/MusicGenres' : '/Items'
+    // Emby only supplies play history and playlist ownership with these extra
+    // fields. Combining MediaTypes and IncludeItemTypes can return the entire
+    // library on Emby, including folders and video items.
+    const extra = emby && kind === 'Audio' ? 'UserDataLastPlayedDate,UserDataPlayCount'
+      : emby && kind === 'Playlist' ? 'ShareLevel' : null
     const result = await request(endpoint, itemResult, {
       ...opts, query: {
         userId, startIndex, limit, fields, enableUserData: true, enableTotalRecordCount: true,
-        ...(kind === 'Playlist' ? { mediaTypes: 'Audio' } : { parentId: libraryId }),
+        ...(kind === 'Playlist' ? { mediaTypes: emby ? undefined : 'Audio' } : { parentId: libraryId }),
         ...(endpoint === '/Items' && { includeItemTypes: kind, recursive: true }), ...query,
+        ...(extra && { fields: [query.fields ?? fields, extra].join(',') }),
       },
     })
     const items = result.Items.map(map)
@@ -218,7 +241,7 @@ export function jellyfinClient(options: ExternalOptions) {
     return { items, nextCursor: items.length && hasMore ? String(end) : null }
   }
 
-  return { ...options, request, check, item, list, artwork, cover, artist, album, track }
+  return { ...options, emby, name, userPath, itemPath, request, check, item, list, artwork, cover, artist, album, track }
 }
 
 export type JellyfinClient = ReturnType<typeof jellyfinClient>
