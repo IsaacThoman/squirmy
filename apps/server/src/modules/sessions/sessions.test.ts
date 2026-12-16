@@ -11,7 +11,7 @@ import { io as connect, type Socket } from 'socket.io-client'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
 import { db } from '../../database/client.js'
-import { albums, collectionPlays, devices, mediaFiles, playbackSessions, plays, recordings } from '../../database/schema.js'
+import { albums, collectionPlays, devices, mediaFiles, playbackSessions, plays, recordings, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { matchKey } from '../../lib/text.js'
 import { startRealtime } from '../../realtime/index.js'
@@ -25,7 +25,7 @@ import { changes as syncChanges } from '../sync/changes.js'
 import { currentSeq } from '../sync/log.js'
 import { syncLibrary } from '../sync/rows.js'
 import { onPlayStart, sessionsModule } from './index.js'
-import { configureSessions, getSnapshot, markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed, recordExternalPlay, replaceQueue } from './service.js'
+import { configureSessions, getSnapshot, guestCommand, remotes, markRecordingFailed, markRecordingReady, markRecordingRestored, markRecordingTierFailed, recordExternalPlay, replaceQueue } from './service.js'
 
 const onDemand = vi.hoisted(() => new Set<string>())
 vi.mock('../acquisition/coverage.js', () => ({
@@ -932,68 +932,23 @@ describe('sessions', () => {
       expect(timers.pending()).toBe(0)
     })
 
-    async function listeningTogether() {
-      const clock = stoppedClock()
-      const timers = manualTimers()
-      const host = await device('handoff-host')
-      await host.send(playAlbum(), 'jam-album')
-      const started = await host.socket.emitWithAck('session:jam', { action: 'start' })
-      if (!started.ok || !started.jam) throw new Error('Could not start jam')
-      const guest = await newUser()
-      const source = await device('handoff-source', { token: guest.token })
-      const receiver = await device('handoff-receiver', { token: guest.token })
-      expect(await source.socket.emitWithAck('session:jam', { action: 'join', jamId: started.jam.id })).toMatchObject({ ok: true })
-      return { clock, timers, host, guest, source, receiver }
-    }
-
-    it('confirms a jam member’s receiver while keeping the host’s clock', async () => {
-      const { clock, timers, host, guest, source, receiver } = await listeningTogether()
-      const before = await getSnapshot(guest.id)
-      const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
-      const trial = await prepare(receiver)
-      clock.advance(2000)
-      expect(positionAt((await getSnapshot(guest.id)).state, clock.now())).toBe(2000)
-      receiver.socket.emit('session:report', { entryId: trial.entry.id, status: 'playing', positionMs: 15_000, at: clock.now(), handoffId: trial.id })
-      expect(await pending).toEqual({ ok: true, version: before.version + 1 })
-      expectFinalStateBeforeAck(source, before.version + 1)
-      const confirmed = (await getSnapshot(guest.id)).state
-      expect(confirmed).toMatchObject({ activeDeviceId: receiver.deviceId, positionMs: 0, anchorAt: before.state.anchorAt, stalled: false })
-      expect((await getSnapshot(user.id)).state.activeDeviceId).toBe(host.deviceId)
-      expect(timers.pending()).toBe(0)
-    })
-
-    it('follows the host to its next track during a jam member’s handoff', async () => {
-      const { clock, timers, host, guest, source, receiver } = await listeningTogether()
-      const before = await getSnapshot(guest.id)
+    it('retargets a host handoff when a guest skips and directs later volume changes to the new output', async () => {
+      const { clock, source, receiver } = await playback()
+      expect(await source.socket.emitWithAck('session:jam', { action: 'start' })).toMatchObject({ ok: true })
+      const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+      const guest = remotes.guestFor(joined.guestToken)
       const pending = source.handoff(receiver.deviceId, clock.now() + 14_000)
       await prepare(receiver)
-      await host.send({ type: 'next' })
+      expect(await guestCommand(guest, { commandId: 'skip', command: { type: 'next' } })).toMatchObject({ ok: true })
       const second = await prepare(receiver, 2)
-      expect(second.entry.id).toBe('jam-album.1')
-      expect(await source.state(before.version + 1)).toMatchObject({
-        current: { id: 'jam-album.1' }, activeDeviceId: source.deviceId, playing: true, stalled: false, positionMs: 0,
-      })
-      receiver.socket.emit('session:report', { entryId: 'jam-album.1', status: 'playing', positionMs: 0, at: clock.now(), handoffId: second.id })
-      expect(await pending).toEqual({ ok: true, version: before.version + 2 })
-      expectFinalStateBeforeAck(source, before.version + 2)
-      expect((await getSnapshot(guest.id)).state).toMatchObject({ current: { id: 'jam-album.1' }, activeDeviceId: receiver.deviceId })
-      expect(timers.pending()).toBe(0)
-    })
-
-    it('accepts a jam member’s track end during the host’s handoff, which follows it', async () => {
-      const { clock, host, source } = await listeningTogether()
-      const receiver = await device('handoff-host-receiver')
-      const durationMs = album.tracks[0]!.durationMs
-      await host.send({ type: 'seek', positionMs: durationMs - 500 })
-      const pending = host.handoff(receiver.deviceId, clock.now() + 14_000)
-      await prepare(receiver)
-      expect(await source.send({ type: 'trackEnded', entryId: 'jam-album.0' })).toMatchObject({ ok: true })
-      const second = await prepare(receiver, 2)
-      expect(second.entry.id).toBe('jam-album.1')
-      expect((await getSnapshot(user.id)).state.current?.id).toBe('jam-album.1')
-      receiver.socket.emit('session:report', { entryId: 'jam-album.1', status: 'playing', positionMs: 0, at: clock.now(), handoffId: second.id })
+      expect(second.entry.id).toBe('handoff-album.1')
+      receiver.socket.emit('session:report', { entryId: second.entry.id, status: 'playing', positionMs: 0, at: clock.now(), handoffId: second.id })
       expect(await pending).toMatchObject({ ok: true })
-      expect((await getSnapshot(user.id)).state).toMatchObject({ current: { id: 'jam-album.1' }, activeDeviceId: receiver.deviceId })
+      expect(await guestCommand(guest, { commandId: 'volume', command: { type: 'setVolume', value: 0.32 } })).toMatchObject({ ok: true })
+      expect((await getSnapshot(user.id)).state).toMatchObject({
+        current: { id: second.entry.id }, activeDeviceId: receiver.deviceId, volumes: { [receiver.deviceId]: 0.32 },
+      })
+      expect(await remotes.poll(guest, {}, new AbortController().signal)).toMatchObject({ deviceName: 'Device handoff-receiver', volume: 0.32 })
     })
 
     it('keeps a detached device out of a shared handoff and protects the scope during preparation', async () => {
@@ -1186,6 +1141,29 @@ describe('sessions', () => {
     expect(limited).toEqual(limited.map(() => ({ ok: false, error: 'rate_limited' })))
     // Every seek that went through moved the position, and none of the others did.
     expect((await getSnapshot(user.id)).version).toBe(1 + acks.length - limited.length)
+  })
+
+  it('checks the host’s current acquisition entitlement for guest playback and attributes requests to the host', async () => {
+    const catalog = await createAlbum({ tracks: [{ title: 'Available on demand' }, { title: 'Another song' }] })
+    const tracks = catalog.tracks.map(({ recordingId }) => ({ trackId: recordingId, albumId: catalog.albumId, durationMs: 1 }))
+    for (const track of tracks) onDemand.add(track.trackId)
+    const host = await device('speaker-guest')
+    await host.socket.emitWithAck('session:jam', { action: 'start' })
+    const joined = await remotes.join({ token: remotes.tokenForHost(user.id) })
+    const guest = remotes.guestFor(joined.guestToken)
+    const command = { type: 'playTracks', tracks, seed: 1 } as const
+    await db.update(users).set({ canAcquire: false }).where(eq(users.id, user.id))
+    expect(await guestCommand(guest, { commandId: 'denied', command })).toEqual({ ok: false, error: 'nothing_playable' })
+    expect(requestRecording).not.toHaveBeenCalled()
+    await db.update(users).set({ canAcquire: true }).where(eq(users.id, user.id))
+    expect(await guestCommand(guest, { commandId: 'granted', command })).toMatchObject({ ok: true })
+    await eventually(() => vi.mocked(requestRecording).mock.calls.map(([request]) => request), requests => expect(requests).toEqual([
+      { userId: user.id, recordingId: tracks[0]!.trackId, albumId: catalog.albumId, origin: 'play' },
+      { userId: user.id, recordingId: tracks[1]!.trackId, albumId: catalog.albumId, origin: 'prefetch' },
+    ]))
+    expect((await getSnapshot(user.id)).state.current).toMatchObject({ addedBy: guest.id, state: 'preparing' })
+    await markRecordingReady(tracks[0]!.trackId)
+    expect((await getSnapshot(user.id)).state.current).toMatchObject({ addedBy: guest.id, state: 'ready' })
   })
 
   it('prepares on-demand tracks and follows them to ready or failed', async () => {

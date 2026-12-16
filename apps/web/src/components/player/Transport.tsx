@@ -15,7 +15,10 @@ import { seekBarPosition } from './progress'
 export const touchTarget = 'pointer-coarse:size-11'
 
 type TransportButtonsProps = {
-  player: Player
+  player: {
+    state: Pick<Player['state'], 'current' | 'playing' | 'waiting' | 'shuffle' | 'repeat'>
+    controls: Pick<Player['controls'], 'previous' | 'togglePlay' | 'next' | 'setShuffle' | 'cycleRepeat'>
+  }
   large?: boolean
   disabled?: boolean
   /** In a compact landscape bar, these move to More player controls. */

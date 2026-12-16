@@ -16,7 +16,7 @@ const AnimatedWavyBar = WavyBar && Animated.createAnimatedComponent(WavyBar);
  * thread, which moves the bar's handle (`held`) without waiting for JavaScript. React hears of a
  * drag as it starts and ends, and of the value once per `previewStep`, for the times beside it.
  */
-export function WavyScrubber({ clock, running, playing, label, accessibilityStep, onChange, onPreview, onScrubbing, previewStep = 1000, disabled = false, onDisabled }: {
+export function WavyScrubber({ clock, running, playing, label, accessibilityStep, onChange, onPreview, onScrubbing, previewStep = 1000 }: {
   clock: Clock;
   /** False while nothing can see the bar (Now Playing closed): it holds still. */
   running: boolean;
@@ -28,10 +28,6 @@ export function WavyScrubber({ clock, running, playing, label, accessibilityStep
   onPreview?: (positionMs: number | null) => void;
   onScrubbing?: (scrubbing: boolean) => void;
   previewStep?: number;
-  /** Disables seeking gestures and accessibility adjustments (e.g., for Listen Together members). */
-  disabled?: boolean;
-  /** Called when the user taps a disabled scrubber. */
-  onDisabled?: () => void;
 }) {
   const colors = useM3Colors();
   const rtl = I18nManager.isRTL;
@@ -81,12 +77,7 @@ export function WavyScrubber({ clock, running, playing, label, accessibilityStep
     scheduleOnRN(preview, ms);
   };
 
-  const disabledRef = useRef(onDisabled);
-  disabledRef.current = onDisabled;
-  const reportDisabled = () => disabledRef.current?.();
-
   const drag = usePanGesture({
-    enabled: !disabled,
     maxPointers: 1,
     activeOffsetX: [-6, 6],
     failOffsetY: [-14, 14],
@@ -115,14 +106,9 @@ export function WavyScrubber({ clock, running, playing, label, accessibilityStep
     },
   });
   const tap = useTapGesture({
-    enabled: !disabled || Boolean(onDisabled),
     maxDistance: 10,
     onActivate: (event) => {
       'worklet';
-      if (disabled) {
-        scheduleOnRN(reportDisabled);
-        return;
-      }
       if (duration.value <= 0) return;
       held.value = fractionAt(event.x);
       scheduleOnRN(finish, held.value * duration.value);
@@ -136,10 +122,8 @@ export function WavyScrubber({ clock, running, playing, label, accessibilityStep
   return <GestureDetector gesture={gesture} touchAction="pan-y">
     <View style={styles.touch} onLayout={({ nativeEvent: { layout } }) => width.set(layout.width)}
       accessible accessibilityRole="adjustable" accessibilityLabel={label}
-      accessibilityState={disabled ? { disabled: true } : undefined}
-      accessibilityActions={disabled ? [] : [{ name: 'increment' }, { name: 'decrement' }]}
+      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
       onAccessibilityAction={({ nativeEvent: { actionName } }) => {
-        if (disabled) return onDisabled?.();
         if (actionName === 'increment') onChange(Math.min(clock.durationMs, now() + accessibilityStep));
         if (actionName === 'decrement') onChange(Math.max(0, now() - accessibilityStep));
       }}>

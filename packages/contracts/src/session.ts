@@ -58,7 +58,7 @@ export const QueueEntry = z.object({
   durationMs: z.number().int().nonnegative(),
   state: QueueEntryState,
   /**
-   * In a listening session ("Listen together"), the user who added the entry. The server
+   * In a listening session ("Listen together"), the participant who added the entry. The server
    * sets it on the entries it makes while a jam is on; clients never send it. Absent
    * otherwise.
    */
@@ -147,79 +147,29 @@ export const SleepTimerRequest = z.discriminatedUnion('kind', [
 export type SleepTimerRequest = z.infer<typeof SleepTimerRequest>
 
 /**
- * Listen together (a "jam").
- *
- * A user (the host) opens their shared session to other users of the same server. Each
- * member listens on their own device, in step: the jam is the host's shared session, and
- * every member's shared session follows it. The server copies the host's session into each
- * member's (current entry, position anchor, queue, shuffle, repeat, autoplay, context),
- * keeping what is the member's own: their active device and volumes. Every
- * device plays locally from the same position anchor on the server clock, so they stay
- * together the way a device follows a seek; a member's device also corrects its own drift
- * against the anchor (`JAM_DRIFT_MS`). Plays are recorded for each listener from their own
- * session, with the usual skip and completion rules.
- *
- * - **Who controls what.** The host controls playback: play, pause, seek, skip, what plays
- *   (`playTracks`), shuffle, repeat, autoplay and the queue's order. With `queuePolicy`
- *   `everyone`, members may add to the queue (`enqueue`) and remove what they added; with
- *   `host`, only the host may. Members' other playback commands are refused `jam_host_only`;
- *   `transfer` and `setVolume` stay theirs, within their own devices.
- * - **Sleep timer.** The host's session holds it; when it ends the jam pauses, and with it
- *   every member's session. Members' copies carry none (so their devices do not fade out;
- *   they pause with the jam), a timer a member had set goes when they join, and their
- *   `setSleepTimer` is refused `jam_unsupported`.
- * - **Undo.** The host's undo stack holds the host's own queue edits, and undoing one changes
- *   the jam for everyone. Members' edits are not kept on it, and a member's `undo` is refused
- *   `jam_host_only`. Joining empties the member's own stack, whose edits were to the queue the
- *   jam replaces.
- * - **Queue diffs and signal path.** Each member's session counts its own versions, so
- *   `session:queueOps` and `session:sync` work on it as on any session; a member's device that
- *   does not accept queue operations gets the whole queue. Each listener's active device
- *   reports its own signal path, kept on and shown in that listener's session alone.
- * - **A song a member cannot play.** The playback descriptor of an entry may be refused for a
- *   member (explicit content off for them, `explicit_not_allowed`): their device sits it out,
- *   silent, and plays along again when the jam moves on. It does not skip or pause, which
- *   are the host's, and the server records no play of it for them.
- * - **Track ends.** Any listener's `trackEnded` near the end of the jam's current entry
- *   advances the jam, so the first device to finish moves everyone on.
- * - **Joining.** By the jam's `id`, which the invite link carries: any signed-in user of the
- *   server with the link may join, up to `JAM_MEMBER_LIMIT`. Joining replaces what the
- *   member's shared session held, and makes the joining device active when it can play.
- *   A detached device cannot join (`jam_detached`), and a host cannot join another jam
- *   (`jam_hosting`); a member of another jam leaves it first.
- * - **Leaving.** A member who leaves (or is removed) keeps a paused copy of what was
- *   playing. When the host ends the jam every member's copy pauses the same way.
+ * Listen together opens one shared session to silent remotes. The host's own clients
+ * manage the link over session:jam. A guest is never a user, playback device or socket
+ * in this session. See JamSnapshot for the subset visible over the guest API.
  */
-export const JamQueuePolicy = z.enum(['everyone', 'host'])
-export type JamQueuePolicy = z.infer<typeof JamQueuePolicy>
-
 export const JamMember = z.object({
+  /** On the host, the host's account id or a guest's temporary participant id. */
   userId: Id,
-  /** The user's display name, else their username. */
   name: z.string(),
-  /** Server epoch milliseconds. */
   joinedAt: z.number(),
 })
 export type JamMember = z.infer<typeof JamMember>
 
 export const JamInfo = z.object({
-  /** Random and unguessable: the invite link carries it. */
-  id: z.string().min(16).max(64),
+  /** Changes on link rotation. This id alone does not grant access. */
+  id: Id,
   hostUserId: Id,
-  /** The host first, then members in the order they joined. */
+  /** Host first, then guests in the order they joined. */
   members: z.array(JamMember),
-  queuePolicy: JamQueuePolicy,
-  /** Server epoch milliseconds. */
   startedAt: z.number(),
-  /** Whose session this is: the host's, which is the jam, or a member's, which follows it. */
-  role: z.enum(['host', 'member']),
+  /** Enabled in a new room. Servers without guest Library support omit this. */
+  allowLibraryEdits: z.boolean().optional(),
 })
 export type JamInfo = z.infer<typeof JamInfo>
-
-/** Most people in one jam, the host included. */
-export const JAM_MEMBER_LIMIT = 16
-/** A member's device further than this from the jam's position seeks back to it. */
-export const JAM_DRIFT_MS = 300
 
 /** The small, frequently changing half of the session. */
 export const SessionState = z.object({
@@ -248,7 +198,7 @@ export const SessionState = z.object({
   volumes: z.record(z.string(), z.number().min(0).max(1)),
   /** Absent while no sleep timer is set. See "Sleep timer". */
   sleepTimer: SleepTimer.optional(),
-  /** Present while the session hosts or follows a jam. See "Listen together". */
+  /** Present while the session hosts a jam. See "Listen together". */
   jam: JamInfo.optional(),
 })
 export type SessionState = z.infer<typeof SessionState>
@@ -403,6 +353,53 @@ export const QUEUE_LIMIT = 10_000
 
 const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
 
+// Only playback and queue edits are shared with the guest transport. Device control,
+// engine reports and private history are deliberately outside this list.
+const remoteCommands = [
+  z.object({ type: z.literal('pause') }),
+  z.object({ type: z.literal('next') }),
+  z.object({ type: z.literal('previous'), restart: z.boolean().optional() }),
+  z.object({ type: z.literal('seek'), positionMs: z.number().nonnegative() }),
+  z.object({ type: z.literal('setRate'), rate: z.number().min(0.5).max(2) }),
+  z.object({ type: z.literal('setShuffle'), value: z.boolean(), seed: z.number().int() }),
+  z.object({ type: z.literal('setRepeat'), value: RepeatMode }),
+  z.object({ type: z.literal('setAutoplay'), value: z.boolean() }),
+  z.object({ type: z.literal('enqueue'), tracks: seeds, placement: z.enum(['next', 'last']) }),
+  z.object({ type: z.literal('removeFromQueue'), entryId: z.string() }),
+  z.object({
+    type: z.literal('moveInQueue'),
+    entryId: z.string(),
+    toIndex: z.number().int().min(0),
+    toList: QueueMoveList.optional(),
+  }),
+  z.object({ type: z.literal('clearQueue') }),
+  /** Undoes the queue edit sent as `commandId`. See "Undo". */
+  z.object({ type: z.literal('undo'), commandId: z.string().min(1).max(64) }),
+  /**
+   * Sets the session's sleep timer, replacing any, or turns it off with `null`. A `time` timer
+   * ends `durationMs` after the command takes effect. See "Sleep timer".
+   */
+  z.object({ type: z.literal('setSleepTimer'), timer: SleepTimerRequest.nullable() }),
+] as const
+const playTracks = z.object({
+  type: z.literal('playTracks'),
+  tracks: seeds,
+  startIndex: z.number().int().min(0).optional(),
+  shuffle: z.boolean().optional(),
+  seed: z.number().int(),
+  context: PlaybackContext.nullable().optional(),
+  startedFrom: z.enum(['song', 'collection']).optional(),
+  // Make the sending device the output in the same operation as starting the new queue.
+  playHere: z.literal(true).optional(),
+})
+const continueFrom = z.object({
+  type: z.literal('continueFrom'),
+  tracks: seeds,
+  index: z.number().int().min(0),
+  seed: z.number().int(),
+  context: PlaybackContext,
+})
+
 /**
  * Commands any of the user's clients may send. Semantics, as implemented by
  * `reduceSession` in client-core:
@@ -473,45 +470,11 @@ const seeds = z.array(QueueSeed).min(1).max(COMMAND_TRACK_LIMIT)
 export const SessionCommand = z.discriminatedUnion('type', [
   // Resume on the sending device if playHere is set and another device isn't already playing.
   z.object({ type: z.literal('play'), playHere: z.literal(true).optional() }),
-  z.object({ type: z.literal('pause') }),
-  z.object({ type: z.literal('next') }),
-  z.object({ type: z.literal('previous'), restart: z.boolean().optional() }),
-  z.object({ type: z.literal('seek'), positionMs: z.number().nonnegative() }),
-  z.object({ type: z.literal('setRate'), rate: z.number().min(0.5).max(2) }),
-  z.object({ type: z.literal('setShuffle'), value: z.boolean(), seed: z.number().int() }),
-  z.object({ type: z.literal('setRepeat'), value: RepeatMode }),
-  z.object({ type: z.literal('setAutoplay'), value: z.boolean() }),
-  z.object({
-    type: z.literal('playTracks'),
-    tracks: seeds,
-    startIndex: z.number().int().min(0).optional(),
-    shuffle: z.boolean().optional(),
-    seed: z.number().int(),
-    context: PlaybackContext.nullable().optional(),
-    startedFrom: z.enum(['song', 'collection']).optional(),
-    // Make the sending device the output in the same operation as starting the new queue.
-    playHere: z.literal(true).optional(),
-  }),
-  z.object({
-    type: z.literal('continueFrom'),
-    tracks: seeds,
-    index: z.number().int().min(0),
-    seed: z.number().int(),
-    context: PlaybackContext,
-  }),
-  z.object({ type: z.literal('enqueue'), tracks: seeds, placement: z.enum(['next', 'last']) }),
+  playTracks,
+  continueFrom,
   z.object({ type: z.literal('playQueueEntry'), entryId: z.string(), playHere: z.literal(true).optional() }),
-  z.object({ type: z.literal('removeFromQueue'), entryId: z.string() }),
-  z.object({
-    type: z.literal('moveInQueue'),
-    entryId: z.string(),
-    toIndex: z.number().int().min(0),
-    toList: QueueMoveList.optional(),
-  }),
-  z.object({ type: z.literal('clearQueue') }),
+  ...remoteCommands,
   z.object({ type: z.literal('clearHistory') }),
-  /** Undoes the queue edit sent as `commandId`. See "Undo". */
-  z.object({ type: z.literal('undo'), commandId: z.string().min(1).max(64) }),
   /**
    * Makes `deviceId` the active device. Playback continues there from the current position.
    * Refused (`device_unavailable`) for a device that is not connected, cannot play, or is
@@ -521,11 +484,6 @@ export const SessionCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('transfer'), deviceId: z.string(), play: z.boolean().optional() }),
   z.object({ type: z.literal('setVolume'), deviceId: z.string(), value: z.number().min(0).max(1) }),
   /**
-   * Sets the session's sleep timer, replacing any, or turns it off with `null`. A `time` timer
-   * ends `durationMs` after the command takes effect. See "Sleep timer".
-   */
-  z.object({ type: z.literal('setSleepTimer'), timer: SleepTimerRequest.nullable() }),
-  /**
    * Active device only: the current entry finished naturally and the device has advanced.
    * Ignored unless `entryId` is the current entry, so replays are harmless. With repeat
    * one, the track restarts under a fresh entry id.
@@ -533,6 +491,22 @@ export const SessionCommand = z.discriminatedUnion('type', [
   z.object({ type: z.literal('trackEnded'), entryId: z.string() }),
 ])
 export type SessionCommand = z.infer<typeof SessionCommand>
+
+/** A guest can change what plays, never choose an output or send an engine report. */
+const guestContext = z.object({
+  type: z.enum(['album', 'artist', 'search', 'playlist', 'liked', 'mix']),
+  id: Id.nullable(),
+  title: z.string().max(512).nullable(),
+})
+export const JamCommand = z.discriminatedUnion('type', [
+  ...remoteCommands,
+  z.strictObject({ type: z.literal('play') }),
+  playTracks.omit({ playHere: true }).extend({ context: guestContext.nullish() }).strict(),
+  continueFrom.extend({ context: guestContext }).strict(),
+  z.strictObject({ type: z.literal('playQueueEntry'), entryId: z.string() }),
+  z.strictObject({ type: z.literal('setVolume'), value: z.number().min(0).max(1) }),
+])
+export type JamCommand = z.infer<typeof JamCommand>
 
 /**
  * Undo.
@@ -552,8 +526,8 @@ export type SessionCommand = z.infer<typeof SessionCommand>
  *
  * Undo works by ids, so later edits from any device do not break it. An undo is applied as
  * an ordinary change (versions move on, the queue goes out as usual) and removes its edit
- * from the stack. `playTracks`, `continueFrom`, Subsonic's `savePlayQueue`, attaching with `bringQueue` and
- * joining a jam empty the stack. In a jam only the host undoes (see "Listen together"). Errors: `nothing_to_undo` (the edit is not kept, or nothing of it is
+ * from the stack. `playTracks`, `continueFrom`, Subsonic's `savePlayQueue` and attaching with
+ * `bringQueue` empty the stack. Errors: `nothing_to_undo` (the edit is not kept, or nothing of it is
  * left to undo), `queue_full`.
  */
 export const UNDO_LIMIT = 20
@@ -789,6 +763,8 @@ export const SessionHelloAck = z.object({
   serverTime: z.number(),
   snapshot: SessionSnapshot,
   devices: z.array(DeviceInfo),
+  /** Earlier servers used the same start action for a room that streamed to other accounts. */
+  supportsGuestRemotes: z.boolean().optional(),
   /** The server enforces CommandEnvelope.ifPlayback. Older servers silently ignore it. */
   supportsIfPlayback: z.boolean().optional(),
   /** When this hello restarted a frozen clock, its anchor time before the output went away. */
@@ -825,49 +801,25 @@ export const SessionMoveAck = z.union([
 ])
 export type SessionMoveAck = z.infer<typeof SessionMoveAck>
 
-/**
- * `session:jam`. `start`: host a jam (idempotent for
- * a host). `join`: join one by id. `leave`: a member leaves. `end`: the host ends it.
- * `settings`: the host changes who may add to the queue. `remove`: the host removes a
- * member. `invite`: the host asks other users of the server to join; each of them gets a
- * `jam.invite` event.
- */
+/** Management requests from a signed-in host. Rotating the link keeps existing guests. */
 export const JamRequest = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('start'), queuePolicy: JamQueuePolicy.optional() }),
-  z.object({ action: z.literal('join'), jamId: z.string().min(1).max(64) }),
-  z.object({ action: z.literal('leave') }),
+  z.object({ action: z.literal('start') }),
   z.object({ action: z.literal('end') }),
-  z.object({ action: z.literal('settings'), queuePolicy: JamQueuePolicy }),
+  z.object({ action: z.literal('rotate') }),
+  z.object({ action: z.literal('setLibraryEdits'), allowed: z.boolean() }),
   z.object({ action: z.literal('remove'), userId: Id }),
-  z.object({ action: z.literal('invite'), userIds: z.array(Id).min(1).max(JAM_MEMBER_LIMIT) }),
 ])
 export type JamRequest = z.infer<typeof JamRequest>
 
-/**
- * Answer to `session:jam`. On success, the jam as it is now (absent after `leave` and
- * `end`); the session's own update follows as `session:state`. Errors: `hello_required`,
- * `invalid_request`, `rate_limited`, `jam_not_found`, `jam_full`, `jam_hosting`,
- * `jam_detached`, `not_in_jam`, `jam_host_only`, `internal_error`.
- */
 export const JamAck = z.union([
   z.object({ ok: z.literal(true), jam: JamInfo.nullable() }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ])
 export type JamAck = z.infer<typeof JamAck>
 
-/** `GET /jams/:id`: what an invite link shows before joining. */
-export const JamPreview = z.object({
-  id: z.string(),
-  hostName: z.string(),
-  members: z.array(JamMember.pick({ userId: true, name: true })),
-  /** The track the jam is on, if any. */
-  trackId: Id.nullable(),
-})
-export type JamPreview = z.infer<typeof JamPreview>
-
-/** `GET /jams/people`: the other active users of the server, whom a host may invite. */
-export const JamPerson = z.object({ userId: Id, name: z.string() })
-export type JamPerson = z.infer<typeof JamPerson>
+/** Host only, `GET /me/jam/link`. The QR encodes exactly the URL offered to copy. */
+export const JamLink = z.object({ url: z.url(), qrCodeDataUrl: z.string() })
+export type JamLink = z.infer<typeof JamLink>
 
 /**
  * `commandId` is unique per user. Clients re-send unacknowledged commands after a
@@ -1001,13 +953,6 @@ export const ServerEvent = z.discriminatedUnion('type', [
     reason: z.string().nullable(),
     kind: z.enum(['outage', 'failures', 'exhausted', 'unavailable']),
   }),
-  /** To every socket of an invited user: `hostName` asks them to join jam `jamId`. */
-  z.object({ type: z.literal('jam.invite'), jamId: z.string(), hostName: z.string() }),
-  /**
-   * To the sockets of a member's shared session, just before the state that drops `jam`:
-   * `ended` when the host ended it, `removed` when the host removed this member.
-   */
-  z.object({ type: z.literal('jam.left'), jamId: z.string(), reason: z.enum(['ended', 'removed']) }),
 ])
 export type ServerEvent = z.infer<typeof ServerEvent>
 
@@ -1121,10 +1066,7 @@ export const queryKeys = {
   search: () => ['search'] as const,
   settings: () => ['settings'] as const,
   scrobbling: () => ['scrobbling'] as const,
-  /** An invite link's preview (`GET /jams/:id`). */
-  jam: (id: string) => ['jams', id] as const,
-  /** Whom a host may invite (`GET /jams/people`). */
-  jamPeople: () => ['jams', 'people'] as const,
+  jamLink: (id: string) => ['jams', 'link', id] as const,
   admin: () => ['admin'] as const,
   adminRoots: () => ['admin', 'roots'] as const,
   adminJobs: () => ['admin', 'jobs'] as const,

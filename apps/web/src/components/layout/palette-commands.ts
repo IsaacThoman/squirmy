@@ -1,7 +1,7 @@
 import { listedDevices, sleepTimerChoices } from '@squirmy/client-core'
 import {
   AudioLines, AudioWaveform, Disc3, Heart, Infinity as InfinityIcon, Keyboard, ListMusic, ListPlus, ListX, MessageSquareQuote, MicVocal, MonitorSpeaker, PanelLeft, Pause, PictureInPicture2, Play, Repeat,
-  Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Volume2, VolumeX, Maximize2,
+  Moon, Repeat1, Settings, Share2, Shuffle, SkipBack, SkipForward, TimerOff, Users, Volume2, VolumeX, Maximize2,
 } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { useIsExternal } from '@/auth/external'
@@ -9,7 +9,8 @@ import { isPlayable } from '@/lib/catalog'
 import { isApple } from '@/lib/platform'
 import { useLibrary } from '@/player/library-context'
 import { useViewer } from '@/player/on-demand-context'
-import { labelDevice, useJamRights, usePlayer } from '@/player/player-context'
+import { labelDevice, usePlayer } from '@/player/player-context'
+import { useOpenJam } from '@/components/player/listen-together'
 import { toggleMute } from '@/components/player/mute'
 import type { SettingsSection } from '@/components/settings/settings-dialog'
 import type { ShellCommands } from './AppShell'
@@ -34,9 +35,9 @@ const settingsSections: { section: SettingsSection; label: string; keywords?: st
 export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   const { state, controls } = usePlayer()
   const isExternal = useIsExternal()
+  const openJam = useOpenJam()
   const library = useLibrary()
   const navigate = useNavigate()
-  const rights = useJamRights()
   const viewer = useViewer()
   const track = state.current?.track
   const album = track?.album
@@ -47,7 +48,7 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
   const targets = state.singleDevice || state.detached ? [] : listedDevices(state.devices, state.thisDeviceId).filter(device => !device.detached && device.id !== deviceId)
   const visibleSettings = isExternal ? settingsSections.filter(({ section }) => section === 'playback' || section === 'appearance' || section === 'account') : settingsSections
 
-  const commands: PaletteCommand[] = [
+  return [
     { id: 'play-pause', label: state.playing ? 'Pause' : 'Play', icon: state.playing ? Pause : Play, keywords: ['resume', 'stop', 'toggle playback'], shortcut: 'Space', disabled: none, run: controls.togglePlay },
     { id: 'next', label: 'Next song', icon: SkipForward, keywords: ['skip', 'forward'], shortcut: `${shift}→`, disabled: none, run: controls.next },
     { id: 'previous', label: 'Previous song', icon: SkipBack, keywords: ['back', 'restart'], shortcut: `${shift}←`, disabled: none, run: controls.previous },
@@ -87,6 +88,10 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     { id: 'lyrics', label: shell.lyricsOpen ? 'Hide lyrics' : 'Show lyrics', icon: MessageSquareQuote, keywords: ['words', 'karaoke'], shortcut: 'Y', disabled: none, run: shell.toggleLyrics },
     { id: 'now-playing', label: 'Open Now Playing', icon: Maximize2, keywords: ['full screen', 'player'], disabled: none, run: shell.openNowPlaying },
     ...(shell.togglePopOut ? [{ id: 'pop-out', label: shell.poppedOut ? 'Close pop-out player' : 'Pop out player', icon: PictureInPicture2, keywords: ['picture in picture', 'mini player', 'window'], run: shell.togglePopOut }] : []),
+    ...(!isExternal && state.canJam && !state.detached && openJam ? [{
+      id: 'listen-together', label: state.jam ? 'Listening together' : 'Listen together', icon: Users,
+      keywords: ['guests', 'remote', 'QR code', 'invite link', 'jam'], run: openJam,
+    }] : []),
     ...targets.map(device => ({ id: `device:${device.id}`, label: `Play on ${labelDevice(state, device).name}`, icon: MonitorSpeaker, keywords: ['switch device', 'transfer', 'speaker'], run: () => controls.transfer(device.id) })),
     { id: 'clear-queue', label: 'Clear queue', icon: ListX, keywords: ['empty up next'], disabled: !state.manual.length, run: controls.clearQueue },
     { id: 'new-playlist', label: 'New playlist', icon: ListPlus, keywords: ['create playlist'], run: () => library.newPlaylist() },
@@ -96,9 +101,4 @@ export function usePaletteCommands(shell: ShellCommands): PaletteCommand[] {
     ...visibleSettings.map(({ section, label, keywords = [] }) => ({ id: `settings:${section}`, label: `${label} settings`, icon: Settings, keywords: ['preferences', ...keywords], run: () => shell.openSettings(section) })),
     { id: 'shortcuts', label: 'Keyboard shortcuts', icon: Keyboard, keywords: ['keys', 'help', 'hotkeys'], shortcut: '?', run: shell.showShortcuts },
   ]
-  // In someone's jam the host controls what plays, so the palette leaves out what the player dims.
-  return rights.transport ? commands : commands.filter(command => !hostOnlyCommands.test(command.id))
 }
-
-/** The commands only a jam's host may run: playback, its modes, the sleep timer and clearing the queue. */
-const hostOnlyCommands = /^(play-pause|next|previous|shuffle|repeat|autoplay|clear-queue|sleep:.*)$/

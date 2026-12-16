@@ -5,8 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { track } from '@/fixtures/catalog'
 import type { QueueItem } from '@/player/player-context'
 import { renderWithApp } from '@/test/render'
-import { JamContext, type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
-import type { JamInfo } from '@squirmy/contracts'
+import { type Player, type PlayerControls, type PlayerState } from '@/player/player-context'
 import { LOADING_SPINNER_DELAY_MS } from '@/player/use-still-loading'
 import { QueueContent, SortableQueue } from './Queue'
 
@@ -51,15 +50,6 @@ describe('SortableQueue', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove from queue' }))
     expect(onRemove).toHaveBeenCalledExactlyOnceWith('e1')
     expect(onPlay).not.toHaveBeenCalled()
-  })
-
-  it('keeps removal out of both controls for someone else’s song in a jam', async () => {
-    const jam = { role: 'member', queuePolicy: 'everyone' } as JamInfo
-    renderWithApp(<JamContext value={jam}><SortableQueue items={items} onMove={vi.fn()} onRemove={vi.fn()} onPlay={vi.fn()} /></JamContext>)
-    expect(screen.queryByRole('button', { name: 'Remove Amber from queue' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: 'More options for Amber' }))
-    expect(await screen.findByRole('menu')).toBeVisible()
-    expect(screen.queryByRole('menuitem', { name: 'Remove from queue' })).toBeNull()
   })
 
   it('does not move past either end', () => {
@@ -226,16 +216,6 @@ describe('QueueContent', () => {
     expect(screen.queryByRole('switch', { name: 'Autoplay' })).toBeNull()
   })
 
-  it.each(['everyone', 'host'] as const)('explains what members can do with %s allowed to queue songs', queuePolicy => {
-    const controls = new Proxy({}, { get: () => vi.fn() }) as PlayerControls
-    const jam = { role: 'member', queuePolicy } as JamInfo
-    renderWithApp(<JamContext value={jam}><QueueContent player={{ state: queueState({}), controls }} /></JamContext>)
-    expect(screen.getByRole('button', { name: 'Autoplay' })).toBeDisabled()
-    expect(screen.getByText('Only the host can turn on Autoplay.')).toBeInTheDocument()
-    expect(screen.queryByText('Turn on Autoplay to keep listening.')).toBeNull()
-    expect(screen.getByText(queuePolicy === 'host' ? 'Only the host can add songs.' : 'Songs you add to the queue appear here.')).toBeInTheDocument()
-  })
-
   it('gives Now Playing the upcoming list without repeating its current song', () => {
     const [first, current, next] = items
     render(queueState({ history: [first], current, queue: [next] }), { modes: false })
@@ -343,11 +323,10 @@ describe('moving songs between Next in queue, Next from and Autoplay', () => {
     ...overrides,
   }) as unknown as PlayerState
 
-  function render(playerState = state(), jam?: JamInfo) {
+  function render(playerState = state()) {
     const moveEntry = vi.fn()
     const controls = new Proxy({}, { get: (_, key) => key === 'moveEntry' ? moveEntry : vi.fn() }) as PlayerControls
-    const queue = <QueueContent player={{ state: playerState, controls }} />
-    renderWithApp(jam ? <JamContext value={jam}>{queue}</JamContext> : queue)
+    renderWithApp(<QueueContent player={{ state: playerState, controls }} />)
     // Lay the three lists out as a browser would: Next in queue at 100, Next from at 200, Autoplay at 350.
     const lists = screen.getAllByRole('list')
     lists.forEach((list, index) => {
@@ -415,14 +394,6 @@ describe('moving songs between Next in queue, Next from and Autoplay', () => {
     // Nothing above Next in queue.
     moveEntry.mockClear()
     fireEvent.keyDown(screen.getAllByRole('button', { name: 'Play Soft Signal' })[0]!, { key: 'ArrowUp' })
-    expect(moveEntry).not.toHaveBeenCalled()
-  })
-
-  it('moves nothing for a member of someone else’s jam', () => {
-    const { moveEntry } = render(state(), { role: 'member', queuePolicy: 'everyone' } as JamInfo)
-    // The host picks what plays: the row names its song rather than offer to play it.
-    expect(screen.getAllByRole('button', { name: 'Soft Signal' })[0]).not.toHaveClass('cursor-grab')
-    fireEvent.pointerUp(drag('Soft Signal', 124, 124 + 148), { pointerId: 1 })
     expect(moveEntry).not.toHaveBeenCalled()
   })
 

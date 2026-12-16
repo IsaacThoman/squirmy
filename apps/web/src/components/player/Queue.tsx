@@ -20,15 +20,16 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Switch } from '@/components/ui/switch'
 import { draggedMusic } from '@/lib/drag'
 import { dropIndex } from '@/lib/reorder'
-import { blockedLabel, explicitBlocked, isTrackBlocked, TRACK_BLOCKED_LABEL, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
+import { blockedLabel, explicitBlocked, isPlayable, isTrackBlocked, TRACK_BLOCKED_LABEL, UNAVAILABLE_LABEL, unavailableLabel } from '@/lib/catalog'
 import { useViewer } from '@/player/on-demand-context'
 import { cn } from '@/lib/utils'
 import { errorMessage } from '@/api/errors'
-import { useLibrary } from '@/player/library-context'
+import { LibraryContext } from '@/player/library-context'
 import { useDroppedMusic } from '@/player/use-dropped-music'
-import { JamContext, useJamRights, usePlayerControls, type JamRights, type Player, type QueueItem } from '@/player/player-context'
+import { JamContext, PlayerControlsContext, type Player, type QueueItem } from '@/player/player-context'
 import { useLoadingSpinner } from '@/player/use-still-loading'
 import { MemberAvatar } from './ListenTogether'
+import { GuestQueueContext } from './queue-guest'
 import { useSongMenuEntries } from './use-song-menu'
 import { touchTarget } from './Transport'
 
@@ -37,7 +38,11 @@ const rowHeight = 48
 const toggleClass = 'inline-flex h-8 pointer-coarse:h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-accent/70 px-3 text-xs font-medium text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-primary aria-pressed:text-primary-foreground aria-pressed:hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-3.5'
 
 type QueueContentProps = {
-  player: Player
+  player: {
+    state: Pick<Player['state'], 'current' | 'playing' | 'waiting' | 'outage' | 'shuffle' | 'repeat' | 'autoplay' | 'context' | 'manual' | 'queue' | 'history' | 'previous' | 'autoplayQueue'>
+    controls: Pick<Player['controls'], 'retryQueueSummaries' | 'setShuffle' | 'cycleRepeat' | 'setAutoplay' | 'playEntry' | 'moveEntry' | 'removeEntry' | 'clearQueue'>
+      & Partial<Pick<Player['controls'], 'clearHistory'>>
+  }
   /**
    * Shuffle and repeat in the row of toggles, for where the transport is not right there. Without
    * them, Autoplay's switch is beside its heading.
@@ -103,8 +108,6 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const { retryQueueSummaries } = controls
   const loading = useLoadingSpinner(state.current?.entry, state.waiting)
   useEffect(() => { if (shown) retryQueueSummaries() }, [shown, retryQueueSummaries])
-  // In someone's jam the host shuffles, repeats, clears and picks what plays (`useJamRights`).
-  const rights = useJamRights()
   // The queue can be on screen twice, as the panel and as a pane of Now Playing.
   const id = useId()
   const [clearingHistory, setClearingHistory] = useState(false)
@@ -118,7 +121,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
   const nextList = useRef<HTMLElement>(null)
   const autoplayList = useRef<HTMLElement>(null)
   const { section, inPast } = useScrolledSection(home, { history: historyList, previous: previousList, manual: manualList, next: nextList, autoplay: autoplayList })
-  const autoplaySwitch = <Switch checked={state.autoplay} onCheckedChange={controls.setAutoplay} disabled={!rights.transport} aria-label="Autoplay" />
+  const autoplaySwitch = <Switch checked={state.autoplay} onCheckedChange={controls.setAutoplay} aria-label="Autoplay" />
   const headings: Record<QueueSection, { title: string; detail?: string | null; icon?: ReactNode }> = {
     history: { title: 'History' },
     previous: { title: previousFromTitle(state.context) },
@@ -126,16 +129,16 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
     next: {
       title: nextFromTitle(state.context),
       detail: state.queue.length ? songsLabel(state.queue.length) : state.manual.length ? null
-        : rights.add ? 'Songs you add to the queue appear here.' : 'Only the host can add songs.',
+        : 'Songs you add to the queue appear here.',
     },
     autoplay: {
       title: 'Autoplay',
-      detail: state.autoplay ? 'Similar music will keep playing.' : rights.transport ? 'Turn on Autoplay to keep listening.' : 'Only the host can turn on Autoplay.',
+      detail: state.autoplay ? 'Similar music will keep playing.' : 'Turn on Autoplay to keep listening.',
       icon: <InfinityIcon aria-hidden className={cn('size-4', state.autoplay ? 'text-primary' : 'text-muted-foreground')} />,
     },
   }
   const shownHeading = section ? headings[section] : null
-  const drop = useQueueDrop(dropArea, state.manual.length, rights)
+  const drop = useQueueDrop(dropArea, state.manual.length)
   const hasAbove = state.history.length > 0 || state.previous.length > 0
   const jump = () => {
     const target = inPast ? home.current : above.current
@@ -179,7 +182,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               <div ref={above}>
                 {state.history.length > 0 && (
                   <section ref={historyList} aria-labelledby={`${id}-history`} className="pb-3">
-                    <QueueHeading id={`${id}-history`} action={rights.transport && <ClearButton label="Clear queue history" onClick={() => setClearingHistory(true)} />}>
+                    <QueueHeading id={`${id}-history`} action={<ClearButton label="Clear queue history" onClick={() => setClearingHistory(true)} />}>
                       History
                     </QueueHeading>
                     <QueueRows items={state.history} onPlay={controls.playEntry} onNavigate={onNavigate} />
@@ -208,13 +211,13 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
               </div>
               {modes && (
                 <div className="flex h-11 items-center gap-2 px-2 pointer-coarse:h-14">
-                  <button type="button" aria-pressed={state.shuffle} disabled={!rights.transport} onClick={() => controls.setShuffle(!state.shuffle)} className={toggleClass}>
+                  <button type="button" aria-pressed={state.shuffle} onClick={() => controls.setShuffle(!state.shuffle)} className={toggleClass}>
                     <Shuffle aria-hidden />Shuffle
                   </button>
-                  <button type="button" aria-pressed={state.repeat !== 'off'} disabled={!rights.transport} onClick={controls.cycleRepeat} className={toggleClass}>
+                  <button type="button" aria-pressed={state.repeat !== 'off'} onClick={controls.cycleRepeat} className={toggleClass}>
                     {state.repeat === 'one' ? <Repeat1 aria-hidden /> : <Repeat aria-hidden />}{state.repeat === 'one' ? 'Repeat one' : 'Repeat'}
                   </button>
-                  <button type="button" aria-pressed={state.autoplay} disabled={!rights.transport} onClick={() => controls.setAutoplay(!state.autoplay)} className={toggleClass}>
+                  <button type="button" aria-pressed={state.autoplay} onClick={() => controls.setAutoplay(!state.autoplay)} className={toggleClass}>
                     <InfinityIcon aria-hidden />Autoplay
                   </button>
                 </div>
@@ -228,7 +231,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                     <QueueHeading
                       id={`${id}-manual`}
                       detail={headings.manual.detail}
-                      action={rights.transport && <ClearButton label="Clear queue" onClick={controls.clearQueue} />}
+                      action={<ClearButton label="Clear queue" onClick={controls.clearQueue} />}
                     >
                       {headings.manual.title}
                     </QueueHeading>
@@ -262,7 +265,7 @@ export const QueueContent = memo(function QueueContent({ player, modes = true, s
                 title="Clear queue history?"
                 description="This can’t be undone. Recently played won’t change."
                 confirmLabel="Clear history"
-                onConfirm={async () => controls.clearHistory()}
+                onConfirm={async () => controls.clearHistory?.()}
               />
             </div>
           </div>
@@ -436,22 +439,21 @@ function QueueRowMenuHost({ menuProps, track, unavailable, queued, joins, onNavi
  */
 function QueueRow({ item, current, playing = false, loading = false, outage = null, faded, onPlay: play, queued, joins = false, onNavigate, onRemove, rowButton, selected = false, menu, longPress = true, onPick }: QueueRowProps) {
   const { track, entry } = item
-  const library = useLibrary()
+  const guest = useContext(GuestQueueContext)
+  const library = useContext(LibraryContext)
   const jam = useContext(JamContext)
-  const rights = useJamRights()
   const userId = useContext(CurrentUserContext)?.id ?? null
-  const addedBy = jam ? addedByName({ jam }, entry, userId) : null
+  const addedBy = guest ? guest.addedBy(item) : jam ? addedByName({ jam }, entry, userId) : null
   // Built and mounted when it opens, from its button or a right-click, as a track list row's.
   const { rowProps, trigger, menuProps } = useTrackRowMenu({ longPress })
   const viewer = useViewer()
   // An explicit song queued before explicit content was turned off, or a blocked song (or one by a blocked artist), is gray too: the server refuses it.
   const blocked = Boolean(entry.blocked) || isTrackBlocked(track, viewer)
-  const failed = readsUnavailable(entry, outage) || blocked || explicitBlocked(track, viewer)
+  const failed = readsUnavailable(entry, outage) || blocked || explicitBlocked(track, viewer) || Boolean(guest && !isPlayable(track, viewer))
   // The session marks an entry blocked a moment before the song's own flag arrives: it is the song's block then.
   const failedText = blocked ? blockedLabel(track, viewer) ?? TRACK_BLOCKED_LABEL : readsUnavailable(entry, outage) ? UNAVAILABLE_LABEL : unavailableLabel(track, viewer)
   const showSpinner = Boolean(current && loading)
-  // Picking a song to play is the host's, in someone's jam.
-  const onPlay = failed || !rights.transport ? undefined : play
+  const onPlay = failed ? undefined : play
   const body = (
     <>
       {/* Faded rows (history, autoplay) fade their artwork only: their words stay readable. */}
@@ -482,7 +484,7 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
         * Every song row has its heart, here as anywhere, and it never gives way to a narrow panel:
         * the title is what truncates. Unsaved, it waits for the row's hover where a pointer hovers.
         */}
-      <SaveHeart
+      {guest ? guest.heart(item) : library && <SaveHeart
         id={track.id}
         liked={track.liked}
         onToggle={() => library.setSaved({ type: 'track', id: track.id, title: track.title }, !track.liked)}
@@ -490,10 +492,11 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
         tooltip={false}
         size="sm"
         className={cn('pointer-coarse:size-11', !track.liked && 'md:pointer-fine:opacity-0 md:pointer-fine:group-hover/queue:opacity-100 md:pointer-fine:group-focus-within/queue:opacity-100')}
-      />
+      />}
       {trigger(track.title, current ? 'pointer-coarse:size-11' : revealed)}
-      {menuProps && (
-        <QueueRowMenuHost
+      {menuProps && (guest
+        ? <AnchoredMenu {...menuProps} entries={menu?.() ?? guest.menu(item, queued, joins)} />
+        : <QueueRowMenuHost
           menuProps={menuProps}
           track={track}
           unavailable={failed}
@@ -517,17 +520,16 @@ function QueueRow({ item, current, playing = false, loading = false, outage = nu
  * Songs, or an album or playlist card, dragged from the page onto the queue: they go into Next in
  * queue where the line shows, between its songs under the pointer (at the top of it from above
  * it, at its end from below). They show up there; a collection that does not load says so on the
- * player's status line. In someone's jam they are taken only where everyone may add songs, and
- * go at the end, since moving songs is the host's.
+ * player's status line.
  */
-function useQueueDrop(area: RefObject<HTMLElement | null>, count: number, rights: JamRights) {
-  const controls = usePlayerControls()
+function useQueueDrop(area: RefObject<HTMLElement | null>, count: number) {
+  const controls = useContext(PlayerControlsContext)
+  const guest = useContext(GuestQueueContext)
   const songsOf = useDroppedMusic()
   const [at, setAt] = useState<{ index: number; top: number } | null>(null)
   const place = (clientY: number) => {
     const section = area.current
-    // Where songs cannot be moved (someone's jam), they go at the end.
-    if (!section || !Number.isFinite(clientY) || !rights.reorder) return { index: count, top: section?.scrollHeight ?? 0 }
+    if (!section || !Number.isFinite(clientY)) return { index: count, top: section?.scrollHeight ?? 0 }
     const rows = section.querySelector('ul')
     const box = section.getBoundingClientRect()
     if (!rows) return { index: 0, top: section.scrollHeight }
@@ -537,8 +539,7 @@ function useQueueDrop(area: RefObject<HTMLElement | null>, count: number, rights
   }
   const handlers = {
     onDragOver: (event: DragEvent) => {
-      // Not taken where the jam's host alone adds songs: the pointer says no drop.
-      if (!rights.add || !draggedMusic(event)) return
+      if (!draggedMusic(event)) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
       const next = place(event.clientY)
@@ -550,7 +551,7 @@ function useQueueDrop(area: RefObject<HTMLElement | null>, count: number, rights
     onDrop: (event: DragEvent) => {
       const music = draggedMusic(event)
       setAt(null)
-      if (!music || !rights.add) return
+      if (!music || !controls) return
       event.preventDefault()
       const { index } = place(event.clientY)
       songsOf(music).then(
@@ -559,7 +560,7 @@ function useQueueDrop(area: RefObject<HTMLElement | null>, count: number, rights
       )
     },
   }
-  return { at, handlers }
+  return { at, handlers: guest ? {} : handlers }
 }
 
 /** How close to the scroller's top or bottom edge a dragged row starts it scrolling, in px. */
@@ -736,9 +737,7 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
   const { list, rows, setFocusedId, scroller } = useQueueRows(items, origin)
   const keys = useMemo(() => items.map(item => item.entry.id), [items])
   const { rows: selection, onListKeyDown } = useListSelection(keys, list)
-  // In someone's jam the host alone moves songs; a member still picks them, to save or take out their own.
-  const { reorder } = useJamRights()
-  const canDrag = reorder && (movable ?? items.length > 1)
+  const canDrag = movable ?? items.length > 1
 
   useLayoutEffect(() => {
     if (!others || !moveList || !list.current) return
@@ -802,7 +801,6 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
       if (reached !== undefined) focusRow(list.current, reached)
       return
     }
-    if (!reorder) return
     if (to >= 0 && to < items.length) {
       refocus.current = items[index].entry.id
       move(items[index], to)
@@ -983,7 +981,7 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
         {/* Where a song dragged out of another list would go in this one. */}
         {overIndex >= 0 && <li aria-hidden className="pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary" style={{ top: overIndex * rowHeight - 1 }} />}
       </ul>
-      <p id={helpId} className="sr-only">{reorder ? 'Use the up and down arrow keys to move this song, and Shift with them to select songs.' : 'Use Shift with the up and down arrow keys to select songs.'}</p>
+      <p id={helpId} className="sr-only">Use the up and down arrow keys to move this song, and Shift with them to select songs.</p>
       <p aria-live="polite" className="sr-only">{announcement}</p>
       <QueueSelectionBar selection={selection.selection} items={items} />
     </SelectionContext>
@@ -992,37 +990,37 @@ export const SortableQueue = memo(function SortableQueue({ items, moveList, labe
 
 /** What the picked songs of the queue offer: moved to the top or the end, saved, added to a playlist, or taken out. */
 function useQueueSelectionEntries(count: number) {
-  const controls = usePlayerControls()
-  const library = useLibrary()
-  const rights = useJamRights()
+  const guest = useContext(GuestQueueContext)
+  const player = useContext(PlayerControlsContext)
+  const controls = guest?.controls ?? player
+  const library = useContext(LibraryContext)
+  if (!controls) throw new Error('A queue needs playback controls')
   return (picked: QueueItem[]) => {
     const tracks = picked.map(item => item.track)
-    // In someone's jam a member takes out only the songs they added, and moves none.
-    const removable = picked.filter(item => rights.remove(item.entry))
     const allSaved = tracks.every(track => track.liked)
     const toTop = () => picked.forEach((item, offset) => controls.moveEntry(item.entry.id, offset))
     const toEnd = () => picked.forEach(item => controls.moveEntry(item.entry.id, count - 1))
+    const remove = () => controls.removeEntries(picked.map(item => item.entry.id))
+    const moves: BarAction[] = [
+      { key: 'top', label: 'Move to top', icon: <ArrowUpToLine />, onSelect: toTop },
+      { key: 'end', label: 'Move to end', icon: <ArrowDownToLine />, onSelect: toEnd },
+    ]
+    const removal: BarAction = { key: 'remove', label: 'Remove from queue', icon: <Trash2 />, danger: true, onSelect: remove }
+    if (guest || !library) {
+      const add = guest?.addToPlaylist
+      const actions = [...moves]
+      if (add && tracks.length <= 1000) actions.push({ key: 'playlist', label: 'Add to playlist…', icon: <ListPlus />, onSelect: () => add(tracks) })
+      actions.push(removal)
+      return { actions, menu: actions, playlists: undefined }
+    }
     const save = () => Promise.all(tracks.filter(track => track.liked === allSaved).map(track => library.setSaved({ type: 'track', id: track.id, title: track.title }, !allSaved)))
-    const remove = () => controls.removeEntries(removable.map(item => item.entry.id))
     const add = (playlistId: string | null) => {
       const playlist = library.playlists.find(candidate => candidate.id === playlistId)
       if (!playlist) return library.newPlaylist(tracks)
       return library.addToPlaylist(playlist, tracks)
     }
-    const moves: BarAction[] = rights.reorder ? [
-      { key: 'top', label: 'Move to top', icon: <ArrowUpToLine />, onSelect: toTop },
-      { key: 'end', label: 'Move to end', icon: <ArrowDownToLine />, onSelect: toEnd },
-    ] : []
     const saving: BarAction = { key: 'save', label: allSaved ? 'Remove from library' : 'Save to library', done: allSaved ? 'Removed from library' : 'Saved to library', icon: <Heart fill={allSaved ? 'currentColor' : 'none'} className={allSaved ? 'text-primary' : undefined} />, onSelect: save }
-    const removal: BarAction[] = !removable.length ? [] : [{
-      key: 'remove',
-      // Some picked songs are someone else's: the label says which go.
-      label: removable.length === picked.length ? 'Remove from queue' : removable.length === 1 ? 'Remove the song you added' : `Remove the ${songsLabel(removable.length)} you added`,
-      icon: <Trash2 />,
-      danger: true,
-      onSelect: remove,
-    }]
-    const actions: BarAction[] = [...moves, saving, ...removal]
+    const actions: BarAction[] = [...moves, saving, removal]
     const playlists: MenuEntry[] = [
       { label: 'New playlist…', icon: <Plus />, onSelect: () => add(null) },
       ...(library.playlists.length ? [{ kind: 'separator' as const }] : []),
@@ -1034,7 +1032,8 @@ function useQueueSelectionEntries(count: number) {
       { kind: 'submenu', label: 'Add to playlist', icon: <ListPlus />, items: playlists },
       { kind: 'separator' },
       saving,
-      ...(removal.length ? [{ kind: 'separator' as const }, ...removal] : []),
+      { kind: 'separator' },
+      removal,
     ]
     return { actions, playlists, menu }
   }
@@ -1091,7 +1090,6 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
   const entryId = item.entry.id
   const selected = useSelected(entryId)
   const entriesFor = useQueueSelectionEntries(count)
-  const rights = useJamRights()
   return (
     <li
       data-row-index={index}
@@ -1118,7 +1116,7 @@ const SortableQueueRow = memo(function SortableQueueRow({ item, index, count, mo
           const picked = selected ? actions.picked() : null
           return picked && entriesFor(picked).menu
         }}
-        onRemove={rights.remove(item.entry) ? () => actions.onRemove(entryId) : undefined}
+        onRemove={() => actions.onRemove(entryId)}
         rowButton={{
           ref: element => actions.register(entryId, element),
           'aria-describedby': helpId,

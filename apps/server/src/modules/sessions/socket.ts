@@ -1,7 +1,7 @@
 import { SessionHello } from '@squirmy/contracts'
 import { tokenBucket } from '../../lib/token-bucket.js'
 import type { Realtime } from '../../realtime/index.js'
-import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, runJam, setRealtimeServer, sync } from './service.js'
+import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, greet, handoff, leave, noteSeen, runCommand, remotes, setRealtimeServer, sync } from './service.js'
 
 /**
  * Per-socket budgets. A user's events run one at a time, so one socket flooding them
@@ -10,8 +10,7 @@ import { applyReport, applySignal, attach, cancelHandoff, detach, emitDevices, g
  * once per connection, and say what they play once or twice a track. Handoffs, detaches and
  * attaches share one budget because people rarely move devices. A sync
  * sends a whole session, like a hello, and is only asked for when queue operations did
- * not apply, which should be rare. Jam requests (start, join, invite and the rest) are as
- * rare as moves, and a join reaches another user's queue.
+ * not apply, which should be rare. Hosts manage their shared links as rarely as they move devices.
  */
 const budgets = {
   command: { capacity: 40, perSecond: 20 },
@@ -26,6 +25,11 @@ const budgets = {
 /** Registers the `session:*` socket events. Each socket speaks for one device, named in its hello. */
 export function registerSessionSockets(realtime: Realtime): void {
   setRealtimeServer(realtime.io)
+  realtime.onInvalidate((targets, keys) => {
+    if (!keys.some(([key]) => key === 'library' || key === 'likes' || key === 'playlists')) return
+    if (targets.includes('all')) remotes.libraryChanged()
+    else for (const target of targets) if (typeof target === 'object') remotes.libraryChanged(target.user)
+  })
   realtime.onConnection((socket) => {
     const { userId } = socket.data
     let deviceId: string | null = null
@@ -93,7 +97,7 @@ export function registerSessionSockets(realtime: Realtime): void {
       if (typeof ack !== 'function') return
       if (!jams.take()) return ack({ ok: false, error: 'rate_limited' })
       noteSeen(userId, deviceId)
-      void runJam(userId, deviceId, raw, ack)
+      void remotes.manage(userId, deviceId, raw).then(ack, () => ack({ ok: false, error: 'internal_error' }))
     })
     // Refused rather than dropped: the client tries again a few seconds later.
     socket.on('session:sync', (_raw, ack) => {

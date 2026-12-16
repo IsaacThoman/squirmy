@@ -22,6 +22,8 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 |---|---|---|
 | `DATABASE_URL` | none, required | PostgreSQL connection string. Compose sets `postgres://squirmy:<POSTGRES_PASSWORD>@postgres:5432/squirmy`. PostgreSQL 15 or newer with the `pg_trgm` extension available; the migrations create the extension. |
 | `PORT` | `4747` | Port the HTTP server listens on inside the container. Change the host side with `SQUIRMY_PORT` in `.env` instead. |
+| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | unset | Signed parent application identifier, including its App ID prefix. Enables the association file for a [Listen Together App Clip](./playback.md#ios-app-clip). |
+| `SQUIRMY_IOS_APP_STORE_ID` | unset | Numeric App Store ID of the full app. Set alongside the parent identifier to show an App Clip banner on guest links. |
 | `SQUIRMY_LAN_DISCOVERY` | off | Set to `true` to advertise the direct HTTP port over Bonjour for [Apple TV discovery](./authentication.md#lan-discovery). Passed through by Compose. |
 | `HOST` | `0.0.0.0` | Address to listen on. |
 | `PUBLIC_URL` | unset (compose: `${PUBLIC_URL:-}`) | The public origin, for example `https://music.example.com`, without a trailing path. Must be a valid URL when set; empty means unset. An `https://` origin also marks the session cookie `Secure` for requests to its host name, and turns on [passkeys](./authentication.md#passkeys) for that host name. |
@@ -53,6 +55,8 @@ Every variable the server reads, from `apps/server/src/config.ts`. "Image" is th
 | `MUSIC_DIR` | `./music` | The host folder mounted at `/music`. |
 | `POSTGRES_PASSWORD` | `squirmy` | The database password. It takes effect only when the database volume is first created. |
 | `SQUIRMY_PORT` | `4747` | The host port. |
+| `SQUIRMY_IOS_APP_CLIP_PARENT_ID` | unset | Passed through to the app. Empty counts as unset. |
+| `SQUIRMY_IOS_APP_STORE_ID` | unset | Passed through to the app. Empty counts as unset. |
 | `SQUIRMY_LAN_DISCOVERY` | unset | Passed through to the app. |
 | `TRUST_PROXY` | `false` | Passed through to the app. |
 | `PUBLIC_URL` | unset | Passed through to the app. Empty counts as unset. |

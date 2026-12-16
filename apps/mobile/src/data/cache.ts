@@ -31,7 +31,7 @@ const pagePrefix = (buster: string) => `squirmy.query-cache.v4.page:${buster}:`;
 const pageKey = (buster: string, hash: string) => `${pagePrefix(buster)}${hash}`;
 
 // These queries are only useful while connected and don't count toward the offline page budget.
-const transient = new Set(['me', 'search', 'lyrics']);
+const transient = new Set(['me', 'search', 'lyrics', 'jams']);
 const isSaved = (query: Query) => {
   const [root, , subpage] = query.queryKey;
   return !transient.has(String(root)) && !(root === 'album' && subpage === 'formats');

@@ -1,6 +1,6 @@
 // Walks playback in real Chromium against a real server with the demo library: albums,
 // transport, the queue, likes, the search page, quick search (Cmd/Ctrl+K), playlists, lyrics,
-// gapless track ends, then two devices of one user and a second user who must see none of it.
+// gapless track ends, two devices of one user, a second user's isolation, and Listen Together.
 //
 // 1. node scripts/e2e-playback.mjs --prepare <music dir>
 //    Writes a synced .lrc next to "Mira Vale/Blue Hour/01 Night Swimming.flac" from
@@ -318,7 +318,8 @@ await step('quick search', async () => {
   const selected = () => dialog.locator('[role="option"][aria-selected="true"]').textContent()
   /** Moves the highlight with the arrow keys to the first option matching `pattern`. */
   async function arrowTo(pattern) {
-    const texts = await options.allTextContents()
+    // A command like “Go to Blue Hour” can appear before the album with the same title.
+    const texts = await until(() => options.allTextContents(), rows => rows.some(text => pattern.test(text)))
     const index = texts.findIndex(text => pattern.test(text))
     if (index < 0) throw new Error(`no option like ${pattern}: ${texts.join(' | ')}`)
     for (let press = 0; press < index; press += 1) await field.press('ArrowDown')
@@ -337,8 +338,6 @@ await step('quick search', async () => {
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.pressSequentially('blue hour', { delay: 30 })
-  await dialog.getByRole('listbox', { name: 'Results' }).getByRole('option', { name: /Blue Hour/ }).first().waitFor()
-  await sleep(400)
   const albumOption = await arrowTo(/^Blue Hour(Album|EP|Single)/)
   check('the arrow keys move the highlight', albumOption.startsWith('Blue Hour'), albumOption)
   await field.press('Enter')
@@ -348,8 +347,6 @@ await step('quick search', async () => {
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.pressSequentially('underwater light', { delay: 30 })
-  await dialog.getByRole('option', { name: /Underwater Light/ }).first().waitFor()
-  await sleep(400)
   const songOption = await arrowTo(/^Underwater LightSong/)
   check('a song offers to play', songOption.includes('Play'), songOption)
   await field.press('Enter')
@@ -359,8 +356,7 @@ await step('quick search', async () => {
 
   await page.keyboard.press('ControlOrMeta+k')
   await field.pressSequentially('mira', { delay: 30 })
-  await dialog.getByRole('option', { name: /See all results for/ }).waitFor()
-  await sleep(400)
+  await dialog.getByRole('listbox', { name: 'Results' }).getByRole('option', { name: /Mira Vale/ }).first().waitFor()
   await arrowTo(/^See all results for/)
   await field.press('Enter')
   await page.waitForURL(url => url.pathname === '/search' && url.searchParams.get('q') === 'mira')
@@ -375,13 +371,17 @@ await step('playlists', async () => {
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click()
   await page.getByRole('heading', { name: 'E2E Mix', level: 1 }).waitFor()
   check('a new playlist opens', true)
+  const playlistId = page.url().split('/').pop()
   await page.goto(`${base}/album/${blueHour.id}`)
   for (const title of ['Soft Signal', 'Underwater Light']) {
     await page.getByRole('button', { name: `More options for ${title}` }).click()
     await page.getByRole('menuitem', { name: 'Add to playlist' }).click()
     await page.getByRole('menuitem', { name: 'E2E Mix' }).click()
-    // The menu item says it worked for a moment before its menu closes.
-    await page.getByRole('menuitem', { name: 'Added to E2E Mix' }).waitFor()
+    // The temporary confirmation can disappear when a playlist query refreshes.
+    // Check the saved track and let the menu close before opening the next one.
+    const added = await until(() => api(a.context, 'GET', `/playlists/${playlistId}`), detail => detail.items.at(-1)?.track.title === title)
+    if (added.items.at(-1)?.track.title !== title) throw new Error(`The playlist did not save ${title}`)
+    await page.getByRole('menu').first().waitFor({ state: 'hidden' })
   }
   const sidebarLink = sidebarPlaylists(page).getByRole('link', { name: /E2E Mix/ })
   await page.getByRole('list', { name: 'Blue Hour tracks' }).getByRole('listitem').filter({ hasText: 'Stay Until Morning' }).dragTo(sidebarLink)
@@ -394,7 +394,7 @@ await step('playlists', async () => {
   await page.getByRole('button', { name: 'More options for Underwater Light' }).click()
   await page.getByRole('menuitem', { name: 'Move up' }).click()
   const moved = await until(rows, value => value[0] === 'Underwater Light')
-  const saved = await until(() => api(a.context, 'GET', `/playlists/${page.url().split('/').pop()}`), detail => detail.items[0].track.title === 'Underwater Light')
+  const saved = await until(() => api(a.context, 'GET', `/playlists/${playlistId}`), detail => detail.items[0].track.title === 'Underwater Light')
   check('reordering sticks', moved[0] === 'Underwater Light' && saved.items[0].track.title === 'Underwater Light', moved.join(' / '))
   // A playlist plays from its songs' rows: the first, now Underwater Light.
   await page.getByRole('list', { name: 'E2E Mix tracks' }).getByRole('button', { name: 'Play Underwater Light', exact: true }).click()
@@ -600,6 +600,67 @@ await step('another user', async () => {
   await page.getByText('Songs you like appear here').waitFor()
   check('with likes of its own', true)
   await c.close()
+})
+
+await step('listen together', async () => {
+  // The second guest already has an account cookie. It must be as silent and as
+  // independent of that account as the phone that has never signed in.
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  await phone.addInitScript(instrumentAudio)
+  const visitor = await phone.newPage()
+  const other = await signedIn(browser, member)
+  const unexpected = []
+  for (const guest of [visitor, other.page]) {
+    guest.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (request.resourceType() === 'media' || (path.startsWith('/api/') && !/^\/api\/v1\/(jam|art)\//.test(path))) unexpected.push(path)
+    })
+    guest.on('websocket', socket => {
+      if (new URL(socket.url()).pathname.startsWith('/socket.io')) unexpected.push('account socket')
+    })
+  }
+  try {
+    await transport(page, 'Devices').click()
+    await page.getByRole('button', { name: /^Listen together/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Listening together' })
+    const url = await dialog.getByLabel('Guest link').inputValue()
+    const code = dialog.getByAltText('Scan to control playback')
+    await code.evaluate(image => image.decode())
+    check('the host can display a QR code and a shareable link', /^\/jam\/[\w-]{32}$/.test(new URL(url).pathname))
+    await visitor.goto(url)
+    await visitor.getByText('Set name', { exact: true }).click()
+    await visitor.getByLabel('Your name').fill('Piper')
+    await transport(visitor, 'Save name').click()
+    await dialog.getByRole('button', { name: 'Remove Piper' }).waitFor()
+    await other.page.goto(url)
+    await dialog.getByText('2 guests').waitFor()
+    await transport(visitor, 'Search').click()
+    await visitor.getByRole('searchbox').fill('Night Swimming')
+    await transport(visitor, 'Play Night Swimming').click()
+    await other.page.getByRole('heading', { name: 'Night Swimming' }).waitFor()
+    check('a song chosen by an anonymous guest plays on the host', await advancing(page))
+    await transport(other.page, 'Pause').click()
+    check('another guest can pause it', await until(() => sounding(page), value => !value) === null)
+    await visitor.getByRole('searchbox').fill('Soft Signal')
+    await transport(visitor, 'Add Soft Signal to queue').click()
+    await transport(other.page, 'Remove Soft Signal from queue').click()
+    await transport(other.page, 'Undo').click()
+    await transport(other.page, 'Remove Soft Signal from queue').waitFor()
+    await visitor.reload()
+    await visitor.getByText('Piper', { exact: true }).waitFor()
+    check('refresh preserves the guest identity', (await api(a.context, 'GET', '/me/session')).state.jam.members.length === 3)
+    const silent = await Promise.all([visitor, other.page].map(guest => guest.evaluate(() => !window.__audio.elements.length)))
+    check('neither guest creates a player or uses the account API', silent.every(Boolean) && !unexpected.length, unexpected.join(', '))
+    check('the signed-in visitor’s own session stays empty', !(await api(other.context, 'GET', '/me/session')).state.current)
+    await dialog.getByRole('button', { name: 'End session' }).click()
+    await page.getByRole('button', { name: 'End session', exact: true }).last().click()
+    for (const guest of [visitor, other.page]) await guest.getByRole('heading', { name: 'This listening session has ended' }).waitFor()
+    const after = await api(a.context, 'GET', '/me/session')
+    check('both remotes disconnect and the queue stays with the host', !after.state.jam && after.queue.manual.length > 0)
+  } finally {
+    await phone.close()
+    await other.context.close()
+  }
 })
 
 await browser.close()

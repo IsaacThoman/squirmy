@@ -14,8 +14,6 @@ export type PlaybackStatus = PlaybackNotice & {
   aside?: boolean;
   /** The queue entry a lasting notice belongs to: changing entries clears it even while paused. */
   entryId?: string | null;
-  /** Lasting Listen Together sit-out notice: survives while the jam plays and clears when the entry or jam ends. */
-  sitOut?: boolean;
   action?: StatusAction;
 };
 
@@ -23,14 +21,10 @@ export type ReportOptions = {
   lasting?: boolean;
   aside?: boolean;
   entryId?: string | null;
-  sitOut?: boolean;
 };
 
 /** A button beside the line that takes back what it says happened ("Removed … · Undo"). */
 export type StatusAction = { label: string; run: () => void };
-
-/** What the player says when a listener in someone else's listening session tries to change what plays or where. */
-export const HOST_CONTROLS_MESSAGE = 'Only the host controls playback.';
 
 /** What VoiceOver hears for a status: both lines. */
 export function spokenStatus({ message, detail }: PlaybackNotice): string {
@@ -57,12 +51,11 @@ export class PlaybackStatusStore {
   constructor(private readonly announce: (text: string) => void = () => undefined) {}
 
   /** Shows `notice`. Returns its id, for `withdraw`. */
-  report(notice: PlaybackNotice & { action?: StatusAction }, { lasting = false, aside = false, entryId, sitOut = false }: ReportOptions = {}): number {
+  report(notice: PlaybackNotice & { action?: StatusAction }, { lasting = false, aside = false, entryId }: ReportOptions = {}): number {
     const status: PlaybackStatus = {
       message: notice.message, ...notice.detail && { detail: notice.detail }, ...notice.action && { action: notice.action }, id: this.nextId++, lasting,
       ...aside && { aside },
       ...entryId !== undefined && { entryId },
-      ...sitOut && { sitOut },
     };
     if (lasting) {
       this.lasting = status;
@@ -87,31 +80,16 @@ export class PlaybackStatusStore {
     this.emit();
   }
 
-  /** Playback started again: the pause a lasting status explained is over (except Listen Together sit-out notices). */
+  /** Playback started again: the pause a lasting status explained is over. */
   resume(): void {
-    if (!this.lasting || this.lasting.sitOut) return;
+    if (!this.lasting) return;
     this.lasting = null;
     this.emit();
   }
 
-  /**
-   * Reconciles any lasting notice against the current session:
-   * - A sit-out notice stays for the lifetime of its `entryId` while following a jam, clearing when `currentEntryId` changes or the jam ends.
-   * - Any other lasting notice clears when playback resumes, or when its `entryId` no longer matches `currentEntryId`.
-   */
-  sync({ currentEntryId, playing, inJam }: { currentEntryId: string | null; playing: boolean; inJam: boolean }): void {
-    if (!this.lasting) return;
-    if (this.lasting.sitOut) {
-      if (!inJam || this.lasting.entryId !== currentEntryId) {
-        this.lasting = null;
-        this.emit();
-      }
-      return;
-    }
-    if (playing || (this.lasting.entryId !== undefined && this.lasting.entryId !== currentEntryId)) {
-      this.lasting = null;
-      this.emit();
-    }
+  /** A lasting notice clears when playback resumes or the current entry changes. */
+  sync({ currentEntryId, playing }: { currentEntryId: string | null; playing: boolean }): void {
+    if (playing || (this.lasting?.entryId !== undefined && this.lasting.entryId !== currentEntryId)) this.resume();
   }
 
   /** A reconnect ends the offline pause explanation, including one underneath a newer event. */

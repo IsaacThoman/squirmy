@@ -1,21 +1,21 @@
 import {
-  type AnySessionCommand, bringSession, diffQueue, followJam, followsJam, forkSession, JAM_END_SLACK_MS, leaveJam, leftBehind, memberCommandRoute, memberJam,
+  type AnySessionCommand, bringSession, diffQueue, forkSession, leftBehind,
   withoutJam, positionAt, queueChanged, queuedCount, queueLengths, reduceSession, type Session, splitSession, upcomingEntries,
 } from '@squirmy/client-core'
 import {
-  COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, JAM_DRIFT_MS, QUEUE_LIMIT, SessionAttach, SessionDetach, SessionHandoff, SessionHandoffCancel, SignalReport,
-  type AudioTier, type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, JAM_MEMBER_LIMIT, type JamAck, type JamInfo, JamRequest, type JamPreview, type JamPerson, type QueueEntry,
+  COMMAND_TRACK_LIMIT, CommandEnvelope, DEVICE_GRACE_MS, EngineReport, QUEUE_LIMIT, SessionAttach, SessionDetach, SessionHandoff, SessionHandoffCancel, SignalReport,
+  type AudioTier, type PlaybackControl, type CommandAck, type EntryFailure, type DeviceInfo, type JamCommandRequest, type QueueEntry,
   type QueueSeed, type SessionCommand, type SessionHello, type SessionHelloAck, type SessionMoveAck, type SessionQueue, type SessionSnapshot,
   type SessionSyncAck, type SignalPath,
 } from '@squirmy/contracts'
-import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { getConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { devices, playbackSessions, users } from '../../database/schema.js'
-import { randomToken } from '../../lib/crypto.js'
-import { conflict, forbidden, notFound } from '../../lib/errors.js'
+import { devices } from '../../database/schema.js'
+import { hashToken } from '../../lib/crypto.js'
+import { conflict } from '../../lib/errors.js'
 import { newId } from '../../lib/ids.js'
-import { publish, type RealtimeServer } from '../../realtime/index.js'
+import type { RealtimeServer } from '../../realtime/index.js'
 import { requestRecording } from '../acquisition/coverage.js'
 import { blockedRecordingsFor } from '../catalog/blocked.js'
 import { resolveOne } from '../catalog/redirects.js'
@@ -26,6 +26,7 @@ import { AUTOPLAY_BATCH, autoplayRequest } from './autoplay.js'
 import { recordCollectionPlay } from './collection-plays.js'
 import { entriesNeedingFormat, entryUpdates, isRequester, lookupTracks, trustSeeds } from './entries.js'
 import { countUntil, followPlay, insertPlay, isCompleted, isSkipped, notifyPlayStart, type OpenPlay, savePlay } from './plays.js'
+import { guestOutputId, jams, type Guest } from './jams.js'
 import { applyUndo, fresh, pushUndo, undoStepFor } from './undo.js'
 import { connectedDevice, connectedDeviceIds, deviceSockets, joinDevice, leaveDevice, listDevices, seeDevice, socketDevices } from './presence.js'
 import {
@@ -97,8 +98,22 @@ const refreshedFor = new Map<string, string>()
 /** Work started outside the per-user queues, which shutdown waits for. */
 const background = new Set<Promise<void>>()
 let stopping = false
-/** The host of each jam whose session is loaded, by jam id (see `noteJam`). */
-const jamHosts = new Map<string, string>()
+// Guests never load another account's session. Their only target is a live shared record.
+export const remotes = jams({
+  clock: settings,
+  update(record, jam, output) {
+    // Starting during another player's disconnect grace period should select the
+    // starter, paused at the old position. Never take over a live output.
+    const active = record.session.activeDeviceId
+    const held = output && active && !connectedDevice(record.userId, active)?.canPlay
+      ? reduceSession(record.session, { command: { type: 'deviceLost', deviceId: active }, now: settings.now(), commandId: newId() })
+      : record.session
+    const session = jam ? { ...held, jam, activeDeviceId: held.activeDeviceId ?? output ?? null } : withoutJam(held)
+    const change = commit(record, session)
+    if (change) broadcast(record, change)
+  },
+})
+
 let io: RealtimeServer | null = null
 
 /**
@@ -149,8 +164,6 @@ function cloneAttemptedTiers(source: ReadonlyMap<string, ReadonlySet<AudioTier>>
  * be ready or unavailable by now, and its active device may not come back.
  */
 async function recheck(record: SessionRecord): Promise<void> {
-  // A member's session takes everything from the host's, which does this work itself.
-  if (following(record)) return refollow(record)
   await refreshEntries(record, entriesOf(record.session))
   await syncRecordBlocked(record)
   const preparingEntries = entriesOf(record.session).filter(entry => entry.state === 'preparing' && !entry.blocked)
@@ -231,6 +244,7 @@ function helloAck(record: SessionRecord, deviceId: string): SessionHelloAck {
   const signal = currentSignal(record)
   return {
     serverTime: settings.now(), snapshot: snapshotOf(record), devices: deviceList(record.userId, deviceId),
+    supportsGuestRemotes: true,
     supportsIfPlayback: true,
     ...(signal ? { signal } : {}),
   }
@@ -284,9 +298,8 @@ type Change = {
  */
 function commit(record: SessionRecord, next: Session, now = settings.now()): Change | null {
   const previous = record.session
-  next = withHost(record, next)
   if (next === previous) return null
-  // Sleep, catalog changes and the jam's host can change what the receiver was asked to play.
+  // Sleep, catalog changes and remote controls can change what the receiver was asked to play.
   const moving = handoffs.get(record.key)
   let interrupted: Change['interrupted']
   let retargeted: Handoff | undefined
@@ -326,7 +339,7 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
   if (record.deviceId !== null && connectedDevice(record.userId, record.deviceId)) record.lastSeenAt = now
   schedulePersist(record, report)
   if (previous.sleepTimer !== next.sleepTimer) armSleepTimer(record)
-  if (record.deviceId === null && (previous.jam?.role === 'host' || next.jam?.role === 'host')) noteJam(record.userId, previous, next)
+  if (next.jam || previous.jam) remotes.changed(record)
   const devices = record.deviceId === null
     ? previous.activeDeviceId !== next.activeDeviceId
     : JSON.stringify(ownSummary(previous)) !== JSON.stringify(ownSummary(next))
@@ -341,8 +354,7 @@ function commit(record: SessionRecord, next: Session, now = settings.now()): Cha
  * completes; the source plays on meanwhile. Updates `moving` for the retarget.
  */
 function handoffAfter(moving: Handoff, previous: Session, next: Session, now: number): 'retarget' | string | null {
-  if (next.activeDeviceId !== previous.activeDeviceId || next.playing !== previous.playing || next.rate !== previous.rate
-    || next.jam?.id !== previous.jam?.id || next.jam?.role !== previous.jam?.role) return 'output_changed'
+  if (next.activeDeviceId !== previous.activeDeviceId || next.playing !== previous.playing || next.rate !== previous.rate) return 'output_changed'
   const { current } = next
   if (!current) return 'output_changed'
   if (current.id === moving.entryId) return current.state === 'ready' && !current.blocked ? null : 'output_changed'
@@ -483,7 +495,7 @@ function markReady(record: SessionRecord, trackId: string, now = settings.now())
   const becameReady = next.current !== null && previous.current?.id === next.current.id
     && previous.current.state === 'preparing' && next.current.state === 'ready'
   const active = next.activeDeviceId
-  const freeze = becameReady && !following(record) && next.playing && active !== null && !connectedDevice(record.userId, active)
+  const freeze = becameReady && next.playing && active !== null && !connectedDevice(record.userId, active)
   if (freeze) {
     next = reduceSession(next, { command: { type: 'syncPosition', entryId: next.current!.id, positionMs: 0, stalled: true }, now, commandId: newId() })
   }
@@ -498,7 +510,6 @@ function markReady(record: SessionRecord, trackId: string, now = settings.now())
 
 /** Work that follows a change without holding it up: preparing on-demand entries, refilling autoplay, catching up with the catalog. */
 function afterChange(record: SessionRecord): void {
-  if (following(record)) return
   requestUpcoming(record)
   refillAutoplay(record)
   refreshUpcoming(record)
@@ -706,7 +717,6 @@ export type FetchFailure = { failure: EntryFailure; reason?: string }
  */
 function applyFailure(record: SessionRecord, trackId: string, { failure, reason }: FetchFailure): void {
   const { session } = record
-  if (following(record)) return
   if (!entriesOf(session).some(entry => entry.trackId === trackId && entry.state !== 'failed')) return
   const room = io?.to(sessionRoom(record))
   room?.emit('event', { type: 'playback.failed', trackId, failure })
@@ -853,8 +863,6 @@ function startGrace(record: SessionRecord, deviceId: string, lostAt = settings.n
  */
 function stopClock(record: SessionRecord, key: string, at: number): void {
   const { session } = record
-  // A member's device going away does not stop the jam's clock.
-  if (following(record)) return
   const { current } = session
   if (!current || current.state !== 'ready' || !session.playing || session.stalled) return
   const unconfirmed = record.unconfirmedReadyEntryId === current.id
@@ -957,6 +965,7 @@ export function greet(userId: string, socketId: string, hello: SessionHello, rep
     const record = own ?? shared
     if (own) restartClock(shared, device.id, hello.playing)
     const restartedFromAnchorAt = restartClock(record, device.id, hello.playing)
+    if (!own && shared.session.jam) remotes.presence(shared, device.id)
     const moving = handoffs.get(record.key)
     if (moving?.receiverSocket === socketId && (!canPlay || !hello.prepareHandoff)) failHandoff(record, moving, 'receiver_failed')
     if (own) {
@@ -1000,7 +1009,9 @@ export function leave(userId: string, socketId: string, deviceId: string): void 
     emitDevices(userId)
     if (!connectedDevice(userId, deviceId)) {
       for (const record of [loadedRecord(userId), own]) {
-        if (record?.session.activeDeviceId === deviceId) startGrace(record, deviceId)
+        if (record?.session.activeDeviceId !== deviceId) continue
+        startGrace(record, deviceId)
+        if (record.session.jam) remotes.presence(record, deviceId)
       }
     }
   }).catch(report)
@@ -1144,11 +1155,12 @@ export function attach(userId: string, deviceId: string | null, socketId: string
       // The shared queue is replaced: its edits are no longer there to undo.
       shared.undo = []
       const brought = bringSession(shared.session, own.session, { now, commandId: newId(), deviceId: device.canPlay ? device.id : undefined })
-      // The jam belongs to the shared session: a host brings a queue into it, a member's follows it still.
+      // Bringing a device’s queue back keeps the shared session open to its guests.
       change = commit(shared, shared.session.jam ? { ...brought, jam: shared.session.jam } : brought)
       if (change) void persist(shared).catch(report)
     } else {
       closePlay(own)
+      if (shared.session.jam) remotes.presence(shared, device.id)
     }
     moveDevice(shared, device.id, socketId)
     ack({ ok: true, ...helloAck(shared, device.id) })
@@ -1219,74 +1231,114 @@ export function runCommand(userId: string, deviceId: string | null, raw: unknown
     }
     const requested = envelope.data.command
     if ('playHere' in requested && requested.playHere && !device.canPlay) return ack({ ok: false, error: 'cannot_play' })
-    if (following(record)) {
-      const route = memberCommandRoute(requested)
-      if (route === 'jam') return toJam(record, device.id, commandId, requested, ack)
-      if (route !== 'own') return ack({ ok: false, error: route })
-    }
-    const command = await checkCommand(record, device.id, requested)
-    if (typeof command === 'string') return ack({ ok: false, error: command })
-    const now = settings.now()
-    const active = record.session.activeDeviceId
-    const activeDeviceAway = active !== null && active !== device.id && !connectedDevice(userId, active)
-    const next = command.type === 'undo'
-      ? undo(record, command.commandId, now, commandId)
-      : reduceSession(record.session, { command, now, commandId, deviceId: device.canPlay ? device.id : undefined, activeDeviceAway })
-    if (typeof next === 'string') return ack({ ok: false, error: next })
-    rememberCommand(record, commandId)
-    // A car's unsolicited Play must leave a remote device and its pending work alone.
-    if (command.type === 'play' && command.playHere && next === record.session && record.session.activeDeviceId !== device.id) {
-      return ack({ ok: true, version: record.version })
-    }
-    const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
-    if (step) record.undo = pushUndo(record.undo, step)
-    if (command.type === 'seek') record.unconfirmedReadyEntryId = null
-    // Something new to play starts a new count of failures, and nothing before it is undone.
-    if (command.type === 'playTracks') {
-      record.failedInARow = 0
-      record.skippedTracks.clear()
-      record.attemptedTiers.clear()
-    }
-    // The queue the edits kept for undo were made to is gone.
-    if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) record.undo = []
-    // A song started by name (its row, or an entry of the queue) is the one the listener wants. A
-    // whole list started (a header's Play, Shuffle, a radio, or a client that does not say) moves
-    // on past a first song that cannot be had.
-    const byName = command.type === 'playQueueEntry' || (command.type === 'playTracks' && command.startedFrom === 'song' && !command.shuffle)
-    if (byName && next.current?.id !== record.session.current?.id) {
-      record.picked = next.current?.id ?? null
-    } else if (command.type === 'playTracks') {
-      record.picked = null
-    }
-    // Playing again asks again for what an outage left waiting, or a preparing track whose
-    // acquisition outcome may have been missed.
-    if (command.type === 'play' || command.type === 'playTracks') record.deferred.clear()
-    const moving = handoffs.get(record.key)
-    if (moving && command.type === 'seek' && next !== record.session) failHandoff(record, moving, 'output_changed')
-    if (next.current?.state === 'preparing') {
-      const explicitStart = command.type === 'play' || command.type === 'playTracks' || command.type === 'playQueueEntry'
-      if (explicitStart || next.current.id !== record.session.current?.id) {
-        record.requested.delete(next.current.trackId)
-      }
-      if (explicitStart) record.attemptedTiers.delete(next.current.trackId)
-    }
-    const change = commit(record, next)
-    // The issuing client holds its optimistic order until a fresh read can see this play.
-    const tellPlayed = change && (command.type === 'playTracks' || command.type === 'continueFrom')
-      ? await recordCollectionPlay(userId, command.context, now).catch(report)
-      : undefined
-    ack({ ok: true, version: record.version })
-    if (!change) {
-      if (command.type === 'play' && record.session.current?.state === 'preparing') requestUpcoming(record)
-      return
-    }
-    broadcast(record, change)
-    afterChange(record)
-    if (tellPlayed) trackBackground(tellPlayed())
+    await applyCommand(record, device.id, device.canPlay, commandId, requested, userId, ack)
   }).catch(error => {
     report(error)
     ack({ ok: false, error: 'internal_error' })
   })
+}
+
+/** In the host's serial queue. Check membership again here in case removal was queued first. */
+export function guestCommand(guest: Guest, request: JamCommandRequest): Promise<CommandAck> {
+  const { record, id } = guest
+  return serial(record.userId, async () => {
+    guest.check()
+    // Entry ids include command ids. Scope retries and undo to this participant even when
+    // two clients use the same id, or a remote sends one it can see in the host's queue.
+    const scoped = (key: string) => hashToken(`${id}:${key}`)
+    const commandId = scoped(request.commandId)
+    if (record.commandIds.has(commandId)) return { ok: true, version: record.version }
+    const { command } = request
+    const { activeDeviceId, manual, queue, autoplayQueue } = record.session
+    if ('entryId' in command && ![manual, queue, autoplayQueue].some(list => list.some(entry => entry.id === command.entryId))) {
+      return { ok: false, error: 'entry_unavailable' }
+    }
+    const output = activeDeviceId && connectedDevice(record.userId, activeDeviceId)?.canPlay ? activeDeviceId : null
+    if ((request.ifEntryId !== undefined && request.ifEntryId !== record.session.current?.id)
+      || (request.ifOutputId !== undefined && (!output || request.ifOutputId !== guestOutputId(guest.room, output)))) {
+      return { ok: false, error: 'output_changed' }
+    }
+    if (!output && ['play', 'next', 'previous', 'playTracks', 'playQueueEntry', 'setVolume'].includes(command.type)) {
+      return { ok: false, error: 'device_unavailable' }
+    }
+    const requested: SessionCommand = command.type === 'setVolume'
+      ? { ...command, deviceId: output! }
+      : command.type === 'undo' ? { ...command, commandId: scoped(command.commandId) } : command
+    return applyCommand(record, undefined, false, commandId, requested, id)
+  })
+}
+
+/** Host devices and guests share validation, undo, acquisition, playback and broadcast ordering. */
+async function applyCommand(
+  record: SessionRecord, deviceId: string | undefined, canPlay: boolean, commandId: string,
+  requested: SessionCommand, participantId: string, acknowledge?: (reply: CommandAck) => void,
+): Promise<CommandAck> {
+  // Optimistic socket clients need the acknowledgement before the corresponding state.
+  const ack = (reply: CommandAck) => {
+    acknowledge?.(reply)
+    return reply
+  }
+  const { userId } = record
+  const command = await checkCommand(record, deviceId, requested, participantId)
+  if (typeof command === 'string') return ack({ ok: false, error: command })
+  const now = settings.now()
+  const active = record.session.activeDeviceId
+  const activeDeviceAway = active !== null && active !== deviceId && !connectedDevice(userId, active)
+  const next = command.type === 'undo'
+    ? undo(record, command.commandId, now, commandId)
+    : reduceSession(record.session, { command, now, commandId, deviceId: canPlay ? deviceId : undefined, activeDeviceAway })
+  if (typeof next === 'string') return ack({ ok: false, error: next })
+  rememberCommand(record, commandId)
+  // A car's unsolicited Play must leave a remote device and its pending work alone.
+  if (command.type === 'play' && command.playHere && next === record.session && record.session.activeDeviceId !== deviceId) {
+    return ack({ ok: true, version: record.version })
+  }
+  const step = next === record.session ? null : undoStepFor(command, commandId, record.session, next, now)
+  if (step) record.undo = pushUndo(record.undo, step)
+  if (command.type === 'seek') record.unconfirmedReadyEntryId = null
+  // Something new to play starts a new count of failures, and nothing before it is undone.
+  if (command.type === 'playTracks') {
+    record.failedInARow = 0
+    record.skippedTracks.clear()
+    record.attemptedTiers.clear()
+  }
+  // The queue the edits kept for undo were made to is gone.
+  if (command.type === 'playTracks' || (command.type === 'continueFrom' && next !== record.session)) record.undo = []
+  // A song started by name (its row, or an entry of the queue) is the one the listener wants. A
+  // whole list started (a header's Play, Shuffle, a radio, or a client that does not say) moves
+  // on past a first song that cannot be had.
+  const byName = command.type === 'playQueueEntry' || (command.type === 'playTracks' && command.startedFrom === 'song' && !command.shuffle)
+  if (byName && next.current?.id !== record.session.current?.id) {
+    record.picked = next.current?.id ?? null
+  } else if (command.type === 'playTracks') {
+    record.picked = null
+  }
+  // Playing again asks again for what an outage left waiting, or a preparing track whose
+  // acquisition outcome may have been missed.
+  if (command.type === 'play' || command.type === 'playTracks') record.deferred.clear()
+  const moving = handoffs.get(record.key)
+  if (moving && command.type === 'seek' && next !== record.session) failHandoff(record, moving, 'output_changed')
+  if (next.current?.state === 'preparing') {
+    const explicitStart = command.type === 'play' || command.type === 'playTracks' || command.type === 'playQueueEntry'
+    if (explicitStart || next.current.id !== record.session.current?.id) {
+      record.requested.delete(next.current.trackId)
+    }
+    if (explicitStart) record.attemptedTiers.delete(next.current.trackId)
+  }
+  const change = commit(record, next)
+  // The issuing client holds its optimistic order until a fresh read can see this play.
+  const tellPlayed = change && deviceId && (command.type === 'playTracks' || command.type === 'continueFrom')
+    ? await recordCollectionPlay(userId, command.context, now).catch(report)
+    : undefined
+  const reply = ack({ ok: true, version: record.version })
+  if (!change) {
+    if (command.type === 'play' && record.session.current?.state === 'preparing') requestUpcoming(record)
+    return reply
+  }
+  broadcast(record, change)
+  afterChange(record)
+  if (tellPlayed) trackBackground(tellPlayed())
+  return reply
 }
 
 /** Prepares the receiver while the session stays with its current output. */
@@ -1303,7 +1355,6 @@ export function handoff(userId: string, requester: string | null, requesterSocke
     if (stopping) return ack({ ok: false, error: 'server_stopped' })
     if (!connectedDevice(userId, requester)) return ack({ ok: false, error: 'hello_required' })
     if (handoffs.has(record.key)) return ack({ ok: false, error: 'handoff_busy' })
-    if (following(record)) mirror(userId, record.session.jam!.id)
     const target = parsed.data.deviceId
     if (!canTransferTo(record, target)) return ack({ ok: false, error: 'device_unavailable' })
     const current = record.session.current
@@ -1388,7 +1439,7 @@ function undo(record: SessionRecord, target: string, now: number, commandId: str
 }
 
 /** Enforces who may send what, and replaces client-sent tracks with trusted entries. Returns an error code on refusal. */
-async function checkCommand(record: SessionRecord, deviceId: string, command: SessionCommand): Promise<SessionCommand | string> {
+async function checkCommand(record: SessionRecord, deviceId: string | undefined, command: SessionCommand, participantId: string): Promise<SessionCommand | string> {
   const { userId, session } = record
   switch (command.type) {
     case 'trackEnded':
@@ -1398,12 +1449,12 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
     case 'setVolume':
       return await isKnownDevice(userId, command.deviceId) ? command : 'unknown_device'
     case 'playTracks': {
-      const sender = connectedDevice(userId, deviceId)
+      const sender = deviceId ? connectedDevice(userId, deviceId) : undefined
       const active = session.activeDeviceId
       const target = (command.playHere && sender?.canPlay) || ((!active || !connectedDevice(userId, active)) && sender?.canPlay) ? deviceId : active ?? undefined
       const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: true, atmosCapable: sessionAtmosCapable(record, target) })
       const { indexes } = trusted
-      const seeds = addedBy(session, trusted.seeds, userId)
+      const seeds = addedBy(session, trusted.seeds, participantId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       mergeFormatHints(record, seeds, trusted.formatHints)
       if (command.startIndex === undefined) return { ...command, tracks: seeds }
@@ -1421,11 +1472,11 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
       const index = indexes.indexOf(command.index)
       if (index < 0) return 'nothing_playable'
       mergeFormatHints(record, seeds, formatHints)
-      return { ...command, tracks: addedBy(session, seeds, userId), index }
+      return { ...command, tracks: addedBy(session, seeds, participantId), index }
     }
     case 'enqueue': {
       const trusted = await trustSeeds(userId, command.tracks, { keepBlocked: command.tracks.length > 1, atmosCapable: sessionAtmosCapable(record) })
-      const seeds = addedBy(session, trusted.seeds, userId)
+      const seeds = addedBy(session, trusted.seeds, participantId)
       if (!seeds.some(seed => !seed.blocked)) return 'nothing_playable'
       // Checked here as well as in the reducer, which would only ignore it, so the client can say why.
       if (queuedCount(session) + seeds.length > QUEUE_LIMIT) return 'queue_full'
@@ -1446,9 +1497,9 @@ async function checkCommand(record: SessionRecord, deviceId: string, command: Se
   }
 }
 
-/** Marks seeds as added by `userId` while the session is in a jam, for "who added this". */
-function addedBy(session: Session, seeds: QueueSeed[], userId: string): QueueSeed[] {
-  return session.jam ? seeds.map(seed => ({ ...seed, addedBy: userId })) : seeds
+/** Marks seeds as added by `participantId` while the session is in a jam, for "who added this". */
+function addedBy(session: Session, seeds: QueueSeed[], participantId: string): QueueSeed[] {
+  return session.jam ? seeds.map(seed => ({ ...seed, addedBy: participantId })) : seeds
 }
 
 async function isKnownDevice(userId: string, deviceId: string): Promise<boolean> {
@@ -1477,8 +1528,7 @@ export function applyReport(userId: string, deviceId: string | null, socketId: s
     }
     if (record.session.activeDeviceId !== deviceId) return
     const session = record.session
-    // A member's device follows the jam's clock rather than setting it.
-    if (following(record) || session.current?.id !== engine.entryId || session.current.state !== 'ready') return
+    if (session.current?.id !== engine.entryId || session.current.state !== 'ready') return
     const now = settings.now()
     const at = Math.min(engine.at, now)
     // A report from before the last change, or one that has not caught up with play/pause yet.
@@ -1487,9 +1537,7 @@ export function applyReport(userId: string, deviceId: string | null, socketId: s
       record.unconfirmedReadyEntryId = null
     }
     const stalled = engine.status === 'buffering' || engine.status === 'error'
-    // A jam's members follow this clock, so it keeps closer to the host's audio.
-    const threshold = session.jam ? JAM_DRIFT_MS : DRIFT_THRESHOLD_MS
-    if (stalled !== session.stalled || Math.abs(engine.positionMs - positionAt(session, at)) > threshold) {
+    if (stalled !== session.stalled || Math.abs(engine.positionMs - positionAt(session, at)) > DRIFT_THRESHOLD_MS) {
       applyServer(record, { type: 'syncPosition', entryId: engine.entryId, positionMs: engine.positionMs, stalled }, at)
     }
   }).catch(report)
@@ -1503,12 +1551,6 @@ function reportHandoff(record: SessionRecord, moving: Handoff, engine: EngineRep
   if (now >= moving.deadlineAt) return failHandoff(record, moving, 'receiver_timeout')
   if (engine.entryId !== moving.entryId) return
 
-  // The host can have moved on even if the member's queued mirror hasn't run yet.
-  if (following(record)) {
-    mirror(record.userId, record.session.jam!.id)
-    // Gone, or following the host to another song, which this report is not about.
-    if (handoffs.get(record.key) !== moving || engine.entryId !== moving.entryId) return
-  }
   if (engine.status === 'error') return failHandoff(record, moving, 'receiver_failed')
   if (engine.status !== (record.session.playing ? 'playing' : 'paused')) return
   clearHandoff(record, moving)
@@ -1535,332 +1577,6 @@ export function applySignal(userId: string, deviceId: string | null, raw: unknow
   }).catch(report)
 }
 
-// Listen together (see "Listen together" in the session contract)
-
-/** A member's shared session, following a jam someone else hosts. */
-function following(record: SessionRecord): boolean {
-  return record.deviceId === null && followsJam(record.session)
-}
-
-/**
- * `next` for a member's session: what the jam holds comes from the host's session, so
- * whatever changed the member's (their own command, a device lost, a mirror of the host's)
- * ends up in step with it. Unchanged for every other session, and while the host's session
- * is not loaded (`refollow` catches up when it is).
- */
-function withHost(record: SessionRecord, next: Session): Session {
-  if (record.deviceId !== null || next.jam?.role !== 'member') return next
-  const host = loadedRecord(next.jam.hostUserId)
-  if (host?.session.jam?.id !== next.jam.id) return next
-  return followJam(next, host.session)
-}
-
-/**
- * A host's session changed: keeps the index of jams and brings every member's session in
- * step, those no longer listed included, who leave. Each member's runs in their own queue,
- * after this; a host's queue never waits on a member's, so two users never wait on each other.
- */
-function noteJam(hostId: string, previous: Session, next: Session): void {
-  const before = previous.jam?.role === 'host' ? previous.jam : undefined
-  const after = next.jam?.role === 'host' ? next.jam : undefined
-  if (before && before.id !== after?.id) jamHosts.delete(before.id)
-  if (after) jamHosts.set(after.id, hostId)
-  const members = new Map<string, string>()
-  for (const jam of [before, after]) {
-    for (const member of jam?.members ?? []) if (member.userId !== hostId) members.set(member.userId, jam!.id)
-  }
-  for (const [userId, jamId] of members) void serial(userId, () => mirror(userId, jamId)).catch(report)
-}
-
-/** Brings a member's loaded session in step with the jam, or out of it when the jam ended or no longer lists them. */
-function mirror(userId: string, jamId: string): void {
-  const record = loadedRecord(userId)
-  const jam = record?.session.jam
-  if (!record || jam?.role !== 'member' || jam.id !== jamId) return
-  const host = loadedRecord(jam.hostUserId)
-  if (!host) return
-  const hostJam = host.session.jam
-  if (hostJam?.role !== 'host' || hostJam.id !== jamId) return dropMember(record, 'ended')
-  if (!hostJam.members.some(member => member.userId === userId)) return dropMember(record, 'removed')
-  const change = commit(record, record.session)
-  if (change) broadcast(record, change)
-}
-
-/** Takes a member's session out of the jam, paused where it was, and tells its sockets why first. */
-function dropMember(record: SessionRecord, reason: 'ended' | 'removed'): void {
-  const jamId = record.session.jam!.id
-  io?.to(sessionRoom(record)).emit('event', { type: 'jam.left', jamId, reason })
-  finish(record, leaveJam(record.session, settings.now()), settings.now())
-}
-
-/**
- * A member's session read from the database: loads the host's (in the host's queue, not
- * awaited) and then catches up with it, or leaves a jam that ended meanwhile.
- */
-function refollow(record: SessionRecord): void {
-  const jam = record.session.jam!
-  void serial(jam.hostUserId, () => load(jam.hostUserId))
-    .then(() => serial(record.userId, () => {
-      if (recordOf(record.key) === record) mirror(record.userId, jam.id)
-    }))
-    .catch(report)
-  const active = record.session.activeDeviceId
-  if (active && !connectedDevice(record.userId, active)) startGrace(record, active)
-}
-
-/**
- * Leaves the jam a member's session follows: paused where it was, and the host's session
- * forgets them (in the host's queue, after this).
- */
-function leaveFollowed(record: SessionRecord): void {
-  const jam = record.session.jam!
-  finish(record, leaveJam(record.session, settings.now()), settings.now())
-  void serial(jam.hostUserId, () => removeMember(jam.hostUserId, jam.id, record.userId)).catch(report)
-}
-
-function removeMember(hostId: string, jamId: string, userId: string): void {
-  const host = loadedRecord(hostId)
-  const jam = host?.session.jam
-  if (!host || jam?.role !== 'host' || jam.id !== jamId) return
-  const members = jam.members.filter(member => member.userId !== userId)
-  if (members.length !== jam.members.length) finish(host, { ...host.session, jam: { ...jam, members } }, settings.now())
-}
-
-/**
- * A member's command for the jam (`memberCommandRoute`): runs on the host's session under the
- * jam's rules, in the host's queue, then the member's session takes the result and the
- * command is acked with its version. Not awaited in the member's queue (see `noteJam`).
- */
-function toJam(record: SessionRecord, deviceId: string, commandId: string, command: SessionCommand, ack: (reply: CommandAck) => void): void {
-  const { userId } = record
-  const jam = record.session.jam!
-  if (command.type === 'trackEnded' && record.session.activeDeviceId !== deviceId) return ack({ ok: false, error: 'not_active_device' })
-  void serial(jam.hostUserId, async (): Promise<string | null> => {
-    const host = loadedRecord(jam.hostUserId)
-    const hostJam = host?.session.jam
-    if (!host || hostJam?.id !== jam.id || !hostJam.members.some(member => member.userId === userId)) return 'not_in_jam'
-    if (host.commandIds.has(commandId)) return null
-    const checked = await jamCommand(host, userId, command)
-    if (typeof checked === 'string') return checked
-    if (!checked) return null
-    const now = settings.now()
-    const next = reduceSession(host.session, { command: checked, now, commandId })
-    rememberCommand(host, commandId)
-    finish(host, next, now)
-    return null
-  }).then(error => serial(userId, () => {
-    if (error) return ack({ ok: false, error })
-    const latest = loadedRecord(userId)
-    if (!latest) return ack({ ok: false, error: 'internal_error' })
-    rememberCommand(latest, commandId)
-    const change = commit(latest, latest.session)
-    ack({ ok: true, version: latest.version })
-    if (change) broadcast(latest, change)
-  })).catch((error: unknown) => {
-    report(error)
-    ack({ ok: false, error: 'internal_error' })
-  })
-}
-
-/**
- * The jam's rules for a member's command, on the host's session: the command to apply, null
- * for one that changes nothing, or the error it is refused with.
- */
-async function jamCommand(host: SessionRecord, memberId: string, command: SessionCommand): Promise<SessionCommand | string | null> {
-  const { session } = host
-  const jam = session.jam!
-  switch (command.type) {
-    case 'enqueue': {
-      if (jam.queuePolicy !== 'everyone') return 'jam_host_only'
-      // What the member may play, and of that what the host's session may hold: it fetches what is missing on the host's behalf.
-      const mine = (await trustSeeds(memberId, command.tracks)).seeds
-      const hostTrusted = mine.length ? await trustSeeds(host.userId, mine, { atmosCapable: sessionAtmosCapable(host) }) : null
-      const seeds = hostTrusted ? addedBy(session, hostTrusted.seeds, memberId) : []
-      if (!seeds.length) return 'nothing_playable'
-      if (queuedCount(session) + seeds.length > QUEUE_LIMIT) return 'queue_full'
-      mergeFormatHints(host, seeds, hostTrusted!.formatHints)
-      return { ...command, tracks: seeds }
-    }
-    case 'removeFromQueue': {
-      const manual = session.manual.find(item => item.id === command.entryId)
-      if (manual) return jam.queuePolicy === 'everyone' && manual.addedBy === memberId ? command : 'jam_host_only'
-      const other = [...session.queue, ...session.autoplayQueue, ...session.history, ...session.playedInCycle].some(item => item.id === command.entryId)
-      return other ? 'jam_host_only' : null
-    }
-    case 'trackEnded': {
-      // Every listener plays to the same clock, so the first to finish moves everyone on; one
-      // that ends well before the jam does (a shorter file, a device that ran ahead) does not.
-      const { current } = session
-      if (!current || current.id !== command.entryId) return null
-      const left = current.durationMs - positionAt(session, settings.now())
-      return current.durationMs > 0 && left <= JAM_END_SLACK_MS * session.rate ? command : null
-    }
-    default:
-      return 'jam_host_only'
-  }
-}
-
-/** The host of a jam, by its id: from memory while their session is loaded, else from the stored sessions. */
-async function hostOfJam(jamId: string): Promise<string | null> {
-  const known = jamHosts.get(jamId)
-  if (known) return known
-  const jam = sql`${playbackSessions.state} -> 'state' -> 'jam'`
-  const [row] = await db.select({ userId: playbackSessions.userId }).from(playbackSessions)
-    .where(sql`${jam} ->> 'id' = ${jamId} and ${jam} ->> 'role' = 'host'`).limit(1)
-  return row?.userId ?? null
-}
-
-/** A user's name as a jam shows it. */
-async function nameOf(userId: string): Promise<string> {
-  const [row] = await db.select({ username: users.username, displayName: users.displayName }).from(users).where(eq(users.id, userId))
-  return row?.displayName || row?.username || 'Someone'
-}
-
-/**
- * `session:jam` from `deviceId`: starts, joins, leaves, ends or changes the user's jam (see
- * `JamRequest`). Acks, then the sessions' own updates follow as `session:state`.
- */
-export function runJam(userId: string, deviceId: string | null, raw: unknown, ack: (reply: JamAck) => void): Promise<void> {
-  const parsed = JamRequest.safeParse(raw)
-  if (!parsed.success) {
-    ack({ ok: false, error: 'invalid_request' })
-    return Promise.resolve()
-  }
-  const request = parsed.data
-  return serial(userId, async () => {
-    const device = deviceId ? connectedDevice(userId, deviceId) : undefined
-    if (!device) return ack({ ok: false, error: 'hello_required' })
-    const shared = await load(userId)
-    const jam = shared.session.jam
-    const now = settings.now()
-    switch (request.action) {
-      case 'start': {
-        if (jam?.role === 'host') return ack({ ok: true, jam })
-        if (loadedOwn(userId, device.id)) return ack({ ok: false, error: 'jam_detached' })
-        const started: JamInfo = {
-          id: randomToken(16),
-          hostUserId: userId,
-          members: [{ userId, name: await nameOf(userId), joinedAt: now }],
-          queuePolicy: request.queuePolicy ?? 'everyone',
-          startedAt: now,
-          role: 'host',
-        }
-        if (jam) leaveFollowed(shared)
-        finish(shared, { ...shared.session, jam: started }, now)
-        return ack({ ok: true, jam: started })
-      }
-      case 'join':
-        return join(shared, device.id, request.jamId, ack)
-      case 'leave':
-        if (jam?.role !== 'member') return ack({ ok: false, error: 'not_in_jam' })
-        leaveFollowed(shared)
-        return ack({ ok: true, jam: null })
-    }
-    if (!jam) return ack({ ok: false, error: 'not_in_jam' })
-    if (jam.role !== 'host') return ack({ ok: false, error: 'jam_host_only' })
-    switch (request.action) {
-      case 'end':
-        finish(shared, leaveJam(shared.session, now), now)
-        return ack({ ok: true, jam: null })
-      case 'settings': {
-        if (request.queuePolicy === jam.queuePolicy) return ack({ ok: true, jam })
-        const changed = { ...jam, queuePolicy: request.queuePolicy }
-        finish(shared, { ...shared.session, jam: changed }, now)
-        return ack({ ok: true, jam: changed })
-      }
-      case 'remove': {
-        if (request.userId === userId) return ack({ ok: false, error: 'invalid_request' })
-        removeMember(userId, jam.id, request.userId)
-        return ack({ ok: true, jam: shared.session.jam ?? null })
-      }
-      case 'invite': {
-        const listed = new Set(jam.members.map(member => member.userId))
-        const wanted = request.userIds.filter(id => !listed.has(id))
-        const invited = wanted.length
-          ? await db.select({ id: users.id }).from(users).where(and(inArray(users.id, wanted), isNull(users.disabledAt), ne(users.role, 'pending')))
-          : []
-        if (invited.length) {
-          const hostName = jam.members.find(member => member.userId === userId)?.name ?? await nameOf(userId)
-          await publish(invited.map(({ id }) => ({ user: id })), { type: 'jam.invite', jamId: jam.id, hostName })
-        }
-        return ack({ ok: true, jam })
-      }
-    }
-  }).catch((error: unknown) => {
-    report(error)
-    ack({ ok: false, error: 'internal_error' })
-  })
-}
-
-/**
- * Joins `jamId` from `deviceId`: the host's session lists the user (in the host's queue),
- * then the user's shared session follows it, with the joining device active when it can play.
- * A member of another jam leaves that one first.
- */
-async function join(record: SessionRecord, deviceId: string, jamId: string, ack: (reply: JamAck) => void): Promise<void> {
-  const { userId } = record
-  const jam = record.session.jam
-  if (jam?.id === jamId) return ack({ ok: true, jam })
-  if (jam?.role === 'host') return ack({ ok: false, error: 'jam_hosting' })
-  if (loadedOwn(userId, deviceId)) return ack({ ok: false, error: 'jam_detached' })
-  const hostId = await hostOfJam(jamId)
-  if (!hostId || hostId === userId) return ack({ ok: false, error: 'jam_not_found' })
-  const name = await nameOf(userId)
-  if (jam) leaveFollowed(record)
-  void serial(hostId, async (): Promise<string | null> => {
-    const host = await load(hostId)
-    const hostJam = host.session.jam
-    if (hostJam?.role !== 'host' || hostJam.id !== jamId) return 'jam_not_found'
-    if (hostJam.members.some(member => member.userId === userId)) return null
-    if (hostJam.members.length >= JAM_MEMBER_LIMIT) return 'jam_full'
-    const now = settings.now()
-    finish(host, { ...host.session, jam: { ...hostJam, members: [...hostJam.members, { userId, name, joinedAt: now }] } }, now)
-    return null
-  }).then(error => serial(userId, async () => {
-    if (error) return ack({ ok: false, error })
-    const latest = await load(userId)
-    const hostJam = loadedRecord(hostId)?.session.jam
-    // Meanwhile the user started a jam of their own, or the host ended theirs.
-    if (latest.session.jam?.role === 'host' || hostJam?.role !== 'host' || hostJam.id !== jamId) {
-      void serial(hostId, () => removeMember(hostId, jamId, userId)).catch(report)
-      return ack({ ok: false, error: latest.session.jam?.role === 'host' ? 'jam_hosting' : 'jam_not_found' })
-    }
-    const joined = memberJam(hostJam)
-    if (latest.session.jam?.id !== jamId) {
-      const device = connectedDevice(userId, deviceId)
-      const activeDeviceId = device?.canPlay && !loadedOwn(userId, deviceId) ? deviceId : latest.session.activeDeviceId
-      // The member's queue becomes the jam's: the edits kept for undo were to the one it replaces.
-      latest.undo = []
-      finish(latest, { ...latest.session, jam: joined, activeDeviceId }, settings.now())
-    }
-    ack({ ok: true, jam: latest.session.jam ?? joined })
-  })).catch((error: unknown) => {
-    report(error)
-    ack({ ok: false, error: 'internal_error' })
-  })
-}
-
-/** What an invite link shows (`GET /jams/:id`). */
-export async function getJamPreview(jamId: string): Promise<JamPreview> {
-  const hostId = await hostOfJam(jamId)
-  const jam = hostId ? await serial(hostId, async () => (await load(hostId)).session.jam) : undefined
-  if (!jam || jam.role !== 'host' || jam.id !== jamId) throw notFound('This listening session has ended', 'jam_not_found')
-  const host = loadedRecord(jam.hostUserId)
-  return {
-    id: jam.id,
-    hostName: jam.members.find(member => member.userId === jam.hostUserId)?.name ?? 'Someone',
-    members: jam.members.map(({ userId, name }) => ({ userId, name })),
-    trackId: host?.session.current?.trackId ?? null,
-  }
-}
-
-/** The server's other active users, whom a host may invite (`GET /jams/people`). */
-export async function jamPeople(userId: string): Promise<JamPerson[]> {
-  const rows = await db.select({ id: users.id, username: users.username, displayName: users.displayName }).from(users)
-    .where(and(ne(users.id, userId), isNull(users.disabledAt), ne(users.role, 'pending'))).orderBy(asc(users.usernameKey))
-  return rows.map(row => ({ userId: row.id, name: row.displayName || row.username }))
-}
-
 // Service functions for other modules
 
 /** Sessions with a connected player, for the integrations bridge. */
@@ -1880,8 +1596,6 @@ export function controlPlayback(userId: string, command: PlaybackControl, device
     if (!active || (deviceId && active !== deviceId) || !connectedDevice(userId, active)?.canPlay) {
       throw conflict('There is no active playback device', 'device_unavailable')
     }
-    // A jam member's transport is the host's, as over the socket; their own volume stays theirs.
-    if (command.type !== 'volume' && following(record)) throw forbidden('Only the host controls playback in a jam', 'jam_host_only')
     applyServer(record, command.type === 'volume' ? { type: 'setVolume', deviceId: active, value: command.value } : command)
     return snapshotOf(record)
   })
@@ -1909,8 +1623,6 @@ export function getDevices(userId: string, currentDeviceId: string | null = null
 export function replaceQueue(userId: string, request: { trackIds: readonly string[]; currentId?: string | null; positionMs?: number }): Promise<SessionSnapshot> {
   return serial(userId, async () => {
     const record = await load(userId)
-    // The queue is the jam's, which only its host changes.
-    if (following(record)) return snapshotOf(record)
     // A client may save more ids than one playTracks carries or one query can bind. Tracks
     // before the current one are not queued, so the window starts there.
     const from = Math.max(0, request.currentId ? request.trackIds.indexOf(request.currentId) : 0)
@@ -2004,7 +1716,7 @@ export function markRecordingFailed(recordingId: string, failure: FetchFailure =
 export async function markRecordingTierFailed(recordingId: string, tier: AudioTier, failure: FetchFailure = { failure: 'unavailable' }): Promise<void> {
   const targetId = (await resolveOne('recordings', recordingId)) ?? recordingId
   const ids = targetId === recordingId ? [recordingId] : [recordingId, targetId]
-  await Promise.all([...loadedRecords()].filter(record => !following(record))
+  await Promise.all([...loadedRecords()]
     .filter(record => ids.some(id => record.requested.has(id) || holds(record, id)) || hasPreparing(record) || awaitsOther(record, targetId))
     .map(({ userId, key }) => serial(userId, async () => {
       const asked = recordOf(key)
@@ -2030,7 +1742,6 @@ export async function markRecordingTierFailed(recordingId: string, tier: AudioTi
 }
 
 async function handleTierFailure(record: SessionRecord, recordingId: string, tier: AudioTier, failure: FetchFailure): Promise<void> {
-  if (following(record)) return
   const attempted = record.attemptedTiers.get(recordingId) ?? new Set<AudioTier>()
   attempted.add(tier)
   record.attemptedTiers.set(recordingId, attempted)
@@ -2081,7 +1792,7 @@ async function setRecordingState(recordingId: string, failure: FetchFailure | nu
   // directions match.
   const targetId = (await resolveOne('recordings', recordingId)) ?? recordingId
   const ids = targetId === recordingId ? [recordingId] : [recordingId, targetId]
-  await Promise.all([...loadedRecords()].filter(record => !following(record))
+  await Promise.all([...loadedRecords()]
     .filter(record => ids.some(id => record.requested.has(id) || holds(record, id)) || hasPreparing(record) || awaitsOther(record, targetId))
     .map(({ userId, key }) => serial(userId, async () => {
       const asked = recordOf(key)
@@ -2109,7 +1820,7 @@ async function setRecordingState(recordingId: string, failure: FetchFailure | nu
 export async function markRecordingRestored(recordingId: string): Promise<void> {
   const targetId = (await resolveOne('recordings', recordingId)) ?? recordingId
   const ids = targetId === recordingId ? [recordingId] : [recordingId, targetId]
-  await Promise.all([...loadedRecords()].filter(record => !following(record) && ids.some(id => holds(record, id)))
+  await Promise.all([...loadedRecords()].filter(record => ids.some(id => holds(record, id)))
     .map(({ userId, key }) => serial(userId, () => {
       const record = recordOf(key)
       if (!record) return
@@ -2125,7 +1836,6 @@ export async function markRecordingRestored(recordingId: string): Promise<void> 
 
 /** Updates `blocked` on every entry of `record` to match `userId`'s current blocked songs and artists. */
 async function syncRecordBlocked(record: SessionRecord): Promise<void> {
-  if (following(record)) return
   const entries = entriesOf(record.session)
   if (!entries.length) return
   const blocked = await blockedRecordingsFor(record.userId, entries.map(entry => entry.trackId))
@@ -2140,7 +1850,7 @@ async function syncRecordBlocked(record: SessionRecord): Promise<void> {
  * tracks are marked blocked (and skipped if current); unblocked ones light back up in place.
  */
 export async function syncBlocks(userId: string): Promise<void> {
-  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  const keys = [...loadedRecords()].filter(record => record.userId === userId).map(record => record.key)
   if (!keys.length) return
   await serial(userId, async () => {
     for (const key of keys) {
@@ -2158,13 +1868,13 @@ export async function syncBlocks(userId: string): Promise<void> {
  * the chosen format.
  */
 export async function syncVersionPick(userId: string, type: 'album' | 'track', entityId: string): Promise<void> {
-  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  const keys = [...loadedRecords()].filter(record => record.userId === userId).map(record => record.key)
   if (!keys.length) return
   const fetchable = await isRequester(userId)
   await serial(userId, async () => {
     for (const key of keys) {
       const record = recordOf(key)
-      if (!record || following(record)) continue
+      if (!record) continue
       const { current, manual, queue, autoplayQueue } = record.session
       const matching = [...(current ? [current] : []), ...manual, ...queue, ...autoplayQueue]
         .filter(entry => !entry.blocked
@@ -2210,13 +1920,13 @@ export async function syncVersionPick(userId: string, type: 'album' | 'track', e
  * playing `ready` song mid-stream).
  */
 export async function syncAudioFormats(userId: string): Promise<void> {
-  const keys = [...loadedRecords()].filter(record => record.userId === userId && !following(record)).map(record => record.key)
+  const keys = [...loadedRecords()].filter(record => record.userId === userId).map(record => record.key)
   if (!keys.length) return
   const fetchable = await isRequester(userId)
   await serial(userId, async () => {
     for (const key of keys) {
       const record = recordOf(key)
-      if (!record || following(record)) continue
+      if (!record) continue
       record.attemptedTiers.clear()
       const { current, manual, queue, autoplayQueue } = record.session
       const entries = [...(current?.state === 'preparing' ? [current] : []), ...manual, ...queue, ...autoplayQueue]
@@ -2294,7 +2004,7 @@ async function finishSessions(): Promise<void> {
   for (const { handle } of sleepTimers.values()) settings.timers.clear(handle)
   sleepTimers.clear()
   awayClocks.clear()
-  jamHosts.clear()
+  remotes.stop()
   refreshedFor.clear()
   for (const record of loadedRecords()) {
     if (record.deviceId === null || !connectedDevice(record.userId, record.deviceId)) continue

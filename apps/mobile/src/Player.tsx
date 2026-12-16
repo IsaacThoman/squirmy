@@ -25,15 +25,14 @@ import {
   grab, progress, settle, sideInsets, travel, useBubbleVariants, usePlayerTransition, type Bubble, type BubbleVariant, type Motion, type PlayerPage,
 } from './player/transition';
 import {
-  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentFromManual, useCurrentTrack, useHostControls, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
+  useCurrentDurationMs, useCurrentEntryId, useCurrentFromAutoplay, useCurrentFromManual, useCurrentTrack, useIsPlaying, useLoading, usePlaybackActions, usePlaybackModes,
   usePlaybackOutput, usePlaybackSignal, usePlaybackSpeed, usePositionClock, usePositionEvery, useSleepTimer, useSlowLoading,
 } from './playback';
 import { DETACHED_LABEL, DETACHED_SYMBOL } from './player/detach';
 import { playPauseLabel, STILL_LOADING_LABEL } from './player/loading';
 import { artworkTransform, type ArtworkFrame } from './player/artwork';
 import { ArtworkPrefetch } from './player/ArtworkPrefetch';
-import { playbackStatus, usePlaybackStatus } from './player/usePlaybackStatus';
-import { HOST_CONTROLS_MESSAGE } from './player/playbackStatus';
+import { usePlaybackStatus } from './player/usePlaybackStatus';
 import { usePlayerSettled, usePlayerShown } from './player/visibility';
 import { useVolumeSlider } from './player/volume';
 import { FormatPill } from './FormatPill';
@@ -181,7 +180,6 @@ function NowPlaying() {
   const currentId = useCurrentEntryId();
   const track = useCurrentTrack();
   const actions = usePlaybackActions();
-  const hostControls = useHostControls();
   const slowLoading = useSlowLoading();
   const artwork = useArtworkPreview(track?.album?.artwork);
   const artworkImage = useArtworkImage(artwork, 440);
@@ -267,17 +265,12 @@ function NowPlaying() {
   const artworkDismiss = usePanGesture(dismissPan);
   const transportDismiss = usePanGesture(dismissPan);
   const skipTrack = (direction: number) => {
-    if (hostControls) {
-      haptics.reject();
-      return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-    }
     haptics.gestureEnd();
     if (direction < 0) actions.next();
     else actions.previousTrack();
   };
   // Swiping the artwork sideways changes the song, as on the mini-player: the cover follows the finger a little.
   const skipSwipe = usePanGesture({
-    enabled: !hostControls,
     activeOffsetX: [-14, 14],
     failOffsetY: [-12, 12],
     onUpdate: (event) => {
@@ -1095,7 +1088,6 @@ function Scrubber({ inline }: { inline: boolean }) {
   const colors = useM3Colors();
   const duration = useCurrentDurationMs();
   const current = useCurrentEntryId();
-  const hostControls = useHostControls();
   const actions = usePlaybackActions();
   const shownPlayer = usePlayerShown();
   const live = usePositionClock(duration, shownPlayer);
@@ -1125,19 +1117,9 @@ function Scrubber({ inline }: { inline: boolean }) {
     </Text>}
     <View style={inline ? styles.inlineBar : undefined}>
       <WavyScrubber clock={clock} running={shownPlayer} playing={live.rate > 0 && pinned === null}
-        disabled={hostControls}
-        onDisabled={() => {
-          haptics.reject();
-          playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-        }}
         label={playbackPositionLabel(shown, duration)} accessibilityStep={10_000}
         onChange={value => {
           if (!current) return;
-          if (hostControls) {
-            haptics.reject();
-            playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-            return;
-          }
           setLanding(value);
           actions.seek(value);
         }}
@@ -1181,18 +1163,9 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
   const volumeColors = useVolumeSliderColors(true);
   const playing = useIsPlaying();
   const { output, volume, remote, detached } = usePlaybackOutput();
-  const hostControls = useHostControls();
   const actions = usePlaybackActions();
   const loading = useLoading();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
-  // In someone else's listening session the host plays, pauses and skips; the buttons say so.
-  const control = (run: () => void) => () => {
-    if (hostControls) {
-      haptics.reject();
-      return playbackStatus.report({ message: HOST_CONTROLS_MESSAGE });
-    }
-    run();
-  };
   const deviceName = detached ? DETACHED_LABEL : output.name;
   const highlighted = remote || detached;
   // The queue and the lyrics want the room: the volume shows with the artwork only.
@@ -1206,9 +1179,9 @@ function Transport({ entryId, compact, page, onToggle, onDevices }: {
     color={page === 'queue' ? undefined : colors.onSurface}
     selected={page === 'queue'} variant={page === 'queue' ? 'tonal' : 'standard'} onPress={() => onToggle('queue')} />;
   const play = (size: 'large' | 'medium') => <PlayPauseButton size={size} playing={playing} busy={loading !== 'none'} label={playPauseLabel(playing, loading)}
-    dimmed={hostControls} onPress={control(actions.playPause)} />;
-  const previous = (size: SkipSize) => <SkipButton size={size} icon="backward.end.fill" label="Previous track" locked={hostControls} onPress={control(actions.previous)} />;
-  const next = (size: SkipSize) => <SkipButton size={size} icon="forward.end.fill" label="Next track" locked={hostControls} onPress={control(actions.next)} />;
+    onPress={actions.playPause} />;
+  const previous = (size: SkipSize) => <SkipButton size={size} icon="backward.end.fill" label="Previous track" onPress={actions.previous} />;
+  const next = (size: SkipSize) => <SkipButton size={size} icon="forward.end.fill" label="Next track" onPress={actions.next} />;
 
   return (
     <View style={[styles.transport, compact && styles.transportCompact]}>
@@ -1267,7 +1240,7 @@ const transportIn = FadeIn.duration(fadeIn.duration).delay(fadeOut.duration).eas
  * the pill slightly above the theme's secondary container so its shape stays distinct against
  * the artwork tint, including the smaller buttons below the queue.
  */
-function SkipButton({ icon, label, locked, onPress, size }: { icon: string; label: string; locked: boolean; onPress: () => void; size: SkipSize }) {
+function SkipButton({ icon, label, onPress, size }: { icon: string; label: string; onPress: () => void; size: SkipSize }) {
   const { colors, dark } = useM3Scheme();
   const container = useMemo(() => atTone(colors.secondaryContainer, dark ? 36 : 94), [colors, dark]);
   const content = colors.onSecondaryContainer;
@@ -1275,7 +1248,7 @@ function SkipButton({ icon, label, locked, onPress, size }: { icon: string; labe
   return <Touchable radius={spec.height / 2} pressedRadius={spec.pressed} containerColor={container}
     contentColor={content} accessibilityLabel={label} onPress={onPress}
     hitSlop={spec.height < 48 ? { top: (48 - spec.height) / 2, bottom: (48 - spec.height) / 2 } : undefined}
-    style={[{ width: spec.width, height: spec.height }, locked && styles.locked]} contentStyle={styles.skip}>
+    style={{ width: spec.width, height: spec.height }} contentStyle={styles.skip}>
     <Icon name={icon} size={spec.icon} color={content} filled />
   </Touchable>;
 }
@@ -1335,7 +1308,6 @@ const styles = StyleSheet.create({
   inlineTime: { minWidth: 40 },
   transportButtons: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, marginTop: 12, marginBottom: 16 },
   transportButtonsCompact: { marginTop: 4, marginBottom: 8 },
-  locked: { opacity: 0.4 },
   volumeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 4 },
   volumeSlider: { flex: 1 },
   actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, marginHorizontal: -8 },

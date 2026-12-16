@@ -14,7 +14,7 @@ export async function announceNowPlaying(userId: string, play: TrackRef): Promis
   const scrobbling = await loadScrobbling(userId)
   const connections = Object.values(scrobbling.connections).filter((connection) => usable(scrobbling, connection.target))
   if (connections.length === 0) return
-  // Not heard: a jam's explicit or blocked-artist song plays silent on a member's device.
+  // A saved queue can outlive permission to play an entry.
   if (await explicitBlockedFor(userId, play.recordingId) || await recordingBlockedFor(userId, play.recordingId)) return
   const [track] = await describeTracks(db, [play])
   if (!track) return

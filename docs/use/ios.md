@@ -157,17 +157,23 @@ Connect your car or earbuds and choose them as the audio output in iOS. Tap **Sa
 
 ## Listening together
 
-To listen with someone else on your server, open **Playback Device** and choose **Start Listening Together** under **Listen Together**. Share the invite link with **Share Invite Link**, or invite people one by one from the list below it; an invited person gets an alert with **Join**. To join from a link someone sent you, choose **Join with a Link** in the same section, paste it, and tap **Join** (the web app opens links directly). While you are in a session, **Listening Together** in **Playback Device** opens it.
+On **Now Playing**, open **⋯ → Listen Together**. You can also touch and hold the output button to open **Playback Device**, then choose **Start Listening Together**. Show the QR code, tap **Copy Link**, or send the link with **Share Link**. Guests have the same playback and queue controls as you, including the volume of your selected device.
 
-The sheet lists everyone listening and marks the host. Only the host controls playback, reorders the queue and changes **Autoplay**. The host can also remove people, choose **Who Can Add Songs** and **End for Everyone**. Members can **Leave**.
+Guests scan the code or open the link. The remote opens in Squirmy or its App Clip on [configured domains](../server/playback.md#ios-app-clip), and in a browser elsewhere. No account is needed. Audio stays on the host's device.
 
-When the host chooses **Everyone**, tapping a song adds it to the shared queue. You can remove your own additions from **Next in queue**. The queue says who added each song. Only the host can undo edits. A song your phone can't play, such as an explicit one while explicit content is off for you, isn't skipped for everyone: the phone stays quiet, the player says it **isn’t playing for you**, and you hear the next song with everyone. See [Listening together](../server/playback.md#listening-together).
+As a guest on iPhone, swipe down on **Now Playing** to browse **Home**, **Library** and **Search**. Tap the mini-player to expand it again. Swipe across the cover to skip, drag a queue handle to move a song, or tap a synced lyric to jump to that line. Tap the playback device to see who's listening, **Edit Name** or **Leave Session**.
+
+**Library** shows the host's music, including private playlists. Hearts, pins and playlist edits change the host's Library and stay there after you leave. The label under **Library** shows whether you can edit.
+
+Each new session starts with **Allow Guests to Edit Library** on. To share a view-only Library, turn it off in **Listening Together** before sharing the code or while guests are connected. Guests keep full playback and queue controls.
+
+Open **Listening Together** again to remove someone, replace the link or **End Session**. Ending the session disconnects the remotes and keeps your playback and queue intact. See [Listening together](../server/playback.md#listening-together).
 
 ## CarPlay
 
 Connect your iPhone to CarPlay, then open **Squirmy** on the car’s display. Connect to your server and sign in on the iPhone first. The car shows **Home** and **Library**, plus **Downloads** once you’ve downloaded music. Albums, playlists, Liked Songs and individually downloaded songs are available there as you download them. Open an album, playlist or Liked Songs to play it in order, shuffle it, or start at a song. Artist pages show top songs and releases. CarPlay’s Home starts with **Jump back in**, as on the phone: up to eight chips, two to a row, each with its cover and name (on iOS 26 and later; earlier, a row of covers). Songs on the phone can play offline, and other songs show **Not downloaded**.
 
-Picking music in the car plays it through your iPhone, moving the shared session there if another device was playing. A car that sends Play on connection leaves music running on your other device. When you’re listening together as a guest, the host still chooses what plays. Open **Now Playing** for playback controls, shuffle, repeat, the heart, the current album and **Up Next**. The heart saves or removes the song from your library. You can also ask Siri to play a song, album, artist or playlist on Squirmy.
+Picking music in the car plays it through your iPhone, moving the shared session there if another device was playing. A car that sends Play on connection leaves music running on your other device. Open **Now Playing** for playback controls, shuffle, repeat, the heart, the current album and **Up Next**. The heart saves or removes the song from your library. You can also ask Siri to play a song, album, artist or playlist on Squirmy.
 
 CarPlay is available in builds signed with an Apple-approved CarPlay Audio capability. To build one yourself, request CarPlay Audio for your app ID and use a provisioning profile with CarPlay Audio and Siri. Then run these commands from `apps/mobile`:
 

@@ -1,26 +1,39 @@
 import type { AddressInfo } from 'node:net'
 import { FakeEngine, SessionClient } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import type { CommandAck, JamAck, JamRequest, PlaybackDescriptor, QueueEntry, ServerEvent, SessionCommand, SessionQueueOps } from '@squirmy/contracts'
-import { eq, inArray } from 'drizzle-orm'
+import {
+  AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, JamCommandResponse, JamJoined, JamLibraryItemPage, JamLikes, JamLink,
+  JamMixDetail, JamMixPage, JamPlaylist, JamPlaylistDetail, JamPlaylistPage, JamSnapshot, LIKED_SONGS_ID, Ok,
+  SearchResponse, TrackPage, TrackSummariesResponse, TrackSummary,
+  type CommandAck, type PlaybackDescriptor, type QueueEntry, type SessionCommand,
+} from '@squirmy/contracts'
+import { eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { io as connect } from 'socket.io-client'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildApp } from '../../app.js'
+import { resetConfig } from '../../config.js'
 import { db } from '../../database/client.js'
-import { plays, users } from '../../database/schema.js'
+import { blockedTracks, likes, mixes, playbackSessions, ratings, users } from '../../database/schema.js'
 import { newId } from '../../lib/ids.js'
 import { startRealtime } from '../../realtime/index.js'
+import { body, completedSearch, errorCode, signIn } from '../../test/api.js'
+import { useHttpFixtures } from '../../test/http.js'
 import { useTestDatabase } from '../../test/database.js'
 import { createAlbum, createUser } from '../../test/factories.js'
 import { createSession } from '../auth/service.js'
+import { createPlaylist, getPlaylist, setPlaylistCollaborator } from '../userdata/playlists.js'
 import { sessionsModule } from './index.js'
-import { configureSessions, controlPlayback, getSnapshot } from './service.js'
-import { versionPicker } from './versions.js'
+import { configureSessions, getSnapshot, remotes } from './service.js'
+import { serial } from './store.js'
+
+// Playback should not start an unrelated artist radio lookup against the catalog fixtures.
+vi.mock('../radio/suggest.js', () => ({ suggestAutoplay: async () => [] }))
+vi.mock('../radio/similar.js', () => ({ similarArtists: async () => [] }))
 
 /**
- * Listen together, end to end: real `SessionClient`s with `FakeEngine`s for several users,
- * talking to the real server. One fake clock drives the server, the clients and the engines.
+ * Only the signed-in host connects a SessionClient and an engine. Guests use HTTP.
+ * A second account verifies that a browser's existing login never joins the session.
  */
 
 async function eventually(check: () => void | Promise<void>, timeoutMs = 5000): Promise<void> {
@@ -37,10 +50,12 @@ async function eventually(check: () => void | Promise<void>, timeoutMs = 5000): 
 }
 
 type Listener = { userId: string; token: string; name: string }
-type Device = { id: string; client: SessionClient; engine: FakeEngine; socket: SquirmySocket; events: ServerEvent[] }
+type Device = { id: string; client: SessionClient; engine: FakeEngine; socket: SquirmySocket }
 
 describe('listen together', () => {
   useTestDatabase()
+  useHttpFixtures('deezer', 'musicbrainz')
+  const liveFetch = globalThis.fetch
   let app: FastifyInstance
   let url = ''
   let time = 0
@@ -59,7 +74,7 @@ describe('listen together', () => {
   })
   beforeEach(async () => {
     time = 1_800_000_000_000
-    configureSessions({ now, deviceGraceMs: 20_000 })
+    configureSessions({ now, deviceGraceMs: 20_000, timers: null })
     host = await listener()
     guest = await listener()
   })
@@ -90,22 +105,19 @@ describe('listen together', () => {
     }
   }
 
-  async function device(owner: Listener, id: string, options: { jamAlignIntervalMs?: number } = {}): Promise<Device> {
+  async function device(owner: Listener, id: string, name = id): Promise<Device> {
     const socket: SquirmySocket = connect(url, { path: '/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false, auth: { token: owner.token } })
     const engine = new FakeEngine(now)
     engine.durationMs = 200_000
-    const events: ServerEvent[] = []
     const client = new SessionClient({
       transport: createSocketTransport(socket),
-      device: { id, name: id, kind: 'web' },
+      device: { id, name, kind: 'web' },
       player: { engine, resolvePlayback: async (entry) => descriptor(entry), baseUrl: url, normalization: 'off' },
-      onJamEvent: (event) => events.push(event),
       now,
       reportIntervalMs: 3_600_000,
-      jamAlignIntervalMs: options.jamAlignIntervalMs ?? 3_600_000,
     })
     client.start()
-    const created = { id, client, engine, socket, events }
+    const created = { id, client, engine, socket }
     devices.push(created)
     socket.connect()
     await eventually(() => expect(client.getSnapshot().connection).toBe('online'))
@@ -117,16 +129,6 @@ describe('listen together', () => {
     return new Promise((resolve) => target.socket.emit('session:command', { commandId: newId(), command }, resolve))
   }
 
-  async function jam(target: Device, request: JamRequest): Promise<JamAck> {
-    return target.client.jam(request)
-  }
-
-  async function started(target: Device): Promise<string> {
-    const reply = await jam(target, { action: 'start' })
-    if (!reply.ok || !reply.jam) throw new Error(`start failed: ${JSON.stringify(reply)}`)
-    return reply.jam.id
-  }
-
   const playAlbum = (startIndex?: number): Extract<SessionCommand, { type: 'playTracks' }> => ({
     type: 'playTracks',
     tracks: album.tracks.map((track) => ({ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 })),
@@ -135,490 +137,631 @@ describe('listen together', () => {
     context: { type: 'album', id: album.albumId, title: album.title },
   })
 
-  /** Waits until the member's session holds what the host's does, apart from what is each listener's own. */
-  async function inStep(member: Listener): Promise<void> {
-    await eventually(async () => {
-      const [hostSnapshot, memberSnapshot] = await Promise.all([getSnapshot(host.userId), getSnapshot(member.userId)])
-      const { activeDeviceId: _hostDevice, volumes: _hostVolumes, jam: hostJam, sleepTimer: _sleep, ...hostState } = hostSnapshot.state
-      const { activeDeviceId: _memberDevice, volumes: _memberVolumes, jam: memberJam, ...memberState } = memberSnapshot.state
-      expect(memberState).toEqual(hostState)
-      expect(memberSnapshot.queue).toEqual(hostSnapshot.queue)
-      expect(memberJam).toEqual({ ...hostJam, role: 'member' })
-    })
+  const account = (listener: Listener) => ({ authorization: `Bearer ${listener.token}` })
+  const headers = (guestToken: string) => ({ 'x-jam-token': guestToken })
+  const link = (owner = host) => app.inject({ url: '/api/v1/me/jam/link', headers: account(owner) })
+  const get = (guestToken: string, path = '/session') => app.inject({ url: `/api/v1/jam${path}`, headers: headers(guestToken) })
+  const post = (guestToken: string, path: string, payload: object = {}) =>
+    app.inject({ method: 'POST', url: `/api/v1/jam${path}`, headers: headers(guestToken), payload })
+  const edit = (key: string, method: 'PUT' | 'DELETE', path: string) =>
+    app.inject({ method, url: `/api/v1/jam/library${path}`, headers: { ...account(guest), ...headers(key) } })
+  const join = (token: string, options: { name?: string; guestToken?: string } = {}) =>
+    app.inject({ method: 'POST', url: '/api/v1/jam/join', payload: { token, ...options } })
+  const read = async (key: string) => body(await get(key), JamSnapshot)
+  const send = async (key: string, command: object, commandId = newId()) =>
+    body(await post(key, '/command', { command, commandId }), JamCommandResponse)
+
+  async function invite() {
+    const response = await link()
+    const result = body(response, JamLink)
+    expect(response.headers['cache-control']).toContain('no-store')
+    expect(result.qrCodeDataUrl).toMatch(/^data:image\/svg\+xml;base64,/)
+    const shared = new URL(result.url)
+    expect(shared.pathname).toMatch(/^\/jam\/[\w-]{32}$/)
+    return shared.pathname.split('/').at(-1)!
   }
 
-  it('plays the host\'s session on every member\'s own device, in step', async () => {
-    const a = await device(host, 'host-phone-1')
-    const b = await device(guest, 'guest-phone-1')
-    a.client.dispatch(playAlbum())
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.playing).toBe(true))
-    time += 30_000
-    const jamId = await started(a)
-    expect(jamId.length).toBeGreaterThanOrEqual(16)
+  async function start() {
+    const speaker = await device(host, 'living-room')
+    const started = await speaker.client.jam({ action: 'start' })
+    if (!started.ok || !started.jam) throw new Error('Could not start session')
+    const token = await invite()
+    expect(token).not.toEqual(started.jam.id)
+    expect(JSON.stringify(started)).not.toContain(token)
+    return { speaker, token, id: started.jam.id }
+  }
 
-    const joined = await jam(b, { action: 'join', jamId })
-    expect(joined).toMatchObject({ ok: true, jam: { id: jamId, role: 'member', hostUserId: host.userId } })
-    await inStep(guest)
-    // Each plays on their own device, from the same clock.
-    await eventually(() => expect(b.engine.getStatus()).toMatchObject({ entryId: a.client.getSnapshot().session.current!.id, state: 'playing' }))
-    expect(b.engine.getStatus().positionMs).toBe(30_000)
-    expect(b.client.getSnapshot().session.activeDeviceId).toBe('guest-phone-1')
-    expect(a.client.getSnapshot().session.activeDeviceId).toBe('host-phone-1')
-    await eventually(() => expect(a.client.getSnapshot().session.jam?.members.map((member) => member.userId)).toEqual([host.userId, guest.userId]))
-
-    a.client.dispatch({ type: 'pause' })
-    await inStep(guest)
-    await eventually(() => expect(b.engine.getStatus()).toMatchObject({ state: 'paused', positionMs: 30_000 }))
-    a.client.dispatch({ type: 'seek', positionMs: 120_000 })
-    a.client.dispatch({ type: 'play' })
-    await inStep(guest)
-    await eventually(() => expect(b.engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 120_000 }))
-    a.client.dispatch({ type: 'next' })
-    await inStep(guest)
-    await eventually(() => expect(b.engine.getStatus().entryId).toBe(a.client.getSnapshot().session.current!.id))
-  })
-
-  it('leaves playback to the host and the queue to everyone, as the host chooses', async () => {
-    const a = await device(host, 'host-phone-2')
-    const b = await device(guest, 'guest-phone-2')
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-
-    for (const command of [{ type: 'pause' }, { type: 'next' }, { type: 'seek', positionMs: 5000 }, playAlbum()] as SessionCommand[]) {
-      expect(await rawCommand(b, command)).toEqual({ ok: false, error: 'jam_host_only' })
-    }
-    expect(await rawCommand(b, { type: 'setSleepTimer', timer: { kind: 'track' } })).toEqual({ ok: false, error: 'jam_unsupported' })
-    // Remote controls (the HTTP route, Home Assistant over MQTT) go the same way.
-    await expect(controlPlayback(guest.userId, { type: 'pause' }, 'guest-phone-2')).rejects.toMatchObject({ code: 'jam_host_only' })
-    // The client does not even try what the server would refuse.
-    b.client.dispatch({ type: 'pause' })
-    expect(b.client.getSnapshot().session.playing).toBe(true)
-
-    // Members add to the queue, under their name, and can take back only what they added.
-    const track = album.tracks[2]!
-    b.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual[0]).toMatchObject({ trackId: track.recordingId, addedBy: guest.userId }))
-    await inStep(guest)
-    const hostQueue = (await getSnapshot(host.userId)).queue
-    const guestEntry = hostQueue.manual[0]!
-    const hostEntry = hostQueue.queue[0]!
-    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: hostEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: guestEntry.id })).toMatchObject({ ok: true })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.map((entry) => entry.id)).not.toContain(guestEntry.id))
-
-    // The host's own additions are marked as theirs.
-    a.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.at(-1)).toMatchObject({ addedBy: host.userId }))
-
-    expect(await jam(b, { action: 'settings', queuePolicy: 'host' })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(await jam(a, { action: 'settings', queuePolicy: 'host' })).toMatchObject({ ok: true, jam: { queuePolicy: 'host' } })
-    await eventually(() => expect(b.client.getSnapshot().session.jam?.queuePolicy).toBe('host'))
-    expect(await rawCommand(b, { type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, durationMs: 0 }] })).toEqual({ ok: false, error: 'jam_host_only' })
-
-    // Volume and which of their own devices plays stay each listener's.
-    b.client.dispatch({ type: 'setVolume', deviceId: 'guest-phone-2', value: 0.25 })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).state.volumes['guest-phone-2']).toBe(0.25))
-    expect((await getSnapshot(host.userId)).state.volumes['guest-phone-2']).toBeUndefined()
-    await inStep(guest)
-  })
-
-  it('moves everyone on when the first listener reaches the end, and counts a play for each', async () => {
-    const a = await device(host, 'host-phone-3')
-    const b = await device(guest, 'guest-phone-3')
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    const first = a.client.getSnapshot().session.current!
-
-    // Far from the end, a device that says it finished moves no one.
-    time += 10_000
-    await eventually(() => expect(b.engine.preloaded).not.toBeNull())
-    expect(await rawCommand(b, { type: 'trackEnded', entryId: first.id })).toMatchObject({ ok: true })
-    expect((await getSnapshot(host.userId)).state.current!.id).toBe(first.id)
-
-    time += 189_000
-    b.engine.finish()
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.current!.id).not.toBe(first.id))
-    await inStep(guest)
-    const second = (await getSnapshot(host.userId)).state.current!
-    await eventually(() => expect(a.engine.getStatus().entryId).toBe(second.id))
-    expect(b.engine.getStatus().entryId).toBe(second.id)
-
-    await eventually(async () => {
-      const rows = await db.select({ userId: plays.userId, recordingId: plays.recordingId, completed: plays.completed }).from(plays).where(eq(plays.recordingId, first.trackId))
-      expect(rows).toEqual(expect.arrayContaining([
-        { userId: host.userId, recordingId: first.trackId, completed: true },
-        { userId: guest.userId, recordingId: first.trackId, completed: true },
-      ]))
-    })
-  })
-
-  it('brings a member\'s device back to the jam\'s clock when it drifts', async () => {
-    const a = await device(host, 'host-phone-4')
-    const b = await device(guest, 'guest-phone-4', { jamAlignIntervalMs: 20 })
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    await eventually(() => expect(b.engine.getStatus().state).toBe('playing'))
-    time += 20_000
-    b.engine.buffer()
-    time += 2_000
-    b.engine.resume()
-    // The member's stall does not stop the jam's clock.
-    expect((await getSnapshot(host.userId)).state.stalled).toBe(false)
-    await eventually(() => expect(b.engine.getStatus().positionMs).toBe(22_000))
-    expect(b.engine.calls).toContainEqual(['seek', 22_000])
-  })
-
-  it('plays the host\'s version of the jam\'s songs for members, and the member\'s own once they leave', async () => {
-    const a = await device(host, 'host-phone-versions')
-    const b = await device(guest, 'guest-phone-versions')
-    a.client.dispatch(playAlbum())
-    const [first, , last] = album.tracks.map((track) => track.recordingId)
-    const elsewhere = newId()
-    expect(versionPicker(guest.userId, first!)).toBe(guest.userId)
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    // Current and up next are the jam's; a song it does not hold keeps the member's own picks.
-    expect(versionPicker(guest.userId, first!)).toBe(host.userId)
-    expect(versionPicker(guest.userId, last!)).toBe(host.userId)
-    expect(versionPicker(guest.userId, elsewhere)).toBe(guest.userId)
-    expect(versionPicker(host.userId, first!)).toBe(host.userId)
-    await jam(b, { action: 'leave' })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).state.jam).toBeUndefined())
-    expect(versionPicker(guest.userId, first!)).toBe(guest.userId)
-  })
-
-  it('lets members leave, and pauses them when the host ends the jam', async () => {
-    const third = await listener()
-    const a = await device(host, 'host-phone-5')
-    const b = await device(guest, 'guest-phone-5')
-    const c = await device(third, 'third-phone-5')
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await jam(c, { action: 'join', jamId })
-    await inStep(guest)
-    await inStep(third)
-
-    time += 5000
-    expect(await jam(b, { action: 'leave' })).toEqual({ ok: true, jam: null })
-    await eventually(async () => {
-      const left = (await getSnapshot(guest.userId)).state
-      expect(left.jam).toBeUndefined()
-      expect(left).toMatchObject({ playing: false, positionMs: 5000 })
-    })
-    await eventually(() => expect(a.client.getSnapshot().session.jam?.members.map((member) => member.userId)).toEqual([host.userId, third.userId]))
-    await eventually(() => expect(b.engine.getStatus().state).toBe('paused'))
-
-    expect(await jam(c, { action: 'end' })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(await jam(a, { action: 'end' })).toEqual({ ok: true, jam: null })
-    await eventually(() => expect(c.events).toContainEqual({ type: 'jam.left', jamId, reason: 'ended' }))
-    await eventually(async () => expect((await getSnapshot(third.userId)).state).toMatchObject({ playing: false }))
-    expect((await getSnapshot(third.userId)).state.jam).toBeUndefined()
-    // The host's own session plays on, as theirs again.
-    expect((await getSnapshot(host.userId)).state).toMatchObject({ playing: true })
-    expect((await getSnapshot(host.userId)).state.jam).toBeUndefined()
-    expect(await jam(c, { action: 'join', jamId })).toEqual({ ok: false, error: 'jam_not_found' })
-  })
-
-  it('lets the host remove a member and invite people', async () => {
-    const a = await device(host, 'host-phone-6')
-    const b = await device(guest, 'guest-phone-6')
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    expect(await jam(a, { action: 'remove', userId: guest.userId })).toMatchObject({ ok: true })
-    await eventually(() => expect(b.events).toContainEqual({ type: 'jam.left', jamId, reason: 'removed' }))
-    await eventually(async () => expect((await getSnapshot(guest.userId)).state.jam).toBeUndefined())
-
-    expect(await jam(a, { action: 'invite', userIds: [guest.userId] })).toMatchObject({ ok: true })
-    const hostName = a.client.getSnapshot().session.jam!.members[0]!.name
-    await eventually(() => expect(b.events).toContainEqual({ type: 'jam.invite', jamId, hostName }))
-  })
-
-  it('refuses joins that cannot be', async () => {
-    const a = await device(host, 'host-phone-7')
-    const b = await device(guest, 'guest-phone-7')
-    expect(await jam(b, { action: 'join', jamId: 'no-such-jam-at-all' })).toEqual({ ok: false, error: 'jam_not_found' })
-    const jamId = await started(a)
-    const own = await started(b)
-    expect(await jam(b, { action: 'join', jamId })).toEqual({ ok: false, error: 'jam_hosting' })
-    expect(await jam(a, { action: 'join', jamId: own })).toEqual({ ok: false, error: 'jam_hosting' })
-    expect(await jam(b, { action: 'end' })).toMatchObject({ ok: true })
-    expect(await jam(b, { action: 'leave' })).toEqual({ ok: false, error: 'not_in_jam' })
-    expect(await b.client.detach()).toEqual({ ok: true })
-    expect(await jam(b, { action: 'join', jamId })).toEqual({ ok: false, error: 'jam_detached' })
-  })
-
-  it('keeps following the jam across a restart', async () => {
-    const a = await device(host, 'host-phone-8')
-    const b = await device(guest, 'guest-phone-8')
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    for (const target of devices.splice(0)) {
-      target.client.dispose()
-      target.socket.disconnect()
-    }
-    await sessionsModule.stop!()
-
-    // The member's session loads first, and catches up with the host's once that loads too.
-    const back = await device(guest, 'guest-phone-8')
-    await eventually(() => expect(back.client.getSnapshot().session.jam).toMatchObject({ id: jamId, role: 'member' }))
-    await inStep(guest)
-    const response = await app.inject({ method: 'GET', url: `/api/v1/jams/${jamId}`, headers: { authorization: `Bearer ${guest.token}` } })
-    expect(response.statusCode).toBe(200)
-    expect(response.json()).toMatchObject({ id: jamId, members: [{ userId: host.userId }, { userId: guest.userId }] })
-  })
-
-  it('sends members the jam\'s queue changes as diffs', async () => {
-    const a = await device(host, 'host-phone-10')
-    const b = await device(guest, 'guest-phone-10')
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    const opsLog: SessionQueueOps[] = []
-    b.socket.on('session:queueOps', (update) => opsLog.push(update))
-
-    const track = album.tracks[2]!
-    a.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await inStep(guest)
-    b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.at(-1)).toMatchObject({ addedBy: guest.userId }))
-    await inStep(guest)
-    const removed = (await getSnapshot(host.userId)).queue.manual[0]!.id
-    a.client.dispatch({ type: 'removeFromQueue', entryId: removed })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.manual.map((entry) => entry.id)).not.toContain(removed))
-    await inStep(guest)
-
-    // The guest's own queue versions, one change after another, and the same queue as the host's.
-    const guestSnapshot = await getSnapshot(guest.userId)
-    await eventually(() => expect(b.client.getSnapshot().queue).toEqual(guestSnapshot.queue))
-    expect(guestSnapshot.queue.manual).toEqual((await getSnapshot(host.userId)).queue.manual)
-    expect(opsLog.length).toBeGreaterThanOrEqual(3)
-    for (const [index, update] of opsLog.entries()) {
-      if (index > 0) expect(update.baseQueueVersion).toBe(opsLog[index - 1]!.queueVersion)
-    }
-    expect(opsLog.at(-1)!.queueVersion).toBe(guestSnapshot.queueVersion)
-    // A sync answers the guest's session, in step with the jam.
-    const synced = await b.socket.emitWithAck('session:sync', {})
-    expect(synced).toMatchObject({ ok: true, snapshot: { queueVersion: guestSnapshot.queueVersion, queue: guestSnapshot.queue } })
-  })
-
-  it('undoes the host\'s queue edits for everyone and leaves undo to the host', async () => {
-    const a = await device(host, 'host-phone-11')
-    const b = await device(guest, 'guest-phone-11')
-    // Before joining, the guest has an edit of their own session to undo.
-    b.client.dispatch(playAlbum())
-    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue).toHaveLength(2))
-    const ownRemoved = (await getSnapshot(guest.userId)).queue.queue[0]!
-    const ownEdit = b.client.dispatch({ type: 'removeFromQueue', entryId: ownRemoved.id })!
-    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue).toHaveLength(1))
-
-    a.client.dispatch(playAlbum())
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.queue).toHaveLength(2))
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    await eventually(() => expect(a.client.getSnapshot().canUndo).toBe(true))
-    expect(b.client.getSnapshot().canUndo).toBe(false)
-
-    const removed = (await getSnapshot(host.userId)).queue.queue[0]!
-    const edit = a.client.dispatch({ type: 'removeFromQueue', entryId: removed.id })!
-    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue.map((entry) => entry.id)).not.toContain(removed.id))
-    // Only the host undoes; the client does not even send a member's undo.
-    expect(await rawCommand(b, { type: 'undo', commandId: edit })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(b.client.dispatch({ type: 'undo', commandId: edit })).toBeNull()
-    a.client.dispatch({ type: 'undo', commandId: edit })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).queue.queue[0]?.id).toBe(removed.id))
-    await inStep(guest)
-    await eventually(() => expect(b.client.getSnapshot().queue.queue[0]?.id).toBe(removed.id))
-
-    // Cross-list moveInQueue is host-only too, and the host's cross-list move and undo mirror to members.
-    expect(await rawCommand(b, { type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(b.client.dispatch({ type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })).toBeNull()
-    const moved = a.client.dispatch({ type: 'moveInQueue', entryId: removed.id, toIndex: 0, toList: 'manual' })!
-    await eventually(() => expect(b.client.getSnapshot().queue.manual.map((entry) => entry.id)).toEqual([removed.id]))
-    a.client.dispatch({ type: 'undo', commandId: moved })
-    await eventually(() => expect(b.client.getSnapshot().queue.manual).toEqual([]))
-    await eventually(() => expect(b.client.getSnapshot().queue.queue[0]?.id).toBe(removed.id))
-
-    // A member's additions are not on the host's stack: the host removes them instead.
-    const track = album.tracks[2]!
-    const added = b.client.dispatch({ type: 'enqueue', placement: 'last', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })!
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual.at(-1)).toMatchObject({ addedBy: guest.userId }))
-    expect(await rawCommand(a, { type: 'undo', commandId: added })).toEqual({ ok: false, error: 'nothing_to_undo' })
-
-    // Out of the jam, the guest's queue is the one the jam had: the edit made before joining is not undone into it.
-    expect(await jam(b, { action: 'leave' })).toEqual({ ok: true, jam: null })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).state.jam).toBeUndefined())
-    const left = (await getSnapshot(guest.userId)).queue
-    expect(await rawCommand(b, { type: 'undo', commandId: ownEdit })).toEqual({ ok: false, error: 'nothing_to_undo' })
-    expect((await getSnapshot(guest.userId)).queue).toEqual(left)
-    await eventually(() => expect(b.client.getSnapshot().canUndo).toBe(true))
-  })
-
-  it('stops everyone when the host\'s sleep timer ends, and keeps a member\'s own timer out of the jam', async () => {
-    const a = await device(host, 'host-phone-12')
-    const b = await device(guest, 'guest-phone-12')
-    b.client.dispatch(playAlbum())
-    b.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'queue' } })
-    await eventually(async () => expect((await getSnapshot(guest.userId)).state.sleepTimer).toEqual({ kind: 'queue' }))
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    expect((await getSnapshot(guest.userId)).state.sleepTimer).toBeUndefined()
-
-    a.client.dispatch({ type: 'setSleepTimer', timer: { kind: 'time', durationMs: 200 } })
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.sleepTimer).toMatchObject({ kind: 'time' }))
-    // The timer is the host's: members see the jam play on without one, and cannot set their own.
-    expect((await getSnapshot(guest.userId)).state.sleepTimer).toBeUndefined()
-    expect(await rawCommand(b, { type: 'setSleepTimer', timer: null })).toEqual({ ok: false, error: 'jam_unsupported' })
-    time += 200
-    await eventually(async () => expect((await getSnapshot(host.userId)).state).toMatchObject({ playing: false }))
-    await inStep(guest)
-    expect((await getSnapshot(guest.userId)).state.playing).toBe(false)
-    await eventually(() => expect(b.engine.getStatus().state).toBe('paused'))
-  })
-
-  it('keeps each listener\'s signal path their own', async () => {
-    const a = await device(host, 'host-phone-13')
-    const b = await device(guest, 'guest-phone-13')
-    a.client.dispatch(playAlbum())
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-    const hostSignals: string[] = []
-    const guestSignals: string[] = []
-    a.socket.on('session:signal', (signal) => hostSignals.push(signal.deviceId))
-    b.socket.on('session:signal', (signal) => guestSignals.push(signal.deviceId))
-    // Each device reports what it plays; a change of song has both report again.
-    a.client.dispatch({ type: 'next' })
-    await inStep(guest)
-    await eventually(() => {
-      expect(a.client.getSnapshot().signal?.deviceId).toBe('host-phone-13')
-      expect(b.client.getSnapshot().signal?.deviceId).toBe('guest-phone-13')
-    })
-    await eventually(() => expect(hostSignals.length * guestSignals.length).toBeGreaterThan(0))
-    expect(new Set(hostSignals)).toEqual(new Set(['host-phone-13']))
-    expect(new Set(guestSignals)).toEqual(new Set(['guest-phone-13']))
-    // A new device of the guest's is told the guest's, not the host's.
-    const other: SquirmySocket = connect(url, { path: '/socket.io', transports: ['websocket'], reconnection: false, auth: { token: guest.token } })
+  it('uses the configured HTTPS origin for a QR code even when the host connects locally', async () => {
+    const { token } = await start()
+    vi.stubEnv('PUBLIC_URL', 'https://music.example.com:8443/')
+    resetConfig()
     try {
-      const hello = await other.emitWithAck('session:hello', { device: { id: 'guest-other-13', name: 'other', kind: 'web' }, canPlay: false, detached: false })
-      expect(hello.signal?.deviceId).toBe('guest-phone-13')
+      const { url } = body(await link(), JamLink)
+      expect(url).toBe(`https://music.example.com:8443/jam/${token}`)
     } finally {
-      other.disconnect()
+      vi.unstubAllEnvs()
+      resetConfig()
     }
   })
 
-  it('lets a member with explicit content off sit out the host\'s explicit songs, in step and without a play', async () => {
-    const explicit = await createAlbum({ owned: true, tracks: [{ title: 'Clean', durationMs: 200_000 }, { title: 'Curse', durationMs: 200_000, explicit: true }] })
-    await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, guest.userId))
-    const a = await device(host, 'host-phone-14')
-    const b = await device(guest, 'guest-phone-14')
-    a.client.dispatch({
-      type: 'playTracks',
-      tracks: explicit.tracks.map((track) => ({ trackId: track.recordingId, albumId: explicit.albumId, durationMs: 0 })),
-      seed: 1,
-      context: { type: 'album', id: explicit.albumId, title: explicit.title },
-    })
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.playing).toBe(true))
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
-
-    time += 100_000
-    a.client.dispatch({ type: 'next' })
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.current?.trackId).toBe(explicit.tracks[1]!.recordingId))
-    await inStep(guest)
-    // The server will not stream it to the member, whose device sits it out with the jam going on.
-    const refused = await app.inject({ url: `/api/v1/tracks/${explicit.tracks[1]!.recordingId}/playback`, headers: { authorization: `Bearer ${guest.token}` } })
-    expect(refused.statusCode).toBe(403)
-    expect(refused.json()).toMatchObject({ error: { code: 'explicit_not_allowed' } })
-    time += 100_000
-    a.client.dispatch({ type: 'pause' })
-    a.client.dispatch({ type: 'previous', restart: false })
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.current?.trackId).toBe(explicit.tracks[0]!.recordingId))
-    await inStep(guest)
-
-    // Each heard the clean song; only the host heard the explicit one.
-    await eventually(async () => {
-      const rows = await db.select({ userId: plays.userId, recordingId: plays.recordingId }).from(plays)
-        .where(inArray(plays.recordingId, explicit.tracks.map((track) => track.recordingId)))
-      expect(rows).toHaveLength(3)
-      expect(rows).toEqual(expect.arrayContaining([
-        { userId: host.userId, recordingId: explicit.tracks[0]!.recordingId },
-        { userId: guest.userId, recordingId: explicit.tracks[0]!.recordingId },
-        { userId: host.userId, recordingId: explicit.tracks[1]!.recordingId },
-      ]))
-    })
+  it('makes one reusable link for the host and gives each visitor an optional name and a separate identity', async () => {
+    expect((await link()).statusCode).toBe(404)
+    const { token, speaker, id } = await start()
+    expect(await speaker.client.jam({ action: 'start' })).toMatchObject({ ok: true, jam: { id } })
+    expect(await invite()).toBe(token)
+    expect((await link(guest)).statusCode).toBe(404)
+    expect((await app.inject({ url: '/api/v1/me/jam/link' })).statusCode).toBe(401)
+    expect(errorCode(await join(id), 404)).toBe('jam_not_found')
+    expect((await join(token, { name: 'Alex\u202etest' })).statusCode).toBe(400)
+    expect((await join(token, { name: 'g'.repeat(33) })).statusCode).toBe(400)
+    const response = await join(token)
+    expect(response.headers['cache-control']).toContain('no-store')
+    const one = body(response, JamJoined)
+    const two = body(await join(token, { name: '  Ali 🎶  ' }), JamJoined)
+    expect(one.participantId).not.toBe(two.participantId)
+    expect(two.snapshot.members.map(member => member.name)).toEqual([host.name, 'Guest 1', 'Ali 🎶'])
+    expect(two.snapshot.deviceName).toBe(speaker.id)
+    expect(two.snapshot.deviceKind).toBe('web')
+    for (const privateValue of [host.userId, host.token, token, id, one.guestToken]) {
+      expect(JSON.stringify(two)).not.toContain(privateValue)
+    }
+    expect((await post(one.guestToken, '/name', { name: 'Jo' })).statusCode).toBe(200)
+    const resumed = body(await join(token, { guestToken: one.guestToken }), JamJoined)
+    expect(resumed.participantId).toBe(one.participantId)
+    expect(resumed.snapshot.members.map(member => member.name)).toEqual([host.name, 'Jo', 'Ali 🎶'])
+    await eventually(() => expect(speaker.client.getSnapshot().session.jam?.members.map(member => member.name)).toEqual([host.name, 'Jo', 'Ali 🎶']))
+    await post(one.guestToken, '/name', { name: ' ' })
+    expect((await read(two.guestToken)).members[1]?.name).toBe('Guest 1')
+    expect((await post(one.guestToken, '/leave')).statusCode).toBe(200)
+    expect(errorCode(await get(one.guestToken), 403)).toBe('jam_removed')
+    expect(await invite()).toBe(token)
+    expect((await read(two.guestToken)).members).toHaveLength(2)
   })
 
-  it('shows an invite link and whom to invite over HTTP', async () => {
-    const a = await device(host, 'host-phone-9')
-    const jamId = await started(a)
-    const headers = { authorization: `Bearer ${guest.token}` }
-    const preview = await app.inject({ method: 'GET', url: `/api/v1/jams/${jamId}`, headers })
-    expect(preview.json()).toEqual({ id: jamId, hostName: host.name, members: [{ userId: host.userId, name: host.name }], trackId: null })
-    expect((await app.inject({ method: 'GET', url: '/api/v1/jams/nope-nope-nope-nope', headers })).statusCode).toBe(404)
-    expect((await app.inject({ method: 'GET', url: `/api/v1/jams/${jamId}` })).statusCode).toBe(401)
-    const people = await app.inject({ method: 'GET', url: '/api/v1/jams/people', headers })
-    const ids = (people.json() as { items: { userId: string }[] }).items.map((person) => person.userId)
-    expect(ids).toContain(host.userId)
-    expect(ids).not.toContain(guest.userId)
+  it('changes the audio on the host alone, even with a different account cookie on the joining browser', async () => {
+    const other = await device(guest, 'other-phone')
+    const before = await getSnapshot(guest.userId)
+    const { speaker, token } = await start()
+    const joined = await app.inject({
+      method: 'POST', url: '/api/v1/jam/join', cookies: { squirmy_session: guest.token }, payload: { token },
+    })
+    const { guestToken, participantId } = body(joined, JamJoined)
+    const second = body(await join(token), JamJoined).guestToken
+    await send(guestToken, playAlbum())
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+    await speaker.socket.emitWithAck('session:sync', {})
+    expect(speaker.client.getSnapshot().session.current).toMatchObject({ addedBy: participantId, durationMs: 200_000 })
+    time += 12_000
+    const started = await read(second)
+    const wait = get(second, `/session?version=${started.version}&queueVersion=${started.queueVersion}`)
+    const paused = await send(second, { type: 'pause' })
+    // An engine report can arrive between the first read and the pause.
+    let update = body(await wait, JamSnapshot)
+    if (update.version < paused.version) update = body(await get(second, `/session?queueVersion=${started.queueVersion}`), JamSnapshot)
+    expect(update.version).toBeGreaterThanOrEqual(paused.version)
+    expect(update.state).toMatchObject({ playing: false, positionMs: 12_000 })
+    expect(update.queue).toBeUndefined()
+    await eventually(() => expect(speaker.engine.getStatus()).toMatchObject({ state: 'paused', positionMs: 12_000 }))
+    await send(second, { type: 'seek', positionMs: 95_000 })
+    await send(guestToken, { type: 'play' })
+    await eventually(() => expect(speaker.engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 95_000 }))
+    await send(second, { type: 'next' })
+    expect((await read(guestToken)).state.current?.trackId).toBe(album.tracks[1]!.recordingId)
+    await send(guestToken, { type: 'previous' })
+    await send(second, { type: 'setVolume', value: 0.32 })
+    await send(guestToken, { type: 'setRate', rate: 1.25 })
+    await send(second, { type: 'setRepeat', value: 'all' })
+    await send(guestToken, { type: 'setAutoplay', value: false })
+    await send(second, { type: 'setShuffle', value: true, seed: 1 })
+    await send(guestToken, { type: 'setSleepTimer', timer: { kind: 'queue' } })
+    expect(await read(second)).toMatchObject({
+      deviceName: speaker.id, volume: 0.32, state: {
+        current: { trackId: album.tracks[0]!.recordingId }, rate: 1.25, shuffle: true, repeat: 'all', autoplay: false, sleepTimer: { kind: 'queue' },
+      },
+    })
+    expect((await getSnapshot(host.userId)).state).toMatchObject({ activeDeviceId: speaker.id, volumes: { [speaker.id]: 0.32 } })
+    expect((await getSnapshot(guest.userId)).state).toEqual(before.state)
+    expect(other.client.getSnapshot().session.current).toBeNull()
+    expect(other.engine.getStatus().state).not.toBe('playing')
   })
 
-  it('lets only the host remove history and playedInCycle entries in a jam', async () => {
-    const a = await device(host, 'host-phone-history')
-    const b = await device(guest, 'guest-phone-history')
-    // Start at index 1 so track 0 is in playedInCycle only; enqueue a guest track, then advance
-    // through both so host's track 1 is in history+playedInCycle and guest's track is in history.
-    a.client.dispatch(playAlbum(1))
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.playedInCycle).toHaveLength(1))
-    const jamId = await started(a)
-    await jam(b, { action: 'join', jamId })
-    await inStep(guest)
+  it('serializes edits across guests, de-duplicates retries per guest and preserves queue attribution', async () => {
+    const { token, speaker } = await start()
+    const one = body(await join(token), JamJoined)
+    const two = body(await join(token), JamJoined)
+    const a = one.guestToken
+    const b = two.guestToken
+    await rawCommand(speaker, playAlbum())
+    const enqueue = { type: 'enqueue', placement: 'last', tracks: [{ ...playAlbum().tracks[2], addedBy: host.userId }] }
+    await Promise.all([send(a, enqueue, 'same'), send(b, enqueue, 'same'), send(a, enqueue, 'same')])
+    const { queue } = await read(a)
+    expect(queue?.manual.map(item => item.addedBy).sort()).toEqual([one.participantId, two.participantId].sort())
+    const [first, last] = queue!.manual
+    expect(first!.id).not.toBe(last!.id)
+    await send(b, { type: 'moveInQueue', entryId: first!.id, toIndex: 1 })
+    expect((await read(a)).queue!.manual.map(entry => entry.id)).toEqual([last!.id, first!.id])
+    await send(a, { type: 'removeFromQueue', entryId: last!.id }, 'edit')
+    expect((await read(b)).queue!.manual).toHaveLength(1)
+    await send(a, { type: 'undo', commandId: 'edit' })
+    expect((await read(b)).queue!.manual).toHaveLength(2)
+    await send(b, { type: 'playQueueEntry', entryId: last!.id })
+    expect((await read(a)).state.current?.id).toBe(last!.id)
+    await send(a, { type: 'clearQueue' })
+    const final = await read(b)
+    expect(final.queue!.manual).toHaveLength(0)
+    expect(final.queue).not.toHaveProperty('history')
+    expect(final.queue).not.toHaveProperty('playedInCycle')
+    expect(JSON.stringify(final)).not.toContain(host.userId)
+    expect(final.state).not.toHaveProperty('activeDeviceId')
+  })
 
-    const track = album.tracks[2]!
-    b.client.dispatch({ type: 'enqueue', placement: 'next', tracks: [{ trackId: track.recordingId, albumId: album.albumId, durationMs: 0 }] })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.manual).toHaveLength(1))
-    a.client.dispatch({ type: 'next' })
-    await eventually(async () => expect((await getSnapshot(host.userId)).state.fromManual).toBe(true))
-    a.client.dispatch({ type: 'next' })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.history).toHaveLength(2))
-    await inStep(guest)
+  it('shows blocked queue entries as unavailable without disclosing the host’s blocks', async () => {
+    const { token, speaker } = await start()
+    const id = album.tracks[1]!.recordingId
+    await db.insert(blockedTracks).values({ userId: host.userId, recordingId: id })
+    expect(await rawCommand(speaker, playAlbum())).toMatchObject({ ok: true })
+    expect((await getSnapshot(host.userId)).queue.queue[0]).toMatchObject({ trackId: id, blocked: true })
+    const { guestToken, snapshot } = body(await join(token), JamJoined)
+    expect(snapshot.queue!.queue[0]).toMatchObject({ trackId: id, state: 'failed' })
+    expect((await get(guestToken)).body).not.toContain('"blocked"')
+    expect(body(await get(guestToken, `/tracks/${id}`), TrackSummary)).toMatchObject({ blocked: false, availability: 'none' })
+    await send(guestToken, { type: 'next' })
+    expect((await read(guestToken)).state.current?.trackId).toBe(album.tracks[2]!.recordingId)
+  })
 
-    const snap = await getSnapshot(host.userId)
-    const cycleOnlyEntry = snap.queue.playedInCycle[0]!
-    const hostHistoryEntry = snap.queue.history[0]!
-    const guestHistoryEntry = snap.queue.history[1]!
-    expect(guestHistoryEntry.addedBy).toBe(guest.userId)
+  it('shows the host’s hearts throughout the catalog without exposing ratings, blocks or account data', async () => {
+    const { token } = await start()
+    const key = body(await join(token), JamJoined).guestToken
+    const id = album.tracks[0]!.recordingId
+    await db.insert(likes).values([
+      { userId: host.userId, entityType: 'recording', entityId: id },
+      { userId: host.userId, entityType: 'album', entityId: album.albumId },
+      { userId: host.userId, entityType: 'artist', entityId: album.artist.id },
+    ])
+    await db.insert(ratings).values({ userId: host.userId, entityType: 'recording', entityId: id, rating: 4 })
+    const local = body(await get(key, '/search?q=One&catalog=false'), SearchResponse)
+    expect(local.library.tracks.find(track => track.id === id)).toMatchObject({ liked: true, inLibrary: true, rating: null })
+    expect(local.library.playlists).toBeUndefined()
+    const shelves = body(await get(key, `/artists/${album.artist.id}/releases?section=album`), AlbumPage)
+    expect(shelves.items).toContainEqual(expect.objectContaining({ id: album.albumId, liked: true }))
+    const artist = body(await get(key, `/artists/${album.artist.id}?wait=0`), ArtistDetail)
+    expect(artist).toMatchObject({ name: album.artist.name, liked: true, inLibrary: true })
+    const detail = body(await get(key, `/albums/${album.albumId}?wait=0`), AlbumDetail)
+    expect(detail).toMatchObject({ liked: true, wanted: false, library: 'saved', ownedVersions: [] })
+    expect(detail.discs[0]!.tracks[0]).toMatchObject({ liked: true, inLibrary: true, rating: null })
+    expect(body(await get(key, `/tracks/${id}`), TrackSummary)).toMatchObject({ liked: true, inLibrary: true, rating: null })
+    const batch = body(await post(key, '/tracks/summaries', { tracks: [{ id: newId() }, { id }] }), TrackSummariesResponse)
+    expect(batch.requestedIds).toEqual([id])
+    expect(batch.tracks[0]).toMatchObject({ id, liked: true, inLibrary: true, rating: null })
+    const remote = await completedSearch(() => get(key, '/search?q=Radiohead+OK+Computer&limit=5'))
+    expect(remote.catalog?.albums.length).toBeGreaterThan(0)
+    expect(remote.catalog?.tracks.length).toBeGreaterThan(0)
+  })
 
-    // Guest is refused with jam_host_only for playedInCycle, host history, and even their own played manual song in history.
-    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: cycleOnlyEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: hostHistoryEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
-    expect(await rawCommand(b, { type: 'removeFromQueue', entryId: guestHistoryEntry.id })).toEqual({ ok: false, error: 'jam_host_only' })
-    // Guest's SessionClient also refuses to dispatch non-manual removals optimistically.
-    expect(b.client.dispatch({ type: 'removeFromQueue', entryId: hostHistoryEntry.id })).toBeNull()
-    expect(b.client.dispatch({ type: 'removeFromQueue', entryId: cycleOnlyEntry.id })).toBeNull()
+  it('shows the same playable clean edition as the host with the correct heart', async () => {
+    const { token } = await start()
+    const key = body(await join(token), JamJoined).guestToken
+    const original = await createAlbum({ artist: album.artist, owned: true, tracks: [
+      { title: 'Bright Lights', explicit: true }, { title: 'Stormy Skies', explicit: true },
+    ] })
+    const clean = await createAlbum({ artist: album.artist, owned: true, tracks: [{ title: 'Bright Lights (Clean)', explicit: false }] })
+    const id = clean.tracks[0]!.recordingId
+    await db.insert(likes).values({ userId: host.userId, entityType: 'recording', entityId: id })
+    await db.update(users).set({ explicitRestricted: true }).where(eq(users.id, host.userId))
+    const detail = body(await get(key, `/albums/${original.albumId}?wait=0`), AlbumDetail)
+    expect(detail.discs[0]!.tracks).toMatchObject([
+      { id, explicit: false, availability: 'server', liked: true, inLibrary: true },
+      { explicit: true, availability: 'none' },
+    ])
+    const tracks = original.tracks.map(track => ({ trackId: track.recordingId, albumId: original.albumId, durationMs: 1 }))
+    await send(key, { type: 'playTracks', tracks, seed: 1 })
+    const { state, queue } = await read(key)
+    expect(state.current?.trackId).toBe(id)
+    expect(queue?.queue).toHaveLength(0)
+  })
 
-    // Host can remove entries from both history and playedInCycle, and guests stay in step.
-    a.client.dispatch({ type: 'removeFromQueue', entryId: hostHistoryEntry.id })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.history.map((entry) => entry.id)).toEqual([guestHistoryEntry.id]))
-    await inStep(guest)
-    expect((await getSnapshot(guest.userId)).queue.playedInCycle.map((entry) => entry.id)).toEqual([cycleOnlyEntry.id])
+  it('saves to the host by default and refreshes other guests without a playback or queue update', async () => {
+    const { token, speaker } = await start()
+    const first = body(await join(token), JamJoined)
+    const { guestToken: other, snapshot } = body(await join(token), JamJoined)
+    const key = first.guestToken
+    expect(snapshot).toMatchObject({ allowLibraryEdits: true, libraryVersion: 0 })
+    expect(speaker.client.getSnapshot().session.jam?.allowLibraryEdits).toBe(true)
+    const id = album.tracks[0]!.recordingId
+    const poll = (since: JamSnapshot) => get(other,
+      `/session?version=${since.version}&queueVersion=${since.queueVersion}&libraryVersion=${since.libraryVersion}`)
+    const pending = poll(snapshot)
+    await eventually(() => expect(remotes.guestFor(other).waiting).toBe(1))
+    body(await edit(key, 'PUT', `/likes/track/${id}`), Ok)
+    const refreshed = body(await pending, JamSnapshot)
+    expect(refreshed.version).toBe(snapshot.version)
+    expect(refreshed.libraryVersion).toBeGreaterThan(snapshot.libraryVersion!)
+    expect(refreshed.queue).toBeUndefined()
+    expect(body(await poll(snapshot), JamSnapshot).libraryVersion).toBe(refreshed.libraryVersion)
+    const liked = (owner: Listener) => app.inject({ url: '/api/v1/me/likes/track', headers: account(owner) })
+    expect(body(await liked(host), TrackPage).items).toMatchObject([{ id, liked: true }])
+    expect(body(await liked(guest), TrackPage).items).toEqual([])
+    expect(body(await get(other, '/library/liked'), TrackPage).items).toMatchObject([{ id, liked: true }])
+    // A host editing from another device also wakes a stationary guest.
+    const waiting = poll(refreshed)
+    await eventually(() => expect(remotes.guestFor(other).waiting).toBe(1))
+    const hostEdit = await app.inject({ method: 'DELETE', url: `/api/v1/me/likes/track/${id}`, headers: account(host) })
+    expect(hostEdit.statusCode).toBe(200)
+    expect(body(await waiting, JamSnapshot).libraryVersion).toBeGreaterThan(refreshed.libraryVersion!)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toEqual([])
+    body(await edit(key, 'PUT', `/likes/album/${album.albumId}`), Ok)
+    body(await edit(key, 'PUT', `/likes/artist/${album.artist.id}`), Ok)
+    expect(body(await get(other, '/library/albums'), AlbumPage).items).toMatchObject([{ id: album.albumId, liked: true }])
+    expect(body(await get(other, '/library/artists'), ArtistPage).items).toMatchObject([{ id: album.artist.id, liked: true }])
+    expect(body(await get(other, '/library/tracks'), TrackPage).items).toHaveLength(3)
+    body(await edit(key, 'PUT', `/pins/liked/${LIKED_SONGS_ID}`), Ok)
+    const page = await get(other, '/library/items?limit=1')
+    expect(page.body).not.toContain('playedAt')
+    expect(page.body).not.toContain(host.userId)
+    expect(page.headers['cache-control']).toContain('no-store')
+    const { items, nextCursor } = body(page, JamLibraryItemPage)
+    expect(items).toHaveLength(2)
+    expect(items[0]).toEqual({ kind: 'liked', pinned: true })
+    expect(nextCursor).toBeTruthy()
+    const more = body(await get(key, `/library/items?limit=1&cursor=${nextCursor}`), JamLibraryItemPage)
+    expect([items[1]!.kind, more.items[0]!.kind].sort()).toEqual(['album', 'artist'])
+    expect(more.nextCursor).toBeNull()
+    expect(errorCode(await get(other, '/library/items?cursor=wrong'), 400)).toBe('invalid_cursor')
+    body(await edit(other, 'DELETE', `/pins/liked/${LIKED_SONGS_ID}`), Ok)
+    body(await edit(other, 'DELETE', `/likes/album/${album.albumId}`), Ok)
+    expect(body(await get(key, '/library/albums'), AlbumPage).items).toEqual([])
+    await speaker.client.jam({ action: 'end' })
+    expect(body(await app.inject({ url: '/api/v1/library/artists', headers: account(host) }), ArtistPage).items[0]?.id).toBe(album.artist.id)
+  })
 
-    a.client.dispatch({ type: 'removeFromQueue', entryId: cycleOnlyEntry.id })
-    await eventually(async () => expect((await getSnapshot(host.userId)).queue.playedInCycle).toEqual([]))
-    await inStep(guest)
+  it('keeps the host’s Library and all playback controls available when the host disables edits', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const id = album.tracks[0]!.recordingId
+    const list = body(await post(key, '/library/playlists', { name: 'Evening' }), JamPlaylist)
+    body(await edit(key, 'PUT', `/likes/track/${id}`), Ok)
+    const change = (allowed: boolean) => speaker.client.jam({ action: 'setLibraryEdits', allowed })
+    const before = await read(key)
+    expect(await change(false)).toMatchObject({ ok: true, jam: { allowLibraryEdits: false } })
+    expect(await invite()).toBe(token)
+    const after = await read(key)
+    expect(after.allowLibraryEdits).toBe(false)
+    expect(after.libraryVersion).toBeGreaterThan(before.libraryVersion!)
+    expect(after.queueVersion).toBe(before.queueVersion)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toMatchObject([{ id, liked: true }])
+    const visible = { tracks: [id, album.tracks[1]!.recordingId], artists: [album.artist.id], albums: [] }
+    expect(body(await post(key, '/library/likes', visible), JamLikes)).toEqual({ tracks: [id], artists: [], albums: [] })
+    expect((await post(key, '/library/likes', { ...visible, tracks: Array.from({ length: 501 }, () => id) })).statusCode).toBe(400)
+    expect(body(await get(key, '/library/playlists'), JamPlaylistPage).items).toContainEqual({ ...list, editable: false })
+    const path = `/playlists/${list.id}/items`
+    for (const attempt of [
+      edit(key, 'DELETE', `/likes/track/${id}`), edit(key, 'PUT', `/likes/artist/${album.artist.id}`),
+      edit(key, 'PUT', `/pins/liked/${LIKED_SONGS_ID}`), edit(key, 'DELETE', `/pins/liked/${LIKED_SONGS_ID}`),
+      post(key, '/library/playlists', { name: 'Denied' }), post(key, '/library' + path, { tracks: [{ trackId: id }] }),
+      edit(key, 'DELETE', path + '/' + newId()), post(key, '/library' + path + '/move', { itemId: newId(), toIndex: 0 }),
+    ]) expect(errorCode(await attempt, 403)).toBe('library_read_only')
+    expect((await post(key, '/command', { commandId: newId(), command: { type: 'setLibraryEdits', allowed: true } })).statusCode).toBe(400)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toHaveLength(1)
+    expect(body(await get(key, '/search?q=One&catalog=false'), SearchResponse).library.tracks.some(track => track.id === id)).toBe(true)
+    await send(key, { ...playAlbum(), context: { type: 'liked', title: 'Liked Songs', id: null } })
+    await send(key, { type: 'enqueue', placement: 'next', tracks: playAlbum().tracks.slice(0, 1) })
+    await send(key, { type: 'pause' })
+    const state = await read(key)
+    expect(state.state.playing).toBe(false)
+    expect(state.queue?.manual).toHaveLength(1)
+    expect(await speaker.client.jam({ action: 'rotate' })).toMatchObject({ ok: true, jam: { allowLibraryEdits: false } })
+    const second = body(await join(await invite()), JamJoined)
+    expect(second.snapshot.allowLibraryEdits).toBe(false)
+    expect((await change(true)).ok).toBe(true)
+    body(await edit(second.guestToken, 'DELETE', `/likes/track/${id}`), Ok)
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toEqual([])
+    await change(false)
+    await speaker.client.jam({ action: 'end' })
+    expect(errorCode(await edit(key, 'PUT', `/likes/track/${id}`), 410)).toBe('jam_ended')
+    expect(await speaker.client.jam({ action: 'start' })).toMatchObject({ ok: true, jam: { allowLibraryEdits: true } })
+  })
+
+  it('uses the host’s playlist membership, redacts account details and limits track edits to host-owned lists', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const tracks = playAlbum().tracks.slice(0, 2)
+    const privateList = await createPlaylist(guest.userId, { name: 'Secret' })
+    const shared = await createPlaylist(guest.userId, { name: 'Friends', description: 'Private note' })
+    await setPlaylistCollaborator(guest.userId, shared.id, host.userId, 'edit')
+    const visible = await get(key, '/library/playlists')
+    expect(body(visible, JamPlaylistPage).items).toMatchObject([{ name: 'Friends', editable: false }])
+    for (const value of ['ownerId', 'ownerName', 'folderId', 'collaboratorRole', 'Private note', 'Secret', guest.name, guest.userId]) {
+      expect(visible.body).not.toContain(value)
+    }
+    expect((await get(key, `/library/playlists/${privateList.id}`)).statusCode).toBe(404)
+    expect((await post(key, `/library/playlists/${shared.id}/items`, { tracks })).statusCode).toBe(404)
+    expect((await post(key, '/library/playlists', { name: 'Publish', isPublic: true })).statusCode).toBe(400)
+    const created = body(await post(key, '/library/playlists', { name: 'Morning' }), JamPlaylist)
+    expect(created.editable).toBe(true)
+    const path = `/playlists/${created.id}`
+    body(await post(key, '/library' + path + '/items', { tracks }), Ok)
+    const detail = await get(key, '/library' + path)
+    expect(detail.body).not.toContain('addedByName')
+    expect(detail.body).not.toContain(host.userId)
+    const { items } = body(detail, JamPlaylistDetail)
+    expect(items).toHaveLength(2)
+    body(await post(key, '/library' + path + '/items/move', { itemId: items[1]!.itemId, toIndex: 0 }), Ok)
+    const saved = await getPlaylist(host.userId, created.id)
+    expect(saved.isPublic).toBe(false)
+    expect(saved.items.map(item => item.track.id)).toEqual(tracks.map(track => track.trackId).reverse())
+    body(await edit(key, 'DELETE', path + '/items/' + items[0]!.itemId), Ok)
+    expect((await getPlaylist(host.userId, created.id)).items).toHaveLength(1)
+    expect((await edit(key, 'DELETE', path)).statusCode).toBe(404)
+    expect((await get(key, '/library/history')).statusCode).toBe(404)
+    expect((await app.inject({ url: '/api/v1/jam/library/items', headers: account(host) })).statusCode).toBe(401)
+  })
+
+  it('shows saved mixes with music but without recipes and excludes unsaved mixes', async () => {
+    const { token } = await start()
+    const { guestToken: key } = body(await join(token), JamJoined)
+    const id = newId()
+    const track = { id: album.tracks[0]!.recordingId, albumId: album.albumId, durationMs: 200_000 }
+    await db.insert(mixes).values({ id, userId: host.userId, position: 1, label: 'Night Drive', artistIds: [album.artist.id], tracks: [track] })
+    const path = `/library/mixes/${id}`
+    expect((await get(key, path)).statusCode).toBe(404)
+    body(await edit(key, 'PUT', `/likes/mix/${id}`), Ok)
+    expect(body(await get(key, '/library/mixes'), JamMixPage).items).toMatchObject([{ id, liked: true }])
+    const response = await get(key, path)
+    expect(body(response, JamMixDetail).tracks).toMatchObject([{ id: track.id }])
+    for (const value of ['config', 'schedule', 'lastRunError', 'generatedAt', host.userId]) expect(response.body).not.toContain(value)
+    body(await edit(key, 'DELETE', `/likes/mix/${id}`), Ok)
+    expect((await get(key, path)).statusCode).toBe(404)
+  })
+
+  it('rechecks queued Library edits after a host revokes access or removes a guest', async () => {
+    const { token, speaker } = await start()
+    const { guestToken: key, participantId } = body(await join(token), JamJoined)
+    const path = `/likes/track/${album.tracks[0]!.recordingId}`
+    const received = vi.spyOn(remotes.guestFor(key).commands, 'take')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    void serial(host.userId, () => gate)
+    const disable = remotes.manage(host.userId, speaker.id, { action: 'setLibraryEdits', allowed: false })
+    const write = edit(key, 'PUT', path)
+    try {
+      await eventually(() => expect(received).toHaveBeenCalled())
+    } finally {
+      release()
+    }
+    expect((await disable).ok).toBe(true)
+    expect(errorCode(await write, 403)).toBe('library_read_only')
+    expect(body(await get(key, '/library/liked'), TrackPage).items).toEqual([])
+    await speaker.client.jam({ action: 'setLibraryEdits', allowed: true })
+    await speaker.client.jam({ action: 'remove', userId: participantId })
+    expect(errorCode(await edit(key, 'PUT', path), 403)).toBe('jam_removed')
+    expect(errorCode(await get(key, '/library/items'), 403)).toBe('jam_removed')
+  })
+
+  it('does not issue account sessions, expose private history, or allow playback credentials or device commands', async () => {
+    const { speaker, token } = await start()
+    await rawCommand(speaker, { ...playAlbum(), context: { type: 'playlist', id: newId(), title: 'My private title' } })
+    await rawCommand(speaker, { type: 'next' })
+    const joined = await join(token)
+    expect(joined.headers['set-cookie']).toBeUndefined()
+    const { guestToken, snapshot } = body(joined, JamJoined)
+    expect(snapshot.state.context).toBeNull()
+    const id = album.tracks[0]!.recordingId
+    expect(joined.body).not.toContain('My private title')
+    expect(joined.body).not.toContain(id)
+    expect(joined.body).not.toContain('/stream/')
+    expect(errorCode(await get(token), 401)).toBe('jam_expired')
+    expect(errorCode(await get(guestToken + 'x'), 401)).toBe('jam_expired')
+    for (const path of ['/me/session', '/me/jam/link', '/me/devices', `/tracks/${id}/playback`, '/search?q=One']) {
+      const response = await app.inject({ url: `/api/v1${path}`, headers: { ...headers(guestToken), authorization: `Bearer ${guestToken}` } })
+      expect(response.statusCode, path).toBe(401)
+    }
+    for (const path of ['/jams/people', `/jams/${token}`, `/jam/tracks/${id}/playback`, `/jam/stream/${id}`]) {
+      expect((await app.inject({ url: `/api/v1${path}`, headers: account(host) })).statusCode).toBe(404)
+    }
+    for (const command of [
+      { type: 'transfer', deviceId: 'any' }, { type: 'setVolume', deviceId: speaker.id, value: 0.5 },
+      { type: 'trackEnded', entryId: snapshot.state.current!.id }, { type: 'play', playHere: true },
+      { ...playAlbum(), playHere: true }, { type: 'clearHistory' }, { type: 'end' },
+    ]) {
+      expect((await post(guestToken, '/command', { commandId: newId(), command })).statusCode, command.type).toBe(400)
+    }
+    const previous = (await getSnapshot(host.userId)).queue.history[0]!
+    expect(errorCode(await post(guestToken, '/command', {
+      commandId: newId(), command: { type: 'removeFromQueue', entryId: previous.id },
+    }), 409)).toBe('entry_unavailable')
+  })
+
+  it('rotates invitations without disrupting existing guests, revokes a removed guest, and closes outstanding polls', async () => {
+    const { token, speaker } = await start()
+    const one = body(await join(token), JamJoined)
+    const two = body(await join(token), JamJoined)
+    const current = async (key: string) => {
+      const { version } = await read(key)
+      const wait = liveFetch(`${url}/api/v1/jam/session?version=${version}`, { headers: headers(key) })
+      await eventually(() => expect(remotes.guestFor(key).waiting).toBe(1))
+      return { wait }
+    }
+    expect(await speaker.client.jam({ action: 'rotate' })).toMatchObject({ ok: true })
+    const next = await invite()
+    expect(next).not.toBe(token)
+    expect(errorCode(await join(token), 404)).toBe('jam_not_found')
+    expect(body(await join(token, { guestToken: one.guestToken }), JamJoined).participantId).toBe(one.participantId)
+    const { wait: removed } = await current(two.guestToken)
+    expect(await speaker.client.jam({ action: 'remove', userId: two.participantId })).toMatchObject({ ok: true })
+    expect((await removed).status).toBe(403)
+    expect(errorCode(await join(next), 404)).toBe('jam_not_found')
+    expect(errorCode(await get(two.guestToken), 403)).toBe('jam_removed')
+    expect(errorCode(await join(token, { guestToken: two.guestToken }), 403)).toBe('jam_removed')
+    await send(one.guestToken, playAlbum())
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+    await speaker.socket.emitWithAck('session:sync', {})
+    const { wait: ended } = await current(one.guestToken)
+    expect(await speaker.client.jam({ action: 'end' })).toEqual({ ok: true, jam: null })
+    expect((await ended).status).toBe(410)
+    expect(errorCode(await get(one.guestToken), 410)).toBe('jam_ended')
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+    expect((await getSnapshot(host.userId)).state.jam).toBeUndefined()
+  })
+
+  it('cancels a disconnected long poll and disallows a command queued behind removal', async () => {
+    const { token, speaker } = await start()
+    const { guestToken, participantId, snapshot } = body(await join(token), JamJoined)
+    const controller = new AbortController()
+    const wait = liveFetch(`${url}/api/v1/jam/session?version=${snapshot.version}`, { signal: controller.signal, headers: headers(guestToken) })
+    const visitor = remotes.guestFor(guestToken)
+    await eventually(() => expect(visitor.waiting).toBe(1))
+    controller.abort()
+    await expect(wait).rejects.toMatchObject({ name: 'AbortError' })
+    await eventually(() => expect(visitor.waiting).toBe(0))
+    const revoke = remotes.manage(host.userId, speaker.id, { action: 'remove', userId: participantId })
+    const command = post(guestToken, '/command', { commandId: newId(), command: playAlbum() })
+    await revoke
+    expect(errorCode(await command, 403)).toBe('jam_removed')
+    expect((await getSnapshot(host.userId)).state.current).toBeNull()
+  })
+
+  it('preserves the queue across restart and reads a saved session from the previous invitation format', async () => {
+    const { token, speaker } = await start()
+    const { guestToken } = body(await join(token), JamJoined)
+    await send(guestToken, playAlbum())
+    speaker.client.dispose()
+    speaker.socket.disconnect()
+    await sessionsModule.stop!()
+    expect(errorCode(await join(token), 404)).toBe('jam_not_found')
+    expect(errorCode(await get(guestToken), 410)).toBe('jam_ended')
+    const [row] = await db.select().from(playbackSessions).where(eq(playbackSessions.userId, host.userId))
+    const saved = row!.state as { state: Record<string, unknown> }
+    expect(saved.state).not.toHaveProperty('jam')
+    expect(JSON.stringify(saved)).not.toContain(token)
+    saved.state.jam = { role: 'host', id: 'legacy-room', queuePolicy: 'everyone', hostUserId: host.userId, members: [] }
+    await db.update(playbackSessions).set({ state: saved }).where(eq(playbackSessions.userId, host.userId))
+    const restored = await getSnapshot(host.userId)
+    expect(restored.state.jam).toBeUndefined()
+    expect(restored.state.current!.trackId).toBe(album.tracks[0]!.recordingId)
+    expect(restored.queue.queue).toHaveLength(2)
+  })
+
+  it('pauses a legacy follower when its previous output reconnects after an upgrade', async () => {
+    const { token, speaker } = await start()
+    const { guestToken } = body(await join(token), JamJoined)
+    await send(guestToken, playAlbum())
+    const { state, queue, version, queueVersion } = await getSnapshot(host.userId)
+    const deviceId = 'previous-phone'
+    const jam = { role: 'member', hostUserId: host.userId, id: 'legacy-room', members: [] }
+    const old = { ...state, jam, activeDeviceId: deviceId, playing: true, positionMs: 12_500 }
+    await db.insert(playbackSessions).values({ userId: guest.userId, version, queueVersion, state: { state: old, queue } })
+    const returned = await device(guest, deviceId)
+    expect(returned.client.getSnapshot().session).toMatchObject({ playing: false, positionMs: 12_500, current: { id: state.current!.id } })
+    expect(returned.client.getSnapshot().session.jam).toBeUndefined()
+    expect(returned.client.getSnapshot().queue.queue).toHaveLength(2)
+    expect(returned.engine.getStatus().state).not.toBe('playing')
+    expect(speaker.client.getSnapshot().session.jam).toBeDefined()
+  })
+
+  it('keeps a live output, but starts paused on the starter if the old player disconnected during grace', async () => {
+    const first = await device(host, 'existing-output')
+    const phone = await device(host, 'new-output')
+    await rawCommand(first, playAlbum())
+    await eventually(() => expect(first.engine.getStatus().state).toBe('playing'))
+    await first.socket.emitWithAck('session:sync', {})
+    expect(await phone.client.jam({ action: 'start' })).toMatchObject({ ok: true })
+    expect(body(await join(await invite()), JamJoined).snapshot.deviceName).toBe(first.id)
+    await phone.client.jam({ action: 'end' })
+    time += 5000
+    first.client.dispose()
+    first.socket.disconnect()
+    await eventually(async () => expect((await getSnapshot(host.userId)).state).toMatchObject({ stalled: true, activeDeviceId: first.id }))
+    time += 3000
+    expect(await phone.client.jam({ action: 'start' })).toMatchObject({ ok: true })
+    const { guestToken, snapshot } = body(await join(await invite()), JamJoined)
+    expect(snapshot).toMatchObject({ deviceName: phone.id, state: { playing: false, stalled: false, positionMs: 5000 } })
+    await send(guestToken, { type: 'play' })
+    await eventually(() => expect(phone.engine.getStatus()).toMatchObject({ state: 'playing', positionMs: 5000 }))
+  })
+
+  it('restores the last output after playing separately unless the host has picked a different one', async () => {
+    const { speaker, token } = await start()
+    const { guestToken } = body(await join(token), JamJoined)
+    await send(guestToken, playAlbum())
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+    expect(await speaker.client.detach()).toEqual({ ok: true })
+    expect(await read(guestToken)).toMatchObject({ deviceName: null, deviceKind: null })
+    expect(await speaker.client.attach()).toEqual({ ok: true })
+    expect(await read(guestToken)).toMatchObject({ deviceName: speaker.id, state: { playing: false } })
+    await send(guestToken, { type: 'play' })
+    await eventually(() => expect(speaker.engine.getStatus().state).toBe('playing'))
+    const other = await device(host, 'second-output')
+    expect(await speaker.client.detach()).toEqual({ ok: true })
+    expect(await rawCommand(other, { type: 'transfer', deviceId: other.id, play: false })).toMatchObject({ ok: true })
+    expect(await speaker.client.attach()).toEqual({ ok: true })
+    expect((await read(guestToken)).deviceName).toBe(other.id)
+  })
+
+  it('rejects delayed slider edits after a skip or a transfer between identically named outputs', async () => {
+    const { speaker, token } = await start()
+    const other = await device(host, 'another-speaker', speaker.id)
+    const { guestToken } = body(await join(token), JamJoined)
+    await send(guestToken, playAlbum())
+    const before = await read(guestToken)
+    const seek = { ifEntryId: before.state.current!.id, command: { type: 'seek', positionMs: 24_000 } }
+    const volume = { ifOutputId: before.outputId, command: { type: 'setVolume', value: 0.4 } }
+    for (const edit of [seek, volume]) {
+      expect((await post(guestToken, '/command', { commandId: newId(), ...edit })).statusCode).toBe(200)
+    }
+    await send(guestToken, { type: 'next' })
+    expect(await rawCommand(speaker, { type: 'transfer', deviceId: other.id, play: false })).toMatchObject({ ok: true })
+    for (const edit of [seek, volume]) {
+      expect(errorCode(await post(guestToken, '/command', { commandId: newId(), ...edit }), 409)).toBe('output_changed')
+    }
+    const after = await read(guestToken)
+    expect(after.outputId).not.toEqual(before.outputId)
+    expect(after.deviceName).toBe(before.deviceName)
+    expect(after).toMatchObject({ state: { positionMs: 0 }, volume: 1 })
+    expect(JSON.stringify(after)).not.toContain(other.id)
+  })
+
+  it('waits for the same output to reconnect and never starts audio on an unrelated device', async () => {
+    configureSessions({ now, deviceGraceMs: 15 })
+    const { token, speaker } = await start()
+    const { guestToken } = body(await join(token), JamJoined)
+    await send(guestToken, playAlbum())
+    speaker.client.dispose()
+    speaker.socket.disconnect()
+    await eventually(async () => expect((await getSnapshot(host.userId)).state.activeDeviceId).toBeNull())
+    await device(host, 'other-output')
+    expect((await read(guestToken)).deviceName).toBeNull()
+    expect(errorCode(await post(guestToken, '/command', { commandId: newId(), command: { type: 'play' } }), 409)).toBe('device_unavailable')
+    const returned = await device(host, speaker.id)
+    expect(await read(guestToken)).toMatchObject({ deviceName: speaker.id, state: { playing: false } })
+    await send(guestToken, { type: 'play' })
+    await eventually(() => expect(returned.engine.getStatus().state).toBe('playing'))
+  })
+
+  it.each(['disable', 'delete'])('ends the session when an administrator chooses to %s the host', async action => {
+    const { token } = await start()
+    const { guestToken } = body(await join(token), JamJoined)
+    const admin = await signIn({ role: 'admin' })
+    const response = await app.inject({
+      method: action === 'delete' ? 'DELETE' : 'PATCH', url: `/api/v1/admin/users/${host.userId}`, headers: admin.headers,
+      ...(action === 'disable' ? { payload: { disabled: true } } : {}),
+    })
+    expect(response.statusCode, response.body).toBe(200)
+    expect(errorCode(await get(guestToken), 410)).toBe('jam_ended')
+    expect(errorCode(await join(token), 404)).toBe('jam_not_found')
+  })
+
+  it('expires an idle room, even when the guest has kept polling', async () => {
+    let expire: (() => void) | undefined
+    configureSessions({ now, timers: { set: callback => { expire = callback }, clear: () => { expire = undefined } } })
+    const { token } = await start()
+    const { guestToken } = body(await join(token), JamJoined)
+    time += 11 * 3600_000
+    expect((await get(guestToken)).statusCode).toBe(200)
+    time += 3600_000
+    expire!()
+    await serial(host.userId, () => {})
+    expect(errorCode(await get(guestToken), 410)).toBe('jam_ended')
+    expect(errorCode(await join(token), 404)).toBe('jam_not_found')
+    expect((await getSnapshot(host.userId)).state.jam).toBeUndefined()
   })
 })

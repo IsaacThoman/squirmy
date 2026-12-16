@@ -134,7 +134,7 @@ function Routes() {
       <Stack.Protected guard={signedIn}>
         <Stack.Screen name="(tabs)" options={authOptions} />
         <Stack.Screen name="devices" options={sheet} />
-        <Stack.Screen name="listen-together" options={sheet} />
+        <Stack.Screen name="listen-together" options={Platform.OS === 'ios' ? tall : sheet} />
         <Stack.Screen name="track-actions" options={trackSheet} />
         <Stack.Screen name="track-info" options={trackSheet} />
         <Stack.Screen name="track-credits" options={trackSheet} />

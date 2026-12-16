@@ -1,4 +1,4 @@
-import { blockedLabel, followsJam, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, startsPreparing, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
+import { blockedLabel, isOtherContext, isTrackBlocked, TRACK_BLOCKED_LABEL, type AwayDevice, deviceLabel, idleHint, listedDevices, reconnectingText, type SessionClientSnapshot, startsPreparing, UNAVAILABLE_LABEL, type Viewer } from '@squirmy/client-core';
 import type {
   DeviceInfo, PlaybackContext, PlaybackQuery, QueueEntry, QueueSeed, RepeatMode, SessionQueue, SessionState, StreamQuality, TrackSummary,
   UserSettings,
@@ -335,22 +335,14 @@ export function runQueuedEntry(
 /**
  * A queued row's menu: an entry of Next in queue offers Move to end in place of Add to queue,
  * and leaves out a move that would keep it where it is (Play next on the first row, Move to end
- * on the last). The other lists' rows keep the usual titles: they join Next in queue. When
- * `edits` restricts jam members, host-only actions are omitted.
+ * on the last). The other lists' rows keep the usual titles: they join Next in queue.
  */
 export function queuedEntryActions<T extends { id: string; title: string }>(
   actions: readonly T[],
   { index, total, list }: QueuePosition,
-  edits?: { control: boolean; enqueue: boolean; move: boolean },
 ): T[] {
-  const filtered = edits ? actions.filter(action => {
-    if (action.id === 'play' || action.id === 'resume') return edits.control;
-    if (action.id === 'next') return edits.move;
-    if (action.id === 'last') return joinsQueue(list) ? edits.enqueue : edits.move;
-    return true;
-  }) : actions;
-  if (joinsQueue(list)) return [...filtered];
-  return filtered.flatMap(action => {
+  if (joinsQueue(list)) return [...actions];
+  return actions.flatMap(action => {
     if (action.id === 'next') return index > 0 ? [action] : [];
     if (action.id === 'last') return index + 1 < total ? [{ ...action, title: 'Move to end' }] : [];
     return [action];
@@ -385,11 +377,11 @@ export function queuePlacement(id: string): QueuePlacement | null {
  * already the session's current song: `'restart'` seeks to 0 while playing, `'restart-and-play'`
  * seeks to 0 and starts playback (when paused, or when another device playing went away), and
  * `null` falls through to playing the list from that row (a different track, a failed entry,
- * another list than the session plays from, or someone else's jam).
+ * or another list than the session plays from).
  */
 export function currentRowRestart(
   snapshot: Pick<SessionClientSnapshot, 'away'> & {
-    session: Pick<SessionState, 'current' | 'playing' | 'context' | 'jam' | 'activeDeviceId'>;
+    session: Pick<SessionState, 'current' | 'playing' | 'context' | 'activeDeviceId'>;
   },
   deviceId: string | undefined,
   trackId: string,
@@ -399,7 +391,6 @@ export function currentRowRestart(
   const { current } = session;
   if (current?.trackId !== trackId || current.state === 'failed') return null;
   if (isOtherContext(context, session.context)) return null;
-  if (followsJam(session)) return null;
   if (!session.playing || (away !== null && session.activeDeviceId !== deviceId)) return 'restart-and-play';
   return 'restart';
 }

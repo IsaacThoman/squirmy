@@ -466,7 +466,7 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
   it('notifies waiting sessions when a joined library-origin tier job fails and reconciles tier failures in recentOutcomes', async () => {
     const user = await signIn({ canAcquire: true })
     await setFormats(user, ATMOS_LOSSY_LOSSLESS)
-    const { client } = await connectDevice(user, { id: 'joined-library-tier', atmosCapable: true })
+    const { client, version } = await connectDevice(user, { id: 'joined-library-tier', atmosCapable: true })
 
     // Start a library-origin Dolby Atmos job first (like `fetchAtmosCompanion` or a library save),
     // held while resolving so a playback session joins it, then fail it without delivering Atmos.
@@ -481,13 +481,18 @@ describe('prioritized audio formats and automatic on-demand fallback', () => {
 
       // Fail the library job directly (simulating a race where it finishes before `promote` can
       // bump its origin to `play`), while the session waits on `rec` in `preparing`.
+      const before = version()
       client.dispatch({
         type: 'playTracks',
         tracks: [{ trackId: rec, albumId: album.albumId, durationMs: 2000, state: 'preparing' }],
         seed: 1,
         playHere: true,
       })
-      await waitFor(() => expect(client.getSnapshot().session.current).toMatchObject({ trackId: rec, state: 'preparing' }), 5000)
+      await waitFor(async () => {
+        expect(version()).toBeGreaterThan(before)
+        expect(client.getSnapshot().session.current).toMatchObject({ trackId: rec, state: 'preparing' })
+        expect((await jobsFor(rec))[0]?.origin).toBe('play')
+      }, 5000)
 
       // Force origin back to 'library' before ending the job so we verify finishJob still emits tierFallback.
       await db.update(acquisitionJobs).set({ origin: 'library' }).where(eq(acquisitionJobs.id, libraryJob.id))

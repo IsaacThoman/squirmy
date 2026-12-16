@@ -1,0 +1,327 @@
+import type { JamAck, JamInfo, JamJoined, JamJoinRequest, JamMember, JamSessionQuery, JamSnapshot, QueueEntry } from '@squirmy/contracts'
+import { JamRequest } from '@squirmy/contracts'
+import { eq } from 'drizzle-orm'
+import { db } from '../../database/client.js'
+import { users } from '../../database/schema.js'
+import { hashToken, randomToken, sign, verify } from '../../lib/crypto.js'
+import { AppError, conflict, forbidden, notFound, unauthorized } from '../../lib/errors.js'
+import { newId } from '../../lib/ids.js'
+import { tokenBucket } from '../../lib/token-bucket.js'
+import { connectedDevice } from './presence.js'
+import { forgetUser, loadedOwn, loadedRecord, serial, type SessionRecord } from './store.js'
+
+// Same lifetime as the in-memory session service. A restart closes every remote,
+// and a session forgotten at the end of a party does not leave a working link.
+const IDLE_MS = 12 * 60 * 60_000
+const POLL_MS = 15_000
+const SIGNING_PURPOSE = 'jam-guest'
+
+const ended = () => new AppError(410, 'jam_ended', 'This listening session has ended.')
+const removed = () => forbidden('You’re no longer in this listening session.', 'jam_removed')
+const invalid = () => unauthorized('This remote has expired.', 'jam_expired')
+const missing = () => notFound('This link is no longer active.', 'jam_not_found')
+const limited = () => new AppError(429, 'rate_limited', 'Please wait a moment and try again.')
+
+type Clock = {
+  now: () => number
+  timers: { set: (callback: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
+}
+type Update = (record: SessionRecord, jam: JamInfo | null, output?: string) => void
+type Room = {
+  record: SessionRecord
+  /** Opaque key for participant credentials. Independent of the rotating invitation. */
+  key: string
+  publicHostId: string
+  lastOutput: string | null
+  link: string
+  guests: Map<string, Guest>
+  nextNumber: number
+  libraryVersion: number
+  waiters: Set<() => void>
+  expiresAt: number
+  timer: unknown
+}
+export type Guest = {
+  id: string
+  room: Room
+  record: SessionRecord
+  invitedWith: string
+  defaultName: string
+  check: () => void
+  commands: ReturnType<typeof tokenBucket>
+  reads: ReturnType<typeof tokenBucket>
+  polls: ReturnType<typeof tokenBucket>
+  waiting: number
+}
+
+/** Scope output identity to this room without revealing the device's persistent id. */
+export function guestOutputId(room: Room, deviceId: string): string {
+  return sign('jam-output', `${room.key}.${deviceId}`)
+}
+
+/** Return only what a remote can display. In particular no history, personal context,
+ * other devices, link token, or host account id, including in queue attribution. */
+function snapshot(room: Room, serverTime: number, heldQueue?: number): JamSnapshot {
+  const { session, version, queueVersion, userId } = room.record
+  const { current, playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer, activeDeviceId, context } = session
+  const members = session.jam!.members.map(member => member.userId === userId ? { ...member, userId: room.publicHostId } : member)
+  const entry = (one: QueueEntry): QueueEntry => {
+    if (one.blocked === undefined && (!one.addedBy || room.guests.has(one.addedBy))) return one
+    const { addedBy, blocked, ...rest } = one
+    // Match the catalog's generic unavailable state without disclosing personal blocks.
+    if (blocked) rest.state = 'failed'
+    if (addedBy === userId) return { ...rest, addedBy: room.publicHostId }
+    return addedBy && room.guests.has(addedBy) ? { ...rest, addedBy } : rest
+  }
+  const device = activeDeviceId ? connectedDevice(userId, activeDeviceId) : null
+  return {
+    version, queueVersion, serverTime, members, hostName: members[0]!.name,
+    allowLibraryEdits: session.jam!.allowLibraryEdits === true, libraryVersion: room.libraryVersion,
+    deviceName: device?.canPlay ? device.name : null,
+    deviceKind: device?.canPlay ? device.kind : null,
+    outputId: device?.canPlay ? guestOutputId(room, device.id) : null,
+    volume: activeDeviceId ? session.volumes[activeDeviceId] ?? 1 : 1,
+    state: {
+      current: current && entry(current), playing, positionMs, anchorAt, rate, stalled, shuffle, repeat, autoplay, fromManual, sleepTimer,
+      context: context?.type === 'album' || context?.type === 'artist' ? context : null,
+    },
+    ...(heldQueue === queueVersion ? {} : { queue: {
+      manual: session.manual.map(entry), queue: session.queue.map(entry), autoplayQueue: session.autoplayQueue.map(entry),
+    } }),
+  }
+}
+
+/** The public credential is useless on the account API, and can be revoked individually.
+ * A valid signature lets us distinguish removal from an ended room without tombstones. */
+function credential(room: Room, id: string): string {
+  const payload = `${room.key}.${id}`
+  return `${payload}.${sign(SIGNING_PURPOSE, payload)}`
+}
+
+function wake(room: Room) {
+  for (const resume of room.waiters) resume()
+}
+
+export function jams({ clock, update }: { clock: Clock; update: Update }) {
+  const byHost = new Map<string, Room>()
+  const byKey = new Map<string, Room>()
+  const byLink = new Map<string, Room>()
+
+  function close(room: Room) {
+    byHost.delete(room.record.userId)
+    byKey.delete(room.key)
+    byLink.delete(hashToken(room.link))
+    clock.timers.clear(room.timer)
+    wake(room)
+  }
+
+  function end(room: Room) {
+    close(room)
+    update(room.record, null)
+  }
+
+  function arm(room: Room) {
+    room.timer = clock.timers.set(() => {
+      void serial(room.record.userId, () => {
+        if (!byKey.has(room.key)) return
+        if (room.expiresAt > clock.now()) arm(room)
+        else end(room)
+      })
+    }, room.expiresAt - clock.now())
+  }
+
+  function changed(record: SessionRecord) {
+    const room = byHost.get(record.userId)
+    if (room?.record !== record) return
+    if (record.session.activeDeviceId) room.lastOutput = record.session.activeDeviceId
+    room.expiresAt = clock.now() + IDLE_MS
+    wake(room)
+  }
+
+  /** Library changes can arrive from any device, even with playback paused. */
+  function libraryChanged(userId?: string) {
+    const refresh = (room: Room) => {
+      room.libraryVersion++
+      wake(room)
+    }
+    if (userId === undefined) byHost.forEach(refresh)
+    else {
+      const room = byHost.get(userId)
+      if (room) refresh(room)
+    }
+  }
+
+  /** Reattach only the output the host last chose, and leave it paused after grace. */
+  function presence(record: SessionRecord, deviceId: string) {
+    const room = byHost.get(record.userId)
+    if (!room || room.record !== record) return
+    const { activeDeviceId, jam } = record.session
+    if (activeDeviceId === deviceId) wake(room)
+    else if (jam && !activeDeviceId && room.lastOutput === deviceId && connectedDevice(record.userId, deviceId)?.canPlay) {
+      update(record, jam, deviceId)
+    }
+  }
+
+  function rotate(room: Room, members: JamMember[]) {
+    byLink.delete(hashToken(room.link))
+    room.link = randomToken(24)
+    byLink.set(hashToken(room.link), room)
+    update(room.record, { ...room.record.session.jam!, id: newId(), members })
+  }
+
+  function remove(room: Room, id: string, resetLink: boolean) {
+    if (!room.guests.delete(id)) return
+    const info = room.record.session.jam!
+    const members = info.members.filter(member => member.userId !== id)
+    // An anonymous guest could otherwise simply reopen the same link in another tab.
+    if (resetLink) rotate(room, members)
+    else update(room.record, { ...info, members })
+  }
+
+  async function manage(userId: string, deviceId: string | null, raw: unknown): Promise<JamAck> {
+    const parsed = JamRequest.safeParse(raw)
+    if (!parsed.success) return { ok: false, error: 'invalid_request' }
+    const request = parsed.data
+    return serial<JamAck>(userId, async () => {
+      const record = loadedRecord(userId)
+      const device = deviceId && connectedDevice(userId, deviceId)
+      if (!device || !record) return { ok: false, error: 'hello_required' }
+      const room = byHost.get(userId)
+      if (request.action === 'start') {
+        if (loadedOwn(userId, device.id)) return { ok: false, error: 'jam_detached' }
+        if (!room) {
+          const [user] = await db.select({ name: users.displayName, username: users.username, disabled: users.disabledAt, role: users.role }).from(users).where(eq(users.id, userId))
+          if (!user || user.disabled || user.role === 'pending' || !connectedDevice(userId, device.id)) return { ok: false, error: 'hello_required' }
+          const now = clock.now()
+          const created: Room = {
+            record, key: randomToken(18), publicHostId: newId(), link: randomToken(24), lastOutput: null,
+            guests: new Map(), nextNumber: 1, libraryVersion: 0, waiters: new Set(), expiresAt: now + IDLE_MS, timer: null,
+          }
+          byHost.set(userId, created)
+          byKey.set(created.key, created)
+          byLink.set(hashToken(created.link), created)
+          arm(created)
+          const host = { userId, name: user.name || user.username, joinedAt: now }
+          update(record, { id: newId(), hostUserId: userId, members: [host], startedAt: now, allowLibraryEdits: true }, device.canPlay ? device.id : undefined)
+        }
+      } else if (!room) return { ok: false, error: 'not_in_jam' }
+      else if (request.action === 'end') end(room)
+      else if (request.action === 'rotate') rotate(room, record.session.jam!.members)
+      else if (request.action === 'remove') remove(room, request.userId, true)
+      else if (request.action === 'setLibraryEdits' && record.session.jam!.allowLibraryEdits !== request.allowed) {
+        room.libraryVersion++
+        update(record, { ...record.session.jam!, allowLibraryEdits: request.allowed })
+      }
+      return { ok: true, jam: record.session.jam ?? null }
+    })
+  }
+
+  function tokenForHost(userId: string): string {
+    const room = byHost.get(userId)
+    if (!room) throw missing()
+    return room.link
+  }
+
+  function guestFor(token: unknown): Guest {
+    if (typeof token !== 'string' || token.length > 128) throw invalid()
+    const [key, id, signature, extra] = token.split('.')
+    if (!key || !id || !signature || extra !== undefined || !verify(SIGNING_PURPOSE, `${key}.${id}`, signature)) throw invalid()
+    const room = byKey.get(key)
+    if (!room) throw ended()
+    const guest = room.guests.get(id)
+    if (!guest) throw removed()
+    guest.check()
+    return guest
+  }
+
+  function join(request: JamJoinRequest): Promise<JamJoined> {
+    const prior = request.guestToken ? guestFor(request.guestToken) : null
+    const invitedWith = hashToken(request.token)
+    const room = prior?.room ?? byLink.get(invitedWith)
+    if (!room) throw missing()
+    const { record } = room
+    return serial(record.userId, () => {
+      prior?.check()
+      // Rotation and removal may have run while waiting for the host's serial queue.
+      if (room.expiresAt <= clock.now() || (byLink.get(invitedWith) !== room && invitedWith !== prior?.invitedWith)) throw missing()
+      if (prior) return { guestToken: request.guestToken!, participantId: prior.id, snapshot: snapshot(room, clock.now()) }
+      // The list is sent on every host state change. Bound its memory and wire cost.
+      if (room.guests.size >= 256) throw conflict('This listening session is full.', 'jam_full')
+      const id = newId()
+      const defaultName = `Guest ${room.nextNumber++}`
+      const check = () => {
+        if (!byKey.has(room.key) || room.expiresAt <= clock.now()) throw ended()
+        if (!room.guests.has(id)) throw removed()
+      }
+      room.guests.set(id, {
+        id, room, record, invitedWith, defaultName, check, waiting: 0,
+        commands: tokenBucket({ capacity: 40, perSecond: 20 }),
+        reads: tokenBucket({ capacity: 40, perSecond: 8 }),
+        polls: tokenBucket({ capacity: 60, perSecond: 30 }),
+      })
+      const info = record.session.jam!
+      const member = { userId: id, name: request.name || defaultName, joinedAt: clock.now() }
+      update(record, { ...info, members: [...info.members, member] })
+      return { guestToken: credential(room, id), participantId: id, snapshot: snapshot(room, clock.now()) }
+    })
+  }
+
+  function rename(guest: Guest, name: string) {
+    return serial(guest.record.userId, () => {
+      guest.check()
+      const info = guest.record.session.jam!
+      const members = info.members.map(member => member.userId === guest.id ? { ...member, name: name || guest.defaultName } : member)
+      update(guest.record, { ...info, members })
+    })
+  }
+
+  function leave(guest: Guest) {
+    return serial(guest.record.userId, () => {
+      guest.check()
+      remove(guest.room, guest.id, false)
+    })
+  }
+
+  /** Wait outside the command queue. Reading the version and installing the waiter
+   * are synchronous, so a commit between two polls is never missed. */
+  async function poll(guest: Guest, query: JamSessionQuery, signal: AbortSignal): Promise<JamSnapshot> {
+    const { room, record } = guest
+    guest.check()
+    const libraryCurrent = query.libraryVersion === undefined || query.libraryVersion === room.libraryVersion
+    if (query.version === record.version && libraryCurrent && !signal.aborted) {
+      // Allow the same guest in a few tabs and an overlapping reconnect.
+      if (guest.waiting >= 4) throw limited()
+      await new Promise<void>(resolve => {
+        const resume = () => {
+          if (!room.waiters.delete(resume)) return
+          guest.waiting--
+          clearTimeout(timer)
+          signal.removeEventListener('abort', resume)
+          resolve()
+        }
+        const timer = setTimeout(resume, POLL_MS)
+        guest.waiting++
+        room.waiters.add(resume)
+        signal.addEventListener('abort', resume, { once: true })
+      })
+    }
+    guest.check()
+    return snapshot(room, clock.now(), query.queueVersion)
+  }
+
+  function endForUser(userId: string, deleted = false) {
+    return serial(userId, () => {
+      const room = byHost.get(userId)
+      if (deleted) {
+        if (room) close(room)
+        forgetUser(userId)
+      } else if (room) end(room)
+    })
+  }
+
+  function stop() {
+    for (const room of byKey.values()) close(room)
+  }
+
+  return { manage, changed, libraryChanged, presence, stop, tokenForHost, guestFor, join, poll, leave, rename, endForUser }
+}

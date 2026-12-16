@@ -1,8 +1,8 @@
 import {
-  AdaptiveBitrate, adaptivePlayback, ApiError, followsJam, LocalSessionTransport, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, memberMay, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, skipNotice, startsPreparing, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
+  AdaptiveBitrate, adaptivePlayback, ApiError, LocalSessionTransport, LYRICS_FOLLOW_MS, MANUAL_QUEUE_TITLE, nextFromTitle, PlaybackNoticeWatcher, planChanges, queueBehind, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, skipNotice, TrackStore, unavailableNotice, type ApiClient, type CallOptions, type PlaybackNotice, type SessionClientSnapshot,
 } from '@squirmy/client-core'
 import { createSocketTransport, type SquirmySocket } from '@squirmy/client-core/socket'
-import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueMoveList, type QueueSeed, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
+import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT, queryKeys, type ClientDevice, type DetailQuery, type EntityChanges, type QueueEntry, type QueueMoveList, type SessionCommand, type StreamQuality, type TrackSummary, type UserSettings, UNDO_LIMIT } from '@squirmy/contracts'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { use, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useFollowPending } from '@/api/follow-pending'
@@ -31,26 +31,11 @@ import { externalPlaybackReports } from './external-playback'
 import { Listening, type Audible } from './listening'
 import { markPlayedOptimistically } from './played'
 import {
-  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type JamInvite, type PlayerControls, type PlayerState,
-  type QueueItem,
+  JamContext, NowPlayingContext, PlayerContext, PlayerControlsContext, PositionClock, PositionContext, useNowPlayingStore, type PlayerControls, type PlayerState,
 } from './player-context'
+import { seedOf, useHydratedQueue } from './queue-items'
 import { useShortcuts } from './shortcuts'
 import { STATUS_ERROR_MS, STATUS_EVENT_MS, STATUS_UNDO_MS, StatusLine, type PlayerStatus } from './status'
-
-/** The invite to a jam shown, until it is answered or dismissed. */
-class InviteBox {
-  private value: JamInvite | null = null
-  private readonly listeners = new Set<() => void>()
-  get = (): JamInvite | null => this.value
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-  set(value: JamInvite | null): void {
-    this.value = value
-    for (const listener of [...this.listeners]) listener()
-  }
-}
 
 /** The entry the listener started by name (a song clicked in a list or the queue), while it is current. */
 class Picked {
@@ -67,15 +52,9 @@ function couldNotPlay(title: string | undefined, detail?: string): PlaybackNotic
 /**
  * What happens when this tab cannot play the current song: the song the listener just picked
  * stays, paused, and the player says why (pressing Play tries again); any other is skipped,
- * as continuous playback goes on. In someone else's jam, where skipping and pausing are the
- * host's, this tab sits the song out silently and plays along again from the next one
- * (explicit songs, for a listener who has them off, end up here).
+ * as continuous playback goes on.
  */
-function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, entryId: string, title: string | undefined, why?: string, error?: unknown) {
-  if (followsJam(client.getSnapshot().session)) {
-    status.show({ ...sitOutNotice(title, error), tone: 'info', key: NOTICE_STATUS }, STATUS_ERROR_MS)
-    return
-  }
+function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, entryId: string, title: string | undefined, why?: string) {
   if (picked.is(entryId)) {
     status.show({ ...couldNotPlay(title, why), tone: 'error', key: STOP_STATUS })
     client.dispatch({ type: 'pause' })
@@ -89,7 +68,7 @@ function failCurrent(client: SessionClient, status: StatusLine, picked: Picked, 
  * The session client of this tab. Downloads play from their blobs, and server streams
  * resolve at the current adaptive quality.
  */
-function createSession(api: ApiClient, socket: SquirmySocket | null, external: ExternalSession | null, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, invites: InviteBox, offline: OfflinePlayback, settings: UserSettings | undefined, queryClient: QueryClient) {
+function createSession(api: ApiClient, socket: SquirmySocket | null, external: ExternalSession | null, device: ClientDevice, engine: BrowserEngine, store: TrackStore, status: StatusLine, picked: Picked, offline: OfflinePlayback, settings: UserSettings | undefined, queryClient: QueryClient) {
   const abr = new AdaptiveBitrate(settings?.qualityWifi ?? 'original', settings?.adaptiveQuality ?? true)
   const atmosCapable = (engine.playbackQuery().codecs?.split(',').map(codec => codec.trim().toLowerCase()) ?? []).includes('eac3')
   const reports = external && externalPlaybackReports(external.api.external.report)
@@ -110,15 +89,6 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
     transport,
     device,
     onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
-    onJamEvent: event => {
-      if (event.type === 'jam.invite') return invites.set({ jamId: event.jamId, hostName: event.hostName })
-      status.show({
-        message: event.reason === 'ended' ? 'The listening session ended' : 'You were removed from the listening session',
-        detail: 'Paused where it was. Play to carry on by yourself.',
-        tone: 'info',
-        key: NOTICE_STATUS,
-      }, STATUS_ERROR_MS)
-    },
     onDetachedEnded: reason => status.show({
       message: 'Playing with your other devices again',
       detail: reason === 'expired' ? 'This tab was away for over a week, so its own queue was cleared.' : 'Its own queue had already been cleared.',
@@ -137,7 +107,7 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
       // (gone, or not allowed) is told once and skipped, as one the browser cannot play.
       onLoadError: (entry, error, willRetry) => {
         if (willRetry || client.getSnapshot().session.current?.id !== entry.id) return
-        failCurrent(client, status, picked, entry.id, store.get(entry.trackId, entry.albumId)?.title, error instanceof ApiError && error.code === 'offline_missing' ? error.message : undefined, error)
+        failCurrent(client, status, picked, entry.id, store.get(entry.trackId, entry.albumId)?.title, error instanceof ApiError && error.code === 'offline_missing' ? error.message : undefined)
       },
     },
   })
@@ -151,50 +121,6 @@ function createSession(api: ApiClient, socket: SquirmySocket | null, external: E
       abr.reset()
       client.forgetPlayback()
     },
-  }
-}
-
-/**
- * Reuses `{ entry, track }` wrappers while neither object changed, so memoized queue rows skip
- * re-rendering when another entry moves or a summary arrives elsewhere in the queue.
- */
-const hydratedItems = new WeakMap<QueueEntry, WeakMap<TrackSummary, QueueItem>>()
-
-function hydrate(store: TrackStore, entries: readonly QueueEntry[]): QueueItem[] {
-  const result: QueueItem[] = []
-  for (const entry of entries) {
-    const track = store.get(entry.trackId, entry.albumId)
-    if (!track) continue
-    let byTrack = hydratedItems.get(entry)
-    if (!byTrack) {
-      byTrack = new WeakMap()
-      hydratedItems.set(entry, byTrack)
-    }
-    let item = byTrack.get(track)
-    if (!item) {
-      item = { entry, track }
-      byTrack.set(track, item)
-    }
-    result.push(item)
-  }
-  return result
-}
-
-function useHydratedQueue(store: TrackStore, entries: readonly QueueEntry[], summariesVersion: number): QueueItem[] {
-  return useMemo(() => {
-    void summariesVersion
-    return hydrate(store, entries)
-  }, [store, entries, summariesVersion])
-}
-
-/** What the session needs of a track. The server looks up the rest and drops what cannot play. */
-function seedOf(track: TrackSummary, blocked = false, prepare = false): QueueSeed {
-  return {
-    trackId: track.id,
-    albumId: track.album?.id ?? null,
-    durationMs: track.durationMs,
-    state: prepare || startsPreparing(track) ? 'preparing' : 'ready',
-    ...(blocked ? { blocked: true } : {}),
   }
 }
 
@@ -247,9 +173,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }))
   const [status] = useState(() => new StatusLine())
   const [picked] = useState(() => new Picked())
-  const [invites] = useState(() => new InviteBox())
-  const [{ client, reports, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, invites, offlinePlayback, settings, queryClient))
-  const jamInvite = useSyncExternalStore(invites.subscribe, invites.get)
+  const [{ client, reports, setQuality, resetQuality }] = useState(() => createSession(api, socket, external, tab.device, engine, store, status, picked, offlinePlayback, settings, queryClient))
   const [listening] = useState(() => new Listening(client, engine))
   const [clock] = useState(() => new PositionClock(() => listening.position()))
   const serverNow = useMemo(() => () => client.serverNow(), [client])
@@ -398,12 +322,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     pendingPlay.current?.abort()
     pendingPlay.current = null
   }, [])
-  useLayoutEffect(() => cancelPendingPlay, [cancelPendingPlay, viewer.id, snapshot.detached, session.jam?.id, session.jam?.role])
+  useLayoutEffect(() => cancelPendingPlay, [cancelPendingPlay, viewer.id, snapshot.detached, session.jam?.id])
   const dispatch = useCallback((command: SessionCommand) => {
     switch (command.type) {
       case 'playTracks': case 'continueFrom': case 'playQueueEntry':
       case 'next': case 'previous': case 'pause': case 'play':
-        if (!followsJam(client.getSnapshot().session)) cancelPendingPlay()
+        cancelPendingPlay()
     }
     // Play from a click or a media key can release audio the browser held back.
     if (command.type === 'play' && engine.isBlocked()) {
@@ -449,19 +373,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       status.show({ message, tone: 'info', key: UNDO_STATUS, action: { label: 'Undo', run } }, STATUS_UNDO_MS)
     }
-    /**
-     * In someone's jam only the host chooses what plays: what would (a radio, a queued song picked)
-     * says so rather than doing nothing. Buttons for it are dimmed; this is for menus and the like.
-     */
-    const hostChooses = () => {
-      if (!followsJam(latest().session)) return false
-      status.show({ message: 'Only the host can choose what plays', detail: 'You can still add songs to the queue if they let everyone.', tone: 'error', key: ACTION_STATUS }, STATUS_ERROR_MS)
-      return true
-    }
     const self: PlayerControls = {
       retryQueueSummaries,
       beginPlay: () => {
-        if (!followsJam(latest().session)) cancelPendingPlay()
+        cancelPendingPlay()
         pendingPlay.current ??= new AbortController()
         return pendingPlay.current.signal
       },
@@ -471,8 +386,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       next: () => dispatch({ type: 'next' }),
       previous: () => dispatch({ type: 'previous' }),
       seek: positionMs => {
-        // The jam's host seeks; this device keeps to the jam's clock (a lyric line pressed included).
-        if (followsJam(latest().session)) return
         listening.seek(Math.max(0, Math.round(positionMs)))
         clock.sync()
       },
@@ -496,15 +409,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const start = firstAfter >= 0 ? firstAfter : candidates.findIndex(candidate => !candidate.blocked)
         if (start < 0) return
         const { session } = latest()
-        if (!navigator.onLine && session.activeDeviceId && session.activeDeviceId !== tab.device.id && !followsJam(session)) {
+        if (!navigator.onLine && session.activeDeviceId && session.activeDeviceId !== tab.device.id) {
           dispatch({ type: 'transfer', deviceId: tab.device.id, play: false })
-        }
-        if (followsJam(session)) {
-          // In someone's jam only the host picks what plays; a member's pick joins the queue instead.
-          if (!memberMay(session.jam, 'enqueue')) {
-            return status.show({ message: 'Only the host can choose what plays', detail: 'They chose who can add songs, too.', tone: 'error', key: ACTION_STATUS }, STATUS_ERROR_MS)
-          }
-          return self.enqueue(byName ? [candidates[start]!.track] : tracks, 'last')
         }
         store.prime(tracks)
         const fits = candidates.length <= COMMAND_TRACK_LIMIT
@@ -521,7 +427,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         picked.set(byName ? latest().session.current?.id ?? null : null)
       },
       continueFrom: (tracks, index, context) => {
-        if (hostChooses()) return
         const current = latest().session.current
         if (!current || tracks[index]?.id !== current.trackId) return
         // The row's own song stays whatever it is: it is playing.
@@ -536,22 +441,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       enqueue: (tracks, placement, toIndex) => {
         const unblocked = tracks.filter(playable)
         if (!unblocked.length) return Promise.resolve(false)
-        const { session } = latest()
-        if (!memberMay(session.jam, 'enqueue')) {
-          status.show({ message: 'Only the host adds songs', detail: 'They chose who can add songs.', tone: 'error', key: ACTION_STATUS }, STATUS_ERROR_MS)
-          return Promise.resolve(false)
-        }
-        const kept = tracks.length > 1 && !followsJam(session) ? tracks.filter(keepInQueue) : unblocked
+        const kept = tracks.length > 1 ? tracks.filter(keepInQueue) : unblocked
         if (!hasRoom(kept.length)) return Promise.resolve(false)
         const seeds = kept.map(track => seedOf(track, isTrackBlocked(track, viewer)))
         store.prime(tracks)
         const first = unblocked[0]!
-        if (followsJam(session)) {
-          // A member adds where the jam's policy lets them, and only at either end: moving songs is the host's.
-          const next = toIndex === 0 || (toIndex === undefined && placement === 'next')
-          if (!dispatch({ type: 'enqueue', tracks: seeds, placement: next ? 'next' : 'last' })) return Promise.resolve(false)
-          return status.show({ message: seeds.length > 1 ? `Added ${seeds.length} songs for everyone` : `Added “${first.title}” for everyone`, tone: 'info', key: ACTION_STATUS }, STATUS_EVENT_MS)
-        }
         const manual = latest().queue.manual
         const before = shown(manual)
         const at = toIndex === undefined ? undefined : Math.max(0, Math.min(toIndex, before.length))
@@ -590,12 +484,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const before = latest().queue.manual.length
         const result = self.enqueue([track], placement)
         // The song leaves its own list once it is in Next in queue, rather than playing twice.
-        // In someone's jam that is the host's, so a member's pick stays a copy.
-        if (latest().queue.manual.length > before && !followsJam(latest().session)) dispatch({ type: 'removeFromQueue', entryId })
+        if (latest().queue.manual.length > before) dispatch({ type: 'removeFromQueue', entryId })
         return result
       },
       playEntry: entryId => {
-        if (hostChooses()) return
         const { queue: lists } = latest()
         const { previous } = queueBehind(lists.history, lists.playedInCycle)
         const inPrevious = previous.some(entry => entry.id === entryId)
@@ -659,19 +551,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         undoable({ type: 'moveInQueue', entryId, toIndex: target ? list.indexOf(target) : list.length, toList }, title ? `Moved “${title}” to ${heading}` : `Moved to ${heading}`)
       },
       clearQueue: () => {
-        if (followsJam(latest().session)) return
         if (latest().queue.manual.length) undoable({ type: 'clearQueue' }, 'Queue cleared')
         else dispatch({ type: 'clearQueue' })
       },
       clearHistory: () => {
-        if (followsJam(latest().session) || !latest().queue.history.length) return
+        if (!latest().queue.history.length) return
         dispatch({ type: 'clearHistory' })
         status.show({ message: 'History cleared', tone: 'info', key: ACTION_STATUS }, STATUS_EVENT_MS)
       },
       transfer: deviceId => dispatch({ type: 'transfer', deviceId }),
       prepareHere: () => client.prepareTakeover(),
       jam: request => client.jam(request),
-      dismissJamInvite: () => invites.set(null),
       detach: () => client.detach(),
       attach: options => client.attach(options),
       renameDevice: name => {
@@ -682,13 +572,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       tell: ({ tone, ...line }) => status.show({ ...line, tone, key: ACTION_STATUS }, tone === 'error' ? STATUS_ERROR_MS : STATUS_EVENT_MS),
     }
     return self
-  }, [client, engine, listening, clock, store, tab, viewer, picked, status, invites, downloads, retryQueueSummaries, cancelPendingPlay, dispatch])
+  }, [client, engine, listening, clock, store, tab, viewer, picked, status, downloads, retryQueueSummaries, cancelPendingPlay, dispatch])
 
   usePlaybackNotices(client, store, status)
   useFreshSummaries(client, store, socket)
   useEngineErrors(engine, client, store, status, picked)
   useMediaSession(dispatch, controls, snapshot, audible, clock, track ?? null)
-  useShortcuts(controls, clock, snapshot, tab.device.id)
 
   useDocumentTitle(track ?? null, session.playing && audible !== 'blocked')
 
@@ -700,6 +589,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const waiting = audible === 'waiting'
   const blocked = audible === 'blocked'
   const volume = session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
+  useShortcuts(controls, clock, session.current, volume)
   const state = useMemo<PlayerState>(() => ({
     current: currentItem,
     playing,
@@ -735,7 +625,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     serverNow,
     jam: session.jam,
     canJam: snapshot.canJam,
-    jamInvite,
     singleDevice: external !== null,
   }), [
     currentItem, playing, waiting, blocked, volume, session.volumes, session.shuffle, session.repeat,
@@ -743,7 +632,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     thisDeviceId, session.activeDeviceId, snapshot.away, shownLyrics.lyrics, shownLyrics.status,
     retryLyrics, snapshot.detached, snapshot.canDetach, statusLine, snapshot.outage, snapshot.signal,
     session.rate, snapshot.canSetRate, session.sleepTimer, snapshot.canSetSleepTimer, serverNow,
-    session.jam, snapshot.canJam, jamInvite, external,
+    session.jam, snapshot.canJam, external,
   ])
   const playerValue = useMemo(() => ({ state, controls }), [state, controls])
   const nowPlaying = useNowPlayingStore(state)

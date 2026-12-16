@@ -1,0 +1,400 @@
+import Foundation
+#if SWIFT_PACKAGE
+import SquirmyKit
+#endif
+
+/// Only the associated origin can receive a participant credential. The token is a
+/// single URL-safe path component, never a caller-supplied server address.
+struct JamInvitation: Equatable, Sendable {
+  let origin: URL
+  let token: String
+  var url: URL { origin.appending(path: "jam").appending(path: token) }
+
+  #if targetEnvironment(simulator)
+  /// A local experience can exercise the same entry point without a signed
+  /// associated domain. The override is absent from all device builds.
+  static var simulatorURL: URL? {
+    let value = ProcessInfo.processInfo.environment["_XCAppClipURL"] ?? UserDefaults.standard.string(forKey: "SquirmyClipURL")
+    return value.flatMap(URL.init(string:))
+  }
+  #endif
+
+  init?(_ url: URL?, domains: [String] = Bundle.main.object(forInfoDictionaryKey: "SquirmyClipDomains") as? [String] ?? []) {
+    guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          let host = parts.host?.lowercased(), parts.user == nil, parts.password == nil else { return nil }
+    var allowed = parts.scheme?.lowercased() == "https" && (parts.port == nil || parts.port == 443) && domains.contains(host)
+    #if targetEnvironment(simulator)
+    // Xcode's _XCAppClipURL can point to a developer's server on this Mac.
+    if parts.scheme == "http", ["localhost", "127.0.0.1"].contains(host) { allowed = true }
+    #endif
+    let path = parts.percentEncodedPath
+    guard allowed, path.hasPrefix("/jam/") else { return nil }
+    let token = String(path.dropFirst(5).dropLast(path.hasSuffix("/") ? 1 : 0))
+    guard token.utf8.count == 32, token.utf8.allSatisfy({ byte in
+      (65...90).contains(byte) || (97...122).contains(byte) || (48...57).contains(byte) || byte == 45 || byte == 95
+    }) else { return nil }
+    parts.path = ""
+    parts.query = nil
+    parts.fragment = nil
+    parts.host = host
+    parts.scheme = parts.scheme?.lowercased()
+    if parts.port == 443, parts.scheme == "https" { parts.port = nil }
+    guard let origin = parts.url else { return nil }
+    self.origin = origin
+    self.token = token
+  }
+}
+
+struct JamGuest: Decodable, Equatable, Sendable {
+  let userId: String
+  let name: String
+}
+
+struct JamSnapshot: Decodable, Sendable {
+  let version: Int
+  let queueVersion: Int
+  var libraryVersion: Int?
+  var allowLibraryEdits: Bool?
+  let serverTime: Double
+  let hostName: String
+  let members: [JamGuest]
+  let deviceName: String?
+  var deviceKind: String?
+  var outputId: String?
+  let volume: Double
+  let state: SessionState
+  var queue: SessionQueue?
+
+  var visibleLists: [UpcomingList] {
+    state.autoplay ? UpcomingList.allCases : [.manual, .queue]
+  }
+
+  var visibleCount: Int {
+    guard let queue else { return 0 }
+    return visibleLists.reduce(0) { $0 + $1.entries(in: queue).count }
+  }
+
+  var canPlayQueue: Bool {
+    guard let queue else { return false }
+    return visibleLists.contains { $0.entries(in: queue).contains(where: \.isPlayable) }
+  }
+}
+
+struct JamJoined: Decodable, Sendable {
+  let participantId: String
+  let guestToken: String
+  let snapshot: JamSnapshot
+}
+
+struct JamJoin: Encodable, Sendable {
+  let token: String
+  let guestToken: String?
+}
+
+enum UpcomingList: String, CaseIterable, Encodable, Sendable {
+  case manual, queue, autoplayQueue
+
+  func entries(in queue: SessionQueue) -> [QueueEntry] {
+    switch self {
+    case .manual: queue.manual
+    case .queue: queue.queue
+    case .autoplayQueue: queue.autoplayQueue
+    }
+  }
+}
+
+/// Remote volume always applies to the active output. The guest never names a device.
+struct GuestVolume: Encodable, Sendable {
+  let type = "setVolume"
+  let value: Double
+}
+
+struct QueueMove: Encodable, Sendable {
+  let type = "moveInQueue"
+  let entryId: String
+  let toIndex: Int
+  let toList: UpcomingList
+}
+
+struct JamCommand<Command: Encodable & Sendable>: Encodable, Sendable {
+  let commandId: String
+  let command: Command
+  var ifOutputId: String?
+  var ifEntryId: String?
+
+  /// A queued scrub or volume edit may outlive the song or speaker it targeted.
+  func stillApplies(to live: JamSnapshot?) -> Bool {
+    if let ifOutputId, ifOutputId != live?.outputId { return false }
+    if let ifEntryId, ifEntryId != live?.state.current?.id { return false }
+    return true
+  }
+}
+
+struct GuestName: Encodable, Sendable {
+  let name: String
+}
+
+struct JamFailure: Error, Decodable, Sendable, LocalizedError {
+  let code: String
+  let message: String
+
+  var terminal: Bool {
+    ["jam_not_found", "jam_ended", "jam_expired", "jam_removed", "jam_full"].contains(code)
+  }
+
+  var title: String {
+    switch code {
+    case "jam_removed": "You Were Removed"
+    case "jam_not_found": "Link Unavailable"
+    case "jam_ended": "Session Ended"
+    case "jam_expired": "Your Session Expired"
+    case "jam_full": "Session Full"
+    default: "Can’t Connect"
+    }
+  }
+
+  var errorDescription: String? {
+    switch code {
+    case "jam_removed": "The host removed you from Listen Together."
+    case "jam_not_found": "Ask the host for a new link or scan the current code."
+    case "jam_ended": "The host ended Listen Together."
+    case "jam_expired": "Scan the code again to rejoin."
+    case "rate_limited": "Too many requests. Try again in a moment."
+    case "nothing_playable": "These songs aren’t available to play."
+    case "queue_full": "The queue is full. Remove a song first."
+    case "device_unavailable": "Ask the host to select a playback device."
+    case "output_changed": "Playback changed before that adjustment reached the host. Try again."
+    case "nothing_to_undo": "That edit can no longer be undone."
+    case "library_read_only": "The host switched the Library to view only."
+    default: message
+    }
+  }
+}
+
+/// An isolated session for the App Clip and the installed app. Even when there's an
+/// account on this device, this client can't read its cookies or follow redirects.
+struct JamAPI: Sendable {
+  let invitation: JamInvitation
+  var token: String?
+  private let session: URLSession
+
+  private final class DirectOnly: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+      completionHandler(nil)
+    }
+  }
+
+  static func configuration() -> URLSessionConfiguration {
+    let config = URLSessionConfiguration.ephemeral
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.urlCredentialStorage = nil
+    config.urlCache = nil
+    config.timeoutIntervalForRequest = 25
+    return config
+  }
+
+  private static let connection = URLSession(configuration: configuration(), delegate: DirectOnly(), delegateQueue: nil)
+
+  init(_ invitation: JamInvitation, token: String? = nil, session: URLSession? = nil) {
+    self.invitation = invitation
+    self.token = token
+    self.session = session ?? Self.connection
+  }
+
+  func join(resume: String?) async throws -> JamJoined {
+    try await post("join", JamJoin(token: invitation.token, guestToken: resume))
+  }
+
+  func snapshot(after version: Int?, queueVersion: Int?, libraryVersion: Int?) async throws -> JamSnapshot {
+    try await request("/session", query: [
+      "version": version.map(String.init), "queueVersion": queueVersion.map(String.init),
+      "libraryVersion": libraryVersion.map(String.init),
+    ])
+  }
+
+  func command<T: Encodable & Sendable>(_ envelope: JamCommand<T>) async throws {
+    let _: Ok = try await post("command", envelope)
+  }
+
+  func name(_ name: String) async throws {
+    let _: Ok = try await post("name", GuestName(name: name.trimmingCharacters(in: .whitespacesAndNewlines)))
+  }
+
+  func leave() async throws {
+    let _: Ok = try await post("leave", [String: String]())
+  }
+
+  func summaries(_ entries: [JamTrackKey]) async throws -> TrackSummariesResponse {
+    try await post("tracks/summaries", ["tracks": entries])
+  }
+
+  func search(_ query: String, scope: JamScope, filter: JamFilter = JamFilter(), offset: Int) async throws -> JamResults {
+    try await request("/search", query: [
+      "q": query, "limit": String(JamResults.pageSize), "offset": String(offset),
+      "type": scope == .all ? nil : scope.rawValue,
+      "genre": filter.genreValue, "decade": filter.decade.map(String.init), "quality": filter.quality,
+      "catalog": filter.collectionOnly ? "false" : nil,
+    ])
+  }
+
+  func album(_ id: String, wait: Bool) async throws -> AlbumDetail {
+    try await request("/albums/\(identifier(id))", query: ["wait": wait ? "15000" : nil])
+  }
+
+  func artist(_ id: String, wait: Bool) async throws -> ArtistDetail {
+    try await request("/artists/\(identifier(id))", query: ["wait": wait ? "15000" : nil])
+  }
+
+  func releases(_ id: String, section: ArtistSectionKey, cursor: String?) async throws -> Page<AlbumSummary> {
+    try await request("/artists/\(identifier(id))/releases", query: [
+      "section": section.rawValue, "limit": "50", "cursor": cursor,
+    ])
+  }
+
+  func lyrics(_ id: String, wait: Bool) async throws -> Lyrics {
+    do {
+      return try await request("/tracks/\(identifier(id))/lyrics", query: ["wait": wait ? "15000" : nil])
+    } catch let failure as JamFailure where failure.code == "lyrics_not_found" {
+      return Lyrics(trackId: id)
+    }
+  }
+
+  func library(_ category: JamLibraryCategory, sort: JamLibrarySort, cursor: String?) async throws -> Page<LibraryItem> {
+    let query = ["limit": "100", "cursor": cursor, "sort": category.sorts.contains(sort) ? sort.rawValue : nil]
+    let path = "/library/\(category.rawValue)"
+    switch category {
+    case .items:
+      return try await request(path, query: query)
+    case .albums:
+      let page: Page<AlbumSummary> = try await request(path, query: query)
+      return Page(items: page.items.map { .album($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .artists:
+      let page: Page<ArtistSummary> = try await request(path, query: query)
+      return Page(items: page.items.map { .artist($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .playlists:
+      let page = try await playlists(cursor: cursor)
+      let liked: [LibraryItem] = cursor == nil ? [.liked(playedAt: nil, pinned: false)] : []
+      return Page(items: liked + page.items.map { .playlist($0.summary, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .mixes:
+      let page: Page<MixSummary> = try await request(path, query: query)
+      return Page(items: page.items.map { .mix($0, playedAt: nil, pinned: false) }, nextCursor: page.nextCursor)
+    case .tracks:
+      throw URLError(.badURL) // Songs are a list of tracks, not collection tiles.
+    }
+  }
+
+  func songs(liked: Bool, sort: JamLibrarySort = .recent, cursor: String?) async throws -> Page<TrackSummary> {
+    try await request(liked ? "/library/liked" : "/library/tracks", query: [
+      "limit": "100", "cursor": cursor, "sort": liked ? nil : sort.rawValue,
+    ])
+  }
+
+  /// The toolbar's Play and Shuffle apply to the list, even if the guest has
+  /// only scrolled through its first page.
+  func likedSelection() async throws -> JamSelection {
+    let pages = try await JamLibraryPages<TrackSummary>().loaded(revision: 0, pageCount: (commandTrackLimit + 199) / 200) { cursor in
+      try await self.request("/library/liked", query: ["limit": "200", "cursor": cursor])
+    }
+    return JamSelection(tracks: pages.rows, context: .liked)
+  }
+
+  func refreshedLikes(_ items: [JamResult]) async throws -> [JamResult] {
+    var updated = [JamResult]()
+    for start in stride(from: 0, to: items.count, by: 500) {
+      let slice = items[start..<min(start + 500, items.count)]
+      let liked: JamSearchLikes = try await post("library/likes", JamSearchLikes(slice))
+      updated += slice.map(liked.updated)
+    }
+    return updated
+  }
+
+  func playlists(cursor: String?) async throws -> Page<JamPlaylist> {
+    try await request("/library/playlists", query: ["limit": "100", "cursor": cursor])
+  }
+
+  func playlist(_ id: String) async throws -> JamPlaylist {
+    try await request("/library/playlists/\(identifier(id))")
+  }
+
+  func mix(_ id: String) async throws -> MixDetail {
+    try await request("/library/mixes/\(identifier(id))")
+  }
+
+  func like(_ item: JamSave, liked: Bool) async throws {
+    let _: Ok = try await request("/library/likes/\(item.type.rawValue)/\(identifier(item.id))", method: liked ? "PUT" : "DELETE")
+  }
+
+  func pin(_ item: LibraryItem, pinned: Bool) async throws {
+    let target = item.pinTarget
+    let _: Ok = try await request("/library/pins/\(target.kind.rawValue)/\(identifier(target.id))", method: pinned ? "PUT" : "DELETE")
+  }
+
+  func createPlaylist(name: String) async throws -> JamPlaylist {
+    try await post("library/playlists", ["name": name.trimmingCharacters(in: .whitespacesAndNewlines)])
+  }
+
+  func add(_ tracks: [TrackSummary], to playlist: String) async throws {
+    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items", ["tracks": tracks.map(JamPlaylistTrack.init)])
+  }
+
+  func remove(_ item: String, from playlist: String) async throws {
+    let _: Ok = try await request("/library/playlists/\(identifier(playlist))/items/\(identifier(item))", method: "DELETE")
+  }
+
+  func move(_ edit: JamPlaylistMove, in playlist: String) async throws {
+    let _: Ok = try await post("library/playlists/\(identifier(playlist))/items/move", edit)
+  }
+
+  private func identifier(_ id: String) throws -> String {
+    guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
+    return id
+  }
+
+  private func post<T: Decodable & Sendable>(_ path: String, _ payload: some Encodable & Sendable) async throws -> T {
+    try await request("/\(path)", method: "POST", body: JSONEncoder().encode(payload))
+  }
+
+  private func request<T: Decodable & Sendable>(_ path: String, query: [String: String?] = [:],
+                                               method: String = "GET", body: Data? = nil) async throws -> T {
+    var parts = URLComponents(url: invitation.origin, resolvingAgainstBaseURL: false)
+    parts?.path = "/api/v1/jam" + path
+    let items = query.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+    if !items.isEmpty {
+      parts?.queryItems = items.sorted { $0.name < $1.name }
+      let encoded = parts?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+      parts?.percentEncodedQuery = encoded
+    }
+    guard let url = parts?.url else { throw URLError(.badURL) }
+    var request = URLRequest(url: url)
+    request.httpMethod = method
+    if let body {
+      request.httpBody = body
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    if path != "/join" {
+      guard let token else { throw URLError(.userAuthenticationRequired) }
+      request.setValue(token, forHTTPHeaderField: "X-Jam-Token")
+    }
+    let (data, response) = try await session.data(for: request)
+    try Task.checkCancellation()
+    guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+    guard (200..<300).contains(response.statusCode) else {
+      if let failure = try? JSONDecoder().decode(ErrorEnvelope.self, from: data) { throw failure.error }
+      throw URLError(.badServerResponse)
+    }
+    return try JSONDecoder().decode(T.self, from: data)
+  }
+
+  /// Public artwork uses the same cookie-free connection, without a participant token.
+  func artwork(_ id: String, size: Int) async throws -> Data {
+    guard UUID(uuidString: id) != nil else { throw URLError(.badURL) }
+    let url = invitation.origin.appending(path: "/api/v1/art/\(id)/\(size)")
+    let (bytes, response) = try await session.data(from: url)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+    return bytes
+  }
+
+  private struct ErrorEnvelope: Decodable { let error: JamFailure }
+}

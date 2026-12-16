@@ -110,7 +110,6 @@ export function FixtureProviders({ children, initial }: { children: ReactNode; i
       },
       prepareHere: () => {},
       jam: async () => ({ ok: false, error: 'unsupported' }),
-      dismissJamInvite: () => {},
       renameDevice: () => {},
       forgetPlayback: () => {},
       tell,

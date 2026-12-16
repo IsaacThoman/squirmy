@@ -9,8 +9,9 @@ import { Equalizer } from '@/components/music/Equalizer'
 import { SaveHeart } from '@/components/music/LibrarySave'
 import { PrefetchLink } from '@/components/music/PrefetchLink'
 import { useResultMenus } from '@/components/music/result-menus'
-import { downloadsPath, searchItemText, searchRowClass } from '@/components/music/search-row'
+import { downloadsPath, filterLabels, searchItemText, searchRowClass } from '@/components/music/search-row'
 import { SearchItemArt, SearchRowBody } from '@/components/music/SearchRow'
+import { FacetControls, Filters } from '@/components/music/SearchFilters'
 import { SelectionContext } from '@/components/music/selection'
 import { SectionHeader } from '@/components/music/SectionHeader'
 import { trackMenuEntries } from '@/components/music/track-menu'
@@ -23,9 +24,8 @@ import { EmptyState, Skeleton, Spinner } from '@/components/ui/feedback'
 import { IconButton } from '@/components/ui/icon-button'
 import type { MenuEntry } from '@/components/ui/menu'
 import { LoadError } from '@/components/ui/query-state'
-import { Select } from '@/components/ui/select'
 import { SearchField } from '@/components/ui/search-field'
-import { pillClass } from '@/components/ui/tabs'
+import { Select } from '@/components/ui/select'
 import { genreColor, UNAVAILABLE_LABEL } from '@/lib/catalog'
 import { formatDuration } from '@/lib/format'
 import { downloadedTrack } from '@/lib/offline-downloads'
@@ -33,7 +33,7 @@ import { useMediaQuery } from '@/lib/use-media-query'
 import { cn } from '@/lib/utils'
 import { useOffline, useOfflineDownloads } from '@/offline/context'
 import { useViewer } from '@/player/on-demand-context'
-import { useJamRights, usePlayerControls, useTrackPlayback } from '@/player/player-context'
+import { usePlayerControls, useTrackPlayback } from '@/player/player-context'
 import { useTrackActions } from '@/player/use-track-actions'
 import { useRealtime } from '@/realtime/realtime-context'
 
@@ -61,7 +61,6 @@ export type SearchList = {
   moreError?: unknown
 }
 
-const filterLabels: Record<SearchFilter, string> = { all: 'All', track: 'Songs', album: 'Albums', artist: 'Artists', playlist: 'Playlists', lyrics: 'Lyrics', credits: 'Credits' }
 
 type SearchViewProps = {
   query: string
@@ -210,47 +209,6 @@ function SearchControls({ filter, filters = searchFilters, onFilterChange, facet
   )
 }
 
-function Filters({ value, filters, onChange }: { value: SearchFilter; filters: readonly SearchFilter[]; onChange: (filter: SearchFilter) => void }) {
-  return (
-    <div role="group" aria-label="Show" className="scrollbar-none -mx-1 -my-1 flex gap-1.5 overflow-x-auto px-1 py-1">
-      {filters.map(filter => (
-        <button
-          key={filter}
-          type="button"
-          aria-pressed={filter === value}
-          data-state={filter === value ? 'active' : undefined}
-          onClick={() => onChange(filter)}
-          className={cn(pillClass, 'rounded-full border px-3.5 data-[state=active]:border-transparent')}
-        >
-          {filterLabels[filter]}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-
-const currentDecade = Math.floor(new Date().getFullYear() / 10) * 10
-const decades = Array.from({ length: (currentDecade - 1900) / 10 + 1 }, (_, i) => currentDecade - i * 10)
-
-function FacetControls({ value, onChange }: { value: SearchFacets; onChange: (facets: SearchFacets) => void }) {
-  const shownDecades = value.decade && !decades.includes(value.decade) ? [value.decade, ...decades] : decades
-  return (
-    <div role="group" aria-label="Filter music" className="flex flex-wrap items-center gap-2">
-      <Select label="Audio quality" size="sm" value={value.quality ?? 'any'}
-        options={[{ value: 'any', label: 'Any quality' }, { value: 'lossless', label: 'Lossless' }, { value: 'hi-res', label: 'Hi-res' }]}
-        onValueChange={quality => onChange({ ...value, quality: quality === 'any' ? undefined : quality })} />
-      <Select label="Release decade" size="sm" value={value.decade?.toString() ?? 'any'}
-        options={[{ value: 'any', label: 'Any decade' }, ...shownDecades.map(decade => ({ value: String(decade), label: `${decade}s` }))]}
-        onValueChange={decade => onChange({ ...value, decade: decade === 'any' ? undefined : Number(decade) })} />
-      <button type="button" className={cn(pillClass, 'rounded-full border px-3.5 data-[state=active]:border-transparent')}
-        aria-pressed={Boolean(value.liked)} data-state={value.liked ? 'active' : undefined}
-        onClick={() => onChange({ ...value, liked: !value.liked })}>Liked only</button>
-      {facetCount(value) > 0 && <Button variant="ghost" size="sm" onClick={() => onChange({})}>Clear filters</Button>}
-    </div>
-  )
-}
-
 type ResultsProps = {
   term: string
   filter: SearchFilter
@@ -273,7 +231,6 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
     })
   }, [items, creditItems])
   const songIndexes = useMemo(() => new Map(tracks.map((track, index) => [track.id, index])), [tracks])
-  const rights = useJamRights()
   const resultMenu = useResultMenus()
   const viewer = useViewer()
   const offline = useOffline()
@@ -345,7 +302,6 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
           ratings: actions.ratings,
           act: action => actions.onAction(action, track, songIndex!),
           navigate: to => void navigate(to),
-          rights,
           blockedArtistIds: viewer?.blockedArtistIds,
         }) : undefined}
         resultMenu={resultMenu}

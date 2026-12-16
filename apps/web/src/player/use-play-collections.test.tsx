@@ -111,23 +111,6 @@ describe('playing a collection that is still loading', () => {
     expect(queryClient.getQueryData([...queryKeys.likes(), 'track'])).toBeUndefined()
   })
 
-  it.each([true, false])('keeps a member’s picks independent and confined to their jam (still in jam %s)', async stillInJam => {
-    const { services, api, socket } = fakeServices()
-    const pending = delayed()
-    api.userdata.playlist.mockReturnValueOnce(pending.wait.then(() => afterDark))
-    renderWithApp(<AppRoutes />, `/album/${blueHour.id}`, services)
-    await screen.findByRole('button', { name: 'Play Soft Signal' })
-    act(() => socket.serverSet(session => ({
-      ...session, jam: { id: 'abcdefghijklmnopqrstuv', role: 'member', hostUserId: 'host', queuePolicy: 'everyone', startedAt: 0, members: [] },
-    })))
-    await playFromSidebar(/^After Dark/)
-    await playFromSidebar(/^First Light/)
-    expect(socket.commands.map(command => command.type)).toEqual(['enqueue'])
-    if (!stillInJam) act(() => socket.serverSet(session => ({ ...session, jam: undefined })))
-    await act(async () => pending.release())
-    expect(socket.commands.map(command => command.type)).toEqual(stillInJam ? ['enqueue', 'enqueue'] : ['enqueue'])
-  })
-
   it('keeps a late playlist failure off the status line after a pause', async () => {
     const { services, api, socket } = fakeServices()
     const pending = delayed()

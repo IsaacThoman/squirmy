@@ -109,7 +109,12 @@ export function sessionKey(userId: string, deviceId: string | null = null): stri
 }
 
 type StoredSession = z.infer<typeof StoredSession>
-const StoredSession = z.object({ state: SessionState, queue: SessionQueue, play: OpenPlay.nullish(), commandIds: z.array(z.string()).optional() })
+// Guest authority never survives a restart. Read just enough of the legacy room to
+// recognize a former follower without rejecting the rest of the saved queue.
+const StoredSession = z.object({
+  state: SessionState.extend({ jam: z.object({ role: z.string().optional() }).nullish() }),
+  queue: SessionQueue, play: OpenPlay.nullish(), commandIds: z.array(z.string()).optional(),
+})
 
 const records = new Map<string, SessionRecord>()
 const chains = new Map<string, Promise<unknown>>()
@@ -149,9 +154,25 @@ export function loadedRecords(): IterableIterator<SessionRecord> {
   return records.values()
 }
 
+/** The account was deleted. The database already removed its sessions by cascade. */
+export function forgetUser(userId: string) {
+  for (const record of records.values()) {
+    if (record.userId !== userId) continue
+    record.discarded = true
+    if (record.persistTimer) clearTimeout(record.persistTimer)
+    records.delete(record.key)
+  }
+}
+
 /** The session, open play and command ids of a stored session; the play only while its entry is still current. */
 function restored(stored: StoredSession): Pick<SessionRecord, 'session' | 'play' | 'commandIds'> {
-  const session = joinSession(stored.state, stored.queue)
+  const { jam, ...state } = stored.state
+  // A follower's saved queue mirrored another account. Never resume it on reconnect.
+  if (jam?.role === 'member') {
+    state.playing = false
+    state.stalled = state.current?.state === 'preparing'
+  }
+  const session = joinSession(state, stored.queue)
   const play = stored.play && stored.play.entryId === session.current?.id ? stored.play : null
   return { session, play, commandIds: new Set(stored.commandIds ?? []) }
 }
@@ -299,7 +320,7 @@ export function schedulePersist(record: SessionRecord, onError: (error: unknown)
 /** Writes the session now, after any write already in flight. A discarded one is not written. */
 export function persist(record: SessionRecord): Promise<void> {
   if (record.discarded) return record.writing
-  const { state, queue } = splitSession(record.session)
+  const { state: { jam: _jam, ...state }, queue } = splitSession(record.session)
   const commandIds = [...record.commandIds].slice(-STORED_COMMANDS)
   const values = { state: { state, queue, play: record.play, commandIds }, version: record.version, queueVersion: record.queueVersion, updatedAt: new Date() }
   const { userId, deviceId } = record

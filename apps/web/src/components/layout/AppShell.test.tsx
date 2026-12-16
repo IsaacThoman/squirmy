@@ -632,6 +632,23 @@ describe('AppShell', () => {
       expect(screen.queryByRole('dialog', { name: 'Search' })).not.toBeInTheDocument()
     })
 
+    it('opens the host QR code by searching for it in the command palette', async () => {
+      const { socket } = await renderShell()
+      const host = users[0]!
+      act(() => socket.serverSet(session => ({
+        ...session,
+        jam: {
+          id: '01900000-0000-7000-8000-0000000000a3', hostUserId: host.id, startedAt: 1,
+          members: [{ userId: host.id, name: host.username, joinedAt: 1 }],
+        },
+      })))
+      await press('k')
+      await userEvent.type(await searchField(), '>qr code')
+      const commands = screen.getByRole('listbox', { name: 'Commands' })
+      await userEvent.click(within(commands).getByRole('option', { name: 'Listening together' }))
+      expect(await screen.findByRole('img', { name: 'Scan to control playback' })).toBeInTheDocument()
+    })
+
     it('lists matching commands after the music found, and opens the shortcuts from there', async () => {
       await renderShell()
       await press('k')

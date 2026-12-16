@@ -1,4 +1,4 @@
-import { followsJam, type SessionClientSnapshot } from '@squirmy/client-core'
+import type { QueueEntry } from '@squirmy/contracts'
 import { useEffect, useRef } from 'react'
 import type { PlayerControls, PositionClock } from './player-context'
 
@@ -49,33 +49,33 @@ export function keyIsTaken(event: Pick<KeyboardEvent, 'key' | 'target' | 'altKey
 /**
  * Space plays and pauses, ←/→ seek by five seconds (with Shift, go to the previous or next song)
  * and ↑/↓ change the volume of the device that plays, unless the focused element uses the key
- * itself or is inside something that does (`keyIsTaken`). The shell has the letter keys. While
- * this user follows someone's jam only the volume keys work, as only the volume does in the player.
+ * itself or is inside something that does (`keyIsTaken`). The shell has the letter keys.
  */
-export function useShortcuts(controls: PlayerControls, clock: PositionClock, snapshot: SessionClientSnapshot, thisDeviceId: string) {
-  const latest = useRef(snapshot)
-  useEffect(() => { latest.current = snapshot })
+export function useShortcuts(
+  controls: Pick<PlayerControls, 'togglePlay' | 'previous' | 'next' | 'seek' | 'setVolume'>,
+  clock: PositionClock, current: QueueEntry | null, volume: number,
+) {
+  const latest = useRef({ current, volume })
+  useEffect(() => { latest.current = { current, volume } })
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', ' '].includes(event.key) || keyIsTaken(event)) return
-      const { session } = latest.current
+      const { current, volume } = latest.current
       const volumeKey = event.key === 'ArrowUp' || event.key === 'ArrowDown'
-      // In someone's jam the host plays, pauses and seeks, so those keys are as the dimmed buttons: nothing. The volume is the listener's own.
-      if (!volumeKey && (!session.current || followsJam(session))) return
+      if (!volumeKey && !current) return
       event.preventDefault()
       // Held down, Shift+arrow would skip song after song.
       if (event.shiftKey && event.repeat && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) return
-      const volume = session.volumes[session.activeDeviceId ?? thisDeviceId] ?? 1
       switch (event.key) {
         case ' ': return controls.togglePlay()
         case 'ArrowLeft': return event.shiftKey ? controls.previous() : controls.seek(clock.get() - SEEK_STEP_MS)
-        case 'ArrowRight': return event.shiftKey ? controls.next() : controls.seek(Math.min(clock.get() + SEEK_STEP_MS, session.current!.durationMs || Infinity))
+        case 'ArrowRight': return event.shiftKey ? controls.next() : controls.seek(Math.min(clock.get() + SEEK_STEP_MS, current!.durationMs || Infinity))
         case 'ArrowUp': return controls.setVolume(volume + VOLUME_STEP)
         case 'ArrowDown': return controls.setVolume(volume - VOLUME_STEP)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [controls, clock, thisDeviceId])
+  }, [controls, clock])
 }

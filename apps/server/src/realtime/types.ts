@@ -16,4 +16,6 @@ export interface Realtime {
   io: RealtimeServer
   /** Runs for every authenticated socket, after it has joined its rooms. */
   onConnection(handler: (socket: RealtimeSocket) => void | Promise<void>): void
+  /** Observe invalidations from this API or a worker without needing a socket. */
+  onInvalidate(handler: (targets: readonly RealtimeTarget[], keys: readonly (readonly unknown[])[]) => void): void
 }

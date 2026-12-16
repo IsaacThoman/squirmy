@@ -87,10 +87,13 @@ function DownloadsPage() {
   )
 }
 
+export const JAM_PATH = '/jam/:id'
+
 export function AppRoutes() {
   return (
     <Routes>
       {/* For anyone with the link: no session, no setup check, nothing of the signed-in app. */}
+      <Route path={JAM_PATH} element={<Loading><JoinJamPage /></Loading>} />
       <Route path="/s/:token" element={<Loading><SharePage /></Loading>} />
       <Route element={<Bootstrap />}>
         <Route path="/setup" element={<FullScreenLoading><SetupPage step="account" /></FullScreenLoading>} />
@@ -123,7 +126,6 @@ export function AppRoutes() {
               <Route path="artist/:id/songs/:kind" element={<ArtistSongsPage />} />
               <Route path="artist/:id/releases/:section" element={<ArtistReleasesPage />} />
               <Route path="playlist/:id" element={<PlaylistPage />} />
-              <Route path="jam/:id" element={<NativeOnly><Loading><JoinJamPage /></Loading></NativeOnly>} />
               <Route path="mix/:id" element={<NativeOnly><MixPage /></NativeOnly>} />
               <Route path="similar/track/:id" element={<SimilarMixPage type="track" />} />
               <Route path="similar/album/:id" element={<SimilarMixPage type="album" />} />

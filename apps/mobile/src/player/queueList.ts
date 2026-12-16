@@ -1,5 +1,5 @@
 import { MANUAL_QUEUE_TITLE, nextFromTitle, previousFromTitle, queueBehind, type PlaybackNotice, type Viewer } from '@squirmy/client-core';
-import type { Artwork, JamInfo, PlaybackContext, QueueEntry, QueueMoveList, TrackSummary } from '@squirmy/contracts';
+import type { Artwork, PlaybackContext, QueueEntry, QueueMoveList, TrackSummary } from '@squirmy/contracts';
 import type { ListCover, ListHeart, ListItem, ListSection, ListSnapshot, ListSwipe } from '../../modules/lists';
 import { songSwipes } from '../library/songListItems';
 import { pendingQueueRow, queuePlacementEntries, queueRow, type QueueList, type QueuePosition } from './session';
@@ -60,42 +60,15 @@ export const queueSwipes = {
 
 export type QueueSwipe = keyof typeof queueSwipes;
 
-/**
- * What the listener may change of the queue. In someone else's jam the host decides: a member
- * adds songs only while everyone may, takes out only what they added, and moves nothing (the
- * server refuses the rest, `jamCommand`). Anyone else changes all of it.
- */
-export type QueueEdits = {
-  /** Whether the listener controls playback, mode toggles, clearing history/queue, and playing rows. */
-  control: boolean;
-  enqueue: boolean;
-  move: boolean;
-  remove: (entry: Pick<QueueEntry, 'addedBy'>, part: QueuePart) => boolean;
-};
-
-export function queueEdits(jam: Pick<JamInfo, 'role' | 'queuePolicy'> | null | undefined, userId: string | null | undefined): QueueEdits {
-  if (jam?.role !== 'member') return { control: true, enqueue: true, move: true, remove: () => true };
-  const everyone = jam.queuePolicy === 'everyone';
-  return {
-    control: false,
-    enqueue: everyone,
-    move: false,
-    remove: (entry, part) => everyone && part === 'manual' && Boolean(userId) && entry.addedBy === userId,
-  };
-}
-
 /** Clearing a queue's History leaves the listening record in Recently Played alone. */
 export const queueHistoryPrompt = {
   label: 'Clear queue history',
   detail: 'This can’t be undone. Recently Played won’t change.',
 };
 
-/** Only the host has the mode toggles, even when everyone can add songs. */
-export function autoplayHint(on: boolean, control: boolean): string {
-  if (on) return 'Similar music will keep playing';
-  return control ? 'Turn on Autoplay to keep listening' : 'Only the host can turn on Autoplay';
+export function autoplayHint(on: boolean): string {
+  return on ? 'Similar music will keep playing' : 'Turn on Autoplay to keep listening';
 }
-
 /** How many songs a list of the queue holds, under its heading. */
 const songCount = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'song' : 'songs'}`;
 
@@ -132,8 +105,6 @@ export type QueueListInput = {
   cover: (artwork: Artwork) => ListCover | undefined;
   /** A song's heart, as on a song row; none while its summary is loading. */
   heart?: (track: TrackSummary) => ListHeart;
-  /** What the listener may change (`queueEdits`); everything when left out. */
-  edits?: QueueEdits;
 };
 
 /** Where an entry of what plays next sits, for its menu and VoiceOver's actions. */
@@ -159,12 +130,10 @@ export function shownUpcomingParts(queue: QueueListInput['queue'], autoplay: boo
 }
 
 /**
- * Whether rows of what plays next can be dragged: the listener may move them (`queueEdits`) and
- * there is somewhere to move one to, another song up next in any part. Every such row then shows
- * a handle, the only song of Next in queue too.
+ * Rows of what plays next show drag handles whenever there is somewhere to move a song,
+ * including the only song of Next in queue when another list has songs.
  */
-export function upcomingMoves(queue: QueueListInput['queue'], autoplay: boolean, edits: Pick<QueueEdits, 'move'>): boolean {
-  if (!edits.move) return false;
+export function upcomingMoves(queue: QueueListInput['queue'], autoplay: boolean): boolean {
   return shownUpcomingParts(queue, autoplay).reduce((count, part) => count + entriesOf(queue, part).length, 0) > 1;
 }
 
@@ -241,12 +210,10 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[id] = queueItem(input, entry, part, input.track(entry, part, index), position, queueAcross(queue, modes.autoplay, part));
     return id;
   });
-  const edits = input.edits ?? queueEdits(null, null);
-  const reorder = upcomingMoves(queue, modes.autoplay, edits);
-  const belowToggles = edits.control ? { below: queueIds.toggles } : {};
+  const reorder = upcomingMoves(queue, modes.autoplay);
 
   if (behind.history.length) {
-    items[queueIds.history] = { kind: 'heading', title: 'History', ...edits.control ? { action: { id: 'clear', label: 'Clear', spoken: queueHistoryPrompt.label } } : {} };
+    items[queueIds.history] = { kind: 'heading', title: 'History', action: { id: 'clear', label: 'Clear', spoken: queueHistoryPrompt.label } };
     sections.push({
       id: 'history', kind: 'queue', header: queueIds.history, headerKind: 'heading', items: ids('history', behind.history),
       inset: queueInset, clip: true, pin: { limit: 'section' },
@@ -263,27 +230,25 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[queueIds.now] = nowPlaying;
     sections.push({ id: 'now', kind: 'nowPlaying', items: [queueIds.now], inset: 0 });
   }
-  if (edits.control) {
-    items[queueIds.toggles] = {
-      kind: 'toggles',
-      toggles: [
-        { id: 'shuffle', symbol: 'shuffle', label: 'Shuffle', active: modes.shuffle },
-        { id: 'repeat', symbol: modes.repeat === 'one' ? 'repeat.1' : 'repeat', label: `Repeat ${modes.repeat}`, active: modes.repeat !== 'off' },
-        { id: 'autoplay', symbol: 'infinity', label: 'Autoplay', active: modes.autoplay },
-      ],
-    };
-    sections.push({ id: 'controls', kind: 'queue', header: queueIds.toggles, headerKind: 'toggles', items: [], inset: queueInset, pin: { limit: 'none' } });
-  }
+  items[queueIds.toggles] = {
+    kind: 'toggles',
+    toggles: [
+      { id: 'shuffle', symbol: 'shuffle', label: 'Shuffle', active: modes.shuffle },
+      { id: 'repeat', symbol: modes.repeat === 'one' ? 'repeat.1' : 'repeat', label: `Repeat ${modes.repeat}`, active: modes.repeat !== 'off' },
+      { id: 'autoplay', symbol: 'infinity', label: 'Autoplay', active: modes.autoplay },
+    ],
+  };
+  sections.push({ id: 'controls', kind: 'queue', header: queueIds.toggles, headerKind: 'toggles', items: [], inset: queueInset, pin: { limit: 'none' } });
 
   if (queue.manual.length) {
     // As on the web, the songs queued by hand clear at once, with Undo on the player.
     items[queueIds.manual] = {
       kind: 'heading', title: MANUAL_QUEUE_TITLE, detail: songCount(queue.manual.length),
-      ...edits.control ? { action: { id: 'clear', label: 'Clear', spoken: 'Clear queue' } } : {},
+      action: { id: 'clear', label: 'Clear', spoken: 'Clear queue' },
     };
     sections.push({
       id: 'manual', kind: 'queue', header: queueIds.manual, headerKind: 'heading', items: ids('manual', queue.manual),
-      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { ...belowToggles, limit: 'section', fades: true },
+      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
     });
   }
 
@@ -292,25 +257,24 @@ export function queueListSnapshot(input: QueueListInput): { snapshot: ListSnapsh
     items[queueIds.upNext] = { kind: 'heading', title: nextFromTitle(modes.context), detail: songCount(queue.queue.length) };
     sections.push({
       id: 'upNext', kind: 'queue', header: queueIds.upNext, headerKind: 'heading', items: ids('upNext', queue.queue),
-      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { ...belowToggles, limit: 'section', fades: true },
+      inset: queueInset, reorder, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'section', fades: true },
     });
   }
 
   const suggestions = modes.autoplay ? queue.autoplayQueue : [];
   items[queueIds.autoplay] = {
     kind: 'heading', title: 'Autoplay', symbol: 'infinity', ...modes.autoplay ? {} : { symbolTone: 'quiet' as const },
-    detail: autoplayHint(modes.autoplay, edits.control),
+    detail: autoplayHint(modes.autoplay),
   };
   sections.push({
     id: 'autoplay', kind: 'queue', header: queueIds.autoplay, headerKind: 'heading', items: ids('autoplay', suggestions),
     // Its rows take a song dragged in only while they show.
-    inset: queueInset, reorder: reorder && suggestions.length > 0, moveGroup: upcomingMoveGroup, clip: true, pin: { ...belowToggles, limit: 'none' },
+    inset: queueInset, reorder: reorder && suggestions.length > 0, moveGroup: upcomingMoveGroup, clip: true, pin: { below: queueIds.toggles, limit: 'none' },
   });
 
-  const firstUpNext = queue.manual.length ? queueIds.manual : queue.queue.length ? queueIds.upNext : queueIds.autoplay;
   return {
     snapshot: {
-      sections, home: nowPlaying ? queueIds.now : edits.control ? queueIds.toggles : firstUpNext,
+      sections, home: nowPlaying ? queueIds.now : queueIds.toggles,
       snapsToHome: behind.history.length > 0 || behind.previous.length > 0, bottomPadding: 8,
       swipes: queueSwipes, fullSwipe: ['leading', 'trailing'],
     },
@@ -337,9 +301,8 @@ function queueItem(
   const detail = [pending?.detail || row.detail, addedBy && `Added by ${addedBy}`].filter(Boolean).join(' · ');
   const artwork = track?.album?.artwork;
   const cover = artwork ? input.cover(artwork) : undefined;
-  const edits = input.edits ?? queueEdits(null, null);
-  const swipes = queueRowSwipes(entry, part, position, { queueable: Boolean(track) && playable && !failed, edits });
-  const placements = position ? queuePlacementEntries(position, across).filter(({ id }) => id === 'queue:remove' ? swipes.trailing.length > 0 : edits.move) : [];
+  const swipes = queueRowSwipes(part, position, Boolean(track) && playable && !failed);
+  const placements = position ? queuePlacementEntries(position, across) : [];
   return {
     kind: 'queue',
     title: pending?.title ?? title,
@@ -360,16 +323,15 @@ function queueItem(
  * A queue row's swipes (`queueSwipes`). To the right, a song that plays joins the end of Next in
  * queue and stays where it is (History, Previous from, Next from, Autoplay); one already in Next
  * in queue moves to its end instead, unless it is there. To the left, any row leaves the queue,
- * or the history. Each only where the listener may (`queueEdits`).
+ * or the history.
  */
 export function queueRowSwipes(
-  entry: Pick<QueueEntry, 'addedBy'>, part: QueuePart, position: QueuePosition | undefined,
-  { queueable, edits }: { queueable: boolean; edits: QueueEdits },
+  part: QueuePart, position: QueuePosition | undefined, queueable: boolean,
 ): { leading: QueueSwipe[]; trailing: QueueSwipe[] } {
   const leading: QueueSwipe[] = part === 'manual'
-    ? edits.move && position && position.index + 1 < position.total ? ['end'] : []
-    : queueable && edits.enqueue ? ['last'] : [];
-  const trailing: QueueSwipe[] = edits.remove(entry, part) ? [part === 'history' || part === 'previous' ? 'removeHistory' : 'remove'] : [];
+    ? position && position.index + 1 < position.total ? ['end'] : []
+    : queueable ? ['last'] : [];
+  const trailing: QueueSwipe[] = [part === 'history' || part === 'previous' ? 'removeHistory' : 'remove'];
   return { leading, trailing };
 }
 

@@ -90,6 +90,16 @@ describe('the persisted page cache and the library store', () => {
     await vi.waitFor(() => expect(kept.get(savedKey)).toContain('"from the server"'));
   });
 
+  it('never writes the guest link or its QR code to offline storage', async () => {
+    const client = new QueryClient();
+    await restorePages(client, buster);
+    client.setQueryData(queryKeys.home(), { sections: [] });
+    client.setQueryData(queryKeys.jamLink('session'), { url: 'https://host/jam/secret', qrCodeDataUrl: 'data:secret-code' });
+    saveCache(client, buster).flush();
+    await vi.waitFor(() => expect(write).toHaveBeenCalled());
+    expect([...kept.values()].join('')).not.toContain('secret');
+  });
+
   it('forgets a saved page when asked', async () => {
     const queryClient = new QueryClient();
     saveAnswer();

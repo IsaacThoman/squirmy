@@ -10,7 +10,7 @@ import { PositionContext, type Player, type PlayerState } from '@/player/player-
  * What the player shows of a sleep timer, read again every second while one is set: the time
  * left (or what it waits for), and how a screen reader says it. Null while none is set.
  */
-function useSleepTimerLine(state: PlayerState): { label: string; spoken: string } | null {
+function useSleepTimerLine(state: SleepTimerProps['player']['state']): { label: string; spoken: string } | null {
   const clock = use(PositionContext)
   const timer = state.sleepTimer
   const { serverNow } = state
@@ -39,7 +39,7 @@ function useSleepTimerLine(state: PlayerState): { label: string; spoken: string 
   return label && spoken ? { label, spoken } : null
 }
 
-function sleepTimerEntries({ state, controls }: Player): MenuEntry[] {
+function sleepTimerEntries({ state, controls }: SleepTimerProps['player']): MenuEntry[] {
   const chosen = sleepTimerChoiceId(state.sleepTimer)
   return [
     { kind: 'label', label: 'Sleep timer' },
@@ -54,7 +54,14 @@ function sleepTimerEntries({ state, controls }: Player): MenuEntry[] {
   ]
 }
 
-type SleepTimerProps = { player: Player; className?: string; side?: 'top' | 'bottom' }
+type SleepTimerProps = {
+  player: {
+    state: Pick<PlayerState, 'canSetSleepTimer' | 'sleepTimer' | 'serverNow' | 'rate' | 'current' | 'manual' | 'queue' | 'repeat' | 'context'>
+    controls: Pick<Player['controls'], 'setSleepTimer'>
+  }
+  className?: string
+  side?: 'top' | 'bottom'
+}
 
 /**
  * Now Playing's sleep timer: a moon that opens the lengths and ends to choose from, drawn in the

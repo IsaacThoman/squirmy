@@ -137,12 +137,3 @@ it('does not offer a local file to another output, but can start it explicitly o
   await act(async () => { actions.playHere([download]); });
   expect(engine.loaded?.url).toBe('file:///download.flac');
 });
-
-it('leaves a jam member’s pick for the host to prepare', async () => {
-  const { actions, snapshot, engine } = await player({
-    jam: { role: 'member', queuePolicy: 'everyone', members: [], startedAt: 0, hostUserId: 'host', id: 'jam' },
-  });
-  actions.playTracks([download]);
-  expect(snapshot().queue.manual[0]).toMatchObject({ trackId: download.id, state: 'preparing' });
-  expect(engine.loaded).toBeNull();
-});

@@ -18,6 +18,7 @@ import { creditEntries } from './library/trackActionList';
 import { trackActionKey, useRunTrackAction, useTrackActionRunner, useTrackActions } from './library/trackActions';
 import { usePlaybackState } from './playback';
 import { showRoutePickerAt } from './player/destination';
+import { guestCount, useJamRun } from './player/jam';
 import { whereItPlays } from './player/session';
 import { useAudioRoute } from './player/useAudioRoute';
 import { useVolumeSlider } from './player/volume';
@@ -82,6 +83,9 @@ export function DeviceSheet() {
   const router = useRouter();
   const [shownVolume, setVolume] = useVolumeSlider(volume, value => actions.setVolume(output.id, value));
   const { moving, failure, move } = useDeviceMoves(detached);
+  const { busy, failure: jamFailure, run } = useJamRun();
+  // Android's sheets don't stack. The back arrow on the new sheet returns to this one.
+  const openJam = () => router.replace({ pathname: '/listen-together', params: { from: 'devices' } });
   const separate = allDevices.filter(device => device.detached && device.id !== thisDeviceId);
 
   if (detached) {
@@ -133,15 +137,12 @@ export function DeviceSheet() {
         : <SheetSlider label={`Volume on ${outputPhrase}`} value={shownVolume} onChange={setVolume} />)}
       {output.isThisDevice && !output.reconnecting && <RouteRow />}
       {canJam && <SheetRows>
-        <SheetRow title={label(jam ? 'Listening together' : 'Listen together')} icon="person.2.fill"
-          subtitle={jam ? `${jam.members.length} ${jam.members.length === 1 ? 'person' : 'people'}${jam.role === 'host' ? ' · You’re hosting' : ''}` : undefined}
-          hint={jam ? undefined : 'Invite people on this server to listen with you'}
-          color={jam ? colors.accent : colors.text}
-          // Android's bottom sheets don't stack: Listen together takes this sheet's place, with a back arrow to it.
-          onPress={() => Platform.OS === 'android'
-            ? router.replace({ pathname: '/listen-together', params: { from: 'devices' } })
-            : router.push('/listen-together')} />
+        <SheetRow title={busy ? 'Starting…' : label(jam ? 'Listening together' : 'Listen together')} icon="person.2.fill"
+          subtitle={jam ? guestCount(jam) : 'Share a QR code or link so guests can add songs and control playback.'}
+          color={jam ? colors.accent : colors.text} busy={Boolean(busy)}
+          onPress={() => jam ? openJam() : void run({ action: 'start' }, openJam)} />
       </SheetRows>}
+      {jamFailure && <SheetNote error>{jamFailure}</SheetNote>}
       {canDetach && <SheetRows>
         <SheetRow title={label(`Play separately on this ${deviceNoun()}`)} icon={DETACHED_SYMBOL} hint="Your other devices keep their own queue."
           busy={moving === 'detach'} onPress={() => move(() => actions.detach(), 'detach')} />

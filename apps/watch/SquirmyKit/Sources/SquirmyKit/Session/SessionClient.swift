@@ -56,7 +56,6 @@ public struct SessionClientSnapshot: Sendable, Equatable {
   public var canUndo: Bool
   public var canSetSleepTimer: Bool
   public var canSetRate: Bool
-  public var canJam: Bool
   /// Why the session paused on its failed current entry, while it still is.
   public var outage: SessionOutage?
   public var away: AwayDevice?
@@ -65,7 +64,7 @@ public struct SessionClientSnapshot: Sendable, Equatable {
 
   public static let empty = SessionClientSnapshot(
     session: SessionState(), queue: SessionQueue(), devices: [], connection: .offline, isActiveDevice: false, detached: false,
-    canDetach: false, canUndo: false, canSetSleepTimer: false, canSetRate: false, canJam: false, outage: nil, away: nil, signal: nil
+    canDetach: false, canUndo: false, canSetSleepTimer: false, canSetRate: false, outage: nil, away: nil, signal: nil
   )
 }
 
@@ -129,7 +128,6 @@ public struct SavedSession: Codable, Sendable, Equatable {
 public struct SessionClientOptions {
   public var driftThresholdMs: Double = 1000
   public var reportIntervalMs: Double = 10_000
-  public var jamAlignIntervalMs: Double = 2000
   public var requestTimeoutMs: Double = 10_000
   public var retryMs: Double = 3000
 
@@ -208,7 +206,7 @@ public final class SessionClient {
   @ObservationIgnored private let scheduler: Scheduler
   @ObservationIgnored private let options: SessionClientOptions
   @ObservationIgnored public var onDetachedEnded: ((DetachedEnded) -> Void)?
-  /// Every server `event` this client does not handle itself (a jam invite), and `playback.failed`.
+  /// Every server `event` this client does not handle itself, and `playback.failed`.
   @ObservationIgnored public var onEvent: ((ServerEvent) -> Void)?
   @ObservationIgnored private let changes = Listeners<SessionClientSnapshot>()
 
@@ -222,7 +220,6 @@ public final class SessionClient {
   @ObservationIgnored private var fadeTimer: Cancellable?
   @ObservationIgnored private var fadeWakeAt: Double?
   @ObservationIgnored private var reportTimer: Cancellable?
-  @ObservationIgnored private var alignmentTimer: Cancellable?
   @ObservationIgnored private var flushTimer: Cancellable?
   @ObservationIgnored private var flushTokens = 8.0
   @ObservationIgnored private var lastRefill: Double?
@@ -284,7 +281,7 @@ public final class SessionClient {
     if let saved { restore(saved) }
     let initial = SessionClientSnapshot(
       session: local.state, queue: local.queue, devices: devices, connection: connection, isActiveDevice: isActive(), detached: detached,
-      canDetach: canDetach(), canUndo: false, canSetSleepTimer: false, canSetRate: false, canJam: false, outage: nil, away: nil, signal: nil
+      canDetach: canDetach(), canUndo: false, canSetSleepTimer: false, canSetRate: false, outage: nil, away: nil, signal: nil
     )
     updateFields(initial)
     snapshot = initial
@@ -392,7 +389,6 @@ public final class SessionClient {
     if case .setRate(let rate) = command, rate != 1, airPlay { return nil }
     // The server refuses these; applying one until it does would stop this device's audio for the round trip.
     if case .transfer(let deviceId, _) = command, outOfSession(deviceId) { return nil }
-    if local.followsJam && !memberMay(command) { return nil }
     let commandId = newCommandId()
     let start = pending.count
     enqueue(command, commandId)
@@ -654,25 +650,6 @@ public final class SessionClient {
     remoteSignal = reply.signal
     // The server may have restarted, or this device moved session: it hears it again.
     sentSignal = nil
-  }
-
-  private func memberMay(_ command: SessionCommand) -> Bool {
-    switch command {
-    case .transfer, .setVolume: return true
-    case .enqueue: return local.jam?.queuePolicy == .everyone
-    case .removeFromQueue, .trackEnded: return true
-    default: return false
-    }
-  }
-
-  /// Keeps this device's audio on the jam's clock while it plays a jam it follows.
-  private func alignToJam() {
-    let session = local
-    guard let player, session.followsJam, isActive(), connection == .online, session.playing, !session.stalled, let current = session.current, current.state == .ready else { return }
-    let status = player.engine.status
-    guard status.entryId == current.id, status.state == .playing else { return }
-    let expected = positionAt(session, serverNow())
-    if abs(expected - status.positionMs) > 300 { player.engine.seek(expected) }
   }
 
   private func onMoved(_ reply: SessionHelloAck) {
@@ -941,7 +918,7 @@ public final class SessionClient {
     let previous = local
     if let start { local = applying(pending[start...], to: previous) } else { local = rebase() }
     // Keep the session clock at the speed an AirPlay or fixed-speed output actually plays.
-    let resetRate = greeted && local.rate != 1 && isActive() && !local.followsJam && (airPlay || !(player?.engine.canSetRate ?? false))
+    let resetRate = greeted && local.rate != 1 && isActive() && (airPlay || !(player?.engine.canSetRate ?? false))
     if resetRate {
       enqueue(.setRate(1), newCommandId())
       local = applying(pending.suffix(1), to: local)
@@ -955,13 +932,13 @@ public final class SessionClient {
 
   private func publish() {
     let isActiveDevice = isActive()
-    let canUndo = greeted && !local.followsJam
-    let canSetRate = greeted && !airPlay && !local.followsJam && (player == nil || player!.engine.canSetRate || !isActiveDevice)
+    let canUndo = greeted
+    let canSetRate = greeted && !airPlay && (player == nil || player!.engine.canSetRate || !isActiveDevice)
     let signal = currentSignal()
     sendSignal(signal)
     let next = SessionClientSnapshot(
       session: local.state, queue: local.queue, devices: devices, connection: connection, isActiveDevice: isActiveDevice, detached: detached,
-      canDetach: canDetach(), canUndo: canUndo, canSetSleepTimer: greeted, canSetRate: canSetRate, canJam: greeted,
+      canDetach: canDetach(), canUndo: canUndo, canSetSleepTimer: greeted, canSetRate: canSetRate,
       outage: outage(), away: away(), signal: signal
     )
     updateFields(next)
@@ -987,8 +964,6 @@ public final class SessionClient {
   private func cancelPeriodicTimers() {
     reportTimer?.cancel()
     reportTimer = nil
-    alignmentTimer?.cancel()
-    alignmentTimer = nil
   }
 
   private func updatePeriodicTimers() {
@@ -1000,14 +975,6 @@ public final class SessionClient {
         guard let self, let player = self.player else { return }
         self.report(player.engine.status, periodic: true)
       }
-    }
-    if local.followsJam && !local.stalled && local.current?.state == .ready {
-      if alignmentTimer == nil {
-        alignmentTimer = scheduler.every(options.jamAlignIntervalMs) { [weak self] in self?.alignToJam() }
-      }
-    } else {
-      alignmentTimer?.cancel()
-      alignmentTimer = nil
     }
   }
 
@@ -1465,7 +1432,7 @@ public final class SessionClient {
   /// A song started past its leading silence: the session starts it there too.
   private func followStart(_ endedId: String) {
     guard let status = player?.engine.status else { return }
-    if local.followsJam || status.entryId == endedId || status.entryId != preloadTarget?.id || status.positionMs < skippedStartMs { return }
+    if status.entryId == endedId || status.entryId != preloadTarget?.id || status.positionMs < skippedStartMs { return }
     enqueue(.seek(positionMs: status.positionMs.rounded()), newCommandId())
   }
 
@@ -1525,12 +1492,4 @@ struct HandoffPrepare: Codable, Sendable {
 
 struct AttachPayload: Codable, Sendable {
   var bringQueue: Bool?
-}
-
-/// The playable URL of a descriptor: its signed `url` resolved against the server root, or itself when absolute (a local file).
-public func resolveStreamURL(base: URL, _ url: String) -> URL? {
-  if let absolute = URL(string: url), absolute.scheme != nil { return absolute }
-  var root = base.absoluteString
-  if root.hasSuffix("/") { root.removeLast() }
-  return URL(string: root + (url.hasPrefix("/") ? "" : "/") + url)
 }

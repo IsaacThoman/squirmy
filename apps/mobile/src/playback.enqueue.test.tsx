@@ -122,12 +122,4 @@ describe('mobile queue capacity', () => {
     expect(command.tracks.at(-1)?.trackId).toBe(other.id);
   });
 
-  it('keeps the host permission restriction ahead of capacity feedback', async () => {
-    const { actions, snapshot, dispatch, report } = await player();
-    snapshot.session.jam = { role: 'member', queuePolicy: 'host', members: [], startedAt: 0, hostUserId: 'host', id: 'listening-together' };
-    snapshot.queue.manual = Array(QUEUE_LIMIT).fill(entry(song));
-    expect(actions.enqueue([song], 'last')).toBeNull();
-    expect(dispatch).not.toHaveBeenCalled();
-    expect(report).not.toHaveBeenCalled();
-  });
 });

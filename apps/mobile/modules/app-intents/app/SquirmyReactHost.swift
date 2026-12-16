@@ -20,7 +20,7 @@ enum SquirmyReactHost {
           let delegate = factory.delegate else {
       return
     }
-    NSLog("[surfaces] Starting React Native without a window for an App Intent")
+    NSLog("[surfaces] Starting React Native without a window")
     // Fabric starts the surface when the bundle has loaded, with or without a window.
     let view = factory.rootViewFactory.view(
       withModuleName: provider.reactNativeFactoryModuleName,
@@ -39,11 +39,33 @@ enum SquirmyReactHost {
 
 /// The phone's scene: Expo's, unless React Native already started without a window.
 class SquirmySceneDelegate: ExpoAppSceneDelegate {
+  #if SQUIRMY_APP_CLIP
+  private let remote = InstalledRemote()
+
+  override func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    if remote.open(userActivity, in: scene, delegate: self) { return }
+    super.scene(scene, continue: userActivity)
+  }
+  #endif
+
   override func scene(
     _ scene: UIScene,
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
+    #if SQUIRMY_APP_CLIP
+    // A cold guest launch must not spin up the signed-in account or hand its link to Expo Router.
+    for activity in connectionOptions.userActivities where remote.open(activity, in: scene, delegate: self) {
+      return
+    }
+    #if targetEnvironment(simulator)
+    if let url = JamInvitation.simulatorURL {
+      let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+      activity.webpageURL = url
+      if remote.open(activity, in: scene, delegate: self) { return }
+    }
+    #endif
+    #endif
     guard let windowScene = scene as? UIWindowScene,
           let provider = UIApplication.shared.delegate as? ExpoReactNativeFactoryProvider,
           let root = SquirmyReactHost.controller else {
@@ -65,6 +87,9 @@ class SquirmySceneDelegate: ExpoAppSceneDelegate {
   }
 
   override func sceneDidDisconnect(_ scene: UIScene) {
+    #if SQUIRMY_APP_CLIP
+    remote.disconnect()
+    #endif
     // The root outlives its window: a background intent may still be using it.
     if let phoneWindow = window {
       phoneWindow.rootViewController = nil
