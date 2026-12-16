@@ -6,6 +6,8 @@ To open it like an app, install it from your browser (**Install** in Chrome or E
 
 ## Signing up
 
+To use an existing Navidrome, OpenSubsonic or Jellyfin account, choose **Other music servers** on the sign-in screen. See [Playing from other music servers](../other-music-servers.md#web-app) for browser requirements.
+
 On the sign-in page, **Create an account** makes one with a username and a password, while the server takes new accounts. If its admin approves new accounts, you land on **Waiting for approval**, with the admin's message, **Sign out** and **Delete account**. Keep the page open: it opens the app as soon as you're approved. See [New accounts](../server/users.md#new-accounts).
 
 ## Listen offline

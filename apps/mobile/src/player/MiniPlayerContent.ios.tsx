@@ -1,5 +1,5 @@
-import { Host, HStack, RNHostView } from '@expo/ui/swift-ui';
-import { frame, padding } from '@expo/ui/swift-ui/modifiers';
+import { Host, HStack } from '@expo/ui/swift-ui';
+import { frame } from '@expo/ui/swift-ui/modifiers';
 import { SymbolView } from 'expo-symbols';
 import { useRef } from 'react';
 import { Pressable, StyleSheet, useWindowDimensions, View, type HostInstance } from 'react-native';
@@ -18,6 +18,7 @@ import { miniCoverSize, usePlayerTransition } from './transition';
 import type { MiniPlayerContentProps } from './MiniPlayerContent';
 import { HOST_CONTROLS_MESSAGE, spokenStatus } from './playbackStatus';
 import { playbackStatus, useStatusLines } from './usePlaybackStatus';
+import { MarqueeTitle, miniTitleInset } from './MarqueeTitle.ios';
 import { skipActions, SwipeTitles, useSkipNeighbours } from './SwipeTitles';
 
 import { radii, useArtworkColors, useColors } from '../theme';
@@ -37,8 +38,6 @@ const twoLineFontScale = 1.15;
 /** The font scales of xLarge and of the first accessibility size: the caps above. */
 const twoLineLimit = 1.118;
 const oneLineLimit = 1.786;
-/** The next symbol has its own inset inside its 44 pt target. Keep that space for the title. */
-const coverGap = 7;
 /** Keep the destination and heart symbols smaller than Play, with the same touch area. */
 const sideSymbol = 19;
 const buttonWidth = 44;
@@ -72,6 +71,9 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
   const { fontScale } = useWindowDimensions();
   // With nothing playing there is no artist: "Not Playing" alone, centred, rather than over an empty line.
   const twoLines = !compact && (status !== null || (current !== null && fontScale < twoLineFontScale));
+  const showHeart = !compact && current !== null;
+  const titleStyle = [styles.title, { color: colors.text }];
+  const limit = twoLines || compact ? twoLineLimit : oneLineLimit;
   const size = miniCoverSize(compact, native);
   const { motion } = usePlayerTransition();
   // The cover crossfades to a new song's (`Cover`'s transition) as the titles land on it.
@@ -84,29 +86,26 @@ export function MiniPlayerContent({ compact = false, native = false, containerRe
 
   return <View ref={containerRef} collapsable={false} pointerEvents={preview ? 'none' : 'auto'}
     accessibilityElementsHidden={preview} style={styles.container}>
-    <Animated.View style={[styles.container, visibility]}>
-      {/* Ignore both container and keyboard safe areas: the tab accessory keeps its fixed height
-          while the keyboard is open, so keyboard avoidance would push its content into its top edge. */}
-      <Host ignoreSafeArea="all" style={styles.container}>
-        <HStack spacing={0} modifiers={[padding({ leading: compact ? 10 : 12, trailing: 4 }), frame({ maxHeight: Infinity })]}>
-          {/* React Native rather than SwiftUI, so the titles can slide on the UI thread with a swipe
-              and VoiceOver can offer the swipe's Next and Previous track as actions. */}
-          <RNHostView matchContents={{ vertical: true }}>
-            <Pressable accessibilityRole="button"
-              accessibilityLabel={openerLabel}
-              {...skipActions(swipe, onOpen, previous !== null, next !== null)}
-              onPress={onOpen} style={styles.opener}>
-              {cover}
-              {/* The compact bubble, inline with the shrunken tab bar, is shorter still and keeps the smaller limit. */}
-              <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
-                twoLines={twoLines} statusShown={status !== null || loading === 'slow'} onlyInView
-                maxFontSizeMultiplier={twoLines || compact ? twoLineLimit : oneLineLimit}
-                titleStyle={[styles.title, { color: colors.text }]}
-                subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
-            </Pressable>
-          </RNHostView>
-          {!compact && <Destination onDevices={preview ? undefined : onDevices} preview={preview} />}
-          {!compact && current && <Heart preview={preview} />}
+    {/* Lay out the strip and the fixed-width buttons in the same row. A title hosted inside
+        SwiftUI could keep its old width as the accessory resized, drawing across the buttons. */}
+    <Animated.View style={[styles.row, compact && styles.inline, visibility]}>
+      <Pressable accessibilityRole="button"
+        accessibilityLabel={openerLabel}
+        {...skipActions(swipe, onOpen, previous !== null, next !== null)}
+        onPress={onOpen} style={styles.opener}>
+        {cover}
+        <SwipeTitles swipe={swipe} current={{ key: current ?? '', title, subtitle }} previous={previous} next={next}
+          twoLines={twoLines} statusShown={status !== null || loading === 'slow'} onlyInView
+          leadingInset={miniTitleInset} maxFontSizeMultiplier={limit} titleStyle={titleStyle}
+          currentTitle={<MarqueeTitle key={`${current}-${compact}`} title={title || ' '} mini visible={!preview}
+            maxFontSizeMultiplier={limit} style={titleStyle} />}
+          subtitleStyle={[styles.subtitle, { color: status ? colors.text : colors.muted }]} />
+      </Pressable>
+      {!compact && <Destination onDevices={preview ? undefined : onDevices} preview={preview} />}
+      {/* The keyboard must not shift the buttons inside the tab accessory. */}
+      <Host ignoreSafeArea="all" style={{ width: showHeart ? 2 * buttonWidth : buttonWidth, height: 44 }}>
+        <HStack spacing={0} modifiers={[frame({ maxHeight: Infinity })]}>
+          {showHeart && <Heart preview={preview} />}
           <IconButton symbol={playing ? 'pause.fill' : 'play.fill'} label={playPauseLabel(playing, loading)}
             busy={loading !== 'none'} size={compact ? 19 : 21} width={buttonWidth} onPress={preview ? undefined : togglePlay} />
         </HStack>
@@ -133,15 +132,13 @@ function Destination({ onDevices, preview }: { onDevices?: () => void; preview: 
     holdFeedback();
     onDevices?.();
   };
-  return <RNHostView matchContents>
-    <Pressable ref={button} accessibilityRole="button" accessibilityLabel={destination.label}
-      {...(!preview ? playbackDestinationAccessibility(routePicker !== null, activate, onDevices) : {})}
-      disabled={preview} onPress={activate} onLongPress={devices}
-      style={({ pressed }) => [styles.destination, pressed && styles.pressed]}>
-      <SymbolView name={destination.icon as never} size={destinationSymbol} weight="regular" resizeMode="scaleAspectFit"
-        tintColor={destination.away ? colors.accent : colors.text} style={styles.symbol} />
-    </Pressable>
-  </RNHostView>;
+  return <Pressable ref={button} accessibilityRole="button" accessibilityLabel={destination.label}
+    {...(!preview ? playbackDestinationAccessibility(routePicker !== null, activate, onDevices) : {})}
+    disabled={preview} onPress={activate} onLongPress={devices}
+    style={({ pressed }) => [styles.destination, pressed && styles.pressed]}>
+    <SymbolView name={destination.icon as never} size={destinationSymbol} weight="regular" resizeMode="scaleAspectFit"
+      tintColor={destination.away ? colors.accent : colors.text} style={styles.symbol} />
+  </Pressable>;
 }
 
 /** The playing song's heart: filled in the cover/glass liked purple once saved, matching Now Playing, the queue and collection pages over the translucent glass pill. */
@@ -157,10 +154,12 @@ function Heart({ preview }: { preview: boolean }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  row: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4 },
+  inline: { paddingLeft: 10 },
   destination: { width: buttonWidth, height: 44, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.35 },
   symbol: { width: destinationSymbol, height: destinationSymbol },
-  opener: { flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: coverGap },
+  opener: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44, overflow: 'hidden' },
   // SwiftUI's subheadline and caption, which grow with the system text size as these do.
   title: { fontSize: 15, lineHeight: 20, fontWeight: '600' },
   subtitle: { fontSize: 12, lineHeight: 16 },

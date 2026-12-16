@@ -2,6 +2,7 @@ import { Blob } from 'node:buffer'
 import { ApiError, type ApiClient } from '@squirmy/client-core'
 import type { PlaybackDescriptor } from '@squirmy/contracts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createAccountStorage } from '@/auth/external-storage'
 import { albumDetail, lyricsFor, summary, track } from '@/fixtures/catalog'
 import { OfflinePlayback, offlineAudioBlob } from '@/offline/playback'
 import { downloadedTrack, downloadKey, emptyDownloads, offlineTrackKey, OfflineDownloadStore, type DownloadStorage, type DownloadTarget } from './offline-downloads'
@@ -55,6 +56,59 @@ function setup() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('offline downloads', () => {
+  it('restores only IDs used by saved external songs, covers and collections before publishing the index', async () => {
+    const { storage } = memory()
+    const account = createAccountStorage('alice')
+    const id = (n: number) => '00000000-0000-8000-8000-00000000000' + n
+    account.set('id.' + id(1), 'track:42')
+    account.set('id.' + id(2), 'album:42')
+    account.set('id.' + id(3), '["42","cover-tag"]')
+    account.set('id.' + id(4), 'collection:42')
+    account.set('id.' + id(5), 'no-download')
+    account.set('id.' + id(6), 'https://music.example/cover?apiKey=secret')
+    const store = new OfflineDownloadStore('alice', storage, account)
+    const track = {
+      ...song, id: id(1), artists: [{ id: id(6), name: 'Artist' }],
+      album: { ...album, id: id(2), artwork: { id: id(3), color: null, thumbhash: null } },
+    }
+    const target = { kind: 'album' as const, summary: { ...collection.summary, id: id(4) } }
+    const api = {
+      streaming: { playback: async () => ({ ...descriptor, url: 'https://music.example/rest/download?apiKey=secret' }) },
+      catalog: { lyrics: async () => null },
+    } as unknown as ApiClient
+    vi.stubGlobal('Blob', Blob)
+    await store.download(target, () => [track], api, {}, new AbortController().signal,
+      async () => new Response('audio', { headers: { 'content-type': 'audio/flac' } }))
+    expect(JSON.stringify(await storage.read())).not.toMatch(/secret|no-download|music\.example/)
+    const fresh = createAccountStorage('alice')
+    expect(fresh.get('id.' + id(1))).toBeNull()
+    const restored = new OfflineDownloadStore('alice', storage, fresh)
+    const publish = vi.fn(() => fresh.get('id.' + id(3)))
+    restored.subscribe(publish)
+    await restored.initialize()
+    expect(publish).toHaveReturnedWith('["42","cover-tag"]')
+    expect([1, 2, 4, 5, 6].map(n => fresh.get('id.' + id(n)))).toEqual(['track:42', 'album:42', 'collection:42', null, null])
+    await restored.remove()
+    expect(await storage.read()).toEqual(emptyDownloads)
+  })
+
+  it('repairs metadata on a previously downloaded song without requesting audio again', async () => {
+    const { storage, download, playback, fetch } = setup()
+    const track = { ...song, id: '00000000-0000-8000-8000-000000000007' }
+    const target = { kind: 'track' as const, summary: track }
+    await download(target, [track])
+    const account = createAccountStorage('alice')
+    account.set('id.' + track.id, 'track:7')
+    const store = new OfflineDownloadStore('alice', storage, account)
+    const api = { streaming: { playback } } as unknown as ApiClient
+    await store.download(target, () => [track], api, {}, new AbortController().signal)
+    expect(playback).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalledOnce()
+    const fresh = createAccountStorage('alice')
+    await new OfflineDownloadStore('alice', storage, fresh).initialize()
+    expect(fresh.get('id.' + track.id)).toBe('track:7')
+  })
+
   it('prefers the requested album, otherwise the first downloaded copy, and follows index changes', async () => {
     const { store, download } = setup()
     const alternate = { ...song, album: { ...album, id: '00000000-0000-4000-8200-000000000099' } }
@@ -150,5 +204,38 @@ describe('offline downloads', () => {
     }
     expect(remote).not.toHaveBeenCalled()
     resolver.dispose()
+  })
+
+  it('accepts external application/octet-stream audio, strips credentialed URLs, and drops empty lyrics', async () => {
+    const { responses, storage } = memory()
+    const store = new OfflineDownloadStore('ext-user', storage)
+    const externalDescriptor: PlaybackDescriptor = {
+      ...descriptor,
+      url: 'https://music.example.com/rest/download?id=1&apiKey=super-secret',
+      bytes: null,
+    }
+    const api = {
+      streaming: { playback: vi.fn(async () => externalDescriptor) },
+      catalog: {
+        lyrics: vi.fn(async () => ({
+          trackId: song.id,
+          source: 'Jellyfin',
+          instrumental: false,
+          plain: null,
+          synced: null,
+          lines: [],
+        })),
+      },
+    } as unknown as ApiClient
+    const customFetch = vi.fn(async () => new Response('audio', { headers: { 'content-type': 'application/octet-stream' } }))
+    vi.stubGlobal('Blob', Blob)
+
+    await store.download(single, () => [song], api, { codecs: 'flac' }, new AbortController().signal, customFetch)
+
+    expect(customFetch).toHaveBeenCalledWith('https://music.example.com/rest/download?id=1&apiKey=super-secret', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    const saved = store.getIndex().tracks[offlineTrackKey(song.id, album.id)]!
+    expect(saved.descriptor.url).toBe('')
+    expect(saved.lyrics).toBeNull()
+    expect(responses.get(saved.cacheKey)?.headers.get('content-type')).toBe('audio/flac')
   })
 })

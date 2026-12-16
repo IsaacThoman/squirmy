@@ -103,7 +103,9 @@ export function DownloadsPanel({ onPlay, search }: DownloadsPanelProps) {
       <FormError message={error ?? undefined} />
       {empty && (
         <EmptyState icon={<Download />} title="No downloads in this browser" headingLevel={search ? 2 : 3}
-          description="Saved music elsewhere? Open that app or browser to listen offline. To save music here, choose “Download for offline” from a song, album or playlist menu while online." />
+          description={downloads.canDownload
+            ? 'Saved music elsewhere? Open that app or browser to listen offline. To save music here, choose “Download for offline” from a song, album or playlist menu while online.'
+            : 'This account does not have permission to download music from this server.'} />
       )}
       {term && tracks.length > 0 && !visibleCollections.length && !visibleTracks.length && (
         <EmptyState icon={<SearchX />} title={`No downloads match “${term}”`} description="Try a song, artist, album or playlist."

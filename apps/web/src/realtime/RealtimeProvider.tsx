@@ -3,6 +3,7 @@ import { HEARTBEAT_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS, queryKeys, type EntityChan
 import { onlineManager, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSocketFactory } from '@/api/services'
+import { useIsExternal } from '@/auth/external'
 import { applyChanges } from './apply-changes'
 import { RealtimeContext, type Realtime } from './realtime-context'
 
@@ -33,7 +34,15 @@ export const STALE_AFTER_MS = HEARTBEAT_INTERVAL_MS + HEARTBEAT_TIMEOUT_MS
  * and answers the server's pings from the socket's message handler, which browsers do not
  * throttle the way they throttle timers, so it stays listed while it can still play.
  */
+const externalRealtime: Realtime = { socket: null, connected: true, down: false, subscribe: () => () => {} }
+
 export function RealtimeProvider({ children }: { children: ReactNode }) {
+  const external = useIsExternal()
+  if (external) return <RealtimeContext value={externalRealtime}>{children}</RealtimeContext>
+  return <SocketRealtimeProvider>{children}</SocketRealtimeProvider>
+}
+
+function SocketRealtimeProvider({ children }: { children: ReactNode }) {
   const createSocket = useSocketFactory()
   const queryClient = useQueryClient()
   const [socket] = useState(createSocket)

@@ -10,6 +10,7 @@ import { useAvailability, useCanPlay, useDownloadManager, useTrackDownload, useV
 import { markKey, trackMark, unavailableReason } from '../downloads/model';
 import { runTrackEntry, trackMenuEntries } from '../native/menuEntries';
 import { useCurrentTrackState, usePlaybackActions, useSessionSelection, useTrackLoading } from '../playback';
+import { useCapabilities } from './capabilities';
 import type { SongListProps } from './SongList';
 import { playSongRow, sameRow, songRows, type SongRowItem } from './rows';
 import { nearRows, quickActions, songListItem, songRowId, songRowOfId, songSwipes, type SongRowState } from './songListItems';
@@ -332,14 +333,18 @@ function SongRowMenu({ request, row, options, perform, onAnswer }: {
   const canPlay = useCanPlay(track);
   const playable = !row.forceUnavailable && canPlay;
   const current = useCurrentTrackState(track.id);
-  const wantlist = useWantlistEnabled();
-  const sharing = useSharingEnabled();
-  const ratings = useRatingsEnabled();
+  const capabilities = useCapabilities();
+  const wantlist = useWantlistEnabled() && capabilities.wantlist;
+  const sharing = useSharingEnabled() && capabilities.sharing;
+  const ratings = useRatingsEnabled() && capabilities.ratings;
   const wanted = useWanted(track.id);
   const wantFailure = useWantFailure(track.id);
   const viewer = useViewer();
   useLayoutEffect(() => {
-    const actions = trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
+    const actions = trackActions(track, {
+      liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings,
+      canDownload: capabilities.canDownload, blocks: capabilities.blocks, similarSongs: capabilities.similarTrack, playlists: capabilities.playlists,
+    },
       options(playable));
     onAnswer(request, trackMenuEntries(actions), id => runTrackEntry(actions, id, perform));
     // Answered once, as the menu opens.

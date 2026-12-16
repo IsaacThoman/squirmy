@@ -69,7 +69,10 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   const { state } = useAccount();
   const screen = useSettingsScreen();
   const { settings, update } = screen;
-  const passkeysAvailable = state.status === 'signedIn' && Boolean(state.server.passkeysAvailable && supportsPasskeys());
+  const external = state.status === 'signedIn' ? state.server.external : undefined;
+  const isExternal = Boolean(external);
+  const showRatings = !isExternal || external?.kind === 'subsonic';
+  const passkeysAvailable = state.status === 'signedIn' && !isExternal && Boolean(state.server.passkeysAvailable && supportsPasskeys());
   const lastFm = screen.lastFm;
   const equalizerAvailable = useEqualizerAvailable();
   const [equalizer] = useEqualizerSetting();
@@ -87,7 +90,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
       {/* Each footer sits under the one setting it explains, so a setting with one is last in its section or alone. */}
       <Section title="Playback">
         {/* The account's order of formats, first one named, each fetched on demand or not: on its own page. */}
-        <SheetLink page="settings/audio-format" title="Audio Format" value={audioFormatSummary(audioFormatRules(settings))} />
+        {!isExternal && <SheetLink page="settings/audio-format" title="Audio Format" value={audioFormatSummary(audioFormatRules(settings))} />}
         <SheetLink page="settings/normalization" title="Volume Normalization"
           value={normalizationOptions.find(option => option.value === settings.normalization)?.label} />
         {/* The device's own, so they change at once and need no account settings. */}
@@ -109,22 +112,24 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
         </Toggle>
         {screen.errors.playback && <ServiceError message={screen.errors.playback} />}
       </Section>
-      <Section title="Library" footer={<Footer>All Server Music adds every album on this server, not only what you heart and upload.</Footer>}>
+      {showRatings && <Section title="Library" footer={<Footer>{isExternal
+        ? 'Rate songs from one to five stars in their menus.'
+        : 'All Server Music adds every album on this server, not only what you heart and upload.'}</Footer>}>
         <Toggle isOn={settings.showRatings ?? false} onIsOnChange={screen.setShowRatings} modifiers={toggle}>
           <Text>Star Ratings</Text>
         </Toggle>
-        <Toggle isOn={settings.libraryIncludesServerMusic} onIsOnChange={screen.setLibraryIncludesServerMusic} modifiers={toggle}>
+        {!isExternal && <Toggle isOn={settings.libraryIncludesServerMusic} onIsOnChange={screen.setLibraryIncludesServerMusic} modifiers={toggle}>
           <Text>All Server Music</Text>
-        </Toggle>
+        </Toggle>}
         {screen.errors.library && <ServiceError message={screen.errors.library} />}
-      </Section>
-      <Section footer={<Footer>{screen.explicitRestricted ? explicitRestrictedNote
+      </Section>}
+      {!isExternal && <Section footer={<Footer>{screen.explicitRestricted ? explicitRestrictedNote
         : 'When this is off, songs marked explicit are grayed out and never play on their own.'}</Footer>}>
         <Toggle isOn={screen.allowExplicit} onIsOnChange={screen.setAllowExplicit} modifiers={[...toggle, disabled(screen.explicitRestricted)]}>
           <Text>Explicit Content</Text>
         </Toggle>
-      </Section>
-      <Section title="Privacy" footer={<Footer>Others on this server see what you’re playing, here and in other music apps connected to it.</Footer>}>
+      </Section>}
+      {!isExternal && <Section title="Privacy" footer={<Footer>Others on this server see what you’re playing, here and in other music apps connected to it.</Footer>}>
         <Toggle isOn={settings.shareActivity} onIsOnChange={screen.setShareActivity} modifiers={toggle}>
           <Text>Listening Activity</Text>
         </Toggle>
@@ -132,25 +137,27 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
           <Text>Now Playing in Other Apps</Text>
         </Toggle>
         {screen.errors.privacy && <ServiceError message={screen.errors.privacy} />}
-      </Section>
+      </Section>}
     </> : screen.settingsFailure
       ? <LoadFailure title="Couldn’t load your settings" failure={screen.settingsFailure} />
       : <Section modifiers={clearRow}><HStack><Spacer /><ProgressView /><Spacer /></HStack></Section>}
-    {/* Settings' own failure says it already; the connections have one only when they fail alone. */}
-    {screen.scrobblingFailure && !screen.settingsFailure
-      && <LoadFailure title="Couldn’t load scrobbling" failure={screen.scrobblingFailure} />}
-    {screen.listenBrainz && <ListenBrainzSection service={screen.listenBrainz} enabled={screen.scrobbleEnabled(screen.listenBrainz)}
-      busy={screen.connectingListenBrainz} error={screen.errors.listenbrainz} onConnect={screen.connectListenBrainz}
-      onToggle={enabled => screen.setScrobbling('listenbrainz', enabled)} onDisconnect={() => screen.disconnect('listenbrainz')} />}
-    {/* Without the server's Last.fm key there is nothing to connect; only an admin can add one. */}
-    {lastFm?.available && <Section title="Last.fm" footer={<Footer>{scrobbleFooter(lastFm, screen.scrobbleEnabled(lastFm))}</Footer>}>
-      <ServiceStatus service={lastFm} enabled={screen.scrobbleEnabled(lastFm)} onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />
-      {lastFm.connected && !lastFm.needsAttention
-        ? <Button label="Disconnect" role="destructive" onPress={() => screen.disconnect('lastfm')} />
-        : <Button label={lastFm.connected ? 'Connect Again' : 'Connect'} onPress={screen.connectLastFm} />}
-      {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
-    </Section>}
-    {lastFm && !lastFm.available && screen.isAdmin && <Section footer={<Footer>{lastFmAdminNote}</Footer>}>{null}</Section>}
+    {!isExternal && <>
+      {/* Settings' own failure says it already; the connections have one only when they fail alone. */}
+      {screen.scrobblingFailure && !screen.settingsFailure
+        && <LoadFailure title="Couldn’t load scrobbling" failure={screen.scrobblingFailure} />}
+      {screen.listenBrainz && <ListenBrainzSection service={screen.listenBrainz} enabled={screen.scrobbleEnabled(screen.listenBrainz)}
+        busy={screen.connectingListenBrainz} error={screen.errors.listenbrainz} onConnect={screen.connectListenBrainz}
+        onToggle={enabled => screen.setScrobbling('listenbrainz', enabled)} onDisconnect={() => screen.disconnect('listenbrainz')} />}
+      {/* Without the server's Last.fm key there is nothing to connect; only an admin can add one. */}
+      {lastFm?.available && <Section title="Last.fm" footer={<Footer>{scrobbleFooter(lastFm, screen.scrobbleEnabled(lastFm))}</Footer>}>
+        <ServiceStatus service={lastFm} enabled={screen.scrobbleEnabled(lastFm)} onToggle={enabled => screen.setScrobbling('lastfm', enabled)} />
+        {lastFm.connected && !lastFm.needsAttention
+          ? <Button label="Disconnect" role="destructive" onPress={() => screen.disconnect('lastfm')} />
+          : <Button label={lastFm.connected ? 'Connect Again' : 'Connect'} onPress={screen.connectLastFm} />}
+        {screen.errors.lastfm && <ServiceError message={screen.errors.lastfm} />}
+      </Section>}
+      {lastFm && !lastFm.available && screen.isAdmin && <Section footer={<Footer>{lastFmAdminNote}</Footer>}>{null}</Section>}
+    </>}
     {/* This device's own, so they show without the account's settings. */}
     {backdropStyleAvailable() && <Section title="Appearance" footer={<Footer>{backdropStyleNote(backdropStyle.blur)}</Footer>}>
       <Toggle isOn={backdropStyle.blur} onIsOnChange={blur => setBackdropStyle({ blur })} modifiers={toggle}>
@@ -166,7 +173,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
         <Text>{tabBarMinimizeLabel}</Text>
       </Toggle>
     </Section>}
-    {mediaSuggestionsAvailable() && <Section title="Lock Screen" footer={<Footer>{mediaSuggestionsNote}</Footer>}>
+    {!isExternal && mediaSuggestionsAvailable() && <Section title="Lock Screen" footer={<Footer>{mediaSuggestionsNote}</Footer>}>
       <Toggle isOn={mediaSuggestions} onIsOnChange={setMediaSuggestions} modifiers={toggle}>
         <Text>{mediaSuggestionsLabel}</Text>
       </Toggle>
@@ -174,11 +181,11 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
     <Section>
       {passkeysAvailable && <SheetLink page="settings/passkeys" title="Passkeys" />}
       <SheetLink page="settings/storage" title="Storage" />
-      {watch?.paired && <SheetLink page="settings/watch" title="Apple Watch" />}
+      {!isExternal && watch?.paired && <SheetLink page="settings/watch" title="Apple Watch" />}
     </Section>
-    <Section>
+    {!isExternal && <Section>
       <SheetLink page="delete-account" title="Delete Account" />
-    </Section>
+    </Section>}
   </SheetPage>;
 }
 
@@ -251,8 +258,11 @@ export function EqualizerPage() {
  */
 export function AudioFormatPage({ onClose }: { onClose?: () => void }) {
   const colors = useColors();
+  const { state } = useAccount();
   const { settings, settingsFailure, update, errors } = useSettingsScreen();
   const viewer = useViewer();
+  const isExternal = state.status === 'signedIn' && Boolean(state.server.external);
+  if (isExternal) return null;
   const rules = audioFormatRules(settings);
   const capable = atmosCapable(supportedCodecs());
   const save = (audioFormats: ReturnType<typeof audioFormatRules>) => update({ audioFormats });
@@ -285,6 +295,8 @@ export function AudioFormatPage({ onClose }: { onClose?: () => void }) {
 }
 
 export function PasskeysPage() {
+  const { state } = useAccount();
+  if (state.status === 'signedIn' && state.server.external) return null;
   return <SheetPage title="Passkeys"><PasskeysSection /></SheetPage>;
 }
 
@@ -293,6 +305,8 @@ export function StoragePage() {
 }
 
 export function WatchPage() {
+  const { state } = useAccount();
+  if (state.status === 'signedIn' && state.server.external) return null;
   return <SheetPage title="Apple Watch"><WatchSection /></SheetPage>;
 }
 

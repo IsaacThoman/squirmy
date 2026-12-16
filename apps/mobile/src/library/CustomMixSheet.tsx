@@ -6,6 +6,7 @@ import { loadFailure } from '../data/errors';
 import { useMix } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { SheetAction, SheetFrame, SheetLoading, SheetNote } from '../SheetUI';
+import { useCapabilities } from './capabilities';
 import { findTemplate } from './customMix';
 import { CustomMixForm } from './CustomMixScreen';
 import { pageHref, useCurrentTab } from './links';
@@ -22,11 +23,20 @@ const MaterialPlaceholder = Platform.OS === 'android'
 export function CustomMixSheet({ id, template }: { id?: string; template?: string }) {
   const router = useRouter();
   const tab = useCurrentTab();
+  const { customMixes } = useCapabilities();
   const close = () => closeSheet(router);
   const saved = (mix: MixDetail, created: boolean) => {
     close();
     if (created) router.navigate(pageHref(tab, 'songs', `mix~${mix.id}`));
   };
+  if (!customMixes) {
+    const message = 'Custom mixes need a Squirmy server.';
+    if (MaterialPlaceholder) return <MaterialPlaceholder title="Custom mix" onClose={close} error={message} />;
+    return <SheetFrame title="Custom Mix" onClose={close}>
+      <SheetNote>{message}</SheetNote>
+      <SheetAction title="Close" onPress={close} />
+    </SheetFrame>;
+  }
   if (id) return <EditCustomMix id={id} onClose={close} onSaved={saved} />;
   return <CustomMixForm template={findTemplate(template)?.id} onClose={close} onSaved={saved} />;
 }

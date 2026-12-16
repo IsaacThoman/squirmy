@@ -1,4 +1,4 @@
-import { searchItemKey, tooShortToSearch, type RecentSearch, type SearchFilter, type SearchItem } from '@squirmy/client-core'
+import { searchFilters, searchItemKey, tooShortToSearch, type RecentSearch, type SearchFilter, type SearchItem } from '@squirmy/client-core'
 import type { SearchFacets, TrackSummary } from '@squirmy/contracts'
 import { Download, Play, RotateCw, Search, SlidersHorizontal, WifiOff, X } from 'lucide-react'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
@@ -67,6 +67,8 @@ type SearchViewProps = {
   query: string
   onQueryChange: (query: string) => void
   filter: SearchFilter
+  /** Subset of filter chips to offer; defaults to every filter. */
+  filters?: readonly SearchFilter[]
   onFilterChange: (filter: SearchFilter) => void
   facets?: SearchFacets
   onFacetsChange?: (facets: SearchFacets) => void
@@ -94,7 +96,7 @@ const RECENT_ITEMS = 10
  * recently viewed results and genres, or says what to do.
  */
 export function SearchView(props: SearchViewProps) {
-  const { query, onQueryChange, filter, onFilterChange, facets, onFacetsChange, list, recents, onRemoveRecent, onClearRecents, genres, onBrowseGenre, onChoose, reasonFor } = props
+  const { query, onQueryChange, filter, filters, onFilterChange, facets, onFacetsChange, list, recents, onRemoveRecent, onClearRecents, genres, onBrowseGenre, onChoose, reasonFor } = props
   const term = query.trim()
   const touch = useMediaQuery('(pointer: coarse)')
   const offline = useOffline()
@@ -128,7 +130,7 @@ export function SearchView(props: SearchViewProps) {
       <Page className="flex flex-col gap-6">
         <div ref={rows} onKeyDown={onRowsKeyDown} className="contents">
           {/* Keep the controls available offline to get back to a cached filter. */}
-          {term && <SearchControls filter={filter} onFilterChange={onFilterChange} facets={facets} onFacetsChange={onFacetsChange} />}
+          {term && <SearchControls filter={filter} filters={filters} onFilterChange={onFilterChange} facets={facets} onFacetsChange={onFacetsChange} />}
           {localOnly ? (
             <EmptyState
               icon={<WifiOff />} title="You’re offline" headingLevel={2}
@@ -180,11 +182,11 @@ function DownloadsLink({ term, primary }: { term: string; primary?: boolean }) {
 }
 
 const facetCount = (facets?: SearchFacets) => [facets?.quality, facets?.decade, facets?.liked].filter(Boolean).length
-const scopeOptions = (Object.keys(filterLabels) as SearchFilter[]).map(value => ({
-  value, label: value === 'all' ? 'All results' : filterLabels[value],
-}))
 
-function SearchControls({ filter, onFilterChange, facets, onFacetsChange }: Pick<SearchViewProps, 'filter' | 'onFilterChange' | 'facets' | 'onFacetsChange'>) {
+function SearchControls({ filter, filters = searchFilters, onFilterChange, facets, onFacetsChange }: Pick<SearchViewProps, 'filter' | 'filters' | 'onFilterChange' | 'facets' | 'onFacetsChange'>) {
+  const scopeOptions = useMemo(() => filters.map(value => ({
+    value, label: value === 'all' ? 'All results' : filterLabels[value],
+  })), [filters])
   const narrow = useMediaQuery('(width < 768px)')
   const [expanded, setExpanded] = useState(false)
   const id = useId()
@@ -202,16 +204,16 @@ function SearchControls({ filter, onFilterChange, facets, onFacetsChange }: Pick
             </Button>
           )}
         </div>
-      ) : <Filters value={filter} onChange={onFilterChange} />}
+      ) : <Filters value={filter} filters={filters} onChange={onFilterChange} />}
       {controls && <div id={id} hidden={narrow && !expanded}>{controls}</div>}
     </div>
   )
 }
 
-function Filters({ value, onChange }: { value: SearchFilter; onChange: (filter: SearchFilter) => void }) {
+function Filters({ value, filters, onChange }: { value: SearchFilter; filters: readonly SearchFilter[]; onChange: (filter: SearchFilter) => void }) {
   return (
     <div role="group" aria-label="Show" className="scrollbar-none -mx-1 -my-1 flex gap-1.5 overflow-x-auto px-1 py-1">
-      {(Object.keys(filterLabels) as SearchFilter[]).map(filter => (
+      {filters.map(filter => (
         <button
           key={filter}
           type="button"
@@ -338,6 +340,7 @@ function Results({ term, filter, filtered, list, reasonFor, onChoose }: ResultsP
           playlists: actions.playlists,
           canShare: actions.canShare,
           canDownloadFile: actions.canDownloadFile,
+          canBlock: actions.canBlock,
           offline,
           ratings: actions.ratings,
           act: action => actions.onAction(action, track, songIndex!),

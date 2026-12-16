@@ -15,6 +15,7 @@ import { useCurrentTrackState, usePlaybackActions } from '../playback';
 import { usePlayerTransition } from '../player/transition';
 import { useQueueEdits } from '../player/useQueueEdits';
 import { playbackStatus } from '../player/usePlaybackStatus';
+import { useCapabilities } from './capabilities';
 import { pageHref } from './links';
 import { tabIn } from './tabs';
 import { reportQueued } from './queued';
@@ -30,11 +31,12 @@ export { continueAction, trackActionKey, trackActions, type TrackAction, type Tr
  */
 export function useSetRating() {
   const api = useSignedInApi();
+  const capabilities = useCapabilities();
   const queryClient = useQueryClient();
   const tracks = useTrackStore();
   const sequence = useRef(new Map<string, number>());
   return useCallback((track: TrackSummary, stars: number) => {
-    if (!api) return;
+    if (!api || !capabilities.ratings) return;
     const token = (sequence.current.get(track.id) ?? 0) + 1;
     sequence.current.set(track.id, token);
     const patch = (rating: number | null) => {
@@ -48,7 +50,7 @@ export function useSetRating() {
       patch(track.rating ?? null);
       playbackStatus.report({ message: `Couldn’t rate “${track.title}”` });
     });
-  }, [api, queryClient, tracks]);
+  }, [api, capabilities.ratings, queryClient, tracks]);
 }
 
 /** Whether the track was downloaded on its own, as opposed to with an album or playlist. */
@@ -68,16 +70,17 @@ export function useTrackActionRunner(inSheet = false) {
   const navigation = useNavigationContainerRef();
   const { close } = usePlayerTransition();
   const api = useSignedInApi();
+  const capabilities = useCapabilities();
   const actions = usePlaybackActions();
   const { setLiked, setWanted, setArtistBlocked, setTrackBlocked } = useLibraryActions();
   const manager = useDownloadManager();
   const serverUrl = useServerUrl();
   const setRating = useSetRating();
-  const live = useRef({ api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating });
-  live.current = { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating };
+  const live = useRef({ api, capabilities, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating });
+  live.current = { api, capabilities, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, close, serverUrl, setRating };
 
   const perform = useCallback((track: TrackSummary, action: TrackAction, { playlist }: TrackActionOptions = {}) => {
-    const { api, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, serverUrl, setRating } = live.current;
+    const { api, capabilities, actions, setLiked, setWanted, setArtistBlocked, setTrackBlocked, manager, serverUrl, setRating } = live.current;
     switch (action.id) {
       case 'play': return actions.playNow(track);
       case 'resume': return actions.play();
@@ -90,19 +93,19 @@ export function useTrackActionRunner(inSheet = false) {
         return undefined;
       case 'like': return setLiked('track', track.id, true, track.title);
       case 'unlike': return setLiked('track', track.id, false, track.title);
-      case 'download': return void manager?.addTrack(track);
-      case 'retryDownload': return void manager?.retry();
+      case 'download': return capabilities.canDownload ? void manager?.addTrack(track) : undefined;
+      case 'retryDownload': return capabilities.canDownload ? void manager?.retry() : undefined;
       case 'removeDownload': return void manager?.removeTrack(track.id);
-      case 'rate': return setRating(track, action.rating ?? 0);
-      case 'share': return api ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title, by: track.artistCredit, artwork: track.album?.artwork }, action.expiresIn) : undefined;
-      case 'want': return setWanted('track', track.id, true, track.title);
-      case 'unwant': return setWanted('track', track.id, false, track.title);
-      case 'blockTrack': return void setTrackBlocked(track.id, true, track.title);
-      case 'unblockTrack': return void setTrackBlocked(track.id, false, track.title);
+      case 'rate': return capabilities.ratings ? setRating(track, action.rating ?? 0) : undefined;
+      case 'share': return api && capabilities.sharing ? shareLink(api, serverUrl, { kind: 'track', id: track.id, albumId: track.album?.id ?? null, title: track.title, by: track.artistCredit, artwork: track.album?.artwork }, action.expiresIn) : undefined;
+      case 'want': return capabilities.wantlist ? setWanted('track', track.id, true, track.title) : undefined;
+      case 'unwant': return capabilities.wantlist ? setWanted('track', track.id, false, track.title) : undefined;
+      case 'blockTrack': return capabilities.blocks ? void setTrackBlocked(track.id, true, track.title) : undefined;
+      case 'unblockTrack': return capabilities.blocks ? void setTrackBlocked(track.id, false, track.title) : undefined;
       case 'blockArtist':
-        return action.artistRef ? void setArtistBlocked(action.artistRef.id, true, action.artistRef.name) : undefined;
+        return capabilities.blocks && action.artistRef ? void setArtistBlocked(action.artistRef.id, true, action.artistRef.name) : undefined;
       case 'unblockArtist':
-        return action.artistRef ? void setArtistBlocked(action.artistRef.id, false, action.artistRef.name) : undefined;
+        return capabilities.blocks && action.artistRef ? void setArtistBlocked(action.artistRef.id, false, action.artistRef.name) : undefined;
       case 'remove': return playlist?.onRemove?.(playlist.itemId);
       default: return undefined;
     }
@@ -148,9 +151,10 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
   const download = useTrackDownload(track?.id);
   const onItsOwn = useDownloadedOnItsOwn(track?.id, download);
   const current = useCurrentTrackState(track?.id);
-  const wantlist = useWantlistEnabled();
-  const sharing = useSharingEnabled();
-  const ratings = useRatingsEnabled();
+  const capabilities = useCapabilities();
+  const wantlist = useWantlistEnabled() && capabilities.wantlist;
+  const sharing = useSharingEnabled() && capabilities.sharing;
+  const ratings = useRatingsEnabled() && capabilities.ratings;
   const wanted = useWanted(track?.id);
   const likeFailure = useLikeFailure('track', track?.id);
   const wantFailure = useWantFailure(track?.id);
@@ -163,7 +167,10 @@ export function useTrackActions(track: TrackSummary | undefined, options: TrackA
     onRemove: options.playlist.onRemove ?? ((itemId: string) => playlists.removeItem(options.playlist!.id, itemId)),
   };
   // The page the song is shown on is not offered again: no Go to artist, nor Block artist, on that artist's own page.
-  return trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings },
+  return trackActions(track, {
+    liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings,
+    canDownload: capabilities.canDownload, blocks: capabilities.blocks, similarSongs: capabilities.similarTrack, playlists: capabilities.playlists,
+  },
     { playlist, album: options.album, artist: options.artist, continueHere: options.continueHere })
     .filter(action => {
       if ((action.id === 'play' || action.id === 'resume') && !edits.control) return false;

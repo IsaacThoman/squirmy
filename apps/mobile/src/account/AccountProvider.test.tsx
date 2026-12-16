@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   clearCache: vi.fn(),
   logout: vi.fn(async () => undefined),
   deleteAccount: vi.fn(async () => undefined),
+  unauthorized: [] as Array<() => void>,
+  loginExternal: vi.fn(),
   accounts: [] as AccountChoice[],
   tokens: new Map<string, string | null>(),
   initial: null as { server: Server; token: string | null; user: typeof userA | null } | null,
@@ -59,14 +61,18 @@ vi.mock('../data/cache', () => ({
 }));
 vi.mock('@squirmy/client-core', async original => ({
   ...await original<typeof import('@squirmy/client-core')>(),
-  createApiClient: () => ({
-    auth: {
-      logout: mocks.logout,
-      deleteAccount: mocks.deleteAccount,
-      me: vi.fn(async () => userA),
-      setupStatus: vi.fn(async () => ({})),
-    },
-  }),
+  loginExternal: mocks.loginExternal,
+  createApiClient: ({ onUnauthorized }: { onUnauthorized?: () => void }) => {
+    if (onUnauthorized) mocks.unauthorized.push(onUnauthorized);
+    return {
+      auth: {
+        logout: mocks.logout,
+        deleteAccount: mocks.deleteAccount,
+        me: vi.fn(async () => userA),
+        setupStatus: vi.fn(async () => ({})),
+      },
+    };
+  },
 }));
 vi.mock('@tanstack/react-query', async original => {
   const query = await original<typeof import('@tanstack/react-query')>();
@@ -86,6 +92,8 @@ vi.mock('./storage', () => ({
   }),
   keychain: { refused: false, onRefused: () => () => undefined },
   clientDevice: async () => ({ id: 'd1', name: 'iPhone', kind: 'ios' }),
+  randomUUID: () => crypto.randomUUID(),
+  externalStorage: () => ({ get: () => null, set: vi.fn() }),
   rememberUsername: vi.fn(),
 }));
 
@@ -100,6 +108,8 @@ beforeEach(() => {
   mocks.clearMusicMemory.mockClear();
   mocks.clearCache.mockClear();
   mocks.logout.mockClear();
+  mocks.unauthorized = [];
+  mocks.loginExternal.mockReset();
   mocks.deleteAccount.mockClear();
   mocks.accounts = [
     { id: 'acc-a', key: keyA, server: serverA, user: userA, usedAt: 2, current: true, signedIn: true },
@@ -155,6 +165,47 @@ describe('AccountProvider', () => {
       await act(async () => { await view.result.current.deleteAccount(request); });
       expect(localStorage.getItem(recentSearchesStorageKey(keyA))).toBeNull();
       expect(recentSearchesJson(keyA)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('ignores an old unauthorized response when the new account uses the same secret', async () => {
+    mocks.tokens.set(keyB, 'token-a');
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signedIn'));
+      const expired = mocks.unauthorized.at(-1)!;
+      await act(async () => { await view.result.current.switchTo(keyB); });
+      act(() => expired());
+      expect(mocks.tokens.get(keyB)).toBe('token-a');
+      expect(view.result.current.state).toMatchObject({ status: 'signedIn', user: userB });
+      act(() => mocks.unauthorized.at(-1)!());
+      expect(mocks.tokens.get(keyB)).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('uses distinct Jellyfin device IDs and logs out a cancelled library choice', async () => {
+    mocks.initial = { server: { ...serverA, protocol: 'jellyfin' }, token: null, user: null };
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetch);
+    mocks.loginExternal.mockImplementation(async (_kind, { deviceId }) => ({
+      token: 'session',
+      account: { kind: 'jellyfin', deviceId, userId: 'user', username: 'alice', serverName: 'Jellyfin',
+        version: '12', canDownload: true, libraries: [{ id: '1', name: 'Music' }, { id: '2', name: 'Concerts' }] },
+    }));
+    const view = renderHook(useAccount, { wrapper: AccountProvider });
+    try {
+      await waitFor(() => expect(view.result.current.state.status).toBe('signIn'));
+      const first = await view.result.current.signIn('alice', 'password');
+      first?.choose?.cancel();
+      await first?.choose?.select('1');
+      expect(view.result.current.state.status).toBe('signIn');
+      expect(fetch).toHaveBeenCalledWith(serverA.url + '/Sessions/Logout', expect.objectContaining({ method: 'POST' }));
+      await view.result.current.signIn('alice', 'password');
+      expect(mocks.loginExternal.mock.calls[0]![1].deviceId).not.toBe(mocks.loginExternal.mock.calls[1]![1].deviceId);
     } finally {
       view.unmount();
     }

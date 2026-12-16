@@ -789,7 +789,10 @@ export function useTrackFile(trackId: string | undefined, albumId: string | null
   const api = useSignedInApi();
   return useQuery({
     queryKey: [...queryKeys.track(trackId ?? ''), 'file', albumId ?? ''],
-    queryFn: async () => (await api!.streaming.playback(trackId!, albumId ? { albumId } : {})).source,
+    // A metadata lookup must not replace a preloaded Jellyfin play session.
+    queryFn: async () => (await api!.streaming.playback(trackId!, {
+      ...albumId ? { albumId } : {}, ...api!.external ? { intent: 'cache' } : {},
+    })).source,
     enabled: Boolean(api && trackId && enabled),
     retry: false,
     staleTime: Infinity,

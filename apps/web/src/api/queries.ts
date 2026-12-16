@@ -454,9 +454,9 @@ export function useUserSettings() {
   return useQuery({ queryKey: queryKeys.settings(), queryFn: () => api.userdata.settings() })
 }
 
-export function useScrobbling() {
+export function useScrobbling(enabled = true) {
   const api = useApi()
-  return useQuery({ queryKey: queryKeys.scrobbling(), queryFn: () => api.scrobble.status() })
+  return useQuery({ queryKey: queryKeys.scrobbling(), queryFn: () => api.scrobble.status(), enabled })
 }
 
 export function useBlockedArtists(enabled = true) {

@@ -78,6 +78,14 @@ export type TrackActionState = {
   sharing?: boolean;
   /** The user shows star ratings (`showRatings`): the menu offers 1 to 5 stars, as on web. */
   ratings?: boolean;
+  /** Whether the account may start or retry offline downloads. */
+  canDownload?: boolean;
+  /** Whether blocking songs and artists is supported by this server. */
+  blocks?: boolean;
+  /** Whether Similar songs mixes for tracks are supported by this server. */
+  similarSongs?: boolean;
+  /** Whether adding songs to playlists is supported by this server. */
+  playlists?: boolean;
 };
 
 /**
@@ -124,17 +132,22 @@ export function ratingAction(track: Pick<TrackSummary, 'rating'>): TrackAction {
  * actions; `useTrackActionRunner` carries one out when it is chosen.
  */
 export function trackActions(track: TrackSummary, state: TrackActionState, { playlist, album, artist, continueHere = false }: TrackActionOptions = {}): TrackAction[] {
-  const { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing = false, ratings = false } = state;
+  const {
+    liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer,
+    sharing = false, ratings = false, canDownload = true, blocks = true, similarSongs = true, playlists = true,
+  } = state;
   const online = !offline;
   const available = online && isPlayable(track, viewer);
   const library = librarySave({ liked });
   const downloadAction: TrackAction | false = download?.state === 'failed' && onItsOwn
-    ? { id: 'retryDownload', title: 'Retry download', icon: 'arrow.clockwise' }
+    ? (canDownload
+      ? { id: 'retryDownload', title: 'Retry download', icon: 'arrow.clockwise' }
+      : { id: 'removeDownload', title: 'Remove download', icon: 'trash', destructive: true })
     : download && onItsOwn
       ? { id: 'removeDownload', title: download.state === 'done' ? 'Remove download' : 'Cancel download',
         icon: download.state === 'done' ? 'trash' : 'xmark.circle', destructive: download.state === 'done' }
       // What plays for this user downloads: a song the server does not have yet is fetched first.
-      : !download && available && { id: 'download', title: 'Download', icon: 'arrow.down.circle' };
+      : !download && available && canDownload && { id: 'download', title: 'Download', icon: 'arrow.down.circle' };
   const items: (TrackAction | false)[] = [
     continueHere && continueAction,
     // The current track can only be resumed; queueing it next would play it twice.
@@ -149,10 +162,10 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
     // Stars grade a song beside the heart; they never put it in the library.
     ratings && online && ratingAction(track),
     downloadAction,
-    playable && online && { id: 'playlist', title: 'Add to playlist', icon: 'text.badge.plus', sheet: true,
+    playlists && playable && online && { id: 'playlist', title: 'Add to playlist', icon: 'text.badge.plus', sheet: true,
       href: { pathname: '/add-to-playlist', params: { trackId: track.id, albumId: track.album?.id ?? '' } } },
     // Opening a mix needs a seed available on the server, even if this device cannot start playback.
-    available && { id: 'similarSongs', title: 'Similar songs', icon: 'waveform',
+    similarSongs && available && { id: 'similarSongs', title: 'Similar songs', icon: 'waveform',
       page: { page: 'songs', id: similarSongsId('track', track.id) } },
     sharing && online && { id: 'share', title: 'Share', icon: 'square.and.arrow.up' },
     // Only what does not play for this user: for someone who may fetch music nothing is wanted.
@@ -161,8 +174,8 @@ export function trackActions(track: TrackSummary, state: TrackActionState, { pla
       ? { id: 'unwant', ...wantFailure === undefined ? { title: 'Remove from wantlist', icon: 'star.slash' } : failed('Couldn’t remove from wantlist') }
       : { id: 'want', ...wantFailure === undefined ? { title: 'Add to wantlist', icon: 'star' } : failed('Couldn’t add to wantlist') }),
     ...trackLinks(track, album, artist),
-    online && { id: track.blocked ? 'unblockTrack' : 'blockTrack', title: trackBlockLabel(track), icon: 'nosign' },
-    ...(online ? blockArtistActions(track, viewer, artist) : []),
+    online && blocks && { id: track.blocked ? 'unblockTrack' : 'blockTrack', title: trackBlockLabel(track), icon: 'nosign' },
+    ...(online && blocks ? blockArtistActions(track, viewer, artist) : []),
     // Who wrote, produced and played on it, each opening their page.
     Boolean(track.credits?.length) && { id: 'credits', title: 'Credits', icon: 'person.2', sheet: true,
       href: { pathname: '/track-credits', params: { id: track.id, albumId: track.album?.id ?? '' } } },

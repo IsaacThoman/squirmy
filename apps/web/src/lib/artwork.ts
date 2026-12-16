@@ -6,16 +6,17 @@ import { thumbHashToDataURL } from 'thumbhash'
 export type ArtUrlBuilder = (artwork: Artwork, size: ArtSize) => string
 
 /** The server's art route, in the form both clients ask for. */
-export const serverArtUrl: ArtUrlBuilder = (artwork, size) => artworkUrl('', artwork, size)!
+export const serverArtUrl: ArtUrlBuilder = (artwork, size) => artworkUrl('', artwork, size) ?? ''
 
 /**
  * The art URL for the page: under the service worker, its `/art/…` path, which the worker keeps
  * for offline use and fetches from the server's route. Only documents the worker controls can
- * use that path; the server answers it with the app's page.
+ * use that path; the server answers it with the app's page. External server URLs pass through unchanged.
  */
 export const apiArtUrl: ArtUrlBuilder = (artwork, size) => {
   const url = serverArtUrl(artwork, size)
-  return navigator.serviceWorker?.controller ? url.replace(/^\/api\/v1/, '') : url
+  if (!url) return ''
+  return navigator.serviceWorker?.controller && url.startsWith('/api/v1/') ? url.replace(/^\/api\/v1/, '') : url
 }
 
 /** How `Cover` turns artwork into an image URL. Defaults to the server's art route. */
@@ -23,6 +24,11 @@ export const ArtUrlContext = createContext<ArtUrlBuilder>(apiArtUrl)
 
 export function useArtUrl() {
   return useContext(ArtUrlContext)
+}
+
+/** External resolvers return absolute URLs. Squirmy's own images use relative routes. */
+export function externalArtSource(src: string): boolean {
+  return /^https?:\/\//i.test(src)
 }
 
 /** Bounds in-memory artwork caches across long browsing sessions. */
@@ -178,4 +184,9 @@ export function isArtUrlLoaded(artworkId: string, src: string, srcSet?: string):
   }
   if (hit) touchLru(loaded, artworkId, entry)
   return hit
+}
+
+/** Clears remembered artwork URLs when switching or disconnecting accounts. */
+export function clearLoadedArt(): void {
+  loaded.clear()
 }

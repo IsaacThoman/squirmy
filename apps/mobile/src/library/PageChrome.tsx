@@ -11,6 +11,7 @@ import Animated, { interpolate, useAnimatedReaction, useAnimatedRef, useAnimated
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useArtworkImage } from '../data/artwork';
+import { useArtworkPreview } from '../data/artworkPreview';
 import { displayFontScale, isAccessibilitySize, secondaryFontScale } from '../fontScale';
 import {
   appBar, artworkSeed, Button, Card, ContentScheme, coverSwatches, gutter, LoadingIndicator, pageMesh, readableUnder, SectionHeader, shape, Text, TopAppBar,
@@ -100,7 +101,8 @@ export type DetailProps = {
 
 /** A collection's page, in its cover's colours where it has one. */
 export function DetailPage(props: DetailProps) {
-  return <ContentScheme artwork={props.backdrop}><DetailPageContent {...props} /></ContentScheme>;
+  const backdrop = useArtworkPreview(props.backdrop);
+  return <ContentScheme artwork={backdrop}><DetailPageContent {...props} backdrop={backdrop} /></ContentScheme>;
 }
 
 /**
@@ -661,7 +663,8 @@ const genreHeroHeight = 184;
  * with the genre's name in white and its cover tucked into the corner. The card zooms into it
  * (`ZoomTarget`), so the colour carries from Search into the page and back.
  */
-function GenreHero({ title, artwork, width }: { title: string; artwork: Artwork | null; width: number }) {
+function GenreHero({ title, artwork: original, width }: { title: string; artwork: Artwork | null; width: number }) {
+  const artwork = useArtworkPreview(original);
   const { dark } = useM3Scheme();
   const { fontScale } = useWindowDimensions();
   const cover = Math.round(Math.min(width * 0.42, 160));

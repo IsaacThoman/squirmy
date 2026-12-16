@@ -15,7 +15,10 @@ const mocks = vi.hoisted(() => ({
   storedPlaylist: vi.fn(), serves: vi.fn(() => true),
 }));
 
-const account = vi.hoisted(() => ({ api: { userdata: { history: mocks.history, playlist: mocks.playlist, likes: mocks.likes } } }));
+const account = vi.hoisted(() => ({ api: {
+  userdata: { history: mocks.history, playlist: mocks.playlist, likes: mocks.likes },
+  external: undefined as { kind: 'subsonic' | 'jellyfin'; canDownload: boolean } | undefined,
+} }));
 const library = vi.hoisted(() => ({
   serves: mocks.serves, index: { likedTracks: mocks.likedTracks, playlist: mocks.storedPlaylist },
   patch: vi.fn(), covers: vi.fn(),
@@ -25,10 +28,11 @@ vi.mock('react-native', () => ({ Platform: { OS: 'android', isTV: false } }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock('expo-haptics', () => ({ notificationAsync: mocks.haptic, NotificationFeedbackType: { Success: 'success' } }));
 vi.mock('../account/AccountProvider', () => ({
+  useAccount: () => ({ state: { status: 'signedIn', server: { external: account.api.external } }, api: account.api }),
   useSignedInApi: () => account.api,
   useServerUrl: () => 'https://music.example',
 }));
-vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => library }));
+vi.mock('../library-store/hooks', () => ({ useLibraryStore: () => account.api.external ? null : library }));
 vi.mock('../data/library', () => ({ useTrackStore: () => ({ prime: mocks.prime }) }));
 vi.mock('../data/realtime', () => ({ useRealtime: () => ({ offline: false }) }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useViewer: () => null }));
@@ -52,6 +56,7 @@ function renderMenu(queryClient = new QueryClient()) {
 
 afterEach(() => {
   cleanup();
+  account.api.external = undefined;
   vi.resetAllMocks();
 });
 
@@ -174,6 +179,19 @@ describe('Android collection actions', () => {
     mocks.storedPlaylist.mockReturnValue({ ...list, items: [{ track: first }] });
     mocks.playlist.mockResolvedValueOnce({ ...list, items: [{ track: second }] });
     const { result } = renderMenu();
+    const next = result.current(playlistCollection(list, link)).find(action => action.title === 'Play next')!;
+    await act(async () => { next.onPress(); });
+    expect(mocks.playlist).toHaveBeenCalledExactlyOnceWith(list.id);
+    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith([second], 'next');
+  });
+
+  it.each(['subsonic', 'jellyfin'] as const)('queues the current %s playlist even when an older page is cached', async kind => {
+    account.api.external = { kind, canDownload: true };
+    const client = new QueryClient();
+    const list = playlist('4', [first]);
+    client.setQueryData(queryKeys.playlist(list.id), { ...list, items: [{ track: first }] });
+    mocks.playlist.mockResolvedValueOnce({ ...list, items: [{ track: second }] });
+    const { result } = renderMenu(client);
     const next = result.current(playlistCollection(list, link)).find(action => action.title === 'Play next')!;
     await act(async () => { next.onPress(); });
     expect(mocks.playlist).toHaveBeenCalledExactlyOnceWith(list.id);

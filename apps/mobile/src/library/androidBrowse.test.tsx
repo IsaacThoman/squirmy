@@ -33,6 +33,7 @@ vi.mock('../material', () => ({
 }));
 vi.mock('../theme', () => ({ createThemedStyles: () => () => ({}), radii: {}, unavailableOpacity: 0.5 }));
 vi.mock('../MenuSheet', () => ({ useMenuSheet: () => ({}) }));
+vi.mock('../data/artworkPreview', () => ({ useArtworkPreview: (artwork: unknown) => artwork }));
 vi.mock('../ui', () => ({ Icon: ({ name }: { name: string }) => <span>{name}</span> }));
 vi.mock('../downloads/DownloadsProvider', () => ({ useCollectionDownload: controls.download }));
 vi.mock('../downloads/DownloadMarkIcon', () => ({ DownloadMarkIcon: ({ mark }: { mark: DownloadMark }) => <span>{mark.symbol}</span> }));

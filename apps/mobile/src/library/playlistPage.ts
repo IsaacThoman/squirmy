@@ -3,8 +3,8 @@ import type { PlaylistDetail } from '@squirmy/contracts';
 type Playlist = Pick<PlaylistDetail, 'collaborative' | 'ownerId' | 'collaboratorRole' | 'items'>;
 
 /** What a playlist's page says it is, under its name, on the phone and the TV. */
-export function playlistInfoLabel(playlist: Pick<Playlist, 'collaborative'>): string {
-  return playlist.collaborative ? 'Collaborative Playlist' : 'Playlist';
+export function playlistInfoLabel(playlist: Pick<Playlist, 'collaborative'>, { collaborative = true }: { collaborative?: boolean } = {}): string {
+  return collaborative && playlist.collaborative ? 'Collaborative Playlist' : 'Playlist';
 }
 
 /**

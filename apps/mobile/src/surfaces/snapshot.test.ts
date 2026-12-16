@@ -1,5 +1,7 @@
+import { registerExternalArtwork } from '@squirmy/client-core';
 import type { AlbumSummary, HomeResponse, TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
+import { donationFor, intentItem } from './intents';
 import { recentItems, snapshotKey, suggestedMediaItems, surfaceSnapshot, type SnapshotInput } from './snapshot';
 
 const art = (n: number) => ({ id: `00000000-0000-4000-8000-00000000000${n}`, color: '#7862b4', thumbhash: null });
@@ -40,6 +42,27 @@ const input = (parts: Partial<SnapshotInput> = {}): SnapshotInput => ({
 });
 
 describe('the widgets’ snapshot', () => {
+  it('keeps server credentials out of Siri, widgets and suggestions while accepting a saved cover', () => {
+    const serverUrl = 'https://external.test';
+    const unregister = registerExternalArtwork(serverUrl, { artwork: () => serverUrl + '/art?api_key=private' });
+    const cover = { ...art(1), id: '00000000-0000-8000-8000-000000000001' };
+    const item = album('a1', cover);
+    const home: HomeResponse = { sections: [{ kind: 'items', id: 'jump-back-in', title: 'Jump back in', items: [{ kind: 'album', album: item }] }] };
+    const state = input({ home, serverUrl });
+    const context = { type: 'album', id: 'a1', title: item.title } as const;
+    try {
+      expect(surfaceSnapshot(state).artwork[cover.id + '.jpg']).toBeUndefined();
+      expect(suggestedMediaItems(state)[0]?.artworkUrl).toBeUndefined();
+      expect(donationFor(context, state)?.artworkUrl).toBeUndefined();
+      expect(intentItem({ type: 'album', album: item }, serverUrl).artworkUrl).toBeUndefined();
+      state.keptArtwork = () => 'file:///downloaded.jpg';
+      expect(surfaceSnapshot(state).artwork[cover.id + '.jpg']).toBe('file:///downloaded.jpg');
+      expect(donationFor(context, state)?.artworkUrl).toBe('file:///downloaded.jpg');
+    } finally {
+      unregister();
+    }
+  });
+
   it('shows the song playing with its cover, fetched from the server unless the phone keeps it', () => {
     const { snapshot, artwork } = surfaceSnapshot(input({ keptArtwork: id => id === art(2).id ? 'file:///downloads/cover.jpg' : null }));
     expect(snapshot.nowPlaying).toEqual({

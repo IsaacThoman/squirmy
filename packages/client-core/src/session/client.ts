@@ -558,6 +558,7 @@ export class SessionClient {
   dispose(): void {
     for (const undo of this.cleanup.splice(0)) undo()
     this.attempt += 1
+    this.transport.dispose?.()
     this.settleMove({ ok: false, error: 'disposed' })
     this.stopEngine()
     this.followFade(false)
@@ -1088,12 +1089,12 @@ export class SessionClient {
   }
 
   private canDetach(): boolean {
-    return Boolean(this.player) && this.greeted
+    return Boolean(this.player) && this.greeted && !this.transport.singleDevice
   }
 
   /** A device playback cannot be moved to: the session held here does not include it. */
   private outOfSession(deviceId: string): boolean {
-    if (this.detached) return deviceId !== this.device.id
+    if (this.detached || this.transport.singleDevice) return deviceId !== this.device.id
     return this.devices.some(device => device.id === deviceId && device.detached !== undefined)
   }
 
@@ -1445,6 +1446,7 @@ export class SessionClient {
     const queueHalf = shallowEqual(previous.queue, queue) ? previous.queue : queue
     const isActiveDevice = this.isActive()
     const canDetach = this.canDetach()
+    const canJam = this.greeted && !this.transport.singleDevice
     // A jam's sleep timer and undo belong to its host alone, so a member is not offered either.
     const canSetSleepTimer = this.greeted && !followsJam(this.local)
     const canUndo = this.greeted && !followsJam(this.local)
@@ -1458,11 +1460,11 @@ export class SessionClient {
       session === previous.session && queueHalf === previous.queue && this.devices === previous.devices
       && this.connection === previous.connection && isActiveDevice === previous.isActiveDevice
       && this.detached === previous.detached && canDetach === previous.canDetach && canSetSleepTimer === previous.canSetSleepTimer && canUndo === previous.canUndo
-      && canSetRate === previous.canSetRate && this.greeted === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
+      && canSetRate === previous.canSetRate && canJam === previous.canJam && outage === previous.outage && away === previous.away && signal === previous.signal
     ) return
     this.snapshot = {
       session, queue: queueHalf, devices: this.devices, connection: this.connection, isActiveDevice, detached: this.detached, canDetach,
-      canSetSleepTimer, canSetRate, canUndo, canJam: this.greeted, outage, away, signal,
+      canSetSleepTimer, canSetRate, canUndo, canJam, outage, away, signal,
     }
     for (const listener of [...this.listeners]) listener()
   }
@@ -1760,6 +1762,12 @@ export class SessionClient {
       const refused = isRefusal(error)
       // Whatever the engine still holds is the entry before this one; it must not go on playing.
       if (engine.getStatus().entryId !== entry.id && engine.getStatus().state !== 'idle') engine.stop()
+      // A local restore prepares a paused entry for the lock screen. If it is not available
+      // offline, leave it in place and wait for Play. Skipping could start the next download.
+      if (this.transport.singleDevice && !this.local.playing) {
+        this.refusedEntryId = entry.id
+        return
+      }
       if (refused && this.connection === 'online' && this.isOptimisticEntry(entry.id)) {
         // Optimistic `playTracks` from stale availability cache can race the server's transition to
         // `preparing` (on-demand acquisition). Wait for the server's ack/state instead of aborting.

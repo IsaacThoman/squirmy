@@ -4,6 +4,8 @@ Squirmy for Android connects to the same server and playback session as the web 
 
 ## Finding and playing music
 
+On the connection screen, **Subsonic** and **Jellyfin** open an existing music library directly. See [Playing from other music servers](../other-music-servers.md).
+
 **Home** shows your mixes and recent listening. To find music outside your library, tap **See all** beside **New on this server** and use **Find on this server**. The **Search** tab also looks through the wider catalog. Tap **Everything** to choose a filter. A song you tap in Search plays on its own.
 
 In **Library**, tap **Playlists**, **Mixes**, **Albums**, **Artists** or **Songs** to narrow the list. Tap the selected filter again to see everything. The app remembers your choice. Tap the magnifying glass for **Find in your library**. It searches the selected category and, inside a playlist folder, just that folder. After the keyboard closes, **Back** closes the search, then the folder.

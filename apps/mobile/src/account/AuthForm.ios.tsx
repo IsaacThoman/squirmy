@@ -1,11 +1,11 @@
 import {
-  Button, Form, Host, HStack, NavigationStack, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
+  Button, Form, Host, HStack, NavigationStack, Picker, ProgressView, RNHostView, Section, SecureField, Spacer, Text, TextField, Toolbar, ToolbarItem,
   VStack, useNativeState, type SecureFieldRef, type TextFieldRef,
 } from '@expo/ui/swift-ui';
 import {
   accessibilityAddTraits, accessibilityLabel, autocorrectionDisabled, defaultScrollAnchorForRole, buttonStyle, controlSize, disabled, font, foregroundStyle,
   frame, keyboardType, lineLimit, listRowBackground, listRowInsets, minimumScaleFactor, multilineTextAlignment, navigationTitle, onSubmit, padding,
-  scrollDismissesKeyboard, submitLabel, textContentType, textInputAutocapitalization, tint, toolbarTitleDisplayMode, truncationMode,
+  pickerStyle, scrollDismissesKeyboard, submitLabel, tag, textContentType, textInputAutocapitalization, tint, toolbarTitleDisplayMode, truncationMode,
 } from '@expo/ui/swift-ui/modifiers';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
@@ -17,10 +17,21 @@ import { useProminentTint } from '../SheetStack';
 import { useColors } from '../theme';
 import { displayAddress, serverVersion } from './address';
 import type {
-  AuthFieldProps, AuthLinkProps, AuthNoteProps, AuthPageProps, AuthSectionProps, AuthServerProps, AuthSubmitProps, FieldKind,
+  AuthFieldProps, AuthLinkProps, AuthNoteProps, AuthPageProps, AuthSectionProps, AuthServerProps, AuthSubmitProps, FieldKind, ServerChoice, ServerPickerProps,
 } from './AuthForm';
 
-export type { FieldHandle } from './AuthForm';
+export type { FieldHandle, ServerChoice } from './AuthForm';
+
+export function ServerPicker({ value, onChange }: ServerPickerProps) {
+  return <Section modifiers={clearRow}>
+    <Picker selection={value} onSelectionChange={(next: ServerChoice) => onChange(next)}
+      modifiers={[pickerStyle('segmented'), accessibilityLabel('Server type')]}>
+      <Text modifiers={[tag('squirmy')]}>Squirmy</Text>
+      <Text modifiers={[tag('subsonic')]}>Subsonic</Text>
+      <Text modifiers={[tag('jellyfin')]}>Jellyfin</Text>
+    </Picker>
+  </Section>;
+}
 
 const markSize = 84;
 

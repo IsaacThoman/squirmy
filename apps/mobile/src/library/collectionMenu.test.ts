@@ -126,6 +126,13 @@ describe('collectionActions', () => {
       expect(collectionActions(performer, { ...online, viewer }, run).map(action => action.title)).toEqual(['Open']);
     });
 
+    it('keeps quick playback when the server lacks similar songs and playlist editing', () => {
+      const run = { ...runners(), quick: quick() };
+      const limited = { ...online, similarArtist: false, similarAlbum: false, playlists: false };
+      expect(collectionActions(performer, limited, run).map(action => action.title)).toEqual([...playing, 'Open']);
+      expect(collectionActions(album, limited, run).map(action => action.title)).toEqual([...playing, 'Go to artist']);
+    });
+
     it('keeps a custom mix’s editing actions in sentence case, even for an empty mix', () => {
       const run = { ...runners(), quick: quick(), mix: { play: vi.fn(), actions: () => ({ refresh: vi.fn(), edit: vi.fn(), snapshot: vi.fn(), remove: vi.fn() }) } };
       const item = mixCollection(mix('6', [song], { custom: true }), link);
@@ -167,6 +174,17 @@ describe('collectionActions', () => {
       expect(collectionActions(liked, online, run).map(action => action.title)).toEqual(playing);
       expect(collectionActions(album, online, { ...runners(), full: full() }).map(action => action.title)).toEqual([...albumEntries, 'Go to artist', 'Share']);
       expect(collectionActions(liked, { offline: true, viewer: null }, run)).toEqual([]);
+    });
+
+    it('gates sharing, similar songs, playlists and pins by server capability', () => {
+      const run = { ...runners(), full: full() };
+      const artist = artistCollection({ id: 'r1', mbid: null, name: 'Radiohead', image: null, inLibrary: true, blocked: false }, (page, id) => `/${page}/${id}`);
+      expect(collectionActions({ ...album, pinned: false }, { ...online, sharing: false, similarAlbum: true, playlists: true, pins: true }, run).map(a => a.title))
+        .toEqual([...albumEntries, 'Go to artist', 'Pin to top']);
+      expect(collectionActions(album, { ...online, sharing: false, similarAlbum: false, playlists: false }, run).map(a => a.title))
+        .toEqual([...playing, 'Go to artist']);
+      expect(collectionActions(artist, { ...online, sharing: false, similarArtist: false }, run).map(a => a.title))
+        .toEqual(playing);
     });
   });
 });

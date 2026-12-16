@@ -230,7 +230,7 @@ function NowPlayingContent({ pane, onPaneChange, onOpenChange, leanBack, onLeanB
               </div>
               <div className="flex items-center gap-1">
                 <IconButton label="Full screen" onClick={onLeanBack} className="text-foreground max-md:hidden pointer-coarse:hidden"><Maximize2 /></IconButton>
-                <NowPlayingDevices player={player} output={output} />
+                {!state.singleDevice && <NowPlayingDevices player={player} output={output} />}
               </div>
             </div>
 

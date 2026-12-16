@@ -2,10 +2,21 @@ import { ApiError } from '@squirmy/client-core';
 import type { TrackSummary } from '@squirmy/contracts';
 import { describe, expect, it } from 'vitest';
 import {
-  acquireOutcome, afterAcquire, canPlay, collectionDownload, collectionMark, downloadStatus, extensionFor, isCodecStale, markProgress, fetchRecheckDelay,
+  acquireOutcome, afterAcquire, canPlay, collectionDownload, collectionMark, downloadStatus, extensionFor, isCodecStale, isErrorDocument, markProgress, fetchRecheckDelay,
   maxFetchAsks, retryDelay, savedLimit, sizeMatches, songPage, trackMark, unavailableReason, waitReason, withTrack, type CollectionRow, type DownloadRow,
   type DownloadState,
 } from './model';
+
+describe('external download bodies', () => {
+  it.each(['\uFEFF <?xml version="1.0"?>', '\n<subsonic-response status="failed">', '{"subsonic-response":', '<!DOCTYPE html>', '  [ {"error":'])(
+    'rejects a response document starting with %s', body => {
+      expect(isErrorDocument(new TextEncoder().encode(body))).toBe(true);
+    });
+
+  it.each(['fLaC', 'OggS', 'RIFF', 'ID3<title>', '\0\0\0 ftyp', '\xff\xfb'])('accepts an audio header starting with %s', body => {
+    expect(isErrorDocument(Uint8Array.from(body, c => c.charCodeAt(0)))).toBe(false);
+  });
+});
 
 function track(id: string, availability: TrackSummary['availability'] = 'server'): TrackSummary {
   return {

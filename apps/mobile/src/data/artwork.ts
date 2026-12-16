@@ -3,7 +3,8 @@ import type { Artwork } from '@squirmy/contracts';
 import type { ImageSource } from 'expo-image';
 import { createContext, createElement, use, useCallback, useEffect, useMemo, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { PixelRatio } from 'react-native';
-import { useServerUrl } from '../account/AccountProvider';
+import { useServerUrl, useSignedInApi } from '../account/AccountProvider';
+import { ArtworkPreviewContext, ArtworkPreviews } from './artworkPreview';
 import { useDownloadManager } from '../downloads/DownloadsProvider';
 import { useStreamingCache } from '../streamingCache/context';
 import { KeptArtwork, type ArtworkKeeper } from './keptArtwork';
@@ -21,12 +22,16 @@ export function KeptArtworkProvider({ children }: PropsWithChildren) {
   const cache = useStreamingCache();
   const { offline } = useRealtime();
   const [store] = useState(() => new KeptArtwork());
+  const server = useServerUrl();
+  const external = useSignedInApi()?.external;
+  const previews = useMemo(() => external ? new ArtworkPreviews(server, store) : null, [external, server, store]);
+  const value = useMemo(() => previews ? { previews, offline } : null, [previews, offline]);
   useEffect(() => {
     store.setKeepers([downloads, cache].filter((keeper): keeper is NonNullable<typeof keeper> & ArtworkKeeper => Boolean(keeper)));
   }, [cache, downloads, store]);
   useEffect(() => store.setOffline(offline), [offline, store]);
   useEffect(() => () => store.dispose(), [store]);
-  return createElement(KeptArtworkContext, { value: store }, children);
+  return createElement(KeptArtworkContext, { value: store }, createElement(ArtworkPreviewContext, { value }, children));
 }
 
 const noSubscription = () => () => undefined;
@@ -62,6 +67,8 @@ export function useArtworkImage(artwork: Artwork | null | undefined, size: numbe
 
 /** The key expo-image caches a cover's source under, which a native list loads it under too. */
 function cacheKey(artworkId: string, uri: string): string {
+  // A Subsonic URL can contain an API key or a different salt on every render.
+  if (artworkId[14] === '8') return `${artworkId}:${/[?&](?:size|maxWidth)=(\d+)/i.exec(uri)?.[1] ?? 'original'}`;
   return `${artworkId}:${uri.slice(uri.lastIndexOf('/') + 1)}`;
 }
 

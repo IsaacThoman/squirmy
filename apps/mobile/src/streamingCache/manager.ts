@@ -2,6 +2,7 @@ import { ApiError } from '@squirmy/client-core';
 import type { Artwork, PlaybackDescriptor, StreamQuality, TrackSummary } from '@squirmy/contracts';
 import type { DownloadNetwork } from '../downloads/manager';
 import { extensionFor, retryDelay, sizeMatches } from '../downloads/model';
+import { redactMediaUrls } from '../player/engine/state';
 import {
   estimateBytes, evictionsAcross, inUse, maxAttempts, nothingNear, pick, plan, qualityRank, reconcile, sameOutlook, type CacheRow, type ForeignRow,
   type Near, type Outlook, type Plan, type Target,
@@ -33,6 +34,8 @@ export type CacheFiles = {
    * the bytes on disk and the length the server announced (-1 when it sent none).
    */
   fetch(url: string, name: string): { done: Promise<{ written: number; total: number }>; cancel(): void };
+  /** Rejects a server error document returned as a successful stream. */
+  verifyAudio?(name: string): Promise<void>;
   /** Fetches a small file, such as a cover, in one go. */
   fetchSmall(url: string, name: string): Promise<void>;
   remove(name: string): void;
@@ -565,6 +568,8 @@ export class StreamingCache {
       const { written, total } = await this.download(target, descriptor, name, job);
       if (job.cancelled) return;
       if (!sizeMatches(written, [total, descriptor.transcoded ? null : descriptor.bytes])) throw new Error('The file was incomplete.');
+      if (files.verifyAudio) await files.verifyAudio(name);
+      if (job.cancelled || this.disposed) return;
       // A transcode's size was an estimate. One that turns out too big is let go now, and not fetched again while it is near.
       this.sizes.set(trackId, written);
       if (this.plan().cancel.includes(trackId)) return;
@@ -598,7 +603,7 @@ export class StreamingCache {
     job.blocked ??= this.streams.get(key)?.blocked;
     return new Promise((resolve, reject) => {
       const arrived = (report: StreamReport) => {
-        if (report.uri === null) return reject(new Error(report.message));
+        if (report.uri === null) return reject(new Error(redactMediaUrls(report.message)));
         try {
           resolve({ written: files.adopt(report.uri, name), total: report.bytes });
         } catch (error) {
@@ -691,6 +696,12 @@ export class StreamingCache {
     let kept = false;
     try {
       if (!sizeMatches(written, [bytes, descriptor.transcoded ? null : descriptor.bytes])) return;
+      try {
+        if (files.verifyAudio) await files.verifyAudio(name);
+      } catch {
+        return;
+      }
+      if (job.cancelled || this.disposed) return;
       this.sizes.set(trackId, written);
       kept = await this.record({ trackId, albumId, quality, check: false }, descriptor, name, written, job);
       if (kept) this.pump();

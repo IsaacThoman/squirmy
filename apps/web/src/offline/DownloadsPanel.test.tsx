@@ -45,7 +45,7 @@ function local(index: DownloadIndex) {
     remove: vi.fn(async () => {}),
     removeTrack: vi.fn(async () => {}),
   } as unknown as OfflineDownloadStore
-  return { store, error: null, download: vi.fn(async () => {}) }
+  return { store, canDownload: true, error: null, download: vi.fn(async () => {}) }
 }
 
 const first = { ...track('night-swimming'), artistCredit: 'Míra Vale' }
@@ -308,6 +308,14 @@ describe('DownloadsPanel', () => {
     expect(screen.getByRole('heading', { name: 'No downloads in this browser' })).toBeInTheDocument()
     expect(screen.getByText(/Open that app or browser/)).toBeVisible()
     expect(screen.queryByRole('searchbox')).toBeNull()
+  })
+
+  it('explains an empty library when the server denies new downloads', () => {
+    const downloads = { ...local(emptyDownloads), canDownload: false }
+    renderWithApp(<OfflineDownloadsContext value={downloads}><DownloadsPanel /></OfflineDownloadsContext>)
+    expect(screen.getByRole('heading', { name: 'No downloads in this browser' })).toBeInTheDocument()
+    expect(screen.getByText(/does not have permission to download/)).toBeVisible()
+    expect(screen.queryByText(/Download for offline/)).toBeNull()
   })
 
   it('never plays a filtered explicit download when explicit music is disabled', async () => {

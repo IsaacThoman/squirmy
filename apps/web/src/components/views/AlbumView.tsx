@@ -144,7 +144,7 @@ export function AlbumView({ album, artist, similar, onPlayAlbum, onRefresh }: Al
                   want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: want } : undefined,
                   onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
                   blockedArtistIds: viewer?.blockedArtistIds,
-                  onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
+                  onToggleBlockArtist: library.canBlock ? (artist, blocked) => library.setArtistBlocked(artist, blocked) : undefined,
                   onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
                 }),
                 ...formatMenuEntries,

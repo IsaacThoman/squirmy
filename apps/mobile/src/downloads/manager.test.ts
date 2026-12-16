@@ -7,7 +7,7 @@ import {
   DownloadManager, type CollectionContent, type DownloadFiles, type DownloadIndex, type DownloadSource, type Transfer,
 } from './manager';
 import {
-  albumCollectionId, downloadStatus, fetchGapMs, maxAttempts, playlistCollectionId, type CollectionRow, type DownloadRow, type NetworkKind,
+  albumCollectionId, albumSnapshot, downloadStatus, fetchGapMs, likedId, maxAttempts, playlistCollectionId, playlistSnapshot, type CollectionRow, type DownloadRow, type NetworkKind,
 } from './model';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -103,6 +103,7 @@ class FakeTransfer implements Transfer {
 }
 
 class FakeFiles implements DownloadFiles {
+  verifyAudio?: (name: string) => Promise<void>;
   readonly disk = new Map<string, number>();
   readonly transfers: FakeTransfer[] = [];
   readonly removed: string[] = [];
@@ -223,7 +224,7 @@ async function setup({ account = 'a', online = true, canFetch = false, codecs }:
   const network = new FakeNetwork();
   const source = new FakeSource();
   const options = { quality: 'original' as StreamQuality, wifiOnly: true, capBytes: null as number | null, canFetch };
-  const create = () => new DownloadManager({ index, files, network, source, options: { ...options }, codecs });
+  const create = (canDownload = true) => new DownloadManager({ index, files, network, source, canDownload, options: { ...options }, codecs });
   const manager = create();
   await manager.start();
   manager.setOnline(online);
@@ -254,6 +255,44 @@ afterEach(() => vi.useRealTimers());
 
 
 describe('DownloadManager queue', () => {
+  it('keeps saved files playable and removable without syncing or adding downloads when permission is revoked', async () => {
+    const { manager, create, files, addAlbum, settle, source } = await setup();
+    addAlbum(2);
+    await settle();
+    files.transfers[0]!.complete();
+    await settle();
+    manager.dispose();
+    const count = files.transfers.length;
+    source.describe.mockClear();
+    source.lyrics.mockClear();
+
+    const restricted = create(false);
+    restricted.setOnline(true);
+    await restricted.start();
+    expect(restricted.playback(id(1))?.url).toContain('file-1.flac');
+    expect(restricted.track(id(2))).toMatchObject({ state: 'failed', unavailable: true });
+    expect(restricted.collection(albumCollectionId(albumId))).toMatchObject({
+      state: 'incomplete', done: 1, total: 2, wait: null, retryable: false,
+    });
+    restricted.addTrack(track(3));
+    restricted.addCollection({ id: likedId, kind: 'liked', title: 'Liked Songs', subtitle: '', artworks: [] }, [track(4)]);
+    restricted.retry();
+    restricted.recheck();
+    await restricted.sync();
+    await restricted.syncKinds(['album']);
+    await settle();
+    expect(restricted.track(id(3))).toBeUndefined();
+    expect(restricted.collection(likedId)).toBeUndefined();
+    expect(source.collection).not.toHaveBeenCalled();
+    expect(source.describe).not.toHaveBeenCalled();
+    expect(source.lyrics).not.toHaveBeenCalled();
+    expect(files.transfers).toHaveLength(count);
+    restricted.removeCollection(albumCollectionId(albumId));
+    expect(restricted.playback(id(1))).toBeNull();
+    expect(files.disk.has('file-1.flac')).toBe(false);
+    restricted.dispose();
+  });
+
   it('reads the index off the launch path, and keeps what is asked for meanwhile until it has', async () => {
     const first = await setup();
     first.addAlbum(2);
@@ -414,7 +453,32 @@ describe('DownloadManager queue', () => {
     files.transfers[0]!.complete(600, 1000);
     await settle();
     expect(files.disk.has(files.transfers[0]!.name)).toBe(false);
+    expect(files.transfers[0]!.finished).toBe(true);
     expect(manager.track(id(1))).toEqual({ state: 'queued', wait: 'retry' });
+  });
+
+  it('discards an error document even with a successful transfer and matching byte counts', async () => {
+    const { manager, files, settle } = await setup();
+    files.verifyAudio = vi.fn().mockRejectedValue(new Error('The server did not send audio.'));
+    manager.addTrack(track(1));
+    await settle();
+    const transfer = files.transfers[0]!;
+    transfer.complete();
+    await settle();
+    expect(files.verifyAudio).toHaveBeenCalledWith(transfer.name);
+    expect(transfer.finished).toBe(true);
+    expect(files.disk.has(transfer.name)).toBe(false);
+    expect(manager.isDownloaded(id(1))).toBe(false);
+    expect(manager.track(id(1))).toEqual({ state: 'queued', wait: 'retry' });
+  });
+
+  it('keeps credential-bearing URLs out of failed download records', async () => {
+    const { manager, files, index, settle } = await setup();
+    manager.addTrack(track(1));
+    await settle();
+    files.transfers[0]!.fail('Cannot open https://music.test/rest/download.view?apiKey=secret');
+    await settle();
+    expect(index.row(id(1))?.error).toBe('Cannot open [media URL]');
   });
 
   it('waits for Wi-Fi on cellular, pausing what runs, and resumes it', async () => {
@@ -911,6 +975,49 @@ describe('DownloadManager sync', () => {
     manager.dispose();
   });
 
+  it('restores every playlist occurrence and its item id offline while keeping each file once', async () => {
+    const { manager, files, settle, create, source } = await setup();
+    const tracks = [track(1), track(2), track(1)];
+    const detail = playlist(tracks);
+    const key = playlistCollectionId(detail.id);
+    manager.addCollection({ id: key, kind: 'playlist', title: 'Mix', subtitle: '', artworks: [], playlist: playlistSnapshot(detail) }, tracks);
+    await settle();
+    expect(files.transfers).toHaveLength(2);
+    files.transfers.forEach(transfer => transfer.complete());
+    await settle();
+    expect(manager.collection(key)).toMatchObject({ done: 3, total: 3, bytes: 2000 });
+    manager.dispose();
+    const offline = create();
+    await offline.start();
+    expect(offline.collectionTracks(key)).toEqual(tracks);
+    expect(offline.downloadedPlaylist(key)?.items).toEqual(detail.items);
+    const reordered = [track(2), track(2), track(1)];
+    source.collections.set(detail.id, { tracks: reordered, playlist: playlist(reordered) });
+    offline.setOnline(true);
+    await offline.sync();
+    expect(offline.downloadedPlaylist(key)?.items).toEqual(playlist(reordered).items);
+    expect(files.transfers).toHaveLength(2);
+  });
+
+  it('preserves disc numbers and titles when the first disc has an unavailable track', async () => {
+    const { manager, files, settle, create, album } = await setup();
+    const detail = album(3);
+    detail.discs = [
+      { disc: 1, title: 'Studio', tracks: [track(1), track(2, 'none')] },
+      { disc: 2, title: 'Live', tracks: [{ ...track(3), disc: 2, position: 1 }] },
+    ];
+    const key = albumCollectionId(albumId);
+    manager.addCollection({ id: key, kind: 'album', title: 'Album', subtitle: '', artworks: [], album: albumSnapshot(detail) },
+      detail.discs.flatMap(disc => disc.tracks));
+    await settle();
+    files.transfers.forEach(transfer => transfer.complete());
+    await settle();
+    manager.dispose();
+    const offline = create();
+    await offline.start();
+    expect(offline.downloadedAlbum(key)?.discs).toEqual([{ disc: 1, title: 'Studio', tracks: [track(1)] }, detail.discs[1]]);
+  });
+
   it('picks up tracks added to a downloaded playlist and drops removed ones', async () => {
     const { manager, source, files, settle } = await downloaded([track(1), track(2)]);
     const content = playlist([track(2), track(3)]);
@@ -1085,6 +1192,22 @@ describe('DownloadManager lyrics', () => {
   const withLyrics = (n: number) => ({ ...track(n), hasLyrics: true });
   const addSongs = (manager: DownloadManager, tracks: TrackSummary[]) => manager.addCollection(
     { id: playlistCollectionId(id(950)), kind: 'playlist', title: 'Mix', subtitle: 'Playlist', artworks: [] }, tracks);
+
+  it('remembers an external favorite on the downloaded copy across offline restarts', async () => {
+    const { manager, files, create, settle } = await setup();
+    addSongs(manager, [track(1)]);
+    await settle();
+    files.transfers[0]!.complete();
+    await settle();
+    manager.keepFavorite(id(1), true);
+    manager.dispose();
+    const reopened = create();
+    await reopened.start();
+    expect(reopened.tracks()[0]?.liked).toBe(true);
+    reopened.keepFavorite(id(1), false);
+    expect(reopened.tracks()[0]?.liked).toBe(false);
+    reopened.dispose();
+  });
 
   it('keeps a downloaded song’s lyrics with it, and asks nothing for a song without', async () => {
     const { manager, files, index, source, settle } = await setup();

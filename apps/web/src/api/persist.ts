@@ -147,7 +147,16 @@ export async function restoreBeforeRender(client: QueryClient, warm: () => void)
 }
 
 let stopped = false
+let externalPaused = false
 const cancellers = new Set<() => void>()
+
+/** Pauses IndexedDB query cache writes while an external server session is active (memory-only on web). */
+export function setExternalPersistPaused(paused: boolean): void {
+  externalPaused = paused
+  if (paused) {
+    for (const cancel of cancellers) cancel()
+  }
+}
 
 async function deleteRecord(userId: string | undefined): Promise<void> {
   if (typeof indexedDB === 'undefined') return
@@ -171,7 +180,7 @@ export function resumePersisting(): void {
 
 async function save(client: QueryClient): Promise<void> {
   const user = client.getQueryData<User | null>(queryKeys.me())
-  if (stopped || !user) return
+  if (stopped || externalPaused || !user) return
   const record: CacheRecord = {
     build: BUILD,
     savedAt: Date.now(),
@@ -213,6 +222,7 @@ export function startPersisting(client: QueryClient): () => void {
   }
   cancellers.add(cancel)
   const unsubscribe = client.getQueryCache().subscribe(event => {
+    if (externalPaused) return
     if (event.type === 'added') return
     if (event.type === 'updated' && event.action.type !== 'success') return
     const key = event.query.queryKey

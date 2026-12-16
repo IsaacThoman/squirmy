@@ -1,3 +1,4 @@
+import type { ExternalKind } from '@squirmy/client-core'
 import {
   ApiTokenScope, ChangePasswordRequest, ConnectListenBrainzRequest, CreateAppPasswordRequest, UpdateUserRequest,
   type AppPassword, type ArtistSummary, type NormalizationMode, type NormalizationTarget, type ShareLink, type ScrobbleService, type ScrobbleTarget, type ScrobblingStatus, type StreamQuality, type UpdateUserSettings, type User, type UserSettings,
@@ -5,6 +6,7 @@ import {
 import { AlertTriangle, AudioLines, Ban, Check, CircleCheck, Download, FolderUp, History, Info, KeyRound, Library, Link2, Lock, LogOut, Palette, Pencil, Plus, Radio, Webhook, ShieldCheck, Trash2, User as UserIcon, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useFormSubmit } from '@/api/errors'
+import { externalServerLabel } from '@/auth/external-url'
 import { shareLinkDetail } from '@/components/share/share-detail'
 import { ShareLinkLabel } from '@/components/share/share-links'
 import { Button } from '@/components/ui/button'
@@ -74,12 +76,21 @@ const shortcuts: { keys: string[]; action: string }[] = [
   { keys: ['?'], action: 'All shortcuts' },
 ]
 
+export type ExternalSettingsInfo = {
+  kind: ExternalKind
+  baseUrl: string
+  libraryName?: string
+  canRate: boolean
+}
+
 export type SettingsDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   section: SettingsSection
   onSectionChange: (section: SettingsSection) => void
   user: User
+  /** Present when connected directly to an OpenSubsonic or Jellyfin server; hides Squirmy-only sections and controls. */
+  external?: ExternalSettingsInfo
   serverName: string
   version: string
   /** Undefined while loading. */
@@ -140,10 +151,21 @@ const SAVED_MS = 2500
 
 /** The user's settings in a dialog: sections down the left, the chosen one on the right. */
 export function SettingsDialog({
-  open, onOpenChange, section, onSectionChange, user, serverName, version, settings, onSettingsChange, boosts = false, choosesOutput = false, deviceName, defaultDeviceName, onDeviceNameChange,
+  open, onOpenChange, section, onSectionChange, user, external, serverName, version, settings, onSettingsChange, boosts = false, choosesOutput = false, deviceName, defaultDeviceName, onDeviceNameChange,
   scrobbling, onConnectListenBrainz, onConnectLastFm, onDisconnect, appPasswords, onCreateAppPassword, onRevokeAppPassword, shareLinks, sharingEnabled, onRevokeShareLink, onChangePassword, security, onRename, onLogout, deleteAccount, onOpenAdmin, onOpenUploads, blockedArtists, onUnblockArtist, onOpenArtist, failures,
   errors, lastFm, passwordChanged,
 }: SettingsDialogProps) {
+  const visibleSections = external
+    ? sections.filter(({ id }) => (
+        id === 'playback'
+        || (id === 'library' && external.canRate)
+        || id === 'downloads'
+        || id === 'appearance'
+        || id === 'account'
+        || id === 'about'
+      ))
+    : sections
+  const activeSection: SettingsSection = visibleSections.some(item => item.id === section) ? section : 'playback'
   // The field shows the new name; "Saved" beside it says it reached the device lists.
   const [nameSaved, setNameSaved] = useState(false)
   useEffect(() => {
@@ -179,18 +201,18 @@ export function SettingsDialog({
               lower than the title, clear of the dialog's Close, whose 44 px reaches below its box on touch.
             */}
             <nav ref={nav} aria-label="Settings sections" className="mt-3 grid grid-cols-3 gap-1 sm:mt-0 sm:block sm:space-y-0.5">
-              {sections.map(({ id, label, icon: Icon }) => (
+              {visibleSections.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
                   type="button"
-                  aria-current={section === id ? 'page' : undefined}
+                  aria-current={activeSection === id ? 'page' : undefined}
                   onClick={() => onSectionChange(id)}
                   className={cn(
                     'relative flex min-h-11 min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:w-full sm:flex-row sm:justify-start sm:gap-2.5 sm:px-2.5 sm:py-2 sm:text-sm sm:pointer-coarse:min-h-11',
                     // The selected fill is close to the panel behind it, so the section that shows also gets
                     // the sidebar's marker: a bar in the action color (under a phone's tile, beside a row) and its icon in that color.
                     'before:absolute before:rounded-full before:bg-primary before:opacity-0 before:inset-x-4 before:bottom-0.5 before:h-[3px] sm:before:inset-x-auto sm:before:bottom-auto sm:before:inset-y-2 sm:before:left-0 sm:before:h-auto sm:before:w-[3px]',
-                    section === id ? 'bg-accent font-medium before:opacity-100 [&_svg]:text-primary' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                    activeSection === id ? 'bg-accent font-medium before:opacity-100 [&_svg]:text-primary' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                   )}
                 >
                   <Icon aria-hidden className="size-4 shrink-0" /><span className="max-w-full truncate">{label}</span>
@@ -207,7 +229,7 @@ export function SettingsDialog({
           </div>
 
           <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6">
-            {section === 'playback' && (
+            {activeSection === 'playback' && (
               <Panel title="Playback">
                 {settings ? (
                   <>
@@ -226,74 +248,91 @@ export function SettingsDialog({
                         <Select id="normalization-target" label="Target loudness" value={`${settings.normalizationTarget ?? -18}`} options={targetOptions} onValueChange={target => onSettingsChange({ normalizationTarget: Number(target) as NormalizationTarget })} className="w-52" />
                       </Row>
                     )}
-                    <AudioFormatSettings
-                      formats={settings.audioFormats}
-                      onChange={audioFormats => onSettingsChange({ audioFormats })}
-                    />
+                    {!external && (
+                      <AudioFormatSettings
+                        formats={settings.audioFormats}
+                        onChange={audioFormats => onSettingsChange({ audioFormats })}
+                      />
+                    )}
                     <Row htmlFor="quality-wifi" label="Streaming quality" description="On Wi-Fi and in the browser. Original plays the file untouched when your device supports it.">
                       <Select id="quality-wifi" label="Streaming quality" value={settings.qualityWifi} options={qualityOptions} onValueChange={qualityWifi => onSettingsChange({ qualityWifi })} className="w-40" />
                     </Row>
-                    <Row htmlFor="quality-cellular" label="Cellular quality" description="Used by the iOS app away from Wi-Fi.">
-                      <Select id="quality-cellular" label="Cellular quality" value={settings.qualityCellular} options={qualityOptions} onValueChange={qualityCellular => onSettingsChange({ qualityCellular })} className="w-40" />
-                    </Row>
+                    {!external && (
+                      <Row htmlFor="quality-cellular" label="Cellular quality" description="Used by the iOS app away from Wi-Fi.">
+                        <Select id="quality-cellular" label="Cellular quality" value={settings.qualityCellular} options={qualityOptions} onValueChange={qualityCellular => onSettingsChange({ qualityCellular })} className="w-40" />
+                      </Row>
+                    )}
                   </>
                 ) : failures?.settings ?? <LoadingRows rows={3} />}
                 <FormError message={errors?.playback} />
                 <Separator />
                 <SoundSettings choosesOutput={choosesOutput} />
-                <Row htmlFor="device-name" label="This browser’s name" description="How your other devices list it when you move playback.">
-                  <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
-                    {nameSaved && <><Check aria-hidden className="size-3.5 text-primary" />Saved</>}
-                  </span>
-                  <DeviceNameField
-                    key={deviceName}
-                    name={deviceName}
-                    placeholder={defaultDeviceName}
-                    onChange={next => {
-                      onDeviceNameChange(next)
-                      setNameSaved(true)
-                    }}
-                  />
-                </Row>
+                {!external && (
+                  <Row htmlFor="device-name" label="This browser’s name" description="How your other devices list it when you move playback.">
+                    <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+                      {nameSaved && <><Check aria-hidden className="size-3.5 text-primary" />Saved</>}
+                    </span>
+                    <DeviceNameField
+                      key={deviceName}
+                      name={deviceName}
+                      placeholder={defaultDeviceName}
+                      onChange={next => {
+                        onDeviceNameChange(next)
+                        setNameSaved(true)
+                      }}
+                    />
+                  </Row>
+                )}
               </Panel>
             )}
 
-            {section === 'library' && (
-              <Panel title="Library" description="Your library is what you heart, with the music you upload. Everything on this server is on Home, and plays for everyone.">
+            {activeSection === 'library' && (
+              <Panel
+                title="Library"
+                description={external
+                  ? `Preferences saved in this browser for ${serverName}.`
+                  : 'Your library is what you heart, with the music you upload. Everything on this server is on Home, and plays for everyone.'}
+              >
                 {settings ? (
                   <>
-                    <Row
-                      htmlFor="library-server-music"
-                      label="Show all of this server’s music in your library"
-                      description="Adds every album on this server to your library, as well as what you heart. Turn it off to keep your library to your own picks."
-                    >
-                      <Switch
-                        id="library-server-music"
-                        checked={settings.libraryIncludesServerMusic}
-                        onCheckedChange={libraryIncludesServerMusic => onSettingsChange({ libraryIncludesServerMusic })}
-                      />
-                    </Row>
+                    {!external && (
+                      <Row
+                        htmlFor="library-server-music"
+                        label="Show all of this server’s music in your library"
+                        description="Adds every album on this server to your library, as well as what you heart. Turn it off to keep your library to your own picks."
+                      >
+                        <Switch
+                          id="library-server-music"
+                          checked={settings.libraryIncludesServerMusic}
+                          onCheckedChange={libraryIncludesServerMusic => onSettingsChange({ libraryIncludesServerMusic })}
+                        />
+                      </Row>
+                    )}
                     <Row
                       htmlFor="library-ratings"
                       label="Show star ratings"
-                      description="Rate songs from one to five stars in their menus, and filter custom mixes by them. The heart still decides what is in your library."
+                      description={external
+                        ? 'Rate songs from one to five stars in their menus. The heart still decides what is starred.'
+                        : 'Rate songs from one to five stars in their menus, and filter custom mixes by them. The heart still decides what is in your library.'}
                     >
                       <Switch id="library-ratings" checked={settings.showRatings} onCheckedChange={showRatings => onSettingsChange({ showRatings })} />
                     </Row>
-                    <Row
-                      htmlFor="allow-explicit"
-                      label="Allow explicit content"
-                      description={user.explicitRestricted
-                        ? 'An admin turned explicit content off for your account. Ask them to turn it back on.'
-                        : 'Turn it off to gray out songs marked explicit and keep them out of search, mixes and your queue. A clean version plays instead when there is one.'}
-                    >
-                      <Switch
-                        id="allow-explicit"
-                        checked={settings.allowExplicit && !user.explicitRestricted}
-                        disabled={user.explicitRestricted}
-                        onCheckedChange={allowExplicit => onSettingsChange({ allowExplicit })}
-                      />
-                    </Row>
+                    {!external && (
+                      <Row
+                        htmlFor="allow-explicit"
+                        label="Allow explicit content"
+                        description={user.explicitRestricted
+                          ? 'An admin turned explicit content off for your account. Ask them to turn it back on.'
+                          : 'Turn it off to gray out songs marked explicit and keep them out of search, mixes and your queue. A clean version plays instead when there is one.'}
+                      >
+                        <Switch
+                          id="allow-explicit"
+                          checked={settings.allowExplicit && !user.explicitRestricted}
+                          disabled={user.explicitRestricted}
+                          onCheckedChange={allowExplicit => onSettingsChange({ allowExplicit })}
+                        />
+                      </Row>
+                    )}
                   </>
                 ) : failures?.settings ?? <LoadingRows rows={2} />}
                 <FormError message={errors?.library} />
@@ -314,45 +353,61 @@ export function SettingsDialog({
               </Panel>
             )}
 
-            {section === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={() => onOpenChange(false)} /></Panel>}
+            {activeSection === 'downloads' && <Panel title="Offline storage"><DownloadsPanel onPlay={() => onOpenChange(false)} /></Panel>}
 
-            {section === 'appearance' && <Panel title="Appearance"><AppearanceSettings /></Panel>}
+            {activeSection === 'appearance' && <Panel title="Appearance"><AppearanceSettings /></Panel>}
 
-            {section === 'account' && (
+            {activeSection === 'account' && (
               <Panel title="Account">
-                <Row
-                  label={<span className="flex items-center gap-2">{user.displayName ?? user.username}<Badge tone={user.role === 'admin' ? 'accent' : 'neutral'}>{user.role === 'admin' ? 'Admin' : 'Member'}</Badge></span>}
-                  description={`@${user.username} · joined ${formatDate(user.createdAt)}`}
-                >
-                  {onRename && <Button size="sm" variant="outline" onClick={() => setDialog('rename')}><Pencil />Edit name</Button>}
-                </Row>
-                <Row
-                  label="Password"
-                  description={passwordChanged
-                    ? <span role="status" className="flex items-center gap-1.5 text-foreground"><CircleCheck aria-hidden className="size-3.5 shrink-0 text-primary" />Password changed. Your other sessions were signed out.</span>
-                    : 'Changing it signs you out everywhere else.'}
-                >
-                  <Button size="sm" variant="outline" onClick={() => setDialog('password')}>Change password</Button>
-                </Row>
-                <Separator />
-                <Row label="Sign out of this browser">
-                  <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
-                </Row>
-                {deleteAccount && (
-                  <Row label="Delete account" description="Deletes your likes, playlists and history on this server, and signs you out everywhere.">
-                    <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => deleteAccount.onOpenChange(true)}><Trash2 />Delete account…</Button>
-                  </Row>
+                {external ? (
+                  <>
+                    <Row
+                      label={<span className="flex items-center gap-2">{user.displayName ?? user.username}<Badge tone="accent">{externalServerLabel(external.kind)}</Badge></span>}
+                      description={[`@${user.username}`, serverName, external.libraryName].filter(Boolean).join(' · ')}
+                    />
+                    <Row label="Server address" description={external.baseUrl} />
+                    <Separator />
+                    <Row label="Sign out of this browser" description="Your session stays in memory in this tab and ends when you sign out or reload.">
+                      <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
+                    </Row>
+                  </>
+                ) : (
+                  <>
+                    <Row
+                      label={<span className="flex items-center gap-2">{user.displayName ?? user.username}<Badge tone={user.role === 'admin' ? 'accent' : 'neutral'}>{user.role === 'admin' ? 'Admin' : 'Member'}</Badge></span>}
+                      description={`@${user.username} · joined ${formatDate(user.createdAt)}`}
+                    >
+                      {onRename && <Button size="sm" variant="outline" onClick={() => setDialog('rename')}><Pencil />Edit name</Button>}
+                    </Row>
+                    <Row
+                      label="Password"
+                      description={passwordChanged
+                        ? <span role="status" className="flex items-center gap-1.5 text-foreground"><CircleCheck aria-hidden className="size-3.5 shrink-0 text-primary" />Password changed. Your other sessions were signed out.</span>
+                        : 'Changing it signs you out everywhere else.'}
+                    >
+                      <Button size="sm" variant="outline" onClick={() => setDialog('password')}>Change password</Button>
+                    </Row>
+                    <Separator />
+                    <Row label="Sign out of this browser">
+                      <Button size="sm" variant="outline" onClick={onLogout}><LogOut />Log out</Button>
+                    </Row>
+                    {deleteAccount && (
+                      <Row label="Delete account" description="Deletes your likes, playlists and history on this server, and signs you out everywhere.">
+                        <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => deleteAccount.onOpenChange(true)}><Trash2 />Delete account…</Button>
+                      </Row>
+                    )}
+                  </>
                 )}
               </Panel>
             )}
 
-            {section === 'security' && (
+            {activeSection === 'security' && (
               <Panel title="Security" description="How you sign in, and the browsers and apps signed in to your account.">
                 <SecuritySettings {...security} />
               </Panel>
             )}
 
-            {section === 'scrobbling' && (
+            {activeSection === 'scrobbling' && (
               <Panel title="Scrobbling" description="Send what you listen to to other services. Songs count once you have heard half of them, or four minutes.">
                 {settings ? (
                   <>
@@ -398,13 +453,13 @@ export function SettingsDialog({
               </Panel>
             )}
 
-            {section === 'history' && (
+            {activeSection === 'history' && (
               <Panel title="Listening history" description="Bring your listens from another service, or download every listen. Imported listens that match music on this server join your history.">
                 <HistoryTransfer />
               </Panel>
             )}
 
-            {section === 'app-passwords' && (
+            {activeSection === 'app-passwords' && (
               <Panel
                 title="App passwords"
                 description="Create credentials for Subsonic clients and scoped tokens for the Squirmy API."
@@ -424,7 +479,7 @@ export function SettingsDialog({
               </Panel>
             )}
 
-            {section === 'share-links' && (
+            {activeSection === 'share-links' && (
               <Panel
                 title="Share links"
                 description="Public links to albums, playlists and songs. Anyone with one can open it without an account until it expires or you revoke it."
@@ -439,14 +494,20 @@ export function SettingsDialog({
                 ))}
               </Panel>
             )}
-            {section === 'webhooks' && <WebhookSettings />}
+            {activeSection === 'webhooks' && <WebhookSettings />}
 
-            {section === 'about' && (
+            {activeSection === 'about' && (
               <Panel title="About">
                 <dl className="space-y-2 text-sm">
                   <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Server</dt><dd className="truncate">{serverName}</dd></div>
-                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Version</dt><dd className="font-mono text-xs">Squirmy {version}</dd></div>
-                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Address</dt><dd className="truncate font-mono text-xs">{window.location.origin}</dd></div>
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-muted-foreground">Version</dt>
+                    <dd className="font-mono text-xs">{external ? `${externalServerLabel(external.kind)}${version ? ` ${version}` : ''}` : `Squirmy ${version}`}</dd>
+                  </div>
+                  <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Address</dt><dd className="truncate font-mono text-xs">{external ? external.baseUrl : window.location.origin}</dd></div>
+                  {external?.libraryName && (
+                    <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Library</dt><dd className="truncate">{external.libraryName}</dd></div>
+                  )}
                 </dl>
                 <Separator />
                 <div>

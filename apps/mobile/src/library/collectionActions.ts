@@ -10,6 +10,7 @@ import { useViewer } from '../downloads/DownloadsProvider';
 import { usePlaybackActions } from '../playback';
 import { playbackStatus } from '../player/usePlaybackStatus';
 import type { RowAction } from './BrowseControls';
+import { useCapabilities } from './capabilities';
 import { loadFailure } from '../data/errors';
 import { collectionActions, pinTarget, type CollectionPlayer, type CollectionRunners } from './collectionMenu';
 import { useCollectionStart } from './useCollectionStart';
@@ -56,13 +57,23 @@ export function useAlbumPlayer() {
  */
 export function usePinCollection() {
   const api = useSignedInApi();
+  const { pins } = useCapabilities();
   const queryClient = useQueryClient();
   return (item: Collection, pinned: boolean) => {
     const target = pinTarget(item);
-    if (!api || !target) return;
+    if (!api || !pins || !target) return;
     const [kind, id] = target;
     void (pinned ? api.userdata.pin(kind, id) : api.userdata.unpin(kind, id))
-      .then(() => queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() }))
+      .then(() => {
+        const preview = item.preview;
+        if (pinned && preview && api.external?.rememberPin) {
+          const info = { playedAt: null, pinned: true };
+          if (preview.kind === 'album') api.external.rememberPin({ ...info, kind: 'album', album: preview.summary });
+          if (preview.kind === 'artist') api.external.rememberPin({ ...info, kind: 'artist', artist: preview.summary });
+          if (preview.kind === 'playlist') api.external.rememberPin({ ...info, kind: 'playlist', playlist: preview.summary });
+        }
+        return queryClient.invalidateQueries({ queryKey: queryKeys.libraryItems() });
+      })
       .catch((error: unknown) => {
         const { connection, description } = loadFailure(error);
         showAlert(pinned ? `Couldn’t pin “${item.title}”` : `Couldn’t unpin “${item.title}”`, connection ? 'Check your connection to the server.' : description);
@@ -135,8 +146,9 @@ export function useCollectionPlayer(): CollectionPlayer {
   const load = async (api: Api, item: Collection, play: boolean, live: () => boolean): Promise<{ songs: readonly Song[]; context: PlaybackContext; unavailable?: boolean }> => {
     switch (item.kind) {
       case 'playlist': {
-        // An edit shown on the playlist page can be newer than the last library pull.
-        const cached = queryClient.getQueryState<PlaylistDetail>(queryKeys.playlist(item.key));
+        // A local edit can be newer than Squirmy's last library pull. External servers
+        // don't send playlist invalidations, so read their current order before queueing.
+        const cached = api.external ? undefined : queryClient.getQueryState<PlaylistDetail>(queryKeys.playlist(item.key));
         const playlist = (!cached?.isInvalidated ? cached?.data : undefined)
           ?? (store?.serves() ? store.index.playlist(item.key) : undefined)
           ?? await api.userdata.playlist(item.key);
@@ -197,7 +209,9 @@ export function useCollectionPlayer(): CollectionPlayer {
 function useTileShare() {
   const choices = useShareChoices();
   const serverUrl = useServerUrl();
+  const { sharing } = useCapabilities();
   return (item: Collection): RowAction | null => {
+    if (!sharing) return null;
     const page = item.kind === 'album' || item.kind === 'playlist' || item.kind === 'artist' ? item.kind : null;
     if (!page) return null;
     const linked = page !== 'artist' ? choices({
@@ -218,6 +232,7 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
   const router = useRouter();
   const { offline } = useRealtime();
   const viewer = useViewer();
+  const capabilities = useCapabilities();
   const albumPlayer = useAlbumPlayer();
   const playMix = useMixPlayer();
   const mixCommands = useMixCommands();
@@ -256,5 +271,6 @@ export function useCollectionActions(): (item: Collection) => RowAction[] {
       ...!Platform.isTV && Platform.OS === 'android' ? { quick: playback } : {},
     };
   }, []);
-  return useCallback((item: Collection) => collectionActions(item, { offline, viewer }, run), [offline, run, viewer]);
+  return useCallback((item: Collection) => collectionActions(item, { offline, viewer, ...capabilities }, run),
+    [capabilities, offline, run, viewer]);
 }

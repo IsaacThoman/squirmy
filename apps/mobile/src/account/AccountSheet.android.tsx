@@ -6,6 +6,7 @@ import { Icon } from '../ui';
 import { displayAddress, serverVersion } from './address';
 import { unsavedSignIn } from './AccountProvider';
 import { appLine, useAccountSheet, useListeningNow } from './accountSheetModel';
+import { protocolNames, type Server } from './server';
 import { accountTitle } from './storageUsage';
 import { useShowsUploads } from './uploads';
 
@@ -18,36 +19,42 @@ import { useShowsUploads } from './uploads';
 export function AccountSheet() {
   const sheet = useAccountSheet();
   const { router, state, unsaved, others, kept, keptLine } = sheet;
-  const showUploads = useShowsUploads(true);
+  const external = state.status === 'signedIn' ? state.server.external : undefined;
+  const isExternal = Boolean(external);
+  const canDownload = !external || external.canDownload;
+  const showUploads = useShowsUploads(!isExternal);
   const colors = useM3Colors();
   if (state.status !== 'signedIn') return null;
   const { server, user } = state;
   const name = user.displayName ?? user.username;
+  const roleOrProtocol = external ? protocolNames[external.kind] : user.role === 'admin' ? 'Admin' : 'Member';
+  const libraryName = external?.libraryId ? external.libraries?.find(item => item.id === external.libraryId)?.name : undefined;
+  const serverTitle = libraryName ? `${server.name} · ${libraryName}` : server.name;
 
   return (
     <SheetFrame title="Account" onClose={sheet.close}>
       <View style={[styles.card, { backgroundColor: colors.surfaceContainerHigh }]}>
         <View style={styles.current} accessible
-          accessibilityLabel={`${name}, ${user.role === 'admin' ? 'Admin' : 'Member'}, on ${server.name}, ${displayAddress(server.url)}`}>
+          accessibilityLabel={`${name}, ${roleOrProtocol}, on ${serverTitle}, ${displayAddress(server.url)}`}>
           <Avatar name={name} size={56} />
           <View style={styles.flex}>
             <Text variant="titleLargeEmphasized" numberOfLines={1}>{name}</Text>
             <Text variant="bodyMedium" color={colors.onSurfaceVariant} numberOfLines={1}>
-              {[user.displayName && user.username, user.role === 'admin' ? 'Admin' : 'Member'].filter(Boolean).join(' · ')}
+              {[user.displayName && user.username, roleOrProtocol].filter(Boolean).join(' · ')}
             </Text>
           </View>
         </View>
         <View style={[styles.server, { backgroundColor: colors.surfaceContainerHighest }]} accessible={false}>
           <Icon name="server.rack" size={20} color={colors.onSurfaceVariant} />
           <View style={styles.flex}>
-            <Text variant="labelLarge" numberOfLines={1}>{server.name}</Text>
+            <Text variant="labelLarge" numberOfLines={1}>{serverTitle}</Text>
             <Text variant="bodySmall" color={colors.onSurfaceVariant} numberOfLines={1} ellipsizeMode="middle">{displayAddress(server.url)}</Text>
           </View>
         </View>
         {unsaved && <SheetNote error>{unsavedSignIn}</SheetNote>}
         {/* The other accounts saved on this phone, to open without signing in again. */}
         {others.map(account => <SwitcherRow key={account.key} title={accountTitle(account)}
-          subtitle={account.signedIn ? account.server.name : `${account.server.name} · Signed out`}
+          subtitle={account.signedIn ? serverSummary(account.server) : `${serverSummary(account.server)} · Signed out`}
           avatar={accountTitle(account)} onPress={sheet.switchTo(account.key)} />)}
         <SwitcherRow title="Add account" subtitle="Another server, or someone else on this one" icon="person.crop.circle.badge.plus"
           onPress={sheet.addAccount} />
@@ -58,12 +65,14 @@ export function AccountSheet() {
           from them returns to the app (following the finger), not to this sheet. Sign in a device is a
           sheet of its own that takes this one's place rather than stacking on it.
         */}
-        <SheetRow title="Settings" subtitle="Playback, streaming quality, scrobbling" icon="gearshape" onPress={() => router.replace('/settings')} />
-        <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
-          onPress={() => router.replace('/downloads')} />
+        <SheetRow title="Settings" subtitle={isExternal ? 'Playback, streaming quality, storage' : 'Playback, streaming quality, scrobbling'} icon="gearshape"
+          onPress={() => router.replace('/settings')} />
+        {(canDownload || sheet.kept) && <SheetRow title="Downloads" subtitle={kept ? keptLine : 'Music kept on this device'} icon="arrow.down.circle"
+          onPress={() => router.replace('/downloads')} />}
         {showUploads && <SheetRow title="Your uploads" subtitle="Manage the music you uploaded to this server" icon="icloud.and.arrow.up"
           onPress={() => router.replace('/your-uploads')} />}
-        <SheetRow title="Sign in a device…" subtitle="Approve a code from an Apple TV, Apple Watch or speaker" icon="appletv" onPress={() => router.replace('/pair')} />
+        {!isExternal && <SheetRow title="Sign in a device…" subtitle="Approve a code from an Apple TV, Apple Watch or speaker" icon="appletv"
+          onPress={() => router.replace('/pair')} />}
         {__DEV__ && <SheetRow title="Engine test bench" subtitle="Development builds only" icon="waveform"
           onPress={() => router.push('/dev/engine')} />}
         {materialGalleryEnabled && <SheetRow title="Material gallery" subtitle="Android components and tokens" icon="square.grid.2x2"
@@ -72,10 +81,30 @@ export function AccountSheet() {
       <SheetRows>
         <SheetRow title="Sign out" icon="rectangle.portrait.and.arrow.right" destructive onPress={sheet.confirmSignOut} />
       </SheetRows>
-      <ListeningNow />
-      <SheetNote mark>{`${appLine()}\nServer ${serverVersion(server.version).toLowerCase()}`}</SheetNote>
+      {!isExternal && <ListeningNow />}
+      <SheetNote mark>{versionNote(server)}</SheetNote>
     </SheetFrame>
   );
+}
+
+/** Server name with protocol and selected library for external servers, for the switcher. */
+function serverSummary(server: Server): string {
+  const external = server.external;
+  if (!external) return server.name;
+  const protocol = protocolNames[external.kind];
+  const library = external.libraryId ? external.libraries?.find(item => item.id === external.libraryId)?.name : undefined;
+  return [
+    server.name,
+    server.name.toLowerCase() === protocol.toLowerCase() ? null : protocol,
+    library,
+  ].filter(Boolean).join(' · ');
+}
+
+function versionNote(server: Server): string {
+  if (!server.external) return `${appLine()}\nServer ${serverVersion(server.version).toLowerCase()}`;
+  const label = protocolNames[server.external.kind];
+  const version = server.version.trim();
+  return version ? `${appLine()}\n${label} ${serverVersion(version).toLowerCase()}` : `${appLine()}\n${label}`;
 }
 
 /** A person's initial in a `primaryContainer` circle, as Google's account avatars without a photo. */

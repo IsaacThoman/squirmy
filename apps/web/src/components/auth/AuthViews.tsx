@@ -1,5 +1,5 @@
 import { CreateLibraryRootRequest, LoginRequest, SecondFactorCode, SetupRequest, SignupRequest, UpdateLibraryRootRequest, type DirectoryListing, type LibraryRoot, type NewAccounts } from '@squirmy/contracts'
-import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Clock, Folder, FolderOpen, FolderPlus, Info, KeyRound, LogIn, LogOut, Server, Trash2 } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { z } from 'zod'
@@ -52,9 +52,11 @@ type LoginProps = {
   passwordLogin?: boolean
   /** Why single sign-on sent the visitor back here. */
   ssoError?: string | null
+  /** Opens direct browser sign-in for OpenSubsonic/Subsonic or Jellyfin servers. */
+  onExternal?: () => void
 }
 
-export function LoginView({ serverName, version, newAccounts, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError }: LoginProps) {
+export function LoginView({ serverName, version, newAccounts, notice, onSubmit, onPasskey, sso, passwordLogin = true, ssoError, onExternal }: LoginProps) {
   const [value, setValue] = useState<Credentials>({ username: '', password: '' })
   const form = useFormSubmit(LoginRequest, onSubmit)
   const [passkeyPending, setPasskeyPending] = useState(false)
@@ -105,6 +107,12 @@ export function LoginView({ serverName, version, newAccounts, notice, onSubmit, 
           <>
             {(passwordLogin || sso) && <Divider />}
             <Button variant="outline" className="w-full" pending={passkeyPending} onClick={() => void signInWithPasskey()}><KeyRound />Sign in with a passkey</Button>
+          </>
+        )}
+        {onExternal && (
+          <>
+            {(passwordLogin || sso || onPasskey) && <Divider />}
+            <Button variant="outline" className="w-full" onClick={onExternal}><Server />Other music servers</Button>
           </>
         )}
       </form>

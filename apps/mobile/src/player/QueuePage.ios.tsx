@@ -12,6 +12,7 @@ import { useLikeChanges, useLikeFailures, useLiked, useLikeFailure, useTrack, us
 import { useRatingsEnabled } from '../data/queries';
 import { useRealtime } from '../data/realtime';
 import { useAvailability, useCanPlay, useTrackDownload, useViewer } from '../downloads/DownloadsProvider';
+import { useCapabilities } from '../library/capabilities';
 import { trackLinks } from '../library/trackActionList';
 import {
   trackActionKey, trackActions, useDownloadedOnItsOwn, useRunTrackAction, useTrackActionRunner, type TrackAction,
@@ -479,14 +480,18 @@ function QueueRowMenu({ request, part, entry, edits, position, across, onAnswer,
   const onItsOwn = useDownloadedOnItsOwn(track?.id, download);
   const playable = useCanPlay(track);
   const current = useCurrentTrackState(track?.id);
-  const wantlist = useWantlistEnabled();
-  const sharing = useSharingEnabled();
-  const ratings = useRatingsEnabled();
+  const capabilities = useCapabilities();
+  const wantlist = useWantlistEnabled() && capabilities.wantlist;
+  const sharing = useSharingEnabled() && capabilities.sharing;
+  const ratings = useRatingsEnabled() && capabilities.ratings;
   const wanted = useWanted(track?.id);
   const wantFailure = useWantFailure(track?.id);
   const viewer = useViewer();
   useLayoutEffect(() => {
-    const listed = track ? trackActions(track, { liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings }) : [];
+    const listed = track ? trackActions(track, {
+      liked, likeFailure, playable, offline, current, download, onItsOwn, wantlist, wanted, wantFailure, viewer, sharing, ratings,
+      canDownload: capabilities.canDownload, blocks: capabilities.blocks, similarSongs: capabilities.similarTrack, playlists: capabilities.playlists,
+    }) : [];
     const actions = position
       ? queuedEntryActions(listed, position, edits)
       : listed.filter(action => {

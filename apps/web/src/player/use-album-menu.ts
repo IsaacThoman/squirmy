@@ -59,7 +59,7 @@ export function useAlbumMenu(album: AlbumSummary, onPlay?: () => void, initialOp
     want: library.wantlistEnabled && dimmed && !artistBlocked(album, viewer) ? { wanted, onToggle: () => library.setWanted({ type: 'album', album }, !wanted) } : undefined,
     onGoToArtist: artist => void navigate(`/artist/${artist.id}`),
     blockedArtistIds: viewer?.blockedArtistIds,
-    onToggleBlockArtist: (artist, blocked) => library.setArtistBlocked(artist, blocked),
+    onToggleBlockArtist: library.canBlock ? (artist, blocked) => library.setArtistBlocked(artist, blocked) : undefined,
     onShare: library.sharingEnabled ? () => library.share({ kind: 'album', id: album.id, title: album.title }) : undefined,
   }), ...download]
   return { entries, onOpenChange: setOpen }

@@ -116,7 +116,7 @@ vi.mock('./downloads/DownloadsProvider', () => ({
   useViewer: () => ({ canAcquire: false, offline: false, downloaded: new Set(), blockedArtists: new Set(), blockedTracks: new Set() }),
   useAvailability: () => ({ canPlay: () => true }), useDownloadManager: () => null,
 }));
-vi.mock('./account/AccountProvider', () => ({}));
+vi.mock('./account/AccountProvider', () => ({ useAccount: () => ({ state: { status: 'signedIn', server: {} } }) }));
 vi.mock('./library/HomeList', () => ({}));
 vi.mock('./library/LibraryList', () => ({}));
 vi.mock('./library/AlbumButtons', () => ({}));

@@ -2,7 +2,7 @@
  * What the widgets show and Siri suggests from, built from the session and Home. Plain data,
  * so it is tested without React Native; `SystemSurfaces` writes it into the App Group.
  */
-import { artworkUrl } from '@squirmy/client-core';
+import { publicArtworkUrl } from '@squirmy/client-core';
 import type { Artwork, HomeResponse, QueueEntry, TrackSummary } from '@squirmy/contracts';
 import type { MediaSuggestionItem, SurfaceItem, SurfaceNowPlaying, SurfaceSnapshot } from '../../modules/app-intents';
 import { homeItemCollection } from '../library/collections';
@@ -36,7 +36,7 @@ export function surfaceSnapshot(input: SnapshotInput): SnapshotOutput {
   const cover = (art: Artwork | null | undefined): Pick<SurfaceItem, 'artwork' | 'color'> => {
     if (!art) return {};
     const name = `${art.id}.jpg`;
-    const source = input.keptArtwork(art.id) ?? artworkUrl(input.serverUrl, art, artworkSize);
+    const source = input.keptArtwork(art.id) ?? publicArtworkUrl(input.serverUrl, art, artworkSize);
     if (source) artwork[name] = source;
     return { ...(source ? { artwork: name } : {}), ...(art.color ? { color: art.color } : {}) };
   };
@@ -112,7 +112,7 @@ export function suggestedMediaItems(input: {
       if (seen.has(id)) continue;
       seen.add(id);
       const art = collection.artwork ?? collection.artworks?.[0];
-      const source = art ? (input.keptArtwork(art.id) ?? artworkUrl(input.serverUrl, art, artworkSize)) : null;
+      const source = art ? (input.keptArtwork(art.id) ?? publicArtworkUrl(input.serverUrl, art, artworkSize)) : null;
       results.push({
         id,
         kind: collection.kind,

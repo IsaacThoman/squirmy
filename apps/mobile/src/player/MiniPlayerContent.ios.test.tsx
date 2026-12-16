@@ -3,7 +3,7 @@ import { cleanup, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type HostProps = { ignoreSafeArea?: string; children?: ReactNode };
+type HostProps = { style?: { width?: number }; ignoreSafeArea?: string; children?: ReactNode };
 type Modifier = { $type: string; params?: unknown };
 type RecordedButton = { symbol: string; label: string; width?: number; color?: string; selected?: boolean; onPress?: () => void };
 
@@ -23,17 +23,15 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@expo/ui/swift-ui', () => ({
   Host: (props: HostProps) => {
     recordedHosts.push(props);
-    return <div>{props.children}</div>;
+    return <div data-testid="button-host">{props.children}</div>;
   },
   HStack: ({ children, modifiers = [] }: { children?: ReactNode; modifiers?: Modifier[] }) => {
     recordedHStacks.push({ modifiers });
     return <div>{children}</div>;
   },
-  RNHostView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   frame: (params?: unknown) => ({ $type: 'frame', params }),
-  padding: (params?: unknown) => ({ $type: 'padding', params }),
 }));
 vi.mock('expo-symbols', () => ({ SymbolView: () => null }));
 vi.mock('react-native', () => ({
@@ -93,9 +91,10 @@ vi.mock('./usePlaybackStatus', () => ({
   playbackStatus: { report: mocks.report },
   useStatusLines: () => ({ line: mocks.status }),
 }));
+vi.mock('./MarqueeTitle.ios', () => ({ miniTitleInset: 7, MarqueeTitle: ({ title }: { title: string }) => <span>{title}</span> }));
 vi.mock('./SwipeTitles', () => ({
   skipActions: () => ({}),
-  SwipeTitles: () => null,
+  SwipeTitles: ({ currentTitle }: { currentTitle: ReactNode }) => currentTitle,
   useSkipNeighbours: () => ({ previous: null, next: null }),
 }));
 
@@ -150,6 +149,15 @@ describe('MiniPlayerContent (iOS)', () => {
     mocks.status = { message: 'Added to queue', detail: 'Blue Hour' };
     view.rerender(<MiniPlayerContent native compact />);
     expect(view.getByRole('button', { name: `${label}, Added to queue. Blue Hour` })).toBeTruthy();
+  });
+
+  it('keeps the title outside the fixed button frame as the tab bar minimizes', () => {
+    const { getByText, rerender } = render(<MiniPlayerContent native />);
+    expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
+    expect(recordedHosts[0]?.style?.width).toBe(88);
+    rerender(<MiniPlayerContent native compact />);
+    expect(getByText('Trying on Shoes').closest('[data-testid="button-host"]')).toBeNull();
+    expect(recordedHosts.at(-1)?.style?.width).toBe(44);
   });
 
   it('uses the cover/glass liked token in dark mode to match Now Playing, the queue and collection pages', () => {

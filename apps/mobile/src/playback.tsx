@@ -1,10 +1,10 @@
 import {
   AdaptiveBitrate, adaptivePlayback, addedByName, ApiError, artworkUrl, createInitialSession, followsJam, isOtherContext, isTrackBlocked, memberMay, playableIfUnblocked, queuedCount, randomSeed, refreshFetchedTracks, SessionClient, sitOutNotice, sleepTimerAccessibilityLabel, sleepTimerChoiceId,
-  sleepTimerChoices, sleepTimerLabel, splitSession,
+  LocalSessionTransport, sleepTimerChoices, sleepTimerLabel, splitSession,
   type JamResult, type PlaybackNotice, type SessionClientSnapshot, type SessionMoveResult, type SessionPlayer, type SleepTimerChoice,
 } from '@squirmy/client-core';
 import { createSocketTransport } from '@squirmy/client-core/socket';
-import { COMMAND_TRACK_LIMIT, QUEUE_LIMIT } from '@squirmy/contracts';
+import { COMMAND_TRACK_LIMIT, queryKeys, QUEUE_LIMIT } from '@squirmy/contracts';
 import type {
   ClientDevice, DeviceInfo, JamInfo, JamRequest, LyricWord, PlaybackContext, QueueEntry, QueueMoveList, QueueSeed, SessionCommand, SleepTimer, SleepTimerRequest,
   TrackSummary,
@@ -26,12 +26,14 @@ import { useRealtime } from './data/realtime';
 import { useAvailabilityNow, useDownloadManager } from './downloads/DownloadsProvider';
 import { connectAudioSession, connectNowPlaying, createPlayerEngine, playbackRequest, startEngine, supportedCodecs } from './player/engine';
 import NativeAudio from '../modules/audio-engine';
+import { AndroidArtwork } from './player/engine/androidArtwork';
 import { followRecentSession } from './player/engine/androidResumption';
 import { favoriteState } from './player/engine/favorite';
 import { runLaunchCheck } from './player/engine/launchCheck';
 import { followOutputSettings } from './player/engine/output';
 import { activeLine, nextWordDelayMs, wordsStarted, type LyricLine } from './player/lyrics';
-import { loadSession, sessionSaver } from './player/savedSession';
+import { loadSession, pendingPlaysItem, sessionSaver } from './player/savedSession';
+import { ExternalPlays } from './player/externalPlays';
 import {
   currentRowRestart, deviceRows, findEntry, hasNextPlayable, isRemote, matchesCurrentEntry, nextDownloaded, nextRepeat, outputDevice, playableSeeds,
   qualityFor, type PlaybackNetwork,
@@ -101,8 +103,8 @@ type AvailabilityRef = { readonly current: Availability | null };
 const AvailabilityContext = createContext<AvailabilityRef>({ current: null });
 
 /**
- * The user's playback session, shared with their other devices through the server. A
- * `SessionClient` on the realtime socket applies commands optimistically and drives the
+ * The user's playback session, local to the phone on an external server and shared on
+ * Squirmy. A `SessionClient` applies commands optimistically and drives the
  * phone's audio engine while this phone is the active device; otherwise the phone is a
  * remote and stays silent. Lock screen and Control Center buttons become session
  * commands too.
@@ -114,6 +116,7 @@ const AvailabilityContext = createContext<AvailabilityRef>({ current: null });
  */
 export function PlaybackProvider({ children }: PropsWithChildren) {
   const api = useSignedInApi();
+  const external = api?.external;
   const queryClient = useQueryClient();
   const account = useAccountKey();
   const { state: auth } = useAccount();
@@ -147,8 +150,8 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   const userId = auth.status === 'signedIn' ? auth.user?.id : undefined;
   // Read through refs so the runtime outlives a new API client or store:
   // rebuilding it stops the music.
-  const live = useRef({ downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget, userId });
-  live.current = { downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget, userId };
+  const live = useRef({ account, downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget, userId });
+  live.current = { account, downloads, cache, offline, api, tracks, likes, setLiked, normalization, normalizationTarget, userId };
   const onOffline = useRef<((offline: boolean) => void) | null>(null);
   useEffect(() => onOffline.current?.(offline), [offline]);
   // A heart changed, here or on another device: the lock screen's star follows.
@@ -158,15 +161,16 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
   useEffect(runLaunchCheck, []);
 
   useEffect(() => {
-    if (!socket || !live.current.api || !account) return;
+    if ((!socket && !external) || !live.current.api || !account) return;
     const { tracks, api } = live.current;
     // What playback has to say shows in the player, in place of the artist (`playbackStatus`).
     const report = (notice: PlaybackNotice, options?: ReportOptions) => playbackStatus.report(notice, options);
     let cancelled = false;
+    const closed = () => cancelled || live.current.account !== account;
     let teardown: (() => void) | undefined;
     // The engine starts off the JavaScript thread while the device id is read.
     void Promise.all([clientDevice(), startEngine()]).then(([device]) => {
-      if (cancelled) return;
+      if (closed()) return;
       const send = (command: SessionCommand) => client.dispatch(command);
       const engine = createPlayerEngine({
         onInterrupted: entryId => {
@@ -183,13 +187,34 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       const stopOutput = followOutputSettings(engine);
       const saved = loadSession(account);
       if (saved) tracks.prime(saved.tracks);
+      // Keep the sender bound to this account through disposal, even if live.current
+      // already points to the next account when the last play is submitted.
+      const plays = external && ExternalPlays.forAccount(account, pendingPlaysItem(account), async play => {
+        await external.report(play);
+        if (play.state !== 'stopped' || closed()) return;
+        void queryClient.invalidateQueries({ queryKey: queryKeys.history() });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.home(), refetchType: 'none' });
+      });
+      plays?.setOffline(live.current.offline);
       let configured = stream.current;
       const abr = new AdaptiveBitrate(qualityFor(configured, configured.network), configured.adaptiveQuality);
+      const local = external && new LocalSessionTransport({
+        restore: saved?.session,
+        report: play => plays?.report(play),
+        suggest: async trackId => {
+          if (closed() || live.current.offline || !external.radio?.trackMix) return [];
+          const { tracks: songs } = await external.radio.trackMix(trackId);
+          if (closed()) return [];
+          tracks.prime(songs);
+          return playableSeeds(songs, 0, song => Boolean(playable.current?.canPlay(song))).seeds;
+        },
+      });
       const client: SessionClient = new SessionClient({
-        transport: createSocketTransport(socket),
+        transport: local ?? createSocketTransport(socket!),
         device,
         userId: live.current.userId,
-        restore: saved?.session,
+        restore: external ? undefined : saved?.session,
+        reportIntervalMs: external ? 15_000 : undefined,
         onCollectionPlay: context => markPlayedOptimistically(queryClient, context),
         onJamEvent: event => {
           if (event.type === 'jam.left') {
@@ -234,24 +259,27 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
             // Downloads and the streaming cache read their indexes off the JavaScript thread at
             // launch; a song started meanwhile still plays from its file.
             await Promise.all([live.current.downloads?.ready, live.current.cache?.ready]);
+            if (closed()) throw new Error('Playback closed');
+            const { downloads, cache, api, offline } = live.current;
             return resolvePlayback(entry, abr.quality, {
               fileAllowed: id => playable.current?.fileAllowed(id) ?? false,
-              downloaded: (trackId, any) => live.current.downloads?.playback(trackId, any) ?? null,
-              cached: (trackId, quality, any) => live.current.cache?.playback(trackId, quality, any) ?? null,
+              downloaded: (trackId, any) => downloads?.playback(trackId, any) ?? null,
+              cached: (trackId, quality, any) => cache?.playback(trackId, quality, any) ?? null,
               server: (item, quality) => {
-                const { api } = live.current;
-                if (!api) return Promise.reject(new Error('Signed out'));
+                if (!api || closed()) return Promise.reject(new Error('Signed out'));
+                if (external && offline) return Promise.reject(new ApiError(0, 'network_error', 'Server unreachable'));
                 return api.streaming.playback(item.trackId, { albumId: item.albumId ?? undefined, quality, ...playbackRequest() })
                   .then(descriptor => {
+                    if (closed()) throw new Error('Playback closed');
                     // When a local copy skipped for a re-check still matches file and profile, play it locally without re-downloading.
-                    const kept = live.current.downloads?.confirm(item.trackId, descriptor)
-                      ?? live.current.cache?.confirm(item.trackId, quality, descriptor);
+                    const kept = downloads?.confirm(item.trackId, descriptor)
+                      ?? cache?.confirm(item.trackId, quality, descriptor);
                     if (kept) return kept;
                     // The native engine keeps what it streams, under the key the cache gives the stream.
-                    return { ...descriptor, cacheKey: live.current.cache?.streamKey(item, quality, descriptor) ?? null };
+                    return { ...descriptor, cacheKey: cache?.streamKey(item, quality, descriptor) ?? null };
                   });
               },
-            }, live.current.offline);
+            }, offline);
           },
         },
       });
@@ -283,13 +311,21 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         const { session } = client.getSnapshot();
         return !getCarPlayState().connected || !session.activeDeviceId || session.activeDeviceId === device.id;
       };
+      const privateCovers = external && engine.androidNowPlaying ? new AndroidArtwork(() => nowPlaying.refresh()) : null;
+      const coverUri = (track: TrackSummary): string | undefined => {
+        const art = track.album?.artwork;
+        const kept = art && (live.current.downloads?.artworkUri(art.id) ?? live.current.cache?.artworkUri(art.id));
+        const url = art && !kept ? artworkUrl(serverUrl, art, lockScreenArtSize) : undefined;
+        if (art && url) return privateCovers ? privateCovers.uri(art.id, url) : url;
+        // No remote cover needed. Stop any pending retry for the previous notification.
+        privateCovers?.clear();
+        return kept ?? undefined;
+      };
       const describe = (entry: QueueEntry, track: TrackSummary) => ({
         title: track.title,
         artist: track.artistCredit,
         album: track.album?.title,
-        artworkUrl: (track.album?.artwork
-          && (live.current.downloads?.artworkUri(track.album.artwork.id) ?? live.current.cache?.artworkUri(track.album.artwork.id)))
-          || (artworkUrl(serverUrl, track.album?.artwork, lockScreenArtSize) ?? undefined),
+        artworkUrl: coverUri(track),
         durationMs: entry.durationMs || track.durationMs,
       });
 
@@ -459,7 +495,9 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         return true;
       };
       onOffline.current = offline => {
+        plays?.setOffline(offline);
         if (!offline) {
+          local?.retrySuggestions();
           toldOffline = false;
           playbackStatus.reconnected();
           return;
@@ -475,6 +513,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
 
       const failed = (entryId: string | null | undefined, message: string, error?: unknown) => {
         const { session, queue, connection } = client.getSnapshot();
+        if (external && !session.playing) return;
         if (!matchesCurrentEntry(session.current, entryId) || (live.current.offline && skipToDownload(true))) return;
         const title = tracks.get(session.current.trackId, session.current.albumId)?.title;
         // In someone else's jam skipping and pausing are the host's: the phone sits the song
@@ -543,7 +582,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       teardown = () => {
         // Saved for the account as it leaves (sign-out or a switch keeps what it saved), so
         // opening it again offline finds the queue as it was.
-        if (saveTimer !== undefined) save();
+        if (saveTimer !== undefined || external) save();
         appState.remove();
         stopFollowing();
         stopFollowingEngine();
@@ -576,6 +615,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
         stopRecent?.();
         android?.detachMediaSession();
         nowPlaying.disconnect();
+        privateCovers?.clear();
         client.dispose();
         engine.dispose?.();
       };
@@ -585,7 +625,7 @@ export function PlaybackProvider({ children }: PropsWithChildren) {
       teardown?.();
       setRuntime(null);
     };
-  }, [account, queryClient, serverUrl, setPlayingHere, socket]);
+  }, [account, external, queryClient, serverUrl, setPlayingHere, socket]);
 
   // Where a track plays from changed: resolve entries again.
   useEffect(() => {
@@ -865,6 +905,7 @@ export type PlaybackActions = ReturnType<typeof createActions>;
  */
 export function usePlaybackState() {
   const runtime = useContext(RuntimeContext);
+  const localOnly = Boolean(useSignedInApi()?.external);
   const snapshot = useSnapshot();
   const { session, queue, devices, away } = snapshot;
   const current = session.current;
@@ -881,7 +922,9 @@ export function usePlaybackState() {
     /** The current entry's length, from the session or, while it is unknown there, the track. */
     durationMs: current?.durationMs || track?.durationMs || 0,
     connection: snapshot.connection,
-    devices: rows,
+    // Keep this output for system volume, AirPlay and Bluetooth. Only Squirmy exposes
+    // the list of session devices that can take playback over.
+    devices: localOnly ? [] : rows,
     output,
     volume: session.volumes[output.id] ?? 1,
     /** Another device plays; this phone only controls it. */

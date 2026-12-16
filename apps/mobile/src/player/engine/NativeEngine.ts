@@ -3,7 +3,7 @@ import type { PlaybackTiming } from '@squirmy/contracts';
 import type { NativeEqualizer, NativeItem, NativeStatus, NativeTiming, SquirmyAudio } from '../../../modules/audio-engine';
 import type { NowPlayingItem, RemoteCommand } from '../../../modules/now-playing';
 import type { AndroidResumption } from './androidResumption';
-import { playbackErrorMessage } from './state';
+import { playbackErrorMessage, redactMediaUrls } from './state';
 
 /** Android's Media3 player owns position and play state for its MediaSession. */
 export type AndroidNowPlaying = AndroidResumption & {
@@ -84,7 +84,7 @@ export class NativeEngine implements PlayerEngine {
       this.native.addListener('error', ({ entryId, message }) => this.emit({ type: 'error', entryId, message: playbackErrorMessage(message) })),
       this.native.addListener('interrupted', ({ entryId }) => options.onInterrupted?.(entryId)),
       this.native.addListener('resumed', ({ entryId }) => options.onResumed?.(entryId)),
-      this.native.addListener('log', ({ message }) => options.log?.(message)),
+      this.native.addListener('log', ({ message }) => options.log?.(redactMediaUrls(message))),
     ];
   }
 

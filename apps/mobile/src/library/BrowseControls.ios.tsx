@@ -8,6 +8,7 @@ import { Pressable, StyleSheet, Text as RNText, useWindowDimensions, View } from
 import { BrowseButtonView, GenreGridView, SearchFieldView, SortMenuView, TitleMenuView } from '../../modules/lists/controls';
 import { artTone, headingTitle } from '@squirmy/client-core';
 import { useArtworkSources } from '../data/artwork';
+import { useGenrePreviews } from '../data/artworkPreview';
 import { displayFontScale, isAccessibilitySize } from '../fontScale';
 import { ActionMenu } from '../native/ActionMenu';
 import { findRowAction, rowMenuEntries } from '../native/menuEntries';
@@ -290,7 +291,8 @@ function RowButton({ title, subtitle, cover, size, dim, pinned, onPress, onSelec
 }
 
 /** Search's genres, drawn natively (`GenreGridView`): one view for the grid and its covers. */
-export function GenreGrid({ items, columns = 2 }: GenreGridProps) {
+export function GenreGrid({ items: genres, columns = 2 }: GenreGridProps) {
+  const items = useGenrePreviews(genres);
   const colors = useColors();
   const source = useArtworkSources();
   // The cover fills the card, so it is asked for at the card's width.

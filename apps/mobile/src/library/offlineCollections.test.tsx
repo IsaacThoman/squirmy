@@ -58,7 +58,7 @@ vi.mock('expo-router', () => ({}));
 vi.mock('expo-haptics', () => ({}));
 vi.mock('../account/AccountProvider', () => ({
   useSignedInApi: () => ({}), useAccountKey: () => account, useServerUrl: () => 'https://music.example',
-  useAccount: () => ({ state: { status: 'signedIn', user: { role: 'member', allowsExplicit: false } } }),
+  useAccount: () => ({ state: { status: 'signedIn', server: {}, user: { role: 'member', allowsExplicit: false } } }),
 }));
 vi.mock('../data/accountStorage', () => ({ accountItem: () => ({ read: () => null }) }));
 vi.mock('../data/library', () => ({ useTrackStore: () => tracks }));

@@ -134,6 +134,12 @@ describe('shuffling the library', () => {
 });
 
 describe('search for Shortcuts and Siri', () => {
+  it('uses the same server-wide search as the Search tab for external accounts', async () => {
+    const find = vi.fn(async () => ({ library: results({}), catalog: null, catalogStatus: 'ready' }));
+    await search('album', setup({ external: {}, search: { find } }).deps);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ scope: 'server' }));
+  });
+
   it('lists what plays from the library and the catalog, in Search’s order, with covers from the server', async () => {
     const library = results({ albums: [album('a1')], tracks: [track('t1'), track('gray', 'none')] });
     const catalog = results({ albums: [album('far', 'none')] });
