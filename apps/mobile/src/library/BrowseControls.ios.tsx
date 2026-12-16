@@ -166,11 +166,11 @@ export function LibraryViewMenu({ sizes, value, onChange }: LibraryViewMenuProps
  * `sections`' options, and the title names the one chosen. It is as large as the other pages'
  * titles, and grows with the reader's text size as far as they do.
  */
-export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon, inline = false }: TitleMenuProps<T>) {
+export function TitleMenu<T extends string>({ title, hint, sections, value, onChange, label = String, icon, inline = false, section = false }: TitleMenuProps<T>) {
   const colors = useColors();
   const { fontScale } = useWindowDimensions();
   // Beside the iPad's tabs the title keeps to their row: it shrinks with the text size, never grows.
-  const size = inline ? tabRowTitleSize * Math.min(fontScale, 1) : largeTitleSize * Math.min(fontScale, displayFontScale);
+  const size = inline ? tabRowTitleSize * Math.min(fontScale, 1) : (section ? 22 : largeTitleSize) * Math.min(fontScale, displayFontScale);
   const menu = useMemo(() => sections.map(section => ({
     ...section.title ? { title: section.title } : {},
     options: section.options.map(option => ({ value: option, label: label(option), ...icon?.(option) ? { icon: icon(option) } : {} })),

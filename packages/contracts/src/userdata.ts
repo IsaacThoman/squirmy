@@ -246,12 +246,14 @@ export type PlaylistFolderRequest = z.infer<typeof PlaylistFolderRequest>
 export const UpdatePlaylistRequest = CreatePlaylistRequest.partial().extend({ folderId: Id.nullable().optional() })
 export type UpdatePlaylistRequest = z.infer<typeof UpdatePlaylistRequest>
 
+export const PLAYLIST_ADD_LIMIT = 1000
+
 /**
  * Appends tracks in order. `albumId` defaults to the album the track would be shown in.
  * With `skipDuplicates`, tracks already in the playlist (or repeated in the request) are left out.
  */
 export const AddPlaylistItemsRequest = z.object({
-  tracks: z.array(z.object({ trackId: Id, albumId: Id.nullable().optional() })).min(1).max(1000),
+  tracks: z.array(z.object({ trackId: Id, albumId: Id.nullable().optional() })).min(1).max(PLAYLIST_ADD_LIMIT),
   skipDuplicates: z.boolean().optional(),
 })
 export type AddPlaylistItemsRequest = z.infer<typeof AddPlaylistItemsRequest>

@@ -1,4 +1,4 @@
-import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type CallOptions, type Viewer } from '@squirmy/client-core';
+import { ApiError, LYRICS_FOLLOW_MS, searchPageItems, searchPollMs, type ArtistSongKind, type CallOptions, type Viewer } from '@squirmy/client-core';
 import {
   queryKeys, type AlbumDetail, type AlbumSummary, type DetailQuery, type ArtistSectionKey, type ArtistSummary, type LibraryItemsSort, type LibrarySort, type Lyrics, type Page, type SearchResultKind, type SearchResponse, type SearchResults, type TrackSummary, type UpdateUserSettings,
   type MixSeed, type UserSettings,
@@ -425,6 +425,13 @@ export function useArtist(id: string, { enabled = true, poll = true, background 
     isPending: artist => Boolean(artist.detailPending),
   });
   return query;
+}
+
+export function useArtistSongs(id: string, kind: ArtistSongKind) {
+  const prime = usePrime();
+  const personal = kind === 'top' ? undefined : kind;
+  return useApiQuery(personal ? queryKeys.artistSongs(id, personal) : ['artist', id, 'top'],
+    async api => prime(await api.catalog.artistSongs(id, personal!), result => result.tracks), { enabled: Boolean(personal) });
 }
 
 export function usePlaylistFolders(enabled: boolean) {

@@ -102,6 +102,17 @@ afterEach(() => {
 });
 
 describe('NamePlaylistPrompt', () => {
+  it('saves all the songs from an artist list in their displayed order', async () => {
+    const tracks = [song('b'), song('a'), song('c')];
+    render(<NamePlaylistPrompt mode="create" name="Artist · Most Listened" initialTracks={tracks} />);
+    expect(harness.prompts[0]?.value).toBe('Artist · Most Listened');
+    pressPrompt('Create', 'Favorites');
+    await flush();
+    expect(harness.playlists.add).toHaveBeenCalledWith(playlistSummary('pl-1', 'Favorites'), tracks);
+    expect(harness.close).toHaveBeenCalledOnce();
+    expect(harness.navigate).not.toHaveBeenCalled();
+  });
+
   it('creates an empty playlist and navigates to it when opened without songs', async () => {
     render(<NamePlaylistPrompt mode="create" />);
     expect(harness.prompts).toHaveLength(1);

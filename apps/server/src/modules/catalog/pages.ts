@@ -1,7 +1,7 @@
 /** Artist, album and track pages. Ids from clients may be stale; each page follows merge redirects. */
 import {
-  ARTIST_SECTION_KEYS, ARTIST_SECTION_PREVIEW,
-  type AlbumDetail, type AlbumDisc, type AlbumPage, type AlbumSummary, type ArtistDetail, type ArtistReleasesQuery, type ArtistSection, type ArtistSectionKey, type Lyrics, type TrackSummary,
+  ARTIST_SECTION_KEYS, ARTIST_SECTION_PREVIEW, PLAYLIST_ADD_LIMIT,
+  type AlbumDetail, type AlbumDisc, type AlbumPage, type AlbumSummary, type ArtistDetail, type ArtistReleasesQuery, type ArtistSection, type ArtistSectionKey, type ArtistSongs, type ArtistSongsQuery, type Lyrics, type TrackSummary,
 } from '@squirmy/contracts'
 import { relatedAlbums } from '@squirmy/client-core'
 import { sql, type SQL } from 'drizzle-orm'
@@ -19,7 +19,7 @@ import { canonicalRelease, collectionCounts, collectionFile } from './availabili
 import { cleanTrackList, cleanTrackLists } from './explicit.js'
 import { editionOf, shownVersion, shownVersions } from './versions.js'
 import { resolveMerged, resolveOne } from './redirects.js'
-import { uuidArray } from './sql.js'
+import { completedPlay, uuidArray } from './sql.js'
 import { alignedTrackSummaries, albumSummaries, artistSummaries, trackSummaries } from './summaries.js'
 
 const TOP_TRACKS = 10
@@ -627,14 +627,36 @@ async function topTrackIds(artistId: string): Promise<string[]> {
   const rows = await db.execute<{ id: string }>(sql`
     select r.id from recordings r
     where r.merged_into_id is null
-      and r.id in (
-        select ra.recording_id from recording_artists ra where ra.artist_id = ${artistId}
-        union select led.id from recordings led where led.primary_artist_id = ${artistId}
-      )
+      and r.id in (${artistRecordings(artistId)})
     order by (select count(*) from plays p where p.recording_id = r.id and p.completed) desc,
       r.popularity desc nulls last, r.title_key, r.id
     limit ${TOP_TRACKS}`)
   return rows.map((row) => row.id)
+}
+
+/** Include featured performances as well as lead credits, once per recording. */
+function artistRecordings(artistId: string) {
+  return sql`select ra.recording_id from recording_artists ra where ra.artist_id = ${artistId}
+    union select led.id from recordings led where led.primary_artist_id = ${artistId}`
+}
+
+/** The listener's whole selection, up to the number of songs a playlist accepts in one add. */
+export async function artistSongs(userId: string, id: string, kind: ArtistSongsQuery['kind']): Promise<ArtistSongs> {
+  const artistId = await resolveOrThrow('artists', id, 'artist')
+  const personal = kind === 'liked'
+    ? sql`select l.entity_id as id, l.created_at as recent, 1 as plays from likes l
+        where l.user_id = ${userId} and l.entity_type = 'recording'
+          and l.entity_id in (${artistRecordings(artistId)})`
+    : sql`select p.recording_id as id, max(p.started_at) as recent, count(*) as plays from plays p
+        where p.user_id = ${userId} and ${completedPlay('p')}
+          and p.recording_id in (${artistRecordings(artistId)})
+        group by p.recording_id`
+  const rows = await db.execute<{ id: string }>(sql`
+    select r.id from (${personal}) songs join recordings r on r.id = songs.id
+    where r.merged_into_id is null
+    order by songs.plays desc, songs.recent desc, r.id desc
+    limit ${PLAYLIST_ADD_LIMIT}`)
+  return { tracks: await trackSummaries(userId, rows) }
 }
 
 /** A cursor into one section of an artist page: the id of the last release listed. */

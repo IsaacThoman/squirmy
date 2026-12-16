@@ -1,7 +1,7 @@
 import { LIKED_SONGS_ID, queryKeys, type AlbumDetail, type ArtistDetail, type HistoryItem, type HomeSection, type MixSeed, type PlaybackContext, type TrackSummary, type VersionPickRequest } from '@squirmy/contracts';
 import { useQuery } from '@tanstack/react-query';
 import {
-  albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, releaseSubtitle, songCountLabel,
+  albumFormat, albumNeedsPreparing, albumNote, ARTIST_BLOCKED_LABEL, artistSongEmpty, artistSongKinds, artistSongTitles, type ArtistSongKind, canFetch, headingTitle, isArtistBlocked, isPlayable, mixTitle, releaseSubtitle, songCountLabel,
 } from '@squirmy/client-core';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -12,7 +12,7 @@ import { fallbackTint } from '../data/color';
 import { isNotFound } from '../data/errors';
 import { useLibraryActions, useLiked, useLikeFailure, usePlaylistActions, usePlaylistFailure, useWanted, useWantFailure } from '../data/library';
 import { isArtistSectionKey, releaseGroups, type ReleaseGroup } from '../data/artists';
-import { useAlbum, useArtist, useArtistReleases, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
+import { useAlbum, useArtist, useArtistReleases, useArtistSongs, useGenreAlbums, useGenreCovers, useGenreRecommendations, useGenres, useHistory, useHome, useLikedTracks, useMix, usePagePrefetch, usePlaylist, useSimilarMix, useUserSettings } from '../data/queries';
 import type { BrowseProps } from '../Library';
 import { useRealtime } from '../data/realtime';
 import { useHideTabBarWhile } from '../tabBarHidden';
@@ -51,7 +51,7 @@ import { mixInfo, mixMeta, updatedLabel } from './customMix';
 import { mixActions, runChoice } from './mixActions';
 import { useMixCommands } from './useMixCommands';
 import { useMenuSheet } from '../MenuSheet';
-import type { RowAction } from './BrowseControls';
+import { TitleMenu, type RowAction } from './BrowseControls';
 import { SongList, type SongListProps } from './SongList';
 import { shortListSeparatorEnd, type SongPageRail, type SongPageSection } from './SongListPage';
 import { usePlayAll } from './usePlayAll';
@@ -597,6 +597,9 @@ function UserPlaylistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset
   </DetailPage>;
 }
 
+const artistSongSections = [{ options: artistSongKinds }];
+const songHeading = (kind: ArtistSongKind) => headingTitle(artistSongTitles[kind]);
+
 export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInset = 155 }: PageProps) {
   const artist = useArtist(id);
   const [scrolled, setScrolled] = useState(false);
@@ -604,6 +607,8 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const actions = usePlaybackActions();
   const { offline, viewer } = useAvailabilityFlags();
   const capabilities = useCapabilities();
+  const [kind, setKind] = useState<ArtistSongKind>('top');
+  const personal = useArtistSongs(artist.data?.id ?? id, kind);
   const likeFailure = useLikeFailure('artist', id);
   const { setLiked, setArtistBlocked } = useLibraryActions();
   const data = artist.data;
@@ -612,22 +617,23 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
   const blocked = capabilities.blocks && (Boolean(data?.blocked) || isArtistBlocked(id, viewer));
   const serverUrl = useServerUrl();
   if (!data) return <PageFallback query={artist} what="this artist" onBack={onBack} />;
-  const top = data.topTracks;
+  const songs = kind === 'top' ? data.topTracks : personal.data?.tracks;
+  const selected = songs ?? [];
   const context: PlaybackContext = { type: 'artist', id: data.id, title: data.name };
   const play = (shuffle?: boolean, start?: number) => {
     if (blocked) return;
     tapFeedback();
-    actions.playTracks(top, { start, shuffle, context });
+    actions.playTracks(selected, { start, shuffle, context });
   };
   const toggleBlocked = () => { void setArtistBlocked(data.id, !blocked, data.name); };
-  const playable = !blocked && (top.some(track => isPlayable(track, viewer)) || data.ownedReleaseCount > 0 || (canFetch(viewer) && data.releaseCount > 0));
+  const playable = !blocked && (selected.some(track => isPlayable(track, viewer)) || data.ownedReleaseCount > 0 || (canFetch(viewer) && data.releaseCount > 0));
   const moreMenu = artistMenu({
-    offline, placeholder, blocked, playable, topSongs: top.length,
+    offline, placeholder, blocked, playable, topSongs: selected.length,
     similar: capabilities.similarArtist, share: capabilities.sharing, blocks: capabilities.blocks,
   }, {
     play: shuffle => play(shuffle),
     enqueue: placement => {
-      actions.enqueue(top, placement);
+      actions.enqueue(selected, placement);
       reportQueued(data.name, placement);
     },
     similarSongs: () => onOpen(link('songs', similarSongsId('artist', data.id))),
@@ -657,34 +663,37 @@ export function ArtistScreen({ id, onBack, onOpen, onTrackMenu, link, bottomInse
     {blocked && <BlockedArtistBanner name={data.name} onUnblock={() => void setArtistBlocked(data.id, false, data.name)} />}
     {/* Opened from a tile, the header is the tile's; rows stand in for the top songs until the page loads. */}
     {placeholder ? <TrackSection title="Top Songs"><SkeletonRows count={songLimit} /></TrackSection>
-      : <ArtistBody artist={data} blocked={blocked} settled={settled} link={link} onOpen={onOpen}
-        context={context} onPlay={start => play(undefined, start)} onTrackMenu={onTrackMenu} />}
+      : <>
+        {(data.topTracks.length > 0 || kind !== 'top') && <TrackSection title={songHeading(kind)}
+          control={capabilities.external ? undefined : <TitleMenu title={songHeading(kind)} section hint="Chooses which songs by this artist to show"
+            sections={artistSongSections} value={kind} label={songHeading} onChange={setKind} />}
+          onSeeAll={selected.length ? () => onOpen(link('songs', songsId(kind, data.id))) : undefined}>
+          {!songs ? <QueryState query={personal} what="these songs" />
+            : songs.length ? <SongList key={kind} tracks={songs.slice(0, songLimit)} artist={data.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined}
+              context={context} onPlay={start => play(undefined, start)} onContinue={start => actions.continueFrom(songs, start, context)} onTrackMenu={track => onTrackMenu(track)} />
+              : <PageEmptyState icon={kind === 'liked' ? 'heart' : 'clock.arrow.circlepath'} title="No songs yet" description={artistSongEmpty[kind]} />}
+        </TrackSection>}
+        <ArtistBody artist={data} blocked={blocked} settled={settled} link={link} onOpen={onOpen} />
+      </>}
   </DetailPage>;
 }
 
 /**
- * What an artist page shows under its header, as on web: top songs, the discography, similar
+ * What follows the songs on an artist page, as on web: the discography, similar
  * artists, then About. Each rail stops at `railLimit` tiles, with "See all" for the rest: a
  * long discography (thousands of releases for a composer) mounted in full froze the app.
  */
-function ArtistBody({ artist, blocked, settled, link, onOpen, context, onPlay, onTrackMenu }: {
-  artist: ArtistDetail; blocked: boolean; context: PlaybackContext; onPlay: (start: number) => void;
+function ArtistBody({ artist, blocked, settled, link, onOpen }: {
+  artist: ArtistDetail; blocked: boolean;
   /**
    * The push has landed: until then only the top songs and the first rail (the first screen) are
    * drawn, and the other rails, similar artists and About follow.
    */
   settled: boolean;
-} & Pick<PageProps, 'link' | 'onOpen' | 'onTrackMenu'>) {
-  const actions = usePlaybackActions();
-  const top = artist.topTracks;
+} & Pick<PageProps, 'link' | 'onOpen'>) {
   const groups = useMemo(() => releaseGroups(artist), [artist]);
   const prefetchVisible = useVisiblePrefetch(settled);
   return <>
-    {top.length > 0 && <TrackSection title="Top Songs"
-      onSeeAll={top.length > songLimit ? () => onOpen(link('songs', songsId('top', artist.id))) : undefined}>
-      <SongList tracks={top.slice(0, songLimit)} artist={artist.id} forceUnavailable={blocked ? ARTIST_BLOCKED_LABEL : undefined} context={context} onPlay={onPlay}
-        onContinue={start => actions.continueFrom(top, start, context)} onTrackMenu={track => onTrackMenu(track)} />
-    </TrackSection>}
     {(settled ? groups : groups.slice(0, 1)).map(group => <PageSection key={group.key} title={group.title}
       onSeeAll={group.total > Math.min(group.albums.length, railLimit)
         ? () => onOpen(link('releases', releasesId(artist.id, group.key))) : undefined}>
@@ -774,7 +783,9 @@ export function SongsScreen(props: PageProps) {
   if (source === 'mix') return <SavedMixScreen mixId={ref} props={props} />;
   const seed = similarSongsSeed(source, ref);
   if (seed) return <SimilarMixScreen seed={seed} props={props} />;
-  return source === 'home' ? <HomeSongsScreen sectionId={ref} props={props} /> : <TopSongsScreen artistId={ref} props={props} />;
+  if (source === 'home') return <HomeSongsScreen sectionId={ref} props={props} />;
+  const kind = artistSongKinds.find(value => value === source) ?? 'top';
+  return <ArtistSongsScreen artistId={ref} kind={kind} props={props} />;
 }
 
 function SavedMixScreen({ mixId, props }: { mixId: string; props: PageProps }) {
@@ -837,16 +848,26 @@ function MixScreen({ mix, props }: { mix: ReturnType<typeof useMix>; props: Page
     empty={custom ? emptyCustomMix : emptyMix} props={props} />;
 }
 
-function TopSongsScreen({ artistId, props }: { artistId: string; props: PageProps }) {
+function ArtistSongsScreen({ artistId, kind, props }: { artistId: string; kind: ArtistSongKind; props: PageProps }) {
   const artist = useArtist(artistId);
+  const personal = useArtistSongs(artistId, kind);
+  const { offline } = useRealtime();
+  const capabilities = useCapabilities();
   if (!artist.data || artist.isPlaceholderData) return <PageFallback query={artist} what="these songs" onBack={props.onBack} />;
   const data = artist.data;
   // A cover made of the list's name and its songs' covers (`madeCover`), square as a list's is;
   // the artist's round portrait in a list's cover slot reads as a missing picture.
-  const item = { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: data.topTracks.flatMap(track => track.album?.artwork ?? []) };
-  return <TrackListPage item={item} title="Top Songs" {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={data.topTracks}
+  const tracks = kind === 'top' ? data.topTracks : personal.data?.tracks;
+  if (!tracks) return <PageFallback query={personal} what="these songs" onBack={props.onBack} />;
+  const title = songHeading(kind);
+  const item = { ...artistCollection(data, props.link), artwork: null, round: false, made: true, artworks: tracks.flatMap(track => track.album?.artwork ?? []) };
+  return <TrackListPage item={item} title={title} {...onIos ? { byline: data.name, info: '' } : { info: data.name }} tracks={tracks}
+    extraMenu={!offline && capabilities.playlists && tracks.length ? [{
+      title: onIos ? 'Save as Playlist' : 'Save as playlist', icon: 'text.badge.plus',
+      onPress: () => props.onOpen({ pathname: '/name-playlist', params: { mode: 'create', name: `${data.name} · ${title}`, artistSongs: props.id } }),
+    }] : []}
     context={{ type: 'artist', id: data.id, title: data.name }} loadMore={noop} loadingMore={false}
-    empty={emptyTopSongs} props={props} />;
+    empty={kind === 'top' ? emptyTopSongs : { title: 'No songs yet', description: artistSongEmpty[kind] }} props={props} />;
 }
 
 function HomeSongsScreen({ sectionId, props }: { sectionId: string; props: PageProps }) {

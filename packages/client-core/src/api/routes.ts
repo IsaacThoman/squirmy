@@ -122,6 +122,7 @@ export const apiRoutes = {
   'catalog.collectionTracks': 'GET /collection/tracks',
   'catalog.home': 'GET /home',
   'catalog.artist': 'GET /artists/:id',
+  'catalog.artistSongs': 'GET /artists/:id/songs',
   'catalog.artistReleases': 'GET /artists/:id/releases',
   'catalog.album': 'GET /albums/:id',
   'catalog.track': 'GET /tracks/:id',

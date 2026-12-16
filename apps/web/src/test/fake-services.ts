@@ -478,6 +478,7 @@ export function fakeServices({ status, user = currentUser }: FakeOptions = {}) {
       genreRecommendations: vi.fn(async (): Promise<{ albums: AlbumSummary[] }> => ({ albums: [] })),
       album: vi.fn(async (id: string) => found(albumDetail(id))),
       artist: vi.fn(async (id: string) => found(artistDetail(id))),
+      artistSongs: vi.fn(async (_id: string, _kind: 'liked' | 'most-listened') => ({ tracks: likedTracks })),
       artistReleases: vi.fn(async (id: string, { section }: { section: string; cursor?: string }): Promise<AlbumPage> => list(found(artistDetail(id)).sections.find(item => item.key === section)?.items ?? [])),
       track: vi.fn(async (id: string) => found(allTracks.find(track => track.id === id))),
       lyrics: vi.fn(async (id: string) => found(lyricsFor(id))),

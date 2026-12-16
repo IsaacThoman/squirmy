@@ -199,18 +199,17 @@ export function MixView({ mix, menu, onToggleSaved, custom }: MixViewProps) {
   )
 }
 
-type HomeSongsViewProps = {
-  /** A Home song row (Rediscover, Most played). */
+type SongsViewProps = {
+  artist?: { id: string; name: string }
+  emptyMessage?: string
+  /** A Home or artist song row. */
   section: { id: string; title: string; tracks: TrackSummary[] }
   /** The ⋯ menu's entries after Play and Shuffle, from `mixMenuEntries` (mix-menu.tsx). */
   menu: MenuEntry[]
 }
 
-/**
- * All the songs of a Home song row, as a read-only playlist: its See all on Home. It plays under
- * the row's name, as the row does, so the queue says what it plays from.
- */
-export function HomeSongsView({ section, menu }: HomeSongsViewProps) {
+/** See all for a song row, with the same playback context as the preview. */
+export function SongsView({ section, menu, artist, emptyMessage }: SongsViewProps) {
   const artworks = useMemo(() => section.tracks.flatMap(track => track.album?.artwork ?? []), [section.tracks])
   return (
     <TrackCollection
@@ -219,12 +218,12 @@ export function HomeSongsView({ section, menu }: HomeSongsViewProps) {
       // As the phone's: a cover made of its name (titled as the phone's) and its songs' covers.
       art={<MadeCover name={headingTitle(section.title)} artworks={artworks} />}
       backdrop={collectionBackdrop(artworks)}
-      byline={<span className="text-muted-foreground">From Home</span>}
+      byline={artist ? <Link to={`/artist/${artist.id}`} className="hover:underline">{artist.name}</Link> : <span className="text-muted-foreground">From Home</span>}
       tracks={section.tracks}
       durationMs={section.tracks.reduce((sum, track) => sum + track.durationMs, 0)}
-      context={{ type: 'other', id: section.id, title: section.title }}
+      context={artist ? { type: 'artist', id: artist.id, title: artist.name } : { type: 'other', id: section.id, title: section.title }}
       menuEntries={menu}
-      empty={<EmptyState icon={<ListMusic />} title="Nothing here yet" description="Play some music and it shows up here." />}
+      empty={<EmptyState icon={<ListMusic />} title="Nothing here yet" description={emptyMessage ?? 'Play some music and it shows up here.'} />}
     />
   )
 }

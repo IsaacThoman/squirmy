@@ -35,7 +35,7 @@ import { useLibraryView } from './libraryView';
 import { albumFooter, blockedArtistBody, blockedArtistTitle } from './pageText';
 import { chunk, gridSections, type GridEntry, type GridSection } from './rows';
 import { OfflineMark } from './MaterialTab';
-import { CollectionCover, EmptyState, nearEnd, QueryState, tapFeedback, useCollectionDim, type Collection } from './shared';
+import { CollectionCover, EmptyState, nearEnd, QueryState, SectionTitle, tapFeedback, useCollectionDim, type Collection } from './shared';
 import { SongList } from './SongList';
 import { SongListPage, type SongPageRail, type SongPageSection } from './SongListPage';
 import { firstScreenRows, firstScreenSections } from './firstScreen';
@@ -493,9 +493,10 @@ export function PageSection({ title, onSeeAll, children }: { title: string; onSe
 }
 
 /** A list of songs under a section heading (an artist's Top Songs). */
-export function TrackSection({ title, detail, onSeeAll, children }: { title: string; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
+export function TrackSection({ title, control, detail, onSeeAll, children }: { title: string; control?: ReactNode; detail?: string; onSeeAll?: () => void; children?: ReactNode }) {
   return <View style={styles.section}>
-    <SectionHeader title={title} subtitle={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />
+    {control ? <SectionTitle title={title} control={control} onPress={onSeeAll} />
+      : <SectionHeader title={title} subtitle={detail} actionLabel={onSeeAll ? 'See all' : undefined} onAction={onSeeAll} style={styles.sectionHeader} />}
     {children}
   </View>;
 }

@@ -1,4 +1,4 @@
-import { AlbumDetail, AlbumPage, ARTIST_SECTION_PREVIEW, ArtistDetail, HomeResponse, Lyrics, TrackPage, TrackSummariesResponse, TrackSummary } from '@squirmy/contracts'
+import { AlbumDetail, AlbumPage, ARTIST_SECTION_PREVIEW, ArtistDetail, ArtistSongs, HomeResponse, Lyrics, TrackPage, TrackSummariesResponse, TrackSummary } from '@squirmy/contracts'
 import { and, eq } from 'drizzle-orm'
 import type { FastifyInstance } from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -194,6 +194,38 @@ describe('catalog pages', () => {
     expect(detail.topTracks.slice(0, 4).map((track) => track.id)).toEqual([
       second!.recordingId, first!.recordingId, third!.recordingId, newer.tracks[0]!.recordingId,
     ])
+  })
+
+  it('keeps artist song lists personal, including guest credits and songs outside the stored top songs', async () => {
+    const other = await signIn()
+    const album = await createAlbum({ owned: true })
+    const guest = await createAlbum({ owned: true })
+    const one = album.tracks[0]!.recordingId
+    const two = album.tracks[1]!.recordingId
+    const skipped = album.tracks[2]!.recordingId
+    const featured = guest.tracks[0]!.recordingId
+    const unrelated = guest.tracks[1]!.recordingId
+    await db.insert(recordingArtists).values({ recordingId: featured, position: 1, artistId: album.artist.id, creditedName: album.artist.name })
+    await db.insert(artistTopTracks).values({ artistId: album.artist.id, recordingId: skipped, source: 'deezer', position: 0 })
+    for (const recordingId of [one, two, two, featured, unrelated]) await createPlay({ userId: user.id, recordingId, minutesAgo: recordingId === one ? 200_000 : 1 })
+    await createPlay({ userId: user.id, recordingId: skipped, completed: false })
+    await createPlay({ userId: other.id, recordingId: skipped })
+    await db.insert(likes).values([
+      { userId: user.id, entityType: 'recording', entityId: one, createdAt: new Date('2025-01-01') },
+      { userId: user.id, entityType: 'recording', entityId: featured, createdAt: new Date('2025-01-02') },
+      { userId: user.id, entityType: 'recording', entityId: unrelated },
+      { userId: other.id, entityType: 'recording', entityId: skipped },
+    ])
+    const url = `/artists/${album.artist.id}/songs?kind=`
+    const ids = async (kind: string, viewer = user) => body(await app.inject({
+      url: `/api/v1${url}${kind}`, headers: viewer.headers,
+    }), ArtistSongs).tracks.map(track => track.id)
+    expect(await ids('most-listened')).toEqual([two, featured, one])
+    expect(await ids('liked')).toEqual([featured, one])
+    expect(await ids('liked', other)).toEqual([skipped])
+    expect(await ids('most-listened', other)).toEqual([skipped])
+    expect(errorCode(await get(url + 'unknown'), 400)).toBe('invalid_request')
+    expect(errorCode(await get(`/artists/${newId()}/songs?kind=liked`), 404)).toBe('artist_not_found')
   })
 
   it('lists the discography in sections, with the first releases of each and counts', async () => {

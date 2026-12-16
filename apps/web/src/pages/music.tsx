@@ -3,17 +3,17 @@ import { usePlaylistFolders } from '@/api/playlist-folders'
  * Route containers for the music pages. Each one gathers its data with TanStack Query and
  * hands it to a view in components/views.
  */
-import { filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
-import type { HomeSection, MixDetail, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
+import { artistSongEmpty, artistSongKinds, artistSongTitles, filterKind, searchContext, searchFilters, searchItemsOfKind, type SearchFilter, type SearchItem } from '@squirmy/client-core'
+import type { ArtistDetail, HomeSection, MixDetail, TrackSummary, MixSeed, MovePlaylistItemRequest, Page as ListPage, PlaylistDetail } from '@squirmy/contracts'
 import { SearchFacets, queryKeys } from '@squirmy/contracts'
 import { useMutation, useQueryClient, type InfiniteData, type UseQueryResult } from '@tanstack/react-query'
-import { Download, Folder, Image, Layers, Users } from 'lucide-react'
+import { Download, Folder, Image, Layers, Save, Users } from 'lucide-react'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router'
 import { moveItem } from '@/lib/reorder'
 import { useCachedSummary } from '@/api/prefetch'
 import {
-  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
+  isNotFound, itemsOf, LIBRARY_MATCH_LIMIT, searchesServer, useNextPage, useAlbum, useArtist, useArtistReleases, useArtistSongs, useCollectionList, useGenreRecommendations, useGenres, useHome, useLibraryList, useLibraryMatches,
   useCustomMixes, useCustomMixMutations, useLikedMixes, useLikedTracks, useMix, useMixRefreshing, usePlaylist, usePlaylists, useSimilarMix, useWants,
 } from '@/api/queries'
 import { errorMessage } from '@/api/errors'
@@ -35,7 +35,7 @@ import {
   type LibraryFilterName,
 } from '@/components/views/library-state'
 import { mixMenuEntries } from '@/components/music/mix-menu'
-import { HomeSongsView, LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
+import { SongsView, LikedView, MixView, PlaylistView } from '@/components/views/PlaylistView'
 import { AlbumPreview, ArtistPreview } from '@/components/views/Previews'
 import { SearchView, type SearchList } from '@/components/views/SearchView'
 import { WantlistView } from '@/components/views/WantlistView'
@@ -193,7 +193,7 @@ export function HomeSongsPage() {
           )
         }
         return (
-          <HomeSongsView
+          <SongsView
             key={section.id}
             section={section}
             menu={mixMenuEntries({
@@ -245,6 +245,40 @@ export function ArtistPage() {
   return (
     <Loaded query={query} skeleton={summary ? <ArtistPreview artist={summary} /> : <CollectionSkeleton round />}>
       {artist => <ArtistView key={artist.id} artist={artist} onPlayAlbum={album => void playAlbum(album)} />}
+    </Loaded>
+  )
+}
+
+export function ArtistSongsPage() {
+  const { id = '', kind: slug } = useParams()
+  const external = useIsExternal()
+  const kind = artistSongKinds.find(value => value === slug && (!external || value === 'top'))
+  const artist = useArtist(id)
+  const personal = useArtistSongs(id, kind ?? 'top')
+  const controls = usePlayerControls()
+  const library = useLibrary()
+  const viewer = useViewer()
+  if (!kind) return <NotFoundPage />
+  const show = (data: ArtistDetail, tracks: TrackSummary[]) => (
+    <SongsView
+      artist={data}
+      section={{ id: data.id, title: artistSongTitles[kind], tracks }}
+      emptyMessage={artistSongEmpty[kind]}
+      menu={tracks.length ? [
+        { label: 'Save as playlist', icon: <Save />, onSelect: () => library.newPlaylist(tracks) },
+        ...mixMenuEntries({
+          onEnqueue: placement => controls.enqueue(tracks.filter(track => isPlayable(track, viewer)), placement),
+          playlists: library.playlists,
+          onAddToPlaylist: playlist => (playlist ? library.addToPlaylist(playlist, tracks) : library.newPlaylist(tracks)),
+        }),
+      ] : []}
+    />
+  )
+  return (
+    <Loaded query={artist} skeleton={<CollectionSkeleton />}>
+      {data => kind === 'top' ? show(data, data.topTracks) : (
+        <Loaded query={personal} skeleton={<CollectionSkeleton />}>{songs => show(data, songs.tracks)}</Loaded>
+      )}
     </Loaded>
   )
 }
