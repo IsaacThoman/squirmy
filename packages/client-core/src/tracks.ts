@@ -57,6 +57,14 @@ export class TrackStore {
     return this.cache.get(keyOf(trackId, albumId))
   }
 
+  /** A cached copy of this recording under any album, without fetching a missing one. */
+  recording(id: string): TrackSummary | undefined {
+    // The entity index follows merged ids and also names the albums and artists in a summary.
+    const key = this.byEntity.get(id)?.values().next().value
+    const track = key === undefined ? undefined : this.cache.get(key)
+    return track?.id === id ? track : undefined
+  }
+
   /**
    * Fetches the summary again, keeping the cached one until the answer arrives. For a track
    * whose details changed on the server: an on-demand track gains its album and cover once

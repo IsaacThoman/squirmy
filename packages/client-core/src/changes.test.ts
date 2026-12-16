@@ -60,6 +60,16 @@ describe('patchEntities', () => {
     expect(p4.pages[0]!.items[0]!.liked).toBe(true)
   })
 
+  it('patches a single occurrence after a repeated song in the same indexed batch', () => {
+    const items = Array.from({ length: 64 }, (_, i) => ({ id: uuid(i === 0 ? 1 : i), blocked: false }))
+    const next = patchEntities(items, new Map([
+      [uuid(1), { blocked: true }],
+      [uuid(2), { blocked: true }],
+    ]))
+    expect(next.slice(0, 3).map((item) => item.blocked)).toEqual([true, true, true])
+    expect(next[3]).toBe(items[3])
+  })
+
   it('reindexes nested replacements and removals through a large indexed array', () => {
     const parent = { id: uuid(100), children: [{ id: uuid(101), name: 'Old' }], featured: { id: uuid(102), name: 'Featured' } }
     const rows = [...Array.from({ length: 63 }, (_, i) => ({ id: uuid(i) })), parent]

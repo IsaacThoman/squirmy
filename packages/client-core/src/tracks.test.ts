@@ -106,6 +106,24 @@ describe('TrackStore', () => {
     expect(api).not.toHaveBeenCalled()
   })
 
+  it('reads a recording across albums without fetching or mistaking a credit for a recording', async () => {
+    const api = fakeApi(() => [])
+    const store = new TrackStore(api)
+    store.get(uuid(1))
+    await vi.runAllTimersAsync()
+    expect(store.recording(uuid(1))).toBeUndefined()
+    const track = { ...summary(1, uuid(9)), artists: [{ id: uuid(8), name: 'Artist' }] }
+    store.prime([track])
+    expect(store.recording(uuid(1))).toBe(track)
+    expect(store.recording(uuid(9))).toBeUndefined()
+    expect(store.recording(uuid(8))).toBeUndefined()
+    expect(store.recording(uuid(2))).toBeUndefined()
+    store.patch(new Map([[uuid(1), { inLibrary: true }]]))
+    expect(store.recording(uuid(1))?.inLibrary).toBe(true)
+    await vi.runAllTimersAsync()
+    expect(api).toHaveBeenCalledOnce()
+  })
+
   it('does not re-request missing tracks but retries failures', async () => {
     const api = vi.fn(async () => answer([]))
     const store = new TrackStore(api)
@@ -149,6 +167,7 @@ describe('TrackStore', () => {
     store.get(uuid(2))
     await vi.runAllTimersAsync()
     expect(store.get(uuid(3))?.id).toBe(uuid(7))
+    expect(store.recording(uuid(7))).toBe(store.get(uuid(3)))
     expect(store.get(uuid(2))?.id).toBe(uuid(2))
     await vi.runAllTimersAsync()
     expect(api).toHaveBeenCalledOnce()

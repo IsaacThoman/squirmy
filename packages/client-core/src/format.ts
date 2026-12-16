@@ -9,6 +9,28 @@ export function formatDuration(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+/** Spell out units so a screen reader won't interpret a duration as a time of day. */
+export function formatSpokenDuration(ms: number): string {
+  const seconds = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor(seconds / 60) % 60
+  const parts = []
+  if (hours) parts.push(plural(hours, 'hour'))
+  if (minutes) parts.push(plural(minutes, 'minute'))
+  if (seconds % 60 || !seconds) parts.push(plural(seconds % 60, 'second'))
+  return parts.join(' ')
+}
+
+/** The two clocks on a scrubber, spoken together when the listener reaches the slider. */
+export function formatPlaybackPosition(positionMs: number, durationMs: number): string {
+  const known = Number.isFinite(durationMs) && durationMs > 0
+  const played = Number.isFinite(positionMs) ? Math.max(0, positionMs) : 0
+  const elapsed = formatSpokenDuration(known ? Math.min(played, durationMs) : played)
+  if (!known) return `${elapsed} elapsed`
+  const left = formatSpokenDuration(Math.ceil((durationMs - played) / 1000) * 1000)
+  return `${elapsed} elapsed, ${left} remaining`
+}
+
 /**
  * Time left, as shown at the right of a scrubber: `−1:23` (with a Unicode minus sign).
  * Rounded up to the second, so it reaches `−0:00` only at the very end (rounded down, the
